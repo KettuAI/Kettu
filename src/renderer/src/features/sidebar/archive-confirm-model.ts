@@ -108,10 +108,10 @@ function syncArchiveState(): void {
   })
 }
 
-function hasOverlappingFlow(ids: readonly string[]): boolean {
-  if (activeFlows.size === 0) return false
+function hasOverlappingFlow(ids: readonly string[], ownFlowId: number): boolean {
   const wanted = new Set(ids)
-  for (const flowIds of activeFlows.values()) {
+  for (const [flowId, flowIds] of activeFlows) {
+    if (flowId === ownFlowId) continue
     for (const id of flowIds) {
       if (wanted.has(id)) return true
     }
@@ -174,21 +174,34 @@ function ask(question: ArchiveQuestion): void {
   useArchiveQuestion.setState({ question })
 }
 
-/**
- * How to archive these sessions, null being not at all. `subSessions` is the menu's choice; without
- * one, sub-sessions archive with their parent immediately when nothing is running and the check is
- * verified, and ask only when archiving would stop running work (or could not verify it).
- *
- * Overlapping calls for any session already in flight return `null` immediately without sending a
- * duplicate `sessions.runningWork` request or stacking confirmation dialogs.
- */
-export async function confirmArchive(
+/** Reads what archiving these sessions would stop, with the delayed feedback on `covered`. */
+async function checkWork(
+  flowId: number,
   sessionIds: readonly string[],
-  subSessions?: boolean,
-): Promise<ArchiveAnswer | null> {
-  const uniqueIds = [...new Set(sessionIds.filter((id) => id.length > 0))]
-  if (uniqueIds.length === 0) return null
+  covered: readonly string[],
+): Promise<WorkAtStake> {
+  const check: ActiveCheck = { ids: covered, pending: false, timer: null }
+  check.timer = setTimeout(() => {
+    check.timer = null
+    if (activeChecks.get(flowId) !== check) return
+    check.pending = true
+    syncArchiveState()
+  }, ARCHIVE_PENDING_DELAY_MS)
+  activeChecks.set(flowId, check)
+  syncArchiveState()
+  try {
+    return await workAtStake(sessionIds)
+  } finally {
+    clearCheck(flowId)
+  }
+}
 
+/** The answer for a finished check, from the user when archiving stops or may stop work. */
+async function answerFor(
+  uniqueIds: readonly string[],
+  subSessions: boolean | undefined,
+  stake: WorkAtStake,
+): Promise<ArchiveAnswer | null> {
   const { byId } = useSessionsStore.getState()
   const picked = new Set(uniqueIds)
   const seenSubs = new Set<string>()
@@ -201,73 +214,91 @@ export async function confirmArchive(
     })
     .sort((a, b) => a.createdAt - b.createdAt)
 
-  const guardedIds =
-    subSessions === false ? uniqueIds : [...new Set([...uniqueIds, ...subs.map((s) => s.id)])]
-  if (hasOverlappingFlow(guardedIds)) return null
-
-  const flowId = ++nextFlowId
-  activeFlows.set(flowId, guardedIds)
-  const check: ActiveCheck = { ids: guardedIds, pending: false, timer: null }
-  check.timer = setTimeout(() => {
-    check.timer = null
-    if (activeChecks.get(flowId) !== check) return
-    check.pending = true
-    syncArchiveState()
-  }, ARCHIVE_PENDING_DELAY_MS)
-  activeChecks.set(flowId, check)
-  syncArchiveState()
-
-  try {
-    let stake: WorkAtStake
-    try {
-      stake = await workAtStake(uniqueIds)
-    } finally {
-      clearCheck(flowId)
-    }
-    const all = stake.items
-    const unverifiedSet = new Set(stake.unverifiedSessionIds)
-    const closing = new Set(archivedWith(uniqueIds, false))
-    const alone = all.filter((item) => item.sessionId !== null && closing.has(item.sessionId))
-    const unverifiedAll = stake.unverified
-    const unverifiedAlone = stake.unverifiedSessionIds.some((id) => closing.has(id))
-    const decided = { subSessions: subs.length === 0 || subSessions !== false }
-    const only = uniqueIds.length === 1 ? byId[uniqueIds[0]!] : undefined
-    const title = only ? sessionTitle(only) : null
-    if (subs.length === 0 || subSessions === false || (all.length === 0 && !unverifiedAll)) {
-      const items = decided.subSessions ? all : alone
-      const unverified = decided.subSessions ? unverifiedAll : unverifiedAlone
-      if (items.length === 0 && !unverified) return decided
-      return await new Promise<ArchiveAnswer | null>((answer) =>
-        ask({
-          kind: 'running',
-          title,
-          sessions: uniqueIds.length,
-          items,
-          unverified,
-          decided,
-          answer,
-        }),
-      )
-    }
-    const rows = subs.map((summary) => {
-      const tree = new Set(treeIds(summary.id))
-      const work = all.find((item) => item.sessionId !== null && tree.has(item.sessionId)) ?? null
-      const unverified = [...tree].some((id) => unverifiedSet.has(id))
-      return { summary, work, unverified }
-    })
+  const all = stake.items
+  const unverifiedSet = new Set(stake.unverifiedSessionIds)
+  const closing = new Set(archivedWith(uniqueIds, false))
+  const alone = all.filter((item) => item.sessionId !== null && closing.has(item.sessionId))
+  const unverifiedAll = stake.unverified
+  const unverifiedAlone = stake.unverifiedSessionIds.some((id) => closing.has(id))
+  const decided = { subSessions: subs.length === 0 || subSessions !== false }
+  const only = uniqueIds.length === 1 ? byId[uniqueIds[0]!] : undefined
+  const title = only ? sessionTitle(only) : null
+  if (subs.length === 0 || subSessions === false || (all.length === 0 && !unverifiedAll)) {
+    const items = decided.subSessions ? all : alone
+    const unverified = decided.subSessions ? unverifiedAll : unverifiedAlone
+    if (items.length === 0 && !unverified) return decided
     return await new Promise<ArchiveAnswer | null>((answer) =>
       ask({
-        kind: 'subSessions',
+        kind: 'running',
         title,
         sessions: uniqueIds.length,
-        subSessions: rows,
-        stops: { all: all.length > 0, alone: alone.length > 0 },
-        unverified: { all: unverifiedAll, alone: unverifiedAlone },
+        items,
+        unverified,
+        decided,
         answer,
       }),
     )
+  }
+  const rows = subs.map((summary) => {
+    const tree = new Set(treeIds(summary.id))
+    const work = all.find((item) => item.sessionId !== null && tree.has(item.sessionId)) ?? null
+    const unverified = [...tree].some((id) => unverifiedSet.has(id))
+    return { summary, work, unverified }
+  })
+  return await new Promise<ArchiveAnswer | null>((answer) =>
+    ask({
+      kind: 'subSessions',
+      title,
+      sessions: uniqueIds.length,
+      subSessions: rows,
+      stops: { all: all.length > 0, alone: alone.length > 0 },
+      unverified: { all: unverifiedAll, alone: unverifiedAlone },
+      answer,
+    }),
+  )
+}
+
+/**
+ * How to archive these sessions, null being not at all. `subSessions` is the menu's choice; without
+ * one, sub-sessions archive with their parent immediately when nothing is running and the check is
+ * verified, and ask only when archiving would stop running work (or could not verify it).
+ *
+ * Overlapping calls for any session already in flight return `null` immediately without sending a
+ * duplicate `sessions.runningWork` request or stacking confirmation dialogs.
+ *
+ * The caller archives the trees as they are once this resolves, so sessions that joined them during
+ * the check or the question are checked before it does.
+ */
+export async function confirmArchive(
+  sessionIds: readonly string[],
+  subSessions?: boolean,
+): Promise<ArchiveAnswer | null> {
+  const uniqueIds = [...new Set(sessionIds.filter((id) => id.length > 0))]
+  if (uniqueIds.length === 0) return null
+
+  const flowId = ++nextFlowId
+  let choice = subSessions
+  try {
+    for (;;) {
+      const covered = archivedWith(uniqueIds, choice !== false)
+      if (hasOverlappingFlow(covered, flowId)) return null
+      activeFlows.set(flowId, covered)
+      const coveredSet = new Set(covered)
+      const joined = (withSubs: boolean): string[] =>
+        archivedWith(uniqueIds, withSubs).filter((id) => !coveredSet.has(id))
+
+      const stake = await checkWork(flowId, uniqueIds, covered)
+      if (joined(choice !== false).length > 0) continue
+
+      const answer = await answerFor(uniqueIds, choice, stake)
+      if (!answer) return null
+      // A subagent's work is its session's, which the answer covers; asking again for each one a
+      // running session starts might never end.
+      const { byId } = useSessionsStore.getState()
+      if (joined(answer.subSessions).every((id) => byId[id]?.origin === 'subagent')) return answer
+      choice = answer.subSessions
+    }
   } finally {
-    clearCheck(flowId)
     activeFlows.delete(flowId)
     syncArchiveState()
   }

@@ -11626,6 +11626,100 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('guards the whole archived tree and checks sessions that join it before confirming', async () => {
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: vi.fn().mockResolvedValue(false) },
+        },
+      })
+
+      const { useSessionsStore } = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      const question = () => archiveMod.useArchiveQuestion.getState().question
+      const answer = (value: { subSessions: boolean }) => {
+        question()!.answer(value)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+      }
+      const join = (id: string, parentId: string, overrides: Partial<SessionSummary> = {}) =>
+        useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, [id]: { ...makeSummary(id, parentId), ...overrides } },
+        }))
+      const running = (sessionId: string): import('@shared/agent-host').RunningWork => ({
+        sessionId,
+        agentId: 'claude-code',
+        title: `Session ${sessionId}`,
+        turn: true,
+        waiting: 0,
+        commands: [],
+        tasks: [],
+        subagents: [],
+        scheduled: 0,
+        unnamed: false,
+      })
+      type Work = { sessions: import('@shared/agent-host').RunningWork[] }
+      let checks: ReturnType<typeof deferred<Work>>[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        const check = deferred<Work>()
+        checks.push(check)
+        return check.promise
+      })
+      const reset = () => {
+        checks = []
+        useSessionsStore.setState({ byId: { 's-p': makeSummary('s-p') } })
+      }
+
+      try {
+        // A grandchild goes with the tree, so it cannot start a check of its own.
+        reset()
+        join('s-c', 's-p')
+        join('s-g', 's-c')
+        const tree = archiveMod.confirmArchive(['s-p'], true)
+        expect(archiveMod.isArchiveChecking(['s-g'])).toBe(true)
+        expect(await archiveMod.confirmArchive(['s-g'])).toBeNull()
+        expect(checks).toHaveLength(1)
+        checks[0]!.resolve({ sessions: [] })
+        expect(await tree).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+
+        // Archiving the parent alone leaves its sub-sessions free.
+        const alone = archiveMod.confirmArchive(['s-p'], false)
+        expect(archiveMod.isArchiveChecking(['s-c', 's-g'])).toBe(false)
+        checks[1]!.resolve({ sessions: [] })
+        expect(await alone).toEqual({ subSessions: false })
+
+        // A sub-session that joins during the check is checked too, and its work asks.
+        reset()
+        const grown = archiveMod.confirmArchive(['s-p'])
+        join('s-new', 's-p')
+        checks[0]!.resolve({ sessions: [] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(checks).toHaveLength(2)
+        expect(archiveMod.isArchiveChecking(['s-new'])).toBe(true)
+        checks[1]!.resolve({ sessions: [running('s-new')] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(question()?.kind).toBe('subSessions')
+
+        // One that joins while the question is open is checked after the answer; a subagent is not.
+        join('s-late', 's-p')
+        answer({ subSessions: true })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(checks).toHaveLength(3)
+        checks[2]!.resolve({ sessions: [running('s-late')] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(question()?.kind).toBe('subSessions')
+        join('s-agent', 's-p', { origin: 'subagent' })
+        answer({ subSessions: true })
+        expect(await grown).toEqual({ subSessions: true })
+        expect(checks).toHaveLength(3)
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+
     it('clears pending timers and in-flight archive state when workAtStake rejects', async () => {
       const terminalsGate = deferred<boolean>()
       vi.stubGlobal('window', {
