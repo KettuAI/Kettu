@@ -376,8 +376,8 @@
   color: var(--text-secondary);
   transition: color var(--duration-sm) ease;
 }
-.kbg-add__row::before {
-  content: '';
+/* What the card's gliding fill covers; an open menu fills it on its own. */
+.kbg-add__fill {
   position: absolute;
   inset: 3px 4px;
   z-index: -1;
@@ -388,8 +388,7 @@
 .kbg-add__row[aria-expanded='true'] {
   color: var(--text-primary);
 }
-.kbg-add__row:hover::before,
-.kbg-add__row[aria-expanded='true']::before {
+.kbg-add__row[aria-expanded='true'] > .kbg-add__fill {
   background: var(--bg-hover);
 }
 
@@ -1654,9 +1653,6 @@
   text-align: left;
   transition: background-color var(--duration-fast) ease;
 }
-.kbp-row:is(button, [role='button']):hover {
-  background: var(--bg-hover);
-}
 .kbp-row__mk {
   display: grid;
   flex: none;
@@ -2019,6 +2015,9 @@
   color: var(--fill-ink);
 }
 .kbp-dock__sheet-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -3730,8 +3729,12 @@ button.kbs-crumb:hover {
   font-weight: var(--weight-semibold);
 }
 
-/* Section body (12px outer margin; items and headers add 8px inner padding -> 20px alignment). */
+/* Section body (12px outer margin; items and headers add 8px inner padding -> 20px alignment).
+   One fill glides between its rows. */
 .kbp-body-inner {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   flex: 1;
   min-height: 0;
   padding: 0 12px 12px;
@@ -3762,10 +3765,6 @@ button.kbs-crumb:hover {
 }
 .kbp-grp-v__toggle {
   border-radius: calc(var(--radius) * 4 / 3);
-  transition: background-color var(--duration-fast) ease;
-}
-.kbp-grp-v__toggle:hover {
-  background: var(--bg-hover);
 }
 .kbp-grp-v__chev {
   display: inline-flex;
@@ -3809,10 +3808,6 @@ button.kbs-crumb:hover {
   border-radius: calc(var(--radius) * 4 / 3);
   text-align: left;
   transition: background-color var(--duration-fast) ease;
-}
-.kbp-it[data-clickable]:hover,
-.kbp-it--btn:hover {
-  background: var(--bg-hover);
 }
 .kbp-it__tile {
   display: grid;
@@ -3894,7 +3889,6 @@ button.kbs-crumb:hover {
   cursor: pointer;
   transition: background-color calc(110ms * var(--motion-scale)) ease;
 }
-.kbp-trow:hover,
 .kbp-trow:focus-within {
   background: var(--bg-hover);
 }

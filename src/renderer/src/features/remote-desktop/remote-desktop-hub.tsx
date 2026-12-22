@@ -33,6 +33,7 @@ import {
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { useCornered } from '@renderer/features/shell/corner'
 import { errorMessage } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -56,6 +57,8 @@ import {
   useRemoteDesktopHostStatus,
 } from './remote-desktop-client'
 import './remote-desktop-hub.css'
+
+const glideRows = pageGlide('.k-rd-hub__row--clickable')
 
 function formatRemaining(expiresAt: number | null, now: number): string {
   if (!expiresAt) return '00:00'
@@ -281,7 +284,7 @@ export function RemoteDesktopHub() {
               )}
             </div>
 
-            <div className="k-rd-hub__card">
+            <div ref={glideRows} className="k-rd-hub__card">
               {isWeb ? (
                 webHost ? (
                   <WebHostRow
@@ -329,7 +332,7 @@ export function RemoteDesktopHub() {
                 <h2 className="k-rd-hub__sec-title">{t('hub.local.title')}</h2>
               </div>
 
-              <div className="k-rd-hub__card">
+              <div ref={glideRows} className="k-rd-hub__card">
                 <div
                   role="button"
                   tabIndex={0}

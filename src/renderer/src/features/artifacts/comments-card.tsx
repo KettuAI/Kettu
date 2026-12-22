@@ -21,6 +21,7 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -48,6 +49,8 @@ import {
 import { NEW_SESSION, useTargetName, type SendTargets } from './send-targets'
 import { ToMenu } from './send-to'
 import { CardHead } from './tool-parts'
+
+const glideThreads = pageGlide('.k-vt-row', '[data-selected], [data-checked]')
 
 const EMPTY_SELECTION: ReadonlySet<string> = new Set()
 
@@ -255,6 +258,7 @@ export function CommentsCard({
   )
 
   const box = useRef<HTMLDivElement>(null)
+  useEffect(() => glideThreads(box.current), [])
   useEffect(() => {
     if (!selected) return
     box.current

@@ -122,6 +122,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { BotAvatar } from './bot-avatar'
 import { useBotLastSync } from './bot-last-sync'
 import { useBotChannels } from './bot-page-model'
@@ -166,6 +167,13 @@ import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
+
+/** The section's rows; the cards that ask for an answer keep a surface of their own. */
+const glideSection = pageGlide(
+  '.kbp-trow, .kbp-it[data-clickable], .kbp-it--btn, .kbp-grp-v__toggle, .kbp-ask--clickable',
+  '.kbp-ask--clickable',
+)
+const glideNotDone = pageGlide('.kbp-row')
 
 type T = TFunction<'bots'>
 
@@ -739,7 +747,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 />
               </div>
 
-              <div className="kbp-body-inner">
+              <div ref={glideSection} className="kbp-body-inner">
                 {view === 'tasks' ? (
                   <TaskGroups
                     bot={bot}
@@ -1580,7 +1588,7 @@ function NotDoneDock({
             </button>
           </span>
         </div>
-        <div className="kbp-dock__sheet-list">
+        <div ref={glideNotDone} className="kbp-dock__sheet-list">
           {requests.map((request) => (
             <NotDoneRow
               key={request.id}

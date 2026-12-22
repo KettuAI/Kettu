@@ -10,6 +10,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { host } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { setViewerState } from '@renderer/stores/artifact-viewer'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -17,6 +18,8 @@ import { artifactSharing, useArtifactRecord } from './artifact-host'
 import { changeLine } from './change-words'
 import { CardHead } from './tool-parts'
 import { useAuthor, versionNote } from './use-versions'
+
+const glideVersions = pageGlide('.k-vt-ver', '[aria-current]')
 
 /** The most rows whose changes are read. */
 const READ_ROWS = 40
@@ -91,6 +94,7 @@ export function VersionHistory({
   const rows = useMemo(() => (versions ? rowsOf(versions) : []), [versions])
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
   const list = useRef<HTMLDivElement>(null)
+  useEffect(() => glideVersions(list.current), [])
 
   useEffect(() => {
     list.current

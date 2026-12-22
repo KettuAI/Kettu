@@ -95,6 +95,9 @@
 
 /* A list: a row is a line with a hairline under it, which is the first action when it is clicked */
 .kpv-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -105,7 +108,6 @@
   align-items: stretch;
   border-bottom: var(--hairline) solid var(--border-subtle);
 }
-.kpv-row:has(button.kpv-row__main:hover),
 .kpv-row:focus-within {
   background: var(--bg-hover);
 }
@@ -325,10 +327,16 @@ button.kpv-row__main:disabled {
 }
 
 /* Actions: a button to a line, with what it does under it */
-.kpv-actions {
+.kpv-actions,
+.kpv-actions__rows {
   display: flex;
   flex-direction: column;
   gap: calc(10px * var(--spacing-scale));
+}
+.kpv-actions {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   padding: 14px;
 }
 .kpv-actions__text {
@@ -352,9 +360,6 @@ button.kpv-row__main:disabled {
   font: inherit;
   text-align: left;
   cursor: pointer;
-}
-.kpv-arow:hover:not(:disabled) {
-  background: var(--bg-hover);
 }
 .kpv-arow:disabled {
   cursor: default;
