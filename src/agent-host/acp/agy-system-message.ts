@@ -1,5 +1,6 @@
 // Fence- and inline-code-aware streaming stripper for leaked upstream Antigravity internal
-// `<SYSTEM_MESSAGE>` turn blocks. Runs on the host before patches reach ThreadDb or any client
+// `<SYSTEM_MESSAGE>` turn blocks and for user turns the model makes up after its own reply
+// (`<USER_REQUEST>` / `<ADDITIONAL_METADATA>`, the wrappers agy puts around a prompt). Runs on the host before patches reach ThreadDb or any client
 // so leaked system turn wrappers never pollute persisted threads or UIs, while keeping literal
 // examples inside fenced code blocks, inline code, blockquotes, and ordinary prose untouched.
 
@@ -8,6 +9,17 @@ const PREAMBLE_PREFIX = 'The following is a <SYSTEM_MESSAGE> not actually sent b
 const PREAMBLE_SECOND_PREFIX = 'It is provided by the system'
 const OPEN_TAG = '<SYSTEM_MESSAGE>'
 const CLOSE_TAG = '</SYSTEM_MESSAGE>'
+
+/** Role names seen on their own line above a made-up user turn: user, Chinese and Japanese. */
+const TURN_ROLES = [USER_LINE, '\u7528\u6237', '\u30e6\u30fc\u30b6\u30fc'] as const
+const REQUEST_OPEN = '<USER_REQUEST>'
+const REQUEST_CLOSE = '</USER_REQUEST>'
+const METADATA_OPEN = '<ADDITIONAL_METADATA>'
+const METADATA_CLOSE = '</ADDITIONAL_METADATA>'
+/** How agy starts every metadata block, which tells a real template from an example of one. */
+const METADATA_HEADER = 'The current local time is:'
+/** Cap on the text held while a made-up turn is unproven; a longer one is shown as it is. */
+const MAX_HELD_TURN_CHARS = 65_536
 
 /** Max trailing spaces/tabs accepted on standalone header and tag lines. */
 const MAX_LINE_TRAILING_SPACES = 32
@@ -31,6 +43,11 @@ type StripStage =
   | 'after_preamble'
   | 'open_tag_prefix'
   | 'in_block'
+  | 'turn_open'
+  | 'turn_body'
+
+/** Which part of a made-up user turn is being read; `gap` lies between its two blocks. */
+type TurnPart = 'request' | 'gap' | 'metadata'
 
 type PreambleTailPhase = 'ws' | 'second_prefix' | 'second_rest'
 type CloseLineState = 'col0' | 'matching' | 'trailing_ws' | 'other'
@@ -53,6 +70,15 @@ function hasDoubleNewline(text: string): boolean {
     }
   }
   return false
+}
+
+/** Whether `line` is `tag` at column 0 with nothing but whitespace after it. */
+function isTagLine(line: string, tag: string): boolean {
+  return line.startsWith(tag) && line.slice(tag.length).trim() === ''
+}
+
+function isTurnOpenLine(line: string): boolean {
+  return isTagLine(line, REQUEST_OPEN) || isTagLine(line, METADATA_OPEN)
 }
 
 /** Splits off the trailing `\r`/`\n` run at the end of a held multi-line candidate buffer. */
@@ -78,6 +104,11 @@ function splitTrailingNewlines(text: string): { prefix: string; newlines: string
  *   the same line by `It is provided by the system...`)
  * - up to 2 blank lines followed by a standalone `<SYSTEM_MESSAGE>` line
  * - body discarded with O(1) memory until a standalone `</SYSTEM_MESSAGE>` line or stream end
+ *
+ * It also removes made-up user turns: an optional role line, a `<USER_REQUEST>` block and an
+ * `<ADDITIONAL_METADATA>` block that starts with agy's time line, or that metadata block alone.
+ * Their text is held, up to a cap, until the whole structure is proven. When it is not, the text
+ * is scanned again as ordinary reply text and released. A turn still open at the end is dropped.
  */
 export class AgySystemMessageStripper {
   // CommonMark fenced code block state (synchronized with visible non-stripped input).
@@ -130,6 +161,24 @@ export class AgySystemMessageStripper {
   private closeIndex = 0
   private closeTrailingSpaces = 0
 
+  // Sub-state for a possible made-up user turn. `hold` keeps what came up to its opening line.
+  private role: string = USER_LINE
+  private turnPart: TurnPart = 'request'
+  /** True when a role line or a removed block right above rules out a mere mention of the tag. */
+  private turnCertain = false
+  private turnHeaderSeen = false
+  private turnBody = ''
+  private turnLine = ''
+  /** Made-up turns removed since the last `takeRemovedTurns`; outlives `reset`. */
+  private removedTurns = 0
+
+  /** Returns how many made-up user turns were removed since the last call. */
+  takeRemovedTurns(): number {
+    const count = this.removedTurns
+    this.removedTurns = 0
+    return count
+  }
+
   /** Resets fence, inline code, and matcher state for a fresh message block or turn. */
   reset(): void {
     this.fence = null
@@ -147,6 +196,15 @@ export class AgySystemMessageStripper {
     this.closeState = 'col0'
     this.closeIndex = 0
     this.closeTrailingSpaces = 0
+    this.resetTurnState()
+  }
+
+  private resetTurnState(): void {
+    this.turnPart = 'request'
+    this.turnCertain = false
+    this.turnHeaderSeen = false
+    this.turnBody = ''
+    this.turnLine = ''
   }
 
   private resetLineFenceState(): void {
@@ -383,6 +441,10 @@ export class AgySystemMessageStripper {
         this.processInBlockChar(ch)
         continue
       }
+      if (this.stage === 'turn_body') {
+        out += this.processTurnChar(ch)
+        continue
+      }
       const wasInFence = this.fence !== null
       this.feedFenceChar(ch)
       const nowInFence = this.fence !== null
@@ -428,18 +490,119 @@ export class AgySystemMessageStripper {
     return flushed + this.processChar(ch, inFence, inInlineCode)
   }
 
+  /** Resumes clean state right after a removed block, keeping the separator that led it. */
+  private resumeAfterBlock(leading: string): void {
+    this.resetLineFenceState()
+    this.resetInlineCodeState()
+    this.resetMatchSubState()
+    this.stage = 'leading'
+    this.hold = leading
+    this.leadingLen = 0
+    this.leadingReady = true
+    this.discardableLeading = true
+  }
+
+  private startTurnTag(ch: string): void {
+    this.turnCertain = this.discardableLeading || this.hold.length > this.leadingLen
+    this.hold += ch
+    this.turnLine = ch
+    this.sawCr = false
+    this.stage = 'turn_open'
+  }
+
+  /** Reads one character after a turn's opening line, returning text only when it is no turn. */
+  private processTurnChar(ch: string): string {
+    this.turnLine += ch
+    const matches = ch === '\n' ? this.endTurnLine() : this.fitsTurnLine()
+    if (this.stage !== 'turn_body') return ''
+    if (!matches || this.turnBody.length + this.turnLine.length > MAX_HELD_TURN_CHARS) {
+      return this.releaseTurn()
+    }
+    return ''
+  }
+
+  /** Whether the unfinished line can still belong to a made-up turn. */
+  private fitsTurnLine(): boolean {
+    const line = this.turnLine
+    if (this.turnPart === 'gap') {
+      return (
+        line.length <= METADATA_OPEN.length + MAX_LINE_TRAILING_SPACES + 1 &&
+        (line.trim() === '' || METADATA_OPEN.startsWith(line) || isTagLine(line, METADATA_OPEN))
+      )
+    }
+    if (this.turnPart === 'metadata' && !this.turnHeaderSeen) {
+      if (line === METADATA_HEADER) {
+        this.turnHeaderSeen = true
+        return true
+      }
+      return (
+        METADATA_HEADER.startsWith(line) ||
+        (line.length <= MAX_LINE_TRAILING_SPACES && line.trim() === '')
+      )
+    }
+    return true
+  }
+
+  /** Takes a finished line in, and closes the turn at the end of its metadata. */
+  private endTurnLine(): boolean {
+    const line = this.turnLine
+    if (this.turnPart === 'gap') {
+      if (isTagLine(line, METADATA_OPEN)) this.turnPart = 'metadata'
+      else if (line.trim() !== '') return false
+    } else {
+      // Neither block nests, so another opening line means this one was only mentioned.
+      if (isTurnOpenLine(line)) return false
+      if (this.turnPart === 'request') {
+        if (isTagLine(line, REQUEST_CLOSE)) this.turnPart = 'gap'
+      } else if (!this.turnHeaderSeen) {
+        if (line.trim() !== '') return false
+      } else if (isTagLine(line, METADATA_CLOSE)) {
+        this.removedTurns++
+        this.resetTurnState()
+        this.resumeAfterBlock(this.hasEmitted ? this.hold.slice(0, this.leadingLen) : '')
+        return true
+      }
+    }
+    this.turnBody += line
+    this.turnLine = ''
+    return true
+  }
+
+  /** Lets go of text that is no made-up turn, scanning what followed its opening line again. */
+  private releaseTurn(): string {
+    const { prefix, newlines } = splitTrailingNewlines(this.hold)
+    const rest = this.turnBody + this.turnLine
+    this.resetTurnState()
+    this.resetMatchSubState()
+    this.hasEmitted = true
+    this.stage = 'leading'
+    this.hold = newlines
+    this.leadingLen = 0
+    this.leadingReady = true
+    this.discardableLeading = false
+    return prefix + this.push(rest)
+  }
+
+  /** Settles a turn the text ends in: an open one is dropped, a mere mention of a tag is kept. */
+  private settleOpenTurn(mode: 'end' | 'abort' | 'replay'): string {
+    const certain = this.turnCertain || mode === 'abort'
+    if (this.stage === 'turn_open') {
+      if (certain && isTurnOpenLine(this.turnLine)) this.removedTurns++
+      else return this.hold
+      return ''
+    }
+    const nested = this.turnPart !== 'gap' && isTurnOpenLine(this.turnLine)
+    const empty = this.turnBody.trim() === '' && this.turnLine.trim() === ''
+    if (nested || (empty && !certain)) return this.releaseTurn() + this.finish(mode)
+    this.removedTurns++
+    return ''
+  }
+
   private processInBlockChar(ch: string): void {
     if (ch === '\n') {
       if (this.closeState === 'trailing_ws') {
         // Standalone `</SYSTEM_MESSAGE>` closed the leaked block; resume clean state.
-        this.resetLineFenceState()
-        this.resetInlineCodeState()
-        this.resetMatchSubState()
-        this.stage = 'leading'
-        this.hold = this.savedLeading
-        this.leadingLen = 0
-        this.leadingReady = true
-        this.discardableLeading = true
+        this.resumeAfterBlock(this.savedLeading)
         this.savedLeading = ''
         this.closeState = 'col0'
         this.closeIndex = 0
@@ -563,7 +726,14 @@ export class AgySystemMessageStripper {
           return this.trimLeading()
         }
         if (this.leadingReady && !inFence && !inInlineCode) {
-          if (ch === USER_LINE[0]) {
+          if (ch === '<') {
+            this.leadingLen = this.hold.length
+            this.startTurnTag(ch)
+            return ''
+          }
+          const role = TURN_ROLES.find((name) => name[0] === ch)
+          if (role !== undefined) {
+            this.role = role
             this.leadingLen = this.hold.length
             this.hold += ch
             this.stage = 'user_prefix'
@@ -588,8 +758,8 @@ export class AgySystemMessageStripper {
         }
 
       case 'user_prefix':
-        if (this.userIndex < USER_LINE.length) {
-          if (ch === USER_LINE[this.userIndex]) {
+        if (this.userIndex < this.role.length) {
+          if (ch === this.role[this.userIndex]) {
             this.hold += ch
             this.userIndex++
             return ''
@@ -621,6 +791,10 @@ export class AgySystemMessageStripper {
         return this.mismatchMidLine(ch, inFence, inInlineCode)
 
       case 'after_user':
+        // Only `user` heads a `<SYSTEM_MESSAGE>` template; the other names need a turn right below.
+        if (this.role !== USER_LINE && ch !== '<') {
+          return this.mismatchAtLineStart(ch, inFence, inInlineCode)
+        }
         if (
           !this.sawCr &&
           (ch === ' ' || ch === '\t') &&
@@ -644,6 +818,10 @@ export class AgySystemMessageStripper {
             return ''
           }
           return this.mismatchMidLine(ch, inFence, inInlineCode)
+        }
+        if (!this.sawCr && this.blankSpaces === 0 && this.blankLines === 0 && ch === '<') {
+          this.startTurnTag(ch)
+          return ''
         }
         if (!this.sawCr && this.blankSpaces === 0 && ch === PREAMBLE_PREFIX[0]) {
           this.hold += ch
@@ -772,9 +950,34 @@ export class AgySystemMessageStripper {
         }
         return this.mismatchMidLine(ch, inFence, inInlineCode)
 
+      case 'turn_open': {
+        const line = this.turnLine + ch
+        const fits =
+          REQUEST_OPEN.startsWith(line) ||
+          METADATA_OPEN.startsWith(line) ||
+          (!this.sawCr &&
+            line.length <= METADATA_OPEN.length + MAX_LINE_TRAILING_SPACES &&
+            isTurnOpenLine(line))
+        if (ch !== '\n') {
+          if (!fits) return this.mismatchMidLine(ch, inFence, inInlineCode)
+          this.hold += ch
+          this.turnLine = line
+          this.sawCr = ch === '\r'
+          return ''
+        }
+        if (!isTurnOpenLine(this.turnLine)) return this.mismatchMidLine(ch, inFence, inInlineCode)
+        this.hold += ch
+        this.turnPart = isTagLine(this.turnLine, REQUEST_OPEN) ? 'request' : 'metadata'
+        this.turnLine = ''
+        this.stage = 'turn_body'
+        return ''
+      }
+
       case 'in_block':
         this.processInBlockChar(ch)
         return ''
+      case 'turn_body':
+        return this.processTurnChar(ch)
     }
   }
 
@@ -816,8 +1019,8 @@ export class AgySystemMessageStripper {
 
   /**
    * Flushes held non-leaked text at an entry boundary (tool call, messageId switch, background
-   * wait, inline warning, or steered turn) without leaking confirmed `<SYSTEM_MESSAGE>` blocks,
-   * and resets state for the next message block.
+   * wait, inline warning, or steered turn) without leaking confirmed `<SYSTEM_MESSAGE>` blocks or
+   * made-up user turns, and resets state for the next message block.
    */
   flushBoundary(): string {
     let text = ''
@@ -838,6 +1041,10 @@ export class AgySystemMessageStripper {
       case 'after_preamble':
         text = this.hold
         break
+      case 'turn_open':
+      case 'turn_body':
+        text = this.settleOpenTurn('end')
+        break
     }
     this.reset()
     return text
@@ -847,7 +1054,7 @@ export class AgySystemMessageStripper {
    * Finalizes held text at turn end (`end`), turn cancellation/error (`abort`), or history replay
    * / subagent end (`replay`). On `abort`, partial headers past the exact preamble signature are
    * discarded rather than leaked; on `end` / `replay`, only confirmed `<SYSTEM_MESSAGE>` blocks
-   * are stripped.
+   * and made-up user turns are stripped.
    */
   finish(mode: 'end' | 'abort' | 'replay'): string {
     if (mode === 'abort') {
@@ -867,6 +1074,10 @@ export class AgySystemMessageStripper {
         case 'preamble_prefix':
           text = this.hold
           break
+        case 'turn_open':
+        case 'turn_body':
+          text = this.settleOpenTurn(mode)
+          break
       }
       this.reset()
       return text
@@ -876,11 +1087,12 @@ export class AgySystemMessageStripper {
 }
 
 /**
- * Strips leaked upstream Antigravity `<SYSTEM_MESSAGE>` blocks from a complete Markdown reply
- * using the exact same fence- and inline-code-aware state machine as streaming.
+ * Strips leaked upstream Antigravity `<SYSTEM_MESSAGE>` blocks and made-up user turns from a
+ * complete Markdown reply using the exact same fence- and inline-code-aware state machine as streaming.
  */
 export function stripAgySystemMessage(markdown: string): string {
-  if (!markdown.includes(PREAMBLE_PREFIX)) return markdown
+  const markers = [PREAMBLE_PREFIX, REQUEST_OPEN, METADATA_OPEN]
+  if (!markers.some((marker) => markdown.includes(marker))) return markdown
   const stripper = new AgySystemMessageStripper()
   const head = stripper.push(markdown)
   const tail = stripper.finish('end')
