@@ -15,7 +15,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { evaluateBoardPrAction, type GitStatus, type PullRequest } from '@shared/git'
+import {
+  changedFileCount,
+  evaluateBoardPrAction,
+  type GitStatus,
+  type PullRequest,
+} from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -88,8 +93,8 @@ export function BoardGitSectionContent({
   const sync = planSync(status, gh)
   const inWorktree = isLinkedWorktree(status) || !!summary?.worktree
   const currentBranch = branchName(status)
-  const { staged, unstaged, untracked, conflicted, insertions, deletions } = status.changes
-  const dirtyCount = staged + unstaged + untracked + conflicted
+  const { conflicted, insertions, deletions } = status.changes
+  const dirtyCount = changedFileCount(status.changes)
   const ahead = status.upstream?.ahead ?? status.base?.ahead ?? 0
   const behind = status.upstream?.behind ?? status.base?.behind ?? 0
   const busy = running !== null || checkingPush

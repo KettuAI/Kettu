@@ -776,4 +776,27 @@ describe('readStatus untracked folder expansion (#7096)', () => {
     expect(result.status.changes.untrackedExact).toBe(true)
     expect(result.changedCount).toBe(3)
   })
+
+  it('reports a file with staged and unstaged changes once in changes.changed (#9012)', async () => {
+    const porcelain =
+      `# branch.oid ${OID_1}\0# branch.head main\0` +
+      `1 MM N... 100644 100644 100644 ${OID_1} ${OID_1} a.txt\0? b.txt\0`
+    const exec: Exec = async (_file, args) => {
+      if (args[0] === 'rev-parse') return ok(`${REPO}\n${GIT_DIR}\n${GIT_DIR}\n`)
+      if (args[0] === 'status') return ok(porcelain)
+      if (args[0] === 'log') return ok(`${OID_1}\x00init\x001700000000\n`)
+      return ok('')
+    }
+
+    const { status } = await readStatus({
+      projectPath: REPO,
+      exec,
+      cache: createRepoCache(),
+      now: () => 1_700_000_000_000,
+      watcherAlive: true,
+      lstat: async () => ({ size: 10, mtimeMs: 1_000 }),
+    })
+
+    expect(status.changes).toMatchObject({ staged: 1, unstaged: 1, untracked: 1, changed: 2 })
+  })
 })

@@ -8,7 +8,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
-import type { GitStatus, PullRequest } from '@shared/git'
+import { changedFileCount, type GitStatus, type PullRequest } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -65,7 +65,7 @@ export function BranchPopover({
   const hostId = hostOfPath(status.projectPath)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
-  const count = changeTotal(status)
+  const count = changedFileCount(status.changes)
   const changes = useChanges(status.projectPath, count > 0)
   const fixChecks = (): void => {
     const text = handOffText('handOffFix', status, pr, changes.data, t)
@@ -113,11 +113,6 @@ export function BranchPopover({
       </div>
     </div>
   )
-}
-
-function changeTotal(status: GitStatus): number {
-  const { staged, unstaged, untracked, conflicted } = status.changes
-  return staged + unstaged + untracked + conflicted
 }
 
 function Header({

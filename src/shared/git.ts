@@ -134,6 +134,11 @@ export interface GitStatus {
      */
     untrackedExact?: boolean
     conflicted: number
+    /**
+     * Distinct changed files, conflicts included: one with staged and unstaged changes counts
+     * once. Absent on older hosts; read it through `changedFileCount`.
+     */
+    changed?: number
     insertions: number
     deletions: number
   }
@@ -1178,6 +1183,13 @@ export function isSamePullRequestBranch(
   return trimmedBase === trimmedHead
 }
 
+/** Distinct changed files, or the sum of the counts from an older host that sends no total. */
+export function changedFileCount(changes: GitStatus['changes']): number {
+  return (
+    changes.changed ?? changes.staged + changes.unstaged + changes.untracked + changes.conflicted
+  )
+}
+
 export interface DefaultBranchPendingWork {
   dirtyCount: number
   committableCount: number
@@ -1190,9 +1202,9 @@ export interface DefaultBranchPendingWork {
 export function defaultBranchPendingWork(
   status: Pick<GitStatus, 'changes' | 'upstream' | 'base' | 'operation'>,
 ): DefaultBranchPendingWork {
-  const { staged, unstaged, untracked, conflicted } = status.changes
-  const committableCount = staged + unstaged + untracked
-  const dirtyCount = committableCount + conflicted
+  const { conflicted } = status.changes
+  const dirtyCount = changedFileCount(status.changes)
+  const committableCount = dirtyCount - conflicted
   const aheadCount = status.upstream?.ahead ?? status.base?.ahead ?? 0
   return {
     dirtyCount,

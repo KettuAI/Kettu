@@ -38,7 +38,13 @@ import {
   type ExistingWorktreeSelection,
   type WorktreeBranchResolution,
 } from '@shared/existing-worktree'
-import type { BranchInfo, BranchList, GitStatus, ProjectWorktreeSettings } from '@shared/git'
+import {
+  changedFileCount,
+  type BranchInfo,
+  type BranchList,
+  type GitStatus,
+  type ProjectWorktreeSettings,
+} from '@shared/git'
 import { createImeCompositionGuard } from '@shared/ime-guard'
 import type { WorkspaceWhere } from '@shared/worktree-workspace'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -710,12 +716,7 @@ function Home({
   const slug = useWorktreeChoice((s) => s.slug)
   const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
   const template = useWorktreeChoice((s) => s.template[projectPath])
-  const uncommitted = status
-    ? status.changes.staged +
-      status.changes.unstaged +
-      status.changes.untracked +
-      status.changes.conflicted
-    : 0
+  const uncommitted = status ? changedFileCount(status.changes) : 0
   const kind = hasBaseTarget ? baseKind(base, baseCurrent, baseDetached, loaded) : 'branch'
   const oid = hasBaseTarget ? baseOid(base, baseStatus, loaded) : null
   const frame = template === undefined ? null : slugFrame(template)
