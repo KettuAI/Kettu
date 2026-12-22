@@ -364,6 +364,10 @@ export interface TurnAssistantReply {
 
 const NORMAL_RESULT_STOP_REASONS: ReadonlySet<string> = new Set(['end_turn', 'stop_sequence'])
 
+function isRecurringJob(job: unknown): boolean {
+  return typeof job === 'object' && job !== null && 'recurring' in job && job.recurring === true
+}
+
 function normalizeReplyText(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim()
 }
@@ -533,6 +537,8 @@ interface Session {
   busy: boolean
   /** The jobs its Stop hook last said will wake it later, such as cron and /loop wakeups. */
   jobs: number
+  /** Those of them that repeat. */
+  recurringJobs: number
   /** The latest main-thread model. */
   model: string | null
   /** The main thread's message uuids, by API message id, for a fork point. */
@@ -1695,6 +1701,7 @@ export class ClaudeConnection implements AgentConnection {
       states: false,
       busy: false,
       jobs: 0,
+      recurringJobs: 0,
       model: null,
       uuids: new Map(),
       commands: [],
@@ -2047,7 +2054,11 @@ export class ClaudeConnection implements AgentConnection {
             hooks: [
               async (stopped) => {
                 if (Array.isArray(stopped.session_crons)) {
-                  this.scheduled(session, stopped.session_crons.length)
+                  this.scheduled(
+                    session,
+                    stopped.session_crons.length,
+                    stopped.session_crons.filter(isRecurringJob).length,
+                  )
                 }
                 return {}
               },
@@ -3877,12 +3888,13 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   /** Tells the session how many jobs will wake it later, when that changed. */
-  private scheduled(session: Session, jobs: number): void {
-    if (session.jobs === jobs) return
+  private scheduled(session: Session, jobs: number, recurring = 0): void {
+    if (session.jobs === jobs && session.recurringJobs === recurring) return
     session.jobs = jobs
+    session.recurringJobs = recurring
     this.deliver({
       sessionId: session.id,
-      map: () => ({ patches: [], effects: [{ kind: 'scheduled', jobs }] }),
+      map: () => ({ patches: [], effects: [{ kind: 'scheduled', jobs, recurring }] }),
     })
   }
 

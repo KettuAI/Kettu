@@ -2270,6 +2270,8 @@ interface Live {
   cachedPlanProgress: PlanProgress | null
   /** Jobs the agent scheduled to wake the session later, such as cron and /loop wakeups. */
   scheduled: number
+  /** Those of them that repeat, for an agent that tells them apart. */
+  scheduledRecurring: number
   /** Why it last kept its agent while idle, so a change of reason is logged once. */
   held: string | null
   /** The agent runs a turn of its own, which shows as the session's once no other turn runs. */
@@ -2594,17 +2596,29 @@ function fileAccessAllowedFrom(label: string): FromSession {
 
 /** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
 function interruptedResumePrompt(interrupted: SessionInterrupted): string {
+  const prompt = interruptedWorkPrompt(interrupted)
+  return interrupted.scheduled ? `${prompt} ${SCHEDULE_RESUME_PROMPT}` : prompt
+}
+
+/** Agents lose some or all of their scheduled runs with their process, and none runs a missed one. */
+const SCHEDULE_RESUME_PROMPT =
+  'This session also had a loop, cron job or timer set to wake it again, which may not have survived. Check which ones still exist and set up again only the missing ones, with the same prompt and interval, so that none runs twice. If a run came due in the meantime, do it once now, however many were missed; otherwise wait for the next one. Keep any goal that is still active. Leave out anything that had already finished or that I had stopped.'
+
+function interruptedWorkPrompt(interrupted: SessionInterrupted): string {
   if (interrupted.waitingForUser) {
     return 'Kettu restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.'
   }
   if (interrupted.waitingBackground) {
+    const waitedOn = interrupted.scheduled
+      ? 'background work or its next scheduled run'
+      : 'background tasks or subagents'
     if (interrupted.reason === 'update') {
-      return 'Kettu restarted to install an update while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
+      return `Kettu restarted to install an update while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
     }
     if (interrupted.reason === 'crash') {
-      return 'Kettu exited unexpectedly while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
+      return `Kettu exited unexpectedly while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
     }
-    return 'Kettu restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
+    return `Kettu restarted while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
   }
   if (interrupted.reason === 'update') {
     return 'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
@@ -4019,6 +4033,7 @@ export class SessionManager {
       sessionId: string
       waitingForUser: boolean
       waitingBackground: boolean
+      scheduled: boolean
       origin: SessionRecord['origin'] | undefined
       parentId: string | undefined
     }[]
@@ -16016,6 +16031,7 @@ export class SessionManager {
       planProgressDirty: true,
       cachedPlanProgress: null,
       scheduled: 0,
+      scheduledRecurring: 0,
       held: null,
       agentTurn: false,
       autoSteering: false,
@@ -19076,7 +19092,9 @@ export class SessionManager {
       }
       case 'scheduled':
         live.scheduled = effect.jobs
+        live.scheduledRecurring = effect.recurring ?? 0
         this.refreshRelease(live)
+        this.syncRunningSnapshot()
         break
       case 'waitingBackground':
         this.setWaitingBackground(live, effect.waiting)
@@ -42382,6 +42400,7 @@ export class SessionManager {
     live.background = false
     live.backgroundListed = false
     live.scheduled = 0
+    live.scheduledRecurring = 0
     if (live.thread.session.background?.length || live.thread.session.waitingBackground) {
       this.update(live, {
         ...(live.thread.session.background?.length ? { background: [] } : {}),
@@ -54970,11 +54989,29 @@ export class SessionManager {
   // For main.
 
   /**
+   * Whether a loop, cron job or timer will wake the session again. After the user stopped its last
+   * turn, a job that ran once may be the one that woke that turn, and the agent reports its jobs
+   * only at a turn's own end, so only the ones that repeat or that it still lists count then.
+   */
+  private wakesLater(live: Live): boolean {
+    const { status, background } = live.thread.session
+    if (status === 'closed' || status === 'failed') return false
+    const jobs =
+      live.record.lastTurn?.reason === 'cancelled' ? live.scheduledRecurring : live.scheduled
+    if (jobs > 0) return true
+    return (background ?? []).some(
+      (task) =>
+        task.status === 'running' &&
+        (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron'),
+    )
+  }
+
+  /**
    * Single source of truth for whether a live session is actively executing work, awaiting user
-   * approval/input, or waiting on background tasks/subagents. Covers all session origins (`user`,
-   * `bot_main`, `bot_work`, `task`, `routine`, and `subagent`) while excluding unsaved sessions,
-   * prepared drafts, archived/closing/removing sessions, and idle ready sessions only holding
-   * finished-turn background shell commands.
+   * approval/input, or waiting on background tasks/subagents or its next scheduled run. Covers all
+   * session origins (`user`, `bot_main`, `bot_work`, `task`, `routine`, and `subagent`) while
+   * excluding unsaved sessions, prepared drafts, archived/closing/removing sessions, and idle ready
+   * sessions only holding finished-turn background shell commands.
    */
   private activeRunningState(
     live: Live,
@@ -55025,9 +55062,10 @@ export class SessionManager {
         (hasActiveTurn || live.record.origin === 'bot_work')) ||
       startingWithPendingWork ||
       (pendingInterSession && !waitingForUser)
+    const scheduled = this.wakesLater(live)
     const activeBackground =
       (status === 'running' && waitingBackground === true) ||
-      (!activeForeground && (subagentRunning || botWorkPending))
+      (!activeForeground && (subagentRunning || botWorkPending || scheduled))
     if (!waitingForUser && !activeForeground && !activeBackground) return null
     const snapshotWaitingBackground = !waitingForUser && !activeForeground && activeBackground
     const subagentStartedAt = subagents.reduce<number | null>(
@@ -55047,6 +55085,7 @@ export class SessionManager {
         this.now(),
       waitingForUser,
       ...(snapshotWaitingBackground ? { waitingBackground: true } : {}),
+      ...(scheduled ? { scheduled: true } : {}),
       origin: live.record.origin,
       ...(live.record.parentId ? { parentId: live.record.parentId } : {}),
     }
@@ -55116,8 +55155,8 @@ export class SessionManager {
 
   /**
    * All local sessions actively executing work, awaiting user approval, or waiting on background
-   * tasks/subagents right now, including workflow steps, routines, Bot sessions, and child or
-   * native subagent sessions. Excludes archived sessions, prepared drafts, unsaved sessions,
+   * tasks/subagents or their next scheduled run right now, including workflow steps, routines, Bot
+   * sessions, and child or native subagent sessions. Excludes archived sessions, prepared drafts, unsaved sessions,
    * user-cancelled turns, and idle ready sessions only holding finished-turn background shell
    * commands.
    */
@@ -55170,6 +55209,7 @@ export class SessionManager {
         sessionId: snapshot.sessionId,
         waitingForUser: snapshot.waitingForUser,
         ...(snapshot.waitingBackground ? { waitingBackground: true } : {}),
+        ...(snapshot.scheduled ? { scheduled: true } : {}),
       })
     }
     return out
@@ -55220,6 +55260,7 @@ export class SessionManager {
           prev.sessionId === cur.sessionId &&
           prev.waitingForUser === cur.waitingForUser &&
           prev.waitingBackground === Boolean(cur.waitingBackground) &&
+          prev.scheduled === Boolean(cur.scheduled) &&
           prev.origin === cur.origin &&
           prev.parentId === cur.parentId
         )
@@ -55237,6 +55278,7 @@ export class SessionManager {
         sessionId: item.sessionId,
         waitingForUser: item.waitingForUser,
         waitingBackground: Boolean(item.waitingBackground),
+        scheduled: Boolean(item.scheduled),
         origin: item.origin,
         parentId: item.parentId,
       })),
@@ -55271,6 +55313,7 @@ export class SessionManager {
           reason,
           ...(item.waitingForUser ? { waitingForUser: true } : {}),
           ...(waitingBackground ? { waitingBackground: true } : {}),
+          ...(item.scheduled ? { scheduled: true } : {}),
         })
       }
     }
@@ -55299,6 +55342,7 @@ export class SessionManager {
           reason: 'update',
           ...(waitingForUser ? { waitingForUser: true } : {}),
           ...(waitingBackground ? { waitingBackground: true } : {}),
+          ...(item.scheduled || existing?.scheduled ? { scheduled: true } : {}),
           ...(fromVersion ? { fromVersion } : {}),
         })
       }

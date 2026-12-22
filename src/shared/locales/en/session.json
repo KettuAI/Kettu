@@ -1808,6 +1808,7 @@
       "titleCrash": "Interrupted when Kettu exited unexpectedly",
       "note": "Review where it left off, then continue",
       "noteWaiting": "It was waiting for your input",
+      "noteScheduled": "Its loop or timer is paused until you continue",
       "continue": "Continue",
       "continuing": "Continuing…",
       "dismiss": "Dismiss"

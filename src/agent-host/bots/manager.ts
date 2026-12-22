@@ -535,6 +535,20 @@ function updateTurnFailureError(update: {
 /** 重启后本机自动恢复中断 bot_work 任务的默认最大并发数，避免冷启动瞬间打满 CPU/内存诱发二次 OOM。 */
 export const DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY = 2
 
+/**
+ * Whether interrupted work waits for the user instead of resuming on its own. Between two scheduled
+ * runs nothing was cut off, so only an update, which the user asked for, may start it again.
+ */
+function continuesOnlyByUser(interrupted: SessionInterrupted | null | undefined): boolean {
+  if (!interrupted) return false
+  if (interrupted.waitingForUser === true) return true
+  return (
+    interrupted.scheduled === true &&
+    interrupted.waitingBackground === true &&
+    interrupted.reason !== 'update'
+  )
+}
+
 /** 因启动恢复并发节流或并发上限暂缓自动续跑、正在排队等待槽位的中断任务。 */
 function isQueuedResume(request: BotRequest): boolean {
   return (
@@ -19083,7 +19097,7 @@ export class BotManager {
     if (!cutOff) return { kind: 'settle' }
 
     const bot = this.bots.get(request.botId)
-    const requireUser = sessionInterrupted?.waitingForUser === true
+    const requireUser = continuesOnlyByUser(sessionInterrupted)
     const waitingBackground = sessionInterrupted?.waitingBackground === true
     const interruptedReason = sessionInterrupted?.reason ?? null
     const waitForUser =
@@ -19572,7 +19586,7 @@ export class BotManager {
         return true
       }
       await this.interrupt(request, {
-        requireUser: sessionInterrupted?.waitingForUser === true,
+        requireUser: continuesOnlyByUser(sessionInterrupted),
         waitingBackground: sessionInterrupted?.waitingBackground === true,
         interruptedReason: sessionInterrupted?.reason ?? null,
       })
@@ -19626,7 +19640,7 @@ export class BotManager {
       this.deps.log(
         'info',
         options.requireUser
-          ? `Bot work ${request.id} was waiting for user approval when cut off; it waits for the user`
+          ? `Bot work ${request.id} was waiting for the user or its next scheduled run when cut off; it waits for the user`
           : bot.paused
             ? `Bot work ${request.id} was cut off while Bot is paused; it waits for the user`
             : `Bot work ${request.id} was cut off again; it waits for the user`,

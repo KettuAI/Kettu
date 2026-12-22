@@ -346,6 +346,8 @@ export interface SessionInterrupted {
   waitingForUser?: boolean
   /** True when the session was waiting on background tasks, timers, or subagents when interrupted. */
   waitingBackground?: boolean
+  /** True when a loop, cron job or timer was set to wake the session again when interrupted. */
+  scheduled?: boolean
   /** Previous app version when interrupted by an update restart. */
   fromVersion?: string
 }

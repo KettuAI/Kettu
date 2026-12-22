@@ -7758,6 +7758,7 @@ describe('background tasks', () => {
     await fire([{ id: 'c1', cron: '*/5 * * * *', recurring: true, prompt: 'check' }])
     await settle()
     expect(jobs()).toEqual([1])
+    expect(target.effects).toContainEqual({ kind: 'scheduled', jobs: 1, recurring: 1 })
     // A Claude Code that does not say keeps what was known.
     await fire(undefined)
     await settle()

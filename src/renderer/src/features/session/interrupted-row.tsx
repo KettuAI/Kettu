@@ -36,7 +36,9 @@ export function InterruptedRow({
         : 'view.interrupted.titleRestart'
   const noteKey = interrupted.waitingForUser
     ? 'view.interrupted.noteWaiting'
-    : 'view.interrupted.note'
+    : interrupted.scheduled
+      ? 'view.interrupted.noteScheduled'
+      : 'view.interrupted.note'
 
   const handleContinue = () => {
     if (busy || !canResume) return
