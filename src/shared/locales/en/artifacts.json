@@ -203,7 +203,11 @@
     "exportFailed": "Could not export “{{title}}”: {{error}}",
     "deleted": "Moved “{{title}}” to Recently deleted",
     "undo": "Undo",
-    "reference": "Reference in message"
+    "reference": "Reference in message",
+    "copyReference": "Copy reference",
+    "referenceCopied": "Copied the reference",
+    "referenceCopyFailed": "Couldn’t copy the reference",
+    "editInNewSession": "Edit in a new session"
   },
   "dialog": {
     "renameTitle": "Rename artifact",

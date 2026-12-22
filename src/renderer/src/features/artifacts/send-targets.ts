@@ -9,12 +9,19 @@ import type { VersionSummary } from '@shared/artifacts'
 import type { UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import {
+  artifactReference,
+  attachArtifactToDraft,
+  hydrateDraftArtifactAttachments,
+  type AttachedArtifact,
+} from '@renderer/features/session/composer/artifact-attachments'
+import {
   flushDraft,
   newSessionDraftId,
   readDraft,
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
 import { newSessionPaneDraft } from '@renderer/features/split/new-session-project'
+import { basename } from '@renderer/lib/format'
 import { botKey, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -93,11 +100,11 @@ function isNoProjectFolder(folder: string): boolean {
 }
 
 /**
- * Opens New session where `folder` belongs, with `text` added to the draft it shows: in its Bot,
+ * Opens New session where `folder` belongs, once `fill` added to the draft it shows: in its Bot,
  * with No project in that scratch folder, or in its project, which is listed again when it was
  * archived or removed. A session only reaches the artifacts of its own folder.
  */
-async function draftInNewSession(folder: string, text: string): Promise<void> {
+async function draftInNewSession(folder: string, fill: (draft: string) => void): Promise<void> {
   const botId = botOfFolder(folder)
   let draftKey: string
   let open: () => void
@@ -121,11 +128,33 @@ async function draftInNewSession(folder: string, text: string): Promise<void> {
     )
     open = () => openNewSession(path, null)
   }
-  const draft = readDraft(draftKey)
-  writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
-  flushDraft(draftKey)
+  fill(draftKey)
   open()
   emitAppEvent({ kind: 'draft-written', draft: draftKey })
+}
+
+/** Opens New session where the artifact is, with the artifact attached to its message. */
+export function editInNewSession(folder: string, artifact: AttachedArtifact): Promise<void> {
+  return draftInNewSession(folder, (draft) => {
+    // A draft not opened yet may have attachments saved, which attaching would replace.
+    hydrateDraftArtifactAttachments(draft)
+    attachArtifactToDraft(draft, artifact)
+  })
+}
+
+/** What Copy reference copies: the artifact and the project, or the Bot's space, it is in. */
+export function referenceText(
+  artifact: { id: string; title: string },
+  folder: string,
+  scratch: boolean,
+): string {
+  const botId = botOfFolder(folder)
+  if (botId) {
+    return artifactReference(artifact, `Bot: ${useBotsStore.getState().byId[botId]!.name}`)
+  }
+  if (scratch) return artifactReference(artifact, 'No project')
+  const project = findProjectForPath(useProjectsStore.getState().projects, folder)
+  return artifactReference(artifact, `project: ${project?.name ?? basename(folder)}`)
 }
 
 /** Sends a message to a session, or drafts it in New session when the target is a new one. */
@@ -137,7 +166,11 @@ export async function sendToSession(
   options?: { requestId?: string },
 ): Promise<'sent' | 'drafted'> {
   if (target === NEW_SESSION) {
-    await draftInNewSession(project, text)
+    await draftInNewSession(project, (key) => {
+      const draft = readDraft(key)
+      writeDraft(key, draft.trim() ? `${draft}\n\n${text}` : text)
+      flushDraft(key)
+    })
     return 'drafted'
   }
   await host('sessions.queue', {
