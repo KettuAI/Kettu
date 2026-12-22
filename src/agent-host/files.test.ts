@@ -39,7 +39,9 @@ import {
   type RunSystemCommand,
 } from './files'
 import { createExec, type Exec } from './git/exec'
+import { encodeAs } from './testing/encode'
 import { tempFolder } from './testing/temp'
+import { NO_CHOICE } from './text-encoding/decode'
 
 const noGit: Exec = async () => ({
   code: null,
@@ -3503,5 +3505,55 @@ describe('FilesService move rollback, long-name copy, and long-name atomic write
 
     const entries = await readdir(root)
     expect(entries.some((name) => name.includes('.kettu-tmp'))).toBe(false)
+  })
+})
+
+describe('files.read text encodings (#6679)', () => {
+  const text = '// 初始化数据库连接，失败时返回错误\n'
+
+  it('shows a legacy file as text that cannot be saved, for a preview alone', async () => {
+    const { files, root } = await setup()
+    const bytes = encodeAs(text, 'gb18030')
+    await writeFile(path.join(root, 'a.cs'), bytes)
+    const asked: string[] = []
+    const shown = await files.read(root, 'a.cs', false, false, async (file) => {
+      asked.push(file)
+      return NO_CHOICE
+    })
+    expect(shown).toMatchObject({
+      kind: 'text',
+      text,
+      size: bytes.length,
+      editable: false,
+      encoding: { used: 'gb18030', chosen: null },
+    })
+    expect(asked).toEqual([path.join(root, 'a.cs')])
+    // What an agent reads goes on as before.
+    expect(await files.read(root, 'a.cs', true)).toMatchObject({
+      text: bytes.toString('utf8'),
+      editable: false,
+    })
+    expect(await files.read(root, 'a.cs', true)).not.toHaveProperty('encoding')
+    expect(await readFile(path.join(root, 'a.cs'))).toEqual(bytes)
+  })
+
+  it('makes a UTF-8 file read-only while another encoding is chosen for it', async () => {
+    const { files, root } = await setup()
+    await writeFile(path.join(root, 'a.txt'), text)
+    const read = (file: 'big5' | 'utf-8' | null) =>
+      files.read(root, 'a.txt', false, false, async () => ({ file, project: null }))
+    expect(await read(null)).toMatchObject({ text, editable: true })
+    expect(await read('utf-8')).toMatchObject({ text, editable: true })
+    expect(await read('big5')).toMatchObject({ editable: false, encoding: { used: 'big5' } })
+  })
+
+  it('keeps binary files binary', async () => {
+    const { files, root } = await setup()
+    await writeFile(path.join(root, 'a.bin'), Buffer.from([0xd6, 0xd0, 0, 1]))
+    const shown = await files.read(root, 'a.bin', false, false, async () => ({
+      file: 'gb18030',
+      project: 'gb18030',
+    }))
+    expect(shown).toMatchObject({ kind: 'binary', size: 4 })
   })
 })
