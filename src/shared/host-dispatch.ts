@@ -436,6 +436,12 @@ export interface HostBridgeTarget {
   } | null
 }
 
+/** Which computer a call goes to, without what runs there, so none has to be asked to name one. */
+export type HostBridgeRef = Pick<
+  HostBridgeTarget,
+  'hostId' | 'name' | 'platform' | 'online' | 'self'
+>
+
 /** A remote host's agent with its cached options, for cross-host list_agents and start_session. */
 export interface RemoteAgentCatalogEntry {
   id: AgentId
@@ -743,7 +749,8 @@ export interface HostBridgeCreateSessionParams {
 
 /** A cross-host bridge call from the agent host to main or the daemon. */
 export type HostBridgeCall =
-  | { kind: 'list_targets' }
+  /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
+  | { kind: 'list_targets'; hostsOnly?: true }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
   | { kind: 'inspect_session'; hostId: string; sessionId: string }

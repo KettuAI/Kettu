@@ -22,6 +22,7 @@ import {
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
+import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
 
 /** 将 AgentStatus 映射为统一跨机目标视图里的可用状态。 */
 function bridgeAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
@@ -116,6 +117,31 @@ function settleWithinTimeout<T extends readonly unknown[]>(
   })
 }
 
+function pairedHosts(hosts: readonly HostStatus[]): HostStatus[] {
+  return hosts.filter(
+    (host) =>
+      !host.removed &&
+      !(
+        host.connection.state === 'stopped' &&
+        (host.connection.reason === 'removed' || host.connection.reason === 'other_account')
+      ),
+  )
+}
+
+/** A paired host as a target with nothing known of what runs there. */
+function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
+  return {
+    hostId: host.id,
+    name: hostDisplayName(host),
+    platform: host.platform,
+    online,
+    self: false,
+    projects: [],
+    agents: [],
+    load: null,
+  }
+}
+
 /** 构造所有已配对远程主机的统一目标快照（已配对主机默认透明列出项目与 Agent）。 */
 export async function listBridgeTargets(params: {
   hosts: readonly HostStatus[]
@@ -130,35 +156,22 @@ export async function listBridgeTargets(params: {
     callHost,
     perHostTimeoutMs = REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
   } = params
-  const known = hosts.filter(
-    (host) =>
-      !host.removed &&
-      !(
-        host.connection.state === 'stopped' &&
-        (host.connection.reason === 'removed' || host.connection.reason === 'other_account')
-      ),
-  )
   return Promise.all(
-    known.map(async (host): Promise<HostBridgeTarget> => {
+    pairedHosts(hosts).map(async (host): Promise<HostBridgeTarget> => {
       const online = openHostIds.has(host.id)
-      if (!online) {
-        return {
-          hostId: host.id,
-          name: hostDisplayName(host),
-          platform: host.platform,
-          online: false,
-          self: false,
-          projects: [],
-          agents: [],
-          load: null,
-        }
-      }
+      if (!online) return bareTarget(host, false)
       const startedAt = Date.now()
       const [projRes, agentRes, sessRes] = await settleWithinTimeout(
         [
           () => callHost(host.id, 'projects.list', undefined) as Promise<Project[]>,
           () => callHost(host.id, 'agents.list', undefined) as Promise<AgentStatus[]>,
-          () => callHost(host.id, 'sessions.list', {}) as Promise<SessionSummary[]>,
+          () =>
+            callHost(
+              host.id,
+              'sessions.list',
+              // Only the running ones are counted, and the archived ones are most of a long list.
+              remoteHostSupportsArchivedSessionsLazy(host) ? { excludeArchived: true } : {},
+            ) as Promise<SessionSummary[]>,
         ] as const,
         perHostTimeoutMs,
       )
@@ -166,18 +179,7 @@ export async function listBridgeTargets(params: {
         projRes.status === 'fulfilled' ||
         agentRes.status === 'fulfilled' ||
         sessRes.status === 'fulfilled'
-      if (!anyProbeSucceeded) {
-        return {
-          hostId: host.id,
-          name: hostDisplayName(host),
-          platform: host.platform,
-          online: false,
-          self: false,
-          projects: [],
-          agents: [],
-          load: null,
-        }
-      }
+      if (!anyProbeSucceeded) return bareTarget(host, false)
       const rawProjects =
         projRes.status === 'fulfilled' && Array.isArray(projRes.value)
           ? projRes.value.filter((project) => !project.missing && !project.archivedAt)
@@ -342,6 +344,10 @@ export async function handleHostBridgeCall(params: {
     perHostTimeoutMs,
   } = params
   if (call.kind === 'list_targets') {
+    if (call.hostsOnly) {
+      const named = pairedHosts(hosts).map((host) => bareTarget(host, openHostIds.has(host.id)))
+      return { ok: true, data: named }
+    }
     const targets = await listBridgeTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
     return { ok: true, data: targets }
   }

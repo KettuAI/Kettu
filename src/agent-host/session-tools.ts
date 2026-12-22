@@ -34,6 +34,7 @@ import {
   resolveToolAgentStatus,
   summarizeReportPendingWork,
   type AgentToolProviderReadiness,
+  type HostBridgeRef,
   type HostBridgeTarget,
   type HostTargetProject,
   type RemoteAgentCatalogEntry,
@@ -2729,7 +2730,7 @@ export class SessionTools {
 
   private assertStartNotCoolingDown(
     key: string,
-    target: { agentName: string; host?: HostBridgeTarget },
+    target: { agentName: string; host?: HostBridgeRef },
   ): void {
     const record = this.startFailures.get(key)
     if (!record) return
@@ -2994,12 +2995,27 @@ export class SessionTools {
     }
   }
 
-  /** Resolves the optional host argument: null for the local host, else a paired host. */
+  /**
+   * Resolves the optional host argument: null for the local host, else a paired host. Only with
+   * `detailed` is every computer asked for its projects and agents.
+   */
+  private resolveRemoteHost(
+    host: string | null | undefined,
+    requireOnline?: boolean,
+    caller?: Caller,
+  ): Promise<HostBridgeRef | null>
+  private resolveRemoteHost(
+    host: string | null | undefined,
+    requireOnline: boolean,
+    caller: Caller,
+    detailed: true,
+  ): Promise<HostBridgeTarget | null>
   private async resolveRemoteHost(
     host: string | null | undefined,
     requireOnline = true,
     caller?: Caller,
-  ): Promise<HostBridgeTarget | null> {
+    detailed = false,
+  ): Promise<HostBridgeRef | null> {
     if (host === undefined || host === null) return null
     const clean = host.trim()
     const lower = clean.toLowerCase()
@@ -3010,9 +3026,11 @@ export class SessionTools {
         'Cross-host dispatch is not available on this host.',
       )
     }
-    let resolved: HostBridgeTarget
+    let resolved: HostBridgeRef | HostBridgeTarget
     try {
-      resolved = await this.deps.dispatcher.resolveHost(host)
+      resolved = detailed
+        ? await this.deps.dispatcher.resolveTarget(host)
+        : await this.deps.dispatcher.resolveHost(host)
     } catch (error) {
       // If the host bridge timed out on a cold dispatcher cache for a Bot caller, fall back to
       // BotManager's target list (which preserves known paired hosts on discovery timeout).
@@ -3145,7 +3163,7 @@ export class SessionTools {
    */
   private async resolveRemoteByAcpSessionId(
     caller: Caller,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     acpSessionId: string,
   ): Promise<string | null> {
     if (!remoteHost.hostId || !this.deps.dispatcher?.listRemoteSessions) return null
@@ -3178,7 +3196,7 @@ export class SessionTools {
   /** Resolves an external MCP remote target (including `acpSessionId` fallback) and enforces ownership. */
   private async resolveRemoteExternalTarget(
     caller: Caller,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     targetId: string,
     action: string,
   ): Promise<string> {
@@ -3205,7 +3223,7 @@ export class SessionTools {
    */
   private async withRemoteNotFoundFallback<T>(
     caller: Caller,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     targetId: string,
     fn: (resolvedId: string) => Promise<T>,
   ): Promise<{ id: string; value: T }> {
@@ -3234,7 +3252,7 @@ export class SessionTools {
 
   /** A remote session as a Bot's checks see it, with its mode. */
   private async inspectForBot(
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     targetId: string,
     caller: Caller,
   ): Promise<{ session: ToolSession; mode: ToolMode | null }> {
@@ -3263,7 +3281,7 @@ export class SessionTools {
     caller: Caller,
     botId: string,
     session: ToolSession,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
   ): boolean {
     const ownerDirect = this.isOwnerDirectBot(caller)
     const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id), {
@@ -3279,7 +3297,7 @@ export class SessionTools {
   private botLevelFor(
     caller: Caller,
     session: ToolSession,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
   ): BotGrantLevel | null {
     return (
       this.deps.botUserSessionLevel?.(caller.sessionId, {
@@ -3299,7 +3317,7 @@ export class SessionTools {
     caller: Caller,
     botId: string,
     session: ToolSession,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
     action: 'read' | 'send' | 'manage',
     wanted: BotGrantLevel = 'read',
   ): Promise<BotGrantLevel | null> {
@@ -3570,7 +3588,7 @@ export class SessionTools {
 
   private async listRemoteAgents(
     caller: Caller,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     only: AgentId | undefined,
   ): Promise<CallToolResult> {
     let catalog: Awaited<ReturnType<SessionDispatcher['listRemoteAgents']>>
@@ -3935,7 +3953,8 @@ export class SessionTools {
       let resolvedProject: string | undefined
       if (projectFilter && projectFilter !== '*' && projectFilter.toLowerCase() !== 'all') {
         try {
-          const matched = this.deps.dispatcher!.resolveProject(remoteHost, projectFilter, null)
+          const target = await this.deps.dispatcher!.resolveTarget(remoteHost.hostId)
+          const matched = this.deps.dispatcher!.resolveProject(target, projectFilter, null)
           resolvedProject = matched.path ?? undefined
         } catch (error) {
           mapHostError(error)
@@ -3980,8 +3999,7 @@ export class SessionTools {
       let targetPath = projectFilter
       if (this.deps.dispatcher) {
         try {
-          const targets = await this.deps.dispatcher.listTargets()
-          const local = targets[0]!
+          const local = await this.deps.dispatcher.localTarget()
           const matched = this.deps.dispatcher.resolveProject(local, projectFilter, caller.project)
           if (matched.path) targetPath = matched.path
         } catch (error) {
@@ -4482,7 +4500,7 @@ export class SessionTools {
     ownerId: string,
     replaces: readonly string[] | undefined,
     newSessionId: string | null,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
   ): Promise<{
     archived: Array<{ id: string; title: string }>
     skipped: Array<{ id: string; title?: string; reason: string }>
@@ -4936,7 +4954,7 @@ export class SessionTools {
 
   /** 探测已配对远端目标会话的精简视图（用于权限与归档态判断）。 */
   private async inspectRemoteSessionInfo(
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     targetId: string,
     ownerId: string,
   ): Promise<ToolSession> {
@@ -5325,6 +5343,7 @@ export class SessionTools {
       hostArg(o),
       botMainId === null && botFolderId === null,
       caller,
+      true,
     )
     // Work in the Bot's own folder goes to a project through the same path as the main chat;
     // a Bot workspace Routine always routes through botDispatch so Bot grants and limits apply.
@@ -5462,8 +5481,7 @@ export class SessionTools {
           targetProjectPath = null
         } else if (this.deps.dispatcher) {
           try {
-            const targets = await this.deps.dispatcher.listTargets()
-            const local = targets[0]!
+            const local = await this.deps.dispatcher.localTarget()
             const resolved = this.deps.dispatcher.resolveProject(
               local,
               projectParam,
@@ -5748,8 +5766,7 @@ export class SessionTools {
     if (params.remoteHost) {
       targetHost = params.remoteHost
     } else if (this.deps.dispatcher) {
-      const targets = await this.deps.dispatcher.listTargets()
-      targetHost = targets[0]!
+      targetHost = await this.deps.dispatcher.localTarget()
     } else {
       throw new SessionToolError('not_allowed', 'Target discovery is unavailable.')
     }
@@ -7099,7 +7116,7 @@ export class SessionTools {
     caller: Caller,
     ownerId: string,
     botId: string | null,
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     params: {
       rawTargetId: string
       askedAgent?: AgentId
@@ -7479,7 +7496,7 @@ export class SessionTools {
   private async requestUpgradeForNarrowBotGrant(
     caller: Caller,
     session: ToolSession,
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
     currentLevel: BotGrantLevel,
     wantedLevel: BotGrantLevel,
   ): Promise<BotGrantLevel> {

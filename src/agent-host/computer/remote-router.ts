@@ -14,7 +14,7 @@ import {
   type RemoteComputerControlAction,
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
-import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
+import type { HostBridgeAnswer, HostBridgeCall, HostBridgeRef } from '@shared/host-dispatch'
 import type { ComputerUseView } from '@shared/thread'
 import type { LogFn } from '../storage'
 import type { ComputerUse } from './service'
@@ -24,7 +24,7 @@ export interface ComputerToolsRouterDeps {
   local: ComputerUse | null
   /** Whether Computer use is currently enabled in host settings (defaults to local service state). */
   enabled?(): boolean
-  resolveHost(hostRef: string): Promise<HostBridgeTarget>
+  resolveHost(hostRef: string): Promise<HostBridgeRef>
   bridge(call: HostBridgeCall): Promise<HostBridgeAnswer>
   localHostName(): string
   /** Same local turn-refusal policy (e.g. untrusted isolated Bot sessions cannot pivot remotely). */
@@ -133,7 +133,7 @@ export class ComputerToolsRouter {
     const refusal = this.deps.turnRefusal(sessionId)
     if (refusal) return failure('unavailable', refusal)
 
-    let target: HostBridgeTarget
+    let target: HostBridgeRef
     try {
       target = await this.deps.resolveHost(hostRef)
     } catch (error) {
