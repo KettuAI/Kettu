@@ -56,7 +56,7 @@ import { badgeInUse } from './row-badges'
 import { RowToolTooltip } from './row-tool-tooltip'
 import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
 import { opens } from '@renderer/features/theme-components/active'
-import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { drawnKey, useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
@@ -587,6 +587,7 @@ export const TaskRow = memo(function TaskRow({
               }}
             >
               <HoverCard
+                key={drawnKey(drawn ?? button)}
                 open={cardOpen && !sortState.dragging}
                 onOpenChange={(open) =>
                   setCardOpen(open && !sortState.dragging && !badgeInUse(row.current))

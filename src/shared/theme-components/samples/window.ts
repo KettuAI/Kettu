@@ -3,6 +3,7 @@ import type { ComponentData } from '../catalog'
 export const WINDOW_SAMPLES: {
   'window.activity': ComponentData<'window.activity'>
   'window.actions': ComponentData<'window.actions'>
+  'window.chip': ComponentData<'window.chip'>
   'panel.launcher': ComponentData<'panel.launcher'>
   'panel.tab': ComponentData<'panel.tab'>
   'search.result': ComponentData<'search.result'>
@@ -23,6 +24,15 @@ export const WINDOW_SAMPLES: {
     pressed: false,
     disabled: false,
     mark: 'needs',
+  },
+  'window.chip': {
+    id: 'plan',
+    label: 'Step 2 of 5: Write the tests',
+    text: 'Write the tests',
+    count: '1/5',
+    tone: 'running',
+    pressed: false,
+    room: 'wide',
   },
   'panel.launcher': {
     id: 'terminal',

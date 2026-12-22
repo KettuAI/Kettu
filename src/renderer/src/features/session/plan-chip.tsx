@@ -31,6 +31,7 @@ import {
 } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
+import { useHeaderChip, type HeaderChip } from './header-chip'
 import { stepTime } from './plan-times'
 import { familyMemberStatus, type FamilyMemberStatus } from './session-family-model'
 import {
@@ -253,6 +254,7 @@ function Chip({
   tone: Tone
 }) {
   const { t } = useTranslation('session')
+  const draw = useHeaderChip()
   const reduceMotion = useReducedMotion()
   const noHover = useNoHover()
   const phone = usePhoneWindow()
@@ -273,9 +275,13 @@ function Chip({
     ? t('planChip.label', { step, total, content: text })
     : t('planChip.labelDone', { total })
 
+  const count = t('planChip.count', { step: done, total })
+  const look: HeaderChip = { id: 'plan', label, tone, text: text ?? undefined, count }
+  const ring = <PlanRing items={items} />
+
   const triggerBody = (
     <>
-      <PlanRing items={items} />
+      {ring}
       {text && (
         // The step's text hides once the bar enters compact tiers, leaving the ring and count.
         <span className="ks-chip__text ks-plan-chip__text">
@@ -294,7 +300,7 @@ function Chip({
         </span>
       )}
       <span aria-hidden className="ks-chip__dim ks-plan-chip__count tabular">
-        {t('planChip.count', { step: done, total })}
+        {count}
       </span>
     </>
   )
@@ -316,7 +322,7 @@ function Chip({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           aria-label={label}
-          render={<button type="button" />}
+          render={draw(<button type="button" />, look, ring)}
           className="ks-chip ks-plan-chip"
           data-tone={tone}
         >
@@ -341,14 +347,16 @@ function Chip({
         delay={200}
         closeDelay={200}
         aria-label={label}
-        render={
+        render={draw(
           <button
             type="button"
             onClick={() => {
               if (!open) setOpen(true)
             }}
-          />
-        }
+          />,
+          look,
+          ring,
+        )}
         className="ks-chip ks-plan-chip"
         data-tone={tone}
       >

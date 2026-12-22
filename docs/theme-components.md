@@ -1400,6 +1400,41 @@ To start from:
 <i class="mark" k-if="mark" data-mark="{mark}"></i>
 ```
 
+### `window.chip`
+
+One chip of a session's top bar: its plan, sub-agents, pull request, branches, who else has it open, its folders, its team of agents, and `+2` for those without room. What opens from it, its tooltip and its card stay as they are. Which ones fit is decided by Kettu from the size its own have.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `plan`, `family`, `pr`, `branches`, `viewers`, `workspace`, `swarm`, or `more` for the rest |
+| `label` | text | What it says in full |
+| `text` | text | What Kettu writes out, such as the step of the plan (may be missing) |
+| `count` | text | Its count, short: `3`, `2/5`, `#120` or `+2` (may be missing) |
+| `tone` | text | `running`, `waiting`, `error`, `background`, `needs`, `done`, `warning` or `locked`; the state of a pull request, such as `open`; or how the plan stands (may be missing) |
+| `pressed` | flag | Whether what it opens shows |
+| `room` | text | How much room the bar has: `wide`, `mid`, `narrow` or `xs` |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon, with the dot of what sub-agents do; the ring of its steps for `plan`; none for `more` |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" data-id="{id}" data-tone="{tone}" />
+<span
+  class="words"
+  data-id="{id}"
+  data-tone="{tone}"
+  data-room="{room}"
+  k-if="text && (id != 'plan' || (room != 'narrow' && room != 'xs'))"
+  >{text}</span
+>
+<span class="count" data-id="{id}" k-if="count && (id != 'plan' || room != 'xs')" aria-hidden="true"
+  >{count}</span
+>
+```
+
 ### `panel.launcher`
 
 One row of the side panel's list of what it can show: the kinds of tab, the session's artifacts and the panes of plugins. The keys that pick a row stay as they are.

@@ -1,6 +1,7 @@
 import { ViewIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useHeaderChip } from './header-chip'
 import { useSessionViewers, type SessionViewersState } from './use-session-viewers'
 
 /**
@@ -18,17 +19,22 @@ export function ViewersChip({
 }) {
   const ownState = useSessionViewers(sessionId, projectPath)
   const state = providedState !== undefined ? providedState : ownState
+  const chip = useHeaderChip()
   if (!state) return null
   return (
     <Tooltip>
       <TooltipTrigger
-        render={
+        render={chip(
           <span
             role="img"
             aria-label={state.allLabel}
             className="ks-chip ks-viewers-chip app-region-no-drag"
-          />
-        }
+          />,
+          { id: 'viewers', label: state.allLabel, count: String(state.names.length) },
+          (size = 13) => (
+            <HugeiconsIcon icon={ViewIcon} strokeWidth={1.9} aria-hidden size={size} />
+          ),
+        )}
       >
         <HugeiconsIcon
           icon={ViewIcon}

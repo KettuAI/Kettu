@@ -33,6 +33,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
+import { drawnKey } from '@renderer/features/theme-components/hooks'
 import {
   activityButtonTone,
   activitySummaryText,
@@ -91,7 +92,12 @@ export function ToolbarButtonShell({
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip disabled={tooltipDisabled} open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
+      <Tooltip
+        key={drawnKey(button)}
+        disabled={tooltipDisabled}
+        open={tipOpen && !menuOpen}
+        onOpenChange={setTipOpen}
+      >
         <TooltipTrigger {...drawn} render={<ContextMenuTrigger render={button} />}>
           {children}
         </TooltipTrigger>

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowLeft01Icon, ArrowRight01Icon, Clock01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { drawnKey } from '@renderer/features/theme-components/hooks'
 import {
   back,
   forward,
@@ -61,6 +62,37 @@ function HistoryButton({ direction }: { direction: Direction }) {
   const draw = useWindowAction()
   const release = () => clearTimeout(hold.current)
   useEffect(() => () => clearTimeout(hold.current), [])
+  const { button } = draw(
+    <button
+      type="button"
+      aria-label={label}
+      disabled={!enabled}
+      data-history={direction}
+      className={TITLE_BUTTON}
+      onPointerDown={(event) => {
+        held.current = menu
+        if (event.button !== 0 || menu) return
+        hold.current = setTimeout(() => {
+          held.current = true
+          setMenu(true)
+        }, HOLD_MS)
+      }}
+      onPointerUp={release}
+      onPointerLeave={release}
+      onClick={() => {
+        if (held.current) held.current = false
+        else if (direction === 'back') back()
+        else forward()
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        release()
+        setMenu(true)
+      }}
+    />,
+    { id: direction, place: 'left', label, disabled: !enabled },
+    (size = 19) => <Icon icon={glyph} size={size} stroke={1.6} />,
+  )
   return (
     <DropdownMenu
       open={menu}
@@ -70,47 +102,8 @@ function HistoryButton({ direction }: { direction: Direction }) {
         if (!open || details.reason !== 'trigger-press') setMenu(open)
       }}
     >
-      <Tooltip open={tip && !menu} onOpenChange={setTip}>
-        <TooltipTrigger
-          render={
-            <DropdownMenuTrigger
-              id={id}
-              render={
-                draw(
-                  <button
-                    type="button"
-                    aria-label={label}
-                    disabled={!enabled}
-                    data-history={direction}
-                    className={TITLE_BUTTON}
-                    onPointerDown={(event) => {
-                      held.current = menu
-                      if (event.button !== 0 || menu) return
-                      hold.current = setTimeout(() => {
-                        held.current = true
-                        setMenu(true)
-                      }, HOLD_MS)
-                    }}
-                    onPointerUp={release}
-                    onPointerLeave={release}
-                    onClick={() => {
-                      if (held.current) held.current = false
-                      else if (direction === 'back') back()
-                      else forward()
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault()
-                      release()
-                      setMenu(true)
-                    }}
-                  />,
-                  { id: direction, place: 'left', label, disabled: !enabled },
-                  (size = 19) => <Icon icon={glyph} size={size} stroke={1.6} />,
-                ).button
-              }
-            />
-          }
-        >
+      <Tooltip key={drawnKey(button)} open={tip && !menu} onOpenChange={setTip}>
+        <TooltipTrigger render={<DropdownMenuTrigger id={id} render={button} />}>
           {/* 尖括号在 24×24 网格内仅占 50% 高度，放大至 19px 并按比例收细描边至 1.6 以与同排 16px 图标等重。 */}
           <Icon icon={glyph} size={19} stroke={1.6} />
         </TooltipTrigger>
