@@ -16,7 +16,8 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { UserContent } from '@shared/thread'
 import { HostError, notFound } from '../errors'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
-import { BotManager, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotSessionBridge } from './manager-deps'
 
 function makeHostSettings(): HostSettings {
   return {

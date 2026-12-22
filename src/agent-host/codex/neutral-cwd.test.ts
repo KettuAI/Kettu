@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CODEX } from '../agents/codex'
 import * as agentProcess from '../agent-process'
-import { processLauncher } from '../agents'
+import { processLauncher } from '../agent-manager/deps'
 import { neutralCodexCwd, resetNeutralCodexCwdCache } from './neutral-cwd'
 
 describe('neutralCodexCwd (#5540)', () => {

@@ -530,7 +530,8 @@ import {
   type Attachments,
 } from './attachments'
 import type { ExitInfo } from './agent-process'
-import { agentError, type AgentRuntime } from './agents'
+import { agentError } from './agents'
+import type { AgentRuntime } from './agent-manager/deps'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
   agyModelOptionOf,
@@ -672,19 +673,17 @@ import {
   type SessionEndedFailure,
   type SessionFailureReason,
 } from '@shared/session-failure'
-import {
-  combineReportTexts,
-  crossHostReportText,
-  reportText,
-  toolAgentStatus,
-  type StoppedSessionRef,
-  type ToolChoices,
-  type ToolDelivery,
-  type ToolMode,
-  type ToolSession,
-  type ToolStopResult,
-  type ToolSwitchAgentParams,
-} from './session-tools'
+import { combineReportTexts, crossHostReportText, reportText } from './session-tools/reports'
+import { toolAgentStatus } from './session-tools/status'
+import type {
+  StoppedSessionRef,
+  ToolChoices,
+  ToolDelivery,
+  ToolMode,
+  ToolSession,
+  ToolStopResult,
+  ToolSwitchAgentParams,
+} from './session-tools/types'
 import { classifySessionFailure } from './session-failure'
 import {
   defaultMode,

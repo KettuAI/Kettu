@@ -168,15 +168,14 @@ import {
 } from '../ssh/tools'
 import type { LogFn } from '../storage'
 import { CliAgentsService, type CliSessionEvent } from '../cli-agents'
+import { SessionTools } from '../session-tools'
 import {
-  SessionTools,
   isSessionToolName,
   SESSION_TOOLS,
   sessionRoleRestrictionNote,
   sessionToolsForRole,
-  type SessionToolsDeps,
-  type ToolSessionOrigin,
-} from '../session-tools'
+} from '../session-tools/schema'
+import type { SessionToolsDeps, ToolSessionOrigin } from '../session-tools/types'
 import {
   BrowserTools,
   BROWSER_ASKING_TOOLS,

@@ -20,12 +20,7 @@ import {
 } from '@shared/device-agent'
 import { projectScriptCommandProblem } from '@shared/project-scripts'
 import type { ProtocolBridgeStatus } from '@shared/protocol-bridge'
-import {
-  replyRunNotice,
-  type TerminalCall,
-  type TerminalCallAnswer,
-  type TerminalCallErrorCode,
-} from '@shared/terminal-agent'
+import { replyRunNotice, type TerminalCall, type TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
@@ -35,7 +30,7 @@ import type nodeNet from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import type tls from 'node:tls'
-import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
 import {
   hasActiveBackgroundWork,
@@ -50,7 +45,6 @@ import {
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
 import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
-import type { PinnedMigrator } from '@shared/migration-contract'
 import {
   carryOf,
   servedInProject,
@@ -135,7 +129,6 @@ import type {
   HostThemeSummary,
   HostToMain,
   MainToHost,
-  NodeRuntime,
   ReportBuildResult,
   SettingFacts,
   SettingsCall,
@@ -153,13 +146,12 @@ import {
   type RemoteComputerCallResult,
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
-import type { Platform } from '@shared/platform'
 import { isNonLimitTurnError, limitsForModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
-import type { FromPort, PortErrorCode } from '@shared/port-rpc'
+import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
-import type { MemoryBackendId, MemorySource } from '@shared/memory'
+import type { MemoryBackendId } from '@shared/memory'
 import type { MemoryProvidersConfig } from '@shared/plugin-memory'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
@@ -182,16 +174,13 @@ import {
   type MarketCallAnswer,
   type MarketResults,
 } from '@shared/market-publish'
-import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import type {
   AgentId,
-  DigestedThreadEntry,
   FormValues,
   FromDevice,
   FromKettuEvent,
   FromSession,
   QuestionAnswer,
-  ThreadEntry,
   UserContent,
 } from '@shared/thread'
 import { TranslationRuns } from '@shared/thought-auto-translate'
@@ -207,7 +196,7 @@ import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-option
 import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
-import { toolAgentStatus } from './session-tools'
+import { toolAgentStatus } from './session-tools/status'
 import { FULL_ACCESS_RANK, isRanked, unrankedModeAllowed, type ModeRank } from './started-mode'
 import { workflowPermissionRank } from '@shared/permission-modes'
 import {
@@ -266,13 +255,8 @@ import { registerContentCapability } from './artifacts/types/capability'
 import { ExportError, exportVersion } from './artifacts/types/export'
 import { ArtifactTypes } from './artifacts/types/registry'
 import { upgradeContent } from './artifacts/types/writes'
-import {
-  AgentManager,
-  processLauncher,
-  type AgentLauncher,
-  type AgentManagerDeps,
-  type AgentTimings,
-} from './agents'
+import { AgentManager } from './agents'
+import { processLauncher } from './agent-manager/deps'
 import { buildCatalog, configFolders, type AgentDefinition } from './catalog'
 import { MAIN_BROWSER_SOURCE, SessionBrowserTabs } from './browser-tabs'
 import {
@@ -319,7 +303,6 @@ import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
 import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
-import { MemoryError, type MemoryErrorCode } from './memory/errors'
 import { MemoryService } from './memory/service'
 import { isMemoryToolName } from './memory/tools'
 import { catalogFile, MarketCatalogService } from './marketplace/catalog'
@@ -406,7 +389,7 @@ import {
 import { parseMcpPaste } from './marketplace/mcp-paste'
 import { importedServer, type ConfiguredMcp, type McpConfigFile } from './marketplace/mcp-config'
 import { findCommand, isExecutableFile, type Env } from './find-command'
-import type { GitServiceApi, GitServiceDeps } from './git/api'
+import type { GitServiceApi } from './git/api'
 import { createExec, type ExecRunner } from './git/exec'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
@@ -442,7 +425,7 @@ import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
 import { PreparedRecords, preparedFile, settingsTargets } from './prepared'
-import { processControl, type ProcessControl } from './process-tree'
+import { processControl } from './process-tree'
 import { ProjectHooksAnswers } from './project-hooks'
 import {
   codexDiscovery,
@@ -463,12 +446,8 @@ import {
 import { ProjectMcpAnswers } from './project-mcp'
 import { Projects } from './projects'
 import { stopAgyWorker } from './acp/agy-worker-client'
-import { claudeOutside, type OutsideReader } from './outside-sessions'
-import {
-  claudeCacheTtl,
-  createClaudeTranscriptPathCache,
-  type CacheTtlReader,
-} from './prompt-cache'
+import { claudeOutside } from './outside-sessions'
+import { claudeCacheTtl, createClaudeTranscriptPathCache } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
 import { ProxyHealthMonitor } from './proxy-health'
 import { QUIT_LIMITS, runQuitStage, type QuitStep } from './quit'
@@ -484,14 +463,14 @@ import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
-import { PortHub, type Handlers, type RequestContext } from './rpc'
+import { PortHub, type Handlers } from './rpc'
 import {
   Attachments,
   materializeStepAttachment,
   readMaterializedAttachmentText,
   toArrayBuffer,
 } from './attachments'
-import { RoutinesManager, type RoutineTimings } from './routines/manager'
+import { RoutinesManager } from './routines/manager'
 import { AutoFixService } from './autofix/service'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
@@ -519,7 +498,6 @@ import {
 } from './workflow/completion-report'
 import { deliveryOf } from './workflow/views'
 import type { RoutineSessionHooksRef } from './routines/hooks'
-import type { RoutineClock } from './routines/scheduler'
 import { ScratchFolders } from './scratch'
 import { createWorktreeGit } from './worktrees/git'
 import { WorktreeManager } from './worktrees/manager'
@@ -528,7 +506,7 @@ import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager } from './sessions'
-import type { SessionMcp, SessionTimings } from './sessions/deps'
+import type { SessionMcp } from './sessions/deps'
 import {
   canonicalizeConfigDir,
   primaryConfigDirFor,
@@ -541,7 +519,7 @@ import type {
   RegisterImportConfigDirParams,
   RegisterImportConfigDirResult,
 } from '@shared/agent-host'
-import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
+import { EnvironmentService } from './shell-env'
 import { hasUsableBoundProvider, type AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
 import { mergeProviderToolOptions } from './providers/tool-options'
@@ -550,7 +528,6 @@ import {
   ProtocolBridgeSupervisor,
   protocolBridgeReason,
   type ProtocolBridgeAnswer,
-  type SpawnBridgeHelper,
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { AgentProviderManager } from './providers/manager'
@@ -583,17 +560,14 @@ import {
   type LogFn,
 } from './storage'
 import { GitHubStar, gitHubStarFile } from './github-star'
-import { digestEntries } from './threads/digest'
-import type { ImageMode } from './threads/model'
-import { ThreadStore, type ThreadWorkerFactory } from './threads/store'
-import { UsageManager, type UsageTimings } from './usage/manager'
+import { ThreadStore } from './threads/store'
+import { UsageManager } from './usage/manager'
 import { recordHidden } from './usage/record'
-import type { LogReader } from './usage/model'
 import { consumeUpdateResume } from './update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
 import { LOG_READERS } from './usage/readers'
 import { AGY_EXTRA_HOMES_ENV } from './usage/readers/antigravity'
-import { UsageStore, type UsageWorkerFactory } from './usage/store'
+import { UsageStore } from './usage/store'
 import { createValidators } from './validate'
 import { backupKey, providerTerminalBackupsFile, SealedConfigBackups } from './config-backup'
 import {
@@ -629,291 +603,35 @@ import {
   type McpTerminalApp,
   type McpTerminalTarget,
 } from '@shared/mcp-terminal'
-
-// The agent menu reads a running agent's options again once they are older than this.
-const OPTIONS_FRESH_MS = 5 * 60_000
-/** How long a used-up window's notice waits for the turn it stopped to fail. */
-const LIMIT_MERGE_MS = 2_000
-/** A turn that failed this long before its window was used up counts as stopped by it. */
-const LIMIT_FAILED_WITHIN_MS = 15_000
-/** The harnesses whose connection answers a page's question in a session with no tools at all. */
-const QUESTION_HARNESSES: ReadonlySet<HarnessId> = new Set(['claude-code'])
-
-/** Refuses a port that is not a desktop app's: only one runs browser calls for the host. */
-function browserApp(ctx: RequestContext): void {
-  if (!ctx.device?.browser) {
-    throw new HostError('forbidden', 'Only a paired desktop app answers browser calls')
-  }
-}
-
-/** A window, and a device that said so, read stored images by hash; other devices get bytes. */
-function imagesFor(device: PortDevice | null): ImageMode {
-  return device && !device.imageRefs ? 'inline' : 'refs'
-}
-
-/**
- * A desktop window, and a paired device that negotiated `TOOL_DIGESTS_FEATURE`, read long folded
- * tool outputs and inputs as digests and fetch the full entry on demand via `sessions.entry`.
- */
-function digestsFor<T extends { entries: ThreadEntry[] }>(
-  device: PortDevice | null,
-  page: T,
-): T | (Omit<T, 'entries'> & { entries: DigestedThreadEntry[] }) {
-  return !device || device.toolDigests ? digestEntries(page) : page
-}
-
-/** What a message or answer from a paired device's port keeps of it; none from a window. */
-function fromDevice(device: PortDevice | null): FromDevice | undefined {
-  return device ? { id: device.id, name: device.name } : undefined
-}
-
-/** The user's own writes to Kettu's memory, from Settings, name no agent or session. */
-const BY_USER: MemorySource = { agentId: null, sessionId: null }
-
-const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
-  invalid: 'invalid_params',
-  secret: 'invalid_params',
-  full: 'conflict',
-  not_found: 'not_found',
-  conflict: 'conflict',
-  off: 'unavailable',
-  unavailable: 'unavailable',
-  read_only: 'forbidden',
-}
-
-/** How long a server checked after a failed call goes before another failure checks it again. */
-const FAILURE_CHECK_MS = 60_000
-/** Within the limit of a quit's save: how long the last artifact edits may hold up the close. */
-const LAST_EDITS_MS = 200
-/** Timeout for remote bridge discovery/context calls (`list_targets`, `account_context`). */
-const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
-/** Timeout for remote bridge RPC calls forwarded to another host. */
-const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
-/** Timeout for slow remote Bot dispatch/migration calls (`sessions.create` / `bots.moveIn`). */
-const HOST_BRIDGE_DISPATCH_TIMEOUT_MS = 120_000
-/** Retention window (ms) for adopting late `dispatch_session` responses that arrive after timeout. */
-const LATE_REMOTE_DISPATCH_TTL_MS = 10 * 60_000
-/** 插件常规远程数据原语调用超时（毫秒）。 */
-const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
-/** 插件流式文件发送（`remote.inbox.send`）调用超时（毫秒）。 */
-const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
-
-/** The address of Kettu's connector service, which development may point elsewhere. */
-function connectorUrl(): string {
-  return (
-    process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || 'https://connectors.kettu.sh'
-  )
-}
-
-/** The tools a library server gave a session, as last read. */
-interface SessionToolNames {
-  /** Of the server's command or address the names belong to. */
-  digest: string
-  names: string[] | null
-}
-
-/** How a session's agent reached a library server it was handed. */
-interface McpHanded {
-  name: string
-  how: 'router' | 'agent' | 'gateway'
-}
-
-/** Runs a memory request, its refusals crossing the port with `memory_<code>` as `data.reason`. */
-async function memoryCall<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run()
-  } catch (error) {
-    if (!(error instanceof MemoryError)) throw error
-    throw new HostError(MEMORY_ERRORS[error.code], error.message, {
-      reason: `memory_${error.code}`,
-    })
-  }
-}
-
-/** The harnesses whose sessions hold a folder's own servers and settings for the user. */
-const FOLDER_HELD_HARNESSES: ReadonlySet<HarnessId> = new Set([
-  'claude-code',
-  'codex',
-  'opencode',
-  'kilo',
-  'qwen',
-  'kiro',
-  'deveco',
-])
-
-export interface HostOptions {
-  userDataPath: string
-  appVersion: string
-  platform: Platform
-  nodeRuntime: NodeRuntime
-  fakeAgentPath: string | null
-  /** The session router's bundle, which a per-session agent's process runs under. */
-  sessionRouterPath?: string | null
-  /** The bundle of the process that runs Cline's SDK; without it Cline runs over ACP. */
-  clineHostPath?: string | null
-  /**
-   * The MCP bridge, which stdio-only agents reach the library's servers by; without it they get
-   * commands.
-   */
-  mcpBridgePath?: string | null
-  /**
-   * The installed protocol converter's binary, downloaded first when missing; without it main or
-   * the daemon is asked through host:protocol-bridge.
-   */
-  ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
-  /** Optional protocol conversion sidecar spawner override for tests. */
-  spawnProtocolBridge?: SpawnBridgeHelper
-  /**
-   * What the daemon's own entries in agents' files run, its `kettu` command; the desktop app's
-   * run the bridge itself.
-   */
-  mcpCommandPath?: string | null
-  /** The AppImage the desktop app runs from; null elsewhere. */
-  appImagePath?: string | null
-  settings: HostSettings
-  baseEnv: Env
-  send(message: HostToMain): void
-  /** The git service, or how to make one with the host's log; without it every `git.*` fails. */
-  git?: GitServiceApi | ((deps: GitServiceDeps) => GitServiceApi) | null
-  launcher?: AgentLauncher
-  resolveEnv?: EnvironmentServiceDeps['resolve']
-  probeNode?: EnvironmentServiceDeps['probe']
-  detect?: AgentManagerDeps['detect']
-  /** Each agent's protocol over the catalog's, as a test runs the fake ACP agent under its id. */
-  protocols?: AgentManagerDeps['protocols']
-  /** Drivers over the built-in ones, as a test's own. */
-  drivers?: AgentManagerDeps['drivers']
-  agentTimings?: Partial<AgentTimings>
-  sessionTimings?: Partial<SessionTimings>
-  /** How long a minute of a run's time limit lasts, shortened by tests. */
-  routineTimings?: Partial<RoutineTimings>
-  /** The scheduler's clock and timer; the system's by default, or a test's. */
-  routineClock?: RoutineClock
-  /** How long after an agent's traffic its process tree is listed again. */
-  treeNoteMs?: number
-  /** How long a reached limit notice waits for a failed turn to merge with it. */
-  limitMergeMs?: number
-  /** Lists and stops the agents' process trees; the system's tools by default. */
-  processControl?: ProcessControl
-  mirrorTraffic?: boolean
-  /** Starts the worker that owns the thread database; without it no thread is stored. */
-  threadWorker?: ThreadWorkerFactory
-  /** Starts the worker that owns the usage database; without it no usage is kept. */
-  usageWorker?: UsageWorkerFactory
-  /** 可选跨机调度桥覆盖（测试可直接直连另一台 TestHost，无需经过 Electron 主进程）。 */
-  hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>
-  /** 可选插件远程数据原语调用覆盖（便于单元测试直连模拟端，无需经主进程转发）。 */
-  pluginRemote?: (pluginId: string, call: PluginRemoteCall) => Promise<PluginRemoteAnswer>
-  usageTimings?: Partial<UsageTimings>
-  /** The agents' log readers, for the manager; the worker has its own. */
-  usageReaders?: readonly LogReader[]
-  /** Where the agents' logs are looked for; the user's home by default. */
-  homeDir?: string
-  /** Optional override for `KettuAI/migrate` download base URL (for tests / offline mirrors). */
-  migratorReleaseBaseUrl?: string
-  /** The `kettu-migrate.mjs` to run instead of the pinned one (for tests). */
-  migratorPinned?: PinnedMigrator
-  /** Optional injectable fetch for `MigratorRunner` (for deterministic tests). */
-  migratorFetch?: typeof globalThis.fetch
-  /** Where harness packages are installed; `~/.kettu/harnesses` by default, which apps share. */
-  harnessesDir?: string
-  /** Reads a session's prompt cache lifetime; Claude Code's transcripts by default. */
-  cacheTtl?: CacheTtlReader
-  /** Reads Claude Code sessions run outside Kettu; tests pass their own. */
-  outside?: OutsideReader
-  /** The desktop app's computer use; the daemon has none. */
-  computer?: ComputerHostOptions | null
-  /** 可选：测试或宿主注入的本地文件管理器定位回调；默认经 `host:reveal-path` 发往主进程。 */
-  revealPath?: (targetPath: string, isDirectory: boolean) => Promise<boolean>
-  /** Optional: opens an http(s) URL in the host browser; defaults to sending `host:open-browser`. */
-  openBrowser?: (url: string) => Promise<boolean>
-  /** Optional: brings the desktop window to the foreground; defaults to sending `host:focus-window`. */
-  focusWindow?: () => void
-  /** What the host's requests to Kettu's download service say they are: the app or the daemon. */
-  userAgent?: string
-  /** Initial active Kettu account id for artifact ownership and isolation; null when signed out. */
-  accountId?: string | null
-  /** Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups. */
-  canResolveSystemProxy?: boolean
-  /** Optional injected OS system proxy resolver (primarily for tests); defaults to `host:resolve-proxy`. */
-  resolveSystemProxy?: SystemProxyResolver
-  /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
-  hasMainBrowser?: boolean
-  /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
-  isDesktopApp?: boolean
-  /** Whether a consumer reads `host:live-activity` snapshots; defaults to true when omitted. */
-  liveActivityEnabled?: boolean
-  /** Startup delay (ms) before the first archived bot_work retention maintenance pass. */
-  botWorkRetentionStartupDelayMs?: number
-  /** Interval (ms) between periodic archived bot_work retention maintenance passes. */
-  botWorkRetentionIntervalMs?: number
-  /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
-  onCreated?: (host: AgentHost) => void
-}
-
-/** What the desktop app gives the host for computer use. */
-export interface ComputerHostOptions {
-  /** The `cua-driver` program in the app's resources, which may be missing in a checkout. */
-  driverPath: string
-  /** Kettu's own process and app ids, which computer use never touches. */
-  selfPid: number
-  selfIds: string[]
-}
-
-/** Whether a path is a directory, without raising when it is not there. */
-async function isDirectory(folder: string): Promise<boolean> {
-  return (await stat(folder).catch(() => null))?.isDirectory() ?? false
-}
-
-/**
- * Kettu used to install harness packages beside its own data, where uninstalling the app could
- * take them along. Moves that folder to the user's home once; a folder on another volume is
- * copied instead.
- */
-async function moveHarnessInstalls(
-  legacy: string,
-  target: string,
-  log: (message: string) => void,
-): Promise<void> {
-  if (!(await isDirectory(legacy)) || (await isDirectory(target))) return
-  await mkdir(path.dirname(target), { recursive: true })
-  try {
-    await rename(legacy, target)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') {
-      log(`Could not move ${legacy} to ${target}: ${(error as Error).message}`)
-      return
-    }
-    try {
-      await cp(legacy, target, { recursive: true })
-      await rm(legacy, { recursive: true, force: true })
-    } catch (copyError) {
-      log(`Could not move ${legacy} to ${target}: ${(copyError as Error).message}`)
-    }
-  }
-}
-
-function harnessesFolder(options: HostOptions): string {
-  return (
-    options.harnessesDir ??
-    path.join(options.homeDir ?? os.homedir(), KETTU_HOME_FOLDER, HARNESSES_FOLDER)
-  )
-}
-
-const REPLY_RUN_ERRORS: Record<TerminalCallErrorCode, PortErrorCode> = {
-  not_found: 'not_found',
-  restricted: 'restricted',
-  not_allowed: 'terminal_not_allowed',
-  stopped: 'busy',
-  unavailable: 'unavailable',
-  failed: 'conflict',
-}
-
-/** Whether the user referenced a surface in a message to `sessionId`, or to New session's. */
-function sharedWith(shared: Map<string, string | null>, id: string, sessionId: string): boolean {
-  const to = shared.get(id)
-  return to !== undefined && (to === null || to === sessionId)
-}
+import {
+  type McpHanded,
+  type SessionToolNames,
+  connectorUrl,
+  sharedWith,
+  FOLDER_HELD_HARNESSES,
+  QUESTION_HARNESSES,
+  REPLY_RUN_ERRORS,
+  fromDevice,
+  imagesFor,
+  digestsFor,
+  memoryCall,
+  browserApp,
+  BY_USER,
+} from './host/helpers'
+import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
+import {
+  LIMIT_MERGE_MS,
+  LIMIT_FAILED_WITHIN_MS,
+  FAILURE_CHECK_MS,
+  HOST_BRIDGE_DISCOVERY_TIMEOUT_MS,
+  HOST_BRIDGE_DISPATCH_TIMEOUT_MS,
+  HOST_BRIDGE_CALL_TIMEOUT_MS,
+  LATE_REMOTE_DISPATCH_TTL_MS,
+  PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS,
+  PLUGIN_REMOTE_TIMEOUT_MS,
+  LAST_EDITS_MS,
+  OPTIONS_FRESH_MS,
+} from './host/timings'
 
 export class AgentHost {
   readonly diagnostics: Diagnostics

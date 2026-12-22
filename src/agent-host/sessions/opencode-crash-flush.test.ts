@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, PatchBatch, ThreadEntry } from '@shared/thread'
 import { queryWords } from '@shared/search-fold'
 import type { ExitInfo } from '../agent-process'
-import type { AgentManager, AgentSessionHooks } from '../agents'
+import type { AgentManager } from '../agents'
+import type { AgentSessionHooks } from '../agent-manager/deps'
 import {
   AgentRequestError,
   type AgentConnection,
