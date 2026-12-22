@@ -4029,6 +4029,30 @@ function isFrontVisibleInSidebar(
     hasHostHeadings(view) && !!view.collapsedProjects[hostGroup(hostId)]
   const pinsHiddenFor = (hostId: string | null) =>
     pinsUnderHost(view) ? hostHiddenFor(hostId) : !!view.collapsedProjects[PINNED_GROUP]
+  /** The session whose row `task` took in its group, as `buildSidebarRows` joins them. */
+  const originOf = (task: TaskSummary): SessionNode | undefined => {
+    const originId = task.from?.sessionId
+    if (!originId) return undefined
+    if (task.pinnedAt != null) {
+      const hostId = hostOfPath(task.projectPath)
+      const inGroup = (host: string | null) => !pinsUnderHost(view) || host === hostId
+      const groupTasks = pinnedTasks(tasks).filter(
+        (t) => shownTask(t) && inGroup(hostOfPath(t.projectPath)),
+      )
+      if (latestAdoptingTask(groupTasks, originId)?.id !== task.id) return undefined
+      return pinnedTree(byId).find(
+        (node) =>
+          node.summary.id === originId && shownNode(node) && inGroup(hostOfSession(node.summary)),
+      )
+    }
+    const project = projectIndex.ownerForPath(task.projectPath)
+    if (!project) return undefined
+    const groupTasks = listedTasks(tasks, ownedProjectFolders(project, projects))
+    if (latestAdoptingTask(groupTasks, originId)?.id !== task.id) return undefined
+    return projectSessionTree(byId, project, projects, view.shownBotIds).find(
+      (node) => node.summary.id === originId,
+    )
+  }
 
   // 1. Needs you (multi-host only; top-level rows only, open = false).
   if (view.hosts) {
@@ -4061,7 +4085,9 @@ function isFrontVisibleInSidebar(
     const task = tasks[front]
     if (!task || task.archivedAt != null || !shownTask(task)) return false
     const hostId = hostOfPath(task.projectPath)
-    if (!rowMatches({ kind: 'task', id: task.id, task }, hostId)) return false
+    if (!rowMatches({ kind: 'task', id: task.id, task, origin: originOf(task) }, hostId)) {
+      return false
+    }
     if (task.pinnedAt != null) return !pinsHiddenFor(hostId)
     const project = projectIndex.ownerForPath(task.projectPath)
     if (!project || isProjectArchived(project)) return false
@@ -4180,45 +4206,16 @@ function isFrontVisibleInSidebar(
   const isStepVisibleOnTask = (task: TaskSummary): boolean => {
     if (task.archivedAt != null || !shownTask(task)) return false
     const hostId = hostOfPath(task.projectPath)
-    let originId: string | undefined
     if (task.pinnedAt != null) {
       if (pinsHiddenFor(hostId)) return false
-      if (task.from?.sessionId) {
-        const candidateOrigin = task.from.sessionId
-        const groupTasks = pinnedTasks(tasks).filter(
-          (t) => shownTask(t) && (!pinsUnderHost(view) || hostOfPath(t.projectPath) === hostId),
-        )
-        if (
-          latestAdoptingTask(groupTasks, candidateOrigin)?.id === task.id &&
-          pinnedTree(byId).some(
-            (node) =>
-              node.summary.id === candidateOrigin &&
-              shownNode(node) &&
-              (!pinsUnderHost(view) || hostOfSession(node.summary) === hostId),
-          )
-        ) {
-          originId = candidateOrigin
-        }
-      }
     } else {
       const project = projectIndex.ownerForPath(task.projectPath)
       if (!project || isProjectArchived(project)) return false
       if (!isProjectFolderExpanded(view, project, hostId, projectGroups)) return false
-      if (task.from?.sessionId) {
-        const candidateOrigin = task.from.sessionId
-        const groupTasks = listedTasks(tasks, ownedProjectFolders(project, projects))
-        if (
-          latestAdoptingTask(groupTasks, candidateOrigin)?.id === task.id &&
-          projectSessionTree(byId, project, projects, view.shownBotIds).some(
-            (node) => node.summary.id === candidateOrigin,
-          )
-        ) {
-          originId = candidateOrigin
-        }
-      }
     }
-    if (!rowMatches({ kind: 'task', id: task.id, task }, hostId)) return false
-    if (!taskExpanded(view, task.id, byId, originId)) return false
+    const origin = originOf(task)
+    if (!rowMatches({ kind: 'task', id: task.id, task, origin }, hostId)) return false
+    if (!taskExpanded(view, task.id, byId, origin?.summary.id)) return false
     return buildWorkflowStepRows(task).some((step) => step.id === front)
   }
 

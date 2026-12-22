@@ -237,6 +237,7 @@
     "noPreviews": "这台电脑不生成预览图",
     "noRender": "这台电脑不渲染页面",
     "noPrint": "这台电脑不支持打印",
+    "pdfTooLarge": "这个 PDF 太大，没法发送到这台设备",
     "noReports": "这台电脑不生成问题报告",
     "noSubmit": "这台电脑不提交问题报告",
     "noReverseHost": "这台电脑没能把另一台加为主机",
@@ -272,7 +273,8 @@
     "hostExportFailed": "导出失败",
     "hostSentNoFiles": "那台电脑没有发来文件",
     "printNotReady": "打印还没准备好",
-    "printClosed": "打印窗口已关闭"
+    "printClosed": "打印窗口已关闭",
+    "printTimedOut": "页面打印超时"
   },
   "media": {
     "goneHere": "这个文件在这里已经用不了了",

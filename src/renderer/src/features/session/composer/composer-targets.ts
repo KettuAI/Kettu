@@ -19,6 +19,8 @@ export interface MountedComposerTarget {
   draft: string
   sessionId: string | null
   botId: string | null
+  /** Host the composer's session is or will be on, null for this computer. */
+  hostId: string | null
   paneId: string | null
   currentText: string
   rect: DOMRect
@@ -59,10 +61,11 @@ export function findMountedComposers(): MountedComposerTarget[] {
     if (!draft) continue
     const sessionId = prompt.dataset.promptSession || null
     const botId = prompt.dataset.promptBot || null
+    const hostId = prompt.dataset.promptHost || null
     const paneId = element.closest<HTMLElement>('[data-split-pane]')?.dataset.splitPane ?? null
     const currentText = view ? view.state.doc.toString() : readDraft(draft)
 
-    out.push({ element, draft, sessionId, botId, paneId, currentText, rect })
+    out.push({ element, draft, sessionId, botId, hostId, paneId, currentText, rect })
   }
   return out
 }
@@ -114,6 +117,7 @@ export function evaluateSessionsForComposer(
       summary,
       {
         botId: composer.botId,
+        hostId: composer.hostId,
         currentSessionId: composer.sessionId,
         draft: composer.draft,
         currentText: composer.currentText,

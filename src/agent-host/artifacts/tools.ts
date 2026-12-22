@@ -49,6 +49,7 @@ import {
 } from '@shared/artifact-comments'
 import { CLI_AGENTS_DEFAULT_LABEL, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { isExternalStarter } from '@shared/external-mcp'
+import { SHEET_LIMITS } from '@shared/artifact-sheet'
 import {
   ARTIFACT_TYPES,
   type ArtifactTypeInfo,
@@ -2307,6 +2308,11 @@ async function sheetFromFile(
   }
   const [path, bytes] = given[0]!
   const read = await readSheetFile(path, bytes)
+  if (read && 'failed' in read && read.failed === 'too_large') {
+    throw invalid(
+      `${path} is over the most a sheet holds: ${SHEET_LIMITS.rows} rows, ${SHEET_LIMITS.columns} columns, ${SHEET_LIMITS.cells} filled cells and 20 MiB.`,
+    )
+  }
   if (!read || 'failed' in read) {
     throw invalid(
       `${path} could not be read as ${path.toLowerCase().endsWith('.csv') ? 'UTF-8 CSV' : 'an Excel workbook'}.`,

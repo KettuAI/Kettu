@@ -509,6 +509,7 @@
 }
 
 .rn-restart__list {
+  flex: none;
   max-height: 140px;
   overflow-y: auto;
   overscroll-behavior: contain;

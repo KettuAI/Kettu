@@ -109,6 +109,7 @@ import {
   addTokenTotals,
   findMessageEntryId,
   findToolEntryId,
+  hasToolContent,
   isEntryOccupied,
   isStopReason,
   mergeConfig,
@@ -2277,7 +2278,11 @@ export class AcpConnection implements AgentConnection {
       if (plan !== null) return mapSessionUpdate({ sessionUpdate: 'plan', ...plan }, ctx)
     }
     const shaped = this.agy
-      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope), this.agyKnownMcpServers(sessionId))
+      ? fromAgy(
+          unwrapAgyMcpTool(update, ctx.scope),
+          this.agyKnownMcpServers(sessionId),
+          update.content == null && hasToolContent(ctx, update.toolCallId),
+        )
       : this.codebuddy
         ? fromCodebuddy(update, ctx)
         : this.naming === 'code'
@@ -4909,12 +4914,12 @@ export class AcpConnection implements AgentConnection {
         this.prompting.delete(sessionId)
         this.agyWait?.onPromptEnd(sessionId)
         this.agyStreamRetry?.onPromptEnd(sessionId)
-        this.ompWait?.onPromptEnd(sessionId)
+        const aborted = failed || answer?.response.stopReason === 'cancelled'
+        this.ompWait?.onPromptEnd(sessionId, aborted)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.gooseCalls.get(sessionId)?.tokens ?? null
         this.gooseCalls.delete(sessionId)
-        const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.carryCommands(sessionId, aborted)
         this.subagents?.turnEnded(sessionId)
         this.agySwarm?.onPromptEnd(sessionId)

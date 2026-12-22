@@ -18,6 +18,9 @@ const POLL_MS = 150
 const PAGE_SETTLE_WAIT_MS = 3_000
 /** Brief post-load settle window for untyped HTML pages to finish initial paint. */
 const PAGE_SETTLE_MS = 400
+/** How long the ready page may take to print or hand over its results before it is given up. */
+const READ_WAIT_MS = 60_000
+const READ_TIMED_OUT = Symbol('timed out')
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -36,6 +39,14 @@ function printClosedError(): PortRequestError {
     code: 'unavailable',
     message: t('artifacts.printClosed'),
     log: 'Artifact print window closed before printing',
+  })
+}
+
+function printTimedOutError(): PortRequestError {
+  return new PortRequestError({
+    code: 'timeout',
+    message: t('artifacts.printTimedOut'),
+    log: `Artifact print window did not answer within ${READ_WAIT_MS} ms`,
   })
 }
 
@@ -150,6 +161,7 @@ async function withPrintView<T>(
     if (window.isDestroyed()) throw printClosedError()
     if (loaded === 'timed_out') {
       timedOut = true
+      contents.stop()
       log.warn('The page did not finish loading in time to print; printing what it shows')
     } else if (!loaded.ok) {
       throw loaded.error
@@ -178,7 +190,7 @@ async function withPrintView<T>(
       }
     } else {
       await raceTimeout(
-        contents.executeJavaScript(PAGE_MEDIA_SETTLED_SCRIPT, true).then(
+        contents.executeJavaScript(PAGE_MEDIA_SETTLED_SCRIPT, false).then(
           () => true,
           () => false,
         ),
@@ -189,7 +201,10 @@ async function withPrintView<T>(
       await delay(PAGE_SETTLE_MS)
     }
     if (window.isDestroyed()) throw printClosedError()
-    return await read(contents)
+    // A page that blocks its renderer never answers, and the next export waits for this one.
+    const result = await raceTimeout(read(contents), READ_WAIT_MS, READ_TIMED_OUT)
+    if (result === READ_TIMED_OUT) throw printTimedOutError()
+    return result as T
   } finally {
     if (!window.isDestroyed()) window.destroy()
   }

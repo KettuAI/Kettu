@@ -17,6 +17,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { splitSessionMentionsPrompt } from '@shared/bot-session-mentions'
 import {
+  kettuEventFrom,
   sessionReportFrom,
   type FromKettuEvent,
   type FromSession,
@@ -75,6 +76,9 @@ function decisionEventText(event: FromKettuEvent | undefined, t: Translate): str
   }
   if (event.kind === 'decision_undo') {
     return t('kettuEvent.decisionUndo')
+  }
+  if (event.kind === 'work_stall') {
+    return t('kettuEvent.workStall', { count: event.minutes })
   }
   if (event.kind === 'inbox_answer') {
     if (event.label) {
@@ -411,7 +415,7 @@ export function QueueStack({
       {queue.map((item, i) => {
         const p = place(i)
         const report = sessionReportFrom(item)
-        const decisionText = decisionEventText(item.from?.event, t)
+        const decisionText = decisionEventText(kettuEventFrom(item), t)
         const decisionEvent =
           item.from?.event?.kind === 'decision_answer' || item.from?.event?.kind === 'decision_undo'
         const text = report

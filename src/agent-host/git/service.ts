@@ -1835,7 +1835,8 @@ export function createGitService(
       if (!previous || !sameJson(previous, value)) referenceChanged.emit(url, value)
       return value
     }
-    const outcome = await viewIssueByUrl(exec, url, homedir())
+    // A transferred issue is read again where it lives now, without looking up the move each time.
+    const outcome = await viewIssueByUrl(exec, existing?.value.issue.url ?? url, homedir())
     if (!outcome.ok) throwReferenceFailure(outcome.kind, outcome.message, url)
     const value: IssueLookup =
       'pullRequestUrl' in outcome.value

@@ -912,40 +912,129 @@ function csvCell(field: string): CellInput | undefined {
   if (field === '') return undefined
   if (NUMBER.test(field.trim())) {
     const n = Number(field.trim())
-    if (Number.isFinite(n) && String(n).length <= 17) return n
+    // Past the safe integers a double no longer tells neighbors apart, so an id stays text.
+    const exact = /e/i.test(field) || Math.abs(n) <= Number.MAX_SAFE_INTEGER
+    if (exact && Number.isFinite(n) && String(n).length <= 17) return n
   }
   return field.length > SHEET_LIMITS.text ? field.slice(0, SHEET_LIMITS.text) : field
 }
 
-/** A workbook of one sheet from a CSV text; past the limits a sheet holds, the rest is left out. */
-export function csvWorkbook(text: string, name: string): Workbook {
+/**
+ * A workbook of one sheet from a CSV text. Past the limits a sheet holds, the rest is left out,
+ * and `cut` says that some of it was not empty.
+ */
+export function readCsvWorkbook(text: string, name: string): { book: Workbook; cut: boolean } {
   const cells: Record<string, CellInput> = {}
   let count = 0
+  let cut = false
   parseCsv(text).forEach((fields, row) => {
-    if (row >= SHEET_LIMITS.rows) return
     fields.forEach((field, col) => {
-      if (col >= SHEET_LIMITS.columns || count >= SHEET_LIMITS.cells) return
       const cell = csvCell(field)
       if (cell === undefined) return
+      if (row >= SHEET_LIMITS.rows || col >= SHEET_LIMITS.columns || count >= SHEET_LIMITS.cells) {
+        cut = true
+        return
+      }
       cells[cellName({ row, col })] = cell
       count++
     })
   })
-  return { sheets: [{ name: sheetNameFrom(name), cells }] }
+  return { book: { sheets: [{ name: sheetNameFrom(name), cells }] }, cut }
 }
 
-/** A name a sheet may take, made from any text. */
+/** The workbook `readCsvWorkbook` makes, whether or not it holds all of the text. */
+export function csvWorkbook(text: string, name: string): Workbook {
+  return readCsvWorkbook(text, name).book
+}
+
+/** The start of `text` in at most `max` UTF-16 units, as Excel counts, with no character split. */
+function clipName(text: string, max: number): string {
+  let out = ''
+  for (const char of text) {
+    if (out.length + char.length > max) break
+    out += char
+  }
+  return out.replace(/[\s']+$/, '')
+}
+
+/** Whether Excel takes a sheet name as it is: it keeps History for itself, in any case. */
+function isExcelName(name: string): boolean {
+  return name.length <= SHEET_LIMITS.name && name.toLowerCase() !== 'history'
+}
+
+/** A name a sheet may take, in Excel too, made from any text. */
 export function sheetNameFrom(text: string): string {
-  const cleaned = Array.from(
-    text
-      .replace(/[[\]:*?/\\]/g, ' ')
-      .replace(/^'+|'+$/g, '')
-      .trim(),
+  const cleaned = clipName(
+    text.replace(/[[\]:*?/\\]/g, ' ').replace(/^[\s']+/, ''),
+    SHEET_LIMITS.name,
   )
-    .slice(0, SHEET_LIMITS.name)
-    .join('')
-    .trim()
-  return cleaned === '' ? 'Sheet1' : cleaned
+  if (cleaned === '') return 'Sheet1'
+  return isExcelName(cleaned) ? cleaned : `${cleaned}_`
+}
+
+/** A formula with the sheets it names renamed by `renamed`, whose keys are in lower case. */
+function renameInFormula(
+  formula: string,
+  renamed: ReadonlyMap<string, string>,
+  sheets: ReadonlySet<string>,
+): string {
+  const rename = (names: string[]): string | null =>
+    names.some((name) => renamed.has(name.toLowerCase()))
+      ? `'${names
+          .map((name) => renamed.get(name.toLowerCase()) ?? name)
+          .join(':')
+          .replace(/'/g, "''")}'!`
+      : null
+  // Texts are matched first, so a sheet's name inside one stays.
+  return formula.replace(
+    /"(?:[^"]|"")*"|'((?:[^']|'')*)'!|(?:([^\s'"!+\-*/^&=<>(),;:{}%@#]+):)?([^\s'"!+\-*/^&=<>(),;:{}%@#]+)!/g,
+    (all, quoted?: string, first?: string, last?: string) => {
+      if (quoted !== undefined) return rename(quoted.replace(/''/g, "'").split(':')) ?? all
+      if (last === undefined) return all
+      if (first === undefined) return rename([last]) ?? all
+      // `Jan:Mar!A1` spans sheets, while in `Jan!A1:Jan!B2` what stands before the `:` is a cell.
+      if (sheets.has(first.toLowerCase()) && !parseCell(first)) return rename([first, last]) ?? all
+      return `${first}:${rename([last]) ?? `${last}!`}`
+    },
+  )
+}
+
+/**
+ * The workbook with every sheet under a name Excel takes, unique in it, and the formulas that
+ * name a renamed sheet following it; the same workbook when no name has to change.
+ */
+export function withExcelNames(book: Workbook): Workbook {
+  if (book.sheets.every((sheet) => isExcelName(sheet.name))) return book
+  const sheets = new Set(book.sheets.map((sheet) => sheet.name.toLowerCase()))
+  const taken = new Set(sheets)
+  const renamed = new Map<string, string>()
+  for (const { name } of book.sheets) {
+    if (isExcelName(name)) continue
+    const base = sheetNameFrom(name)
+    let next = base
+    for (let n = 2; taken.has(next.toLowerCase()); n++) {
+      next = `${clipName(base, SHEET_LIMITS.name - ` ${n}`.length)} ${n}`
+    }
+    taken.add(next.toLowerCase())
+    renamed.set(name.toLowerCase(), next)
+  }
+  const cellOf = (input: CellInput): CellInput => {
+    if (typeof input === 'string') {
+      return input.startsWith('=') ? renameInFormula(input, renamed, sheets) : input
+    }
+    if (input === null || typeof input !== 'object' || input.f === undefined) return input
+    return { ...input, f: renameInFormula(input.f, renamed, sheets) }
+  }
+  return {
+    ...book,
+    sheets: book.sheets.map((sheet) => ({
+      ...sheet,
+      name: renamed.get(sheet.name.toLowerCase()) ?? sheet.name,
+      cells: Object.fromEntries(
+        Object.entries(sheet.cells).map(([address, input]) => [address, cellOf(input)]),
+      ),
+    })),
+  }
 }
 
 function csvField(value: string): string {

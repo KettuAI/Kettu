@@ -2634,6 +2634,10 @@
     "copyEntry": "copy: {{entry}} {{reason}}",
     "setupCommand": "setup must be null or a command of at most {{max}} characters"
   },
+  "migration": {
+    "packageGone": "Kettu can no longer read the package you chose. Choose the file or folder again, then import it.",
+    "isolatedHistoryMissing": "Its history could not be read from {{path}}, a folder no agent in Kettu uses. Add that folder as an agent, then run the migration again."
+  },
   "bot": {
     "mainChat": "Main chat",
     "export": {

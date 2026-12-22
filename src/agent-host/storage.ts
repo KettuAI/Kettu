@@ -1978,6 +1978,7 @@ function importInfoOf(value: unknown): { importInfo?: SessionImportInfo } {
       ...(isString(value.sourceSessionId) && value.sourceSessionId !== ''
         ? { sourceSessionId: value.sourceSessionId }
         : {}),
+      ...(value.forked === true ? { forked: true as const } : {}),
       ...(isString(value.sourceConfigDir) && value.sourceConfigDir !== ''
         ? { sourceConfigDir: value.sourceConfigDir }
         : {}),

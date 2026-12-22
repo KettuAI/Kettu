@@ -5491,6 +5491,7 @@ export class BotManager {
         ? { hostId: request.targetHostId, hostName: request.targetHostName }
         : {}),
       report: false,
+      event: { kind: 'work_stall', minutes: Math.max(1, Math.round(details.silentMs / 60_000)) },
     }
 
     if (request.parentRequestId) {
@@ -20818,8 +20819,12 @@ export class BotManager {
         void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
       }
       const latestBot = this.bots.get(request.botId)
+      // Handed-off and child work reports to the session that asked, so the Bot has nothing new.
+      const reportsElsewhere =
+        request.source.kind === 'handoff' || request.parentRequestId !== undefined
       if (
         latestBot &&
+        !reportsElsewhere &&
         request.status === 'delivered' &&
         prevStatus !== 'delivered' &&
         !this.isBotInFront(latestBot)

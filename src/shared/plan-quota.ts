@@ -867,8 +867,7 @@ export function classifyQuotaReadError(
   const host = raw ? extractQuotaErrorHost(raw) : null
   const isNetwork = raw !== '' && QUOTA_NETWORK_ERROR_RE.test(raw)
   const isVerify =
-    action?.kind === 'verify-account' ||
-    (!isNetwork && raw !== '' && QUOTA_VERIFY_ERROR_RE.test(raw))
+    action?.kind === 'verify-account' || (raw !== '' && QUOTA_VERIFY_ERROR_RE.test(raw))
 
   if (isVerify) {
     const verifyUrl = safeHttpsUrl(action?.url) ?? (raw ? extractInlineVerifyUrl(raw) : null)

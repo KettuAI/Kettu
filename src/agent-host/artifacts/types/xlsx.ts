@@ -19,6 +19,7 @@ import {
   SHEET_LIMITS,
   sheetNameFrom,
   stylesOf,
+  withExcelNames,
   writeCells,
   type BorderStyle,
   type CellStyle,
@@ -140,7 +141,7 @@ function plain(value: unknown): CellValue {
 function sheetIn(
   sheet: ExcelJS.Worksheet,
   name: string,
-): { sheet: WorkbookSheet; cells: ResolvedCell[] } {
+): { sheet: WorkbookSheet; cells: ResolvedCell[]; blanks: ResolvedCell[] } {
   const cells: ResolvedCell[] = []
   sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     if (rowNumber > SHEET_LIMITS.rows) return
@@ -159,6 +160,19 @@ function sheetIn(
       })
     })
   })
+  const blanks: ResolvedCell[] = []
+  // ExcelJS walks either the filled cells or every address, so the cells it holds are looked up.
+  for (let r = 1; r <= Math.min(sheet.rowCount, SHEET_LIMITS.rows); r++) {
+    const row = sheet.findRow(r)
+    for (let c = 1; c <= Math.min(row?.cellCount ?? 0, SHEET_LIMITS.columns); c++) {
+      const cell = row?.findCell(c)
+      if (cell?.type !== ExcelJS.ValueType.Null) continue
+      const style = styleIn(cell)
+      // Only what shows on an empty cell counts: fonts and formats alone would fill whole grids.
+      if (!style.fill && !style.border) continue
+      blanks.push({ row: r - 1, col: c - 1, value: null, formula: null, style })
+    }
+  }
   const out: WorkbookSheet = { name, cells: {} }
   const columns: Record<string, number> = {}
   sheet.columns?.forEach((column, i) => {
@@ -191,7 +205,7 @@ function sheetIn(
       ...(view.xSplit ? { columns: Math.min(view.xSplit, SHEET_LIMITS.columns - 1) } : {}),
     }
   }
-  return { sheet: out, cells }
+  return { sheet: out, cells, blanks }
 }
 
 /** A workbook from an .xlsx file's bytes. Throws when it does not read. */
@@ -202,6 +216,7 @@ export async function xlsxWorkbook(bytes: Uint8Array): Promise<Workbook> {
   const sheets: WorkbookSheet[] = []
   const names = new Set<string>()
   const byName = new Map<string, WorkbookSheet>()
+  const blanks: { sheet: WorkbookSheet; cells: ResolvedCell[] }[] = []
   let total = 0
   for (const worksheet of file.worksheets.slice(0, SHEET_LIMITS.sheets)) {
     let name = isSheetName(worksheet.name) ? worksheet.name : sheetNameFrom(worksheet.name)
@@ -212,8 +227,17 @@ export async function xlsxWorkbook(bytes: Uint8Array): Promise<Workbook> {
     const kept = read.cells.slice(0, Math.max(0, SHEET_LIMITS.cells - total))
     total += kept.length
     read.sheet.cells = writeCells(kept, styles)
+    blanks.push({ sheet: read.sheet, cells: read.blanks })
     sheets.push(read.sheet)
     byName.set(worksheet.name, read.sheet)
+  }
+  // Empty cells take only the room every sheet's filled ones left.
+  for (const { sheet, cells } of blanks) {
+    for (const cell of cells) {
+      if (total >= SHEET_LIMITS.cells || styles.size >= SHEET_LIMITS.styles) break
+      Object.assign(sheet.cells, writeCells([cell], styles))
+      total++
+    }
   }
   for (const [name, parts] of await readXlsxParts(bytes, byName)) {
     const sheet = byName.get(name)
@@ -274,7 +298,8 @@ function styleOut(target: ExcelJS.Cell, style: CellStyle): void {
 }
 
 /** A workbook as an .xlsx file, which Excel calculates again when it opens. */
-export async function workbookXlsx(title: string, book: Workbook): Promise<Uint8Array> {
+export async function workbookXlsx(title: string, workbook: Workbook): Promise<Uint8Array> {
+  const book = withExcelNames(workbook)
   const file = new ExcelJS.Workbook()
   file.title = book.title ?? title
   file.calcProperties.fullCalcOnLoad = true

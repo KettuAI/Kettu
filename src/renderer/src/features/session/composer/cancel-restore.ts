@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import {
-  restoreSessionMentionTokens,
+  appendSessionMentionTokens,
   splitSessionMentionsPrompt,
   type SessionMentionRef,
 } from '@shared/bot-session-mentions'
@@ -70,7 +70,7 @@ import {
 } from './drafts'
 import { setDraftModelMentions } from './model-mentions'
 import { contentMentions, setDraftMentions } from './plugin-mentions'
-import { setDraftSessionMentions } from './session-mentions'
+import { restoreEditableSessionMentions, setDraftSessionMentions } from './session-mentions'
 import { restoreStashedPromptInScope } from './use-prompt-stash'
 import type { Taken } from './use-prompt-box'
 
@@ -224,11 +224,14 @@ function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): 
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
   const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
   const restoredSessions = parsedSessions
-    ? restoreSessionMentionTokens(parsedSessions.text, parsedSessions.sessions)
+    ? restoreEditableSessionMentions(parsedSessions.text, parsedSessions.sessions, hostId)
     : null
   const afterSessions = restoredSessions ? restoredSessions.text : afterBrowser
   const parsedModels = splitModelMentionsPrompt(afterSessions)
-  const text = parsedModels ? parsedModels.text : afterSessions
+  const text = appendSessionMentionTokens(
+    parsedModels ? parsedModels.text : afterSessions,
+    restoredSessions?.unplaced ?? [],
+  )
   const attachments: SavedAttachment[] = contentAttachments(entry.content).map((attachment) => ({
     attachment,
     pixels: null,
@@ -350,6 +353,7 @@ export function trackNewSessionSend(
     heldText: string
     heldMentions: readonly PluginMentionRef[]
     heldQuotes: readonly DraftQuote[]
+    heldSessionMentions?: readonly SessionMentionRef[]
     heldModelMentions?: readonly ModelMentionRef[]
     heldArtifacts: readonly AttachedArtifact[]
     heldBrowserAnnotations: readonly BrowserElementAnnotation[]
@@ -366,7 +370,7 @@ export function trackNewSessionSend(
       extras: {
         mentions: input.heldMentions,
         quotes: referencedDraftQuotes(text, input.heldQuotes),
-        sessionMentions: [],
+        sessionMentions: referencedDraftSessionMentions(text, input.heldSessionMentions ?? []),
         modelMentions: referencedModelMentions(text, input.heldModelMentions ?? []),
         artifacts: input.heldArtifacts,
         browserAnnotations: input.heldBrowserAnnotations,
@@ -381,11 +385,14 @@ export function trackNewSessionSend(
     const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
     const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
     const restoredSessions = parsedSessions
-      ? restoreSessionMentionTokens(parsedSessions.text, parsedSessions.sessions)
+      ? restoreEditableSessionMentions(parsedSessions.text, parsedSessions.sessions, input.hostId)
       : null
     const afterSessions = restoredSessions ? restoredSessions.text : afterBrowser
     const parsedModels = splitModelMentionsPrompt(afterSessions)
-    const text = parsedModels ? parsedModels.text : afterSessions
+    const text = appendSessionMentionTokens(
+      parsedModels ? parsedModels.text : afterSessions,
+      restoredSessions?.unplaced ?? [],
+    )
     payload = {
       text,
       attachments: contentAttachments(input.prompt).map((attachment) => ({

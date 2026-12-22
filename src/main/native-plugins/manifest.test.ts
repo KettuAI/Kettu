@@ -1070,4 +1070,152 @@ describe('downloadToTempFile stream error handling and backpressure cleanup', ()
     expect(installed.source).toBe('mirror')
     expect(await readFile(installed.binaryPath)).toEqual(bytes)
   })
+
+  it('aborts a stalled download first and fails over even when reader.cancel() never settles', async () => {
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho recovered-after-stall\n', 'utf8')
+    const entry = makeEntry(bytes)
+    const events: string[] = []
+
+    const installed = await installNativePluginBinary(entry, {
+      baseDir,
+      route: {
+        downloadSource: 'auto',
+        cloudEnabled: true,
+        connectTimeoutMs: 5_000,
+        stallTimeoutMs: 25,
+      },
+      appVersion: '0.1.51',
+      platform: 'darwin',
+      fetcher: async (url, init) => {
+        if (url === entry.urls.github) return makeBinaryResponse(bytes)
+        init?.signal?.addEventListener('abort', () => events.push('abort'), { once: true })
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => '',
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes.subarray(0, 4))
+            },
+            cancel() {
+              events.push('cancel')
+              return new Promise<void>(() => {})
+            },
+          }),
+        }
+      },
+    })
+
+    expect(events).toEqual(['abort', 'cancel'])
+    expect(installed.source).toBe('github')
+    expect(await readFile(installed.binaryPath)).toEqual(bytes)
+  })
+})
+
+describe('manifest response body limits', () => {
+  const route = { downloadSource: 'auto', cloudEnabled: true } as const
+  const manifestFetches = [
+    {
+      name: 'release',
+      run: (fetcher: NativePluginFetcher) =>
+        fetchSignedReleaseManifest({ kettuVersion: '0.1.51', route, fetcher }),
+    },
+    {
+      name: 'channel',
+      run: (fetcher: NativePluginFetcher) =>
+        fetchSignedChannelManifest({
+          pluginId: DYNAMIC_ISLAND_PLUGIN_ID,
+          appVersion: '0.1.51',
+          route,
+          fetcher,
+        }),
+    },
+  ]
+
+  it.each(manifestFetches)('cancels the body of a non-2xx $name manifest', async ({ run }) => {
+    let requests = 0
+    let cancelled = 0
+    await expect(
+      run(async () => {
+        requests += 1
+        return {
+          ...makeJsonResponse('', 503),
+          body: new ReadableStream<Uint8Array>({
+            cancel() {
+              cancelled += 1
+            },
+          }),
+        }
+      }),
+    ).rejects.toMatchObject({ code: 'network' })
+    expect(requests).toBeGreaterThan(0)
+    expect(cancelled).toBe(requests)
+  })
+
+  it.each(manifestFetches)(
+    'stops reading an oversized $name manifest at the limit',
+    async ({ run }) => {
+      const chunk = new Uint8Array(64 * 1024).fill(0x20)
+      let requests = 0
+      let cancelled = 0
+      let textCalls = 0
+      let chunks = 0
+      await expect(
+        run(async () => {
+          requests += 1
+          return {
+            ...makeJsonResponse(''),
+            text: async () => {
+              textCalls += 1
+              return ' '.repeat(1024 * 1024)
+            },
+            // Endless: only a reader that enforces the limit itself stops pulling.
+            body: new ReadableStream<Uint8Array>({
+              pull(controller) {
+                chunks += 1
+                controller.enqueue(chunk)
+              },
+              cancel() {
+                cancelled += 1
+              },
+            }),
+          }
+        }),
+      ).rejects.toMatchObject({ code: 'network', message: expect.stringContaining('体积超过上限') })
+      expect(textCalls).toBe(0)
+      expect(cancelled).toBe(requests)
+      expect(chunks).toBeLessThanOrEqual(requests * 10)
+    },
+  )
+
+  it('decodes a streamed manifest whose chunks split multi-byte characters', async () => {
+    const keys = makeEd25519Keys()
+    const payload = Buffer.from('binary', 'utf8')
+    const manifest = signReleaseManifest(
+      {
+        kettuVersion: '0.1.51',
+        releasedAt: '2026-12-05T12:00:00Z',
+        plugins: [makeEntry(payload, { name: '灵动岛' })],
+      },
+      keys.privateKey,
+    )
+    const bytes = Buffer.from(JSON.stringify(manifest), 'utf8')
+    const result = await fetchSignedReleaseManifest({
+      kettuVersion: '0.1.51',
+      route,
+      keys: [keys.rawPublicKey],
+      fetcher: async () => ({
+        ...makeJsonResponse(''),
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+            controller.close()
+          },
+        }),
+      }),
+    })
+    expect(result.manifest.plugins[0]?.name).toBe('灵动岛')
+  })
 })

@@ -943,17 +943,21 @@ export function decodeProviderModelChoice(
 }
 
 const HERMES_KETTU_MODEL_PREFIX = 'custom:kettu:'
+/** The one model in the config of a Kimi Code process that runs on a model provider. */
+export const KIMI_KETTU_MODEL = 'kettu-model'
 
 /**
  * Whether a raw model identifier comes from a Kettu-managed synthetic provider injection
  * (e.g. `kettu_*` for Pi/OpenCode/Codex/DeepSeek, `custom:kettu:*` for Hermes, `custom:kettu`
- * for Junie/ZCode, `custom:kettu-*` for Droid) rather than an agent's own native catalog.
+ * for Junie/ZCode, `custom:kettu-*` for Droid, `kettu-model` for Kimi Code) rather than an
+ * agent's own native catalog.
  */
 export function isKettuManagedModelValue(value: string): boolean {
   const lower = value.trim().toLowerCase()
   return (
     lower.startsWith('kettu_') ||
     lower === 'custom:kettu' ||
+    lower === KIMI_KETTU_MODEL ||
     lower.startsWith(HERMES_KETTU_MODEL_PREFIX) ||
     lower.startsWith('custom:kettu-')
   )

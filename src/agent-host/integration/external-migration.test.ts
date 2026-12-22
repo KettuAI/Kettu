@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { MigrationPlanV1 } from '@shared/migration-contract'
+import type { HostSettings } from '@shared/settings'
 import { startTestHost, type TestHost } from '../testing/harness'
 
 const hosts: TestHost[] = []
@@ -215,5 +217,111 @@ process.stdout.write(JSON.stringify(plan));
     expect(offlinePreview.sourceKind).toBe('offline')
     expect(offlinePreview.summary.projectsAlreadyAdded).toBe(1)
     expect(offlinePreview.summary.sessionsAlreadyImported).toBe(1)
+  })
+
+  it('keeps the same session of two folders apart and imports nothing twice', async () => {
+    const host = await startTestHost({ fakeAs: ['claude-code', 'codex'] })
+    hosts.push(host)
+    const home = await realpath(host.dir)
+    const project = path.join(home, 'app')
+    const lost = path.join(home, '.claude-lost')
+    const unknown = path.join(home, 'elsewhere', 'profile')
+    await mkdir(project, { recursive: true })
+    // A profile copied to another folder keeps its session ids.
+    const nativeSessionId = '7f0f2c1e-0000-4000-8000-000000000001'
+    for (const [folder, prompt] of [
+      [path.join(home, '.claude'), 'Default prompt'],
+      [lost, 'Isolated prompt'],
+      [unknown, 'Unlisted prompt'],
+    ] as const) {
+      const transcripts = path.join(folder, 'projects', 'app')
+      await mkdir(transcripts, { recursive: true })
+      const line = (type: string, text: string) =>
+        JSON.stringify({
+          type,
+          uuid: `${type}-1`,
+          sessionId: nativeSessionId,
+          cwd: project,
+          timestamp: '2026-12-01T00:00:00.000Z',
+          message: { role: type, content: text },
+        })
+      await writeFile(
+        path.join(transcripts, `${nativeSessionId}.jsonl`),
+        `${line('user', prompt)}\n${line('assistant', 'Done')}\n`,
+      )
+    }
+    const session = (
+      title: string,
+      fields: Partial<MigrationPlanV1['sessions'][number]>,
+    ): MigrationPlanV1['sessions'][number] => ({
+      source: 'orca',
+      cwd: project,
+      projectRoot: project,
+      externalWorktree: false,
+      tier: 'A',
+      harnessId: 'claude-code',
+      canonicalConfigDir: null,
+      nativeSessionId,
+      title,
+      dedupeKey: title,
+      ...fields,
+    })
+    const plan: MigrationPlanV1 = {
+      schemaVersion: 1,
+      migratorVersion: '0.1.0',
+      generatedAt: '2026-12-21T12:00:00.000Z',
+      sources: [],
+      projects: [],
+      sessions: [
+        session('Default', {}),
+        session('Default without id', {
+          nativeSessionId: null,
+          tier: 'C',
+          transcript: [{ role: 'user', text: 'Hi' }],
+        }),
+        session('Isolated', { canonicalConfigDir: lost }),
+        session('Unlisted', { canonicalConfigDir: unknown }),
+        session('Unknown harness', { harnessId: 'some-new-tool', nativeSessionId: 'abc' }),
+      ],
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    }
+    const port = host.connect()
+    const apply = () =>
+      port.request('migration.apply', {
+        plan,
+        options: {
+          importProjects: true,
+          importSessions: true,
+          importBots: false,
+          importRepoInitScripts: false,
+        },
+      })
+
+    const first = await apply()
+    expect(first).toMatchObject({
+      sessionsImported: 4,
+      sessionsNativeImported: 1,
+      sessionsReplicaImported: 3,
+      sessionsFailed: 1,
+    })
+    // The host reads no folder it does not find by itself; that one session is reported.
+    expect(first.errors).toEqual([expect.stringContaining(unknown)])
+    const listed = await port.request('sessions.list', {})
+    const native = listed.find((item) => item.importInfo?.tier === 'native')
+    expect(native?.agentId).toBe('claude-code')
+    const isolated = listed.find((item) => item.title === 'Isolated')
+    expect(isolated?.importInfo).toMatchObject({ tier: 'replica', sourceConfigDir: lost })
+    const opened = JSON.stringify(await port.request('sessions.open', { sessionId: isolated!.id }))
+    expect(opened).toContain('Isolated prompt')
+
+    const again = { sessionsImported: 0, sessionsSkipped: 4, sessionsFailed: 1 }
+    expect(await apply()).toMatchObject(again)
+    const { settings } = host.host as unknown as { settings: HostSettings }
+    await host.host.updateSettings({ ...settings, defaultAgent: 'codex' })
+    expect(await apply()).toMatchObject(again)
+    expect(await port.request('sessions.list', {})).toHaveLength(listed.length)
   })
 })

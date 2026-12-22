@@ -22,6 +22,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { cachedHostScopeOf, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { openMarketplace, setMarketplaceTab, useViewStore } from '@renderer/stores/view'
+import { currentMarketplaceComputerId } from './marketplace-computer'
 
 const MODE_KEY = 'kettu.marketplace.inbox.mode'
 const SNOOZED_KEY = 'kettu.marketplace.inbox.snoozed'
@@ -390,14 +391,13 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
  */
 export function openMarketInbox(): void {
   const main = useViewStore.getState().main
-  // Clear any active rail search so Installed is visible.
-  if (LOCAL_SCOPE.useMarketplaceStore.getState().query) {
-    LOCAL_SCOPE.useMarketplaceStore.setState({ query: '' })
-  }
-  if (main.kind === 'marketplace' && main.hostId) {
-    const pinned = cachedHostScopeOf(main.hostId)
-    if (pinned?.useMarketplaceStore.getState().query) {
-      pinned.useMarketplaceStore.setState({ query: '' })
+  // Clear any active rail search so Installed is visible: this computer's, that of the computer
+  // the page is pinned to, and that of the picker's, which shows once the pin is released.
+  const pinned = main.kind === 'marketplace' ? main.hostId : undefined
+  for (const hostId of new Set([null, pinned ?? null, currentMarketplaceComputerId()])) {
+    const scope = hostId === null ? LOCAL_SCOPE : cachedHostScopeOf(hostId)
+    if (scope?.useMarketplaceStore.getState().query) {
+      scope.useMarketplaceStore.setState({ query: '' })
     }
   }
   if (main.kind !== 'marketplace') {

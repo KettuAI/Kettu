@@ -867,6 +867,7 @@
       "elicitationBare": "在等回答",
       "open": "打开「{{title}}」"
     },
+    "workStall_other": "还在运行，但已 {{count}} 分钟没有动静",
     "resumed": {
       "cut": "电脑断开过，Kettu 让它从断开的地方接着做",
       "background": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做",

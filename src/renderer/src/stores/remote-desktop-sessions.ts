@@ -743,7 +743,8 @@ function startConnection(
   entry: ManagedSession,
   options?: { bypassP2pBackoff?: boolean; initialMode?: RemoteDesktopMode },
 ): void {
-  const requestedMode: RemoteDesktopMode = options?.initialMode ?? 'control'
+  // Reopening keeps the session's own mode, so a view-only session never regains input by itself.
+  const requestedMode: RemoteDesktopMode = options?.initialMode ?? entry.snapshot.mode
   teardownTransport(entry, true)
   const epoch = ++entry.connectEpoch
   entry.activityId = null

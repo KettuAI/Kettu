@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
-import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import { DEFAULT_BOT_LIMITS, type Bot, type BotChat } from '@shared/bots'
 import {
   botChannelKey,
   PLUGIN_BOT_CHANNEL_EVENTS,
@@ -1273,6 +1273,123 @@ describe('Per-Bot channel connections', () => {
         payload: { body: 'After unbind' },
       })
       expect(afterUnbind).toMatchObject({ ok: false, code: 'not_paired' })
+    })
+
+    it('names each paired private chat after its own owner (#8458)', async () => {
+      const devId = await setupPairedDevBot()
+      const { code } = manager.startPairing(TG_KEY, 'bot-dev')
+      await manager.handlePluginInbound(TG, {
+        ...message(devId, { chatId: 'dm-bob', senderId: 'owner-2', senderLabel: 'Bob' }),
+        dedupId: 'pair-bob',
+        text: `/pair ${code}`,
+      })
+      const directChat = (chatId: string): BotChat => ({
+        id: `chat-${chatId}`,
+        kind: 'channel',
+        sessionId: null,
+        title: 'Telegram',
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+        channel: { channelKey: TG_KEY, connectionId: devId, chatId, direct: true },
+      })
+      const chats = ['dm-owner', 'dm-bob', 'dm-unknown'].map(directChat)
+      const directTargets = () =>
+        manager
+          .listPairedTargets('bot-dev', chats)
+          .filter((target) => target.isDirect)
+          .map(({ chatId, chatTitle, peerId }) => ({ chatId, chatTitle, peerId }))
+      const expected = [
+        { chatId: 'dm-bob', chatTitle: 'Bob', peerId: 'owner-2' },
+        { chatId: 'dm-owner', chatTitle: 'Alice', peerId: 'owner-1' },
+        // With several owners, a chat whose peer was never recorded takes nobody's name.
+        { chatId: 'dm-unknown', chatTitle: null, peerId: undefined },
+      ]
+      expect(directTargets()).toEqual(expected)
+
+      // Who each chat is with survives a restart, and a send reports the same person.
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      expect(directTargets()).toEqual(expected)
+      await manager.syncAll()
+      onProactiveSendImpl = async () => ({ answers: [{ ok: true, messageId: '1' }], errors: [] })
+      const sent = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-bob',
+        payload: { body: 'Hello' },
+        knownChats: chats,
+      })
+      expect(sent).toMatchObject({ ok: true, target: { chatTitle: 'Bob', peerId: 'owner-2' } })
+    })
+
+    it('drops the private chat of an unpaired owner and keeps the others (#8794)', async () => {
+      const devId = await setupPairedDevBot()
+      const pair = async (chatId: string, senderId: string, senderLabel: string) => {
+        const { code } = manager.startPairing(TG_KEY, 'bot-dev')
+        await manager.handlePluginInbound(TG, {
+          ...message(devId, { chatId, senderId, senderLabel }),
+          dedupId: `pair-${code}`,
+          text: `/pair ${code}`,
+        })
+      }
+      await pair('dm-bob', 'owner-2', 'Bob')
+      const chats = ['dm-owner', 'dm-bob'].map((chatId): BotChat => ({
+        id: `chat-${chatId}`,
+        kind: 'channel',
+        sessionId: null,
+        title: 'Telegram',
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+        channel: { channelKey: TG_KEY, connectionId: devId, chatId, direct: true },
+      }))
+      const directIds = (knownChats: BotChat[]) =>
+        manager
+          .listPairedTargets('bot-dev', knownChats)
+          .filter((target) => target.isDirect)
+          .map((target) => target.chatId)
+      const send = (chatId: string) =>
+        manager.sendProactive({
+          botId: 'bot-dev',
+          channelKey: TG_KEY,
+          chatId,
+          payload: { body: 'Hello' },
+          knownChats: chats,
+        })
+      onProactiveSendImpl = async () => ({ answers: [{ ok: true, messageId: '1' }], errors: [] })
+      expect(directIds(chats)).toEqual(['dm-bob', 'dm-owner'])
+
+      // Bob wrote last, so the latest private chat is the one that goes away.
+      await manager.unbindOwner('bot-dev', TG_KEY, 'owner-2')
+      expect(directIds(chats)).toEqual(['dm-owner'])
+      expect(directIds([])).toEqual(['dm-owner'])
+      expect(await send('dm-bob')).toMatchObject({ ok: false, code: 'not_paired' })
+      expect(proactiveSends).toHaveLength(0)
+      expect(await send('dm-owner')).toMatchObject({ ok: true, target: { peerId: 'owner-1' } })
+      delivered = []
+      expect(await manager.notifyOwnerAlert('bot-dev', 'Alert', 'Body')).toBe(true)
+      expect(
+        delivered
+          .filter((entry) => entry.event === PLUGIN_BOT_CHANNEL_EVENTS.reply)
+          .map((entry) => (entry.payload as { chatId: string }).chatId),
+      ).toEqual(['dm-owner'])
+
+      // Unpairing everyone and pairing one of them again does not bring the other back.
+      await manager.unbindOwner('bot-dev', TG_KEY, 'owner-1')
+      expect(directIds(chats)).toEqual([])
+      expect(await manager.notifyOwnerAlert('bot-dev', 'Alert', 'Body')).toBe(false)
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      await manager.syncAll()
+      await pair('dm-owner', 'owner-1', 'Alice')
+      expect(directIds(chats)).toEqual(['dm-owner'])
+      expect(await send('dm-bob')).toMatchObject({ ok: false, code: 'not_paired' })
+
+      await pair('dm-bob', 'owner-2', 'Bob')
+      expect(directIds(chats)).toEqual(['dm-bob', 'dm-owner'])
     })
 
     it('blocks groups for private Bots and blocks paused Bots while allowing private Bot owner DM', async () => {

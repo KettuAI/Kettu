@@ -1678,7 +1678,7 @@ export function Proxy({ label }: { label: ReactNode }) {
   const proxy = settings.proxy
   const browserProxy = settings.browser?.proxy ?? DEFAULT_BROWSER_PROXY
   const browserLinkage = advancedProxyBrowserLinkage(browserProxy)
-  const openBrowserProxy = () => openSettingsRow('browser', null, 'proxy')
+  const openBrowserProxy = () => openSettingsRow('advanced', null, 'browser-proxy')
   const [apply, error] = useApply()
   const [prevProxy, setPrevProxy] = useState(proxy)
   const [url, setUrl] = useState(proxy.mode === 'custom' ? proxy.url : '')

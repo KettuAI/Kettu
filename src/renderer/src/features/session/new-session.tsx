@@ -236,6 +236,7 @@ import { startNewSessionBotChat } from './new-session/send-bot-chat'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
 import {
   clearOptionRefused,
+  dropPick,
   enterNewSession,
   leaveNewSession,
   noteActivity,
@@ -2027,7 +2028,14 @@ function DraftComposer({
       setOption(hostId, targetAgentId, optId, optVal, { sendToPrepared })
     }
     const targetKey = `${hostId ?? ''}:${targetAgentId}`
+    const targetModelOptId =
+      targetAgentId === agentId
+        ? model?.id
+        : optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]?.config.find(
+            (o) => o.category === 'model',
+          )?.id
     if (selection.provider && selection.protocol) {
+      if (targetModelOptId) dropPick(hostId, targetAgentId, targetModelOptId)
       setDraftProviderState({
         key: targetKey,
         value: {
@@ -2040,12 +2048,6 @@ function DraftComposer({
       return
     }
     setDraftProviderState({ key: targetKey, value: null })
-    const targetModelOptId =
-      targetAgentId === agentId
-        ? model?.id
-        : optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]?.config.find(
-            (o) => o.category === 'model',
-          )?.id
     if (targetModelOptId) setOption(hostId, targetAgentId, targetModelOptId, selection.modelId)
     if (targetAgentId !== agentId) choose(targetAgentId)
   }

@@ -344,8 +344,16 @@ function createHarness(
     approvePluginWorkflows: async (call, workflowIds) => {
       workflowCalls.push({ call, workflowIds })
       return call.direct
-        ? workflowIds.map((id) => ({ id, name: id, version: '1.0.0', hash: 'a'.repeat(64) }))
-        : []
+        ? {
+            approved: workflowIds.map((id) => ({
+              id,
+              name: id,
+              version: '1.0.0',
+              hash: 'a'.repeat(64),
+            })),
+            held: [],
+          }
+        : { approved: [], held: [] }
     },
     recorded: (_sid, ask, outcome, restore) => {
       recorded.push({ ask, outcome, restore })

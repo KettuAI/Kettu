@@ -21,6 +21,7 @@ import {
 } from '@shared/remote/hosts'
 import {
   harnessOf,
+  kettuEventFrom,
   sessionReportFrom,
   type AgentId,
   type HarnessId,
@@ -272,7 +273,7 @@ export function buildOriginContextPreview(
       const entry = thread.byId[thread.order[i]!]
       if (!entry) continue
       if (entry.kind === 'user') {
-        if (entry.approval || entry.from?.event || sessionReportFrom(entry)) continue
+        if (entry.approval || kettuEventFrom(entry) || sessionReportFrom(entry)) continue
         const text = entry.content
           .flatMap((part) => (part.type === 'text' ? [part.text] : []))
           .join('\n')

@@ -20,6 +20,7 @@ import {
   isToolAutoReview,
   isToolContent,
   lastVisibleEntry,
+  kettuEventFrom,
   latestErrorNotice,
   outOfCreditTurn,
   parseAgyInlineWarning,
@@ -2013,6 +2014,45 @@ describe("a Bot's message origin", () => {
 })
 
 describe("Kettu's event on a message origin", () => {
+  it('keeps a work stall event with whole minutes only (#8518)', () => {
+    expect(parseFromKettuEvent({ kind: 'work_stall', minutes: 5, extra: 1 })).toEqual({
+      kind: 'work_stall',
+      minutes: 5,
+    })
+    for (const minutes of [0, -1, 1.5, Number.NaN, '5', undefined]) {
+      expect(parseFromKettuEvent({ kind: 'work_stall', minutes })).toBeUndefined()
+    }
+  })
+
+  it('reads a stall notice stored before it carried an event (#8518)', () => {
+    const from = { sessionId: 'work-1', title: 'Render', report: false as const }
+    const notice = (sessionId: string, silence: string) => [
+      {
+        type: 'text' as const,
+        text: [
+          '[Bot work stall notice \u2014 sub-session still running with no activity]',
+          `- [req-1] "Render" on Mac / app (sessionId=${sessionId}, running)`,
+          `Emitted a final assistant reply, then produced no output or tool activity for ${silence}.`,
+          '',
+          'This notice is non-destructive: the sub-session has NOT been stopped.',
+        ].join('\n'),
+      },
+    ]
+    expect(kettuEventFrom({ from, content: notice('work-1', '7 minutes') })).toEqual({
+      kind: 'work_stall',
+      minutes: 7,
+    })
+    expect(kettuEventFrom({ from, content: notice('work-1', '30 seconds') })).toEqual({
+      kind: 'work_stall',
+      minutes: 1,
+    })
+    // Text the user typed, or another session's message that only quotes a notice, stays a message.
+    expect(kettuEventFrom({ content: notice('work-1', '7 minutes') })).toBeUndefined()
+    expect(kettuEventFrom({ from, content: notice('work-2', '7 minutes') })).toBeUndefined()
+    const event = { kind: 'work_stall' as const, minutes: 9 }
+    expect(kettuEventFrom({ from: { ...from, event }, content: [] })).toEqual(event)
+  })
+
   it('keeps a known event and caps its label', () => {
     expect(
       parseFromSession({

@@ -8639,6 +8639,8 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const validated = validateMigrationPlanV1(o.plan)
       if (!validated.ok) throw invalidParams(validated.error)
+      const offlineHandle =
+        o.offlineHandle === undefined ? undefined : string(o, 'offlineHandle', ID_CHARS)
       const rawOpts = fields(o.options)
       let botOverrides: MigrationBotImportOverride[] | undefined
       if (rawOpts.botOverrides !== undefined) {
@@ -8684,7 +8686,11 @@ export function createValidators(platform: Platform): Validators {
           : {}),
         ...(botOverrides !== undefined ? { botOverrides } : {}),
       }
-      return { plan: validated.plan, options }
+      return {
+        plan: validated.plan,
+        ...(offlineHandle !== undefined ? { offlineHandle } : {}),
+        options,
+      }
     },
   }
 }

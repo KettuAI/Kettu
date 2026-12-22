@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Platform } from '@shared/platform'
 import { clineDiskReader, cursorDiskReader } from './cline-cursor-readers'
 import {
   claudeDiskReader,
@@ -17,6 +18,7 @@ import {
   geminiDiskReader,
   kimiDiskReader,
 } from './other-cli-readers'
+import type { DiskReaderContext } from './reader-types'
 import { diskReaderFor } from './readers-registry'
 import { zcodeDbFile, zcodeDiskReader, zcodeLazySessionsFile } from './zcode-reader'
 
@@ -710,5 +712,104 @@ describe('opencode, pi, omp, codex, cline, cursor, and other CLI disk readers', 
     ] as const) {
       expect(diskReaderFor(id)?.harnessId).toBe(id)
     }
+  })
+})
+
+describe('session ids and links that lead out of the sessions folder (#8698)', () => {
+  const ctx = (configDir: string): DiskReaderContext => ({
+    configDir,
+    env: {},
+    home: root,
+    platform: process.platform as Platform,
+    now: () => 1_750_000_100_000,
+  })
+  const readers = [
+    {
+      reader: copilotDiskReader,
+      folder: 'session-state',
+      name: () => 'events.jsonl',
+      body: (text: string) => JSON.stringify({ type: 'user.message', data: { content: text } }),
+    },
+    {
+      reader: clineDiskReader,
+      folder: path.join('data', 'sessions'),
+      name: (id: string) => `${id}.messages.json`,
+      body: (text: string) => JSON.stringify([{ role: 'user', content: text }]),
+    },
+    {
+      reader: clineDiskReader,
+      folder: path.join('data', 'tasks'),
+      name: () => 'api_conversation_history.json',
+      body: (text: string) => JSON.stringify([{ role: 'user', content: text }]),
+    },
+  ]
+
+  it.each(readers)('$reader.harnessId reads only inside $folder', async (entry) => {
+    const { reader, name, body } = entry
+    const configDir = path.join(root, 'config')
+    const sessions = path.join(configDir, entry.folder)
+    const seed = async (dir: string, id: string, text: string): Promise<void> => {
+      await mkdir(dir, { recursive: true })
+      await writeFile(path.join(dir, name(id)), body(text), 'utf8')
+    }
+    const read = async (id: string, hint?: string): Promise<string[]> => {
+      const turns = await reader.extractTurns!(ctx(configDir), id, hint)
+      const preview = await reader.preview!(ctx(configDir), id, hint)
+      expect(preview?.recentTurns.map((turn) => turn.text) ?? []).toEqual(
+        turns.map((turn) => turn.text),
+      )
+      return turns.map((turn) => turn.text)
+    }
+
+    // The ids these agents give their sessions, and other plain folder names, still work.
+    const valid = [
+      '6f1c2d3e-1111-4222-8333-944455556666',
+      '1750000000000',
+      '1750000000000_ab12cd34_kettu',
+      'v1..2 draft',
+    ]
+    for (const id of valid) {
+      await seed(path.join(sessions, id), id, `inside ${id}`)
+      expect(await read(id)).toEqual([`inside ${id}`])
+    }
+
+    const outside = path.join(root, 'outside')
+    await seed(outside, 'outside', 'secret')
+    await seed(outside, 'linked', 'secret')
+    await seed(configDir, '..', 'secret')
+    for (const id of [
+      path.relative(sessions, outside),
+      path.relative(sessions, outside).replaceAll('/', '\\'),
+      '..',
+      '.',
+      outside,
+      'C:outside',
+      `${valid[0]}\0`,
+    ]) {
+      expect(await read(id)).toEqual([])
+    }
+
+    // A linked session folder is neither listed nor read, not even by the path a listing kept.
+    await symlink(outside, path.join(sessions, 'linked'), 'junction')
+    expect(await read('linked')).toEqual([])
+    expect(await read('linked', path.join(sessions, 'linked', name('linked')))).toEqual([])
+    const listed = await reader.list(ctx(configDir))
+    expect(listed.sessions.map((session) => session.nativeSessionId).sort()).toEqual(
+      [...valid].sort(),
+    )
+    expect(JSON.stringify(listed)).not.toContain('secret')
+  })
+
+  it.each(readers)('$reader.harnessId reads a $folder that is itself a link', async (entry) => {
+    const configDir = path.join(root, 'config')
+    const moved = path.join(root, 'moved')
+    await mkdir(path.join(moved, 's-1'), { recursive: true })
+    await writeFile(path.join(moved, 's-1', entry.name('s-1')), entry.body('hello'), 'utf8')
+    await mkdir(path.dirname(path.join(configDir, entry.folder)), { recursive: true })
+    await symlink(moved, path.join(configDir, entry.folder), 'junction')
+
+    const turns = await entry.reader.extractTurns!(ctx(configDir), 's-1')
+    expect(turns.map((turn) => turn.text)).toEqual(['hello'])
+    expect((await entry.reader.list(ctx(configDir))).sessions).toHaveLength(1)
   })
 })

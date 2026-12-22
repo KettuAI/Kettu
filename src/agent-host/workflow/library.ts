@@ -389,6 +389,15 @@ export function workflowSlug(name: string): string {
   return slug || 'workflow'
 }
 
+/** Why a workflow with problems cannot be used, by the first of them. */
+export function unusableText(name: string, problems: readonly WorkflowProblem[]): string {
+  const problem = problems[0]
+  return t('workflow.unusable', {
+    name,
+    problem: problem ? `${problem.at} ${problemText(problem)}`.trim() : '',
+  })
+}
+
 interface Read {
   id: string
   file: string
@@ -495,13 +504,7 @@ export class WorkflowLibrary {
   async resolve(workflowId: string): Promise<ResolvedWorkflow> {
     const { entry } = await this.read(workflowId)
     if (!entry.workflow || entry.problems.length > 0) {
-      const problem = entry.problems[0]
-      throw invalidParams(
-        t('workflow.unusable', {
-          name: entry.name,
-          problem: problem ? `${problem.at} ${problemText(problem)}`.trim() : '',
-        }),
-      )
+      throw invalidParams(unusableText(entry.name, entry.problems))
     }
     if (!usableWorkflow(entry))
       throw new HostError('restricted', t('workflow.notApproved', { name: entry.name }))
@@ -977,13 +980,18 @@ export class WorkflowLibrary {
 
   /**
    * Makes the waiting version the workflow's file, as the user approves its hash: refused when
-   * the waiting file no longer has that hash or does not read, and nothing is changed.
+   * the waiting file no longer has that hash, does not read or has problems, and nothing is
+   * changed, since it would replace a version that works with one no task can start with.
    */
   private async promotePending(id: string, record: LibraryRecord): Promise<void> {
     const pending = record.pending!
     const text = await this.readPendingText(id, pending.hash)
     if (text === null) throw new HostError('conflict', t('workflow.changedSinceShown'))
-    if (!parseWorkflow(text).workflow) throw invalidParams(t('workflow.invalid'))
+    const { workflow, problems: found } = parseWorkflow(text)
+    const problems = workflow ? toolProblems(workflow, this.deps.knownTools()) : found
+    if (!workflow || problems.length > 0) {
+      throw invalidParams(unusableText(workflow?.name ?? id, problems))
+    }
     await mkdir(this.deps.dir, { recursive: true })
     await writeFileAtomic(await this.targetFileOf(id), text)
     if (pending.origin) record.origin = pending.origin

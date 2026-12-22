@@ -285,6 +285,20 @@ export function issueArgs(url: string): string[] {
   ]
 }
 
+/** Arguments of `gh api` for where the issue at `url` lives now: REST follows a transfer. */
+export function issueLocationArgs(url: string): string[] {
+  const parts = GITHUB_ISSUE_URL.exec(url)
+  if (!parts) throw new LocalizedError({ key: 'git.notIssueUrl' })
+  return [
+    'api',
+    '--hostname',
+    'github.com',
+    `repos/${parts[1]}/${parts[2]}/issues/${parts[3]}`,
+    '--jq',
+    '.html_url',
+  ]
+}
+
 function graphAuthor(value: unknown): PullRequestAuthor | null {
   if (!isObject(value)) return null
   const bot = value.__typename === 'Bot'

@@ -172,6 +172,7 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     try {
       const result = await hostAt(hostId, 'migration.apply', {
         plan: preview.plan,
+        ...(preview.offlineHandle ? { offlineHandle: preview.offlineHandle } : {}),
         options: {
           importProjects,
           importSessions,

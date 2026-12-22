@@ -320,11 +320,52 @@ describe('HtmlPreviews', () => {
     }
   })
 
-  it('refuses a request for another host name, as a rebound domain would send', async () => {
+  it('serves a page through a port tunnel, whose local port the Host header carries', async () => {
+    const { url, token, port } = await setup()
+    const clients = new Set<net.Socket>()
+    const tunnel = net.createServer((client) => {
+      clients.add(client)
+      const upstream = net.connect(port, '127.0.0.1')
+      client.on('error', () => upstream.destroy())
+      upstream.on('error', () => client.destroy())
+      client.pipe(upstream).pipe(client)
+    })
+    await new Promise<void>((resolve) => tunnel.listen(0, '127.0.0.1', resolve))
+    try {
+      const localPort = (tunnel.address() as net.AddressInfo).port
+      expect(localPort).not.toBe(port)
+      const page = await send(localPort, url.pathname)
+      expect(page.status).toBe(200)
+      expect(page.body).toContain('style.css')
+      expect((await send(localPort, `/${token}/assets/img/logo.png`)).status).toBe(200)
+      // The token, the path checks and the host name still hold through the tunnel.
+      expect((await send(localPort, '/wrong-token/index.html')).status).toBe(404)
+      expect((await send(localPort, `/${token}/.env`)).status).toBe(404)
+      const rebound = { host: `evil.test:${localPort}` }
+      expect((await send(localPort, url.pathname, 'GET', rebound)).status).toBe(403)
+    } finally {
+      for (const client of clients) client.destroy()
+      await new Promise<void>((resolve) => tunnel.close(() => resolve()))
+    }
+  })
+
+  it.each([
+    'evil.test',
+    'evil.test:PORT',
+    'localhost',
+    'localhost:PORT',
+    '127.0.0.1',
+    '127.0.0.1:',
+    '127.0.0.1:x',
+    '127.0.0.1:PORT.evil.test',
+    '127.0.0.1.evil.test:PORT',
+    'evil.test@127.0.0.1:PORT',
+    '127.0.0.2:PORT',
+    '[::1]:PORT',
+  ])('refuses the Host %s, as a rebound domain would send', async (host) => {
     const { token, port } = await setup()
-    const answer = await send(port, `/${token}/style.css`, 'GET', { host: `evil.test:${port}` })
-    expect(answer.status).toBe(403)
-    expect((await send(port, `/${token}/style.css`, 'GET', { host: 'localhost' })).status).toBe(403)
+    const headers = { host: host.replace('PORT', String(port)) }
+    expect((await send(port, `/${token}/style.css`, 'GET', headers)).status).toBe(403)
   })
 
   it('ends a session token with the session', async () => {

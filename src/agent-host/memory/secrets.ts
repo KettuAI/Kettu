@@ -24,7 +24,11 @@ const SHAPES: readonly SecretShape[] = [
   { name: 'an AWS access key', pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   { name: 'a Google API key', pattern: /\bAIza[0-9A-Za-z_-]{35}/g },
   { name: 'a GitLab token', pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },
-  { name: 'a JSON Web Token', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\./g },
+  {
+    name: 'a JSON Web Token',
+    // The header's bound keeps a long run of `eyJ` without a dot from taking quadratic time.
+    pattern: /\beyJ[A-Za-z0-9_-]{8,1024}\.eyJ[A-Za-z0-9_-]{8,}\./g,
+  },
   { name: 'a bearer token', pattern: /\bBearer\s+([A-Za-z0-9._~+/-]{20,})/g, check: mixed },
   {
     name: 'a password or token',

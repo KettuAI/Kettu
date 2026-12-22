@@ -5,7 +5,7 @@
 import type { SessionSummary } from '@shared/agent-host'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import {
   agentKey,
@@ -497,6 +497,16 @@ export function clearOptionRefused(
   cancelQueuedOption(hostId, agentId, optionId)
 }
 
+/** Takes back the pick of an option, as the agent's own model once a provider's is picked. */
+export function dropPick(hostId: string | null, agentId: AgentId, optionId: string): void {
+  const value = picksOf(useAgentOptionsStore.getState(), hostId, agentId)?.[optionId]
+  if (value === undefined) return
+  unmarkTouchedOption(hostId, agentId, optionId)
+  draftOnlyOptions.delete(setKey(hostId, agentId, optionId))
+  cancelQueuedOption(hostId, agentId, optionId)
+  settlePick(hostId, agentId, optionId, value)
+}
+
 /**
  * Sets an option on the prepared session, showing it at once; it stays a pick until it opens. A
  * model's pick carries the effort picked before to a level the model offers, or drops it, so the
@@ -567,6 +577,18 @@ function sendOption(
   const { prepared } = useAgentOptionsStore.getState()
   const summary = prepared?.summary
   if (!summary || prepared.hostId !== hostId || summary.agentId !== agentId) return
+  // One on a model provider refuses the agent's own models and their levels. The pick stays for the
+  // session the send creates, which does not adopt this one.
+  const offered = summary.prepared?.config.find((o) => o.id === optionId)
+  if (
+    summary.provider &&
+    offered &&
+    offered.category !== 'mode' &&
+    !isConfigValue(offered, value)
+  ) {
+    cancelQueuedOption(hostId, agentId, optionId)
+    return
+  }
   const sessionId = summary.id
   const gen = preparedGen
   const key = setKey(hostId, agentId, optionId)

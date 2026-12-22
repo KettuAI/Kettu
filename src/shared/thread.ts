@@ -725,6 +725,8 @@ export type KettuDividerEvent =
 /** What a message Kettu sent to a session on its own was for. */
 export type FromKettuEvent =
   | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
+  /** A Bot's work session still runs but has done nothing for `minutes`. */
+  | { kind: 'work_stall'; minutes: number }
   | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
   | KettuDividerEvent
   | {
@@ -783,6 +785,12 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     }
     const label = typeof raw.label === 'string' ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS) : ''
     return { kind: 'work_asks', ask: raw.ask, label }
+  }
+  if (raw.kind === 'work_stall') {
+    if (typeof raw.minutes !== 'number' || !Number.isSafeInteger(raw.minutes) || raw.minutes < 1) {
+      return undefined
+    }
+    return { kind: 'work_stall', minutes: raw.minutes }
   }
   if (raw.kind === 'resumed') {
     if (raw.reason === 'cut' || raw.reason === 'background' || raw.reason === 'released') {
@@ -5672,6 +5680,33 @@ export function sessionReportFrom(source: {
     return parseLegacyBotWorkReport(source.content, source.at)
   }
   return null
+}
+
+const BOT_WORK_STALL_HEADER =
+  '[Bot work stall notice \u2014 sub-session still running with no activity]\n'
+const BOT_WORK_STALL_SILENCE_RE =
+  /^(?:Emitted a final|Called report_delivery).* no output or tool activity for (\d+) (minute|second)s?\.$/m
+
+/**
+ * The Kettu event a queued prompt or thread user entry carries, falling back to reading a Bot work
+ * stall notice stored before it carried one. The notice must name its own sender's session, so a
+ * message that only quotes one stays a message.
+ */
+export function kettuEventFrom(source: {
+  from?: FromSession
+  content: readonly UserContent[]
+}): FromKettuEvent | undefined {
+  const { from } = source
+  if (!from || from.event) return from?.event
+  const part = source.content[0]
+  if (from.report !== false || from.bot || part?.type !== 'text') return undefined
+  const { text } = part
+  if (!text.startsWith(BOT_WORK_STALL_HEADER)) return undefined
+  if (!text.includes(`(sessionId=${from.sessionId}, running)`)) return undefined
+  const silence = BOT_WORK_STALL_SILENCE_RE.exec(text)
+  if (!silence) return undefined
+  const minutes = silence[2] === 'minute' ? Math.max(1, Number(silence[1])) : 1
+  return { kind: 'work_stall', minutes }
 }
 
 /**

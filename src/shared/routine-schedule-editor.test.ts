@@ -824,3 +824,27 @@ describe('routine schedule editor: checking all 7 days and unchecking in Weekly 
     ).toBe(false)
   })
 })
+
+describe('routine schedule editor: retyping the counted-from time (#8761)', () => {
+  it('keeps the original start when the same time is typed again, and moves it for another', () => {
+    const start = new Date(2026, 11, 21, 14, 30).getTime()
+    const now = new Date(2026, 11, 22, 15, 0).getTime()
+    const saved: Schedule = { kind: 'every', minutes: 50, from: start }
+    const context = { saved, liveNow: now }
+    let state = createScheduleEditorState({ schedule: saved, saved, clockNow: now })
+
+    const cleared = setScheduleEveryFromText(state, '', context)
+    const retyped = setScheduleEveryFromText(cleared.state, '14:30', context)
+    expect(retyped.state.draft).toEqual(saved)
+    expect(retyped.emitSchedule).toBeNull()
+
+    // Typing over the time passes through 01:30, which is saved and echoed back on the way.
+    const partial = setScheduleEveryFromText(state, '01:30', context)
+    const today = new Date(2026, 11, 22, 1, 30).getTime()
+    expect(partial.emitSchedule).toEqual({ kind: 'every', minutes: 50, from: today })
+    state = syncExternalSchedule(partial.state, partial.emitSchedule!, context)
+    const finished = setScheduleEveryFromText(state, '14:30', context)
+    expect(finished.emitSchedule).toEqual(saved)
+    expect(nextRuns(finished.state.draft, now)).toEqual(nextRuns(saved, now))
+  })
+})

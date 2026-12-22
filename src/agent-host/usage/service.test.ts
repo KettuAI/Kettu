@@ -525,3 +525,122 @@ describe('usage log scan error handling (#7697)', () => {
     }
   })
 })
+
+describe('UsageManager scan queue (#8706)', () => {
+  /** A manager over a store whose scans finish only when told to. */
+  function harness() {
+    const scans: { agents: AgentId[]; finish(): Promise<void> }[] = []
+    let cancelRunning = (): void => {}
+    const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+    const store = {
+      ready: Promise.resolve('ok'),
+      stats: async () => [],
+      cancel: async () => cancelRunning(),
+      scan: ({ agents }: { agents: AgentId[] }) =>
+        new Promise<ScanOutcome>((resolve) => {
+          const end = (cancelled: boolean): void =>
+            resolve({
+              cancelled,
+              results: cancelled
+                ? []
+                : agents.map((agentId) => ({ agentId, found: true, error: null })),
+            })
+          cancelRunning = () => end(true)
+          scans.push({
+            agents,
+            finish: () => {
+              end(false)
+              return settle()
+            },
+          })
+        }),
+    } as unknown as UsageStore
+    const home = tempDir()
+    const manager = new UsageManager({
+      store,
+      readers: (['claude-code', 'codex', 'opencode'] as const).map((agentId) => ({
+        agentId,
+        locations: () => [path.join(home, agentId)],
+        scan: async () => true,
+      })),
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+    })
+    const started = (count: number) => expect.poll(() => scans.length).toBe(count)
+    return { manager, scans, settle, started }
+  }
+  const ALL = ['claude-code', 'codex', 'opencode']
+
+  it('follows a running partial scan with one full scan, however many ask', async () => {
+    const { manager, scans, started } = harness()
+    const partial = manager.syncAgents(['codex'])
+    await started(1)
+    let synced = false
+    const full = Promise.all([manager.sync(), manager.sync()]).then(() => {
+      synced = true
+    })
+    const covered = manager.syncAgents(['opencode'])
+    await scans[0]!.finish()
+    await started(2)
+    expect(synced).toBe(false)
+    expect(scans.map((scan) => scan.agents)).toEqual([['codex'], ALL])
+    await scans[1]!.finish()
+    await Promise.all([partial, full, covered])
+    expect(scans).toHaveLength(2)
+    manager.stop()
+  })
+
+  it('widens a waiting partial scan to a full one', async () => {
+    const { manager, scans, started } = harness()
+    const running = manager.syncAgents(['codex'])
+    await started(1)
+    const waiting = manager.syncAgents(['claude-code'])
+    const full = manager.sync()
+    await scans[0]!.finish()
+    await started(2)
+    expect(scans[1]!.agents).toEqual(ALL)
+    await scans[1]!.finish()
+    await Promise.all([running, waiting, full])
+    expect(scans).toHaveLength(2)
+    manager.stop()
+  })
+
+  it('joins full scans to a running full scan, with a partial one waiting or not', async () => {
+    const { manager, scans, started } = harness()
+    const first = manager.sync()
+    await started(1)
+    const second = manager.sync()
+    const partial = manager.syncAgents(['codex'])
+    const third = manager.sync()
+    await scans[0]!.finish()
+    await started(2)
+    expect(scans.map((scan) => scan.agents)).toEqual([ALL, ['codex']])
+    await scans[1]!.finish()
+    await Promise.all([first, second, partial, third])
+    expect(scans).toHaveLength(2)
+    manager.stop()
+  })
+
+  it('runs a full scan after a cancelled one, and none while turned off', async () => {
+    const { manager, scans, settle, started } = harness()
+    const first = manager.sync()
+    await started(1)
+    const waiting = manager.syncAgents(['codex'])
+    manager.setFromComputer(false)
+    manager.setFromComputer(true)
+    await started(2)
+    expect(scans[1]!.agents).toEqual(ALL)
+    const queued = manager.syncAgents(['codex'])
+    manager.setFromComputer(false)
+    await Promise.all([first, waiting, queued])
+    await settle()
+    expect(scans).toHaveLength(2)
+    manager.stop()
+  })
+})

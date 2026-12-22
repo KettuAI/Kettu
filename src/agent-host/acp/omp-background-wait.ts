@@ -70,7 +70,7 @@ interface TrackedAsyncJob {
 interface SessionState {
   /** Metadata learned from `tool_call` / `tool_call_update` before or during backgrounding. */
   calls: Map<string, CallMetadata>
-  /** Background async jobs tracked for the active prompt, keyed by `toolCallId`. */
+  /** Background async jobs the active prompt started or took over, keyed by `toolCallId`. */
   jobs: Map<string, TrackedAsyncJob>
   /** Foreground tool calls currently pending or in progress (excludes backgrounded jobs). */
   activeForegroundTools: Set<string>
@@ -208,6 +208,8 @@ function toTaskView(job: TrackedAsyncJob): BackgroundTaskView {
  */
 export class OmpBackgroundWait {
   private readonly states = new Map<string, SessionState>()
+  /** Jobs still running when their prompt was stopped, which hold the session's next one open. */
+  private readonly carried = new Map<string, Pick<SessionState, 'calls' | 'jobs'>>()
   private readonly settleMs: number
   private readonly now: () => number
   private readonly onWaitingChange: (
@@ -231,9 +233,11 @@ export class OmpBackgroundWait {
     if (this.stopped) return
     const previous = this.states.get(sessionId)
     if (previous) this.clearTimer(previous)
+    const carried = previous ? this.runningJobsOf(previous) : this.carried.get(sessionId)
+    this.carried.delete(sessionId)
     const state: SessionState = {
-      calls: new Map(),
-      jobs: new Map(),
+      calls: carried?.calls ?? new Map(),
+      jobs: carried?.jobs ?? new Map(),
       activeForegroundTools: new Set(),
       sawOutput: false,
       sawEndOfTurnUsage: false,
@@ -295,7 +299,14 @@ export class OmpBackgroundWait {
   onUpdate(sessionId: string, update: acp.SessionUpdate, replaying: boolean): void {
     if (this.stopped || replaying) return
     const state = this.states.get(sessionId)
-    if (!state) return
+    if (!state) {
+      if (update.sessionUpdate !== 'tool_call_update') return
+      const asyncJob = parseOmpAsyncDetails(update)
+      if (asyncJob && asyncJob.state !== 'running') {
+        this.carried.get(sessionId)?.jobs.delete(update.toolCallId)
+      }
+      return
+    }
 
     switch (update.sessionUpdate) {
       case 'agent_thought_chunk':
@@ -389,14 +400,21 @@ export class OmpBackgroundWait {
     }
   }
 
-  /** Cleans up tracking once the session's `session/prompt` finishes. */
-  onPromptEnd(sessionId: string): void {
+  /**
+   * Cleans up tracking once the session's `session/prompt` finishes. OMP keeps the background jobs
+   * of a stopped prompt running, so with `interrupted` those are kept for the next prompt. They are
+   * not surfaced until then, since OMP does not report their end while no prompt runs.
+   */
+  onPromptEnd(sessionId: string, interrupted = false): void {
     const state = this.states.get(sessionId)
     if (!state) return
     this.clearTimer(state)
     state.generation++
     const shouldClear = state.hadSurfacedTasks || state.reportedRunning
     this.states.delete(sessionId)
+    if (interrupted && this.hasActiveJobs(state)) {
+      this.carried.set(sessionId, this.runningJobsOf(state))
+    }
     if (shouldClear && !this.stopped) {
       this.onTasksChange?.(sessionId, [], false)
     }
@@ -421,6 +439,7 @@ export class OmpBackgroundWait {
 
   /** Drops all state for a closed or unregistered session. */
   forget(sessionId: string): void {
+    this.carried.delete(sessionId)
     const state = this.states.get(sessionId)
     if (!state) return
     this.clearTimer(state)
@@ -436,6 +455,7 @@ export class OmpBackgroundWait {
       state.generation++
     }
     this.states.clear()
+    this.carried.clear()
   }
 
   private recordCallMeta(state: SessionState, update: acp.ToolCallUpdate): void {
@@ -557,6 +577,19 @@ export class OmpBackgroundWait {
       if (job.status === 'running') return true
     }
     return false
+  }
+
+  /** The running jobs of a prompt that is over, not surfaced yet in the next one. */
+  private runningJobsOf(state: SessionState): Pick<SessionState, 'calls' | 'jobs'> {
+    const calls: SessionState['calls'] = new Map()
+    const jobs: SessionState['jobs'] = new Map()
+    for (const [toolCallId, job] of state.jobs) {
+      if (job.status !== 'running') continue
+      jobs.set(toolCallId, { ...job, shownInWait: false })
+      const call = state.calls.get(toolCallId)
+      if (call) calls.set(toolCallId, call)
+    }
+    return { calls, jobs }
   }
 
   private tasksFromState(state: SessionState): BackgroundTaskView[] {

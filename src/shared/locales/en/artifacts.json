@@ -51,7 +51,7 @@
     "importInto": "Import into",
     "importFailedTitle": "It could not be imported",
     "importFailed": {
-      "too_large": "It is over the most an artifact holds: 20 MiB a file and 64 MiB in all.",
+      "too_large": "It is over the most an artifact holds: 20 MiB a file and 64 MiB in all, and 10,000 rows, 256 columns and 200,000 filled cells for a CSV file.",
       "too_many": "It has more than 256 files, the most an artifact holds.",
       "no_index": "The folder has neither index.html, the page an artifact opens on, nor canvas.json, a canvas's document.",
       "bad_canvas": "Its canvas.json is not a canvas document Kettu can read, or names a page file the folder lacks.",
