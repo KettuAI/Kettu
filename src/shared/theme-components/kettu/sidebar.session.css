@@ -50,14 +50,34 @@
 }
 .title {
   overflow: hidden;
+  flex: 1;
   min-width: 0;
   white-space: nowrap;
 }
+/* In lists across projects a second line says where it is; the rest stays on the first. */
+:scope:has(small) {
+  align-items: flex-start;
+  min-height: calc(44px * var(--ui-scale));
+  padding-block: 5px;
+}
+:scope:has(small) .text {
+  gap: 2px;
+}
+:scope:has(small) :is(.agent, .first, .end) {
+  height: calc(var(--text-ui) * 1.4);
+}
+:scope:has(small) .agent {
+  display: flex;
+  align-items: center;
+}
+:scope:has(small) .tools {
+  top: 4px;
+}
 small {
   overflow: hidden;
-  padding-bottom: 4px;
   color: var(--faint);
-  font-size: var(--text-hint);
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -79,7 +99,6 @@ small {
 }
 .count {
   flex: none;
-  margin-left: auto;
   color: var(--faint);
   font-size: var(--text-hint);
 }
@@ -122,7 +141,18 @@ em {
   color: var(--ink);
 }
 :scope:is(:hover, :focus-visible, :has([data-popup-open])):not([data-selecting]) .end {
-  visibility: hidden;
+  display: none;
+}
+/* The buttons take the place of what is at the end, and the title makes room for them. */
+:scope:is(:hover, :focus-visible, :has([data-popup-open])):not([data-selecting]) .text {
+  margin-right: calc(50px * var(--ui-scale));
+}
+:scope:is(:hover, :focus-visible, :has([data-popup-open])):not(
+    [data-selecting],
+    :has([data-kc-action='archive'])
+  )
+  .text {
+  margin-right: calc(26px * var(--ui-scale));
 }
 :scope:is(:hover, :focus-visible, :has([data-popup-open])) .tools {
   opacity: 1;
