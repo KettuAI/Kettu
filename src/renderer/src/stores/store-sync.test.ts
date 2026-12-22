@@ -15389,6 +15389,68 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('side-chat queued quotes with a quoted draft (#8726)', () => {
+    const queuedQuote = (quote: string | null) => ({
+      id: 'q1',
+      question: 'queued question',
+      quote,
+      queuedAt: 1,
+    })
+
+    it('keeps both quotes, the queued one first, and equal ones once', async () => {
+      const side = await import('./side-chat')
+      hostMock.mockResolvedValue({ removed: true })
+      side.setSideDraft('both', { text: 'mine', quote: 'new quote' })
+      await expect(side.editQueuedSide('both', queuedQuote('old quote'))).resolves.toBe('restored')
+      expect(side.sideDraft('both')).toMatchObject({
+        text: 'queued question\nmine',
+        quote: 'old quote\n\nnew quote',
+      })
+
+      side.setSideDraft('same', { quote: 'one quote' })
+      await expect(side.editQueuedSide('same', queuedQuote('one quote'))).resolves.toBe('restored')
+      expect(side.sideDraft('same').quote).toBe('one quote')
+
+      side.setSideDraft('own', { quote: 'new quote' })
+      expect(side.restoreQueuedSide('own', queuedQuote(null))).toBe(true)
+      expect(side.sideDraft('own').quote).toBe('new quote')
+    })
+
+    it('leaves the draft and the queue alone when the joined quotes are over the limit', async () => {
+      const { SIDE_QUOTE_CHARS } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { text: 'mine', quote: 'd' })
+      const before = side.sideDraft('s1')
+      const over = queuedQuote('q'.repeat(SIDE_QUOTE_CHARS - 2))
+
+      await expect(side.editQueuedSide('s1', over)).resolves.toBe('quoteTooLong')
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(side.restoreQueuedSide('s1', over)).toBe(false)
+      expect(side.sideDraft('s1')).toBe(before)
+
+      const fits = queuedQuote('q'.repeat(SIDE_QUOTE_CHARS - 3))
+      expect(side.restoreQueuedSide('s1', fits)).toBe(true)
+      expect(side.sideDraft('s1').quote).toHaveLength(SIDE_QUOTE_CHARS)
+    })
+
+    it('counts a passage quoted while the question leaves the queue', async () => {
+      const { SIDE_QUOTE_CHARS } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      let settle: (result: { removed: boolean }) => void = () => {}
+      hostMock.mockReturnValue(
+        new Promise<{ removed: boolean }>((resolve) => {
+          settle = resolve
+        }),
+      )
+      const edit = side.editQueuedSide('s1', queuedQuote('q'.repeat(SIDE_QUOTE_CHARS)))
+      side.setSideDraft('s1', { quote: 'new quote' })
+      settle({ removed: true })
+
+      await expect(edit).resolves.toBe('displaced')
+      expect(side.sideDraft('s1')).toMatchObject({ text: '', quote: 'new quote' })
+    })
+  })
+
   describe('session delete, remove, and archive cache cleanup (#7720)', () => {
     function makeSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
       return {
