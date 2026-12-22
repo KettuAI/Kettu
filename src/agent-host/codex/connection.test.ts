@@ -4134,6 +4134,54 @@ describe('limits and subagents', () => {
     expect(parent.entry('t:call-1')).toMatchObject({ title: 'Start subagent', toolKind: 'other' })
   })
 
+  it('counts each request once when Codex repeats a token usage report (#8586)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', () => threadResponse('thread-1'))
+    let turnId = ''
+    server.on('turn/start', () => ({ turn: turn(turnId) }))
+    const opened = await connection.newSession('/project')
+    connection.register(opened.sessionId, threadTarget().target)
+    const report = (total: ReturnType<typeof usage>, last: ReturnType<typeof usage>): void =>
+      server.notify('thread/tokenUsage/updated', {
+        threadId: 'thread-1',
+        turnId,
+        tokenUsage: { total, last, modelContextWindow: 400_000 },
+      })
+    const run = async (id: string, status: 'completed' | 'interrupted', reports: () => void) => {
+      turnId = id
+      const prompt = connection.prompt(opened.sessionId, [{ type: 'text', text: 'Go' }])
+      await until(() => server.sent('turn/start').length > 0)
+      server.notify('turn/started', { threadId: 'thread-1', turn: turn(id) })
+      reports()
+      server.notify('turn/completed', { threadId: 'thread-1', turn: turn(id, status) })
+      return (await prompt).tokens
+    }
+
+    const first = usage(120, 100, 40, 20)
+    // Another request may use exactly as many tokens; only the running total tells it apart.
+    const second = usage(240, 200, 80, 40)
+    const compacted = { ...usage(30, 0, 0, 0), reasoningOutputTokens: 0 }
+    expect(
+      await run('turn-1', 'completed', () => {
+        report(first, first)
+        report(first, first)
+        report(second, first)
+        report(second, compacted)
+        report(second, first)
+      }),
+    ).toMatchObject({ total: 240, input: 120, output: 40, cacheRead: 80 })
+
+    // The next turn may open with a repeat of the last one's report.
+    const third = usage(290, 240, 80, 50)
+    expect(
+      await run('turn-2', 'interrupted', () => {
+        report(second, first)
+        report(third, usage(50, 40, 0, 10))
+        report(third, usage(50, 40, 0, 10))
+      }),
+    ).toMatchObject({ total: 50, input: 40, output: 10, cacheRead: 0 })
+  })
+
   it('propagates Codex subagent model from thread/started and falls back to parent model on turn completion (#7580)', async () => {
     const { server, connection } = await connect()
     server.on('thread/start', () =>
