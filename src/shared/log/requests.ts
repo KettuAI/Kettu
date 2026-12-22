@@ -100,7 +100,7 @@ const READS = new Set([
 ])
 
 // Keystrokes and flow control: too many to log, and a terminal's input is never logged.
-const UNLOGGED = new Set(['terminals.input', 'terminals.ack'])
+const UNLOGGED = new Set(['terminals.input', 'terminals.ack', 'ssh.answerSignIn'])
 
 export function isReadMethod(method: string): boolean {
   const action = method.slice(method.lastIndexOf('.') + 1)

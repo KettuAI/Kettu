@@ -24,6 +24,7 @@ import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
 import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
+import { botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
 
 /** 将 AgentStatus 映射为统一跨机目标视图里的可用状态。 */
 function bridgeAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
@@ -40,6 +41,15 @@ function isUnsupportedMethodError(error: unknown): boolean {
   }
   const message = formatPortErrorMessage(error)
   return /unknown method|method not found|not implemented|no handler/i.test(message)
+}
+
+/** Whether the peer has the method and only misses the session it was asked about. */
+function isSessionMissing(error: unknown): boolean {
+  return (
+    isPortError(error) &&
+    error.code === 'not_found' &&
+    !/unknown method|method not found|not implemented|no handler/i.test(error.message)
+  )
 }
 
 /** Whether a remote call error indicates the peer host is offline or disconnected. */
@@ -500,20 +510,20 @@ export async function handleHostBridgeCall(params: {
           return { ok: true, data: created }
         } catch (error) {
           // Retry without newer fields on older hosts that reject them, but never strip
-          // `allowedPaths` or retry without permission restrictions when an allowlist is set.
+          // `allowedPaths` or `permissionMode`, nor `from` where it says whose text it is or how
+          // far it may go.
           if (
             isPortError(error) &&
             error.code === 'invalid_params' &&
             call.params.allowedPaths === undefined &&
             call.params.authorizedRoots === undefined &&
-            (call.params.from !== undefined ||
-              call.params.remoteStartedBy !== undefined ||
-              call.params.permissionMode !== undefined)
+            !call.params.from?.outside &&
+            !call.params.from?.bot &&
+            (call.params.from !== undefined || call.params.remoteStartedBy !== undefined)
           ) {
             const legacyParams = { ...call.params }
             delete legacyParams.from
             delete legacyParams.remoteStartedBy
-            delete legacyParams.permissionMode
             const created = (await callHost(
               call.hostId,
               'sessions.create',
@@ -544,12 +554,11 @@ export async function handleHostBridgeCall(params: {
               })) as RemoteToolDelivery
               return { ok: true, data: delivery }
             }
-            if (!isUnsupportedMethodError(error)) throw error
+            if (isSessionMissing(error) || !isUnsupportedMethodError(error)) throw error
             return {
               ok: false,
               code: 'failed',
-              message:
-                "That computer runs a Kettu too old to hold a Bot's message to its level; update Kettu there first.",
+              message: botMessageNeedsUpdate(hosts, call.hostId),
             }
           }
         }
@@ -562,7 +571,15 @@ export async function handleHostBridgeCall(params: {
           })) as RemoteToolDelivery
           return { ok: true, data: delivery }
         } catch (error) {
-          if (!isUnsupportedMethodError(error)) throw error
+          if (isSessionMissing(error) || !isUnsupportedMethodError(error)) throw error
+          if (call.from) {
+            // The plain queue would take another session's text as the user's own.
+            return {
+              ok: false,
+              code: 'failed',
+              message: messageNeedsUpdate(hosts, call.hostId),
+            }
+          }
           await callHost(call.hostId, 'sessions.queue', {
             sessionId: call.sessionId,
             content: [{ type: 'text', text: call.text }],
@@ -628,11 +645,7 @@ export async function handleHostBridgeCall(params: {
             }
           }
         } catch (error) {
-          const isSessionNotFound =
-            isPortError(error) &&
-            error.code === 'not_found' &&
-            !/unknown method|method not found|not implemented|no handler/i.test(error.message)
-          if (isSessionNotFound || !isUnsupportedMethodError(error)) throw error
+          if (isSessionMissing(error) || !isUnsupportedMethodError(error)) throw error
           const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
           const byId = new Map((Array.isArray(list) ? list : []).map((item) => [item.id, item]))
           target = byId.get(call.sessionId)
@@ -792,11 +805,7 @@ export async function handleHostBridgeCall(params: {
           })) as RemoteToolSwitchAgentResult
           return { ok: true, data: outcome }
         } catch (error) {
-          const isSessionNotFound =
-            isPortError(error) &&
-            error.code === 'not_found' &&
-            !/unknown method|method not found|not implemented|no handler/i.test(error.message)
-          if (isSessionNotFound || !isUnsupportedMethodError(error)) throw error
+          if (isSessionMissing(error) || !isUnsupportedMethodError(error)) throw error
           return {
             ok: false,
             code: 'failed',

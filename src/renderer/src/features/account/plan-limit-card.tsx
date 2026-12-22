@@ -102,7 +102,9 @@ export function PlanLimitCardDetails({ card, holding }: { card: PlanCard; holdin
     <>
       <div className={cn('flex flex-col gap-0.5', hasLimits && 'mb-2.5')}>
         <div className="flex min-w-0 items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            className={cn('flex items-center gap-1.5', plan ? 'max-w-3/5 flex-none' : 'min-w-0')}
+          >
             {card.externalSourceTitle ? (
               <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={18} />
             ) : (
@@ -113,7 +115,9 @@ export function PlanLimitCardDetails({ card, holding }: { card: PlanCard; holdin
             </span>
           </span>
           {plan ? (
-            <span className="kettu-ctx__tier">{plan}</span>
+            <span className="kettu-ctx__tier" title={plan}>
+              {plan}
+            </span>
           ) : (
             hosts && (
               <span className="min-w-0 shrink truncate text-hint text-tertiary">{hosts}</span>

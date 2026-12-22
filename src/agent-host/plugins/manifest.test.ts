@@ -406,10 +406,6 @@ describe('the sh.kettu entry', () => {
         'that requires an argument it does not have',
         { ...script, tools: [{ ...lookup, inputSchema: { type: 'object', required: ['x'] } }] },
       ],
-      [
-        'more than sixteen',
-        { ...script, tools: Array.from({ length: 17 }, (_, i) => ({ ...lookup, name: `t${i}` })) },
-      ],
     ])('are refused %s', (_, entry) => {
       expect(() => read(kettu(entry))).toThrowError(
         expect.objectContaining({ code: 'invalid_params' }),

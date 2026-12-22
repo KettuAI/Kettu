@@ -34,6 +34,8 @@ export interface WorkflowModel {
   efforts: string[] | null
   /** 是否为用户手填保存的自定义/中转模型。 */
   custom?: boolean
+  /** Of a provider that came with being added, which Auto uses only when the user allows it. */
+  byDefault?: boolean
   /** 用户给自定义模型标注的能力档位，供 Auto 模式按复杂度挑选用。 */
   tier?: CustomModelTier
 }
@@ -540,8 +542,9 @@ export function checkPick(
           !candidate.disabled &&
           !candidate.missing &&
           STEP_HARNESSES.has(candidate.harness) &&
-          (candidate.models ?? [{ value: null as string | null }]).some(
+          (candidate.models ?? [{ value: null as string | null, byDefault: false }]).some(
             (model) =>
+              !model.byDefault &&
               !reviewedDone.some(
                 (done) => done.agentId === candidate.id && done.model === model.value,
               ),
@@ -639,7 +642,9 @@ export function factsFor(
         efforts: model.efforts,
       }
     }
-    if (pool === null) return (agent.models ?? []).map(formatModel)
+    if (pool === null) {
+      return (agent.models ?? []).filter((model) => !model.byDefault).map(formatModel)
+    }
     const allowedModels = pool.filter((c) => c.agentId === agent.id).map((c) => c.model)
     if (allowedModels.length === 0) return []
     if (agent.models === null) {

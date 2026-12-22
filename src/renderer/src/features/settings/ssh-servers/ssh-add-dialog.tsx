@@ -39,6 +39,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CopyAction, Segmented } from '../controls'
 import { clearAddDraft, readAddDraft, writeAddDraft, type SshAddFormDraft } from './ssh-add-draft'
@@ -295,6 +296,7 @@ function SshAddDialogBody({
         ...(draft.jumpServerId ? { jumpServerId: draft.jumpServerId } : {}),
         login: probeLogin,
         ...(trustedKey ? { trustedKey } : {}),
+        ...(isWeb ? {} : { signIn: true }),
       })
     } catch (error) {
       if (requestRef.current !== requestId) return
