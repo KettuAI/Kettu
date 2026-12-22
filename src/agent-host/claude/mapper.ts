@@ -11,7 +11,11 @@ import {
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
-import { formatHookFailureMarkdown, formatHookFailureTitle } from '@shared/hook-failure'
+import {
+  describeHook,
+  formatHookFailureMarkdown,
+  formatHookFailureTitle,
+} from '@shared/hook-failure'
 import { canonicalClaudeModel } from '@shared/agents'
 import { kettuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
@@ -1671,16 +1675,13 @@ export class ClaudeMapper {
       outcome === 'error' || (outcome !== 'cancelled' && exitCode !== null && exitCode !== 0)
     if (!failed) return []
 
-    const hookEvent = hookString(message.hook_event) ?? tracked?.hookEvent ?? null
     const hookName = hookString(message.hook_name) ?? tracked?.hookName ?? null
-    let command = hookString(message.command) ?? tracked?.command ?? null
-    if (!command && hookName) {
-      if (hookEvent && hookName.startsWith(`${hookEvent}:`)) {
-        command = hookString(hookName.slice(hookEvent.length + 1)) ?? hookName
-      } else {
-        command = hookName
-      }
-    }
+    const hook = describeHook({
+      hookEvent: hookString(message.hook_event) ?? tracked?.hookEvent,
+      hookName,
+      command: hookString(message.command) ?? tracked?.command,
+    })
+    const { hookEvent, command } = hook
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
@@ -1694,7 +1695,8 @@ export class ClaudeMapper {
     const dedupeKey = JSON.stringify([
       targetSession,
       hookEvent ?? '',
-      command ?? hookName ?? '',
+      hookName ?? '',
+      command ?? '',
       exitCode,
       stderr?.trim() ?? '',
       error?.trim() ?? '',
@@ -1713,15 +1715,12 @@ export class ClaudeMapper {
           ) {
             previous.count += 1
             const title = formatHookFailureTitle({
-              hookEvent,
-              hookName,
-              command,
+              ...hook,
               repeatCount: previous.count,
             })
             const markdown = formatHookFailureMarkdown({
-              hookEvent,
+              ...hook,
               hookName,
-              command,
               source,
               exitCode,
               stderr,
@@ -1743,11 +1742,10 @@ export class ClaudeMapper {
           }
 
           const id = ctx.nextId()
-          const title = formatHookFailureTitle({ hookEvent, hookName, command })
+          const title = formatHookFailureTitle(hook)
           const markdown = formatHookFailureMarkdown({
-            hookEvent,
+            ...hook,
             hookName,
-            command,
             source,
             exitCode,
             stderr,
