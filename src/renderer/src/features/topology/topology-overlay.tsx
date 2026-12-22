@@ -20,8 +20,9 @@ import { isWeb } from '@renderer/lib/platform'
 import { scopeOfHost } from '@renderer/stores/host-scope'
 import { connectTo, useOtherHosts } from '@renderer/stores/hosts'
 import { closeTopology, useTopologyStore, type TopologyScope } from '@renderer/stores/topology'
-import { openSettings, openSettingsItem, openSettingsRow } from '@renderer/stores/view'
+import { openSettings, openSettingsItem } from '@renderer/stores/view'
 import { Segmented, SetButton, SettingSwitch } from '../settings/controls'
+import { openHostSettingsItem, openHostSettingsRow } from '../settings/host-sections'
 import { useDiscoveredHosts, useRereadDiscovered } from '../settings/use-discovered'
 import { pathColor, relayName, viaName, type T } from './labels'
 import { TopologyGraph, TopologyLegend } from './topology-graph'
@@ -88,12 +89,13 @@ function Sheet() {
       const host =
         account?.state === 'ok' && account.hosts.find((entry) => entry.relayId === end.relayId)
       if (host) connectTo(host)
-    } else if (end.kind === 'device' && end.deviceId) openSettingsItem('remote', end.deviceId)
-    else if (end.hostId) openSettingsItem('hosts', end.hostId)
+    } else if (end.kind === 'device' && end.deviceId) {
+      openHostSettingsItem(end.pairedWith?.[0] ?? null, 'remote', end.deviceId)
+    } else if (end.hostId) openSettingsItem('hosts', end.hostId)
   }
   const relaySettings = (): void => {
     closeTopology()
-    openSettingsRow('remote', null, 'relay')
+    openHostSettingsRow(fleet ? null : hostId, 'remote', null, 'relay')
   }
 
   const devicesIn = topology.links.filter((l) => l.to === topology.center).length
