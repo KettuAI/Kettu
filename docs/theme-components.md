@@ -620,3 +620,238 @@ To start from:
   <k-icon name="Cancel01" size="11" />
 </button>
 ```
+
+## Pages
+
+### `overview.card`
+
+One of the cards at the top of the overview. A press on a card opens what it sums up.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `review`, `live`, `computers` or `limits` |
+| `title` | text | Its name |
+| `value` | text | Its number, such as `3` or `62%` |
+| `unit` | text | What the number counts (may be missing) |
+| `detail` | text | The line under it |
+| `tone` | text | `ok`, `running`, `waiting`, `danger`, `new` or `muted` |
+| `percent` | number | The number as a percent, 0 to 100, where it is one (may be missing) |
+| `meters` | list | Load of the busiest computer, on the card of the computers |
+| `meters[].id` | text | `cpu` or `memory` |
+| `meters[].label` | text | Its name and percent |
+| `meters[].percent` | number | 0 to 100 |
+
+To start from:
+
+```html
+<div class="top">
+  <span>{title}</span>
+  <k-ring
+    k-if="id == 'limits' && percent"
+    value="{percent / 100}"
+    size="16"
+    width="2.5"
+    level="{tone == 'danger' ? 'full' : tone == 'waiting' ? 'high' : 'ok'}"
+  />
+  <i class="dot" k-if="id != 'limits'" data-tone="{tone}"></i>
+</div>
+<div class="value"><b>{value}</b> <span k-if="unit">{unit}</span></div>
+<div class="meters" k-if="meters.length > 0">
+  <k-each of="meters" as="meter">
+    <span>{meter.label}</span>
+    <k-bar value="{meter.percent / 100}" height="3" />
+  </k-each>
+</div>
+<div class="detail" k-if="meters.length == 0">{detail}</div>
+```
+
+### `overview.row`
+
+A row of the overview: what waits for you, what runs, what was delivered, the Bots, the next routines and what is done. A press on a row opens it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `queue`, `live`, `delivery`, `bots`, `routines` or `done` |
+| `kind` | text | `approval`, `question`, `delivery`, `message`, `workflow`, `bot`, `session`, `routine` or `pr` |
+| `title` | text | What it is about |
+| `code` | flag | Whether the title is a command or a path |
+| `status` | text | How it stands (may be missing) |
+| `tone` | text | `ok`, `running`, `waiting`, `danger`, `new` or `muted` |
+| `project` | text | Name of the project (may be missing) |
+| `host` | text | Name of the computer, when there are several (may be missing) |
+| `who` | text | The agent or Bot it is from (may be missing) |
+| `time` | text | When, or for how long (may be missing) |
+| `detail` | text | More about it, such as what changed or a note (may be missing) |
+| `badge` | text | A short mark, such as the step of a workflow or the number of a pull request (may be missing) |
+| `selected` | flag | Whether it is the one shown beside the list |
+| `choice` | flag | Whether several can be chosen together |
+| `chosen` | flag | Whether it is chosen |
+| `busy` | flag | Whether an answer is on its way |
+| `buttons` | list | What it offers, in order; the `id` is the action of its button |
+| `buttons[].id` | text | Its action |
+| `buttons[].label` | text | Its words |
+| `buttons[].main` | flag | Whether it is the one to press first |
+| `buttons[].danger` | flag | Whether it stops, cancels or removes something |
+| `buttons[].off` | flag | Whether it cannot be pressed now |
+
+| Action | What a press does |
+| --- | --- |
+| `check` | Chooses it together with others |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `mark` | Mark of the agent, the Bot’s picture or the ring of a workflow |
+| `activity` | What it is doing now, as it changes; only for what runs |
+
+To start from:
+
+```html
+<span class="mark" data-size="{place == 'bots' ? 'large' : 'small'}">
+  <k-part name="mark" />
+  <span
+    class="check"
+    k-if="choice"
+    k-action="check"
+    role="checkbox"
+    aria-checked="{chosen}"
+    aria-label="{title}"
+  >
+    <k-icon k-if="chosen" name="Tick02" size="11" width="2.6" />
+  </span>
+</span>
+<div class="text">
+  <div class="line">
+    <span class="title" dir="auto" title="{title}" data-code="{code}">{title}</span>
+    <span class="badge" k-if="badge">{badge}</span>
+  </div>
+  <div class="facts">
+    <span class="status" k-if="status" data-tone="{tone}"><i class="dot"></i>{status}</span>
+    <span k-if="place == 'live'"><k-part name="activity" /></span>
+    <span k-if="detail">{detail}</span>
+    <span k-if="who">{who}</span>
+    <span k-if="project">{project}</span>
+    <span k-if="host">{host}</span>
+  </div>
+</div>
+<span class="time" k-if="time" data-place="{place}">{time}</span>
+<div class="buttons" k-if="buttons.length > 0">
+  <k-each of="buttons" as="button">
+    <button
+      k-action="{button.id}"
+      data-danger="{button.danger}"
+      data-main="{button.main}"
+      aria-disabled="{button.off}"
+    >
+      {button.label}
+    </button>
+  </k-each>
+</div>
+```
+
+### `market.card`
+
+Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workflow, a theme or an avatar pack. A press on it opens its page, where it has one.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `row` in the lists of Discover, `card` in a grid and among search hits, `featured` at the top of a page |
+| `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack` |
+| `kindName` | text | The same in the language of the interface, in a mixed list (may be missing) |
+| `name` | text | Its name |
+| `publisher` | text | Who publishes it (may be missing) |
+| `verified` | flag | Whether Kettu verified the publisher |
+| `description` | text | What it does (may be missing) |
+| `fact` | text | One more fact, such as how often it was installed (may be missing) |
+| `used` | flag | Whether it is the theme in use |
+| `also` | text | On how many of the computers it already is, in words (may be missing) |
+| `why` | text | What is good about it, for a featured one (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its picture |
+| `verified` | The mark of a verified publisher |
+| `picture` | How a theme looks, or the cover of a featured one |
+| `action` | Install, Update, Use or that it is installed, with what each asks |
+
+To start from:
+
+```html
+<div class="{place}" data-used="{used}">
+  <k-part class="picture" name="picture" />
+  <k-part class="icon" name="icon" />
+  <div class="text">
+    <b title="{name}">{name}</b>
+    <p k-if="description" title="{description}">{description}</p>
+    <span class="by">
+      <span k-if="publisher">{publisher}</span>
+      <k-part name="verified" />
+      <span k-if="kindName">{kindName}</span>
+      <span k-if="fact">{fact}</span>
+      <span class="also" k-if="also">{also}</span>
+    </span>
+    <span class="why" k-if="why">{why}</span>
+  </div>
+  <k-part class="action" name="action" />
+</div>
+```
+
+### `plugins.item`
+
+Something installed: a row of the Installed lists, and the top of its own page. Plugins, skills, MCP servers and workflows share it. A press on a row opens its page.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `list` or `page` |
+| `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack` |
+| `kindName` | text | The same in the language of the interface |
+| `name` | text | Its name |
+| `publisher` | text | Who publishes it (may be missing) |
+| `verified` | flag | Whether Kettu verified the publisher |
+| `description` | text | What it does (may be missing) |
+| `version` | text | Its version (may be missing) |
+| `installs` | text | How often it was installed, in words (may be missing) |
+| `note` | text | What else to know, such as when it was last used (may be missing) |
+| `host` | text | Name of the computer, when there are several (may be missing) |
+| `tag` | text | A short mark, such as that it is loaded from a folder (may be missing) |
+| `on` | flag | Whether it is switched on |
+| `status` | text | How it stands (may be missing) |
+| `tone` | text | `ok`, `off`, `update`, `warn` or `info` |
+
+| Action | What a press does |
+| --- | --- |
+| `publisher` | Opens the page of its publisher, from its own page |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its picture |
+| `about` | The middle of a row: what it does, or who can use it |
+| `status` | How it stands, with its mark |
+| `step` | What to do about it, when there is something |
+| `switch` | Its switch, in a row |
+| `actions` | Install, update, switch and menu, on its page |
+| `verified` | The mark of a verified publisher |
+
+To start from:
+
+```html
+<div class="{place}" data-on="{on}">
+  <k-part class="icon" name="icon" />
+  <div class="who">
+    <b>{name}<small k-if="tag">{tag}</small></b>
+    <span class="by">
+      <button k-if="place == 'page' && publisher" k-action="publisher">{publisher}</button>
+      <span k-if="place == 'list' && publisher">{publisher}</span>
+      <k-part name="verified" />
+      <span k-if="place == 'page'">{kindName}</span>
+      <span k-if="place == 'page' && version">{version}</span>
+      <span k-if="installs">{installs}</span>
+      <span k-if="host">{host}</span>
+    </span>
+    <p k-if="place == 'page' && description">{description}</p>
+    <span class="by" k-if="note">{note}</span>
+  </div>
+  <div class="about" k-if="place == 'list'"><k-part name="about" /></div>
+  <div class="status" k-if="place == 'list'"><k-part name="status" /><k-part name="step" /></div>
+  <div class="end"><k-part name="switch" /><k-part class="actions" name="actions" /></div>
+</div>
+```

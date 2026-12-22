@@ -479,7 +479,7 @@
 .mx-rows {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: calc(80px * var(--ui-scale));
+  grid-auto-rows: minmax(calc(80px * var(--ui-scale)), auto);
   column-gap: 24px;
   align-items: stretch;
 }

@@ -952,6 +952,7 @@ function ListedOther({
   return (
     <>
       <ItemHero
+        kind={kindKey}
         tile={<ItemTile subject={communitySubject({ ...listing, icon })} size="big" />}
         name={localizedName}
         publisher={publisherName}

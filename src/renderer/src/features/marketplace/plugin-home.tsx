@@ -107,6 +107,7 @@ import {
   PluginUninstallDialog,
 } from './plugin-ui'
 import { backLabelForTab } from './item-page-model'
+import { InstalledItemPart } from './item-parts'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { KindTag } from './rows'
 import { kettuPluginSubject } from './tile-art'
@@ -1126,6 +1127,13 @@ export function PluginHome({
   const description = cleanItemCopy(pluginDescription(contents, locale))
   const state = pluginState(plugin)
   const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
+  const icon = (
+    <ItemTile
+      subject={kettuPluginSubject({ name: contents.name, icon: contents.icon })}
+      size="big"
+    />
+  )
+  const actions = <PluginControls plugin={plugin} onRemoved={back} />
   return (
     <ListingFrame
       back={back}
@@ -1134,33 +1142,42 @@ export function PluginHome({
       preserveLabel={Boolean(backLabel)}
       rise
     >
-      <header className="k-mkt-head">
-        <ItemTile
-          subject={kettuPluginSubject({ name: contents.name, icon: contents.icon })}
-          size="big"
-        />
-        <span className="k-mkt-head__title">
-          <span className="k-mkt-head__name">
-            <h1>{title}</h1>
-            <KindTag kind="plugin" />
-            {plugin.development && <Pill>{t('plugin.install.dev')}</Pill>}
+      <InstalledItemPart
+        place="page"
+        kind="plugin"
+        kindName={t('kind.plugin')}
+        name={title}
+        publisher={publisher(plugin)}
+        description={description}
+        version={contents.version}
+        host={namesHosts ? hostName(hostId) : null}
+        tag={plugin.development ? t('plugin.install.dev') : null}
+        on={plugin.enabled}
+        parts={{ icon, actions }}
+      >
+        <header className="k-mkt-head">
+          {icon}
+          <span className="k-mkt-head__title">
+            <span className="k-mkt-head__name">
+              <h1>{title}</h1>
+              <KindTag kind="plugin" />
+              {plugin.development && <Pill>{t('plugin.install.dev')}</Pill>}
+            </span>
+            <span className="k-mkt-head__pub">
+              {publisher(plugin)}
+              {contents.version && <span className="k-mkt-head__trust">{contents.version}</span>}
+              {namesHosts && (
+                <span className="k-mkt-head__trust">
+                  {'· '}
+                  {hostName(hostId)}
+                </span>
+              )}
+            </span>
+            {description && <span className="k-mkt-head__line">{description}</span>}
           </span>
-          <span className="k-mkt-head__pub">
-            {publisher(plugin)}
-            {contents.version && <span className="k-mkt-head__trust">{contents.version}</span>}
-            {namesHosts && (
-              <span className="k-mkt-head__trust">
-                {'· '}
-                {hostName(hostId)}
-              </span>
-            )}
-          </span>
-          {description && <span className="k-mkt-head__line">{description}</span>}
-        </span>
-        <span className="k-mkt-head__act">
-          <PluginControls plugin={plugin} onRemoved={back} />
-        </span>
-      </header>
+          <span className="k-mkt-head__act">{actions}</span>
+        </header>
+      </InstalledItemPart>
       <StatusLine plugin={plugin} state={state} />
       {state === 'error' && (
         <div className="k-plug-banner" data-tone="danger" role="status">

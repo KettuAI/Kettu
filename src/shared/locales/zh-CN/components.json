@@ -11,7 +11,11 @@
     "window-activity": "活动栏按钮",
     "window-actions": "顶栏按钮",
     "panel-launcher": "侧边面板列表行",
-    "panel-tab": "侧边面板标签"
+    "panel-tab": "侧边面板标签",
+    "overview-card": "总览顶部的卡片",
+    "overview-row": "总览里的每一行",
+    "market-card": "市场里的条目",
+    "plugins-item": "已安装的条目"
   },
   "choose": {
     "title": "组件",

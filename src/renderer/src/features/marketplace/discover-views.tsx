@@ -118,6 +118,7 @@ import {
   workflowName,
 } from './workflow-model'
 import { WorkflowUpdateButton } from './workflows'
+import { MarketCardPart, type MarketCardKind } from './item-parts'
 import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
 
 const glideRows = pageGlide('.mx-drow:not(.mx-drow--skeleton)')
@@ -213,6 +214,7 @@ export function GetPill({
 type PresentationVariant = 'featured' | 'row' | 'hit'
 
 interface PresentationFrameProps {
+  kind: MarketCardKind
   variant: PresentationVariant
   tile: ReactNode
   cover?: FeaturedCoverArt
@@ -291,7 +293,39 @@ function FeaturedCover({
   )
 }
 
-function EntryPresentationFrame({
+/** Something to add, as a row, a search hit or a featured card; a theme may draw all three. */
+function EntryPresentationFrame(props: PresentationFrameProps) {
+  const { kind, variant, tile, cover, name, verified, publisher, kindLabel, whyText } = props
+  const { t } = useTranslation('marketplace')
+  const also = props.alsoCount ?? 0
+  return (
+    <MarketCardPart
+      place={variant === 'hit' ? 'card' : variant}
+      kind={kind}
+      kindName={kindLabel}
+      name={name}
+      publisher={publisher}
+      verified={verified}
+      description={summarizeListDescription(props.description)}
+      also={also > 0 ? t('computers.search.onYourComputers', { count: also }) : null}
+      why={whyText}
+      icon={tile}
+      picture={
+        cover && (
+          <div style={{ '--c': cover.color } as CSSProperties}>
+            <FeaturedCover cover={cover} kindLabel={kindLabel} />
+          </div>
+        )
+      }
+      action={props.action}
+      onOpen={props.onOpen}
+    >
+      <EntryDrawing {...props} />
+    </MarketCardPart>
+  )
+}
+
+function EntryDrawing({
   variant,
   tile,
   cover,
@@ -443,6 +477,7 @@ function EntryPresentationFrame({
  * shows how a listing will look; it can be neither opened nor focused.
  */
 export function DiscoverRowPreview({
+  kind,
   tile,
   name,
   publisher,
@@ -450,6 +485,7 @@ export function DiscoverRowPreview({
   kindLabel,
   description,
 }: {
+  kind: PublishKind
   tile: ReactNode
   name: string
   publisher: string
@@ -460,6 +496,7 @@ export function DiscoverRowPreview({
   return (
     <div className="mx-rowpreview" inert>
       <EntryPresentationFrame
+        kind={COMMUNITY_KIND_KEY[kind]}
         variant="row"
         first
         tile={tile}
@@ -569,6 +606,7 @@ function McpDiscoverItem({
   return (
     <>
       <EntryPresentationFrame
+        kind="mcp"
         variant={variant}
         tile={<ItemTile subject={subject} />}
         cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -659,6 +697,7 @@ function SkillDiscoverItem({
 
   return (
     <EntryPresentationFrame
+      kind="skill"
       variant={variant}
       tile={<ItemTile subject={subject} />}
       cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -738,6 +777,7 @@ function WorkflowDiscoverItem({
 
   return (
     <EntryPresentationFrame
+      kind="workflow"
       variant={variant}
       tile={<ItemTile subject={subject} />}
       cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -842,6 +882,7 @@ function CommunityThemeDiscoverItem({
 
   return (
     <EntryPresentationFrame
+      kind="theme"
       variant={variant}
       tile={<CommunityThemeCompactTile item={item} installedTheme={action.installed?.theme} />}
       cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -986,6 +1027,7 @@ function CommunityNonThemeDiscoverItem({
 
   return (
     <EntryPresentationFrame
+      kind={kindKey}
       variant={variant}
       tile={<ItemTile subject={subject} />}
       cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -1334,6 +1376,7 @@ function NativePluginDiscoverItem({
   return (
     <>
       <EntryPresentationFrame
+        kind="plugin"
         variant={variant}
         tile={<NativePluginIcon id={plugin.id} size="row" />}
         cover={
