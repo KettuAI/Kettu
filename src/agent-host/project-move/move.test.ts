@@ -86,6 +86,10 @@ async function seed(): Promise<void> {
     routines: [{ id: 'r', name: 'Nightly', projectPath: from, prompt: from }],
   })
   await writeJson(state('project-mcp.json'), { version: 1, projects: { [from]: { off: ['m'] } } })
+  await writeJson(state('file-encodings.json'), {
+    version: 1,
+    projects: { [from]: { encoding: 'gb18030', at: 1, files: { 'a.txt': { at: 1 } } } },
+  })
   await writeJson(state('dispatches.json'), { version: 1, items: [{ projectPath: from }] })
   await writeJson(state('a-later-store.json'), { version: 1, folder: path.join(from, 'z') })
   await writeJson(path.join(data, 'bots', 'bot-1', 'bot.json'), {
@@ -204,6 +208,9 @@ describe('resumeMove', () => {
       prompt: from,
     })
     expect((await readJson(state('project-mcp.json'))).projects).toEqual({ [to]: { off: ['m'] } })
+    expect((await readJson(state('file-encodings.json'))).projects).toEqual({
+      [to]: { encoding: 'gb18030', at: 1, files: { 'a.txt': { at: 1 } } },
+    })
     expect((await readJson(state('a-later-store.json'))).folder).toBe(path.join(to, 'z'))
     expect((await readJson(state('dispatches.json'))).items[0].projectPath).toBe(from)
     const bot = await readJson(path.join(data, 'bots', 'bot-1', 'bot.json'))

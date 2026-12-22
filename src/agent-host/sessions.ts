@@ -30986,6 +30986,7 @@ export class SessionManager {
   private canStartIdleCompact(live: Live): boolean {
     if (
       this.stopped ||
+      this.runsHeld() ||
       !this.isLiveCurrent(live.id, live) ||
       this.isArchived(live.record) ||
       live.record.origin === 'subagent' ||
