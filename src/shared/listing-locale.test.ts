@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   guessLanguage,
+  guessListingLanguage,
   languageTag,
   listingField,
   listingLanguages,
@@ -243,5 +244,51 @@ describe('the length of a listing line', () => {
     expect(guessLanguage('リリースノートを書く')).toBe('ja')
     expect(guessLanguage('릴리스 노트')).toBe('ko')
     expect(guessLanguage('Uses the 発 glyph in a long English sentence about notes')).toBe('en')
+  })
+
+  const missing = (listing: Parameters<typeof listingTextIssues>[0]) =>
+    listingTextIssues(listing)
+      .filter((issue) => issue.problem === 'missing')
+      .map((issue) => issue.path)
+  const both = ['locales.en.name', 'locales.en.description']
+
+  it.each([
+    ['Russian', 'ru', 'Заметки', 'Пишет заметки к выпуску для GitHub Actions.'],
+    ['Arabic', 'ar', 'ملاحظات', 'يكتب ملاحظات الإصدار.'],
+    ['Hebrew', 'he', 'הערות', 'כותב הערות גרסה.'],
+    ['Hindi', 'hi', 'नोट्स', 'रिलीज़ नोट्स लिखता है।'],
+    ['Thai', 'th', 'บันทึก', 'เขียนบันทึกประจำรุ่น'],
+  ])(
+    'asks for English when the text is in %s, declared or not',
+    (_, language, name, description) => {
+      expect(missing({ name, description, language })).toEqual(both)
+      expect(missing({ name, description })).toEqual(both)
+      expect(guessListingLanguage(`${name} ${description}`)).toBeNull()
+      expect(guessLanguage(description)).toBeNull()
+      expect(
+        missing({ name, description, locales: { en: { name: 'Notes', description: 'Notes.' } } }),
+      ).toEqual([])
+    },
+  )
+
+  it('asks for English when Latin text has some Chinese in it', () => {
+    const name = 'Release Notes 助手'
+    const description = '用 Claude Code generate GitHub release notes'
+    expect(missing({ name, description, language: 'zh-CN' })).toEqual(both)
+    expect(missing({ name, description })).toEqual(both)
+    expect(guessListingLanguage(`${name} ${description}`)).toBe('zh-CN')
+  })
+
+  it('takes text in Latin letters as readable in English', () => {
+    for (const [language, description] of [
+      ['en', 'Writes release notes: 3 µs, 5 Ω.'],
+      ['fr', 'Rédige les notes de version.'],
+      ['de', 'Schreibt Versionshinweise für Größeres.'],
+      ['es', 'Escribe las notas de la versión.'],
+    ] as const) {
+      expect(missing({ name: 'notes', description, language })).toEqual([])
+      expect(missing({ name: 'notes', description })).toEqual([])
+      expect(guessListingLanguage(description)).toBe('en')
+    }
   })
 })
