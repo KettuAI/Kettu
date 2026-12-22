@@ -209,6 +209,7 @@ const closeSettingsMock = vi.fn()
 const setViewStateMock = vi.fn()
 const refreshAgentsMock = vi.fn(() => Promise.resolve())
 const loadProjectsMock = vi.fn(() => Promise.resolve())
+const setAllProjectsMock = vi.fn()
 const openProjectDialogMock = vi.fn()
 const askHostPathMock = vi.fn()
 
@@ -302,6 +303,7 @@ vi.mock('@renderer/stores/projects', () => ({
     {
       getState: () => ({
         refresh: () => loadProjectsMock(),
+        setAll: (...args: unknown[]) => setAllProjectsMock(...args),
       }),
     },
   ),
@@ -698,6 +700,7 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
     setViewStateMock.mockReset()
     refreshAgentsMock.mockClear()
     loadProjectsMock.mockClear()
+    setAllProjectsMock.mockReset()
     openProjectDialogMock.mockReset()
     askHostPathMock.mockReset()
     mockAgents = [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')]
@@ -790,13 +793,18 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
           return Promise.resolve(makePreview(sessions[0]!))
         }
         if (method === 'sessions.importBatch') {
-          const items = params.items as { acpSessionId: string; overrideCwd?: string }[]
+          const items = params.items as {
+            acpSessionId: string
+            projectPath?: string
+            overrideCwd?: string
+          }[]
           if (items.length === 4) {
             expect(params.concurrency).toBe(4)
             return firstChunk.promise
           }
           // Single retry with overrideCwd.
           expect(items[0]!.overrideCwd).toBe('/projects/recovered')
+          expect(items[0]!.projectPath).toBe('/projects/recovered')
           return Promise.resolve({
             results: [
               {
@@ -1002,6 +1010,135 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
     // Empty state CTA navigates to Settings › Import & Migration ('migration').
     hook.current.openMigrationSettings()
     expect(openSettingsMock).toHaveBeenCalledWith('migration')
+
+    hook.unmount()
+  })
+
+  it('finishes a rescan that a server-side search overlaps (#8740)', async () => {
+    const s1 = makeDiscovered('s1', { title: 'OAuth refresh' })
+    const page = (sessions: DiscoveredImportSession[]): DiscoverImportableResult => ({
+      sessions,
+      projects: [],
+      unregisteredConfigDirs: [],
+      warnings: [],
+      total: 900,
+      nextCursor: 'more',
+    })
+    const rescan = deferred<DiscoverImportableResult>()
+    const search = deferred<DiscoverImportableResult>()
+    let discoveries = 0
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.discoverImportable') {
+          if (params.query) return search.promise
+          discoveries += 1
+          return discoveries === 1 ? Promise.resolve(page([s1])) : rescan.promise
+        }
+        if (method === 'sessions.previewImportable') return Promise.resolve(makePreview(s1))
+        throw new Error(`Unexpected RPC ${method}`)
+      },
+    )
+
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({
+          open: true,
+          requestId: 1,
+          initialScope: 'all',
+          initialProjectPath: projectKettu.path,
+          hostId: null,
+          onOpenChange: vi.fn(),
+        }),
+      )
+      await flushMicrotasks()
+      expect(hook.current.viewState).toBe('ready')
+
+      hook.current.rescan()
+      hook.current.setQuery('absent')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(hostAtMock.mock.calls.some((c) => c[2]?.query === 'absent')).toBe(true)
+
+      search.resolve(page([]))
+      await flushMicrotasks()
+      expect(hook.current.viewState).toBe('loading')
+      rescan.resolve(page([s1, makeDiscovered('s2')]))
+      await flushMicrotasks()
+      expect(hook.current.viewState).toBe('no_match')
+
+      hook.current.setQuery('')
+      await flushMicrotasks()
+      expect(hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)).toEqual(['s1', 's2'])
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('re-reads the remote host projects after batch import and retry add one (#8740)', async () => {
+    const sessions = [makeDiscovered('s1'), makeDiscovered('s2')]
+    const listed = [makeProject('/projects/kettu', 'kettu')]
+    let batches = 0
+    hostAtMock.mockImplementation((_hostId: unknown, method: string) => {
+      if (method === 'sessions.discoverImportable') {
+        return Promise.resolve({
+          sessions,
+          projects: [],
+          unregisteredConfigDirs: [],
+          warnings: [],
+          total: 2,
+          nextCursor: null,
+        })
+      }
+      if (method === 'sessions.previewImportable') return Promise.resolve(makePreview(sessions[0]!))
+      if (method === 'projects.list') return Promise.resolve(listed)
+      if (method === 'sessions.importBatch') {
+        batches += 1
+        const imported = (n: number) => ({
+          index: 0,
+          clientKey: sessions[n]!.dedupeKey,
+          acpSessionId: sessions[n]!.acpSessionId,
+          ok: true,
+          session: makeSummary(`imp-${n}`, '/projects/kettu'),
+        })
+        const failed = {
+          index: 1,
+          clientKey: sessions[1]!.dedupeKey,
+          acpSessionId: 's2',
+          ok: false,
+          error: { code: 'internal', message: 'Failed' },
+        }
+        return Promise.resolve({
+          results: batches === 1 ? [imported(0), failed] : [imported(1)],
+          importedCount: 1,
+          failedCount: batches === 1 ? 1 : 0,
+          addedProjects: ['/projects/kettu'],
+        })
+      }
+      throw new Error(`Unexpected RPC ${method}`)
+    })
+
+    const hook = mountHook(() =>
+      useImportSessions({
+        open: true,
+        requestId: 1,
+        initialScope: 'all',
+        hostId: 'host-b',
+        onOpenChange: vi.fn(),
+      }),
+    )
+    await flushMicrotasks()
+    for (const s of sessions) hook.current.handleRowClick(s)
+
+    await hook.current.startBatchImport()
+    await flushMicrotasks()
+    expect(setAllProjectsMock.mock.calls).toEqual([[listed, 'host-b']])
+
+    await hook.current.retryBatchItem(sessions[1]!.dedupeKey)
+    await flushMicrotasks()
+    expect(setAllProjectsMock).toHaveBeenCalledTimes(2)
+    expect(hostAtMock).toHaveBeenCalledWith('host-b', 'projects.list', undefined)
+    expect(loadProjectsMock).not.toHaveBeenCalled()
 
     hook.unmount()
   })
