@@ -6039,7 +6039,13 @@ export function createValidators(platform: Platform): Validators {
         if (o.why !== 'merged' && o.why !== 'discarded') {
           throw invalidParams('why must be merged or discarded')
         }
-        return { sessionId: id, op: 'clean' as const, why: o.why }
+        return {
+          sessionId: id,
+          op: 'clean' as const,
+          why: o.why,
+          ...(o.turnEndedAt === undefined ? {} : { turnEndedAt: count(o, 'turnEndedAt') }),
+          ...(o.explain === true ? { explain: true as const } : {}),
+        }
       }
       if (o.op === 'sync') {
         const delivery = parseBotDelivery(o.delivery)

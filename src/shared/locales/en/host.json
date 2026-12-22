@@ -243,6 +243,13 @@
     }
   },
   "notice": {
+    "worktreeKept": {
+      "title": "Worktree kept",
+      "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
+      "unpushed": "{{path}} has commits that are neither pushed nor merged, so Kettu did not clean it up.",
+      "unknown": "Kettu could not check {{path}} for unsaved work, so it did not clean it up.",
+      "turn": "This session went on after its work had ended, so Kettu did not clean up {{path}}."
+    },
     "historyUnavailable": {
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."

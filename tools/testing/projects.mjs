@@ -9,6 +9,7 @@
 export const INTEGRATION_TESTS = [
   'src/agent-host/integration/**/*.test.ts',
   'src/agent-host/sessions.test.ts',
+  'src/agent-host/bots/resumed-work.test.ts',
   'src/agent-host/git/nested-repo-rebind.test.ts',
   'src/agent-host/git/operations.test.ts',
   'src/agent-host/git/push-tags.test.ts',
