@@ -2079,6 +2079,44 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('keeps scratch and foreign sessions out of a single-folder project group (#8473)', async () => {
+      const sessionsMod = await import('./sessions')
+      const project = (path: string, folders?: string[]): Project => ({
+        path,
+        name: path,
+        ...(folders ? { folders } : {}),
+        missing: false,
+        lastOpenedAt: 1,
+        pinnedAt: null,
+        archivedAt: null,
+      })
+      const solo = project('/solo')
+      const clean = project('/clean')
+      const outer = project('/outer', ['/outer', '/shared'])
+      // Not registered itself: its folder belongs to `outer`.
+      const shared = project('/shared')
+      const projects = [solo, clean, outer]
+      const summaries = [
+        makeSummary('solo-1', { projectPath: '/solo' }),
+        makeSummary('solo-scratch', { projectPath: '/solo', scratch: true }),
+        makeSummary('clean-1', { projectPath: '/clean' }),
+        makeSummary('shared-1', { projectPath: '/shared' }),
+      ]
+      const byId = Object.fromEntries(summaries.map((s) => [s.id, s]))
+      const ids = (of: Project, all?: Project[]) =>
+        sessionsMod.projectGroupSummaries(byId, of, null, all).map((s) => s.id)
+
+      expect(ids(solo, projects)).toEqual(['solo-1'])
+      expect(ids(solo)).toEqual(['solo-1'])
+      expect(ids(shared, projects)).toEqual([])
+      expect(ids(shared)).toEqual(['shared-1'])
+      expect(ids(outer, projects)).toEqual(['shared-1'])
+      // Without either, the indexed list itself comes back, so selectors see one reference.
+      expect(sessionsMod.projectGroupSummaries(byId, clean, null, projects)).toBe(
+        sessionsMod.projectSummaries(byId, '/clean'),
+      )
+    })
+
     it('enforces primary-path precedence across sidebar grouping, tasks, activity sort, Activity view, and multi-host isolation (#8361)', async () => {
       const sessionsMod = await import('./sessions')
       const projectsMod = await import('./projects')
