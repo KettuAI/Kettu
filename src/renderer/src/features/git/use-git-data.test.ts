@@ -284,8 +284,30 @@ vi.mock('@renderer/stores/files', () => ({
 }))
 
 import { onHost } from '@renderer/lib/host-paths'
-import { receiveGitStatus, runGitOperation, setLeftOut, useGitStore } from '@renderer/stores/git'
+import {
+  clearPullRequestDraftRequests,
+  clearPullRequestForm,
+  EMPTY_PULL_REQUEST_FORM,
+  forgetHostGit,
+  pullRequestDraftBranch,
+  pullRequestDraftTarget,
+  pullRequestFormKey,
+  pullRequestFormOf,
+  receiveGitStatus,
+  requestPullRequestDraft,
+  runGitOperation,
+  setLeftOut,
+  updatePullRequestForm,
+  useGitStore,
+} from '@renderer/stores/git'
+import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
 import { planCommit, resolveChangesDisplay } from './pane/commit-selection'
+import {
+  isPullRequestGuideLockActive,
+  resolveCreatePullRequestFormKey,
+  usePullRequestDraft,
+  type PullRequestGuideLock,
+} from './pane/pr-draft'
 import {
   changesRepoKey,
   clearChangesCache,
@@ -787,5 +809,468 @@ describe('useStashes and useCommit cross-repository isolation', () => {
     expect(hook.current).toEqual({ data: null, error: 'commit unreadable in B' })
 
     hook.unmount()
+  })
+})
+
+function makePrStatus(
+  projectPath: string,
+  branch: string,
+  options: {
+    defaultBranch?: string
+    pushBranch?: string
+    detached?: boolean
+    setUpstream?: boolean
+    unstaged?: number
+  } = {},
+): GitStatus {
+  const defaultBranch = options.defaultBranch ?? 'main'
+  const detached = options.detached ?? false
+  const headBranch = detached ? null : branch
+  const pushBranch = options.pushBranch ?? branch
+  return {
+    projectPath,
+    repo: { root: projectPath, gitDir: `${projectPath}/.git` },
+    head: { branch: headBranch, oid: '2222222222222222222222222222222222222222', detached },
+    upstream: null,
+    base: null,
+    remote: {
+      name: 'origin',
+      url: 'https://github.com/octo/repo.git',
+      github: { owner: 'octo', repo: 'repo' },
+    },
+    push: detached
+      ? null
+      : {
+          kind: 'remote',
+          remote: 'origin',
+          github: { owner: 'octo', repo: 'repo' },
+          branch: pushBranch,
+          setUpstream: options.setUpstream ?? true,
+        },
+    defaultBranch,
+    operation: null,
+    changes: {
+      staged: 0,
+      unstaged: options.unstaged ?? 0,
+      untracked: 0,
+      conflicted: 0,
+      insertions: 0,
+      deletions: 0,
+    },
+    commits: [],
+    lastFetchedAt: null,
+    stale: false,
+    updatedAt: 100,
+  }
+}
+
+describe('Create PR draft branch & host isolation (#8404)', () => {
+  beforeEach(() => {
+    hostMock.mockReset()
+    clearPullRequestDraftRequests()
+    useGitStore.setState({
+      status: {},
+      pullRequestForm: {},
+    })
+  })
+
+  afterEach(() => {
+    clearPullRequestDraftRequests()
+  })
+
+  it('scopes PR form keys by host, repository path, and head branch, and pins key only for active guide branches', () => {
+    const remoteHostId = '0123456789abcdef0123456789abcdef'
+    const localRepoA = '/workspace/repo-a'
+    const localRepoB = '/workspace/repo-b'
+    const remoteRepoA = onHost(remoteHostId, '/workspace/repo-a')
+
+    const keyLocalFeatA = pullRequestFormKey(localRepoA, 'feat/a')
+    const keyLocalFeatB = pullRequestFormKey(localRepoA, 'feat/b')
+    const keyLocalRepoBFeatA = pullRequestFormKey(localRepoB, 'feat/a')
+    const keyRemoteFeatA = pullRequestFormKey(remoteRepoA, 'feat/a')
+
+    expect(keyLocalFeatA).not.toBe(keyLocalFeatB)
+    expect(keyLocalFeatA).not.toBe(keyLocalRepoBFeatA)
+    expect(keyLocalFeatA).not.toBe(keyRemoteFeatA)
+    expect(pullRequestFormKey('/workspace/repo-a/', 'feat/a')).toBe(keyLocalFeatA)
+
+    // Disambiguate local branches that push to the same remote branch name.
+    const sameRemoteA = makePrStatus(localRepoA, 'feat/a', { pushBranch: 'shared' })
+    const sameRemoteB = makePrStatus(localRepoA, 'feat/b', { pushBranch: 'shared' })
+    expect(pullRequestDraftBranch(sameRemoteA)).not.toBe(pullRequestDraftBranch(sameRemoteB))
+
+    // Without a guide lock, switching branches produces a distinct React instance key.
+    const statusFeatA = makePrStatus(localRepoA, 'feat/a')
+    const statusFeatB = makePrStatus(localRepoA, 'feat/b')
+    expect(resolveCreatePullRequestFormKey(statusFeatA, null)).toBe(keyLocalFeatA)
+    expect(resolveCreatePullRequestFormKey(statusFeatB, null)).toBe(keyLocalFeatB)
+
+    // During default-branch guided creation, the key stays pinned across main -> feat/new
+    // and unpins immediately if the user switches to an unrelated branch or repository.
+    const statusMain = makePrStatus(localRepoA, 'main')
+    const statusGuidedTarget = makePrStatus(localRepoA, 'feat/new')
+    const guideLock: PullRequestGuideLock = {
+      projectKey: normalizeRepoPathKey(localRepoA),
+      fromBranch: 'main',
+      targetBranch: 'feat/new',
+    }
+    expect(isPullRequestGuideLockActive(statusMain, guideLock)).toBe(true)
+    expect(isPullRequestGuideLockActive(statusGuidedTarget, guideLock)).toBe(true)
+    expect(isPullRequestGuideLockActive(statusFeatB, guideLock)).toBe(false)
+    expect(isPullRequestGuideLockActive(makePrStatus(localRepoB, 'feat/new'), guideLock)).toBe(
+      false,
+    )
+    expect(resolveCreatePullRequestFormKey(statusMain, guideLock)).toBe(
+      pullRequestFormKey(localRepoA, 'main'),
+    )
+    expect(resolveCreatePullRequestFormKey(statusGuidedTarget, guideLock)).toBe(
+      pullRequestFormKey(localRepoA, 'main'),
+    )
+    expect(resolveCreatePullRequestFormKey(statusFeatB, guideLock)).toBe(keyLocalFeatB)
+  })
+
+  it('regenerates PR draft when switching feat/a -> feat/b with the same base and keeps branches isolated on switch back', async () => {
+    const repo = '/workspace/repo'
+    const statusA = makePrStatus(repo, 'feat/a', { defaultBranch: 'main' })
+    const statusB = makePrStatus(repo, 'feat/b', { defaultBranch: 'main' })
+    receiveGitStatus(statusA)
+
+    let currentStatus = statusA
+    hostMock.mockImplementation(async (method, params) => {
+      if (method !== 'git.pullRequestDraft') throw new Error(`unexpected method: ${method}`)
+      const { base } = params as { projectPath: string; base: string }
+      const activeBranch = useGitStore.getState().status[repo]?.head.branch
+      return {
+        title: `PR for ${activeBranch} -> ${base}`,
+        body: `Body for ${activeBranch} against ${base}`,
+      }
+    })
+
+    const hook = mountHook(() => usePullRequestDraft(currentStatus, false))
+    await flushMicrotasks()
+
+    expect(hostMock).toHaveBeenCalledTimes(1)
+    expect(hook.current.form.title).toBe('PR for feat/a -> main')
+    expect(hook.current.form.body).toBe('Body for feat/a against main')
+    expect(hook.current.form.draftedFor).toBe(pullRequestDraftTarget('feat/a', 'main'))
+    expect(hook.current.drafted).toBe(true)
+
+    // User edits feat/a title before switching to feat/b.
+    updatePullRequestForm(repo, 'feat/a', { title: 'Custom title A', titleEdited: true })
+    expect(hook.current.form.title).toBe('Custom title A')
+
+    // Switch branch feat/a -> feat/b with the exact same base ('main').
+    currentStatus = statusB
+    receiveGitStatus(statusB)
+    hook.rerender(undefined, { flushEffects: false })
+
+    // Synchronously on render, feat/b must not see feat/a's title, body, or draftedFor.
+    expect(hook.current.form).toEqual(EMPTY_PULL_REQUEST_FORM)
+    expect(hook.current.drafted).toBe(false)
+
+    // Flushing effects triggers a fresh git.pullRequestDraft for feat/b.
+    hook.flushEffects()
+    await flushMicrotasks()
+
+    expect(hostMock).toHaveBeenCalledTimes(2)
+    expect(hook.current.form.title).toBe('PR for feat/b -> main')
+    expect(hook.current.form.body).toBe('Body for feat/b against main')
+    expect(hook.current.form.draftedFor).toBe(pullRequestDraftTarget('feat/b', 'main'))
+    expect(hook.current.drafted).toBe(true)
+
+    // Switching back to feat/a restores feat/a's own draft without leaking feat/b or re-drafting.
+    currentStatus = statusA
+    receiveGitStatus(statusA)
+    hook.rerender()
+    await flushMicrotasks()
+
+    expect(hostMock).toHaveBeenCalledTimes(2)
+    expect(hook.current.form.title).toBe('Custom title A')
+    expect(hook.current.form.body).toBe('Body for feat/a against main')
+    expect(hook.current.drafted).toBe(true)
+
+    // Changing base on feat/a regenerates only unedited fields on feat/a and does not touch feat/b.
+    updatePullRequestForm(repo, 'feat/a', { base: 'dev' })
+    await flushMicrotasks()
+
+    expect(hostMock).toHaveBeenCalledTimes(3)
+    expect(hook.current.form.title).toBe('Custom title A')
+    expect(hook.current.form.body).toBe('Body for feat/a against dev')
+    expect(hook.current.form.draftedFor).toBe(pullRequestDraftTarget('feat/a', 'dev'))
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/b')).toMatchObject({
+      title: 'PR for feat/b -> main',
+      body: 'Body for feat/b against main',
+      base: null,
+      draftedFor: pullRequestDraftTarget('feat/b', 'main'),
+    })
+
+    hook.unmount()
+  })
+
+  it('discards stale in-flight draft resolutions and errors after switching branches and allows clean re-draft on return', async () => {
+    const repo = '/workspace/repo'
+    const statusA = makePrStatus(repo, 'feat/a', { defaultBranch: 'main' })
+    const statusB = makePrStatus(repo, 'feat/b', { defaultBranch: 'main' })
+    receiveGitStatus(statusA)
+
+    const reqA1 = deferred<{ title: string; body: string }>()
+    const reqB = deferred<{ title: string; body: string }>()
+    const reqA2 = deferred<{ title: string; body: string }>()
+    const queue = [reqA1, reqB, reqA2]
+    hostMock.mockImplementation(() => {
+      const next = queue.shift()
+      if (!next) throw new Error('unexpected extra git.pullRequestDraft call')
+      return next.promise
+    })
+
+    let currentStatus = statusA
+    const hook = mountHook(() => usePullRequestDraft(currentStatus, false))
+    expect(hook.current.form.drafting).toBe(true)
+
+    // Switch to feat/b while feat/a's draft request is still in flight.
+    currentStatus = statusB
+    receiveGitStatus(statusB)
+    hook.rerender()
+
+    expect(hook.current.form.drafting).toBe(true)
+    expect(hook.current.form.title).toBe('')
+    // feat/a's pristine in-flight slot was cleaned up so it will not stay stuck in drafting: true.
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toEqual(
+      EMPTY_PULL_REQUEST_FORM,
+    )
+
+    // Late resolution from feat/a must be discarded and must never overwrite feat/b or poison feat/a.
+    reqA1.resolve({ title: 'Stale A', body: 'Stale body A' })
+    await flushMicrotasks()
+
+    expect(hook.current.form.title).toBe('')
+    expect(hook.current.form.body).toBe('')
+    expect(hook.current.form.drafting).toBe(true)
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toEqual(
+      EMPTY_PULL_REQUEST_FORM,
+    )
+
+    // feat/b's own draft lands cleanly.
+    reqB.resolve({ title: 'Fresh B', body: 'Fresh body B' })
+    await flushMicrotasks()
+
+    expect(hook.current.form.title).toBe('Fresh B')
+    expect(hook.current.form.body).toBe('Fresh body B')
+    expect(hook.current.form.drafting).toBe(false)
+    expect(hook.current.drafted).toBe(true)
+
+    // Returning to feat/a starts a fresh draft cleanly instead of sticking on drafting: true.
+    currentStatus = statusA
+    receiveGitStatus(statusA)
+    hook.rerender()
+    expect(hook.current.form.drafting).toBe(true)
+
+    reqA2.resolve({ title: 'Fresh A', body: 'Fresh body A' })
+    await flushMicrotasks()
+
+    expect(hook.current.form.title).toBe('Fresh A')
+    expect(hook.current.form.body).toBe('Fresh body A')
+    expect(hook.current.drafted).toBe(true)
+    expect(hostMock).toHaveBeenCalledTimes(3)
+
+    hook.unmount()
+  })
+
+  it('discards stale in-flight errors and protects a quick feat/a -> feat/b -> feat/a round-trip', async () => {
+    const repo = '/workspace/repo'
+    const statusA = makePrStatus(repo, 'feat/a', { defaultBranch: 'main' })
+    const statusB = makePrStatus(repo, 'feat/b', { defaultBranch: 'main' })
+    receiveGitStatus(statusA)
+
+    const reqA1 = deferred<{ title: string; body: string }>()
+    const reqA2 = deferred<{ title: string; body: string }>()
+    const queue = [reqA1, reqA2]
+    hostMock.mockImplementation(() => {
+      const next = queue.shift()
+      if (!next) throw new Error('unexpected extra git.pullRequestDraft call')
+      return next.promise
+    })
+
+    // Start draft 1 on feat/a, user types a title before switching away.
+    const p1 = requestPullRequestDraft(repo, 'feat/a', 'main')
+    updatePullRequestForm(repo, 'feat/a', { title: 'Typed A', titleEdited: true })
+
+    // Switch to feat/b (invalidates reqA1 while preserving Typed A) then immediately back to feat/a.
+    receiveGitStatus(statusB)
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toMatchObject({
+      title: 'Typed A',
+      titleEdited: true,
+      drafting: false,
+      draftedFor: null,
+    })
+
+    receiveGitStatus(statusA)
+    const p2 = requestPullRequestDraft(repo, 'feat/a', 'main')
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toMatchObject({
+      title: 'Typed A',
+      drafting: true,
+      draftedFor: pullRequestDraftTarget('feat/a', 'main'),
+    })
+
+    // reqA1 fails late: must NOT set draftError or clear reqA2's active drafting state.
+    reqA1.reject(new Error('old branch failure'))
+    expect(await p1).toBe(false)
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toMatchObject({
+      title: 'Typed A',
+      drafting: true,
+      draftError: null,
+      draftedFor: pullRequestDraftTarget('feat/a', 'main'),
+    })
+
+    // reqA2 succeeds: preserves user's typed title and fills in body cleanly.
+    reqA2.resolve({ title: 'Generated A', body: 'Fresh body A' })
+    expect(await p2).toBe(true)
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toMatchObject({
+      title: 'Typed A',
+      body: 'Fresh body A',
+      drafting: false,
+      draftError: null,
+    })
+  })
+
+  it('discards an in-flight draft when status switches to another branch without starting a new draft, and allows same-branch unmount completion', async () => {
+    const repo = '/workspace/repo'
+    const statusA = makePrStatus(repo, 'feat/a', { defaultBranch: 'main' })
+    const statusMain = makePrStatus(repo, 'main', { defaultBranch: 'main' })
+    receiveGitStatus(statusA)
+
+    // 1. Direct status replacement (e.g. switching to default branch where no new draft starts).
+    const reqStale = deferred<{ title: string; body: string }>()
+    hostMock.mockImplementationOnce(() => reqStale.promise)
+    const stalePromise = requestPullRequestDraft(repo, 'feat/a', 'main')
+    useGitStore.setState((s) => ({ status: { ...s.status, [repo]: statusMain } }))
+
+    reqStale.resolve({ title: 'Should discard', body: 'Should discard' })
+    expect(await stalePromise).toBe(false)
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toEqual(
+      EMPTY_PULL_REQUEST_FORM,
+    )
+
+    // 2. Staying on the same branch while leaving the PR tab still lets the draft land.
+    receiveGitStatus(statusA)
+    const reqSameBranch = deferred<{ title: string; body: string }>()
+    hostMock.mockImplementationOnce(() => reqSameBranch.promise)
+
+    const hook = mountHook(() => usePullRequestDraft(statusA, false))
+    expect(hook.current.form.drafting).toBe(true)
+    hook.unmount()
+
+    reqSameBranch.resolve({ title: 'Background A', body: 'Ready on return' })
+    await flushMicrotasks()
+
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toMatchObject({
+      title: 'Background A',
+      body: 'Ready on return',
+      drafting: false,
+      draftedFor: pullRequestDraftTarget('feat/a', 'main'),
+    })
+  })
+
+  it('clears only the targeted branch on cancel/submit, discards late responses for cleared forms, and isolates remote hosts', async () => {
+    const localRepo = '/workspace/shared'
+    const remoteHostId = '0123456789abcdef0123456789abcdef'
+    const remoteRepo = onHost(remoteHostId, '/workspace/shared')
+
+    receiveGitStatus(makePrStatus(localRepo, 'feat/a'))
+    receiveGitStatus(makePrStatus(remoteRepo, 'feat/a'))
+
+    const localReq = deferred<{ title: string; body: string }>()
+    const remoteReq = deferred<{ title: string; body: string }>()
+    hostMock.mockImplementation((_method, params) => {
+      const { projectPath } = params as { projectPath: string }
+      return projectPath === localRepo ? localReq.promise : remoteReq.promise
+    })
+
+    // Local and remote drafts for the exact same raw path & branch run independently.
+    const localDone = requestPullRequestDraft(localRepo, 'feat/a', 'main')
+    const remoteDone = requestPullRequestDraft(remoteRepo, 'feat/a', 'main')
+
+    localReq.resolve({ title: 'Local A', body: 'Local body' })
+    remoteReq.resolve({ title: 'Remote A', body: 'Remote body' })
+    expect(await localDone).toBe(true)
+    expect(await remoteDone).toBe(true)
+
+    expect(pullRequestFormOf(useGitStore.getState(), localRepo, 'feat/a').title).toBe('Local A')
+    expect(pullRequestFormOf(useGitStore.getState(), remoteRepo, 'feat/a').title).toBe('Remote A')
+
+    // Forgetting the remote host clears only the remote host's PR form, keeping local intact.
+    forgetHostGit(remoteHostId)
+    expect(pullRequestFormOf(useGitStore.getState(), remoteRepo, 'feat/a')).toEqual(
+      EMPTY_PULL_REQUEST_FORM,
+    )
+    expect(pullRequestFormOf(useGitStore.getState(), localRepo, 'feat/a').title).toBe('Local A')
+
+    // Clearing feat/b cancels an in-flight draft on feat/b without touching feat/a,
+    // and allows feat/b to regenerate cleanly on next entry.
+    receiveGitStatus(makePrStatus(localRepo, 'feat/b'))
+    const reqB1 = deferred<{ title: string; body: string }>()
+    const reqB2 = deferred<{ title: string; body: string }>()
+    hostMock.mockImplementationOnce(() => reqB1.promise).mockImplementationOnce(() => reqB2.promise)
+
+    const pB1 = requestPullRequestDraft(localRepo, 'feat/b', 'main')
+    clearPullRequestForm(localRepo, 'feat/b')
+    expect(pullRequestFormOf(useGitStore.getState(), localRepo, 'feat/b')).toEqual(
+      EMPTY_PULL_REQUEST_FORM,
+    )
+    expect(pullRequestFormOf(useGitStore.getState(), localRepo, 'feat/a').title).toBe('Local A')
+
+    // Late resolution for the cancelled feat/b draft must not resurrect it.
+    reqB1.resolve({ title: 'Cancelled B', body: 'Should not appear' })
+    expect(await pB1).toBe(false)
+    expect(pullRequestFormOf(useGitStore.getState(), localRepo, 'feat/b')).toEqual(
+      EMPTY_PULL_REQUEST_FORM,
+    )
+
+    // Opening feat/b again regenerates a fresh draft.
+    const pB2 = requestPullRequestDraft(localRepo, 'feat/b', 'main')
+    reqB2.resolve({ title: 'Regenerated B', body: 'Fresh body B' })
+    expect(await pB2).toBe(true)
+    expect(pullRequestFormOf(useGitStore.getState(), localRepo, 'feat/b')).toMatchObject({
+      title: 'Regenerated B',
+      body: 'Fresh body B',
+      drafting: false,
+    })
+  })
+
+  it('discards stale responses across rapid base switches main -> dev -> main on the same branch', async () => {
+    const repo = '/workspace/repo'
+    receiveGitStatus(makePrStatus(repo, 'feat/a', { defaultBranch: 'main' }))
+
+    const reqMain1 = deferred<{ title: string; body: string }>()
+    const reqDev = deferred<{ title: string; body: string }>()
+    const reqMain2 = deferred<{ title: string; body: string }>()
+    hostMock
+      .mockImplementationOnce(() => reqMain1.promise)
+      .mockImplementationOnce(() => reqDev.promise)
+      .mockImplementationOnce(() => reqMain2.promise)
+
+    const pMain1 = requestPullRequestDraft(repo, 'feat/a', 'main')
+    const pDev = requestPullRequestDraft(repo, 'feat/a', 'dev')
+    const pMain2 = requestPullRequestDraft(repo, 'feat/a', 'main')
+
+    reqMain1.resolve({ title: 'Stale main 1', body: 'Old main' })
+    reqDev.resolve({ title: 'Stale dev', body: 'Old dev' })
+    expect(await pMain1).toBe(false)
+    expect(await pDev).toBe(false)
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toMatchObject({
+      title: '',
+      body: '',
+      drafting: true,
+      draftedFor: pullRequestDraftTarget('feat/a', 'main'),
+    })
+
+    reqMain2.resolve({ title: 'Fresh main 2', body: 'Latest main' })
+    expect(await pMain2).toBe(true)
+    expect(pullRequestFormOf(useGitStore.getState(), repo, 'feat/a')).toMatchObject({
+      title: 'Fresh main 2',
+      body: 'Latest main',
+      drafting: false,
+      draftedFor: pullRequestDraftTarget('feat/a', 'main'),
+    })
   })
 })

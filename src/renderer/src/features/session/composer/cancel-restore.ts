@@ -1,6 +1,10 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
-import type { SessionMentionRef } from '@shared/bot-session-mentions'
+import {
+  restoreSessionMentionTokens,
+  splitSessionMentionsPrompt,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import {
   decideRestorePlacement,
@@ -218,8 +222,13 @@ function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): 
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
-  const parsedModels = splitModelMentionsPrompt(afterBrowser)
-  const text = parsedModels ? parsedModels.text : afterBrowser
+  const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
+  const restoredSessions = parsedSessions
+    ? restoreSessionMentionTokens(parsedSessions.text, parsedSessions.sessions)
+    : null
+  const afterSessions = restoredSessions ? restoredSessions.text : afterBrowser
+  const parsedModels = splitModelMentionsPrompt(afterSessions)
+  const text = parsedModels ? parsedModels.text : afterSessions
   const attachments: SavedAttachment[] = contentAttachments(entry.content).map((attachment) => ({
     attachment,
     pixels: null,
@@ -232,7 +241,7 @@ function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): 
     extras: {
       mentions: contentMentions(entry.content),
       quotes: [],
-      sessionMentions: [],
+      sessionMentions: restoredSessions ? restoredSessions.refs : [],
       modelMentions: parsedModels ? parsedModels.models : [],
       artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
       browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
@@ -370,8 +379,13 @@ export function trackNewSessionSend(
     const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
     const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
     const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
-    const parsedModels = splitModelMentionsPrompt(afterBrowser)
-    const text = parsedModels ? parsedModels.text : afterBrowser
+    const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
+    const restoredSessions = parsedSessions
+      ? restoreSessionMentionTokens(parsedSessions.text, parsedSessions.sessions)
+      : null
+    const afterSessions = restoredSessions ? restoredSessions.text : afterBrowser
+    const parsedModels = splitModelMentionsPrompt(afterSessions)
+    const text = parsedModels ? parsedModels.text : afterSessions
     payload = {
       text,
       attachments: contentAttachments(input.prompt).map((attachment) => ({
@@ -383,7 +397,7 @@ export function trackNewSessionSend(
       extras: {
         mentions: contentMentions(input.prompt),
         quotes: [],
-        sessionMentions: [],
+        sessionMentions: restoredSessions ? restoredSessions.refs : [],
         modelMentions: parsedModels ? parsedModels.models : [],
         artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
         browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],

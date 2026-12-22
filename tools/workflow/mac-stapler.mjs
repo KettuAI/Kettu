@@ -25,11 +25,13 @@ export async function validateTicket(appPath, { run = runStapler, wait = delay }
       await run(appPath)
       return
     } catch (error) {
-      // 68 means the ticket could not be retrieved; malformed apps and other failures stop at once.
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 68 || attempt === 3) {
-        throw error
-      }
-      console.warn(`Apple ticket validation failed (68); retrying in ${attempt * 10} seconds.`)
+      // 68 means the ticket could not be retrieved, and a run killed at its timeout means the
+      // ticket service never answered; malformed apps and other failures stop at once.
+      const unreachable = error instanceof Error && 'code' in error && error.code === 68
+      const timedOut = error instanceof Error && 'killed' in error && error.killed === true
+      if ((!unreachable && !timedOut) || attempt === 3) throw error
+      const reason = timedOut ? 'timed out' : 'failed (68)'
+      console.warn(`Apple ticket validation ${reason}; retrying in ${attempt * 10} seconds.`)
       await wait(attempt * 10_000)
     }
   }

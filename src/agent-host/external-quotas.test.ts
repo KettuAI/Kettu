@@ -8,7 +8,11 @@ import {
   type ExternalQuotaCard,
 } from '@shared/external-quotas'
 import type { ModelProvider, ProviderQuotaSpec } from '@shared/providers'
-import { ExternalQuotaRegistry, type ExternalQuotaRegistryDeps } from './external-quotas'
+import {
+  ExternalQuotaRegistry,
+  type ExternalQuotaPollTimers,
+  type ExternalQuotaRegistryDeps,
+} from './external-quotas'
 import type { InstalledQuotaSource, PluginQuotaReadResult } from './plugin-runtime/quota-source'
 
 let baseUrl = ''
@@ -22,10 +26,35 @@ function createRegistry(deps: ExternalQuotaRegistryDeps): ExternalQuotaRegistry 
   return registry
 }
 
+/**
+ * Counts the registry's own pending poll timers. `vi.getTimerCount()` counts every timer on the fake
+ * clock, so timers that other code leaves there, such as the HTTP client's, would count too.
+ */
+function trackPollTimers(): { pollTimers: ExternalQuotaPollTimers; pending(): number } {
+  const live = new Set<ReturnType<typeof setTimeout>>()
+  return {
+    pollTimers: {
+      set(callback, delayMs) {
+        const timer = setTimeout(() => {
+          live.delete(timer)
+          callback()
+        }, delayMs)
+        live.add(timer)
+        return timer
+      },
+      clear(timer) {
+        live.delete(timer)
+        clearTimeout(timer)
+      },
+    },
+    pending: () => live.size,
+  }
+}
+
 beforeAll(async () => {
   server = createServer((_req, res: ServerResponse) => {
     providerHits += 1
-    res.writeHead(200, { 'content-type': 'application/json' })
+    res.writeHead(200, { 'content-type': 'application/json', connection: 'close' })
     res.end(
       JSON.stringify({
         version: 1,
@@ -459,6 +488,7 @@ describe('ExternalQuotaRegistry', () => {
   it('applies exponential failure backoff, resets on recovery, and stops polling on non-runnable plugin codes', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_770_000_000_000)
+    const timers = trackPollTimers()
 
     const pKey = pluginQuotaSourceKey('p1', 'gw')
     const hKey = providerQuotaSourceKey('gw-http')
@@ -503,6 +533,7 @@ describe('ExternalQuotaRegistry', () => {
       listProviders: () => providers,
       providerSecretKey: () => null,
       fetchFn: mockFetch as typeof fetch,
+      pollTimers: timers.pollTimers,
       log: () => {},
     })
 
@@ -553,7 +584,7 @@ describe('ExternalQuotaRegistry', () => {
     // Next poll returns non-runnable code='disabled' -> stops scheduling and evicts cache.
     await vi.advanceTimersByTimeAsync(15_000)
     expect(readPlugin).toHaveBeenCalledTimes(7)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
     expect(registry.snapshot().cards.filter((c) => c.sourceKey === pKey)).toHaveLength(0)
 
     // Verify HTTP provider failure backoff (60s default -> 120s on 1st failure) and manual recovery reset.
@@ -694,6 +725,7 @@ describe('ExternalQuotaRegistry', () => {
   it('cancels and cleans up timers on start, reconfiguration, disable, uninstall, and dispose', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_770_000_000_000)
+    const timers = trackPollTimers()
 
     const pKey = pluginQuotaSourceKey('p1', 'gw')
     let pluginSources: InstalledQuotaSource[] = [makePluginSource('p1', 'gw', 20)]
@@ -727,6 +759,7 @@ describe('ExternalQuotaRegistry', () => {
       listProviders: () => providers,
       providerSecretKey: () => null,
       fetchFn: mockFetch as typeof fetch,
+      pollTimers: timers.pollTimers,
       log: () => {},
     })
     registry.onChange(onChange)
@@ -735,7 +768,7 @@ describe('ExternalQuotaRegistry', () => {
     registry.start()
     expect(readPlugin).toHaveBeenCalledTimes(0)
     expect(mockFetch).toHaveBeenCalledTimes(0)
-    expect(vi.getTimerCount()).toBe(2)
+    expect(timers.pending()).toBe(2)
 
     // Advancing 20s fires plugin poll; provider (60s) still waiting.
     await vi.advanceTimersByTimeAsync(20_000)
@@ -746,7 +779,7 @@ describe('ExternalQuotaRegistry', () => {
     // Reconfiguring plugin minRefreshSeconds from 20s to 90s cancels the old 20s timer.
     pluginSources = [makePluginSource('p1', 'gw', 90)]
     registry.reconcileSources()
-    expect(vi.getTimerCount()).toBe(2)
+    expect(timers.pending()).toBe(2)
 
     // Advance 39_999ms (total 59_999ms): neither plugin (due at 110s) nor provider (due at 60s) fired.
     await vi.advanceTimersByTimeAsync(39_999)
@@ -787,7 +820,7 @@ describe('ExternalQuotaRegistry', () => {
     // Shortening plugin minRefreshSeconds from 90s to 15s (last read at 110s, now=120s) fires at 125s.
     pluginSources = [makePluginSource('p1', 'gw', 15)]
     registry.reconcileSources()
-    expect(vi.getTimerCount()).toBe(2)
+    expect(timers.pending()).toBe(2)
 
     await vi.advanceTimersByTimeAsync(4_999)
     expect(readPlugin).toHaveBeenCalledTimes(2)
@@ -798,7 +831,7 @@ describe('ExternalQuotaRegistry', () => {
     pluginSources = [makePluginSource('p1', 'gw', 15, 'disabled')]
     providers = [makeProvider('gw-http', 'off')]
     registry.reconcileSources()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
 
     await vi.advanceTimersByTimeAsync(600_000)
     expect(readPlugin).toHaveBeenCalledTimes(3)
@@ -807,16 +840,16 @@ describe('ExternalQuotaRegistry', () => {
     // Re-enabling plugin resumes scheduled polling because registry is started; uninstalling clears it.
     pluginSources = [makePluginSource('p1', 'gw', 15, 'ready')]
     registry.reconcileSources()
-    expect(vi.getTimerCount()).toBe(1)
+    expect(timers.pending()).toBe(1)
 
     pluginSources = []
     registry.reconcileSources()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
 
     // If a source disappears mid-flight without reconcileSources(), settling broadcasts eviction and leaves 0 timers.
     pluginSources = [makePluginSource('p1', 'gw', 15, 'ready')]
     registry.reconcileSources()
-    expect(vi.getTimerCount()).toBe(1)
+    expect(timers.pending()).toBe(1)
 
     const disappearGate = deferred<PluginQuotaReadResult>()
     readPlugin.mockImplementationOnce(() => disappearGate.promise)
@@ -835,12 +868,12 @@ describe('ExternalQuotaRegistry', () => {
     expect(disappearedSnap.sources).toHaveLength(0)
     expect(disappearedSnap.cards).toHaveLength(0)
     expect(onChange.mock.calls.length).toBeGreaterThan(changesBeforeDisappear)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
 
     // Re-install plugin, start an in-flight read, and dispose() before it settles: zero timers, zero post-dispose writes/broadcasts.
     pluginSources = [makePluginSource('p1', 'gw', 15, 'ready')]
     registry.reconcileSources()
-    expect(vi.getTimerCount()).toBe(1)
+    expect(timers.pending()).toBe(1)
 
     const inflightGate = deferred<PluginQuotaReadResult>()
     readPlugin.mockImplementationOnce(() => inflightGate.promise)
@@ -849,7 +882,7 @@ describe('ExternalQuotaRegistry', () => {
 
     const changesAtDispose = onChange.mock.calls.length
     registry.dispose()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
 
     inflightGate.resolve({
       ok: true,
@@ -857,7 +890,7 @@ describe('ExternalQuotaRegistry', () => {
       readAt: Date.now(),
     })
     await pendingRefresh
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
     expect(onChange.mock.calls.length).toBe(changesAtDispose)
 
     // Post-dispose operations are no-ops and never leak timers.
@@ -866,13 +899,14 @@ describe('ExternalQuotaRegistry', () => {
     registry.invalidatePlugin('p1')
     await registry.refresh({ force: true })
     expect(readPlugin).toHaveBeenCalledTimes(5)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
   })
 
   it('preserves cached error and readAt across repeated snapshot() calls for error-state plugins (#8314)', async () => {
     vi.useFakeTimers()
     const firstReadAt = 1_770_000_000_000
     vi.setSystemTime(firstReadAt)
+    const timers = trackPollTimers()
 
     const pKey = pluginQuotaSourceKey('p1', 'gw')
     let pluginSources: InstalledQuotaSource[] = [makePluginSource('p1', 'gw', 30, 'ready')]
@@ -894,6 +928,7 @@ describe('ExternalQuotaRegistry', () => {
       readPluginQuota: readPlugin,
       listProviders: () => [],
       providerSecretKey: () => null,
+      pollTimers: timers.pollTimers,
       log: () => {},
     })
 
@@ -902,7 +937,7 @@ describe('ExternalQuotaRegistry', () => {
     shouldFail = true
     await registry.refresh({ force: true })
     expect(readPlugin).toHaveBeenCalledTimes(2)
-    expect(vi.getTimerCount()).toBe(1)
+    expect(timers.pending()).toBe(1)
 
     // Plugin transitions to error state: snapshot() must keep cached error + readAt across repeated calls
     // while omitting cards and cancelling any orphaned poll timer.
@@ -921,7 +956,7 @@ describe('ExternalQuotaRegistry', () => {
       })
       expect(snap.cards).toHaveLength(0)
     }
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
 
     // Transitioning to disabled or needs_setup still evicts cached state immediately.
     pluginSources = [makePluginSource('p1', 'gw', 30, 'disabled')]
@@ -944,6 +979,7 @@ describe('ExternalQuotaRegistry', () => {
   it('queues a single follow-up refresh when invalidatePlugin() runs during an in-flight read (#8314)', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_770_000_000_000)
+    const timers = trackPollTimers()
 
     const pKey = pluginQuotaSourceKey('p1', 'gw')
     let pluginSources: InstalledQuotaSource[] = [makePluginSource('p1', 'gw', 30, 'ready')]
@@ -969,6 +1005,7 @@ describe('ExternalQuotaRegistry', () => {
       readPluginQuota: readPlugin,
       listProviders: () => [],
       providerSecretKey: () => null,
+      pollTimers: timers.pollTimers,
       log: () => {},
     })
 
@@ -996,7 +1033,7 @@ describe('ExternalQuotaRegistry', () => {
     expect(calls).toHaveLength(2)
     expect(calls[1]).toMatchObject({ reason: 'invalidate', force: true })
     expect(registry.snapshot().sources[0]?.state).toBe('reading')
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
 
     // Complete the follow-up invalidate read with fresh data and a 30s interval.
     await vi.advanceTimersByTimeAsync(1_000)
@@ -1050,6 +1087,6 @@ describe('ExternalQuotaRegistry', () => {
     })
     await manualRun
     expect(calls).toHaveLength(5)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(timers.pending()).toBe(0)
   })
 })

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { MenuLook } from '@renderer/components/ui/menu-look'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -45,6 +46,7 @@ import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
+import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
@@ -70,9 +72,15 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
+import { isBotOnlyMigrationPlan } from '@shared/migration-contract'
+import { registerOfflineBotPackageHandler } from '@renderer/features/migration/offline-hook'
+import { hostAt } from '@renderer/lib/host'
+import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-bot'
+import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { useReportStore } from '@renderer/stores/report'
+import { useTopologyStore } from '@renderer/stores/topology'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useSharingStore } from '@renderer/stores/sharing'
 import { useSignInsStore } from '@renderer/stores/sign-ins'
@@ -81,6 +89,10 @@ import { useThemesStore } from '@renderer/stores/themes'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { UnsavedGuardHost } from '@renderer/components/unsaved-prompt'
+import {
+  installSessionImportEventBridge,
+  useSessionImportStore,
+} from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
@@ -147,6 +159,21 @@ const ShortcutsDialog = lazy(() =>
 const SearchDialog = lazy(() =>
   import('@renderer/features/search/search-dialog').then((m) => ({ default: m.SearchDialog })),
 )
+const ImportSessionsDialog = lazy(() =>
+  import('@renderer/features/sidebar/import-sessions').then((m) => ({
+    default: m.ImportSessionsDialog,
+  })),
+)
+const MigrationWizardHost = lazy(() =>
+  import('@renderer/features/migration/migration-wizard').then((m) => ({
+    default: m.MigrationWizardHost,
+  })),
+)
+const ImportBotDialogHost = lazy(() =>
+  import('@renderer/features/migration/import-bot-dialog').then((m) => ({
+    default: m.ImportBotDialogHost,
+  })),
+)
 const ArchiveConfirmDialog = lazy(() =>
   import('@renderer/features/sidebar/archive-confirm').then((m) => ({
     default: m.ArchiveConfirmDialog,
@@ -165,6 +192,11 @@ const RemoveWorktreeDialog = lazy(() =>
 const WorktreeSettingsDialog = lazy(() =>
   import('@renderer/features/worktrees/worktree-settings-dialog').then((m) => ({
     default: m.WorktreeSettingsDialog,
+  })),
+)
+const TopologyOverlay = lazy(() =>
+  import('@renderer/features/topology/topology-overlay').then((m) => ({
+    default: m.TopologyOverlay,
   })),
 )
 const ReportDialog = lazy(() =>
@@ -246,6 +278,7 @@ export function App() {
   const mediaViewerMounted = useMountedOnce(useViewerStore((s) => s.request !== null))
   const shortcutsMounted = useMountedOnce(useViewStore((s) => s.shortcutsOpen))
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
+  const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
@@ -253,8 +286,33 @@ export function App() {
   const removeWorktreeMounted = useMountedOnce(useWorktreeRemoval((s) => s.question !== null))
   const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
   const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
+  const topologyMounted = useMountedOnce(useTopologyStore((s) => s.open))
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
+  const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
+  const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
+
+  useEffect(() => {
+    return registerOfflineBotPackageHandler(async ({ hostId: targetHostId, targetPath }) => {
+      const lower = targetPath.toLowerCase()
+      if (lower.endsWith('/kettu-migration.json') || lower.endsWith('\\kettu-migration.json')) {
+        return false
+      }
+      try {
+        const preview = await hostAt(targetHostId, 'migration.inspectOffline', {
+          scanId: `bot-hook-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+          targetPath,
+        })
+        if (!isBotOnlyMigrationPlan(preview.plan)) {
+          return false
+        }
+        openImportBotDialog(targetHostId, { targetPath, preview })
+        return true
+      } catch {
+        return false
+      }
+    })
+  }, [])
   const boardDragMounted = useMountedOnce(
     useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null),
   )
@@ -266,6 +324,7 @@ export function App() {
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
   useEffect(loadSiteIcons, [])
+  useEffect(installSessionImportEventBridge, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
   useEffect(() => {
@@ -399,6 +458,11 @@ export function App() {
             <SearchDialog />
           </Suspense>
         )}
+        {sessionImportMounted && (
+          <Suspense fallback={null}>
+            <ImportSessionsDialog />
+          </Suspense>
+        )}
         {archiveConfirmMounted && (
           <Suspense fallback={null}>
             <ArchiveConfirmDialog />
@@ -424,6 +488,11 @@ export function App() {
             <ReportDialog />
           </Suspense>
         )}
+        {topologyMounted && (
+          <Suspense fallback={null}>
+            <TopologyOverlay />
+          </Suspense>
+        )}
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
         {!isWeb && signInsMounted && (
           <Suspense fallback={null}>
@@ -440,6 +509,16 @@ export function App() {
         {gitDialogsMounted && (
           <Suspense fallback={null}>
             <GitDialogsHost />
+          </Suspense>
+        )}
+        {migrationWizardMounted && (
+          <Suspense fallback={null}>
+            <MigrationWizardHost />
+          </Suspense>
+        )}
+        {importBotMounted && (
+          <Suspense fallback={null}>
+            <ImportBotDialogHost />
           </Suspense>
         )}
         <LinkConfirmHost />
@@ -482,9 +561,22 @@ const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
 const HOST_SWITCHER = <HostSwitcher />
-const SIDEBAR_LIST = <SidebarList />
-const SIDEBAR_NOTICES = <SidebarNotices />
-const ACTIVITY_SIDEBAR_BODY = <ActivitySidebarBody />
+const SIDEBAR_LIST = (
+  <MenuLook value="kettu">
+    <SidebarList />
+  </MenuLook>
+)
+const SIDEBAR_NOTICES = (
+  <>
+    <SidebarNotices />
+    <HostFootBar />
+  </>
+)
+const ACTIVITY_SIDEBAR_BODY = (
+  <MenuLook value="kettu">
+    <ActivitySidebarBody />
+  </MenuLook>
+)
 const EMPTY_NAV: ShellNavItem[] = []
 const CORNER = <CornerControls />
 

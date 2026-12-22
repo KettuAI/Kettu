@@ -538,6 +538,13 @@ export class MarketSkillsService {
   private readonly failures = new Map<string, string>()
   /** The kept skills' folders on disk, by folder name. */
   private present = new Set<string>()
+  /** The skills the settings kept at the last sync, by id; null before the first. */
+  private known: Map<string, MarketSkill> | null = null
+  /**
+   * The skills that left the settings lately, by id, with when: their folders stay for the grace,
+   * counted from then, so Undo of the removal brings each back as it was.
+   */
+  private readonly removed = new Map<string, { skill: MarketSkill; at: number }>()
   /** Each Claude Code agent's generated plugin of the Marketplace's skills. */
   private readonly plugins = new Map<AgentId, string>()
   /** The same with Kettu's own skills, for a session that reaches Kettu's server. */
@@ -1479,6 +1486,45 @@ export class MarketSkillsService {
     return out.sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
+  /** Notes the skills that left the settings since the last sync, and forgets the old ones. */
+  private noteRemoved(settings: readonly MarketSkill[], now: number): void {
+    const ids = new Set(settings.map((skill) => skill.id))
+    if (this.known) {
+      for (const [id, skill] of this.known) {
+        if (!ids.has(id)) this.removed.set(id, { skill, at: now })
+      }
+    }
+    for (const [id, entry] of this.removed) {
+      if (ids.has(id) || now - entry.at >= PRUNE_GRACE_MS) this.removed.delete(id)
+    }
+    this.known = new Map(settings.map((skill) => [skill.id, skill]))
+  }
+
+  /**
+   * The entry of a skill removed within the grace whose files are still kept, for the settings to
+   * take back as it was; refused once they are gone or another kept skill took its name.
+   */
+  async restoreRemoved(id: string): Promise<MarketSkill> {
+    await this.syncing
+    const entry = this.removed.get(id)
+    const folder = path.join(this.store, skillFolder(id))
+    if (
+      !entry ||
+      this.now() - entry.at >= PRUNE_GRACE_MS ||
+      !(await stat(folder).catch(() => null))?.isDirectory()
+    ) {
+      throw new HostError('not_found', t('marketSkills.noRestore'))
+    }
+    const other = sameName(this.deps.settings(), id, entry.skill.name)
+    if (other) {
+      throw new HostError(
+        'conflict',
+        t('marketSkills.nameTaken', { name: entry.skill.name, from: other.origin }),
+      )
+    }
+    return entry.skill
+  }
+
   /** Restores the previous version of a recently updated skill on disk. */
   async rollBackSkill(id: string): Promise<MarketSkill> {
     const current = this.deps.settings().find((skill) => skill.id === id)
@@ -1550,8 +1596,13 @@ export class MarketSkillsService {
             modifiedAt: (await stat(path.join(this.store, entry.name))).mtimeMs,
           })),
       )
-      const kept = new Set(this.deps.settings().map((skill) => skillFolder(skill.id)))
-      for (const name of prunable(folders, kept, this.now())) {
+      const settings = this.deps.settings()
+      const now = this.now()
+      this.noteRemoved(settings, now)
+      const kept = new Set(settings.map((skill) => skillFolder(skill.id)))
+      const held = new Set([...this.removed.keys()].map(skillFolder))
+      for (const name of prunable(folders, kept, now)) {
+        if (held.has(name)) continue
         await rm(path.join(this.store, name), { recursive: true, force: true })
       }
       this.present = new Set(

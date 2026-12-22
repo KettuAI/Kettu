@@ -94,6 +94,18 @@ function providerConfigSignature(provider: ModelProvider): string {
   })
 }
 
+/** Schedules and cancels the registry's poll timers. */
+export interface ExternalQuotaPollTimers {
+  set(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>
+  clear(timer: ReturnType<typeof setTimeout>): void
+}
+
+// Looks the timer functions up on each call, so fake timers installed later still apply.
+const GLOBAL_POLL_TIMERS: ExternalQuotaPollTimers = {
+  set: (callback, delayMs) => setTimeout(callback, delayMs),
+  clear: (timer) => clearTimeout(timer),
+}
+
 export interface ExternalQuotaRegistryDeps {
   locale(): string
   pluginQuotaSources(locale: string): InstalledQuotaSource[]
@@ -106,6 +118,8 @@ export interface ExternalQuotaRegistryDeps {
   providerSecretKey(providerId: string): string | null
   fetchFn?: Fetch
   now?: () => number
+  /** Defaults to the global setTimeout and clearTimeout. */
+  pollTimers?: ExternalQuotaPollTimers
   log(level: 'info' | 'warn', message: string): void
 }
 
@@ -117,12 +131,14 @@ export class ExternalQuotaRegistry {
   private readonly sourceGenerations = new Map<string, number>()
   private readonly listeners = new Set<() => void>()
   private readonly now: () => number
+  private readonly timers: ExternalQuotaPollTimers
   private updatedAt = 0
   private started = false
   private disposed = false
 
   constructor(private readonly deps: ExternalQuotaRegistryDeps) {
     this.now = deps.now ?? (() => Date.now())
+    this.timers = deps.pollTimers ?? GLOBAL_POLL_TIMERS
   }
 
   /** Starts automatic scheduled polling for currently runnable external quota sources. */
@@ -138,7 +154,7 @@ export class ExternalQuotaRegistry {
     this.disposed = true
     this.started = false
     for (const scheduled of this.pollTimers.values()) {
-      clearTimeout(scheduled.timer)
+      this.timers.clear(scheduled.timer)
     }
     this.pollTimers.clear()
     this.inFlight.clear()
@@ -184,7 +200,7 @@ export class ExternalQuotaRegistry {
   private cancelPollTimer(sourceKey: string): void {
     const existing = this.pollTimers.get(sourceKey)
     if (!existing) return
-    clearTimeout(existing.timer)
+    this.timers.clear(existing.timer)
     this.pollTimers.delete(sourceKey)
   }
 
@@ -197,7 +213,7 @@ export class ExternalQuotaRegistry {
     this.cancelPollTimer(sourceKey)
     if (this.disposed) return
     const clampedDelayMs = Math.max(0, Math.round(delayMs))
-    const timer = setTimeout(() => {
+    const timer = this.timers.set(() => {
       if (this.pollTimers.get(sourceKey)?.timer === timer) {
         this.pollTimers.delete(sourceKey)
       }

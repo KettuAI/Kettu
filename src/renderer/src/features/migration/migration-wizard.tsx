@@ -1,0 +1,759 @@
+// Centered 640px Migration Wizard Dialog (#3451) across 3 stages:
+// 1. On-demand download, strict SHA-256 verification & isolated read-only scan (cancelable)
+// 2. Review & confirm with native right-aligned SettingSwitch toggles (ZERO leading checkboxes)
+// 3. Idempotent completion receipt with automatic cache cleanup & expandable skipped details
+
+import './migration.css'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertCircleIcon,
+  CheckmarkCircle02Icon,
+  RefreshIcon,
+  SecurityCheckIcon,
+  Shield01Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import {
+  MIGRATION_SOURCE_LABELS,
+  type MigrationApplyResult,
+  type MigrationPlanPreview,
+  type MigrationProgressEvent,
+  type SkippedItem,
+} from '@shared/migration-contract'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { Dialog } from '@renderer/components/ui/dialog'
+import { RingSpinner } from '@renderer/components/ui/spinner'
+import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
+import { Notice, RowGroup, RowLine, RowShell, RowText } from '@renderer/features/settings/rows'
+import {
+  SettingsDialogBody,
+  SettingsDialogContent,
+  SettingsDialogFooter,
+  SettingsDialogHeader,
+} from '@renderer/features/settings/settings-dialog'
+import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
+import { storageBytes } from '@renderer/lib/format'
+import { errorMessage, hostAt } from '@renderer/lib/host'
+import { usePersistentStyles } from '@renderer/lib/persistent-styles'
+import {
+  clearMigrationProgress,
+  closeMigrationWizard,
+  detectMigration,
+  migrationProgressKey,
+  useMigrationStore,
+  type MigrationWizardState,
+} from '@renderer/stores/migration'
+
+type WizardStage = 'scanning' | 'review' | 'done'
+type StepState = 'pending' | 'active' | 'done' | 'error'
+
+function newScanId(): string {
+  return `mig-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function summarizeSkipped(items: readonly SkippedItem[]): string {
+  const labels = items.slice(0, 3).map((item) => item.label)
+  if (items.length <= 3) return labels.join(', ')
+  return `${labels.join(', ')} +${items.length - 3}`
+}
+
+/** Global host mounted once in App so both Settings and Onboarding can launch the wizard. */
+export function MigrationWizardHost() {
+  const wizard = useMigrationStore((s) => s.wizard)
+  if (!wizard?.open) return null
+  return <MigrationWizardDialog key={JSON.stringify(wizard.request)} wizard={wizard} />
+}
+
+function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
+  usePersistentStyles(SETTINGS_CORE_STYLES)
+  const { t } = useTranslation(['settings', 'common'])
+  const { hostId, request } = wizard
+
+  const [stage, setStage] = useState<WizardStage>('scanning')
+  const [scanId, setScanId] = useState<string>(() => newScanId())
+  const [scanError, setScanError] = useState<string | null>(null)
+  const [preview, setPreview] = useState<MigrationPlanPreview | null>(null)
+
+  // Category switches: Projects, Sessions, Bots default ON; Repo init scripts strictly OFF.
+  const [importProjects, setImportProjects] = useState(true)
+  const [importSessions, setImportSessions] = useState(true)
+  const [importBots, setImportBots] = useState(true)
+  const [importRepoInitScripts, setImportRepoInitScripts] = useState(false)
+
+  const [applying, setApplying] = useState(false)
+  const [applyError, setApplyError] = useState<string | null>(null)
+  const [receipt, setReceipt] = useState<MigrationApplyResult | null>(null)
+  const [showSkippedDetails, setShowSkippedDetails] = useState(false)
+
+  const activeScanRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+
+  const progressKey = migrationProgressKey(hostId, scanId)
+  const progress: MigrationProgressEvent | undefined = useMigrationStore(
+    (s) => s.progressByKey[progressKey],
+  )
+
+  const toolLabel = useMemo(() => {
+    if (preview) return preview.sourceLabel
+    if (request.kind === 'source') return MIGRATION_SOURCE_LABELS[request.source]
+    return t('settings:migration.wizard.offlineSource')
+  }, [preview, request, t])
+
+  useEffect(() => {
+    mountedRef.current = true
+    activeScanRef.current = scanId
+
+    const promise =
+      request.kind === 'source'
+        ? hostAt(hostId, 'migration.scan', {
+            scanId,
+            source: request.source,
+            ...(request.sourceDir ? { sourceDir: request.sourceDir } : {}),
+          })
+        : hostAt(hostId, 'migration.inspectOffline', {
+            scanId,
+            targetPath: request.targetPath,
+          })
+
+    void promise.then(
+      (result) => {
+        if (!mountedRef.current || activeScanRef.current !== scanId) return
+        activeScanRef.current = null
+        setPreview(result)
+        setImportProjects(result.summary.projectsTotal > 0)
+        setImportSessions(result.summary.sessionsTotal > 0)
+        setImportBots(result.summary.botsTotal > 0)
+        setImportRepoInitScripts(false)
+        setStage('review')
+        void detectMigration(hostId, true)
+      },
+      (error: unknown) => {
+        if (!mountedRef.current || activeScanRef.current !== scanId) return
+        activeScanRef.current = null
+        setScanError(errorMessage(error))
+      },
+    )
+
+    return () => {
+      mountedRef.current = false
+      if (activeScanRef.current) {
+        const toCancel = activeScanRef.current
+        activeScanRef.current = null
+        void hostAt(hostId, 'migration.cancelScan', { scanId: toCancel }).catch(() => {})
+      }
+      clearMigrationProgress(hostId, scanId)
+    }
+  }, [hostId, request, scanId])
+
+  const handleCancel = useCallback(() => {
+    if (activeScanRef.current) {
+      const toCancel = activeScanRef.current
+      activeScanRef.current = null
+      void hostAt(hostId, 'migration.cancelScan', { scanId: toCancel }).catch(() => {})
+    }
+    closeMigrationWizard()
+  }, [hostId])
+
+  const handleRetry = useCallback(() => {
+    clearMigrationProgress(hostId, scanId)
+    setStage('scanning')
+    setScanError(null)
+    setPreview(null)
+    setApplyError(null)
+    setReceipt(null)
+    setShowSkippedDetails(false)
+    setScanId(newScanId())
+  }, [hostId, scanId])
+
+  const handleConfirm = useCallback(async () => {
+    if (!preview || applying) return
+    setApplying(true)
+    setApplyError(null)
+    try {
+      const result = await hostAt(hostId, 'migration.apply', {
+        plan: preview.plan,
+        options: {
+          importProjects,
+          importSessions,
+          importBots,
+          importRepoInitScripts,
+          clearCacheAfter: true,
+        },
+      })
+      if (!mountedRef.current) return
+      setReceipt(result)
+      setStage('done')
+      void detectMigration(hostId, true)
+    } catch (error) {
+      if (!mountedRef.current) return
+      setApplyError(errorMessage(error))
+    } finally {
+      if (mountedRef.current) setApplying(false)
+    }
+  }, [applying, hostId, importBots, importProjects, importRepoInitScripts, importSessions, preview])
+
+  const hasAnySelected =
+    (preview?.summary.projectsTotal ?? 0) > 0 && importProjects
+      ? true
+      : (preview?.summary.sessionsTotal ?? 0) > 0 && importSessions
+        ? true
+        : (preview?.summary.botsTotal ?? 0) > 0 && importBots
+          ? true
+          : (preview?.summary.repoInitScriptsCount ?? 0) > 0 && importRepoInitScripts
+
+  // Derive Stage 1 3-line step states cleanly from progress + error.
+  const stepStates = useMemo((): {
+    download: StepState
+    verify: StepState
+    scan: StepState
+    percent: number
+  } => {
+    if (request.kind === 'offline') {
+      return {
+        download: 'done',
+        verify: 'done',
+        scan: scanError ? 'error' : 'active',
+        percent: scanError ? 0 : (progress?.percent ?? 55),
+      }
+    }
+    if (scanError) {
+      const failedAt = progress?.stage
+      if (failedAt === 'downloading' || !failedAt) {
+        return { download: 'error', verify: 'pending', scan: 'pending', percent: 0 }
+      }
+      if (failedAt === 'verifying') {
+        return { download: 'done', verify: 'error', scan: 'pending', percent: 0 }
+      }
+      return { download: 'done', verify: 'done', scan: 'error', percent: 0 }
+    }
+    const st = progress?.stage ?? 'downloading'
+    if (st === 'downloading') {
+      return {
+        download: 'active',
+        verify: 'pending',
+        scan: 'pending',
+        percent: progress?.percent ?? 22,
+      }
+    }
+    if (st === 'verifying') {
+      return {
+        download: 'done',
+        verify: 'active',
+        scan: 'pending',
+        percent: progress?.percent ?? 62,
+      }
+    }
+    return { download: 'done', verify: 'done', scan: 'active', percent: progress?.percent ?? 82 }
+  }, [progress, request.kind, scanError])
+
+  return (
+    <Dialog
+      open={wizard.open}
+      onOpenChange={(next) => {
+        if (!next && !applying) handleCancel()
+      }}
+    >
+      <SettingsDialogContent className="k-mig-wizard" data-testid="migration-wizard">
+        {stage === 'scanning' && (
+          <>
+            <SettingsDialogHeader
+              title={t('settings:migration.wizard.preparingTitle', { tool: toolLabel })}
+              showCloseButton
+            >
+              {t('settings:migration.wizard.preparingSubtitle')}
+            </SettingsDialogHeader>
+            <SettingsDialogBody>
+              <div
+                className="k-mig-progress-track"
+                role="progressbar"
+                aria-valuenow={stepStates.percent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div className="k-mig-progress-fill" style={{ width: `${stepStates.percent}%` }} />
+              </div>
+
+              <RowGroup>
+                <div className="k-mig-steps">
+                  <ScanStepLine
+                    state={stepStates.download}
+                    label={
+                      progress?.version && progress.sizeBytes
+                        ? t('settings:migration.wizard.stepDownloadDone', {
+                            version: progress.version,
+                            size: storageBytes(progress.sizeBytes),
+                          })
+                        : t('settings:migration.wizard.stepDownload')
+                    }
+                  />
+                  <ScanStepLine
+                    state={stepStates.verify}
+                    label={
+                      progress?.sha256Prefix
+                        ? t('settings:migration.wizard.stepVerifyDone', {
+                            hash: progress.sha256Prefix,
+                          })
+                        : t('settings:migration.wizard.stepVerify')
+                    }
+                  />
+                  <ScanStepLine
+                    state={stepStates.scan}
+                    label={t('settings:migration.wizard.stepScan', { tool: toolLabel })}
+                  />
+                </div>
+              </RowGroup>
+
+              {scanError && (
+                <Notice
+                  variant="error"
+                  title={t('settings:migration.wizard.scanFailedTitle')}
+                  action={
+                    <SetButton icon={<Icon icon={RefreshIcon} size={14} />} onClick={handleRetry}>
+                      {t('common:actions.retry')}
+                    </SetButton>
+                  }
+                >
+                  {scanError}
+                </Notice>
+              )}
+            </SettingsDialogBody>
+            <SettingsDialogFooter start={t('settings:migration.wizard.readOnlyFooterNote')}>
+              <SetButton variant="secondary" onClick={handleCancel}>
+                {t('common:actions.cancel')}
+              </SetButton>
+            </SettingsDialogFooter>
+          </>
+        )}
+
+        {stage === 'review' && preview && (
+          <>
+            <SettingsDialogHeader
+              title={t('settings:migration.wizard.reviewTitle', { tool: toolLabel })}
+              actions={
+                preview.migrator ? (
+                  <span className="k-mig-pill" data-tone="verified">
+                    <Icon icon={SecurityCheckIcon} size={13} />
+                    {`v${preview.migrator.version} · ${storageBytes(preview.migrator.sizeBytes)}`}
+                  </span>
+                ) : (
+                  <span className="k-mig-pill" data-tone="verified">
+                    <Icon icon={SecurityCheckIcon} size={13} />
+                    {t('settings:migration.wizard.offlineBadge')}
+                  </span>
+                )
+              }
+            >
+              {t('settings:migration.wizard.reviewSubtitle', { tool: toolLabel })}
+            </SettingsDialogHeader>
+
+            <SettingsDialogBody>
+              {preview.summary.projectsTotal === 0 &&
+              preview.summary.sessionsTotal === 0 &&
+              preview.summary.botsTotal === 0 &&
+              preview.summary.repoInitScriptsCount === 0 ? (
+                <Notice
+                  variant="info"
+                  title={t('settings:migration.wizard.emptyTitle', { tool: toolLabel })}
+                >
+                  {t('settings:migration.wizard.emptyDescription')}
+                </Notice>
+              ) : (
+                <>
+                  {(preview.summary.projectsTotal > 0 ||
+                    preview.summary.sessionsTotal > 0 ||
+                    preview.summary.botsTotal > 0) && (
+                    <div>
+                      <div className="k-mig-wizard__subhead">
+                        <span className="k-mig-wizard__subhead-title">
+                          {t('settings:migration.wizard.willMigrateHeading')}
+                        </span>
+                        <span className="k-mig-wizard__subhead-note">
+                          {t('settings:migration.wizard.autoDeduplicated')}
+                        </span>
+                      </div>
+                      <RowGroup>
+                        {preview.summary.projectsTotal > 0 && (
+                          <RowShell>
+                            <RowLine
+                              text={
+                                <RowText
+                                  name={
+                                    <span className="k-mig-wizard__row-head">
+                                      <span>
+                                        {t('settings:migration.wizard.projectsCount', {
+                                          count: preview.summary.projectsTotal,
+                                        })}
+                                      </span>
+                                      {preview.summary.projectsAlreadyAdded > 0 && (
+                                        <span className="k-mig-wizard__inline-note">
+                                          {t('settings:migration.wizard.projectsAlreadyAdded', {
+                                            count: preview.summary.projectsAlreadyAdded,
+                                          })}
+                                        </span>
+                                      )}
+                                    </span>
+                                  }
+                                  description={
+                                    preview.summary.externalWorktreesCount > 0
+                                      ? t('settings:migration.wizard.projectsDescWithWorktrees', {
+                                          names: preview.summary.projectNames
+                                            .slice(0, 4)
+                                            .join(', '),
+                                          worktrees: preview.summary.externalWorktreesCount,
+                                        })
+                                      : preview.summary.projectNames.slice(0, 5).join(', ')
+                                  }
+                                />
+                              }
+                            >
+                              <SettingSwitch
+                                label={t('settings:migration.wizard.projectsToggleLabel')}
+                                checked={importProjects}
+                                disabled={applying}
+                                onChange={setImportProjects}
+                              />
+                            </RowLine>
+                          </RowShell>
+                        )}
+
+                        {preview.summary.sessionsTotal > 0 && (
+                          <RowShell>
+                            <RowLine
+                              text={
+                                <RowText
+                                  name={
+                                    <span className="k-mig-wizard__row-head">
+                                      <span>
+                                        {t('settings:migration.wizard.sessionsCount', {
+                                          count: preview.summary.sessionsTotal,
+                                        })}
+                                      </span>
+                                      {preview.summary.sessionsNativeCount > 0 && (
+                                        <span className="k-mig-pill" data-tone="verified">
+                                          {t('settings:migration.wizard.sessionsNativePill', {
+                                            count: preview.summary.sessionsNativeCount,
+                                          })}
+                                        </span>
+                                      )}
+                                      {preview.summary.sessionsReplicaCount > 0 && (
+                                        <span className="k-mig-pill" data-tone="muted">
+                                          {t('settings:migration.wizard.sessionsReplicaPill', {
+                                            count: preview.summary.sessionsReplicaCount,
+                                          })}
+                                        </span>
+                                      )}
+                                      {preview.summary.sessionsAlreadyImported > 0 && (
+                                        <span className="k-mig-wizard__inline-note">
+                                          {t('settings:migration.wizard.sessionsAlreadyImported', {
+                                            count: preview.summary.sessionsAlreadyImported,
+                                          })}
+                                        </span>
+                                      )}
+                                    </span>
+                                  }
+                                  description={t('settings:migration.wizard.sessionsDesc')}
+                                />
+                              }
+                            >
+                              <SettingSwitch
+                                label={t('settings:migration.wizard.sessionsToggleLabel')}
+                                checked={importSessions}
+                                disabled={applying}
+                                onChange={setImportSessions}
+                              />
+                            </RowLine>
+                          </RowShell>
+                        )}
+
+                        {preview.summary.botsTotal > 0 && (
+                          <RowShell>
+                            <RowLine
+                              text={
+                                <RowText
+                                  name={
+                                    <span className="k-mig-wizard__row-head">
+                                      <span>
+                                        {t('settings:migration.wizard.botsCount', {
+                                          count: preview.summary.botsTotal,
+                                          names: preview.summary.botNames.slice(0, 3).join(', '),
+                                        })}
+                                      </span>
+                                      {preview.summary.botPausedRoutinesCount > 0 && (
+                                        <span className="k-mig-pill" data-tone="warn">
+                                          {t('settings:migration.wizard.botsRoutinesPausedPill', {
+                                            count: preview.summary.botPausedRoutinesCount,
+                                          })}
+                                        </span>
+                                      )}
+                                    </span>
+                                  }
+                                  description={t('settings:migration.wizard.botsDesc', {
+                                    memories: preview.summary.botMemoriesCount,
+                                    skills: preview.summary.botSkillRefsCount,
+                                  })}
+                                />
+                              }
+                            >
+                              <SettingSwitch
+                                label={t('settings:migration.wizard.botsToggleLabel')}
+                                checked={importBots}
+                                disabled={applying}
+                                onChange={setImportBots}
+                              />
+                            </RowLine>
+                          </RowShell>
+                        )}
+                      </RowGroup>
+                    </div>
+                  )}
+
+                  {(preview.summary.repoInitScriptsCount > 0 ||
+                    preview.summary.skippedCount > 0) && (
+                    <div>
+                      <div className="k-mig-wizard__subhead">
+                        <span className="k-mig-wizard__subhead-title">
+                          {t('settings:migration.wizard.reviewOrSkippedHeading')}
+                        </span>
+                      </div>
+
+                      {preview.summary.repoInitScriptsCount > 0 && (
+                        <RowGroup>
+                          <RowShell>
+                            <RowLine
+                              text={
+                                <RowText
+                                  name={
+                                    <span className="k-mig-wizard__row-head">
+                                      <span>
+                                        {t('settings:migration.wizard.initScriptsCount', {
+                                          count: preview.summary.repoInitScriptsCount,
+                                          files: preview.summary.repoInitScriptFilenames
+                                            .slice(0, 3)
+                                            .join(', '),
+                                        })}
+                                      </span>
+                                      <span className="k-mig-pill" data-tone="warn">
+                                        {t('settings:migration.wizard.offByDefaultPill')}
+                                      </span>
+                                    </span>
+                                  }
+                                  description={t('settings:migration.wizard.initScriptsDesc', {
+                                    preview:
+                                      preview.summary.repoInitScriptPreviews[0] ??
+                                      preview.summary.repoInitScriptFilenames[0] ??
+                                      '',
+                                  })}
+                                />
+                              }
+                            >
+                              <SettingSwitch
+                                label={t('settings:migration.wizard.initScriptsToggleLabel')}
+                                checked={importRepoInitScripts}
+                                disabled={applying}
+                                onChange={setImportRepoInitScripts}
+                              />
+                            </RowLine>
+                          </RowShell>
+                        </RowGroup>
+                      )}
+
+                      {preview.summary.skippedCount > 0 && (
+                        <div className="k-mig-wizard__shield mt-2.5" role="note">
+                          <span className="k-mig-wizard__shield-icon" aria-hidden>
+                            <Icon icon={Shield01Icon} size={15} />
+                          </span>
+                          <span>
+                            {t('settings:migration.wizard.skippedSensitiveSummary', {
+                              count: preview.summary.skippedCount,
+                              items: summarizeSkipped(preview.summary.skippedItems),
+                            })}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {applyError && (
+                <Notice variant="error" title={t('settings:migration.wizard.applyFailedTitle')}>
+                  {applyError}
+                </Notice>
+              )}
+            </SettingsDialogBody>
+
+            <SettingsDialogFooter
+              start={
+                preview.migrator
+                  ? t('settings:migration.wizard.autoClearFooterWithSize', {
+                      size: storageBytes(preview.migrator.sizeBytes),
+                    })
+                  : t('settings:migration.wizard.autoClearFooter')
+              }
+            >
+              <SetButton variant="secondary" disabled={applying} onClick={handleCancel}>
+                {t('common:actions.cancel')}
+              </SetButton>
+              <SetButton
+                variant="primary"
+                loading={applying}
+                disabled={applying || !hasAnySelected}
+                onClick={() => void handleConfirm()}
+                data-testid="migration-confirm"
+              >
+                {t('settings:migration.wizard.confirmMigration')}
+              </SetButton>
+            </SettingsDialogFooter>
+          </>
+        )}
+
+        {stage === 'done' && receipt && (
+          <>
+            <SettingsDialogHeader
+              title={
+                <span className="k-mig-done-title">
+                  <span className="k-mig-done-icon" aria-hidden>
+                    <Icon icon={CheckmarkCircle02Icon} size={20} />
+                  </span>
+                  <span>{t('settings:migration.wizard.doneTitle', { tool: toolLabel })}</span>
+                </span>
+              }
+            >
+              {receipt.cacheCleared
+                ? t('settings:migration.wizard.doneSubtitleCacheCleared')
+                : t('settings:migration.wizard.doneSubtitle')}
+            </SettingsDialogHeader>
+
+            <SettingsDialogBody>
+              <RowGroup>
+                <div className="k-mig-receipt-row">
+                  <span className="k-mig-receipt-label">
+                    {t('settings:migration.wizard.receiptProjects')}
+                  </span>
+                  <span className="k-mig-receipt-value">
+                    {t('settings:migration.wizard.receiptCount', {
+                      count: receipt.projectsAdded,
+                    })}
+                  </span>
+                </div>
+                <div className="k-mig-receipt-row">
+                  <span className="k-mig-receipt-label">
+                    {t('settings:migration.wizard.receiptSessions')}
+                  </span>
+                  <span className="k-mig-receipt-value">
+                    {receipt.sessionsImported > 0
+                      ? t('settings:migration.wizard.receiptSessionsDetail', {
+                          count: receipt.sessionsImported,
+                          native: receipt.sessionsNativeImported,
+                          replica: receipt.sessionsReplicaImported,
+                        })
+                      : t('settings:migration.wizard.receiptCount', { count: 0 })}
+                  </span>
+                </div>
+                {receipt.botsCreated > 0 && (
+                  <div className="k-mig-receipt-row">
+                    <span className="k-mig-receipt-label">
+                      {t('settings:migration.wizard.receiptBots')}
+                    </span>
+                    <span className="k-mig-receipt-value">
+                      {receipt.botRoutinesCreatedPaused > 0
+                        ? t('settings:migration.wizard.receiptBotsPaused', {
+                            count: receipt.botsCreated,
+                          })
+                        : t('settings:migration.wizard.receiptCount', {
+                            count: receipt.botsCreated,
+                          })}
+                    </span>
+                  </div>
+                )}
+                {receipt.repoInitScriptsSaved > 0 && (
+                  <div className="k-mig-receipt-row">
+                    <span className="k-mig-receipt-label">
+                      {t('settings:migration.wizard.receiptInitScripts')}
+                    </span>
+                    <span className="k-mig-receipt-value">
+                      {t('settings:migration.wizard.receiptInitScriptsValue', {
+                        count: receipt.repoInitScriptsSaved,
+                      })}
+                    </span>
+                  </div>
+                )}
+                <div className="k-mig-receipt-row">
+                  <span className="k-mig-receipt-label">
+                    {t('settings:migration.wizard.receiptSkipped')}
+                  </span>
+                  <span className="k-mig-receipt-value k-mig-receipt-value--muted">
+                    {t('settings:migration.wizard.receiptSkippedValue', {
+                      count: receipt.skippedItems.length,
+                    })}
+                  </span>
+                </div>
+              </RowGroup>
+
+              {showSkippedDetails && receipt.skippedItems.length > 0 && (
+                <div
+                  className="k-mig-skipped-list"
+                  role="region"
+                  aria-label={t('settings:migration.wizard.viewSkipped')}
+                >
+                  {receipt.skippedItems.map((item, idx) => (
+                    <div
+                      key={`${item.category}-${item.label}-${idx}`}
+                      className="k-mig-skipped-item"
+                    >
+                      <b>{item.label}</b>
+                      <small>{item.reason}</small>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {receipt.errors.length > 0 && (
+                <Notice variant="warning" title={t('settings:migration.wizard.partialErrorsTitle')}>
+                  {receipt.errors.slice(0, 3).join(' · ')}
+                </Notice>
+              )}
+            </SettingsDialogBody>
+
+            <SettingsDialogFooter
+              start={t('settings:migration.wizard.sourceUntouchedFooter', { tool: toolLabel })}
+            >
+              {receipt.skippedItems.length > 0 && (
+                <SetButton
+                  variant="secondary"
+                  onClick={() => setShowSkippedDetails((prev) => !prev)}
+                >
+                  {showSkippedDetails
+                    ? t('settings:migration.wizard.hideSkipped')
+                    : t('settings:migration.wizard.viewSkipped')}
+                </SetButton>
+              )}
+              <SetButton variant="primary" onClick={closeMigrationWizard}>
+                {t('common:actions.done')}
+              </SetButton>
+            </SettingsDialogFooter>
+          </>
+        )}
+      </SettingsDialogContent>
+    </Dialog>
+  )
+}
+
+function ScanStepLine({ state, label }: { state: StepState; label: string }) {
+  return (
+    <div className="k-mig-step" data-state={state}>
+      <span className="k-mig-step__icon" aria-hidden>
+        {state === 'done' ? (
+          <Icon icon={CheckmarkCircle02Icon} size={16} />
+        ) : state === 'active' ? (
+          <RingSpinner />
+        ) : state === 'error' ? (
+          <Icon icon={AlertCircleIcon} size={16} />
+        ) : (
+          <span className="k-mig-step__dot" />
+        )}
+      </span>
+      <span>{label}</span>
+    </div>
+  )
+}

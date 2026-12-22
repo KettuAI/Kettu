@@ -3,7 +3,6 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { saveAndBindQuickSshCredential } from '@shared/ssh-vault'
 import { createLogger } from './log'
 import type { IdentityCipher } from './remote-identity'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
@@ -301,8 +300,16 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     })
     expect(saved.username).toBe('张三')
 
+    // A blank alias is not an error: one is made from the address.
+    const unnamed = await vault.upsertServer({
+      alias: '   ',
+      host: '10.0.1.22',
+      username: 'deploy',
+      tier: 'standard',
+    })
+    expect(unnamed.alias).toBe('10.0.1.22')
+
     const badAliases: Array<[string, RegExp]> = [
-      ['   ', /Server alias is required/],
       ['生产服务器', /Invalid server alias "生产服务器": .*non-ASCII/],
       ['prod web', /Invalid server alias "prod web": .*spaces are not allowed/],
       ['prod@01', /Invalid server alias "prod@01": .*unsupported characters/],
@@ -1285,20 +1292,11 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vaultChanges).toBe(1)
     expect(savedServer.alias).toBe('prod-retry')
 
-    // Create a credential bound to the server, then fail vault persistence during deleteCredential.
+    // Create an unused credential, then fail vault persistence during deleteCredential.
     const cred = await vault.upsertCredential({
       name: 'ops-pass',
       authType: 'managed_password',
       password: 'top-secret-password',
-    })
-    await vault.upsertServer({
-      id: savedServer.id,
-      alias: savedServer.alias,
-      host: savedServer.host,
-      port: savedServer.port,
-      username: savedServer.username,
-      tier: savedServer.tier,
-      credentialId: cred.id,
     })
     const changesBeforeDelete = vaultChanges
 
@@ -1308,9 +1306,6 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     // Underlying secret and vault binding must remain intact when vault persistence fails.
     expect(secrets.get(cred.id)).toEqual({ password: 'top-secret-password' })
     expect(vault.snapshot().credentials.some((c) => c.id === cred.id)).toBe(true)
-    expect(vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
-      cred.id,
-    )
 
     // Retrying after disk recovery persists the deletion, notifies listeners, and deletes the secret.
     await rm(tmpBlocker, { recursive: true, force: true })
@@ -1318,9 +1313,6 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vaultChanges).toBe(changesBeforeDelete + 1)
     expect(secrets.has(cred.id)).toBe(false)
     expect(vault.snapshot().credentials.some((c) => c.id === cred.id)).toBe(false)
-    expect(
-      vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId,
-    ).toBeUndefined()
 
     const reloaded = await SshVault.load({
       file: vaultFile,
@@ -1332,137 +1324,134 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(reloaded.snapshot().credentials).toHaveLength(0)
   })
 
-  it('avoids duplicate credentials when quick-add server binding fails and the user retries', async () => {
-    const secretsFile = sshSecretsFile(dir)
-    const vaultFile = sshVaultFile(dir)
-    const secrets = await SshSecretsStore.load({
-      file: secretsFile,
-      cipher: fakeCipher(),
-      changed: () => {},
-      log: createLogger('ssh-secrets-quick-bind'),
-    })
-    const vault = await SshVault.load({
-      file: vaultFile,
-      secrets,
-      changed: () => {},
-      log: createLogger('ssh-vault-quick-bind'),
-    })
-
-    const savedServer = await vault.upsertServer({
-      alias: 'prod-quick',
-      host: '10.0.1.60',
-      username: 'deploy',
-      tier: 'standard',
-    })
-
-    const serverInput = {
-      id: savedServer.id,
-      alias: savedServer.alias,
-      host: savedServer.host,
-      port: savedServer.port,
-      username: savedServer.username,
-      groups: savedServer.groups,
-      tier: savedServer.tier,
-      note: savedServer.note,
-    }
-    const passwordInput = {
-      name: 'prod-quick',
-      authType: 'managed_password' as const,
-      password: 'initial-password',
+  describe('server names and the logins that travel with servers', () => {
+    async function open() {
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => {},
+        log: createLogger('ssh-secrets-login-test'),
+      })
+      const vault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-login-test'),
+      })
+      return { secrets, vault }
     }
 
-    // 1. Fail vault persistence on upsertServer right after upsertCredential succeeds.
-    const tmpBlocker = `${vaultFile}.tmp`
-    let blockNextServerWrite = true
-    const api = {
-      upsertCredential: (input: Parameters<SshVault['upsertCredential']>[0]) =>
-        vault.upsertCredential(input),
-      upsertServer: async (input: Parameters<SshVault['upsertServer']>[0]) => {
-        if (blockNextServerWrite) {
-          blockNextServerWrite = false
-          await mkdir(tmpBlocker)
-          try {
-            return await vault.upsertServer(input)
-          } finally {
-            await rm(tmpBlocker, { recursive: true, force: true })
-          }
-        }
-        return vault.upsertServer(input)
-      },
-    }
+    it('takes a name in any language, generates the alias, and refuses a taken name', async () => {
+      const { vault } = await open()
+      const tokyo = await vault.upsertServer({
+        name: '  东京   VPS ',
+        host: '198.51.100.24',
+        username: 'root',
+        tier: 'standard',
+      })
+      expect(tokyo.name).toBe('东京 VPS')
+      expect(tokyo.alias).toBe('198.51.100.24')
 
-    const first = await saveAndBindQuickSshCredential({
-      api,
-      credentialInput: passwordInput,
-      serverInput,
-    })
-    expect(first.ok).toBe(false)
-    if (first.ok || first.phase !== 'bind') throw new Error('expected first bind to fail')
-    expect(vault.snapshot().credentials).toHaveLength(1)
-    expect(vault.snapshot().credentials[0]?.id).toBe(first.savedCredential.id)
-    expect(
-      vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId,
-    ).toBeUndefined()
+      const second = await vault.upsertServer({
+        host: '198.51.100.24',
+        port: 2222,
+        username: 'root',
+        tier: 'standard',
+      })
+      expect(second.alias).toBe('198.51.100.24-2222')
+      expect(second.name).toBeUndefined()
 
-    // 2. Retrying unchanged reuses the saved credential id and binds with no duplicate created.
-    const retry = await saveAndBindQuickSshCredential({
-      api,
-      credentialInput: passwordInput,
-      serverInput,
-      savedCredential: first.savedCredential,
-    })
-    expect(retry.ok).toBe(true)
-    if (!retry.ok) throw new Error('expected retry to bind existing credential')
-    expect(retry.credentialId).toBe(first.savedCredential.id)
-    expect(vault.snapshot().credentials).toHaveLength(1)
-    expect(vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
-      first.savedCredential.id,
-    )
+      const third = await vault.upsertServer({
+        host: '198.51.100.24',
+        username: 'deploy',
+        tier: 'standard',
+      })
+      expect(third.alias).toBe('198.51.100.24-2')
 
-    // 3. Retrying with edited credential values updates the same credential in place.
-    const updatedInput = {
-      name: 'prod-quick-updated',
-      authType: 'managed_password' as const,
-      password: 'rotated-password',
-    }
-    const edited = await saveAndBindQuickSshCredential({
-      api,
-      credentialInput: updatedInput,
-      serverInput,
-      savedCredential: first.savedCredential,
-    })
-    expect(edited.ok).toBe(true)
-    if (!edited.ok) throw new Error('expected edited retry to update credential in place')
-    expect(edited.credentialId).toBe(first.savedCredential.id)
-    expect(vault.snapshot().credentials).toHaveLength(1)
-    expect(vault.snapshot().credentials[0]?.name).toBe('prod-quick-updated')
-    expect(secrets.get(first.savedCredential.id)).toEqual({ password: 'rotated-password' })
+      await expect(
+        vault.upsertServer({
+          name: '东京 vps',
+          host: '203.0.113.1',
+          username: 'root',
+          tier: 'standard',
+        }),
+      ).rejects.toThrow(/already exists/)
+      // A name may not shadow another server's alias either, since agents look servers up by both.
+      await expect(
+        vault.upsertServer({
+          name: '198.51.100.24-2222',
+          host: '203.0.113.1',
+          username: 'root',
+          tier: 'standard',
+        }),
+      ).rejects.toThrow(/already exists/)
 
-    // 4. If the saved credential is deleted before an unchanged retry, it is recreated cleanly once.
-    await vault.deleteCredential(first.savedCredential.id)
-    const recovered = await saveAndBindQuickSshCredential({
-      api,
-      credentialInput: updatedInput,
-      serverInput,
-      savedCredential: edited.savedCredential,
+      // Editing without a name keeps it; null clears it; the alias never changes.
+      const kept = await vault.upsertServer({
+        id: tokyo.id,
+        host: tokyo.host,
+        username: 'admin',
+        tier: 'standard',
+      })
+      expect(kept.name).toBe('东京 VPS')
+      expect(kept.alias).toBe(tokyo.alias)
+      const cleared = await vault.upsertServer({
+        id: tokyo.id,
+        name: null,
+        host: tokyo.host,
+        username: 'admin',
+        tier: 'standard',
+      })
+      expect(cleared.name).toBeUndefined()
     })
-    expect(recovered.ok).toBe(true)
-    if (!recovered.ok) throw new Error('expected recovery after external credential deletion')
-    expect(recovered.credentialId).not.toBe(first.savedCredential.id)
-    expect(vault.snapshot().credentials).toHaveLength(1)
-    expect(vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
-      recovered.credentialId,
-    )
 
-    const reloaded = await SshVault.load({
-      file: vaultFile,
-      secrets,
-      changed: () => {},
-      log: createLogger('ssh-vault-quick-bind-reload'),
+    it('deletes a login with the last server that uses it and keeps a shared one', async () => {
+      const { secrets, vault } = await open()
+      const shared = await vault.upsertCredential({
+        name: 'shared',
+        authType: 'managed_password',
+        password: 'shared-pw',
+      })
+      const own = await vault.upsertCredential({
+        name: 'own',
+        authType: 'managed_password',
+        password: 'own-pw',
+      })
+      const a = await vault.upsertServer({
+        name: 'A',
+        host: '10.0.0.1',
+        username: 'root',
+        tier: 'standard',
+        credentialId: shared.id,
+      })
+      const b = await vault.upsertServer({
+        name: 'B',
+        host: '10.0.0.2',
+        username: 'root',
+        tier: 'standard',
+        credentialId: shared.id,
+      })
+      const c = await vault.upsertServer({
+        name: 'C',
+        host: '10.0.0.3',
+        username: 'root',
+        tier: 'standard',
+        credentialId: own.id,
+      })
+
+      // A login still in use cannot be deleted, so no server is silently unbound.
+      await expect(vault.deleteCredential(shared.id)).rejects.toThrow(/still used by A, B/)
+
+      await vault.deleteServers([a.id, c.id])
+      let snap = vault.snapshot()
+      expect(snap.credentials.map((x) => x.id)).toEqual([shared.id])
+      expect(secrets.get(own.id)).toBeUndefined()
+      expect(secrets.get(shared.id)).toEqual({ password: 'shared-pw' })
+
+      await vault.deleteServers([b.id])
+      snap = vault.snapshot()
+      expect(snap.credentials).toEqual([])
+      expect(secrets.get(shared.id)).toBeUndefined()
     })
-    expect(reloaded.snapshot().credentials).toHaveLength(1)
-    expect(reloaded.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
-      recovered.credentialId,
-    )
   })
 })

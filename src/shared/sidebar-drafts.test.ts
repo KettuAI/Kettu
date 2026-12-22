@@ -1002,7 +1002,6 @@ describe('composition with collapsed project headers and visibleOrder (#4018)', 
       collectVisibleSidebarOrder<Project, FullNode, FullRow>(
         { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
         {
-          needsYouRows: () => [],
           pinnedFolders: () => [],
           pinnedRows: () => [],
           hostEntries: () => [{ kind: 'project', key: project.path, project }],
@@ -1022,7 +1021,6 @@ describe('composition with collapsed project headers and visibleOrder (#4018)', 
           expandedParents: {},
         },
         {
-          needsYouRows: () => [],
           pinnedFolders: () => [],
           pinnedRows: () => [],
           hostEntries: () => [{ kind: 'project', key: project.path, project }],
@@ -1212,72 +1210,5 @@ describe('parseBotDraftBotId, resolvePromptBoxBotId, and resolveBotEmptyComposer
     expect(isTrackableDraftId('new:bot:bot-1')).toBe(true)
     expect(isTrackableSessionDraftId('new:bot:bot-1')).toBe(false)
     expect(isTrackableDraftId('bot:bot-1')).toBe(false)
-  })
-})
-
-describe('project routine rows above sessions and exempt from 5-row limit (#6326)', () => {
-  function routineRow(id: string): SightSidebarRow<FullNode> {
-    return { kind: 'routine', id }
-  }
-
-  it('keeps routine rows first ahead of project-pinned and drafted sessions', () => {
-    const rows: SightSidebarRow<FullNode>[] = [
-      routineRow('r-alpha'),
-      routineRow('r-beta'),
-      sessionRow(makeNode({ id: 'p1', pinnedAt: 10, pinScope: 'project' })),
-      sessionRow(makeNode({ id: 's1' })),
-      sessionRow(makeNode({ id: 's2-draft' })),
-    ]
-    const drafted = new Set(['s2-draft'])
-
-    expect(rowHasDraft(routineRow('r-alpha'), drafted)).toBe(false)
-    expect(rowInSight(routineRow('r-alpha'), null, drafted)).toBe(true)
-    expect(draftedIdsKeyForRows(rows, drafted)).toBe('s2-draft')
-
-    const ordered = prioritizeDraftRows(rows, drafted, { sortMode: 'activity' })
-    expect(ordered.map((r) => r.id)).toEqual(['r-alpha', 'r-beta', 'p1', 's2-draft', 's1'])
-  })
-
-  it('excludes routine rows from the 5-row limit and supports routine-only projects', () => {
-    const threeRoutines = [routineRow('r1'), routineRow('r2'), routineRow('r3')]
-    const fiveSessions = Array.from({ length: 5 }, (_, i) =>
-      sessionRow(makeNode({ id: `s${i + 1}` })),
-    )
-    const sixSessions = [...fiveSessions, sessionRow(makeNode({ id: 's6' }))]
-    const sevenSessions = [...sixSessions, sessionRow(makeNode({ id: 's7' }))]
-
-    // 3 routines + 5 sessions: routines do not consume any of the 5 session slots.
-    const r3s5 = resolveSidebarGroupRows([...threeRoutines, ...fiveSessions], {
-      allShown: false,
-      shownId: null,
-    })
-    expect(r3s5.rows.map((r) => r.id)).toEqual(['r1', 'r2', 'r3', 's1', 's2', 's3', 's4', 's5'])
-    expect(r3s5.hidden).toBe(0)
-    expect(r3s5.collapsible).toBe(false)
-
-    // 3 routines + 6 sessions: only 1 session past 5 (< MIN_HIDDEN_ROWS = 2), so all show.
-    const r3s6 = resolveSidebarGroupRows([...threeRoutines, ...sixSessions], {
-      allShown: false,
-      shownId: null,
-    })
-    expect(r3s6.hidden).toBe(0)
-    expect(r3s6.collapsible).toBe(false)
-    expect(r3s6.rows).toHaveLength(9)
-
-    // 3 routines + 7 sessions: all 3 routines + 5 sessions shown, 2 sessions hidden.
-    const r3s7 = resolveSidebarGroupRows([...threeRoutines, ...sevenSessions], {
-      allShown: false,
-      shownId: null,
-    })
-    expect(r3s7.rows.map((r) => r.id)).toEqual(['r1', 'r2', 'r3', 's1', 's2', 's3', 's4', 's5'])
-    expect(r3s7.hidden).toBe(2)
-    expect(r3s7.collapsible).toBe(true)
-
-    // Project with only routines (7 routines, 0 sessions): every routine stays visible, never folded.
-    const onlyRoutines = Array.from({ length: 7 }, (_, i) => routineRow(`r${i + 1}`))
-    const r7s0 = resolveSidebarGroupRows(onlyRoutines, { allShown: false, shownId: null })
-    expect(r7s0.rows.map((r) => r.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7'])
-    expect(r7s0.hidden).toBe(0)
-    expect(r7s0.collapsible).toBe(false)
   })
 })

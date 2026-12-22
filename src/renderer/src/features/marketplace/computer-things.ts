@@ -274,7 +274,8 @@ function readHost(
       ? communityUpdateVersion(standings?.[origin.listingId], origin.version)
       : null
     let state: ThingState = entry.enabled === false ? 'off' : 'ok'
-    if (latest) state = market.workflowUpdateRisks[entry.id] === 'review' ? 'review' : 'update'
+    // Every new workflow version waits for the user's approval.
+    if (latest || entry.pending) state = 'review'
     if (wfState !== 'ready') state = 'setup'
     reads.push({
       thing: {

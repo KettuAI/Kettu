@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Alert02Icon,
@@ -13,6 +13,7 @@ import {
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
 import { isFullAccessMode } from '@shared/agents'
+import { isSameSessionProject } from '@shared/bot-session-mentions'
 import { githubReferenceFromLink, type GitHubReference } from '@shared/git'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
@@ -29,12 +30,15 @@ import {
   useProjectRepository,
   useReferenceData,
 } from '@renderer/features/git/gh-reference-data'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { loadReference, referenceSummaryOf, useGitStore } from '@renderer/stores/git'
+import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadSiteIcons, useSiteIcon } from '@renderer/stores/site-icons'
 import { shortLinkPath, type Chip } from './chips'
 import { MODE_GLYPH, modeLook } from './modes'
+import { isSessionMentionDeleted } from './session-mentions'
 import { Glyph } from '@renderer/features/shell/glyph'
 
 /** How a chip stands: as typed, under the pointer, chosen in the text, or naming what is gone. */
@@ -56,14 +60,20 @@ export function ChipView({
   surface?: boolean
   className?: string
 }) {
+  const sessionDeleted = useSessionsStore((s) =>
+    !surface && chip.kind === 'session'
+      ? isSessionMentionDeleted(chip.session.sessionId, s.byId)
+      : false,
+  )
   const missing =
-    chip.kind !== 'command' &&
-    chip.kind !== 'skill' &&
-    chip.kind !== 'link' &&
-    chip.kind !== 'quote' &&
-    chip.kind !== 'session' &&
-    chip.kind !== 'model' &&
-    !!chip.missing
+    chip.kind === 'session'
+      ? sessionDeleted
+      : chip.kind !== 'command' &&
+        chip.kind !== 'skill' &&
+        chip.kind !== 'link' &&
+        chip.kind !== 'quote' &&
+        chip.kind !== 'model' &&
+        !!chip.missing
   return (
     <span
       data-chip={chip.kind}
@@ -183,17 +193,60 @@ function QuoteBody({ chip }: { chip: Extract<Chip, { kind: 'quote' }> }) {
 
 function SessionBody({
   chip,
+  missing,
   surface,
 }: {
   chip: Extract<Chip, { kind: 'session' }>
+  missing: boolean
   surface: boolean
 }) {
   const { t } = useTranslation('composer')
+  const currentProjectPath = useContext(ProjectPathContext)
+  const projects = useProjectsStore((s) => (currentProjectPath ? s.projects : null))
+  const liveSummary = useSessionsStore((s) => s.byId[chip.session.sessionId])
+
+  const showProject = useMemo(() => {
+    if (!chip.session.projectName) return false
+    if (!currentProjectPath) return true
+    const currentOwner =
+      findProjectForPath(projects ?? [], currentProjectPath)?.path ?? currentProjectPath
+    const currentHostId = hostOfPath(currentOwner)
+    const currentRawPath = hostPath(currentOwner)
+    const chipHostId =
+      chip.session.clientHostId !== undefined
+        ? chip.session.clientHostId
+        : liveSummary
+          ? hostOfPath(liveSummary.projectPath)
+          : chip.session.hostId
+    const chipRawPath = liveSummary ? hostPath(liveSummary.projectPath) : chip.session.projectPath
+    const chipOwnerPath = liveSummary?.projectOwner ? hostPath(liveSummary.projectOwner) : null
+    const platform = /^[A-Za-z]:[\\/]|^\\\\/.test(chipRawPath || currentRawPath) ? 'win32' : 'linux'
+    return !isSameSessionProject(
+      {
+        clientHostId: chipHostId,
+        projectPath: chipRawPath,
+        projectOwnerPath: chipOwnerPath,
+        platform,
+        scratch: liveSummary?.scratch ?? chipRawPath === '',
+      },
+      currentHostId,
+      currentRawPath,
+      platform,
+    )
+  }, [chip.session, currentProjectPath, liveSummary, projects])
+
   return (
     <>
-      <Glyph icon={BubbleChatIcon} className="size-3.25 shrink-0 text-control-on" />
-      <span className="min-w-0 truncate font-medium text-primary">{chip.label}</span>
-      {chip.session.projectName && (
+      <Glyph
+        icon={BubbleChatIcon}
+        className={cn('size-3.25 shrink-0', missing ? 'text-tertiary' : 'text-control-on')}
+      />
+      <span
+        className={cn('min-w-0 truncate font-medium', missing ? 'text-tertiary' : 'text-primary')}
+      >
+        {chip.label}
+      </span>
+      {showProject && (
         <span className="max-w-24 shrink-0 truncate text-caption text-tertiary">
           {chip.session.projectName}
         </span>
@@ -268,7 +321,8 @@ function ModelBody({
 
 function ChipBody({ chip, missing, surface }: { chip: Chip; missing: boolean; surface: boolean }) {
   if (chip.kind === 'quote') return <QuoteBody chip={chip} />
-  if (chip.kind === 'session') return <SessionBody chip={chip} surface={surface} />
+  if (chip.kind === 'session')
+    return <SessionBody chip={chip} missing={missing} surface={surface} />
   if (chip.kind === 'model') return <ModelBody chip={chip} surface={surface} />
   if (chip.kind === 'command') {
     return (

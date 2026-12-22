@@ -37,6 +37,10 @@ const SOURCE = 'data-kettu-src'
 const TEXT_CHARS = 200
 /** Minimum interval between live anchor rect sync messages to stay well within host rate limits. */
 const ANCHOR_SYNC_MIN_MS = 16
+/** Minimum interval between throttled scroll reports sent to the host. */
+const SCROLL_REPORT_MIN_MS = 80
+/** Maximum window to keep retrying a clamped scroll restore as async layout settles. */
+const SCROLL_RESTORE_WINDOW_MS = 2_000
 /** How long after the old page left the next version takes its scroll. */
 const SCROLL_KEPT_MS = 10_000
 /** Delay before revoking temporary download Blob URLs in opaque-origin direct web frames. */
@@ -74,6 +78,7 @@ export function openPinForSource(pins: readonly Pin[], src: number | null): numb
 export function start(config: RuntimeConfig): void {
   // Taken before the page's own scripts run, which may replace them.
   const fetch = window.fetch.bind(window)
+  const scrollTo = window.scrollTo.bind(window)
   const stringify = JSON.stringify
   const parse = JSON.parse
   const freeze = Object.freeze
@@ -107,7 +112,7 @@ export function start(config: RuntimeConfig): void {
   }
 
   /** Sends one message and resolves with its one answer. */
-  function request(message: Message): Promise<Answer> {
+  function request(message: Message, forceKeepalive = false): Promise<Answer> {
     if (config.transport === 'port') {
       return new Promise((resolve) => {
         waiting.set(message.id, (answer) => {
@@ -119,9 +124,8 @@ export function start(config: RuntimeConfig): void {
     }
     const body = stringify(message)
     const keepalive =
-      message.kind === 'call' &&
-      message.cap === 'content' &&
-      message.op === 'write' &&
+      (forceKeepalive ||
+        (message.kind === 'call' && message.cap === 'content' && message.op === 'write')) &&
       utf8Length(body) <= KEEPALIVE_MAX_BYTES
     const send = (useKeepalive: boolean): Promise<Answer> =>
       fetch(RUNTIME_PATH, {
@@ -378,6 +382,21 @@ export function start(config: RuntimeConfig): void {
   let marqueeHits: Element[] = []
   let keepScroll = false
   let passKeys = false
+  let scrollTrackOn = false
+  let scrollChannel = ''
+  let scrollListening = false
+  let scrollTimer: ReturnType<typeof setTimeout> | null = null
+  let scrollLastSentAt = 0
+  let scrollLastKey: string | null = null
+  let scrollDirty = false
+  let scrollRestoreSeq = -1
+  let pendingScrollRestore: {
+    targetX: number
+    targetY: number
+    placedX: number
+    placedY: number
+    stop: () => void
+  } | null = null
   let pins: Pin[] = []
   // Where each pin was last drawn, for a pick that lands on one.
   let pinBoxes: { n: number; x: number; y: number }[] = []
@@ -542,6 +561,209 @@ export function start(config: RuntimeConfig): void {
     }
     anchorLastKey = null
     sendAnchorReport(true)
+  }
+
+  function currentScroll(): { x: number; y: number } {
+    const rx = Math.round(Math.max(0, Number(window.scrollX) || 0) * 100) / 100
+    const ry = Math.round(Math.max(0, Number(window.scrollY) || 0) * 100) / 100
+    return { x: rx === 0 ? 0 : rx, y: ry === 0 ? 0 : ry }
+  }
+
+  function sendScrollReport(urgent: boolean): void {
+    if (!scrollTrackOn || !scrollChannel) return
+    if (pendingScrollRestore !== null) return
+    const { x, y } = currentScroll()
+    const key = `${x},${y}`
+    if (urgent && !scrollDirty) return
+    if (!urgent && key === scrollLastKey) return
+    const now = Date.now()
+    const wait = SCROLL_REPORT_MIN_MS - (now - scrollLastSentAt)
+    if (!urgent && wait > 0) {
+      if (scrollTimer === null) {
+        scrollTimer = setTimeout(() => {
+          scrollTimer = null
+          sendScrollReport(false)
+        }, wait)
+      }
+      return
+    }
+    if (scrollTimer !== null) {
+      clearTimeout(scrollTimer)
+      scrollTimer = null
+    }
+    scrollLastKey = key
+    scrollLastSentAt = now
+    const message: Message = {
+      v: RUNTIME_VERSION,
+      id: nextId(),
+      kind: 'select',
+      channel: scrollChannel,
+      selection: null,
+      scroll: { path: config.path, x, y },
+    }
+    if (config.transport === 'port') viaPort(message)
+    else void request(message, urgent).catch(() => {})
+  }
+
+  const onDocumentScroll = (): void => {
+    const restore = pendingScrollRestore
+    if (restore !== null) {
+      const { x, y } = currentScroll()
+      if (
+        restore.placedY >= 0 &&
+        (Math.abs(x - restore.placedX) > 2 || Math.abs(y - restore.placedY) > 2)
+      ) {
+        restore.stop()
+      } else {
+        return
+      }
+    }
+    scrollDirty = true
+    sendScrollReport(false)
+  }
+
+  const onDocumentScrollEnd = (): void => {
+    if (pendingScrollRestore !== null || !scrollDirty) return
+    sendScrollReport(true)
+  }
+
+  function setScrollTracking(on: boolean, nextChannel?: string): void {
+    if (!on) {
+      scrollTrackOn = false
+      if (scrollTimer !== null) {
+        clearTimeout(scrollTimer)
+        scrollTimer = null
+      }
+      if (scrollListening) {
+        window.removeEventListener('scroll', onDocumentScroll)
+        window.removeEventListener('scrollend', onDocumentScrollEnd)
+        scrollListening = false
+      }
+      return
+    }
+    scrollTrackOn = true
+    if (nextChannel) scrollChannel = nextChannel
+    else if (channel) scrollChannel = channel
+    if (!scrollListening) {
+      window.addEventListener('scroll', onDocumentScroll, { passive: true })
+      window.addEventListener('scrollend', onDocumentScrollEnd, { passive: true })
+      scrollListening = true
+    }
+  }
+
+  function cancelPendingScrollRestore(): void {
+    pendingScrollRestore?.stop()
+  }
+
+  function startScrollRestore(x: number, y: number, seq: number): void {
+    if (seq === scrollRestoreSeq) return
+    if (typeof location.hash === 'string' && location.hash.length > 1) {
+      cancelPendingScrollRestore()
+      return
+    }
+    scrollRestoreSeq = seq
+    cancelPendingScrollRestore()
+    const targetX = Math.max(0, x)
+    const targetY = Math.max(0, y)
+
+    let settled = false
+    let observer: ResizeObserver | null = null
+    let timeout: ReturnType<typeof setTimeout> | null = null
+    let loadListening = false
+    let domListening = false
+
+    const stop = (): void => {
+      if (settled) return
+      settled = true
+      if (pendingScrollRestore === restore) pendingScrollRestore = null
+      if (timeout !== null) {
+        clearTimeout(timeout)
+        timeout = null
+      }
+      observer?.disconnect()
+      observer = null
+      if (loadListening) {
+        window.removeEventListener('load', onLoad)
+        loadListening = false
+      }
+      if (domListening) {
+        document.removeEventListener('DOMContentLoaded', onDomReady)
+        domListening = false
+      }
+      window.removeEventListener('wheel', stop, true)
+      window.removeEventListener('pointerdown', stop, true)
+      window.removeEventListener('touchstart', stop, true)
+      window.removeEventListener('keydown', stop, true)
+      window.removeEventListener('hashchange', stop)
+    }
+
+    const restore = {
+      targetX,
+      targetY,
+      placedX: -1,
+      placedY: -1,
+      stop,
+    }
+    pendingScrollRestore = restore
+
+    const apply = (): void => {
+      if (settled || pendingScrollRestore !== restore) return
+      if (typeof location.hash === 'string' && location.hash.length > 1) {
+        stop()
+        return
+      }
+      const before = currentScroll()
+      if (
+        restore.placedY >= 0 &&
+        (Math.abs(before.x - restore.placedX) > 2 || Math.abs(before.y - restore.placedY) > 2)
+      ) {
+        stop()
+        return
+      }
+      scrollTo({ left: targetX, top: targetY, behavior: 'instant' })
+      const actual = currentScroll()
+      restore.placedX = actual.x
+      restore.placedY = actual.y
+      scrollLastKey = `${actual.x},${actual.y}`
+      if (Math.abs(actual.x - targetX) <= 1 && Math.abs(actual.y - targetY) <= 1) {
+        stop()
+      }
+    }
+
+    const onDomReady = (): void => {
+      domListening = false
+      apply()
+    }
+    const onLoad = (): void => {
+      loadListening = false
+      apply()
+    }
+
+    window.addEventListener('wheel', stop, { capture: true, passive: true })
+    window.addEventListener('pointerdown', stop, { capture: true, passive: true })
+    window.addEventListener('touchstart', stop, { capture: true, passive: true })
+    window.addEventListener('keydown', stop, true)
+    window.addEventListener('hashchange', stop)
+
+    if (document.readyState === 'loading') {
+      domListening = true
+      document.addEventListener('DOMContentLoaded', onDomReady, { once: true })
+    } else {
+      apply()
+    }
+
+    if (!settled) {
+      if (document.readyState !== 'complete') {
+        loadListening = true
+        window.addEventListener('load', onLoad, { once: true })
+      }
+      if (typeof ResizeObserver === 'function') {
+        observer = new ResizeObserver(apply)
+        if (document.documentElement) observer.observe(document.documentElement)
+        if (document.body) observer.observe(document.body)
+      }
+      timeout = setTimeout(stop, SCROLL_RESTORE_WINDOW_MS)
+    }
   }
 
   function place(box: HTMLElement, element: Element | null): DOMRect | null {
@@ -1135,6 +1357,7 @@ export function start(config: RuntimeConfig): void {
         return
       }
       case 'select-reveal': {
+        cancelPendingScrollRestore()
         const replyChannel =
           typeof message.channel === 'string' && message.channel !== '' ? message.channel : null
         if (replyChannel) channel = replyChannel
@@ -1184,6 +1407,7 @@ export function start(config: RuntimeConfig): void {
         return
       }
       case 'select-scroll-anchor': {
+        cancelPendingScrollRestore()
         const target =
           message.target === 'picked' ||
           (typeof message.target === 'number' && Number.isSafeInteger(message.target))
@@ -1202,11 +1426,34 @@ export function start(config: RuntimeConfig): void {
       }
       case 'select-scroll':
         if (Number.isFinite(message.dx) && Number.isFinite(message.dy)) {
+          cancelPendingScrollRestore()
           window.scrollBy({ left: message.dx, top: message.dy, behavior: 'instant' })
           redraw()
           scheduleAnchorSync()
+          scrollDirty = true
+          sendScrollReport(false)
         }
         return
+      case 'select-scroll-track': {
+        const replyChannel =
+          typeof message.channel === 'string' && message.channel !== '' ? message.channel : channel
+        setScrollTracking(message.on === true, replyChannel)
+        return
+      }
+      case 'select-scroll-restore': {
+        if (
+          message.path === config.path &&
+          typeof message.x === 'number' &&
+          Number.isFinite(message.x) &&
+          typeof message.y === 'number' &&
+          Number.isFinite(message.y) &&
+          typeof message.seq === 'number' &&
+          Number.isSafeInteger(message.seq)
+        ) {
+          startScrollRestore(message.x, message.y, message.seq)
+        }
+        return
+      }
       case 'select-up': {
         if (!mode || !picked) return
         let up: Element | null = picked
@@ -1407,7 +1654,6 @@ export function start(config: RuntimeConfig): void {
   // after. A frame on an opaque origin, as the web client's are, has no storage and starts at top.
   const KEPT = 'kettu-scroll'
   const file = location.pathname.replace(/\/v\/\d+\//, '/')
-  const scrollTo = window.scrollTo.bind(window)
   const storage = (() => {
     try {
       return window.sessionStorage
@@ -1437,6 +1683,9 @@ export function start(config: RuntimeConfig): void {
     // A page may have written the key itself; it starts at the top then.
   }
   window.addEventListener('pagehide', () => {
+    if (scrollTrackOn && scrollDirty && pendingScrollRestore === null) {
+      sendScrollReport(true)
+    }
     if (!keepScroll) return
     const at = Date.now()
     try {

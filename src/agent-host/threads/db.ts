@@ -22,9 +22,17 @@ import type { SessionOutputs } from '@shared/agent-host'
 import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { OUTLINE_TEXT } from '@shared/outline'
-import { isRoutineRun, type RoutineRun } from '@shared/routines'
+import {
+  isRoutineRun,
+  RECENT_RUNS,
+  RUN_DIGEST_OUTPUT_CHARS,
+  runDigest,
+  type RoutineRun,
+  type RunDigest,
+} from '@shared/routines'
 import {
   isThreadEntry,
+  isValidEntryId,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
   type AgentId,
@@ -155,6 +163,12 @@ function isStoredThreadEntry(value: unknown): value is ThreadEntry {
     return ref
   })
   return isThreadEntry(checkable)
+}
+
+function hasValidEntryShape(value: unknown): value is ThreadEntry {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const kind = (value as { kind?: unknown }).kind
+  return typeof kind === 'string' && kind !== ''
 }
 
 function isCompressibleEntry(entry: Record<string, unknown>): boolean {
@@ -892,6 +906,7 @@ function prepareAll(db: DatabaseSync) {
       "SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'plan' ORDER BY pos DESC LIMIT 1",
     ),
     byId: sql('SELECT pos FROM entries WHERE session_id = ? AND entry_id = ?'),
+    idAtPos: sql('SELECT entry_id FROM entries WHERE session_id = ? AND pos = ?'),
     entryById: sql('SELECT pos, json FROM entries WHERE session_id = ? AND entry_id = ?'),
     turnFrom: sql(
       'SELECT turn FROM entries WHERE session_id = ? AND pos >= ? ORDER BY pos LIMIT 1',
@@ -1205,6 +1220,11 @@ function prepareAll(db: DatabaseSync) {
       'SELECT seq, json FROM routine_runs WHERE routine_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?',
     ),
     lastRun: sql('SELECT json FROM routine_runs WHERE routine_id = ? ORDER BY seq DESC LIMIT 1'),
+    // The strip's runs: SQLite drops the bulky fields, so a page of 64 KB answers is never parsed.
+    recentRuns: sql(`
+      SELECT json_remove(json, '$.output', '$.usage', '$.changedFiles', '$.error.detail') AS json,
+        substr(json_extract(json, '$.output'), 1, ?) AS output
+      FROM routine_runs WHERE routine_id = ? ORDER BY seq DESC LIMIT ?`),
     activeRun: sql(
       "SELECT json FROM routine_runs WHERE routine_id = ? AND status IN ('queued', 'starting', 'running', 'waiting') ORDER BY seq DESC LIMIT 1",
     ),
@@ -2403,6 +2423,36 @@ export class ThreadDb {
   }
 
   /**
+   * Synthesizes a valid non-empty entry id when a caller supplies a null/missing/empty one so
+   * SQLite NOT NULL constraints on `entries.entry_id` and `set_aside.entry_id` never lock a
+   * session's persistence in an infinite retry loop.
+   */
+  private repairEntryId(
+    sql: Statements,
+    sessionId: string,
+    pos: number,
+    table: 'entries' | 'set_aside',
+    usedIds: Set<string>,
+  ): string {
+    if (table === 'entries') {
+      const existing = sql.idAtPos.get(sessionId, pos)
+      const existingId = optionalText(existing?.entry_id)
+      if (existingId && existingId !== '') {
+        usedIds.add(existingId)
+        return existingId
+      }
+    }
+    const base = table === 'entries' ? `recovered:${pos}` : `recovered:aside:${pos}`
+    for (let n = 1; ; n++) {
+      const candidate = n === 1 ? base : `${base}#${n}`
+      if (usedIds.has(candidate)) continue
+      if (table === 'entries' && sql.byId.get(sessionId, candidate)) continue
+      usedIds.add(candidate)
+      return candidate
+    }
+  }
+
+  /**
    * Writes the set-aside entries whole. The bytes and outline titles that only the earlier ones
    * named go, unless the thread names them again, as after Put back.
    */
@@ -2413,9 +2463,34 @@ export class ThreadDb {
     keepBlobs?: readonly string[],
   ): void {
     const before = this.storedSetAside(sql, sessionId)
-    const kept = storedBlobs(next.map(({ entry }) => entry))
+    const validNext: PositionedEntry[] = []
+    for (const item of next) {
+      const entry = item?.entry
+      if (!hasValidEntryShape(entry)) {
+        this.log(
+          'warn',
+          `Skipped malformed set-aside entry at pos ${String(item?.pos)} of session ${sessionId}`,
+        )
+        continue
+      }
+      validNext.push(item)
+    }
+    const kept = storedBlobs(validNext.map(({ entry }) => entry))
     sql.clearSetAside.run(sessionId)
-    for (const { pos, entry } of next) {
+    const usedIds = new Set<string>()
+    for (const { entry } of validNext) {
+      if (isValidEntryId(entry.id)) usedIds.add(entry.id)
+    }
+    for (const { pos, entry: rawEntry } of validNext) {
+      let entry = rawEntry
+      if (!isValidEntryId(entry.id)) {
+        const repairedId = this.repairEntryId(sql, sessionId, pos, 'set_aside', usedIds)
+        this.log(
+          'warn',
+          `Set-aside entry at pos ${pos} of session ${sessionId} had invalid id; storing as ${repairedId}`,
+        )
+        entry = { ...entry, id: repairedId }
+      }
       sql.insertSetAside.run(sessionId, pos, entry.id, this.storedJson(sql, sessionId, entry, kept))
     }
     const storedRow = sql.thread.get(sessionId)
@@ -2429,7 +2504,7 @@ export class ThreadDb {
       if (kept.has(hash) || sql.namesBlob.get(sessionId, hash)) continue
       sql.deleteBlob.run(sessionId, hash)
     }
-    const positions = new Set(next.map(({ pos }) => pos))
+    const positions = new Set(validNext.map(({ pos }) => pos))
     for (const { pos, entry } of before) {
       if (entry.kind !== 'user' || positions.has(pos) || sql.userAt.get(sessionId, pos)) continue
       sql.deleteTitle.run(sessionId, pos)
@@ -2488,8 +2563,17 @@ export class ThreadDb {
    * write fails with `conflict`.
    */
   write(sessionId: string, change: ThreadWrite): void {
+    this.writeNormalized(sessionId, change)
+  }
+
+  /**
+   * Writes new and changed entries as `write()` does and returns normalized entries when any
+   * missing/null entry id was repaired or a malformed entry skipped, or null when unchanged.
+   */
+  writeNormalized(sessionId: string, change: ThreadWrite): PositionedEntry[] | null {
     this.outputsRefCache.delete(sessionId)
-    this.guard((sql, db) => {
+    return this.guard((sql, db) => {
+      let normalizedEntries: PositionedEntry[] | null = null
       this.transaction(db, () => {
         const prior = sql.thread.get(sessionId)
         const priorUpdatedAt = prior ? Number(prior.updated_at) : null
@@ -2500,7 +2584,9 @@ export class ThreadDb {
         // An edit's set-aside entries, written whole with a replace, keep theirs as well.
         const aside = change.setAside ?? []
         if (change.replace) {
-          const named = [...change.entries, ...aside].map(({ entry }) => entry)
+          const named = [...change.entries, ...aside]
+            .map(({ entry }) => entry)
+            .filter(hasValidEntryShape)
           const hashes = storedBlobs(named)
           const sideChat =
             change.session !== undefined
@@ -2542,7 +2628,31 @@ export class ThreadDb {
         }
         if (change.cut !== undefined && !change.replace) sql.cutFrom.run(sessionId, change.cut)
         const entries = [...change.entries].sort((a, b) => a.pos - b.pos)
-        for (const { pos, entry } of entries) {
+        const usedIds = new Set<string>()
+        for (const item of entries) {
+          if (isValidEntryId(item?.entry?.id)) usedIds.add(item.entry.id)
+        }
+        for (let i = 0; i < entries.length; i++) {
+          const item = entries[i]!
+          const { pos } = item
+          let entry = item.entry
+          if (!hasValidEntryShape(entry)) {
+            this.log('warn', `Skipped malformed entry at pos ${pos} of session ${sessionId}`)
+            normalizedEntries ??= entries.slice(0, i)
+            continue
+          }
+          if (!isValidEntryId(entry.id)) {
+            const repairedId = this.repairEntryId(sql, sessionId, pos, 'entries', usedIds)
+            this.log(
+              'warn',
+              `Entry at pos ${pos} of session ${sessionId} had invalid id; storing as ${repairedId}`,
+            )
+            entry = { ...entry, id: repairedId }
+            normalizedEntries ??= entries.slice(0, i)
+            normalizedEntries.push({ pos, entry })
+          } else {
+            normalizedEntries?.push(item)
+          }
           const json = this.storedJson(sql, sessionId, entry)
           const known = sql.byId.get(sessionId, entry.id)
           if (known) {
@@ -2567,7 +2677,7 @@ export class ThreadDb {
           this.writeSetAside(sql, sessionId, change.setAside, change.keepBlobs)
         }
         const asideUsers = new Set(
-          aside.flatMap(({ pos, entry }) => (entry.kind === 'user' ? [pos] : [])),
+          aside.flatMap(({ pos, entry }) => (entry?.kind === 'user' ? [pos] : [])),
         )
         for (const { pos, title } of titles) {
           if (asideUsers.has(Number(pos)) || sql.userAt.get(sessionId, pos)) {
@@ -2582,7 +2692,8 @@ export class ThreadDb {
           // Non-fatal: the write transaction is already committed to the WAL.
         }
       }
-    }, undefined)
+      return normalizedEntries
+    }, null)
   }
 
   /** The bytes a session keeps under this hash, as for a sent attachment; null when none. */
@@ -3421,8 +3532,30 @@ export class ThreadDb {
         unseenEnded: count(sql.unseenEnded.get(routineId)),
         last: last ? this.runOf(last.json) : null,
         active: active ? this.runOf(active.json) : null,
+        recent: this.recentRuns(sql, routineId),
       }
     })
+  }
+
+  /** The latest runs, newest first, without what the strip never shows; unreadable ones left out. */
+  private recentRuns(sql: Statements, routineId: string): RunDigest[] {
+    const rows = sql.recentRuns.all(RUN_DIGEST_OUTPUT_CHARS, routineId, RECENT_RUNS) as {
+      json: string
+      output: string | null
+    }[]
+    const out: RunDigest[] = []
+    for (const row of rows) {
+      let value: unknown
+      try {
+        value = JSON.parse(row.json)
+      } catch {
+        continue
+      }
+      if (typeof value !== 'object' || value === null) continue
+      const run = { ...value, output: row.output ?? null, usage: null, changedFiles: [] }
+      if (isRoutineRun(run)) out.push(runDigest(run))
+    }
+    return out
   }
 
   /** The runs with a session beyond the newest `keep`, oldest first. */

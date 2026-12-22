@@ -18,19 +18,14 @@ import {
   type ToastId,
   type ToastOptions as AffectToastOptions,
 } from '@renderer/components/affect/toaster'
+import { applyHostTopLayerWrapperStyle } from '@renderer/components/ui/top-layer'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { isComposerMenuOpen, subscribeComposerMenuOpen } from '@renderer/lib/composer-menu-state'
 import {
-  attachProtectedShadowMirror,
-  createProtectedRootElement,
-  hideTopLayer,
-  registerOverlayShadowRoot,
-} from '@renderer/lib/protected-surface'
-import {
   createToastFloorStore,
-  PROTECTED_TOP_LAYER_CLASS,
   resolveToastAnchorLayout,
   resolveToastFloorTop,
+  type RectBox,
   type ToastAnchorLayout,
   type ToastFloorCandidate,
 } from '@renderer/lib/protected-surface-core'
@@ -137,10 +132,15 @@ export function showToast(
         icon={Alert02Icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-warning"
+        className="size-3.75 text-toast-warning"
       />
     ) : icon ? (
-      <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.75 text-icon" />
+      <HugeiconsIcon
+        icon={icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-3.75 text-toast-muted"
+      />
     ) : undefined
   return track((settings) => show(title, settings), {
     icon: mark,
@@ -152,7 +152,7 @@ export function showToast(
 }
 
 /**
- * Confirms a finished action at the foot of the window, such as a removal whose row is gone. An
+ * Confirms a finished action under the top bar, such as a removal whose row is gone. An
  * action, such as Undo, keeps the toast up longer and closes it when chosen.
  */
 export function toast(title: string, action?: ToastActionSpec, options: ToastOptions = {}): void {
@@ -160,7 +160,7 @@ export function toast(title: string, action?: ToastActionSpec, options: ToastOpt
 }
 
 /**
- * Confirms a reversible removal at the foot of the view with an undo action and countdown. Passing
+ * Confirms a reversible removal under the top bar with an undo action and countdown. Passing
  * the same `id` updates the toast in place and restarts its countdown; `onDismiss` runs once the
  * toast closes.
  */
@@ -185,14 +185,14 @@ export function undoToast(
         icon={Alert02Icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-warning"
+        className="size-3.75 text-toast-warning"
       />
     ) : options.icon ? (
       <HugeiconsIcon
         icon={options.icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-icon"
+        className="size-3.75 text-toast-muted"
       />
     ) : undefined
   const id = show(content.title, {
@@ -252,7 +252,7 @@ export function progressToast(title: string) {
             icon={Alert02Icon}
             strokeWidth={1.9}
             aria-hidden
-            className="size-3.75 text-warning"
+            className="size-3.75 text-toast-warning"
           />
         ),
         action: actionOf(action),
@@ -281,7 +281,7 @@ export function eventToast(
         icon={Alert02Icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-warning"
+        className="size-3.75 text-toast-warning"
       />
     ) : undefined,
     action: actionOf(action),
@@ -309,7 +309,7 @@ export function noticeToast(
       icon={Alert02Icon}
       strokeWidth={1.9}
       aria-hidden
-      className="size-3.75 text-warning"
+      className="size-3.75 text-toast-warning"
     />
   )
   const id = affectToast(title, {
@@ -353,8 +353,8 @@ export function useToastArea(
   }, [slot, element, enabled])
 }
 
-// What toasts sit above at the bottom of the area, such as the active composer, its open tray,
-// and the visible scroll-to-bottom pill, so bottom toasts never cover interactive bottom controls.
+// What toasts sit above when they fall back to the bottom of the area (an approval card holding
+// the top), such as the active composer, its open tray, and the visible scroll-to-bottom pill.
 export type ToastFloorSlot = 'composer' | 'tray' | 'scroll-bottom'
 const floorStore = createToastFloorStore<ToastFloorSlot, HTMLElement>([
   'composer',
@@ -378,6 +378,45 @@ export function useToastFloor(
       floorStore.release(slot, target)
     }
   }, [slot, element, enabled])
+}
+
+// What top toasts step under when they would overlap it side by side, such as the find bar.
+export type ToastCeilingSlot = 'find'
+const ceilingStore = createToastFloorStore<ToastCeilingSlot, HTMLElement>(['find'])
+const subscribeCeiling = (listener: () => void) => ceilingStore.subscribe(listener)
+const currentCeilings = () => ceilingStore.snapshot()
+
+/** Keeps top toasts below `element` while `enabled` and the two would overlap side by side. */
+export function useToastCeiling(
+  slot: ToastCeilingSlot,
+  element: RefObject<HTMLElement | null>,
+  enabled = true,
+) {
+  useLayoutEffect(() => {
+    if (!enabled) return
+    const target = element.current
+    ceilingStore.set(slot, target)
+    return () => {
+      ceilingStore.release(slot, target)
+    }
+  }, [slot, element, enabled])
+}
+
+function measureCeiling(el: HTMLElement): RectBox | null {
+  if (!el.isConnected) return null
+  const { left, top, right, bottom, width, height } = el.getBoundingClientRect()
+  return width > 0 && height > 0 ? { left, top, right, bottom, width, height } : null
+}
+
+// The toaster's inline inset from its anchor strip (`--ui-ts-offset` of `.ui-ts[data-inline]`).
+const TOAST_INSET = 20
+// Between the top bar's lower edge and a top toast.
+const TOP_GAP = 8
+
+// Top toasts hang a gap under the top bar, which a theme may resize.
+function topAnchorOffsetOf(area: HTMLElement): number {
+  const bar = Number.parseFloat(window.getComputedStyle(area).getPropertyValue('--top-bar'))
+  return (Number.isFinite(bar) && bar > 0 ? bar : 52) + TOP_GAP - TOAST_INSET
 }
 
 function measureToastFloorCandidate(el: HTMLElement): ToastFloorCandidate | null {
@@ -408,29 +447,19 @@ function measureToastFloorCandidate(el: HTMLElement): ToastFloorCandidate | null
 interface ToastHostRecord {
   layerId: string
   host: HTMLDivElement
-  topLayer: HTMLDivElement
-  rootEl: HTMLDivElement
-  cleanupMirror: () => void
-  cleanupOverlayRegistry: () => void
 }
 
 function createToastHostRecord(): ToastHostRecord {
   const layerId = nextTopLayerId('host-toast')
   const host = document.createElement('div')
+  host.setAttribute('popover', 'manual')
   host.setAttribute('data-kettu-top-layer', 'toast')
-  const shadowRoot = host.attachShadow({ mode: 'open' })
-  const topLayer = document.createElement('div')
-  topLayer.setAttribute('popover', 'manual')
-  topLayer.className = PROTECTED_TOP_LAYER_CLASS
-  const rootEl = createProtectedRootElement()
-  topLayer.appendChild(rootEl)
-  shadowRoot.appendChild(topLayer)
-  // Mount as a sibling of <body> inside a shadow root so third-party theme CSS cannot stretch the
-  // toast layer across the viewport to cover elevated inline trust cards.
-  document.documentElement.appendChild(host)
-  const cleanupMirror = attachProtectedShadowMirror(shadowRoot, 'overlay', rootEl)
-  const cleanupOverlayRegistry = registerOverlayShadowRoot(shadowRoot)
-  return { layerId, host, topLayer, rootEl, cleanupMirror, cleanupOverlayRegistry }
+  host.className = 'kettu-host-top-layer'
+  applyHostTopLayerWrapperStyle(host)
+  // Mount in Light DOM inside document.body so toasts take theme tokens, fonts, and theme.css
+  // while staying strictly below elevated inline trust cards in the coordinated Top Layer.
+  document.body.appendChild(host)
+  return { layerId, host }
 }
 
 /** The toasts' layer, mounted once at the app's root. */
@@ -440,8 +469,9 @@ export function Toaster() {
   const shown = useSyncExternalStore(subscribe, anyOpen)
   const area = useSyncExternalStore(subscribeArea, currentArea)
   const floorElements = useSyncExternalStore(subscribeFloor, currentFloors)
+  const ceilingElements = useSyncExternalStore(subscribeCeiling, currentCeilings)
   const composerMenuOpen = useSyncExternalStore(subscribeComposerMenuOpen, isComposerMenuOpen)
-  const [placement, setPlacement] = useState<'bottom' | 'top'>('bottom')
+  const [placement, setPlacement] = useState<'bottom' | 'top'>('top')
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
   const hostRef = useRef<ToastHostRecord | null>(null)
   const frame = useRef<HTMLDivElement>(null)
@@ -449,19 +479,16 @@ export function Toaster() {
   const floorAnimRef = useRef<Animation | null>(null)
 
   useLayoutEffect(() => {
-    if (typeof document === 'undefined') return
+    if (typeof document === 'undefined' || !document.body) return
     const record = createToastHostRecord()
     hostRef.current = record
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync shadow portal container lifecycle
-    setPortalRoot(record.rootEl)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync Light DOM portal container lifecycle
+    setPortalRoot(record.host)
     return () => {
       floorAnimRef.current?.cancel()
       floorAnimRef.current = null
       prevLayoutRef.current = null
       deactivateTopLayer(record.layerId)
-      hideTopLayer(record.topLayer)
-      record.cleanupOverlayRegistry()
-      record.cleanupMirror()
       record.host.remove()
       hostRef.current = null
       setPortalRoot(null)
@@ -474,10 +501,9 @@ export function Toaster() {
     const record = hostRef.current
     if (!record) return
     if (shown) {
-      activateTopLayer({ id: record.layerId, element: record.topLayer, tier: 'toast' })
+      activateTopLayer({ id: record.layerId, element: record.host, tier: 'toast' })
     } else {
       deactivateTopLayer(record.layerId)
-      hideTopLayer(record.topLayer)
     }
   }, [shown, portalRoot])
 
@@ -488,8 +514,9 @@ export function Toaster() {
     return () => useOverlayStore.getState().set(id, false)
   }, [id, shown])
 
-  // Position the zero-height anchor strip over the active area, shifting to top-center whenever an
-  // elevated inline approval card occupies the bottom toast zone.
+  // Position the zero-height anchor strip over the active area: top-center under the top bar and
+  // below an overlapping find bar, or bottom-center above the composer while an elevated inline
+  // approval card occupies the top toast zone.
   useLayoutEffect(() => {
     const box = frame.current
     if (!box) return
@@ -508,6 +535,8 @@ export function Toaster() {
           area: viewportRect,
           floorTop: viewportRect.bottom,
           elevatedRects,
+          topAnchorOffset: topAnchorOffsetOf(document.documentElement),
+          toastInset: TOAST_INSET,
         })
         prevLayoutRef.current = null
         floorAnimRef.current?.cancel()
@@ -526,6 +555,11 @@ export function Toaster() {
         if (measured) candidates.push(measured)
       }
       const floorTop = resolveToastFloorTop(rect.bottom, candidates)
+      const ceilingRects: RectBox[] = []
+      for (const el of ceilingElements) {
+        const measured = measureCeiling(el)
+        if (measured) ceilingRects.push(measured)
+      }
       const resolved = resolveToastAnchorLayout({
         area: {
           left: rect.left,
@@ -537,6 +571,9 @@ export function Toaster() {
         },
         floorTop,
         elevatedRects,
+        ceilingRects,
+        topAnchorOffset: topAnchorOffsetOf(area),
+        toastInset: TOAST_INSET,
       })
       const prevLayout = prevLayoutRef.current
       prevLayoutRef.current = resolved
@@ -547,8 +584,7 @@ export function Toaster() {
       const shouldGlide =
         shown &&
         prevLayout !== null &&
-        prevLayout.placement === 'bottom' &&
-        resolved.placement === 'bottom' &&
+        prevLayout.placement === resolved.placement &&
         prevLayout.left === resolved.left &&
         prevLayout.width === resolved.width &&
         Math.abs(prevLayout.anchorTop - resolved.anchorTop) > 0.5 &&
@@ -591,6 +627,14 @@ export function Toaster() {
         observer.observe(parent)
       }
     }
+    // The find bar slides in a few pixels, which a resize observer does not see.
+    const onCeilingAnimationEnd = (event: AnimationEvent) => {
+      if (event.target === event.currentTarget) fit()
+    }
+    for (const el of ceilingElements) {
+      observer.observe(el)
+      el.addEventListener('animationend', onCeilingAnimationEnd)
+    }
     const shell = area?.closest<HTMLElement>('.ui-as-app')
     const onShellTransitionEnd = (event: TransitionEvent) => {
       if (event.target === shell && event.propertyName === 'grid-template-columns') fit()
@@ -604,11 +648,14 @@ export function Toaster() {
       for (const el of floorElements) {
         el.removeEventListener('transitionend', onFloorTransitionEnd)
       }
+      for (const el of ceilingElements) {
+        el.removeEventListener('animationend', onCeilingAnimationEnd)
+      }
       shell?.removeEventListener('transitionend', onShellTransitionEnd)
       window.removeEventListener('resize', fit)
       unsubscribeTopLayer()
     }
-  }, [area, floorElements, shown, portalRoot])
+  }, [area, floorElements, ceilingElements, shown, portalRoot])
 
   const hideForComposerMenu = placement === 'bottom' && composerMenuOpen
 

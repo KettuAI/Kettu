@@ -3,8 +3,8 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { supportsModelProviders } from '@shared/agent-providers'
 import {
-  matchComposerExternalLimit,
   reconcileExternalQuotas,
+  selectComposerQuotaCandidate,
   type ComposerQuotaCandidate,
   type NativeDedupCardInput,
 } from '@shared/external-quotas'
@@ -112,6 +112,8 @@ export function usePlanReadingsWhen(enabled: boolean): ReadonlyMap<string, PlanR
 export interface ComposerProviderLimitMatch {
   limits: PlanLimit[]
   sourceTitle: string
+  sourceKey: string | null
+  tier: string | null
 }
 
 /**
@@ -166,7 +168,10 @@ export function useComposerProviderLimits(
     })
 
     const candidates: ComposerQuotaCandidate[] = []
-    const limitsByKey = new Map<string, PlanLimit[]>()
+    const metaByKey = new Map<
+      string,
+      { limits: PlanLimit[]; sourceKey: string | null; tier: string | null }
+    >()
 
     for (const native of nativeCards) {
       const overlay = reconciled.nativeOverlays.get(native.key)
@@ -175,6 +180,9 @@ export function useComposerProviderLimits(
         overlay.provenance.find((p) => p.winner)?.title ??
         overlay.provenance[overlay.provenance.length - 1]?.title ??
         native.name
+      const externalSourceKey =
+        overlay.provenance.find((p) => p.kind !== 'native')?.sourceKey ?? null
+      const nativeAgent = hostAgents?.[native.key as AgentId]
       candidates.push({
         key: native.key,
         sourceTitle: winnerTitle,
@@ -182,10 +190,15 @@ export function useComposerProviderLimits(
         limits: overlay.limits,
         routes: overlay.inheritedRoutes,
       })
-      limitsByKey.set(native.key, overlay.limits)
+      metaByKey.set(native.key, {
+        limits: overlay.limits,
+        sourceKey: externalSourceKey,
+        tier: nativeAgent?.account?.tier ?? null,
+      })
     }
 
     for (const group of reconciled.groups) {
+      if (group.source.state === 'disabled') continue
       for (const entry of group.cards) {
         if (entry.inheritedRoutes.length === 0 || entry.card.state === 'error') continue
         candidates.push({
@@ -195,22 +208,27 @@ export function useComposerProviderLimits(
           limits: entry.card.limits,
           routes: entry.inheritedRoutes,
         })
-        limitsByKey.set(entry.card.key, entry.card.limits)
+        metaByKey.set(entry.card.key, {
+          limits: entry.card.limits,
+          sourceKey: entry.card.sourceKey,
+          tier: entry.card.tier,
+        })
       }
     }
 
-    const match = matchComposerExternalLimit({
+    const match = selectComposerQuotaCandidate({
       providerId,
       model,
       candidates,
-      now: snapshot.updatedAt,
     })
     if (!match) return null
-    const matchedLimits = limitsByKey.get(match.cardKey)
-    if (!matchedLimits || matchedLimits.length === 0) return null
+    const matched = metaByKey.get(match.cardKey)
+    if (!matched || matched.limits.length === 0) return null
     return {
-      limits: matchedLimits,
+      limits: matched.limits,
       sourceTitle: match.sourceTitle,
+      sourceKey: matched.sourceKey,
+      tier: matched.tier,
     }
   }, [providerId, snapshot, hostAgents, providersByHost, hostId, model])
 }

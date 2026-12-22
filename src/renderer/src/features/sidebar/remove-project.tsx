@@ -108,7 +108,7 @@ export function RemoveProjectDialog({
     ...(stayItems.length > 0 ? [{ label: t('common:dialog.stays'), items: stayItems }] : []),
   ]
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('project.remove.title', { name: project.name })}</AlertDialogTitle>

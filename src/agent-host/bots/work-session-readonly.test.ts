@@ -2071,7 +2071,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       name: 'Dev',
       handle: 'dev',
       agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
     })
     const { sessionId: mainId } = await h.manager.sendMain({ botId: bot.id, text: 'Start' })
     const work = await h.manager.dispatch({
@@ -2238,7 +2238,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       name: 'Dev',
       handle: 'dev',
       agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
     })
     await h.manager.sendMain({ botId: bot.id, text: 'Start' })
     const work = await h.manager.dispatch({
@@ -2273,7 +2273,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       name: 'Dev',
       handle: 'dev',
       agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
     })
     const { sessionId: mainId } = await h.manager.sendMain({ botId: bot.id, text: 'Start' })
     const work = await h.manager.dispatch({

@@ -9,6 +9,7 @@ import { attachmentContent } from '@renderer/features/session/composer/attachmen
 import { formatBrowserAnnotationsPrompt } from '@renderer/features/session/composer/browser-annotations'
 import { mentionResolver, NO_SURFACES, pluginRefs } from '@renderer/features/session/composer/chips'
 import { serializeComposerQuotes } from '@renderer/features/session/composer/draft-quotes'
+import { deletedSessionMentionIds } from '@renderer/features/session/composer/session-mentions'
 import type { Taken } from '@renderer/features/session/composer/use-prompt-box'
 
 const BOT_SEND_TEXT_LIMIT = 4_096
@@ -27,7 +28,10 @@ export function buildBotFirstPromptContent(
   const withModels = serializeModelMentionsPrompt(expandedQuotes, taken.modelMentions ?? [], {
     includeMode: false,
   })
-  const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions ?? [])
+  const sessionMentions = taken.sessionMentions ?? []
+  const withSessions = serializeSessionMentionsPrompt(withModels, sessionMentions, {
+    omitSessionIds: deletedSessionMentionIds(sessionMentions),
+  })
   const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations ?? [])
   const formatted = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
   const trimmed = formatted.trim()

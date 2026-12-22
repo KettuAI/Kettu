@@ -2686,6 +2686,481 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     expect(h.service.getIndicatorState()).toBeNull()
     await h.service.dispose()
   })
+
+  it('allows the same Agent session to resume snapshot and act after toggling computerUse, allowRemoteAgentAutomation, or remoteDesktop off and back on (#8414)', async () => {
+    const h = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    let frameSeq = 1
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, frameSeq++)
+      return handle
+    }
+
+    // 1. Toggle computerUse.enabled off and back on for a local session.
+    const localSnap1 = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(localSnap1.isError).toBeUndefined()
+    expect(h.service.getStatus().viewerCount).toBe(1)
+
+    h.setComputerUseEnabled(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+    expect(h.service.getIndicatorState()).toBeNull()
+
+    const localWhileOff = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(localWhileOff.isError).toBe(true)
+    expect(localWhileOff.structuredContent?.code).toBe('unavailable')
+
+    h.setComputerUseEnabled(true)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+
+    // Same session resumes without needing an explicit release.
+    const localSnap2 = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(localSnap2.isError).toBeUndefined()
+    const localAct2 = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_act',
+      {
+        action: 'click',
+        x: 0.3,
+        y: 0.4,
+      },
+    )
+    expect(localAct2.isError).toBeUndefined()
+    h.service.handleAgentControl('local', AGENT_CALLER.sourceSessionId, 'release')
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    // 2. Toggle allowRemoteAgentAutomation off and back on for a cross-host session.
+    const remoteSnap1 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(remoteSnap1.isError).toBeUndefined()
+    expect(h.service.getStatus().viewerCount).toBe(1)
+
+    h.setAllowRemote(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: false,
+    })
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    const remoteWhileOff = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'click', x: 0.5, y: 0.5 },
+    )
+    expect(remoteWhileOff.isError).toBe(true)
+    expect(remoteWhileOff.structuredContent?.code).toBe('unavailable')
+
+    h.setAllowRemote(true)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+
+    const remoteSnap2 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(remoteSnap2.isError).toBeUndefined()
+    const remoteAct2 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'click', x: 0.6, y: 0.7 },
+    )
+    expect(remoteAct2.isError).toBeUndefined()
+
+    // 3. Toggle remoteDesktop.enabled off (disconnectAll('disabled')) and back on.
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    const rdWhileOff = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(rdWhileOff.isError).toBe(true)
+    expect(rdWhileOff.structuredContent?.code).toBe('unavailable')
+
+    h.settings.enabled = true
+    h.service.onSettingsChanged(h.settings)
+
+    const remoteSnap3 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(remoteSnap3.isError).toBeUndefined()
+    const remoteAct3 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'move', x: 0.2, y: 0.8 },
+    )
+    expect(remoteAct3.isError).toBeUndefined()
+
+    await h.service.dispose()
+  })
+
+  it('aborts in-flight open, frame capture, take-over wait, and ask_user cleanly on setting disable and allows resume after re-enable (#8414)', async () => {
+    // 1. In-flight openViewerStreams aborted by disabling Computer Use.
+    const h1 = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const origOpen1 = h1.bridge.openViewerStreams.bind(h1.bridge)
+    let releaseOpenGate!: () => void
+    const openGate = new Promise<void>((resolve) => {
+      releaseOpenGate = resolve
+    })
+    let openCount = 0
+    let firstViewerId: string | null = null
+    h1.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen1(params)) as MockViewerHandle
+      h1.emitJpegOnKeyframe(handle, ++openCount)
+      if (openCount === 1) {
+        firstViewerId = params.viewerId
+        await openGate
+      }
+      return handle
+    }
+
+    const inFlightOpenCall = h1.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    await vi.waitFor(() => expect(firstViewerId).not.toBeNull())
+
+    h1.setComputerUseEnabled(false)
+    h1.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    releaseOpenGate()
+
+    const abortedOpen = await inFlightOpenCall
+    expect(abortedOpen.isError).toBe(true)
+    expect(abortedOpen.structuredContent?.code).toBe('unavailable')
+    expect(h1.bridge.viewerHandles.get(firstViewerId!)!.closeCalls).toBe(1)
+    expect(h1.service.getStatus().viewerCount).toBe(0)
+
+    // Re-enable -> same session opens and succeeds without release.
+    h1.setComputerUseEnabled(true)
+    h1.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+    const resumedAfterOpen = await h1.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resumedAfterOpen.isError).toBeUndefined()
+    await h1.service.dispose()
+
+    // 2. Call waiting in ask_user or Take over aborted by disabling allowRemoteAgentAutomation,
+    //    and in-flight frame capture aborted by disabling remoteDesktop.enabled.
+    const h2 = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const origOpen2 = h2.bridge.openViewerStreams.bind(h2.bridge)
+    let stallNextKeyframe = false
+    let seq2 = 1
+    h2.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen2(params)) as MockViewerHandle
+      const origSend = handle.sendControl
+      handle.sendControl = async (msg) => {
+        await origSend(msg)
+        if (msg.type === 'video.requestKeyframe' && !stallNextKeyframe) {
+          const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+          const packet = encodeRemoteDesktopVideoFrame({
+            kind: 'jpeg',
+            displayIndex: 0,
+            cursorIncluded: true,
+            hardwareEncoded: false,
+            seq: seq2++,
+            timestampUs: seq2 * 16_000,
+            width: 1280,
+            height: 800,
+            payload: jpeg,
+          })
+          queueMicrotask(() => handle.emitVideo(packet))
+        }
+      }
+      return handle
+    }
+
+    // Establish active session, enter ask_user wait, then toggle allowRemoteAgentAutomation off.
+    const initial = await h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(initial.isError).toBeUndefined()
+
+    const pendingAsk = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      {
+        action: 'ask_user',
+        step: 'sign_in',
+        reason: 'Sign in on the remote host.',
+      },
+    )
+    await vi.waitFor(() => expect(h2.service.getStatus().activeController).toBeNull())
+
+    h2.setAllowRemote(false)
+    h2.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: false,
+    })
+    const abortedAsk = await pendingAsk
+    expect(abortedAsk.isError).toBe(true)
+    expect(abortedAsk.structuredContent?.code).toBe('unavailable')
+    await vi.waitFor(() => expect(h2.service.getStatus().viewerCount).toBe(0))
+
+    // Re-enable -> same session resumes cleanly.
+    h2.setAllowRemote(true)
+    h2.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+    const resumedAfterAsk = await h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resumedAfterAsk.isError).toBeUndefined()
+
+    // Enter Take over wait, then toggle Computer Use off -> aborted as unavailable and resumes.
+    h2.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'take-over')
+    const pendingHeld = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'click', x: 0.5, y: 0.5 },
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    h2.setComputerUseEnabled(false)
+    h2.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    const abortedHeld = await pendingHeld
+    expect(abortedHeld.isError).toBe(true)
+    expect(abortedHeld.structuredContent?.code).toBe('unavailable')
+    await vi.waitFor(() => expect(h2.service.getStatus().viewerCount).toBe(0))
+
+    h2.setComputerUseEnabled(true)
+    h2.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+
+    // In-flight JPEG capture aborted by disabling remoteDesktop.enabled -> unavailable and resumes.
+    const reopened = await h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(reopened.isError).toBeUndefined()
+
+    stallNextKeyframe = true
+    const pendingFrame = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    h2.settings.enabled = false
+    h2.service.onSettingsChanged(h2.settings)
+    const abortedFrame = await pendingFrame
+    expect(abortedFrame.isError).toBe(true)
+    expect(abortedFrame.structuredContent?.code).toBe('unavailable')
+
+    stallNextKeyframe = false
+    h2.settings.enabled = true
+    h2.service.onSettingsChanged(h2.settings)
+    const resumedAfterFrame = await h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resumedAfterFrame.isError).toBeUndefined()
+    await h2.service.dispose()
+  })
+
+  it('preserves explicit user stop in stoppedAgentKeys across setting toggles until release (#8414)', async () => {
+    const h = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    let seq = 1
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, seq++)
+      return handle
+    }
+
+    const otherCaller = {
+      ...AGENT_CALLER,
+      sourceSessionId: 'sess-other-active',
+    }
+
+    // 1. Explicit per-turn user stop on AGENT_CALLER.
+    const snapA = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(snapA.isError).toBeUndefined()
+
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'stop')
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    // Another session B starts and is active when settings toggle off and back on.
+    const snapB = await h.service.handleAgentCall(
+      'dev-office',
+      otherCaller,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(snapB.isError).toBeUndefined()
+
+    // Toggle Computer Use, allowRemoteAgentAutomation, and Remote Desktop off then back on.
+    h.setComputerUseEnabled(false)
+    h.setAllowRemote(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: false,
+    })
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    h.settings.enabled = true
+    h.service.onSettingsChanged(h.settings)
+    h.setComputerUseEnabled(true)
+    h.setAllowRemote(true)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+
+    // Explicitly stopped session A MUST still return stopped until release.
+    const stoppedSnap = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(stoppedSnap.isError).toBe(true)
+    expect(stoppedSnap.structuredContent?.code).toBe('stopped')
+
+    const stoppedAct = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'click', x: 0.5, y: 0.5 },
+    )
+    expect(stoppedAct.isError).toBe(true)
+    expect(stoppedAct.structuredContent?.code).toBe('stopped')
+
+    // Meanwhile session B (only interrupted by setting toggle) resumes immediately.
+    const resumedB = await h.service.handleAgentCall(
+      'dev-office',
+      otherCaller,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resumedB.isError).toBeUndefined()
+
+    // Explicit host_disconnected (e.g. indicator Disconnect button) also keeps returning stopped until release.
+    await h.service.disconnectAll('host_disconnected')
+    h.setComputerUseEnabled(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    h.setComputerUseEnabled(true)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+    const hostDisconnectedB = await h.service.handleAgentCall(
+      'dev-office',
+      otherCaller,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(hostDisconnectedB.isError).toBe(true)
+    expect(hostDisconnectedB.structuredContent?.code).toBe('stopped')
+
+    // Once released (next turn), session A can call snapshot again.
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'release')
+    const afterReleaseA = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(afterReleaseA.isError).toBeUndefined()
+
+    await h.service.dispose()
+  })
 })
 
 describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, and notice classification (#6147)', () => {

@@ -19,6 +19,7 @@ import {
   findToggleWindowConflict,
   formatShortcutForPlatform,
   historyShortcutsForPlatform,
+  isCustomizableShortcutId,
   isValidToggleWindowShortcut,
   matchesShortcutEvent,
   menuRegistersAcceleratorOnMac,
@@ -1007,6 +1008,19 @@ describe('shortcut list desktopOnly filtering (#8073)', () => {
     expect(defaultDesktop.find((row) => row.action === 'send')?.keys).toBe('Mod+Enter')
     expect(defaultDesktop.find((row) => row.action === 'queue')?.keys).toBe('Mod+Shift+Enter')
     expect(defaultDesktop.find((row) => row.action === 'newLine')?.keys).toBe('Enter')
+  })
+
+  it('places editable shortcuts before fixed shortcuts within every group', () => {
+    const list = buildShortcutList({ sendKey: 'enter', runningSend: 'queue', desktop: true })
+    for (const group of ['general', 'terminal', 'sessions', 'composer'] as const) {
+      const items = list.filter((row) => row.group === group)
+      let seenFixed = false
+      for (const item of items) {
+        const editable = isCustomizableShortcutId(item.action)
+        if (!editable) seenFixed = true
+        else expect(seenFixed).toBe(false)
+      }
+    }
   })
 })
 

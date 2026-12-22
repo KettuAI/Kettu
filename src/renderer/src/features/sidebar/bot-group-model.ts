@@ -2,7 +2,6 @@
 
 import type { TFunction } from 'i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
-import { shouldShowBotsSectionRunningBadge } from '@shared/bot-sidebar-state'
 import {
   botChannelConnection,
   botChatOfSession,
@@ -150,8 +149,6 @@ export function botSidebarSubtitle(
     tone: 'muted',
   }
 }
-
-export { shouldShowBotsSectionRunningBadge }
 
 /** 单个主机下 Bot 分区的实时运行统计结果。 */
 export interface HostBotsRunningSummary {

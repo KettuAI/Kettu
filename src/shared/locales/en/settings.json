@@ -1,4 +1,10 @@
 {
+  "numberField": {
+    "typeRange": "Type {{min}}–{{max}}",
+    "defaultBadge": "Default",
+    "noLimit": "No limit",
+    "openOptions": "Choose {{label}}"
+  },
   "sections": {
     "general": "General",
     "conversation": "Conversation",
@@ -23,7 +29,7 @@
     "harnesses": "Harnesses",
     "providers": "Model providers",
     "memory": "Memory",
-    "hosts": "Hosts",
+    "hosts": "Computers",
     "devices": "Simulators & devices",
     "ssh-servers": "SSH servers",
     "computer-use": "Computer use",
@@ -33,7 +39,9 @@
     "bots": "Bots",
     "devtools": "Developer tools",
     "permissions": "Permissions",
-    "storage": "Storage"
+    "migration": "Import & Migration",
+    "storage": "Storage",
+    "layout": "Layout"
   },
   "page": {
     "title": "Settings",
@@ -289,12 +297,13 @@
       "input": "Language and input",
       "sessions": "Sessions",
       "thread": "Thread",
-      "startup": "Startup and quit",
+      "startup": "Startup",
       "menuBar": "Menu bar",
       "notificationArea": "Notification area",
       "systemTray": "System tray",
       "cloud": "Kettu cloud",
-      "language": "Language"
+      "language": "Language",
+      "window": "Window"
     }
   },
   "conversation": {
@@ -305,7 +314,8 @@
       "limits": "Plan limits",
       "archive": "Session archiving",
       "display": "Messages",
-      "promptCache": "Prompt cache notices"
+      "promptCache": "Prompt cache notices",
+      "sessionTitles": "Session titles"
     },
     "boardPlacement": {
       "name": "Board placement",
@@ -345,9 +355,9 @@
       "keywords": "composer stop cancel interrupt restore attachments images files refill"
     },
     "promptCacheExpiryNotice": {
-      "name": "Prompt cache expiration reminder banner",
-      "description": "Show a reminder banner above the composer when starting a message after the prompt cache has expired. Turn off to stop the popup; the cache status indicator in the footer remains visible.",
-      "keywords": "prompt cache expired expiration reminder banner notice popup composer quiet mute"
+      "name": "Prompt cache expiration reminder",
+      "description": "Show a reminder row in the tray above the composer when starting a message after the prompt cache has expired, with what sending it reads again. Turn off to hide it; the cache status in the footer stays visible.",
+      "keywords": "prompt cache expired expiration reminder notice tray composer quiet mute"
     },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
@@ -676,19 +686,20 @@
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",
       "keywords": "side panel sidebar close collapse last tab tabs surfaces pane"
     },
-    "sidebarPins": {
-      "name": "Pinned items across computers",
-      "description": "When viewing all computers, keep pinned projects and sessions under each computer or collect them into one Pinned group at the top.",
-      "keywords": "sidebar pinned global host computer group top placement multi-host",
-      "byHost": "By computer",
-      "global": "Global top"
-    },
-    "sidebarBots": {
-      "name": "Bot placement",
-      "description": "When viewing all computers, keep Bots under each computer or collect them into one Bots group at the top of the sidebar.",
-      "keywords": "sidebar bots placement global host computer group top multi-host",
-      "byHost": "Per computer",
-      "global": "Top of sidebar"
+    "sidebarArrangement": {
+      "name": "With several computers",
+      "description": "Applies while all computers are shown; with one shown, both look the same. Pick computers at the bottom of the sidebar.",
+      "single": "With one computer both look the same; this applies once you add another.",
+      "keywords": "sidebar arrangement layout flat by computer multi-host all computers pinned bots placement",
+      "default": "Default",
+      "byHost": {
+        "name": "By computer",
+        "description": "One group per computer, holding its Bots and projects"
+      },
+      "flat": {
+        "name": "Flat",
+        "description": "Bots on top, every computer's projects together"
+      }
     },
     "sidebarPages": {
       "headingClassic": "Pages in sidebar",
@@ -747,7 +758,8 @@
       "toolbar": "Toolbar",
       "sidebar": "Sidebar",
       "motion": "Motion",
-      "fonts": "Fonts"
+      "fonts": "Fonts",
+      "text": "Text"
     },
     "zoom": {
       "name": "Zoom",
@@ -795,6 +807,15 @@
         "cjkName": "Code Chinese font",
         "cjkDescription": "Optional Chinese font for code blocks, inline code, diffs and the editor. Follows the primary code font; leave blank for the system Chinese font."
       }
+    },
+    "text": {
+      "columns": {
+        "font": "Font",
+        "cjk": "CJK font",
+        "size": "Size"
+      },
+      "terminalLabel": "Terminal",
+      "sameAsCode": "Same as code"
     }
   },
   "terminal": {
@@ -870,7 +891,7 @@
     },
     "autoFixMaxFailures": {
       "name": "Default AutoFix circuit breaker",
-      "description": "Consecutive failed AutoFix attempts before halting a watched pull request automatically (1–20).",
+      "description": "Consecutive failed AutoFix attempts before halting a watched pull request automatically.",
       "keywords": "autofix circuit breaker retry max failures pr",
       "invalid": "Enter a whole number between {{min}} and {{max}}."
     },
@@ -878,7 +899,8 @@
       "tools": "Tools",
       "sync": "Sync",
       "worktrees": "Worktrees",
-      "autofix": "AutoFix"
+      "autofix": "AutoFix",
+      "gitAndGithub": "Git & GitHub"
     }
   },
   "notifications": {
@@ -996,7 +1018,8 @@
       "preview": "Preview",
       "when": "Notify me",
       "how": "How",
-      "alsoSent": "Also sent to"
+      "alsoSent": "Also sent to",
+      "inSession": "In-session alerts"
     },
     "test": "Send a test notification",
     "testUnsupported": "This system does not show notifications",
@@ -1160,7 +1183,12 @@
       "portReady": "Remote debugging on",
       "installed": "Installed",
       "notInstalled": "Not detected",
-      "chromiumNote": "Supports Chrome, Edge, Brave, Arc, Dia and Vivaldi (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below."
+      "chromiumNote": "Supports Chrome, Edge, Brave, Arc, Dia and Vivaldi (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below.",
+      "modeDescriptions": {
+        "builtin": "Isolated Kettu browser window. Cookies and logins stay separate from your everyday browser.",
+        "extension": "Control tabs in your everyday Chromium browser through the Kettu browser extension.",
+        "autoconnect": "Connect directly to Chrome 144+ over its built-in remote debugging channel."
+      }
     },
     "externalSafety": {
       "isolateTabs": {
@@ -1649,9 +1677,10 @@
     "groups": {
       "list": "On this computer",
       "list_web": "On {{host}}",
-      "sessions": "Sessions & runtime",
+      "sessions": "Default",
       "commandsAndRoles": "Custom commands",
-      "limits": "Plan limits"
+      "limits": "When usage runs out",
+      "default": "Default"
     },
     "order": {
       "name": "Agent order",
@@ -2228,25 +2257,25 @@
     },
     "started": {
       "group": "Sessions agents start",
-      "note": "Optional guardrails; leave empty for unlimited. Higher or unlimited settings let agents use more of your plan.",
+      "note": "No limit by default; set guardrails as needed. Higher limits let agents use more of your plan.",
       "keywords": "agent started sessions sub-sessions limit concurrent reports unarchived start_session",
-      "unlimited": "Unlimited",
-      "invalid": "Leave empty for unlimited, or enter a whole number from {{min}} to {{max}}.",
+      "unlimited": "No limit",
+      "invalid": "Leave empty for no limit, or enter a whole number from {{min}} to {{max}}.",
       "working": {
         "name": "Working at once",
-        "description": "Optional cap on how many sessions started by one session’s agent may work at the same time (leave empty for unlimited)."
+        "description": "Optional cap on how many sessions started by one session’s agent may work at the same time."
       },
       "reports": {
         "name": "Reports per message",
-        "description": "Optional cap on how many times reports from started sessions may wake a session after you last wrote there (leave empty for unlimited)."
+        "description": "Optional cap on how many times reports from started sessions may wake a session after you last wrote there."
       },
       "unarchived": {
         "name": "Unarchived sub-sessions",
-        "description": "Optional cap on how many unarchived child sessions one parent session may keep open at once (leave empty for unlimited)."
+        "description": "Optional cap on how many unarchived child sessions one parent session may keep open at once."
       }
     },
     "workflow": {
-      "group": "Workflows",
+      "group": "Use workflows",
       "keywords": "Workflow suggest auto pick steps tasks flow custom model",
       "enabled": {
         "name": "Enable Workflows",
@@ -2333,18 +2362,18 @@
       }
     },
     "bots": {
-      "group": "Bots on this computer",
+      "group": "Bots",
       "note": "Optional guardrails apply across every Bot on this computer.",
       "keywords": "bot bots coordinator dispatch concurrent handoff",
-      "unlimited": "Unlimited",
-      "invalid": "Leave empty for unlimited, or enter a whole number from {{min}} to {{max}}.",
+      "unlimited": "No limit",
+      "invalid": "Leave empty for no limit, or enter a whole number from {{min}} to {{max}}.",
       "manage": {
         "name": "Your Bots",
         "description": "Create persistent Bots to coordinate projects and connect Telegram, Feishu, GitHub or Routines."
       },
       "maxConcurrent": {
         "name": "Bot sessions working at once",
-        "description": "Optional cap on active work sessions across all Bots on this computer at the same time (leave empty for unlimited)."
+        "description": "Optional cap on active work sessions across all Bots on this computer at the same time."
       },
       "allowHandoff": {
         "name": "Agents can hand off to Bots",
@@ -2511,6 +2540,24 @@
         "piExtensionRequired": "Wired through Kettu's Pi extension (requires Pi 1.0+)",
         "sideChatHiddenCopyOnly": "Answers in a hidden session with a copied conversation summary",
         "zcodeMcpMinVersion": "Requires ZCode CLI 0.16.9 or newer"
+      },
+      "summarySimple": "{{supported}} supported · {{unavailable}} unavailable"
+    },
+    "runGroup": "Run",
+    "filesAndServersGroup": "Files & servers",
+    "models": {
+      "group": "Models",
+      "description": "Choose which models appear on the model menu home, set auto-compact windows, and add custom model IDs.",
+      "customOnlyDescription": "Add custom or relay model IDs for this agent.",
+      "columns": {
+        "model": "Model",
+        "menuHome": "Menu home",
+        "autoCompact": "Auto-compact window"
+      },
+      "customIds": {
+        "name": "Your own model IDs",
+        "description": "Add custom or relay model IDs that do not appear in the built-in list.",
+        "addButton": "Add model ID…"
       }
     }
   },
@@ -2613,7 +2660,7 @@
     },
     "autoUpdateSafeExtensions": {
       "name": "Auto-update safe extensions",
-      "description": "Automatically update skills, themes, and unchanged-permission plugins in the background. Desktop plugins and permission expansions always wait for you.",
+      "description": "Automatically update skills, themes, and unchanged-permission plugins in the background. Desktop plugins, permission expansions and new workflow versions always wait for you.",
       "keywords": "marketplace plugins skills themes extensions auto update background"
     },
     "github": {
@@ -2652,11 +2699,11 @@
     }
   },
   "pages": {
-    "general": "The interface language, and how Kettu starts and quits.",
-    "conversation": "The composer, how messages show, the board and questions.",
+    "general": "Interface language, how Kettu starts, and window behavior.",
+    "conversation": "The composer, how messages show, session titles, the board and questions.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
     "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
-    "notifications": "How Kettu reaches you when an agent needs you or finishes.",
+    "notifications": "When to notify you, how to notify you, and in-session alert banners.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
     "account": "Your Kettu account, cloud storage, Kettu cloud services and cloud sync.",
     "sync": "End-to-end encrypted workspace sync across official Kettu Cloud, your own self-hosted relay, or storage plugins; keys stay on your own devices.",
@@ -2665,7 +2712,7 @@
     "roles": "Reusable role personas with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
     "roles_web": "Reusable role personas on {{host}} with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
-    "git": "The top bar’s branch and changes, pull requests and their checks all come from these two tools.",
+    "git": "The top bar’s branch and changes, pull requests and their checks; AutoFix repairs failing checks automatically.",
     "advanced": "Network proxy and diagnostics.",
     "advanced_web": "Network proxy and diagnostics on {{host}}.",
     "updates": "Manage Kettu and agent harness updates across this computer and paired computers, plus update preferences.",
@@ -2686,24 +2733,27 @@
     "hosts": "Other computers running Kettu that this one connects to. Their sessions show up in your sidebar.",
     "hostsWeb": "The computer this page connects to. Its sessions, projects and agents stay on it; here is only how this browser reaches it.",
     "devices": "Simulators and phones agents may use without asking.",
-    "ssh-servers": "Host-local SSH inventory with isolated credentials, host-key pinning, and per-session approval cards.",
+    "ssh-servers": "Servers your agents can sign in to and run commands on.",
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
     "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time.",
     "system-permissions": "What macOS lets Kettu do on this Mac. Agents and terminals in Kettu get the same.",
     "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same.",
     "project-config": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers in each folder. Switch to allow or reset any time.",
     "project-config_web": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers on {{host}}. Switch to allow or reset any time.",
-    "workflows": "Whether agents may start workflows, how their steps run, and which agents Auto may pick.",
-    "workflows_web": "Whether agents on {{host}} may start workflows, how their steps run, and which agents Auto may pick.",
+    "workflows": "Let agents work through multi-step tasks. Bot settings live here too.",
+    "workflows_web": "Let agents on {{host}} work through multi-step tasks. Bot settings live here too.",
     "bots": "The Bots on this computer and the work sessions they start.",
     "bots_web": "The Bots on {{host}} and the work sessions they start.",
-    "devtools": "The Git, worktrees, terminal and SSH servers agents work with.",
-    "devtools_web": "The Git, worktrees, terminal and SSH servers agents work with on {{host}}.",
+    "devtools": "The Git, worktrees and terminal agents work with.",
+    "devtools_web": "The Git, worktrees and terminal agents work with on {{host}}.",
     "permissions": "What Kettu and its agents may do on this computer, and what they may use without asking.",
     "permissions_web": "What Kettu and its agents may do on {{host}}, and what they may use without asking.",
-    "storage": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on this computer.",
-    "storage_web": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on {{host}}.",
-    "artifactsSection": "Documents agents write into projects, and pages published to links."
+    "migration": "External migrator is downloaded on demand (~30 KB pure JS, SHA-256 verified), scans read-only, never migrates credentials, and clears cache when finished.",
+    "migration_web": "External migrator on {{host}} is downloaded on demand (~30 KB pure JS, SHA-256 verified), scans read-only, never migrates credentials, and clears cache when finished.",
+    "storage": "What Kettu keeps and stores on this computer: sessions, imports, usage records, disk space and the data folder.",
+    "storage_web": "What Kettu keeps and stores on {{host}}: sessions, imports, usage records, disk space and the data folder.",
+    "artifactsSection": "Documents agents write into projects, and pages published to links.",
+    "layout": "How the sidebar and toolbar are arranged: style, pages, buttons, and how they behave. Changes apply at once."
   },
   "archived": {
     "description": "{{project}} · archived {{when}}",
@@ -2883,7 +2933,8 @@
       "storage": "Cloud storage",
       "storageUsed": "{{used}} of {{limit}} used",
       "storageChecking": "Checking…",
-      "storageFull": "Full"
+      "storageFull": "Full",
+      "viewInAccount": "View in Account"
     },
     "account": {
       "name": "Cloudflare account",
@@ -2939,7 +2990,7 @@
   "hosts": {
     "goToUpdates": "Go to Updates",
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
-    "connectedGroup": "Connected computers",
+    "connectedGroup": "Computers",
     "connectPhone": {
       "button": "Connect phone…",
       "title": "Connect phone",
@@ -3098,7 +3149,7 @@
         "stopped_externally": "Stopped externally"
       }
     },
-    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or use <link>Remote access</link> at the top of this page. “Add computer…” is for pairing links and SSH.",
+    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -3192,7 +3243,7 @@
           "via": "via {{jump}}",
           "pick": "Add {{alias}}",
           "added": "Added",
-          "openHost": "Open {{alias}} in Settings › Remote control",
+          "openHost": "Open {{alias}} in Settings › Computers",
           "waiting": "Waiting",
           "addCount": "Add {{count}}"
         },
@@ -3245,7 +3296,7 @@
           "failed": "Could not list WSL distributions: {{detail}}",
           "pick": "Add {{distro}}",
           "added": "Added",
-          "openHost": "Open {{distro}} in Settings › Remote control",
+          "openHost": "Open {{distro}} in Settings › Computers",
           "waiting": "Waiting",
           "addCount": "Add {{count}}",
           "linkedExisting": "Linked to existing host “{{name}}” with all projects and sessions preserved."
@@ -3537,7 +3588,7 @@
       "connectAllLabel": "Connect to all {{count}} computers",
       "reverse": "Also let {{name}} use this computer",
       "reverseAdded": "{{name}} can use this computer too.",
-      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Remote control.",
+      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Computers.",
       "reverseUnsupported": "{{name}} runs Kettu without a window, so it cannot use other computers.",
       "pairAll": {
         "title": "Connect to {{count}} computers",
@@ -3806,7 +3857,7 @@
     "devices": {
       "group": "Devices",
       "emptyTitle": "No devices yet",
-      "emptyHint": "Scan the code with Kettu on an iPhone, an iPad or an Android phone, or paste the link in Settings › Remote control › Add computer… in Kettu on another computer.",
+      "emptyHint": "Scan the code with Kettu on an iPhone, an iPad or an Android phone, or paste the link in Settings › Computers › Add computer… in Kettu on another computer.",
       "add": "Add device…",
       "addOff": "Turn on remote access to add a device.",
       "online": "Online",
@@ -3895,7 +3946,7 @@
       "title": "Add device",
       "titleFor": "Add device to {{host}}",
       "scan": "Scan this code with Kettu on an iPhone, iPad, Android phone, or HarmonyOS device.",
-      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Remote control › Add computer.",
+      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Computers › Add computer.",
       "shortCodeLabel": "8-character pairing code {{code}}",
       "copyCode": "Copy code",
       "target": "Open with",
@@ -4043,7 +4094,7 @@
     "other": {
       "offBody": "Every device disconnects at once, this computer too. It connects again only once remote access is turned on again on {{host}}.",
       "resetBody": "This computer is one of them, so it has to be added to {{host}} again.",
-      "portBody": "This computer reaches {{host}} at the old port too, so it may disconnect; if it does not connect again, change the address on {{host}}’s page in Settings › Remote control."
+      "portBody": "This computer reaches {{host}} at the old port too, so it may disconnect; if it does not connect again, change the address on {{host}}’s page in Settings › Computers."
     },
     "groups": {
       "permissions": "Permissions",
@@ -4307,6 +4358,21 @@
         "removeLastBody_one": "Deletes its access key. This is the last enabled relay, so your paired device will only connect on the same network, over VPN, or over SSH.",
         "removeLastBody_other": "Deletes its access key. This is the last enabled relay, so your {{count}} paired devices will only connect on the same network, over VPN, or over SSH.",
         "removeOfflineBody": "Deletes its access key. Offline {{names}} will keep trying it until they connect over another relay or your local network."
+      },
+      "outgoing": {
+        "heading": "When this computer connects to other computers",
+        "headingWeb": "When this browser connects"
+      },
+      "overrides": {
+        "name": "Per-computer overrides",
+        "none": "Available when a paired computer enables multiple relays.",
+        "allFollow_one": "1 computer follows its own relay order.",
+        "allFollow_other": "All {{count}} computers follow their own relay order.",
+        "customized": "{{count}} of {{total}} computers use custom routing.",
+        "manage_one": "1 computer",
+        "manage_other": "{{count}} computers",
+        "dialogTitle": "Per-computer relay overrides",
+        "dialogDescription": "Override how this computer picks a relay when reaching paired computers that have multiple relays enabled."
       }
     },
     "discoverable": {
@@ -4351,6 +4417,228 @@
     "joined": {
       "toast": "{{name}} joined {{host}}",
       "remove": "Remove"
+    },
+    "topology": {
+      "group": "Connection topology",
+      "description": "Who connects to this computer, which computers it connects to, and the path each connection takes.",
+      "keywords": "topology, network, graph, path, relay, latency, connections, map",
+      "hint": "Click any one to see how it connects. A line that goes up through a relay is relayed; one that stays below is direct.",
+      "expand": "Expand",
+      "live": "Live",
+      "title": "Network topology",
+      "thisComputer": "This computer",
+      "selfName": "{{name}} (this computer)",
+      "computer": "Computer",
+      "offline": "Offline",
+      "oldHost": "Older version",
+      "cloud": "Cloud · relays",
+      "noRelays": "Not signed in to any relay",
+      "zoneIn": "Devices connected to this computer",
+      "zoneOut": "Computers this one connects to",
+      "zoneDevices": "Devices",
+      "more_one": "{{count}} more",
+      "more_other": "{{count}} more",
+      "empty": "No device is connected right now.",
+      "remoteOff": "Remote access is off, so no device connects here; only the connections this computer makes are drawn.",
+      "ms": "{{ms}} ms",
+      "relayMs": "relay {{ms}} ms",
+      "standby": "standby",
+      "failed": "Not responding",
+      "close": "Close",
+      "showStandby": "Show standby paths",
+      "testAll": "Test all",
+      "zoom": "Zoom",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "scope": {
+        "label": "Which computers",
+        "local": "This computer",
+        "fleet": "All computers"
+      },
+      "summary": {
+        "devicesIn_one": "{{count}} device connected",
+        "devicesIn_other": "{{count}} devices connected",
+        "computersOut_one": "connected to {{count}} computer",
+        "computersOut_other": "connected to {{count}} computers",
+        "computers_one": "{{count}} computer",
+        "computers_other": "{{count}} computers",
+        "devices_one": "{{count}} device online",
+        "devices_other": "{{count}} devices online",
+        "links_one": "{{count}} connection",
+        "links_other": "{{count}} connections"
+      },
+      "meta": {
+        "devices_one": "{{count}} device online",
+        "devices_other": "{{count}} devices online",
+        "computers_one": "{{count}} computer",
+        "computers_other": "{{count}} computers",
+        "relays_one": "{{count}} relay",
+        "relays_other": "{{count}} relays"
+      },
+      "stats": {
+        "devices_one": "device online",
+        "devices_other": "devices online",
+        "computers_one": "computer online",
+        "computers_other": "computers online",
+        "links_one": "connection",
+        "links_other": "connections"
+      },
+      "path": {
+        "lan": "LAN direct",
+        "vpn": "VPN or own address",
+        "direct": "Direct",
+        "p2p": "P2P",
+        "ssh": "SSH",
+        "own": "Self-hosted relay",
+        "official": "Premium relay pool",
+        "community": "Sponsor relay pool",
+        "main": "Fallback main relay"
+      },
+      "short": {
+        "direct": "Direct",
+        "lan": "LAN",
+        "vpn": "VPN",
+        "p2p": "P2P",
+        "ssh": "SSH",
+        "own": "Self-hosted",
+        "official": "Premium",
+        "community": "Sponsor",
+        "main": "Main relay"
+      },
+      "pool": {
+        "own": "Self-hosted",
+        "official": "Premium",
+        "community": "Sponsor",
+        "main": "Fallback"
+      },
+      "legend": {
+        "direct": "Direct",
+        "p2p": "P2P",
+        "ssh": "SSH",
+        "own": "Self-hosted relay",
+        "official": "Premium pool",
+        "community": "Sponsor pool",
+        "main": "Main relay",
+        "standby": "Standby"
+      },
+      "breakdown": {
+        "direct": "Direct (LAN or VPN)",
+        "p2p": "P2P",
+        "ssh": "SSH",
+        "own": "Self-hosted relay",
+        "official": "Premium relay pool",
+        "community": "Sponsor relay pool",
+        "main": "Fallback main relay"
+      },
+      "how": {
+        "lan": "Straight across the same network, through no relay.",
+        "vpn": "Straight through your own VPN or an address you added, through no relay.",
+        "p2p": "The two are on different networks: the NAT was punched and they connect peer to peer; a relay only passed a few signaling messages.",
+        "ssh": "Through your SSH configuration, with the same end-to-end encrypted channel inside.",
+        "own": "Forwarded by the relay you run yourself, which sees only ciphertext.",
+        "official": "Forwarded by Kettu's premium relay pool, with assured quality; the relay sees only ciphertext.",
+        "community": "Forwarded by a community sponsor node, free and without a quality guarantee; the relay sees only ciphertext.",
+        "main": "Forwarded by the fallback main relay, used when no other path connects; it sees only ciphertext."
+      },
+      "relayState": {
+        "connected": "Signed in",
+        "connecting": "Connecting",
+        "standby": "Standby",
+        "down": "Not responding"
+      },
+      "tip": {
+        "in": "Connects to this computer",
+        "out": "This computer connects to it",
+        "both": "Connected both ways",
+        "e2e": "End-to-end encrypted",
+        "relayLinks_one": "{{count}} connection through it",
+        "relayLinks_other": "{{count}} connections through it",
+        "relayIdle": "Signed in, on standby",
+        "hostOn": "Remote access is on",
+        "hostOff": "Remote access is off"
+      },
+      "since": {
+        "now": "Just now",
+        "minutes_one": "{{count}} min",
+        "minutes_other": "{{count}} min",
+        "hours": "{{hours}} h {{minutes}} min",
+        "days_one": "{{count}} day",
+        "days_other": "{{count}} days"
+      },
+      "rule": {
+        "official": "Quality assured; Remote Desktop may use it.",
+        "community": "Free, with no quality guarantee; it does not carry Remote Desktop video.",
+        "main": "The fallback relay for when none of the others connect; it does not carry Remote Desktop video.",
+        "own": "Your own server, signed in to with its access key and needing no Kettu account; Remote Desktop and heavy traffic may use it.",
+        "ciphertext": "A relay only forwards end-to-end encrypted ciphertext."
+      },
+      "signIn": {
+        "official": "Kettu account",
+        "community": "Kettu account",
+        "main": "Kettu account",
+        "own": "Access key"
+      },
+      "inspector": {
+        "byPath": "How these connections run",
+        "noLinks": "No connections right now.",
+        "count_one": "{{count}} connection",
+        "count_other": "{{count}} connections",
+        "relays": "Relays this computer signs in to",
+        "relaysFleet": "Relays",
+        "relaySettings": "Relay settings",
+        "relayNote": "This computer stays signed in to these relays at once: when one cannot be reached, devices move to the next without reconnecting from scratch.",
+        "howTo": "How to read it",
+        "howToText": "A line that goes up through the cloud went through a relay; one that stays below is direct, P2P or SSH and passes no relay. Moving dots are data on its way; dashed lines are standby paths. Click any node to see how it connects.",
+        "how": "How this connection runs",
+        "ciphertext": "Only forwards ciphertext and cannot read it",
+        "natPunched": "NAT punched · peer to peer",
+        "signalVia": "Signaling through {{relay}}; the data passes no relay",
+        "noRelay": "Passes no relay",
+        "sshForward": "SSH port forward to the computer's own port",
+        "address": "Address {{address}}",
+        "rtt": "Latency",
+        "rttRelay": "Latency to the relay",
+        "rttPending": "The latency shows after the next measurement, or after Test.",
+        "connected": "Connected for",
+        "transferred": "This session",
+        "encryption": "Encryption",
+        "e2e": "End to end",
+        "standby": "Standby",
+        "standbyRow": "Takes over at once if the main path drops",
+        "noStandby": "No standby path.",
+        "failover": "Failover order",
+        "changeOrder": "Change order",
+        "failoverNote": "On the same network the direct path always comes first; a higher tier is switched back to once it is stable again.",
+        "remoteDesktop": "Remote Desktop",
+        "rdYes": "Remote Desktop can use this path.",
+        "rdNo": "{{path}} does not carry Remote Desktop video; Remote Desktop uses P2P or another relay instead.",
+        "test": "Test",
+        "deviceDetails": "Device details",
+        "computerDetails": "Computer details",
+        "lastSeen": "Last connection",
+        "lastSeenAgo": "Last connected {{time}} ago.",
+        "notConnected": "Not connected right now.",
+        "fromHere": "From this computer",
+        "through": "Through it",
+        "signedIn": "Computers signed in",
+        "signIn": "Signs in with",
+        "throughIt": "Connections through it",
+        "relayIdle": "No connection goes through it right now. This computer stays signed in to it on standby, ready if the main path drops.",
+        "signalOf": "P2P signaling of {{name}}",
+        "openRelay": "Open in relay settings",
+        "rules": "Rules",
+        "report": {
+          "old": "This computer runs an older version that does not report its devices, so only this computer's connection to it is drawn.",
+          "offline": "This computer cannot be reached now, so only what this computer knows of it is drawn."
+        }
+      },
+      "toast": {
+        "switched": "{{name}} moved to {{path}}",
+        "makeBeforeBreak": "The new path connected before the old one was let go; the old one stays on standby, and nothing was interrupted.",
+        "failing": "{{relay}} is not responding: looking for the next path in the failover order",
+        "failedOver": "{{name}} failed over to {{path}}",
+        "failBack": "It moves back to {{relay}} about a minute after that relay is stable again."
+      }
     }
   },
   "usage": {
@@ -4510,7 +4798,9 @@
       "keepsSessions": "Sessions from those agents, still readable",
       "keepsConfig": "Your own sign-ins and config folders",
       "keepsAll": "Your own program, sign-ins, and config folders"
-    }
+    },
+    "updateAvailable": "Update available {{version}}",
+    "updateAvailableGeneric": "Update available"
   },
   "memory": {
     "keywords": "memory remember forget notes facts preferences global project",
@@ -4777,63 +5067,18 @@
   },
   "sshServers": {
     "groups": {
-      "general": "Managed SSH",
-      "servers": "Servers",
-      "other": "Other",
-      "none": "None",
-      "newGroup": "New group…"
+      "other": "Other"
     },
     "enabled": {
       "name": "Let agents use SSH servers",
-      "description": "Agents ask before they connect, and every command goes in the audit log.",
-      "keywords": "ssh server remote bastion sftp key"
+      "description": "Agents ask you before each connection, and every command goes in the audit log.",
+      "keywords": "ssh server remote bastion sftp key",
+      "offDescription": "Off: agents can't reach any server, and open connections were closed. Your servers stay, and you can still add and edit them."
     },
     "servers": {
       "name": "Servers",
       "description": "Reached the way ssh does, with your keys and config.",
       "keywords": "ssh host inventory server production bastion config"
-    },
-    "devtools": {
-      "serversName": "Servers",
-      "serversDesc": "Reached the way <code>ssh</code> does, with your keys and config",
-      "readyCount": "{{count}} ready",
-      "serverCount_one": "{{count}} server",
-      "serverCount_other": "{{count}} servers",
-      "credentialsName": "Credentials",
-      "credentialsDesc": "Passwords and keys for servers your SSH setup cannot sign in to",
-      "auditName": "Audit log",
-      "auditDesc": "What agents ran on each server",
-      "auditToday": "{{count}} today"
-    },
-    "page": {
-      "emptySub": "No servers yet",
-      "emptyTitle": "No servers yet",
-      "emptyHint": "Add them from your SSH config, or enter one by hand.",
-      "totalOnly_one": "{{count}} server",
-      "totalOnly_other": "{{count}} servers",
-      "allReady_one": "{{count}} server · all ready",
-      "allReady_other": "{{count}} servers · all ready",
-      "readyPart": "{{count}} ready",
-      "needYouPart": "{{count}} need you",
-      "unreachablePart": "{{count}} unreachable",
-      "configHint": "Servers from your SSH config sign in the way <code>ssh</code> does in Terminal: same keys, agent, jump hosts and known hosts. Kettu never copies a key."
-    },
-    "checking": {
-      "title_one": "Checking {{count}} server",
-      "title_other": "Checking {{count}} servers",
-      "sub": "{{ready}} ready so far · each one signs in with your SSH setup"
-    },
-    "summary": {
-      "title_one": "{{count}} server needs you",
-      "title_other": "{{count}} servers need you",
-      "newKey_one": "{{count}} new host key",
-      "newKey_other": "{{count}} new host keys",
-      "signin": "{{count}} sign-in failed",
-      "changed": "{{count}} host key changed",
-      "sep": ", ",
-      "join": "{{list}}.",
-      "showOnlyThese": "Show only these",
-      "showAll": "Show all"
     },
     "status": {
       "ready": "Ready",
@@ -4843,100 +5088,40 @@
       "hostKeyChanged": "Host key changed",
       "unreachable": "Unreachable",
       "gitOnly": "Git only",
-      "unchecked": "Not checked"
+      "unchecked": "Not checked",
+      "readyChecked": "Ready · checked {{when}}"
     },
     "badges": {
       "production": "Production"
     },
     "row": {
-      "via": "via {{jump}}"
+      "via": "via {{jump}}",
+      "sharedPassword": "Password shared with {{names}}",
+      "sharedKey": "Key shared with {{names}}",
+      "noLogin": "No sign-in yet"
     },
     "fix": {
       "newKeyDesc": "First connection to {{alias}}: its host key is not in <code>known_hosts</code> yet. Check that it matches the server.",
       "trust": "Trust",
       "notNow": "Not now",
-      "signInWith": "Sign in with…",
       "checkAgain": "Check again",
       "signinNeedsPassword": "{{alias}} did not accept the keys from your SSH setup and asks for a password.",
       "signinTooManyFailures": "{{alias}} closed the connection after too many key attempts from your SSH setup.",
       "signinConfigFailed": "{{alias}} did not accept the sign-in from your SSH setup.",
       "signinNoCredential": "{{alias}} has no saved credential to sign in with yet.",
-      "signinCredentialFailed": "{{alias}} rejected the saved credential.",
+      "signinCredentialFailed": "The server didn't accept this password; it may have been changed on the server.",
       "changedTitle": "Host key changed, connection stopped",
       "changedBody": "Expected <code1>{{expected}}</code1>, got <code2>{{received}}</code2>. Normal after a reinstall; if the server was not reinstalled, do not trust it.",
       "trustNewKey": "Trust new key",
-      "copyBoth": "Copy both"
-    },
-    "signIn": {
-      "menuTitle": "Sign in to {{alias}} with",
-      "sshConfig": "SSH config",
-      "failedJustNow": "Failed just now",
-      "chooseCredential": "Choose a credential",
-      "newPassword": "New password…",
-      "newKey": "New key…",
-      "shortPassword": "Password",
-      "shortKey": "Key",
-      "shortAgent": "SSH agent"
-    },
-    "quickCred": {
-      "passwordTitle": "Sign in to {{alias}} with a password",
-      "keyTitle": "Sign in to {{alias}} with a key",
-      "subtitleConfig": "{{address}} · from your SSH config",
-      "name": "Name",
-      "user": "User",
-      "password": "Password",
-      "saveAndCheck": "Save and check",
-      "retryBindAndCheck": "Retry binding",
-      "updateAndBind": "Update and bind",
-      "saveFailedTitle": "Couldn’t save credential",
-      "updateFailedTitle": "Couldn’t update saved credential “{{name}}”",
-      "bindFailedTitle": "Credential “{{name}}” was saved, but couldn’t be bound to this server",
-      "savedReuseNote": "Credential “{{name}}” is already saved. Retrying will bind it without creating a duplicate.",
-      "savedUpdateNote": "Credential “{{name}}” is already saved. Submitting will update it in place and retry binding.",
-      "keepMacKeychain": "Kept in the macOS Keychain on this Mac. Agents never see it.",
-      "keepKeychain": "Kept in this computer’s keychain. Agents never see it.",
-      "keepFile": "Kept in a private 0600 file in Kettu’s data folder. Agents never see it."
+      "copyBoth": "Copy both",
+      "changePassword": "Change password…",
+      "changeSignIn": "Change sign-in…"
     },
     "edit": {
-      "title": "Edit {{alias}}",
-      "checkedAgo": "checked {{ago}}",
-      "signInWith": "Sign in with",
-      "signInConfigHint": "Your SSH config picks the key, agent and jump host, as in Terminal.",
-      "signInOverrideHint": "Kettu signs in with this saved credential instead of your SSH config.",
-      "signInCredentialHint": "Kettu signs in with this saved credential.",
-      "signInUnboundHint": "Choose a saved credential, or add a new password or key.",
-      "address": "Address",
-      "inFile": "in {{path}}",
-      "openConfig": "Open config",
-      "addressConfigHint": "Comes from your SSH config; change it there.",
-      "groupPlaceholder": "e.g. Cloud",
-      "note": "Note",
-      "production": "Production",
-      "productionHint": "Agents ask before every command, even read-only ones.",
-      "hostKey": "Host key",
       "hostKeyUnchecked": "Not checked yet.",
       "trustedInKnownHosts": "Trusted in {{path}}.",
       "trustedInKettuKnownHosts": "Trusted in Kettu’s known hosts.",
       "trustedInKettu": "Pinned in Kettu."
-    },
-    "add": {
-      "title": "Add servers",
-      "descConfig": "Kettu signs in to these the way <code>ssh</code> does in Terminal with nothing to set up; each server is checked after it is added.",
-      "descManual": "Enter a server by hand. Kettu checks it after it is added.",
-      "descCsv": "Paste one server per line. Kettu checks each one after it is added.",
-      "tabs": {
-        "sshConfig": "SSH config",
-        "manual": "Enter manually",
-        "csv": "Paste a list"
-      },
-      "selectedOf": "{{selected}} of {{total}} selected",
-      "tagAdded": "Added",
-      "markProduction": "Mark as production",
-      "footNote": "Each server is checked after it is added.",
-      "submitCount_one": "Add {{count}} server",
-      "submitCount_other": "Add {{count}} servers",
-      "submitOne": "Add server",
-      "submitNone": "Add servers"
     },
     "time": {
       "justNow": "just now",
@@ -4944,67 +5129,6 @@
       "hoursAgo": "{{count}} hr ago",
       "daysAgo_one": "{{count}} day ago",
       "daysAgo_other": "{{count}} days ago"
-    },
-    "credentials": {
-      "name": "Credentials",
-      "description": "Passwords and keys for servers your SSH setup cannot sign in to.",
-      "keywords": "ssh key pem password keychain credential 1password agent ssh-agent",
-      "title": "Credentials",
-      "subtitle": "Passwords and keys for servers your SSH setup cannot sign in to. Kept in the OS keychain (or a 0600 local file on headless daemons).",
-      "add": "Add credential",
-      "addTitle": "Add SSH credential",
-      "editTitle": "Rotate or edit credential",
-      "dialogDesc": "Managed secrets are write-only and stored outside ~/.ssh. SSH agent credentials delegate signing to the local agent without copying private keys.",
-      "nameLabel": "Name",
-      "types": {
-        "managed_key": "Private key",
-        "managed_password": "Password",
-        "key_file": "Key file",
-        "ssh_agent": "SSH agent"
-      },
-      "agentProviderLabel": "Agent source",
-      "agentProviders": {
-        "1password": "1Password",
-        "system": "System agent",
-        "custom": "Custom path"
-      },
-      "agentDefaultEndpoint": "Default 1Password endpoint",
-      "agentHint1Password": "Enable the SSH agent in 1Password on the host that connects to your servers. Kettu uses the platform default endpoint automatically (macOS, Linux, or Windows).",
-      "agentHintSystem": "Uses the SSH_AUTH_SOCK environment variable on the host making the connection (or \\\\.\\pipe\\openssh-ssh-agent on Windows).",
-      "agentSocketPathLabel": "SSH agent socket path",
-      "agentSocketPathPlaceholder": "~/.1password/agent.sock",
-      "agentHintCustom": "Enter an absolute socket path, a ~/ path, or a Windows named pipe (for example from IdentityAgent in ~/.ssh/config).",
-      "agentPublicKeyLabel": "Pin public key or fingerprint (Optional)",
-      "agentPublicKeyPlaceholder": "ssh-ed25519 AAAA… or SHA256:…",
-      "agentPublicKeyHint": "Leave blank to try keys offered by the agent in order. Paste a public key or SHA256 fingerprint if your agent holds more than 6 keys to avoid MaxAuthTries failures.",
-      "pemLabel": "Private key (OpenSSH / PEM)",
-      "importFile": "Load from file",
-      "passphraseLabel": "Passphrase",
-      "passwordLabel": "Password",
-      "keyFilePathLabel": "Local key file path",
-      "optional": "Optional",
-      "keepExistingPlaceholder": "Leave blank to keep existing secret",
-      "clearPassphraseAction": "Clear saved passphrase",
-      "keepPassphraseAction": "Keep saved passphrase",
-      "passphraseWillClearPlaceholder": "Saved passphrase will be removed on save",
-      "localFileWarning": "Local key files remain readable on disk by processes running as your user. Import the key into Kettu for full isolation.",
-      "plainTextNote": "OS keychain encryption is unavailable on this host; secrets are stored in a 0600 file in Kettu’s data folder.",
-      "emptyTitle": "No shared credentials yet",
-      "emptyHint": "Add a private key, password, or SSH agent credential once, then assign it to any of your managed servers.",
-      "badgeKeychain": "Keychain isolated",
-      "badgeFile0600": "0600 isolated file",
-      "badgeLocalFile": "Local file",
-      "badgeAgent1Password": "1Password",
-      "badgeAgentSystem": "System agent",
-      "badgeAgentCustom": "SSH agent",
-      "usedBy_one": "Used by {{count}} server",
-      "usedBy_other": "Used by {{count}} servers",
-      "passwordMasked": "Password · ••••••••",
-      "rotate": "Rotate",
-      "keyTooLarge": "Private key file exceeds 64 KB limit.",
-      "toastCreated": "Credential saved.",
-      "toastUpdated": "Credential updated.",
-      "toastDeleted": "Deleted credential “{{name}}”."
     },
     "audit": {
       "name": "Audit log",
@@ -5032,148 +5156,22 @@
       }
     },
     "actions": {
-      "addServers": "Add servers",
       "check": "Check",
-      "checkAll": "Check all",
-      "credentials": "Credentials",
-      "manageCredentials": "Manage credentials",
-      "auditLog": "Audit log",
-      "verifyUnverified_one": "Verify {{count}} unverified",
-      "verifyUnverified_other": "Verify {{count}} unverified",
-      "test": "Test & verify fingerprint",
       "edit": "Edit",
       "remove": "Remove",
-      "delete": "Delete",
       "copy": "Copy",
       "cancel": "Cancel",
-      "close": "Close",
-      "save": "Save",
-      "import": "Import",
-      "apply": "Apply",
-      "back": "Back"
+      "save": "Save"
     },
     "loading": "Loading managed SSH servers…",
-    "empty": {
-      "title": "No servers yet",
-      "description": "Add them from your SSH config, or enter one by hand."
-    },
-    "filter": {
-      "searchShort": "Search servers",
-      "searchPlaceholder": "Search alias, host, user, group, or note…",
-      "allGroups": "All groups",
-      "noMatches": "No servers match the current filters.",
-      "tier": {
-        "all": "All",
-        "standard": "Standard",
-        "production": "Production"
-      }
-    },
-    "bulk": {
-      "selectAll": "Select all visible servers",
-      "selected_one": "{{count}} server selected",
-      "selected_other": "{{count}} servers selected",
-      "addGroup": "Add group",
-      "addGroupTitle": "Add group to selected servers",
-      "markProd": "Mark Production",
-      "markStandard": "Mark Standard",
-      "bindCredential": "Bind credential",
-      "bindCredentialTitle": "Bind credential to selected servers",
-      "testSelected": "Test & verify"
-    },
-    "table": {
-      "server": "Server",
-      "statusAndActions": "Credential, fingerprint & actions",
-      "activeLease": "Leased",
-      "noCredential": "No credential",
-      "verified": "Verified",
-      "unverified": "Verify key"
-    },
-    "tier": {
-      "standard": "Standard",
-      "standardDesc": "Dev, test, or staging. Small batches (≤3) run directly under an exec lease in Auto; Full access runs everything directly.",
-      "production": "Production",
-      "productionDesc": "Requires explicit command approval with canary rollout support outside Full access mode."
-    },
-    "fields": {
-      "alias": "Alias",
-      "aliasPlaceholder": "A-Z/0-9 start; . _ - (max {{max}})",
-      "host": "Host / IP",
-      "port": "Port",
-      "username": "Username",
-      "group": "Group",
-      "groups": "Groups (comma-separated)",
-      "tier": "Environment tier",
-      "jumpHost": "Jump host (optional)",
-      "noJumpHost": "Direct connection",
-      "credential": "Credential",
-      "unboundCredential": "None (bind later)",
-      "note": "Purpose note",
-      "notePlaceholder": "e.g. nginx + node, deploys from CI"
-    },
-    "aliasError": {
-      "empty": "Enter a server alias. Start with an ASCII letter or digit and use only letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
-      "nonAscii": "Server alias supports ASCII characters only (letters, digits, \".\", \"_\", \"-\"; no spaces or non-ASCII text, max {{max}} characters).",
-      "whitespace": "Server alias cannot contain spaces. Start with an ASCII letter or digit and use only letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
-      "invalidChars": "Server alias contains unsupported characters. Use only ASCII letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
-      "invalidStart": "Server alias must start with an ASCII letter or digit (not \".\", \"_\", or \"-\").",
-      "tooLong": "Server alias cannot exceed {{max}} characters.",
-      "duplicate": "A server named “{{alias}}” already exists."
-    },
-    "validation": {
-      "invalidHost": "Enter a valid hostname or IP address (no spaces, slashes, or leading “-”).",
-      "invalidUsername": "Enter a valid SSH username (no spaces, “@”, or leading “-”).",
-      "invalidPort": "Port must be a whole number between 1 and 65535."
-    },
-    "dialog": {
-      "addTitle": "Add SSH servers",
-      "editTitle": "Edit SSH server",
-      "description": "Servers are saved locally on this host. Verify host fingerprints before agents can connect.",
-      "tabs": {
-        "ssh-config": "From ~/.ssh/config",
-        "manual": "Manual",
-        "csv": "Batch CSV"
-      },
-      "discovering": "Reading ~/.ssh/config…",
-      "discoverFailed": "Could not read ~/.ssh/config",
-      "discoverEmpty": "No hosts found in ~/.ssh/config. Switch to Enter manually or Paste a list to add servers.",
-      "alreadyAdded": "Already added",
-      "csvHelp": "One server per line: alias, user@host:port, group, tier (standard|production) — or just user@host:port",
-      "csvBindCredential": "Bind shared credential to imported rows",
-      "csvReady_one": "{{count}} server ready to add",
-      "csvReady_other": "{{count}} servers ready to add",
-      "autoProbe": "Test connection & verify host keys right after import"
-    },
     "fingerprint": {
-      "title": "Verify SSH host fingerprints",
-      "description": "Kettu pins each server’s host public key locally so agents cannot connect to unknown or spoofed hosts.",
-      "probing": "Connecting and fetching host keys…",
-      "probingHint": "This probes SSH handshakes directly without running any command.",
-      "mismatchTitle_one": "{{count}} host key changed — possible MITM or reprovision",
-      "mismatchTitle_other": "{{count}} host keys changed — possible MITM or reprovision",
-      "mismatchHint": "Changed keys are never selected automatically. Only replace if you intentionally reinstalled or rotated the host.",
-      "replaceKey": "Replace key…",
-      "replaceArmed": "Will replace",
       "expected": "Expected",
-      "received": "Received",
-      "newKeysTitle_one": "New host key discovered ({{count}})",
-      "newKeysTitle_other": "New host keys discovered ({{count}})",
-      "verifiedSummary_one": "{{count}} server verified and unchanged",
-      "verifiedSummary_other": "{{count}} servers verified and unchanged",
-      "failedSummary_one": "{{count}} server unreachable",
-      "failedSummary_other": "{{count}} servers unreachable",
-      "trustSelected_one": "Trust {{count}} fingerprint",
-      "trustSelected_other": "Trust {{count}} fingerprints"
+      "received": "Received"
     },
     "leases": {
       "groupTitle": "Agent access",
-      "title": "Active session leases",
-      "empty": "No active SSH session leases on this host.",
-      "levelRead": "Read-only",
-      "levelExec": "Read + Exec",
       "readOnly": "Read-only",
       "runCommands": "Run commands",
-      "expiresIn": "Expires in {{remaining}}",
-      "untilSessionEnds": "this session",
       "thisSession": "this session",
       "leftHoursMins": "{{hours}}h {{minutes}}m left",
       "leftHours": "{{hours}} hr left",
@@ -5191,21 +5189,218 @@
     },
     "toast": {
       "disabledDisconnected": "Managed SSH disabled; all active connections closed.",
-      "serverAdded": "SSH server added.",
-      "serverUpdated": "SSH server updated.",
-      "imported": "Imported {{count}} server(s) ({{skipped}} skipped).",
-      "trusted_one": "Trusted {{count}} host fingerprint.",
-      "trusted_other": "Trusted {{count}} host fingerprints.",
-      "bulkUpdated_one": "Updated {{count}} server.",
-      "bulkUpdated_other": "Updated {{count}} servers.",
-      "removed_one": "Removed {{count}} server.",
-      "removed_other": "Removed {{count}} servers.",
       "leaseRevoked": "SSH lease revoked and connections closed.",
       "allLeasesRevoked": "All SSH leases revoked and connections closed.",
       "forwardStopped": "SSH port forward disconnected.",
       "allForwardsStopped": "All SSH port forwards disconnected.",
       "forwardCopied": "Copied {{url}}",
-      "copiedBoth": "Copied both fingerprints."
+      "copiedBoth": "Copied both fingerprints.",
+      "added": "Added {{name}}. Ready to use",
+      "addedUnreachable": "Added {{name}}. It can't be reached yet",
+      "addedMany_one": "Added {{count}} server; checking it",
+      "addedMany_other": "Added {{count}} servers; checking them",
+      "deleted": "Deleted {{name}}",
+      "undo": "Undo"
+    },
+    "list": {
+      "title": "Servers",
+      "allReady_one": "{{count}} ready.",
+      "allReady_other": "All {{count}} ready.",
+      "readyPart_one": "{{count}} ready",
+      "readyPart_other": "{{count}} ready",
+      "attentionPart_one": "{{count}} needs you",
+      "attentionPart_other": "{{count}} need you",
+      "notChecked_one": "{{count}} not checked yet.",
+      "notChecked_other": "{{count}} not checked yet.",
+      "summary": "{{parts}}.",
+      "sep": ", ",
+      "checkAll": "Check all",
+      "checkingAll": "Checking…",
+      "add": "Add server",
+      "search": "Filter by name, address or group",
+      "clearSearch": "Clear",
+      "noMatches": "No server matches",
+      "emptyTitle": "No servers yet",
+      "emptyHint": "Add one and your agents can sign in and run commands. All it takes is an address, a user and a password.",
+      "configNote": "Servers added from SSH config ({{names}}) sign in the way <code>ssh</code> does in your terminal, with your keys, jump hosts and known_hosts. No password needed.",
+      "justAdded": "Just added",
+      "records": "Records",
+      "auditDesc": "What agents ran on each server. Kept on this computer for 30 days.",
+      "auditToday_one": "{{count}} today",
+      "auditToday_other": "{{count}} today"
+    },
+    "attention": {
+      "title_one": "{{count}} server needs you",
+      "title_other": "{{count}} servers need you",
+      "detail": "{{list}}. What to do is under each one.",
+      "signin_one": "{{count}} sign-in failed",
+      "signin_other": "{{count}} sign-ins failed",
+      "newKey_one": "{{count}} new host key",
+      "newKey_other": "{{count}} new host keys",
+      "unreachable_one": "{{count}} unreachable",
+      "unreachable_other": "{{count}} unreachable",
+      "changed_one": "{{count}} host key changed",
+      "changed_other": "{{count}} host keys changed",
+      "showOnly": "Show only these",
+      "showAll": "Show all"
+    },
+    "deleteConfirm": {
+      "title": "Delete {{name}}?",
+      "bodyOwn": "Agents won't be able to reach it. Its {{login}} is used only here and is deleted too; the server itself is untouched.",
+      "bodyShared": "Agents won't be able to reach it. {{other}} still uses this {{login}}, so it stays; the server itself is untouched.",
+      "bodyPlain": "Agents won't be able to reach it. The server itself is untouched.",
+      "password": "password",
+      "key": "key",
+      "delete": "Delete",
+      "deleteServer": "Delete server"
+    },
+    "addDialog": {
+      "title": "Add server",
+      "tabManual": "Enter manually",
+      "tabImport": "Import from SSH config · {{count}}",
+      "address": "Address",
+      "addressPlaceholder": "IP or domain",
+      "addressHint": "You can also paste root@1.2.3.4:2222 and it is split for you.",
+      "split": "Took the user and port from {{source}}.",
+      "invalidAddress": "That isn't an IP address or a domain.",
+      "port": "Port",
+      "portError": "The port is between 1 and 65535.",
+      "duplicate": "Already added as “{{name}}”.",
+      "showIt": "Show it",
+      "username": "User",
+      "signIn": "Sign in with",
+      "name": "Name",
+      "optional": "optional",
+      "namePlaceholder": "The address when left empty",
+      "nameHint": "Shown in the list. Any language works.",
+      "nameTaken": "There is already a server called “{{name}}”.",
+      "sameAs": "Same password as {{name}}",
+      "sameAsSub": "When {{name}} changes its password, this one follows",
+      "change": "Pick another",
+      "typeOwn": "Type one instead",
+      "pasteLink": "Add several: paste a list",
+      "connect": "Connect and add",
+      "connecting": "Connecting…",
+      "connectingFoot": "Connecting to {{host}}:{{port}}, waiting up to 10 seconds.",
+      "saving": "Signed in. Saving…",
+      "back": "Go back",
+      "firstTitle": "First time connecting to this server",
+      "firstBody": "Connected, not signed in yet. It isn't in your known_hosts, so check it's yours: compare this fingerprint with the one your provider shows.",
+      "firstFoot": "The password is sent only after you confirm.",
+      "trust": "Trust and sign in",
+      "mismatchTitle": "The host key changed",
+      "mismatchBody": "Recorded: {{expected}}. Now: {{received}}. If the system was not reinstalled, someone may be in between, so it cannot be added.",
+      "wrongPassword": "Wrong password: the server refused {{user}}. Fix it and try again; nothing else needs retyping.",
+      "unreachableTitle": "Can't reach {{host}}:{{port}}",
+      "gitOnly": "This server only serves Git, so agents cannot run commands on it.",
+      "tryAgain": "Try again",
+      "addAnyway": "Add anyway"
+    },
+    "login": {
+      "method": "Sign in with",
+      "methodPassword": "Password",
+      "methodKey": "Key",
+      "methodAgent": "SSH agent",
+      "methodConfig": "SSH config",
+      "passwordPlaceholder": "{{user}}'s password",
+      "passwordPlaceholderAny": "Password",
+      "passwordHint": "Kept in this computer's keychain. Agents never see it.",
+      "passwordHintRemote": "Kept on that computer. Agents never see it.",
+      "show": "Show",
+      "hide": "Hide",
+      "useSaved": "Use a saved one",
+      "savedMenuTitle": "Use the same password or key as another server",
+      "savedMenuFoot": "Changing it later changes it for every server that uses it.",
+      "usedBy": "Used by {{names}}",
+      "usedByNone": "No server uses it",
+      "andMore_one": " and {{count}} more",
+      "andMore_other": " and {{count}} more",
+      "deleteSaved": "Delete {{name}}",
+      "passwordOf": "{{name}}'s password",
+      "keyOf": "{{name}}'s key",
+      "agentOf": "{{name}}'s SSH agent",
+      "chooseFile": "Choose a file…",
+      "pasteKey": "Paste a private key…",
+      "lookingForKeys": "Looking in ~/.ssh…",
+      "noKeysFound": "No key found in ~/.ssh",
+      "noKeysHint": "Choose a key file or paste a private key.",
+      "keyHint": "The key file stays where it is; Kettu reads it when connecting.",
+      "passphrase": "Passphrase",
+      "passphraseHint": "This key has a passphrase. It is kept in the keychain.",
+      "agentSystem": "The system's ssh-agent",
+      "agentCustom": "Custom socket…",
+      "agentSocket": "Agent socket",
+      "agentCustomHint": "Enter the path of the agent socket.",
+      "agentLooking": "Asking the agent for its keys…",
+      "agentUnavailable": "Could not reach the agent. Check that it is running and unlocked.",
+      "agentEmpty": "The agent holds no key yet.",
+      "agentKeys_one": "The agent holds {{count}} key: {{names}}",
+      "agentKeys_other": "The agent holds {{count}} keys: {{names}}",
+      "configHint": "Signs in the way ssh does in your terminal, with your keys and config."
+    },
+    "more": {
+      "title": "More options",
+      "summary": "Jump host, group, production",
+      "jump": "Jump host",
+      "direct": "Direct",
+      "jumpHint": "Through another server on this list, up to {{count}} hops.",
+      "group": "Group",
+      "noGroup": "No group",
+      "newGroup": "New group…",
+      "newGroupPlaceholder": "Group name",
+      "production": "Production",
+      "productionHint": "Agents ask you before every command, read-only ones too."
+    },
+    "editDialog": {
+      "title": "Edit {{name}}",
+      "checked": "Checked {{when}}",
+      "openConfig": "Open config",
+      "configHint": "From Host {{alias}} in {{path}}. To change the address, user or port, edit the config file.",
+      "nameConfigHint": "Changes only the name shown here; connections still use the Host alias.",
+      "sharedPassword": "Same password as {{name}}",
+      "sharedKey": "Same key as {{name}}",
+      "sharedSub": "Changing it here changes it for {{name}} too",
+      "changePassword": "Change password…",
+      "useOwn": "Use its own",
+      "keepIt": "Keep it",
+      "newPassword": "New password",
+      "bothChange": "{{a}} and {{b}} both get the new password. Only this one?",
+      "passwordKeep": "Leave it empty to keep the current password.",
+      "saveAndCheck": "Save and check",
+      "hostKey": "Host key"
+    },
+    "passwordDialog": {
+      "title": "Change password: {{name}}",
+      "sub": "The server didn't accept the old password",
+      "sharedNote": "{{other}} changes too"
+    },
+    "importTab": {
+      "found": "Found {{total}} in ~/.ssh/config, {{selected}} selected",
+      "selectAll": "Select all",
+      "selectNone": "Select none",
+      "added": "Added",
+      "gitOnly": "Git only",
+      "group": "Put in group",
+      "production": "Mark as production",
+      "foot": "They sign in the way ssh does in your terminal, no password needed. Each is checked once added.",
+      "submit_one": "Import {{count}}",
+      "submit_other": "Import {{count}}"
+    },
+    "paste": {
+      "title": "Add several",
+      "back": "One at a time",
+      "hint": "One per line: name (optional), user@host:port. Port defaults to 22.",
+      "placeholder": "Tokyo VPS, root@198.51.100.24\nroot@203.0.113.42:2222",
+      "ready": "Ready",
+      "missing": "Line {{line}}: missing address",
+      "invalid": "Line {{line}}: can't read the address",
+      "duplicate": "Already added as “{{name}}”, skipped",
+      "howSignIn_one": "How this {{count}} signs in",
+      "howSignIn_other": "How these {{count}} sign in",
+      "foot": "Each is connected and checked on its row.",
+      "submit_one": "Connect and add {{count}}",
+      "submit_other": "Connect and add {{count}}",
+      "loginName": "Password of {{name}} and {{count}} more"
     }
   },
   "providers": {
@@ -6021,7 +6216,8 @@
       "general": "General",
       "sessions": "Sessions",
       "composer": "Composer",
-      "terminal": "Terminal"
+      "terminal": "Terminal",
+      "inApp": "In app"
     },
     "global": {
       "groupDescription": "Works from any app even while Kettu is in the background. Off by default.",
@@ -6127,7 +6323,12 @@
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
       "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut.",
       "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut."
-    }
+    },
+    "filterPlaceholder": "Filter shortcuts…",
+    "fixedHint": "Fixed shortcut, cannot be changed",
+    "noMatch": "No shortcuts match your filter.",
+    "sendKeyNote": "Send and New line follow your composer preference.",
+    "sendKeyLink": "Conversation › Composer"
   },
   "systemPermissions": {
     "on": "On",
@@ -6150,13 +6351,156 @@
   },
   "permissions": {
     "groups": {
-      "agents": "Agents"
+      "agents": "Agents",
+      "alwaysAllow": "Always allow"
+    },
+    "alwaysAllow": {
+      "none": "None",
+      "sites": {
+        "name": "Sites",
+        "description": "Websites agents can open without asking and remembered link destinations."
+      },
+      "devices": {
+        "name": "Simulators & devices",
+        "description": "Phones, simulators, and emulators agents can always control."
+      },
+      "apps": {
+        "name": "Apps",
+        "description": "Desktop apps agents can control without asking each time."
+      },
+      "artifacts": {
+        "name": "Artifact page permissions",
+        "description": "Artifact pages allowed to read project files or call agents."
+      },
+      "projectConfig": {
+        "name": "Project configuration",
+        "description": "Project folders authorized to load local settings, hooks, skills, and MCP servers."
+      }
     }
   },
   "storage": {
     "groups": {
       "sessions": "Sessions",
-      "space": "Storage space"
+      "space": "Storage space",
+      "import": "Import",
+      "usage": "Usage records"
+    },
+    "import": {
+      "description": "Bring projects, sessions, and Bots from other tools. Accounts and credentials are not migrated."
+    }
+  },
+  "migration": {
+    "keywords": "import migrate migration orca t3 code paseo worktree bot role soul offline zip cache",
+    "groups": {
+      "workbenches": "Migrate from other coding workbenches",
+      "offline": "Offline packages & standard folders",
+      "cliAndOther": "Local CLI sessions & other settings",
+      "cache": "On-demand migrator cache"
+    },
+    "detected": "Detected",
+    "notDetected": "Not detected",
+    "migrateButton": "Migrate…",
+    "chooseFolderButton": "Choose folder…",
+    "sources": {
+      "orca": {
+        "name": "Orca",
+        "description": "Projects, worktree history sessions, Bot personas (SOUL.md) and Markdown memories"
+      },
+      "t3": {
+        "name": "T3 Code",
+        "description": "Project list, ~/.t3/worktrees attribution and thread transcripts"
+      },
+      "paseo": {
+        "name": "Paseo",
+        "description": "Projects, workspaces and Agent session configs; pick a folder to scan manually"
+      }
+    },
+    "offline": {
+      "name": "Import standard migration folder or Bot export (.zip)",
+      "description": "Supports Kettu Bot export .zip, kettu-migration.json folders, or folders containing ROLE.md / SOUL.md.",
+      "chooseFileButton": "Choose file…",
+      "chooseArchiveItem": "Choose .zip or JSON file…",
+      "chooseFolderItem": "Choose migration or Bot folder…"
+    },
+    "cliSessions": {
+      "name": "Import local CLI sessions",
+      "description": "Discover and hot-resume history from Claude Code, Codex, OpenCode, ZCode and 16+ tools"
+    },
+    "otherSettings": {
+      "name": "MCP servers / Claude memories / Browser profiles",
+      "description": "Manage in their existing Settings sections without duplicating config",
+      "mcpServers": "MCP servers",
+      "claudeMemories": "Claude memories",
+      "browserProfiles": "Browser profiles"
+    },
+    "cache": {
+      "catalogName": "On-demand migrator cache",
+      "sha256Verified": "SHA-256 verified",
+      "cachedDescription": "Downloaded on demand and verified before execution. Automatically cleared after migration finishes.",
+      "emptyTitle": "No cached migrator",
+      "emptyDescription": "Downloaded on demand (~30 KB) when you start a migration and cleared automatically when finished.",
+      "clearButton": "Clear cache",
+      "clearedToast": "Migrator cache cleared"
+    },
+    "wizard": {
+      "offlineSource": "Offline package",
+      "offlineBadge": "Offline package",
+      "preparingTitle": "Preparing migration from {{tool}}",
+      "preparingSubtitle": "Fetching lightweight read-only script on demand. Kettu bundles zero third-party parsers.",
+      "stepDownload": "Downloading kettu-migrate.mjs…",
+      "stepDownloadDone": "Downloaded kettu-migrate.mjs v{{version}} ({{size}})",
+      "stepVerify": "Verifying SHA-256 checksum…",
+      "stepVerifyDone": "SHA-256 verified ({{hash}}…)",
+      "stepScan": "Running read-only scan of {{tool}} data in an isolated Node child process…",
+      "scanFailedTitle": "Migration scan failed",
+      "readOnlyFooterNote": "Read-only mode · source folders untouched",
+      "reviewTitle": "Migrate from {{tool}}",
+      "reviewSubtitle": "Read-only scan complete. Source folders, databases, and existing accounts remain untouched.",
+      "emptyTitle": "Nothing to migrate from {{tool}}",
+      "emptyDescription": "No projects, sessions, Bots, or init scripts were found in the selected directory.",
+      "willMigrateHeading": "Will migrate (switches choose what to bring)",
+      "autoDeduplicated": "Auto-deduplicated",
+      "projectsCount": "{{count}} projects",
+      "projectsAlreadyAdded": "({{count}} already in sidebar, will skip)",
+      "projectsDescWithWorktrees": "{{names}} (auto-detected & preserved {{worktrees}} external worktrees)",
+      "projectsToggleLabel": "Migrate projects",
+      "sessionsCount": "{{count}} sessions",
+      "sessionsNativePill": "{{count}} native resume",
+      "sessionsReplicaPill": "{{count}} seed replica",
+      "sessionsAlreadyImported": "({{count}} already imported, will skip)",
+      "sessionsDesc": "Preserves original working directories for resume; never added to Kettu auto-cleanup.",
+      "sessionsToggleLabel": "Migrate sessions",
+      "botsCount": "{{count}} Bots: {{names}}",
+      "botsRoutinesPausedPill": "{{count}} routines paused by default",
+      "botsDesc": "SOUL.md → ROLE.md · {{memories}} clean memories · {{skills}} skill hints · creates standalone Bots with no project access",
+      "botsToggleLabel": "Migrate Bots",
+      "reviewOrSkippedHeading": "Review or skipped",
+      "initScriptsCount": "{{count}} repo init scripts ({{files}})",
+      "offByDefaultPill": "Off by default",
+      "initScriptsDesc": "{{preview}} · Enabling only saves config; never runs commands during migration",
+      "initScriptsToggleLabel": "Save repo init scripts",
+      "skippedSensitiveSummary": "Automatically skipped {{count}} sensitive items: {{items}}.",
+      "autoClearFooter": "Migrator cache is cleared automatically when finished",
+      "autoClearFooterWithSize": "Migrator cache is cleared automatically when finished ({{size}})",
+      "confirmMigration": "Confirm migration",
+      "applyFailedTitle": "Migration failed",
+      "doneTitle": "Migration from {{tool}} complete",
+      "doneSubtitle": "All selected data was written idempotently into Kettu.",
+      "doneSubtitleCacheCleared": "All data was written idempotently into Kettu and the local migrator cache was cleared.",
+      "receiptProjects": "Projects added",
+      "receiptSessions": "Sessions imported",
+      "receiptSessionsDetail": "{{count}} ({{native}} native resume · {{replica}} seed replica)",
+      "receiptBots": "Standalone Bots created",
+      "receiptBotsPaused": "{{count}} (routines paused)",
+      "receiptInitScripts": "Repo init scripts saved",
+      "receiptInitScriptsValue": "{{count}} (saved only, not executed)",
+      "receiptSkipped": "Sensitive items skipped",
+      "receiptSkippedValue": "{{count}} (credentials & secret-flagged memories)",
+      "receiptCount": "{{count}}",
+      "partialErrorsTitle": "Some items could not be imported",
+      "sourceUntouchedFooter": "Original {{tool}} folder was not modified",
+      "viewSkipped": "View skipped items",
+      "hideSkipped": "Hide skipped items"
     }
   },
   "bots": {
@@ -6257,5 +6601,15 @@
         "instructions": "You are a technical translator specializing in software engineering documentation, UI copy, and release notes.\n\nTranslate faithfully into natural, idiomatic target-language prose while preserving Markdown structure, code blocks, identifiers, and established technical terminology. When a term has multiple conventions, prefer clarity and consistency."
       }
     }
+  },
+  "botMcpTools": {
+    "group": "Bots' MCP tools",
+    "name": "MCP tools Bots may always use",
+    "description": "MCP tools a Bot calls without asking; revoke one and it asks again next time.",
+    "keywords": "bot mcp tool always allow revoke grant",
+    "empty": "No MCP tools are always allowed",
+    "emptyHint": "When you choose Always allow on a Bot's MCP tool call, it is listed here.",
+    "line": "Always allowed for {{name}}",
+    "revoke": "Revoke"
   }
 }

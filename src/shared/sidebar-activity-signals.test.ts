@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest'
+import { SIDEBAR_PAGES } from './settings'
 import {
+  aggregateActivitySessionsSignal,
   formatActivityBadgeCount,
+  isActivitySessionsMainView,
   resolveActivityPageSignal,
   resolveHiddenPagesBadge,
+  resolveLastViewedSessionTarget,
   resolveNewSessionBadge,
+  resolveSessionsButtonBadge,
+  resolveSessionsClickAction,
+  resolveSessionsTooltipState,
   resolveSettingsBadge,
+  type ActivityBotSignalView,
   type ActivityPageSignalsInput,
+  type ActivitySessionSignalSummary,
 } from './sidebar-activity-signals'
 
 const EMPTY_SIGNALS: ActivityPageSignalsInput = {
@@ -157,5 +166,372 @@ describe('sidebar-activity-signals', () => {
     expect(resolveNewSessionBadge(true)).toEqual({ kind: 'dot', tone: 'quiet' })
     expect(resolveSettingsBadge(false)).toBeNull()
     expect(resolveSettingsBadge(true)).toEqual({ kind: 'dot', tone: 'blue' })
+  })
+
+  it('keeps Sessions out of customizable SIDEBAR_PAGES', () => {
+    expect((SIDEBAR_PAGES as readonly string[]).includes('sessions')).toBe(false)
+  })
+
+  it('lights Sessions only on regular sessions and Bot conversations, never alongside a page or Settings', () => {
+    expect(isActivitySessionsMainView({ mainKind: 'session', settingsOpen: false })).toBe(true)
+    expect(isActivitySessionsMainView({ mainKind: 'bot', settingsOpen: false })).toBe(true)
+    expect(
+      isActivitySessionsMainView({
+        mainKind: 'bot-edit',
+        botEditHasBotId: true,
+        settingsOpen: false,
+      }),
+    ).toBe(true)
+
+    // Mutually exclusive with New session, Settings, routine runs, New Bot, and every page.
+    expect(
+      isActivitySessionsMainView({
+        mainKind: 'session',
+        isRoutineRunSession: true,
+        settingsOpen: false,
+      }),
+    ).toBe(false)
+    expect(isActivitySessionsMainView({ mainKind: 'session', settingsOpen: true })).toBe(false)
+    expect(isActivitySessionsMainView({ mainKind: 'bot', settingsOpen: true })).toBe(false)
+    expect(
+      isActivitySessionsMainView({
+        mainKind: 'bot-edit',
+        botEditHasBotId: false,
+        settingsOpen: false,
+      }),
+    ).toBe(false)
+    for (const kind of [
+      'new',
+      'launch',
+      'overview',
+      'artifacts',
+      'artifact',
+      'routines',
+      'routine',
+      'marketplace',
+      'usage',
+      'remote-desktop-hub',
+      'remote-desktop',
+      'task',
+      'workflow-editor',
+    ]) {
+      expect(isActivitySessionsMainView({ mainKind: kind, settingsOpen: false })).toBe(false)
+    }
+  })
+
+  it('resolves all 4 Sessions click cases plus fallback when no valid last session exists', () => {
+    const last = { kind: 'session' as const, sessionId: 's1', projectPath: '/repo' }
+    const lastBot = { kind: 'bot' as const, botId: 'bot-1' }
+
+    // 1. Main = page/New session, Panel = Open -> go back to last session, panel stays open
+    expect(
+      resolveSessionsClickAction({
+        mainIsSession: false,
+        panelCollapsed: false,
+        lastSession: last,
+      }),
+    ).toEqual({ kind: 'open-session', target: last, openPanel: false })
+
+    // 2. Main = page/New session, Panel = Collapsed -> open panel AND go back to last session
+    expect(
+      resolveSessionsClickAction({
+        mainIsSession: false,
+        panelCollapsed: true,
+        lastSession: lastBot,
+      }),
+    ).toEqual({ kind: 'open-session', target: lastBot, openPanel: true })
+
+    // 3. Main = session, Panel = Collapsed -> open panel
+    expect(
+      resolveSessionsClickAction({ mainIsSession: true, panelCollapsed: true, lastSession: last }),
+    ).toEqual({ kind: 'toggle-panel', openPanel: true })
+
+    // 4. Main = session, Panel = Open -> collapse panel
+    expect(
+      resolveSessionsClickAction({ mainIsSession: true, panelCollapsed: false, lastSession: last }),
+    ).toEqual({ kind: 'toggle-panel', openPanel: false })
+
+    // Fallback: no valid last session -> only open panel if collapsed; stay put if open
+    expect(
+      resolveSessionsClickAction({ mainIsSession: false, panelCollapsed: true, lastSession: null }),
+    ).toEqual({ kind: 'open-panel-only' })
+    expect(
+      resolveSessionsClickAction({
+        mainIsSession: false,
+        panelCollapsed: false,
+        lastSession: null,
+      }),
+    ).toEqual({ kind: 'noop' })
+  })
+
+  it('drops deleted, archived, archived-project, or routine last viewed sessions on validation', () => {
+    const sessionsById = {
+      live: {
+        id: 'live',
+        archivedAt: null,
+        origin: 'user' as const,
+        projectPath: '/repo',
+        title: 'Fix bug',
+        task: null,
+        bot: null,
+      },
+      archived: {
+        id: 'archived',
+        archivedAt: 1000,
+        origin: 'user' as const,
+        projectPath: '/repo',
+        title: 'Old chat',
+        task: null,
+        bot: null,
+      },
+      archivedProj: {
+        id: 'archivedProj',
+        archivedAt: null,
+        origin: 'user' as const,
+        projectPath: '/old-repo',
+        title: 'Hidden project chat',
+        task: null,
+        bot: null,
+      },
+      routineRun: {
+        id: 'routineRun',
+        archivedAt: null,
+        origin: 'routine' as const,
+        projectPath: '/repo',
+        title: 'Nightly',
+        task: null,
+        bot: null,
+      },
+      botMain: {
+        id: 'botMain',
+        archivedAt: null,
+        origin: 'bot_main' as const,
+        projectPath: '/bot',
+        title: 'Main',
+        task: null,
+        bot: { botId: 'b1', role: 'main' as const },
+      },
+    }
+    const botsById = { b1: { id: 'b1', name: 'GitHub Issue' } }
+    const sessionTitleOf = (s: { title?: string | null }) => s.title ?? 'Untitled'
+
+    expect(
+      resolveLastViewedSessionTarget({
+        target: { kind: 'session', sessionId: 'live', projectPath: '/repo' },
+        sessionsById,
+        botsById,
+        isSessionProjectArchived: (s) => s.projectPath === '/old-repo',
+        sessionTitleOf,
+      }),
+    ).toEqual({
+      target: { kind: 'session', sessionId: 'live', projectPath: '/repo' },
+      title: 'Fix bug',
+    })
+
+    expect(
+      resolveLastViewedSessionTarget({
+        target: { kind: 'bot', botId: 'b1' },
+        sessionsById,
+        botsById,
+        sessionTitleOf,
+      }),
+    ).toEqual({ target: { kind: 'bot', botId: 'b1' }, title: 'GitHub Issue' })
+
+    expect(
+      resolveLastViewedSessionTarget({
+        target: { kind: 'session', sessionId: 'botMain', projectPath: '/bot' },
+        sessionsById,
+        botsById,
+        sessionTitleOf,
+      }),
+    ).toEqual({ target: { kind: 'bot', botId: 'b1' }, title: 'GitHub Issue' })
+
+    // Deleted, archived, archived-project, routine run, or deleted Bot all fall back to null.
+    for (const target of [
+      null,
+      { kind: 'session' as const, sessionId: 'deleted', projectPath: '/repo' },
+      { kind: 'session' as const, sessionId: 'archived', projectPath: '/repo' },
+      { kind: 'session' as const, sessionId: 'archivedProj', projectPath: '/old-repo' },
+      { kind: 'session' as const, sessionId: 'routineRun', projectPath: '/repo' },
+      { kind: 'bot' as const, botId: 'deleted-bot' },
+    ]) {
+      expect(
+        resolveLastViewedSessionTarget({
+          target,
+          sessionsById,
+          botsById,
+          isSessionProjectArchived: (s) => s.projectPath === '/old-repo',
+          sessionTitleOf,
+        }),
+      ).toBeNull()
+    }
+  })
+
+  it('shows Sessions signal dot only while collapsed with priority: needs you > error > running > unread', () => {
+    const allActive = { waitingCount: 2, hasError: true, hasRunning: true, hasUnread: true }
+    // Hidden while panel is open.
+    expect(resolveSessionsButtonBadge(allActive, { collapsed: false })).toBeNull()
+    // Priority order while collapsed (dots only, never numeric count pills).
+    expect(resolveSessionsButtonBadge(allActive, { collapsed: true })).toEqual({
+      kind: 'dot',
+      tone: 'fox',
+    })
+    expect(
+      resolveSessionsButtonBadge(
+        { waitingCount: 0, hasError: true, hasRunning: true, hasUnread: true },
+        { collapsed: true },
+      ),
+    ).toEqual({ kind: 'dot', tone: 'danger' })
+    expect(
+      resolveSessionsButtonBadge(
+        { waitingCount: 0, hasError: false, hasRunning: true, hasUnread: true },
+        { collapsed: true },
+      ),
+    ).toEqual({ kind: 'running' })
+    expect(
+      resolveSessionsButtonBadge(
+        { waitingCount: 0, hasError: false, hasRunning: false, hasUnread: true },
+        { collapsed: true },
+      ),
+    ).toEqual({ kind: 'dot', tone: 'blue' })
+    expect(
+      resolveSessionsButtonBadge(
+        { waitingCount: 0, hasError: false, hasRunning: false, hasUnread: false },
+        { collapsed: true },
+      ),
+    ).toBeNull()
+  })
+
+  it('aggregates Sessions signals across sessions and Bots without double-counting or leaking archived/routine state', () => {
+    const makeSession = (
+      overrides: Partial<ActivitySessionSignalSummary> & { id: string },
+    ): ActivitySessionSignalSummary => ({
+      archivedAt: null,
+      origin: 'user',
+      status: 'ready',
+      phase: null,
+      attention: 'none',
+      permissionCount: 0,
+      directPermissionCount: 0,
+      stillRunning: null,
+      workPending: undefined,
+      projectPath: '/repo',
+      bot: null,
+      ...overrides,
+    })
+    const makeBot = (
+      overrides: Partial<ActivityBotSignalView> & { id: string },
+    ): ActivityBotSignalView => ({
+      paused: false,
+      status: 'idle',
+      needsYouCount: 0,
+      activeCount: 0,
+      unread: false,
+      chats: [],
+      createdAt: 0,
+      defaultChatId: null,
+      mainSessionId: null,
+      ...overrides,
+    })
+
+    // Archived sessions, routine runs, and excluded hosts/projects are ignored.
+    expect(
+      aggregateActivitySessionsSignal({
+        sessions: [
+          makeSession({ id: 'arch', archivedAt: 10, permissionCount: 3, attention: 'error' }),
+          makeSession({ id: 'rout', origin: 'routine', permissionCount: 2, status: 'running' }),
+          makeSession({ id: 'away', projectPath: '/away', permissionCount: 4, status: 'failed' }),
+        ],
+        bots: [],
+        isSessionExcluded: (s) => s.projectPath === '/away',
+      }),
+    ).toEqual({ waitingCount: 0, hasError: false, hasRunning: false, hasUnread: false })
+
+    // Bot needsYouCount does not double-count with its bot_main / bot_work sessions.
+    expect(
+      aggregateActivitySessionsSignal({
+        sessions: [
+          makeSession({
+            id: 'bm1',
+            origin: 'bot_main',
+            permissionCount: 1,
+            attention: 'unread',
+            bot: { botId: 'b1', role: 'main' },
+          }),
+          makeSession({
+            id: 'bw1',
+            origin: 'bot_work',
+            directPermissionCount: 1,
+            bot: { botId: 'b1', role: 'work' },
+          }),
+          makeSession({ id: 'u1', attention: 'unread' }),
+        ],
+        bots: [makeBot({ id: 'b1', needsYouCount: 1, status: 'needs_you' })],
+      }),
+    ).toEqual({ waitingCount: 1, hasError: false, hasRunning: false, hasUnread: true })
+
+    // Regular session + Bot errors, running, and unread all surface cleanly.
+    expect(
+      aggregateActivitySessionsSignal({
+        sessions: [makeSession({ id: 's-err', status: 'failed' })],
+        bots: [makeBot({ id: 'b2', status: 'running', activeCount: 1, unread: true })],
+      }),
+    ).toEqual({ waitingCount: 0, hasError: true, hasRunning: true, hasUnread: true })
+  })
+
+  it('resolves Sessions tooltip variants across collapsed, waiting, elsewhere, and fallback states', () => {
+    expect(
+      resolveSessionsTooltipState({
+        isLit: false,
+        panelCollapsed: true,
+        waitingCount: 2,
+        lastSessionTitle: 'GitHub Issue',
+      }),
+    ).toEqual({ kind: 'waiting', count: 2 })
+
+    expect(
+      resolveSessionsTooltipState({
+        isLit: false,
+        panelCollapsed: false,
+        waitingCount: 0,
+        lastSessionTitle: 'GitHub Issue',
+      }),
+    ).toEqual({ kind: 'back-to', title: 'GitHub Issue' })
+
+    expect(
+      resolveSessionsTooltipState({
+        isLit: true,
+        panelCollapsed: false,
+        waitingCount: 0,
+        lastSessionTitle: 'GitHub Issue',
+      }),
+    ).toEqual({ kind: 'hide-list' })
+
+    expect(
+      resolveSessionsTooltipState({
+        isLit: true,
+        panelCollapsed: true,
+        waitingCount: 0,
+        lastSessionTitle: 'GitHub Issue',
+      }),
+    ).toEqual({ kind: 'show-list' })
+
+    expect(
+      resolveSessionsTooltipState({
+        isLit: false,
+        panelCollapsed: true,
+        waitingCount: 0,
+        lastSessionTitle: null,
+      }),
+    ).toEqual({ kind: 'show-list' })
+
+    expect(
+      resolveSessionsTooltipState({
+        isLit: false,
+        panelCollapsed: false,
+        waitingCount: 0,
+        lastSessionTitle: null,
+      }),
+    ).toEqual({ kind: 'label-only' })
   })
 })

@@ -64,6 +64,7 @@ import {
 } from './failed-turn'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
+import { WorkflowApprovedNotice } from './workflow-approved-notice'
 import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
 import { ChannelSource } from './channel-source'
@@ -474,6 +475,17 @@ export const NoticeEntry = memo(function NoticeEntry({
         entryId={entryId}
         title={entry.title}
         description={entry.description}
+        className={animation}
+      />
+    )
+  }
+  if (entry.cause === 'workflow_approved' && entry.workflow) {
+    return (
+      <WorkflowApprovedNotice
+        sessionId={sessionId}
+        title={entry.title}
+        description={entry.description}
+        workflow={entry.workflow}
         className={animation}
       />
     )

@@ -118,6 +118,8 @@ const PARTIAL = '.partial-'
 const RM_DIR = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
 const PENDING_REMOVAL_RETRY_MS = 5_000
 const PENDING_REMOVAL_MAX_ATTEMPTS = 6
+/** How long an uninstalled plugin's folder and secrets are kept so Undo can bring it back whole. */
+export const UNINSTALL_UNDO_MS = 10 * 60_000
 /** 触发 S6 安全门禁识别的原生二进制文件扩展名集合。 */
 const NATIVE_BINARY_EXTENSIONS = new Set([
   '.exe',
@@ -222,8 +224,13 @@ export interface PluginsDeps {
   scriptState?(pluginId: string): 'idle' | 'active' | 'disabled'
   /** The keys of a plugin's secrets that are set, from the key store; never their values. */
   secretsSet?(pluginId: string): string[]
-  /** A plugin was removed, so what it kept elsewhere goes: its secrets, storage, and active memory routing. */
-  removed?(pluginId: string): unknown
+  /**
+   * A plugin was removed, so what it kept elsewhere goes: its storage, active memory routing and,
+   * unless `keepSecrets` holds them for Undo, its secrets.
+   */
+  removed?(pluginId: string, options?: { keepSecrets?: boolean }): unknown
+  /** An uninstalled plugin's Undo ran out, so the secrets kept for it go. */
+  purged?(pluginId: string): unknown
   /** Returns memory layers currently routed to this plugin (for uninstall impact previews). */
   activeMemoryLayers?(pluginId: string): MemoryLayer[]
   /** A setting of a plugin was set, which its script is told of when it is loaded. */
@@ -500,6 +507,16 @@ export class PluginsService {
   private pendingRemovalTimer: ReturnType<typeof setTimeout> | null = null
   private pendingRemovalAttempts = 0
   private stopped = false
+  /** Uninstalled plugins Undo can still bring back, with their items as they were. */
+  private readonly trash = new Map<
+    string,
+    {
+      record: PluginRecord
+      skills: Map<string, MarketSkill>
+      servers: Map<string, MarketServer>
+      timer: ReturnType<typeof setTimeout> | null
+    }
+  >()
   private readonly now: () => number
   private readonly platform: Platform
 
@@ -1107,6 +1124,16 @@ export class PluginsService {
       }
       const id = pluginId(plan.source, this.platform)
       const file = await this.load()
+      // Installed again while its Undo waits: the kept folder is its folder again.
+      if (this.trash.has(id)) {
+        this.dropTrash(id)
+        if (file.pendingRemovals?.includes(id)) {
+          this.setPendingRemovals(
+            file,
+            file.pendingRemovals.filter((item) => item !== id),
+          )
+        }
+      }
       const before = file.plugins[id]
       const record = await this.put(id, plan.source, plan, before, false)
       this.plans.delete(token)
@@ -1117,15 +1144,20 @@ export class PluginsService {
     })
   }
 
-  /** Removes a plugin with every item it brought and its own folder. */
-  uninstall(id: string): Promise<void> {
-    return this.queued(() => this.uninstallLocked(id))
+  /**
+   * Uninstalls a plugin with every item it brought and its own folder. An undoable uninstall keeps its folder, data and secrets for
+   * `UNINSTALL_UNDO_MS`, so `restore` brings it back as it was; the folder is listed for removal,
+   * so a host that stops meanwhile removes it when it starts again.
+   */
+  uninstall(id: string, options?: { undoable?: boolean }): Promise<void> {
+    return this.queued(() => this.uninstallLocked(id, options?.undoable === true))
   }
 
   /** Runs uninstall under the serial queue lock for both direct uninstall and sync removal. */
-  private async uninstallLocked(id: string): Promise<void> {
+  private async uninstallLocked(id: string, undoable = false): Promise<void> {
     const record = await this.record(id)
     const file = await this.load()
+    const settings = undoable ? await this.deps.settings() : null
     await this.deps.editSettings({
       skills: { remove: record.kept.skills },
       servers: { remove: record.kept.servers },
@@ -1134,9 +1166,84 @@ export class PluginsService {
     // Remove the persisted record and stop/clean up the runtime before touching the folder on
     // disk so a file lock (such as EBUSY/EPERM on Windows) never leaves the plugin half-uninstalled.
     delete file.plugins[id]
+    if (settings) {
+      this.dropTrash(id)
+      const timer = setTimeout(() => void this.purge(id), UNINSTALL_UNDO_MS)
+      timer.unref?.()
+      this.trash.set(id, {
+        record,
+        skills: new Map(
+          settings.skills
+            .filter((item) => record.kept.skills.includes(item.id))
+            .map((item) => [item.id, item]),
+        ),
+        servers: new Map(
+          settings.servers
+            .filter((item) => record.kept.servers.includes(item.id))
+            .map((item) => [item.id, item]),
+        ),
+        timer,
+      })
+      if (!file.pendingRemovals?.includes(id)) {
+        this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), id])
+      }
+    }
     this.save()
-    await this.deps.removed?.(id)
-    await this.removePluginFolderLocked(id, file)
+    await this.deps.removed?.(id, { keepSecrets: settings !== null })
+    if (!settings) await this.removePluginFolderLocked(id, file)
+  }
+
+  /** Whether an uninstalled plugin can still be brought back. */
+  restorable(id: string): boolean {
+    return this.trash.has(id)
+  }
+
+  /** Brings back a plugin uninstalled within `UNINSTALL_UNDO_MS`, its items as they were. */
+  restore(id: string): Promise<InstalledKettuPlugin> {
+    return this.queued(async () => {
+      const entry = this.trash.get(id)
+      if (!entry) throw new HostError('conflict', t('plugins.noRestore'))
+      const file = await this.load()
+      if (file.plugins[id]) throw new HostError('conflict', t('plugins.noRestore'))
+      const { record } = entry
+      const files = await readPackageFolder(this.packageDir(record))
+      const pkg = readPackage(files, this.deps.appVersion)
+      this.dropTrash(id)
+      file.plugins[id] = record
+      if (file.pendingRemovals?.includes(id)) {
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => item !== id),
+        )
+      }
+      await this.apply(record, pkg, record.dir, {
+        skills: entry.skills,
+        servers: entry.servers,
+        wasOn: [...record.wasOn],
+        channelKinds: record.channelKinds,
+      })
+      this.save()
+      return this.installed(record)
+    })
+  }
+
+  private dropTrash(id: string): void {
+    const entry = this.trash.get(id)
+    if (!entry) return
+    if (entry.timer) clearTimeout(entry.timer)
+    this.trash.delete(id)
+  }
+
+  /** Undo ran out: the folder and the secrets kept for it go. */
+  private purge(id: string): Promise<void> {
+    return this.queued(async () => {
+      if (!this.trash.has(id)) return
+      this.dropTrash(id)
+      const file = await this.load()
+      if (file.plugins[id]) return
+      await this.removePluginFolderLocked(id, file)
+      await this.deps.purged?.(id)
+    })
   }
 
   /** Retries removing plugin or stale version folders whose deletion failed earlier. */
@@ -1154,8 +1261,14 @@ export class PluginsService {
         if (!target) continue
         if (target.kind === 'plugin') {
           if (file.plugins[target.id]) continue
+          // Kept for Undo: its own timer removes it.
+          if (this.trash.has(target.id)) {
+            remaining.push(entry)
+            continue
+          }
           try {
             await this.removeDir(this.folderOf(target.id))
+            await this.deps.purged?.(target.id)
           } catch (error) {
             this.deps.log(
               'warn',
@@ -1550,15 +1663,47 @@ export class PluginsService {
     })
   }
 
-  /** Stays on the version in place; the declined one is not offered again. */
+  /**
+   * Skips the version that waits: it is not offered again, but stays named on the plugin so the
+   * user can restore it; a newer version is offered as usual.
+   */
   declineUpdate(id: string): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       const pending = record.held ?? record.availableUpdate
       if (!pending) throw new HostError('conflict', t('plugins.noUpdate'))
       record.declined = pending.revision
+      record.skippedUpdate = {
+        version: pending.version,
+        revision: pending.revision,
+        held: record.held,
+        skippedAt: this.now(),
+      }
       record.held = null
       record.availableUpdate = null
+      this.save()
+      return this.installed(record)
+    })
+  }
+
+  /** Offers a skipped version again, as it waited before it was skipped. */
+  restoreUpdate(id: string): Promise<InstalledKettuPlugin> {
+    return this.queued(async () => {
+      const record = await this.record(id)
+      const skipped = record.skippedUpdate
+      if (!skipped) throw new HostError('conflict', t('plugins.noUpdate'))
+      if (record.declined === skipped.revision) record.declined = null
+      record.skippedUpdate = null
+      if (!record.held && !record.availableUpdate && skipped.revision !== record.revision) {
+        if (skipped.held) record.held = skipped.held
+        else {
+          record.availableUpdate = {
+            version: skipped.version,
+            revision: skipped.revision,
+            foundAt: this.now(),
+          }
+        }
+      }
       this.save()
       return this.installed(record)
     })
@@ -1614,6 +1759,8 @@ export class PluginsService {
       return
     }
     if (!agreed && fetched.revision === record.declined) return
+    // A newer version than the one skipped is offered as usual, and the skip is done with.
+    if (record.skippedUpdate?.revision !== fetched.revision) record.skippedUpdate = null
     const beforeDigests = await this.baselineAccessDigests(record)
     const afterDigests = computePackageAccessDigests(fetched.pkg)
     const added = addedAccess(record.contents, fetched.pkg.contents, {
@@ -1783,6 +1930,7 @@ export class PluginsService {
     record.held = null
     record.availableUpdate = null
     record.declined = null
+    record.skippedUpdate = null
     if (before) this.touch(record)
     else record.updatedAt = this.now()
     file.plugins[id] = record
@@ -2087,6 +2235,7 @@ export class PluginsService {
         : null,
       held: record.held,
       availableUpdate: record.availableUpdate ?? null,
+      skippedUpdate: record.skippedUpdate ?? null,
       updateError: record.updateError,
       skipped: record.skipped.map((item) => ({ ...item })),
       values: Object.fromEntries(

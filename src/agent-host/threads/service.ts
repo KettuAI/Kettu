@@ -252,8 +252,12 @@ function runPlain(
       return db.history(request.sessionId, request.before, request.limit, request.cutAt)
     case 'write': {
       const before = indexer?.markBefore(request.sessionId) ?? null
-      db.write(request.sessionId, request.change)
-      indexer?.written(request.sessionId, request.change, before)
+      const normalized = db.writeNormalized(request.sessionId, request.change)
+      indexer?.written(
+        request.sessionId,
+        normalized ? { ...request.change, entries: normalized } : request.change,
+        before,
+      )
       return null
     }
     case 'remove':

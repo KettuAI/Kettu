@@ -34,6 +34,8 @@ function Alert({
   return (
     <div
       data-slot="alert"
+      data-kettu-slot="callout"
+      data-variant={variant ?? 'default'}
       role="alert"
       className={cn(alertVariants({ variant }), className)}
       {...props}

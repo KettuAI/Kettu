@@ -1042,3 +1042,213 @@ describe('hook lifecycle events (#7029)', () => {
     expect(hookEntries[2]!.title).toBe(`Hook failed (PreToolUse): ${fullPsCommand}`)
   })
 })
+
+describe('missing or null message IDs from third-party models (#8539)', () => {
+  it('assigns valid non-null entry IDs when assistant message.id is null, empty, or omitted', () => {
+    const { thread, entries } = run([
+      {
+        type: 'assistant',
+        uuid: 'uuid-turn-1',
+        message: {
+          id: null,
+          model: 'custom-third-party-model',
+          content: [
+            { type: 'thinking', thinking: 'Checking the request' },
+            { type: 'text', text: 'First answer' },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: null,
+        message: {
+          id: null,
+          model: 'custom-third-party-model',
+          content: [
+            { type: 'thinking', thinking: 'Second step' },
+            { type: 'text', text: 'Second answer' },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        message: {
+          id: '',
+          model: 'custom-third-party-model',
+          content: [{ type: 'text', text: 'Third answer' }],
+        },
+      },
+    ])
+
+    expect(entries).toHaveLength(5)
+    for (const entry of entries) {
+      expect(typeof entry.id).toBe('string')
+      expect(entry.id.length).toBeGreaterThan(0)
+    }
+    expect(thread.order.every((id) => typeof id === 'string' && id.length > 0)).toBe(true)
+    expect(entries[0]).toMatchObject({
+      kind: 'thought',
+      id: 'm:uuid-turn-1',
+      markdown: 'Checking the request',
+    })
+    expect(entries[1]).toMatchObject({
+      kind: 'agent',
+      id: 'm:uuid-turn-1#agent',
+      markdown: 'First answer',
+    })
+    expect(entries[2]).toMatchObject({ kind: 'thought', id: 'e:1', markdown: 'Second step' })
+    expect(entries[3]).toMatchObject({ kind: 'agent', id: 'e:2', markdown: 'Second answer' })
+    expect(entries[4]).toMatchObject({ kind: 'agent', id: 'e:3', markdown: 'Third answer' })
+  })
+
+  it('streams and deduplicates anonymous messages without leaking a prior turn id', () => {
+    const { entries } = run([
+      {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'msg-named-1', model: 'custom-model' } },
+      },
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: 'Turn 1 reply' },
+        },
+      },
+      { type: 'stream_event', event: { type: 'content_block_stop', index: 0 } },
+      { type: 'stream_event', event: { type: 'message_stop' } },
+      {
+        type: 'assistant',
+        uuid: 'u-named-1',
+        message: {
+          id: 'msg-named-1',
+          model: 'custom-model',
+          content: [{ type: 'text', text: 'Turn 1 reply' }],
+        },
+      },
+      // Turn 2 arrives from a third-party proxy with message.id = null.
+      {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: null, model: 'custom-model' } },
+      },
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'Working ' },
+        },
+      },
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'through it' },
+        },
+      },
+      { type: 'stream_event', event: { type: 'content_block_stop', index: 0 } },
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'text_delta', text: 'Turn 2 ' },
+        },
+      },
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'text_delta', text: 'reply' },
+        },
+      },
+      { type: 'stream_event', event: { type: 'content_block_stop', index: 1 } },
+      { type: 'stream_event', event: { type: 'message_stop' } },
+      {
+        type: 'assistant',
+        uuid: 'u-anon-2',
+        message: {
+          id: null,
+          model: 'custom-model',
+          content: [
+            { type: 'thinking', thinking: 'Working through it' },
+            { type: 'text', text: 'Turn 2 reply' },
+          ],
+        },
+      },
+    ])
+
+    expect(entries).toMatchObject([
+      { kind: 'agent', id: 'm:msg-named-1', markdown: 'Turn 1 reply', streaming: false },
+      { kind: 'thought', id: 'e:1', markdown: 'Working through it', streaming: false },
+      { kind: 'agent', id: 'e:2', markdown: 'Turn 2 reply', streaming: false },
+    ])
+  })
+
+  it('replays stored assistant messages with null or missing message.id using valid IDs', () => {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'claude-code',
+        projectPath: os.tmpdir(),
+        acpSessionId: 'claude-1',
+        status: 'ready',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    const scope = newTurnScope()
+    let n = 0
+    const stored: StoredMessage[] = [
+      {
+        type: 'assistant',
+        uuid: 'replay-u1',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: { id: null, content: [{ type: 'text', text: 'Replayed with uuid' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: '',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: { id: null, content: [{ type: 'text', text: 'Replayed without ids' }] },
+      },
+    ]
+    for (const delivery of mapper.replay(stored)) {
+      const ctx: MapperContext = {
+        thread,
+        replaying: true,
+        cancelling: false,
+        scope,
+        now: 1_000,
+        nextId: () => `e:${++n}`,
+        sessionIdFor: () => null,
+      }
+      thread = applyPatches(thread, delivery.map(ctx).patches)
+    }
+
+    expect(threadEntries(thread)).toMatchObject([
+      { kind: 'agent', id: 'm:replay-u1', markdown: 'Replayed with uuid' },
+      { kind: 'agent', id: 'e:1', markdown: 'Replayed without ids' },
+    ])
+  })
+})

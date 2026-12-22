@@ -237,26 +237,4 @@ describe('locale catalogs and zh-CN CLDR plural rules (#8318)', () => {
     expect(tEn('usage:quota.failure.auth')).toBe('Sign-in expired; sign in again')
     expect(tZh('usage:quota.failure.auth')).toBe('登录已失效，请重新登录')
   })
-
-  it('resolves manual session settle keys cleanly in en and zh-CN (#3439)', () => {
-    const tEn = createTranslator('en', ['sidebar', 'host'])
-    const tZh = createTranslator('zh-CN', ['sidebar', 'host'])
-
-    expect(tEn('sidebar:row.settle')).toBe('Settle')
-    expect(tZh('sidebar:row.settle')).toBe('收尾')
-    expect(tEn('sidebar:row.unsettle')).toBe('Unsettle')
-    expect(tZh('sidebar:row.unsettle')).toBe('取消收尾')
-    expect(tEn('sidebar:row.settled', { title: 'Refactor' })).toBe('Settled “Refactor”')
-    expect(tZh('sidebar:row.settled', { title: '重构' })).toBe('已收尾「重构」')
-    expect(tEn('sidebar:list.settled', { count: 3 })).toBe('Settled 3')
-    expect(tZh('sidebar:list.settled', { count: 3 })).toBe('已收尾 3')
-    expect(tEn('sidebar:search.settledTag')).toBe('Settled')
-    expect(tZh('sidebar:search.settledTag')).toBe('已收尾')
-    expect(tEn('sidebar:card.settled')).toBe('Settled')
-    expect(tZh('sidebar:card.settled')).toBe('已收尾')
-    expect(tEn('host:session.cannotSettleWaiting')).toBe(
-      'Answer the pending approval before settling this session',
-    )
-    expect(tZh('host:session.cannotSettleWaiting')).toBe('请先处理待审批请求，再收尾这个会话')
-  })
 })

@@ -32,6 +32,7 @@ import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
+import type { DeviceSessionReport } from './remote/sessions'
 import type {
   DiscoveredHosts,
   DiscoveryRequestEvent,
@@ -423,10 +424,13 @@ export interface SettingsSnapshot {
 
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
-  { kind: 'read' } | { kind: 'change'; patch: SettingsPatch; plugins?: true }
+  | { kind: 'read' }
+  | { kind: 'change'; patch: SettingsPatch; plugins?: true }
+  | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */
-export type SettingsCallAnswer = { result: SettingsSnapshot } | { error: string }
+export type SettingsCallAnswer =
+  { result: SettingsSnapshot; addedAgentId?: AgentId } | { error: string }
 
 /** Summary of an installed theme returned by main/daemon to agent-host extension tools. */
 export interface HostThemeSummary {
@@ -1466,6 +1470,8 @@ export interface RemoteHostStatus {
   devices: PairedDevice[]
   /** The ids of the devices with a session open now. */
   online: string[]
+  /** Each connected device's session: its path, relay, round trip and standby. */
+  sessions?: DeviceSessionReport[]
   /**
    * Connections refused since the remote host started: at their first message, or by the limits
    * on direct connections' handshakes.

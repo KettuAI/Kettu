@@ -256,9 +256,142 @@ kettu update
     expect(parsed.markdown).toContain('kettu update')
   })
 
+  it('splits bilingual notes separated by --- plus Chinese intro and ## 更新内容', () => {
+    const notes = `Desktop, Web, and Daemon v0.1.90 Beta release summary.
+
+## What changed
+
+### Highlight
+**Saved multi-host workspaces**
+Group local and remote computers into saved workspaces.
+
+### New
+- **Sidebar** Saved multi-host workspaces: Switch named workspaces from the host switcher (#8362).
+
+### Improved
+- **Performance** Thinking blocks: Defer mounting long settled thinking blocks (#8321).
+
+### Fixed
+- **Agents** Fixed sub-session follow-up stalls (#8210).
+
+---
+
+桌面端、网页端与守护进程 v0.1.90 Beta 发布说明。
+
+## 更新内容
+
+### 本次重点
+**多主机工作区**
+可在设置中把多台主机编组为命名工作区。
+
+### 新功能
+- **侧边栏** 多主机工作区：通过顶部主机切换器随时切换（#8362）。
+
+### 改进
+- **性能** 思考块：长思考块改为展开时再挂载（#8321）。
+
+### 修复
+- **智能体** 修复子会话追问卡住（#8210）。
+`
+
+    const parsedZh = parseReleaseNotes(notes, 'zh-CN')
+    expect(parsedZh.mode).toBe('structured')
+    expect(parsedZh.bilingual).toBe(true)
+    expect(parsedZh.hasAreas).toBe(true)
+    expect(parsedZh.highlight).toEqual({
+      title: '多主机工作区',
+      line: '可在设置中把多台主机编组为命名工作区。',
+    })
+    expect(parsedZh.added).toHaveLength(1)
+    expect(parsedZh.added[0]).toMatchObject({ area: '侧边栏', lead: '多主机工作区' })
+    expect(parsedZh.improved).toHaveLength(1)
+    expect(parsedZh.fixed).toHaveLength(1)
+    expect(parsedZh.fixed[0]).toMatchObject({ area: '智能体', areaId: 'agents' })
+
+    const parsedEn = parseReleaseNotes(notes, 'en')
+    expect(parsedEn.mode).toBe('structured')
+    expect(parsedEn.bilingual).toBe(true)
+    expect(parsedEn.hasAreas).toBe(true)
+    expect(parsedEn.highlight).toEqual({
+      title: 'Saved multi-host workspaces',
+      line: 'Group local and remote computers into saved workspaces.',
+    })
+    expect(parsedEn.added).toHaveLength(1)
+    expect(parsedEn.added[0]).toMatchObject({
+      area: 'Sidebar',
+      lead: 'Saved multi-host workspaces',
+    })
+    expect(parsedEn.improved).toHaveLength(1)
+    expect(parsedEn.fixed).toHaveLength(1)
+    expect(parsedEn.markdown).not.toContain('桌面端')
+  })
+
+  it('splits bilingual notes when ## 更新内容 directly follows English or --- precedes Chinese subsections', () => {
+    const directHeading = `## What changed
+
+### New
+- **Settings** Direct toggle: Switch quickly (#2001).
+
+## 更新内容
+
+### 新功能
+- **设置** 直接开关：快速切换（#2001）。
+`
+    const zhDirect = parseReleaseNotes(directHeading, 'zh-CN')
+    const enDirect = parseReleaseNotes(directHeading, 'en')
+    expect(zhDirect.mode).toBe('structured')
+    expect(zhDirect.bilingual).toBe(true)
+    expect(zhDirect.added[0]).toMatchObject({ area: '设置', areaId: 'settings', lead: '直接开关' })
+    expect(enDirect.mode).toBe('structured')
+    expect(enDirect.bilingual).toBe(true)
+    expect(enDirect.added[0]).toMatchObject({
+      area: 'Settings',
+      areaId: 'settings',
+      lead: 'Direct toggle',
+    })
+
+    const hrOnly = `## What changed
+
+### New
+- **Remote** Faster relay: Cut reconnect delay (#2002).
+
+---
+
+中文发布导语。
+
+### 新功能
+- **远程** 更快中继：缩短重连耗时（#2002）。
+`
+    const zhHr = parseReleaseNotes(hrOnly, 'zh-CN')
+    const enHr = parseReleaseNotes(hrOnly, 'en')
+    expect(zhHr.mode).toBe('structured')
+    expect(zhHr.bilingual).toBe(true)
+    expect(zhHr.added[0]).toMatchObject({ area: '远程', areaId: 'remote', lead: '更快中继' })
+    expect(enHr.mode).toBe('structured')
+    expect(enHr.bilingual).toBe(true)
+    expect(enHr.added[0]).toMatchObject({ area: 'Remote', areaId: 'remote', lead: 'Faster relay' })
+  })
+
+  it('keeps single-language Chinese notes with ## 更新内容 non-bilingual and structured', () => {
+    const singleZh = `本版本修复了更新体验。
+
+## 更新内容
+
+### 修复
+- **更新** 修复检查更新时的缓存刷新（#2010）。
+`
+    const parsed = parseReleaseNotes(singleZh, 'zh-CN')
+    expect(parsed.mode).toBe('structured')
+    expect(parsed.bilingual).toBe(false)
+    expect(parsed.fixed).toHaveLength(1)
+    expect(parsed.fixed[0]).toMatchObject({ area: '更新', areaId: 'updates' })
+  })
+
   it('maps all seven Settings area names in English and Chinese and returns null for unknown areas', () => {
     expect(resolveReleaseAreaId('Model API')).toBe('model-api')
+    expect(resolveReleaseAreaId('Model providers')).toBe('model-api')
     expect(resolveReleaseAreaId('模型 API')).toBe('model-api')
+    expect(resolveReleaseAreaId('模型服务商')).toBe('model-api')
     expect(resolveReleaseAreaId('Agents')).toBe('agents')
     expect(resolveReleaseAreaId('智能体')).toBe('agents')
     expect(resolveReleaseAreaId('Settings')).toBe('settings')

@@ -1253,24 +1253,8 @@
     "undo": "Undo",
     "comments_one": "{{count}} comment · {{text}}",
     "comments_other": "{{count}} comments · {{text}}",
-    "more_one": "{{count}} more",
-    "more_other": "{{count}} more",
-    "header_one": "{{count}} queued",
-    "header_other": "{{count}} queued",
-    "headerNote": "Sent top to bottom after this turn",
-    "headerPaused": "Paused · resume to send them top to bottom",
-    "next": "Next",
-    "hide": "Hide",
-    "removeAll": "Remove all",
-    "removeAllAsk_one": "Remove {{count}} queued message?",
-    "removeAllAsk_other": "Remove all {{count}} queued messages?",
-    "removeAllNote": "This can't be undone",
-    "above_one": "{{count}} more above",
-    "above_other": "{{count}} more above",
-    "below_one": "{{count}} more below",
-    "below_other": "{{count}} more below",
-    "commentsTag_one": "{{count}} comment",
-    "commentsTag_other": "{{count}} comments"
+    "count_one": "{{count}} queued",
+    "count_other": "{{count}} queued"
   },
   "interSessionQueue": {
     "label": "Waiting tasks: {{count}}",
@@ -1670,14 +1654,9 @@
       "aiPrefParallel": "Allow parallel & cross-host steps",
       "libraryGroup": "My workflows",
       "libraryMeta": "My workflow · {{count}} steps",
-      "marketGroup": "Marketplace workflows",
-      "marketGroupHint": "Click to preview blueprint",
-      "marketAutoAddMeta": "Marketplace · {{handle}} · Auto-adds on start",
-      "marketSignedOut": "Sign in to your Kettu account to browse and pick Marketplace templates.",
-      "marketEmpty": "No more matching Marketplace workflow templates.",
-      "pickerSearch": "Search my workflows or Marketplace templates…",
+      "pickerSearch": "Search approved workflows",
       "pickerFooter": "Select any template to preview its execution blueprint",
-      "browseMarketplace": "Marketplace →",
+      "browseMarketplace": "Find in Marketplace",
       "editSchema": "Edit",
       "reviewBadge": "Review",
       "crossReviewBadge": "Cross-check",
@@ -1685,7 +1664,7 @@
       "autoNode": "Auto model",
       "nodeClickHint": "Click any agent step to pin a specific model or computer",
       "toolsLabel": "Tools",
-      "needsApprovalHint": "This workflow is pending approval or changed. Approve it to start.",
+      "needsApprovalHint": "This workflow isn’t approved, or a new version is waiting for approval. Review its flow on its page and approve it there.",
       "approveNow": "Approve",
       "approvedToast": "Approved \"{{name}}\"",
       "stepStrategyLabel": "Step \"{{step}}\" model:",
@@ -1699,8 +1678,6 @@
       "executionSettingsHint": "Optional overrides for this run — defaults work out of the box.",
       "autoTrayLabel": "Auto",
       "autoTrayHint": "Agents pick the best model for each step automatically. Click to adjust.",
-      "autoApproveNotice": "Approves automatically when started",
-      "autoInstallNotice": "Installs & approves automatically when started",
       "aiPlanTitle": "Plan a workflow in place",
       "aiPlanInputPlaceholder": "Describe the steps you want (e.g. brief input, collaborative design, parallel build & test, final review)…",
       "aiPlanButton": "Plan workflow",
@@ -1717,7 +1694,8 @@
         "input": "Input",
         "collab": "Collab",
         "review": "Review"
-      }
+      },
+      "approveOnPage": "Review and approve"
     }
   },
   "signIn": {
@@ -1953,7 +1931,10 @@
       "labelWith": "Jump to latest, {{state}}",
       "tooltipWith": "{{state}} · Jump to latest",
       "failed": "Stopped with an error"
-    }
+    },
+    "openWorkflow": "Open workflow",
+    "undoWorkflow": "Undo",
+    "workflowRemoved": "Removed from your library."
   },
   "routine": {
     "link": "Open the routine {{name}}",
@@ -2410,7 +2391,7 @@
       "modeAll": "All allowed models",
       "modePool": "Selected models",
       "modePoolCount": "Selected ({{count}})",
-      "allHint": "Auto may pick any model from agents allowed in Settings › Agents.",
+      "allHint": "Auto may pick any model from agents allowed in Settings › Workflows.",
       "removeCandidate": "Remove {{agent}} · {{model}}",
       "emptyWarning": "No models selected. Auto steps will pause until at least one candidate is added or you switch back to all allowed models.",
       "noneUsableWarning": "None of the selected candidates are currently usable. Enable an agent or allow Auto in Settings, or adjust this pool.",
@@ -2653,6 +2634,20 @@
     }
   },
   "marketPublish": {
+    "auto": {
+      "note": "Full access, done without asking",
+      "handle": "Publisher name set to @{{handle}}, which cannot be changed later",
+      "item": "Open the listing",
+      "page": "Open the publish page",
+      "published": "Open Publish"
+    },
+    "ready": {
+      "title": "Ready — take a look",
+      "version": "{{name}} {{version}} is ready — take a look",
+      "text": "The agent filled in the listing. Open its publish page to see it as everyone will, change what you like, and publish it from there.",
+      "old": "This card is from an older version of Kettu. Find it in Marketplace › Publish.",
+      "look": "Take a look"
+    },
     "kind": {
       "skill": "Skill",
       "plugin": "Plugin",
@@ -2663,6 +2658,7 @@
       "avatar-pack": "Bot avatar pack"
     },
     "visibility": {
+      "link": "Anyone with the link",
       "public": "Everyone",
       "private": "Only me",
       "unlisted": "Unlisted"

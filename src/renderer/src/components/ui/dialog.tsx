@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { MenuLook } from '@renderer/components/ui/menu-look'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { cn } from 'cn'
 
@@ -10,6 +11,7 @@ import {
   useProtectedContainer,
   useProtectedDialogState,
   useProtectedOverlayContainer,
+  type ProtectedDialogProps,
 } from '@renderer/components/ui/protected-surface'
 import { HostModalLayerContext, useHostModalContainer } from '@renderer/components/ui/top-layer'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
@@ -28,16 +30,13 @@ function Dialog({
   surface = 'confirm',
   activationKey,
   ...props
-}: DialogPrimitive.Root.Props & {
-  /** Whether mobile browser back navigation tracks and dismisses this dialog automatically. */
-  trackHistory?: boolean
-  /** Isolates this dialog in a theme-proof top-layer shadow root. */
-  protected?: boolean
-  /** Trust category reported on the isolated shadow host when protected. */
-  surface?: ProtectedSurfaceKind
-  /** Promotes the dialog to the top of its layer tier when a new request replaces an open one. */
-  activationKey?: string | number | null
-}) {
+}: DialogPrimitive.Root.Props &
+  ProtectedDialogProps & {
+    /** Whether mobile browser back navigation tracks and dismisses this dialog automatically. */
+    trackHistory?: boolean
+    /** Promotes the dialog to the top of its layer tier when a new request replaces an open one. */
+    activationKey?: string | number | null
+  }) {
   const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
   const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { modal: trackHistory })
   const state = React.useMemo(
@@ -176,7 +175,8 @@ function DialogContent({
         )}
         {...props}
       >
-        {children}
+        {/* A dialog opened from the sidebar keeps the app's own menu look. */}
+        <MenuLook value="default">{children}</MenuLook>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"

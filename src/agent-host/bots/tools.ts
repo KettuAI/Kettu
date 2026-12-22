@@ -1,10 +1,12 @@
 // Bot MCP tool group for Kettu's MCP service:
 // 1. list_bots, get_bot, read_bot_work, handoff_to_bot, and request_bot_target_access, which shows
 //    a card for a grant the Bot lacks. Dispatching goes through the unified session tools.
-// 2. Controlled self-management tools: create_bot, update_bot, delete_bot always show a mandatory
-//    bot_change confirmation card in every permission mode (including Full access), at most 1 at a time.
+// 2. Controlled self-management tools: create_bot, update_bot, delete_bot. In Full access and Auto
+//    they apply directly and leave a receipt line; below Auto they show a bot_change confirmation
+//    card (except the direct applies the deps allow), at most 1 at a time.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
@@ -131,7 +133,7 @@ export const BOT_AUTO_ALLOW_TOOLS = BOT_TOOL_NAMES.filter(
   (name) => !(BOT_GUARDED_TOOLS as readonly string[]).includes(name),
 )
 
-/** Tools that always show a mandatory confirmation card regardless of permission mode. */
+/** Tools backed by Kettu's own confirmation cards (passed directly in Full access and Auto). */
 export const BOT_ASKING_TOOLS = [
   REQUEST_BOT_TARGET_ACCESS,
   REGISTER_PROJECT,
@@ -253,9 +255,10 @@ export function isBotToolAllowedForRole(
 }
 
 const WAITS =
-  'This action ALWAYS waits for the user to approve an interactive confirmation card in this ' +
-  'session, even in Full access mode; nothing changes until they click confirm (declined or ' +
-  'unanswered for 10 minutes cancels it). Propose at most one Bot change at a time. If this ' +
+  'In Full access and Auto this applies at once and the thread keeps a receipt line. Otherwise ' +
+  'it may wait for the user to approve an interactive confirmation card in this session; ' +
+  'nothing changes until they click confirm (declined or unanswered for 10 minutes cancels ' +
+  'it). Propose at most one Bot change at a time. If this ' +
   'call returns saying the user has not answered yet, call it again with the same arguments to ' +
   'wait for the same card.'
 
@@ -467,8 +470,8 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes adding an existing unregistered local folder (such as a newly cloned or created ' +
       'repository) to Kettu sidebar projects and granting this Bot project-level access (or ' +
-      'inheriting its existing computer-level grant). ALWAYS waits for an explicit interactive ' +
-      'confirmation card from the user even in Full access mode — never auto-registers. Rejects ' +
+      'inheriting its existing computer-level grant). Applies at once in Full access and Auto; ' +
+      'otherwise waits for an interactive confirmation card from the user. Rejects ' +
       'system roots, home/secret directories, Kettu internal directories, and path traversal.',
     inputSchema: {
       type: 'object',
@@ -508,8 +511,8 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes removing one or more currently registered local projects from Kettu sidebar ' +
       'projects (and optionally removing matching standalone local project grants on this Bot). ' +
-      'ALWAYS waits for an explicit interactive confirmation card from the user even in Full ' +
-      'access mode or when Strict permissions is off — never auto-removes, and NEVER deletes ' +
+      'Applies at once in Full access and Auto, leaving a line in the thread; otherwise waits ' +
+      'for an interactive confirmation card from the user. It NEVER deletes ' +
       'local disk directories or existing session history. Pass either `path` (single project) ' +
       'or `paths` (batch list; the user can check or uncheck individual projects in the card).',
     inputSchema: {
@@ -874,11 +877,12 @@ export const BOT_TOOLS: Tool[] = [
       "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
       'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
       'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
-      'no-op updates with no effective changes are refused. In an owner-direct Bot main chat in ' +
-      'Full access mode, non-privilege self-updates (name, handle, description, avatar, roleMarkdown, ' +
-      'model, effort, tightening limits, or showWorkInProjects) apply immediately with an inline ' +
-      'receipt; changing grants, loosening limits, changing agent, updating another Bot, or calling ' +
-      `outside owner-direct Full access always waits for a confirmation card. ${WAITS}`,
+      'no-op updates with no effective changes are refused. In Full access and Auto every update ' +
+      'applies immediately with an inline receipt. Below Auto, interactive sessions apply it ' +
+      'directly too; elsewhere an owner-direct Bot main chat applies non-privilege self-updates ' +
+      '(name, handle, description, avatar, roleMarkdown, model, effort, tightening limits, or ' +
+      'showWorkInProjects) directly, and anything else waits for a confirmation card. ' +
+      `${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1138,9 +1142,8 @@ export interface BotToolsDeps {
    */
   canCreateBot?(sessionId: string): boolean
   /**
-   * True when `create_bot` must always show an interactive confirmation card in `sessionId`
-   * (child sub-sessions and derived sessions), even when Strict permissions is off or the
-   * session is in Full access mode.
+   * True when `create_bot` must show an interactive confirmation card in `sessionId` below Auto
+   * (child sub-sessions and derived sessions), even when Strict permissions is off.
    */
   mustConfirmCreateBot?(sessionId: string): boolean
   /**
@@ -1199,8 +1202,11 @@ export interface BotToolsDeps {
     waitMs: number,
   ): { entryId: string; answer: Promise<BotAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: BotChangeOutcome): void
-  /** True when `sessionId` is in Full access mode (bypasses all Bot confirmation cards). */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` bypasses every Bot confirmation card
+   * (Full access and Auto); `default` keeps the rules of the other deps.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /**
    * True when `sessionId` may create or update any Bot directly without a blocking confirmation
    * card (interactive user session or owner-direct `bot_main` when Strict permissions is off).
@@ -1724,6 +1730,11 @@ export class BotTools {
 
   constructor(private readonly deps: BotToolsDeps) {}
 
+  /** Whether Kettu's shared gate lets `action` through without a card in `sessionId`. */
+  private passes(sessionId: string, action: GateAction): boolean {
+    return this.deps.gate?.(sessionId, action) === 'allow'
+  }
+
   /**
    * The session's turn ended: resets per-turn `open_bot_chat` and `send_bot_channel_message`
    * quotas, keeps any pending target authorization card open for its own wait window, and reports
@@ -2241,7 +2252,7 @@ export class BotTools {
         : undefined)
 
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'bot.change') ||
       this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
     ) {
       const projectMode: BotHostProjectMode =
@@ -2351,8 +2362,8 @@ export class BotTools {
   }
 
   /**
-   * Proposes registering an existing local folder as a sidebar project via a mandatory user
-   * confirmation card. Never auto-approves or silently registers projects even in Full access mode.
+   * Proposes registering an existing local folder as a sidebar project: applied directly in Full
+   * access and Auto (or an owner-direct Bot main chat), otherwise through a confirmation card.
    */
   private async registerProject(
     caller: Caller,
@@ -2402,7 +2413,7 @@ export class BotTools {
     }
     const askedLevel = card.level ?? level ?? 'read'
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'project.register') ||
       this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
     ) {
       const applied = await this.deps.applyTargetAccessGrant({
@@ -2484,9 +2495,9 @@ export class BotTools {
   }
 
   /**
-   * Proposes removing one or more registered local sidebar projects via a mandatory user
-   * confirmation card. Never auto-approves even when Strict permissions is off or in Full access,
-   * and never deletes local disk files or existing session history.
+   * Proposes removing one or more registered local sidebar projects: applied directly in Full
+   * access and Auto with a line in the thread, otherwise through a confirmation card. Never
+   * deletes local disk files or existing session history.
    */
   private async unregisterProject(
     caller: Caller,
@@ -2556,7 +2567,7 @@ export class BotTools {
     }
 
     const { card, notRegistered } = inspected
-    if (this.deps.fullAccess?.(caller.sessionId)) {
+    if (this.passes(caller.sessionId, 'project.register')) {
       const targetPaths = card.availableProjects.map((p) => p.path)
       const applied = await this.deps.applyUnregisterProjects({
         botId,
@@ -3326,9 +3337,8 @@ export class BotTools {
     }
     const mustConfirmCreate = this.deps.mustConfirmCreateBot?.(caller.sessionId) === true
     if (
-      !mustConfirmCreate &&
-      (this.deps.fullAccess?.(caller.sessionId) ||
-        this.deps.canAutoApplyBotChange?.(caller.sessionId))
+      this.passes(caller.sessionId, 'bot.change') ||
+      (!mustConfirmCreate && this.deps.canAutoApplyBotChange?.(caller.sessionId))
     ) {
       const created = await this.deps.create(draft)
       this.deps.recordApplied?.(caller.sessionId, ask, {
@@ -3495,7 +3505,7 @@ export class BotTools {
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'bot.change') ||
       this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
       (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
         isNonPrivilegeSelfUpdate(callerBotId, existing, changes))
@@ -3539,7 +3549,7 @@ export class BotTools {
       sessions,
       ...(proposer ? { proposer } : {}),
     }
-    if (this.deps.fullAccess?.(caller.sessionId)) {
+    if (this.passes(caller.sessionId, 'bot.change')) {
       await this.deps.delete(existing.id)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',

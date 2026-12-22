@@ -419,18 +419,6 @@
     "cardSingleActionResolve": "去处理",
     "dialogConfirmTitle": "重启 {{host}} 上的 Kettu？"
   },
-  "extensions": {
-    "groupTitle": "市场扩展",
-    "viewInMarketplace": "在市场中查看",
-    "allUpToDate": "所有扩展均为最新版本",
-    "managedInMarketplace": "插件、技能、服务、工作流与主题统一在市场中管理。",
-    "updatesOnly_other": "有 {{count}} 项更新可用",
-    "reviewOnly_other": "有 {{count}} 项需要审核处理",
-    "reviewCount_other": "{{count}} 项待审核",
-    "updateCount_other": "{{count}} 项可更新",
-    "reviewAndUpdates": "{{review}} · {{updates}}",
-    "deferredOnly_other": "{{count}} 项更新将在断开连接后自动安装"
-  },
   "browserExtension": {
     "name": "浏览器扩展",
     "fullName": "Kettu 浏览器扩展",

@@ -4,9 +4,11 @@ import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
 import { processControl } from '../process-tree'
 import {
+  amountLimit,
   balance,
   number,
   object,
+  time,
   vendorSpawnSpec,
   type VendorSpawnFn,
   type VendorUsage,
@@ -27,16 +29,15 @@ export function parseKiloProfile(value: unknown): VendorUsage | null {
   const limits =
     total !== null && used !== null
       ? [
-          {
-            window: 'monthly',
-            label: 'Kilo Pass',
-            usedPercent: total + bonus > 0 ? Math.min(100, (used / (total + bonus)) * 100) : null,
-            resetsAt:
-              typeof pass?.nextBillingAt === 'string' ? Date.parse(pass.nextBillingAt) : null,
-            state: used >= total + bonus ? ('reached' as const) : ('ok' as const),
-            observedAt: Date.now(),
-            amount: { used, total: total + bonus, unit: 'USD' },
-          },
+          amountLimit(
+            'monthly',
+            'Kilo Pass',
+            used,
+            total + bonus,
+            'USD',
+            Date.now(),
+            time(pass?.nextBillingAt),
+          ),
         ]
       : []
   return { limits, balances }

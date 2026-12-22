@@ -488,6 +488,8 @@ export interface CommunityPagesLike {
   loading: boolean
   moreError: string | null
   at?: number
+  /** True when auto-buffering hit the page safety cap or a stalled cursor so pagination settles cleanly. */
+  capped?: boolean
 }
 
 export interface CommunityPaginationMeta {
@@ -495,6 +497,7 @@ export interface CommunityPaginationMeta {
   isOpen: boolean
   loaded: number
   hasMorePages: boolean
+  nextCursor: string | null
   loadingMore: boolean
   moreError: string | null
 }
@@ -509,12 +512,13 @@ export function communityPaginationMeta(
       isOpen: false,
       loaded: 0,
       hasMorePages: false,
+      nextCursor: null,
       loadingMore: false,
       moreError: null,
     }
   }
   const loaded = pages.items.length
-  const hasMorePages = pages.next !== null
+  const hasMorePages = pages.next !== null && !pages.capped
   const reported =
     typeof pages.total === 'number' && Number.isInteger(pages.total) && pages.total >= 0
       ? pages.total
@@ -525,8 +529,92 @@ export function communityPaginationMeta(
     isOpen: reported === null && hasMorePages,
     loaded,
     hasMorePages,
+    nextCursor: hasMorePages ? pages.next : null,
     loadingMore: pages.loading && hadFirstPage,
     moreError: pages.moreError,
+  }
+}
+
+export interface MarketPaginationCalcInput<T> {
+  rawPage: number
+  entries: readonly T[]
+  totalCount: number
+  totalIsOpen: boolean
+  hasMorePages: boolean
+  needsFullBuffer?: boolean
+  loadingMore: boolean
+  moreError: string | null
+  pageSize: number
+  localCount: number
+  loadedCommunityCount: number
+}
+
+export interface MarketPaginationCalcResult<T> {
+  page: number
+  totalPages: number
+  totalCount: number
+  maxNavigablePage: number
+  shown: readonly T[]
+  needsMore: boolean
+  neededCommunity: number
+  pageLoading: boolean
+  pendingSlots: number
+  rangeStart: number
+  rangeEnd: number
+  isLastPage: boolean
+}
+
+/** Pure pagination slice and cursor-buffer target calculation for Discover kind pages. */
+export function computeMarketPagination<T>({
+  rawPage,
+  entries,
+  totalCount,
+  totalIsOpen,
+  hasMorePages,
+  needsFullBuffer = false,
+  loadingMore,
+  moreError,
+  pageSize,
+  localCount,
+  loadedCommunityCount,
+}: MarketPaginationCalcInput<T>): MarketPaginationCalcResult<T> {
+  const knownTotal = Math.max(totalCount, entries.length)
+  const totalPages = Math.max(1, Math.ceil(knownTotal / pageSize))
+  const maxNavigablePage = totalIsOpen && hasMorePages ? totalPages + 1 : totalPages
+  const page = Math.min(Math.max(1, rawPage), maxNavigablePage)
+
+  const start = (page - 1) * pageSize
+  const end = start + pageSize
+  const drainingFull = Boolean(needsFullBuffer && hasMorePages)
+  const needsMore = drainingFull || (entries.length < end && hasMorePages)
+  const pageLoading = loadingMore || (needsMore && !moreError)
+  // While draining all pages for client-filtered or A-Z views, hold partial slices behind skeletons
+  // so viewed pages never reshuffle as remaining cursor pages arrive (unless an error requires Retry).
+  const shown = drainingFull && !moreError ? [] : entries.slice(start, end)
+  const neededCommunity = needsFullBuffer
+    ? Number.POSITIVE_INFINITY
+    : Math.max(loadedCommunityCount + 1, end - localCount)
+
+  const expectedOnPage =
+    totalIsOpen || drainingFull ? pageSize : Math.min(pageSize, Math.max(0, knownTotal - start))
+  const pendingSlots = pageLoading ? Math.max(0, expectedOnPage - shown.length) : 0
+  const rangeStart = shown.length > 0 ? start + 1 : 0
+  const rangeEnd = shown.length > 0 ? start + shown.length : 0
+  const isLastPage = !hasMorePages && page >= totalPages
+
+  return {
+    page,
+    totalPages,
+    totalCount: knownTotal,
+    maxNavigablePage,
+    shown,
+    needsMore,
+    neededCommunity,
+    pageLoading,
+    pendingSlots,
+    rangeStart,
+    rangeEnd,
+    isLastPage,
   }
 }
 

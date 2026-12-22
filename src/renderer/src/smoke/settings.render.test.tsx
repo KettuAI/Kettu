@@ -1,0 +1,170 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
+import { applyLanguage } from '@renderer/lib/i18n'
+import { SettingsContent } from '@renderer/features/settings/settings-page'
+import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
+import { receiveSshVault } from '@renderer/stores/ssh-vault'
+import {
+  openSettings,
+  openSettingsItem,
+  openSettingsRow,
+  useViewStore,
+  type SettingsPart,
+} from '@renderer/stores/view'
+import { mountGuard, seedStores, settle } from './fixtures'
+
+afterEach(() => cleanup())
+
+/** The ids of every Settings section, as the section list shows them. */
+function SectionIds({ onIds }: { onIds: (ids: SettingsPart[]) => void }) {
+  const groups = useSettingsSections(useClientParts())
+  onIds(groups.flat().map((section) => section.id))
+  return null
+}
+
+describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (locale) => {
+  it('opens each of the 24 sections and legacy aliases without a crash', async () => {
+    applyLanguage(locale)
+    seedStores()
+
+    let ids: SettingsPart[] = []
+    const probe = render(<SectionIds onIds={(found) => (ids = found)} />)
+    probe.unmount()
+    expect(ids).toEqual([...SETTINGS_SECTIONS])
+    expect(ids).toHaveLength(24)
+
+    // Opened as the section list opens one, starting from the first so no earlier run's choice
+    // carries over.
+    openSettings(ids[0])
+
+    const guard = mountGuard()
+    try {
+      render(<SettingsContent />, guard.rootOptions)
+      for (const id of ids) {
+        act(() => openSettings(id))
+        await settle()
+        guard.expectNoCrash(`Settings › ${id}`)
+      }
+      for (const [alias, expectedSection, expectedRow] of [
+        ['bots', 'workflows', 'bots-manage'],
+        ['usage', 'storage', 'from-computer'],
+        ['migration', 'storage', 'migration-orca'],
+      ] as const) {
+        act(() => openSettings(alias))
+        await settle()
+        guard.expectNoCrash(`Settings alias › ${alias}`)
+        expect(useViewStore.getState().settings.section).toBe(expectedSection)
+        expect(document.querySelector(`[data-setting-row="${expectedRow}"]`)).not.toBeNull()
+      }
+      act(() => openSettingsRow('workflows', null, 'workflow-auto'))
+      await settle()
+      guard.expectNoCrash('Settings › workflows › workflow-auto')
+      expect(useViewStore.getState().settings.section).toBe('workflows')
+      expect(document.querySelector('[data-setting-row="workflow-auto"]')).not.toBeNull()
+      for (const sub of [
+        'always-allow-sites',
+        'always-allow-devices',
+        'always-allow-apps',
+        'always-allow-artifacts',
+        'always-allow-project-config',
+      ] as const) {
+        act(() => openSettingsItem('permissions', sub))
+        await settle()
+        guard.expectNoCrash(`Settings › permissions › ${sub}`)
+      }
+      act(() => openSettingsRow('devtools', null, 'font-family'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('appearance')
+      expect(document.querySelector('[data-setting-row="font-family"]')).not.toBeNull()
+      expect(document.querySelectorAll('[data-font-preview-role]')).toHaveLength(4)
+      act(() => openSettingsRow('hosts', null, 'relay-nodes'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('remote')
+      act(() => openSettingsRow('browser', null, 'remembered-sites'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('permissions')
+      expect(useViewStore.getState().settings.item).toBe('always-allow-sites')
+      for (const sub of ['audit'] as const) {
+        act(() => openSettingsItem('ssh-servers', sub))
+        await settle()
+        guard.expectNoCrash(`Settings › ssh-servers › ${sub}`)
+      }
+    } finally {
+      guard.restore()
+    }
+  })
+})
+
+describe.each(['en', 'zh-CN'] as const)('SSH servers opens its Add dialog (%s)', (locale) => {
+  it('opens Add server without a crash', async () => {
+    applyLanguage(locale)
+    seedStores()
+    receiveSshVault(null, { enabled: true, servers: [], credentials: [], plainTextSecrets: false })
+    openSettings('ssh-servers')
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+      const trigger = view.baseElement.querySelector('[data-ssh-add-trigger]')
+      expect(trigger).not.toBeNull()
+      act(() => {
+        fireEvent.click(trigger!)
+      })
+      await settle()
+      expect(view.baseElement.querySelector('[data-ssh-add-dialog]')).not.toBeNull()
+      guard.expectNoCrash('Settings › SSH servers › Add server')
+    } finally {
+      guard.restore()
+    }
+  })
+})
+
+describe.each(['en', 'zh-CN'] as const)(
+  'Settings pages with select-or-type number fields (%s)',
+  (locale) => {
+    it('opens Appearance, Agents, Workflows, and Developer tools and toggles their number-field menus without crashing', async () => {
+      applyLanguage(locale)
+      seedStores()
+      openSettings('appearance')
+
+      const guard = mountGuard()
+      try {
+        const view = render(<SettingsContent />, guard.rootOptions)
+        const expectedBySection = [
+          ['appearance', ['zoom', 'text-size', 'code-size', 'terminal-size']],
+          ['agents', ['started-working', 'started-reports', 'started-unarchived']],
+          ['workflows', ['workflow-steps', 'bots-max-concurrent']],
+          ['devtools', ['autofix-max-failures']],
+        ] as const
+
+        for (const [section, fieldIds] of expectedBySection) {
+          act(() => openSettings(section))
+          await settle()
+          guard.expectNoCrash(`Settings › ${section}`)
+          for (const fieldId of fieldIds) {
+            const root = view.baseElement.querySelector(`[data-number-field="${fieldId}"]`)
+            expect(root, `${section} › ${fieldId}`).not.toBeNull()
+            const toggle = root!.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')
+            expect(toggle, `${section} › ${fieldId} chevron`).not.toBeNull()
+            act(() => {
+              fireEvent.click(toggle!)
+            })
+            await settle()
+            const options = view.baseElement.querySelectorAll('[role="listbox"] [role="option"]')
+            expect(options.length, `${section} › ${fieldId} options`).toBeGreaterThan(0)
+            expect(options.length, `${section} › ${fieldId} max 10 presets`).toBeLessThanOrEqual(10)
+            act(() => {
+              fireEvent.click(toggle!)
+            })
+            await settle()
+            guard.expectNoCrash(`Settings › ${section} › ${fieldId}`)
+          }
+        }
+      } finally {
+        guard.restore()
+      }
+    })
+  },
+)

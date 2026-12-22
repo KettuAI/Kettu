@@ -4,7 +4,13 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
 import type { Logger } from './log'
-import { MarketKeys, MarketKeysError, marketKeysFile, type MarketKeysPush } from './market-keys'
+import {
+  MarketKeys,
+  MarketKeysError,
+  marketKeysFile,
+  UNINSTALL_HOLD_MS,
+  type MarketKeysPush,
+} from './market-keys'
 import type { IdentityCipher } from './remote-identity'
 
 const TOKEN = 'ghp_0123456789abcdefSECRET'
@@ -108,7 +114,7 @@ afterEach(async () => {
 })
 
 function load(
-  options: { cipher?: IdentityCipher; plainTextAllowed?: boolean } = {},
+  options: { cipher?: IdentityCipher; plainTextAllowed?: boolean; now?: () => number } = {},
 ): Promise<MarketKeys> {
   return MarketKeys.load({
     file: marketKeysFile(dir),
@@ -117,6 +123,7 @@ function load(
     servers: () => servers,
     changed: (contents) => pushed.push(contents),
     log: silent,
+    ...(options.now ? { now: options.now } : {}),
   })
 }
 
@@ -355,6 +362,58 @@ describe('OAuth sign-ins in the key store', () => {
     expect(keys.contentsForHost()).toEqual(empty)
     expect(pushed.at(-1)).toEqual(empty)
     await expect(stat(marketKeysFile(dir))).rejects.toThrow()
+  })
+
+  it('holds the keys and sign-in of an uninstalled server in memory, for Undo to bring back', async () => {
+    const keys = await load()
+    await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
+    await keys.setOAuth(linear.id, SIGN_IN)
+    servers = [notes]
+    keys.prune()
+    await keys.flush()
+    expect(keys.contentsForHost()).toEqual(empty)
+    await expect(stat(marketKeysFile(dir))).rejects.toThrow()
+    servers = [github, notes, linear]
+    keys.prune()
+    await keys.flush()
+    expect(keys.contentsForHost()).toEqual({
+      values: { [github.id]: { Authorization: TOKEN } },
+      oauth: { [linear.id]: SIGN_IN },
+      agentEnv: {},
+      pluginSecrets: {},
+    })
+  })
+
+  it('gives held keys to no other server under the same id, nor once the hold ends', async () => {
+    let now = 1_000
+    const keys = await load({ now: () => now })
+    await keys.setOAuth(linear.id, SIGN_IN)
+    servers = [github, notes]
+    keys.prune()
+    await keys.flush()
+    const spec = linear.spec as Extract<MarketServer['spec'], { type: 'http' }>
+    servers = [
+      github,
+      notes,
+      { ...linear, spec: { ...spec, url: 'https://elsewhere.example/mcp' } },
+    ]
+    keys.prune()
+    await keys.flush()
+    expect(keys.contentsForHost().oauth).toEqual({})
+
+    await keys.setOAuth(linear.id, null)
+    servers = [github, notes, linear]
+    keys.prune()
+    await keys.flush()
+    await keys.setOAuth(linear.id, SIGN_IN)
+    servers = [github, notes]
+    keys.prune()
+    await keys.flush()
+    now += UNINSTALL_HOLD_MS
+    servers = [github, notes, linear]
+    keys.prune()
+    await keys.flush()
+    expect(keys.contentsForHost().oauth).toEqual({})
   })
 
   it('drops the sign-in of a server that no longer signs in with OAuth', async () => {

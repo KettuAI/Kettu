@@ -16,6 +16,7 @@ import { isPending } from '@shared/artifact-comments'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import type { OutputSpeed } from '@shared/output-speed'
+import { RECENT_RUNS, RUN_DIGEST_OUTPUT_CHARS, type RoutineRun } from '@shared/routines'
 import type { ContentRef, SessionView, ThreadEntry } from '@shared/thread'
 import { WORKFLOW_SOURCES } from '@shared/workflow'
 import { contentHash, contentPath } from '../artifacts/content'
@@ -3251,6 +3252,68 @@ describe("the thread database's token counts", () => {
     check.close()
   })
 
+  it("gives a routine's latest runs for its strip, newest first, without their bulk", () => {
+    const db = open()
+    const run = (i: number, changes: Partial<RoutineRun> = {}): RoutineRun => ({
+      id: `run-${i}`,
+      routineId: 'r-1',
+      trigger: 'schedule',
+      scheduledFor: i * 1000,
+      count: 1,
+      status: 'succeeded',
+      reason: null,
+      sessionId: `s-${i}`,
+      startedAt: i * 1000,
+      endedAt: i * 1000 + 500,
+      workingMs: 500,
+      stopReason: null,
+      error: null,
+      output: `answer ${i}`,
+      usage: null,
+      changedFiles: [],
+      seen: true,
+      ...changes,
+    })
+    const total = RECENT_RUNS + 3
+    for (let i = 1; i < total; i++) db.routinePut({ routineId: 'r-1', run: run(i) })
+    db.routinePut({
+      routineId: 'r-1',
+      run: run(total, {
+        status: 'failed',
+        error: { message: 'boom', detail: 'a long stack' },
+        output: 'x'.repeat(RUN_DIGEST_OUTPUT_CHARS * 3),
+        changedFiles: ['src/a.ts'],
+        seen: false,
+      }),
+    })
+    db.routinePut({ routineId: 'r-2', run: run(99, { id: 'other', routineId: 'r-2' }) })
+
+    const { recent } = db.routineStats({ routineId: 'r-1' })
+    expect(recent.map((r) => r.id)).toEqual(
+      Array.from({ length: RECENT_RUNS }, (_, i) => `run-${total - i}`),
+    )
+    expect(recent[0]).toEqual({
+      id: `run-${total}`,
+      routineId: 'r-1',
+      trigger: 'schedule',
+      scheduledFor: total * 1000,
+      count: 1,
+      status: 'failed',
+      reason: null,
+      sessionId: `s-${total}`,
+      startedAt: total * 1000,
+      endedAt: total * 1000 + 500,
+      workingMs: 500,
+      stopReason: null,
+      error: { message: 'boom' },
+      output: 'x'.repeat(RUN_DIGEST_OUTPUT_CHARS),
+      seen: false,
+    })
+    expect(recent[1]!.output).toBe(`answer ${total - 1}`)
+    expect(db.routineStats({ routineId: 'r-3' }).recent).toEqual([])
+    db.close()
+  })
+
   it('reads stored usages in batch, returning null for missing or usage-less threads', () => {
     const db = open()
     const withUsage: StoredSession = {
@@ -4692,6 +4755,90 @@ describe('messagesIn', () => {
     expect(indexed[3]?.text).toContain('TOOL_MEDIA_SEARCH_TOKEN captured files')
     expect(indexed[3]?.text).toContain('capture-audio-clip.ogg')
     expect(indexed[3]?.text).toContain('capture-video-clip.webm')
+
+    db.close()
+  })
+
+  it('repairs null, missing, or empty entry IDs in entries and set_aside without violating NOT NULL (#8539)', () => {
+    const file = tempFile()
+    const warnings: string[] = []
+    const db = ThreadDb.open(file, (level, message) => {
+      if (level === 'warn') warnings.push(message)
+    })
+
+    const nullAgent = {
+      kind: 'agent' as const,
+      id: null as unknown as string,
+      markdown: 'FIRST_NULL_ID_REPLY',
+      attachments: [],
+      streaming: false,
+    }
+    const emptyAgent = {
+      kind: 'agent' as const,
+      id: '',
+      markdown: 'EMPTY_ID_REPLY',
+      attachments: [],
+      streaming: false,
+    }
+    const nullAside = {
+      kind: 'agent' as const,
+      id: null as unknown as string,
+      markdown: 'SET_ASIDE_NULL_ID_REPLY',
+      attachments: [],
+      streaming: false,
+    }
+
+    // Existing row already holding `recovered:1` exercises collision avoidance.
+    const firstNormalized = db.writeNormalized('s-null-id', {
+      head,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: nullAgent },
+        { pos: 2, entry: { ...emptyAgent, id: 'recovered:1' } },
+        { pos: 3, entry: emptyAgent },
+      ],
+      setAside: [{ pos: 4, entry: nullAside }],
+    })
+    expect(firstNormalized).not.toBeNull()
+    expect(firstNormalized?.map((item) => item.entry.id)).toEqual([
+      'u0',
+      'recovered:1#2',
+      'recovered:1',
+      'recovered:3',
+    ])
+
+    // Subsequent update at the same pos with a still-null id reuses its persisted entry_id cleanly.
+    const secondNormalized = db.writeNormalized('s-null-id', {
+      head,
+      entries: [{ pos: 1, entry: { ...nullAgent, markdown: 'UPDATED_NULL_ID_REPLY' } }],
+    })
+    expect(secondNormalized?.map((item) => item.entry.id)).toEqual(['recovered:1#2'])
+
+    const loaded = db.load('s-null-id')
+    expect(loaded).not.toBeNull()
+    expect(loaded!.entries.map((item) => [item.pos, item.entry.id])).toEqual([
+      [0, 'u0'],
+      [1, 'recovered:1#2'],
+      [2, 'recovered:1'],
+      [3, 'recovered:3'],
+    ])
+    expect(loaded!.entries[1]!.entry).toMatchObject({
+      kind: 'agent',
+      id: 'recovered:1#2',
+      markdown: 'UPDATED_NULL_ID_REPLY',
+    })
+    expect(loaded!.setAside).toHaveLength(1)
+    expect(loaded!.setAside[0]!.entry).toMatchObject({
+      kind: 'agent',
+      id: 'recovered:aside:4',
+      markdown: 'SET_ASIDE_NULL_ID_REPLY',
+    })
+
+    const indexed = db.messagesIn('s-null-id', 0, 10)
+    expect(indexed.map((item) => item.entryId)).toContain('recovered:1#2')
+    expect(indexed.map((item) => item.entryId)).toContain('recovered:3')
+    expect(warnings.some((w) => w.includes('Entry at pos 1'))).toBe(true)
+    expect(warnings.some((w) => w.includes('Set-aside entry at pos 4'))).toBe(true)
 
     db.close()
   })

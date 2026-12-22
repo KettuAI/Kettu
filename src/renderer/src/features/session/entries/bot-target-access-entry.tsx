@@ -1,5 +1,5 @@
 // The card a Bot sends when it needs a project or computer it has no grant for: Deny, Just this
-// once, or Add to grants at the level asked or lower. A computer's projects are listed here for
+// once, or Add to grants as read or write, never more than it asked. A computer's projects are listed here for
 // the user only; the Bot sees none of them before the answer.
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -18,10 +18,12 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import { botTargetAccessMigrationLevel, grantLevelRank } from '@shared/bot-grants'
+import { botTargetAccessMigrationLevel } from '@shared/bot-grants'
 import {
-  BOT_GRANT_LEVELS,
+  botAccessOfLevel,
+  botLevelOfAccess,
   normalizeBotProjectPath,
+  type BotAccess,
   type BotGrantLevel,
   type BotHostProjectMode,
   type BotTargetAccessDecision,
@@ -76,12 +78,12 @@ function BotTargetAccessCard({
   const card = useRef<HTMLDivElement>(null)
   const [hint, setHint] = useState(false)
 
-  // The user may lower the level the Bot asked for, never raise it.
+  // The user may lower what the Bot asked for, never raise it: write can become read.
   const askedLevel: BotGrantLevel = entry.level ?? 'read'
-  const levels = BOT_GRANT_LEVELS.filter(
-    (level) => grantLevelRank(level) <= grantLevelRank(askedLevel),
-  )
-  const [level, setLevel] = useState<BotGrantLevel>(askedLevel)
+  const levels: BotAccess[] =
+    botAccessOfLevel(askedLevel) === 'write' ? ['read', 'write'] : ['read']
+  const [access, setAccess] = useState<BotAccess>(botAccessOfLevel(askedLevel))
+  const level = botLevelOfAccess(access)
   const requested = useMemo(() => {
     if (!entry.requestedProjectPath) return null
     if (entry.requestedFolder) {
@@ -188,9 +190,9 @@ function BotTargetAccessCard({
   }
 
   const place = requested ? `${requested.name} · ${hostName}` : hostName
-  const levelWord = t(`bots:grants.levels.${level}`)
+  const levelWord = t(`bots:grants.access.${access}`)
   const effectiveLevelWord = t(
-    `bots:grants.levels.${isFolderMigration ? migration.targetLevel : level}`,
+    `bots:grants.access.${botAccessOfLevel(isFolderMigration ? migration.targetLevel : level)}`,
   )
   const targetLabel = unregisterOnly
     ? requested
@@ -384,11 +386,15 @@ function BotTargetAccessCard({
                 <p className="ks-bot-access__note">
                   {migration.raisesLevel
                     ? t('bots:targetAccess.migrateFolderUpgradeNote', {
-                        existingLevel: t(`bots:grants.levels.${existingFolderLevel}`),
+                        existingLevel: t(
+                          `bots:grants.access.${botAccessOfLevel(existingFolderLevel)}`,
+                        ),
                         targetLevel: effectiveLevelWord,
                       })
                     : t('bots:targetAccess.migrateFolderSameLevelNote', {
-                        existingLevel: t(`bots:grants.levels.${existingFolderLevel}`),
+                        existingLevel: t(
+                          `bots:grants.access.${botAccessOfLevel(existingFolderLevel)}`,
+                        ),
                       })}
                 </p>
               )}
@@ -432,9 +438,9 @@ function BotTargetAccessCard({
                   <Dropdown
                     align="start"
                     items={levels.map((option) => ({
-                      label: t(`bots:grants.levels.${option}`),
-                      checked: option === level,
-                      onSelect: () => setLevel(option),
+                      label: t(`bots:grants.access.${option}`),
+                      checked: option === access,
+                      onSelect: () => setAccess(option),
                     }))}
                     trigger={({ open, toggle }) => (
                       <button
@@ -503,7 +509,7 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
       outcome.decision === 'allow_permanent' && entry.existingFolderGrantLevel
         ? botTargetAccessMigrationLevel(rawLevel, entry.existingFolderGrantLevel).targetLevel
         : rawLevel
-    const level = t(`grants.levels.${displayLevel}`)
+    const level = t(`grants.access.${botAccessOfLevel(displayLevel)}`)
     return (
       <div data-entry-id={entry.id} className={cn('ks-settings-line', className)}>
         <HugeiconsIcon

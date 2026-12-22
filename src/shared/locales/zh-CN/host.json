@@ -69,12 +69,17 @@
     "otherConfigFolder": "这个会话是在配置目录 {{path}} 下开始的，它的智能体已不再使用这个目录，所以无法在这里继续。",
     "topLevelOnly": "只有顶层会话可以置顶",
     "cannotArchive": "这个会话不能单独归档",
-    "cannotSettle": "这个会话不能收尾",
-    "cannotSettleWaiting": "请先处理待审批请求，再收尾这个会话",
     "archived": "这个会话已归档",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "worktreeInterrupted": "工作树的准备被中断了。可以重新运行，或者跳过直接继续。",
+    "externalWorktreeProtected": "这个会话使用的是外部 Git 工作树，并非由 Kettu 创建，因此不会被自动清理、移除或修改。",
+    "importCwdMissing": "原工作目录 {{path}} 在磁盘上已不存在。请指定替代目录，或以对话副本方式导入。",
+    "unregisteredConfigDir": "该会话来自尚未在 Kettu 中注册的独立 {{agent}} 配置目录（{{path}}）。可先将其注册为独立智能体，或切换其他智能体继续。",
+    "importedResumableTitle": "已导入 {{agent}} 可续接会话",
+    "importedResumableDescription": "更早的对话正文保存在 {{agent}} 内部。发送下一条消息即可原地续接该会话。",
+    "importedReplicaTitle": "已导入 {{agent}} 历史对话副本",
+    "importedReplicaDescription": "历史对话已导入为只读副本。发送消息即可由所选智能体携带上下文继续对话。",
     "untitled": "未命名会话",
     "title": {
       "noContent": "这个会话还没有可用来生成标题的对话内容",
@@ -250,7 +255,7 @@
     },
     "outOfCredit": {
       "title": "{{model}} 余额不足",
-      "titleNoModel": "{{agent}} 的模型 API 余额不足"
+      "titleNoModel": "{{agent}} 的模型服务商 余额不足"
     },
     "contextOverflow": {
       "title": "上下文窗口已满",
@@ -397,6 +402,10 @@
     "continueColdCachePaused": {
       "title": "已暂停自动继续（提示词缓存已过期）",
       "description": "等待限额重置期间，当前会话的提示词缓存已过期且上下文较大（约 {{tokens}} tokens）。为避免冷缓存全量重写消耗大量额度，已暂停自动继续。你可以选择手动继续、压缩上下文或开启新会话。"
+    },
+    "workflowApproved": {
+      "title": "已批准工作流「{{name}}」{{version}}",
+      "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
     }
   },
   "attention": {
@@ -1148,6 +1157,10 @@
         "name": "自动审查",
         "description": "仅在操作可能不安全时询问"
       },
+      "danger-full-access-ask": {
+        "name": "完全访问（按需审批）",
+        "description": "可访问所有文件和网络，操作前按需审批"
+      },
       "agent-full-access": {
         "name": "完全访问",
         "description": "访问所有文件和网络，无需授权"
@@ -1181,7 +1194,7 @@
     "account": {
       "none": "未登录",
       "apiKey": "OpenAI API key",
-      "gateway": "自定义模型 API"
+      "gateway": "自定义模型服务商"
     },
     "approval": {
       "allowOnce": "允许一次",
@@ -1405,7 +1418,7 @@
     "account": {
       "account": "DeepSeek 账号",
       "apiKey": "DeepSeek API key",
-      "gateway": "自定义模型 API"
+      "gateway": "自定义模型服务商"
     },
     "balanceExpired": "DeepSeek 账号的登录已过期，在终端里重新登录后才能看到余额。",
     "mode": {
@@ -1482,7 +1495,7 @@
       "reject": "拒绝"
     },
     "provider": {
-      "noBuiltIn": "ZCode 需要 ZCode 桌面端自带的内置供应商文件才能使用模型 API。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
+      "noBuiltIn": "ZCode 需要 ZCode 桌面端自带的内置供应商文件才能使用模型服务商。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
       "modelFixed": "ZCode 会沿用对话开始时的模型。要换模型，请新建会话。"
     },
     "loginFailed": "ZCode 登录失败。",
@@ -1704,7 +1717,7 @@
     },
     "model": "模型",
     "provider": {
-      "needsSdk": "Cline 只有通过它的 SDK 才能使用模型 API，而这个版本的 SDK 没能启动。请在「设置 › Harness」中更新 Cline，或换一个模型。",
+      "needsSdk": "Cline 只有通过它的 SDK 才能使用模型服务商，而这个版本的 SDK 没能启动。请在「设置 › Harness」中更新 Cline，或换一个模型。",
       "name": "供应商",
       "description": "Cline 通过它调用模型"
     },
@@ -1857,6 +1870,13 @@
     "noCommit": "用作起点的分支还没有任何提交"
   },
   "marketPublish": {
+    "writeNoAgent": "没有可用来写条目文字的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
+    "writeSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台写条目文字。请开启其他支持临时会话清理的智能体、更新 {{agent}}，或在「设置 › 通用 › 轻量任务的模型」中更换，也可以自己写。",
+    "writeNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台写条目文字。请开启支持临时会话清理的智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置，也可以自己写。",
+    "writePinnedNoHidden": "「设置 › 通用 › 轻量任务的模型」固定为 {{agent}}，但它当前不支持临时会话无痕清理，且没有可回退的智能体。请在「设置 › 通用 › 轻量任务的模型」中更换模型，或更新 {{agent}}。",
+    "writePinnedUnavailable": "「设置 › 通用 › 轻量任务的模型」固定为 {{agent}}，但它当前未开启或不可用，且没有可回退的智能体。请开启该智能体，或在「设置 › 通用 › 轻量任务的模型」中更换模型。",
+    "writePinnedUnavailableReason": "「设置 › 通用 › 轻量任务的模型」固定为 {{agent}}，但它当前不可用，且没有可回退的智能体。请在「设置 › 通用 › 轻量任务的模型」中切换或修复该智能体：{{reason}}",
+    "writeFailed": "{{agent}} 没能写出条目文字：{{reason}}",
     "handleInvalid": "发布者名是 1 到 32 个小写字母、数字和连字符，开头和结尾是字母或数字。",
     "handleTaken": "@{{handle}} 已经有人用了，换一个发布者名。",
     "publisherFailed": "没能设置发布者名：{{reason}}",
@@ -1941,8 +1961,35 @@
       "pluginServer": "MCP 服务器 {{name}} 读不出来，安装时会被略过。请写明 type（stdio、streamable-http 或 sse）：stdio 要给一个程序或包里的文件，远程的要给 https 地址。",
       "scriptNotAllowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
       "pluginRead": "这个包按现在的样子装不了：{{reason}}",
-      "pluginTitle": "显示名称超过了 {{count}} 个字符。",
-      "closedPlugin": "{{listing}} 是你发布过的 Harness 插件，不再接收新版本。请给这个插件换个名字，作为新条目发布。"
+      "themeAssetMissing": "theme.json 写了 {{file}}，但包里没有这个文件。补上文件或改对路径。",
+      "themeAssetTooLarge": "{{file}} 超出了主题包允许的大小，请换一张小一点的。",
+      "closedPlugin": "{{listing}} 是你发布过的 Harness 插件，不再接收新版本。请给这个插件换个名字，作为新条目发布。",
+      "listingFile": {
+        "json": ".kettu/listing.json 不是 UTF-8 的有效 JSON。",
+        "object": ".kettu/listing.json 必须是一个 JSON 对象。",
+        "unknown": "{{field}} 不是 .kettu/listing.json 的字段，检查一下拼写。",
+        "language": "language 必须是 BCP 47 语言代码，比如 en 或 zh-CN。",
+        "line": "{{field}} 必须是一行文字。",
+        "category": "category 必须是分类 id，比如 dev。",
+        "tags": "tags 最多 12 个词，每个词不超过 32 个字符。",
+        "path": "{{field}} 必须是文件夹里的路径。",
+        "screenshots": "screenshots 最多列 8 个文件夹里的路径。",
+        "examples": "examples 必须按语言代码列出请求，每种语言最多 6 句，每句一行、不超过 120 个字符宽（中日韩文字算 2 个）。",
+        "locales": "{{field}} 必须按语言代码给出带名称和简介的对象。",
+        "localeTag": "{{field}} 不是 BCP 47 语言代码，比如 en 或 zh-CN。",
+        "homepage": "homepage 必须是 https 地址。",
+        "license": "license 必须是 SPDX 标识，比如 MIT。"
+      },
+      "english": {
+        "name": "还差英文名称。其他语言都回落到英文，写在 .kettu/listing.json 的 locales.en 里。",
+        "description": "还差英文的一句话简介。其他语言都回落到英文，写在 .kettu/listing.json 的 locales.en 里。"
+      },
+      "long": {
+        "name": "名称（{{language}}）超了 {{over}} 个字符，列表里一行放不下。请改短，Kettu 不会截断。",
+        "nameWide": "名称（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。",
+        "description": "一句话简介（{{language}}）超了 {{over}} 个字符，列表里一行放不下。请改短，Kettu 不会截断。",
+        "descriptionWide": "一句话简介（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。"
+      }
     }
   },
   "marketCommunity": {
@@ -1986,6 +2033,7 @@
     "notDevelopment": "只有从文件夹添加的插件能重新加载。",
     "noUpdate": "这个插件没有等着的更新。",
     "noPrevious": "这个插件没有可以退回的上一个版本。",
+    "noRestore": "这个插件没有能恢复的东西。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
     "channelTitle": {
       "permission": "有请求等你回复",
@@ -2147,6 +2195,7 @@
     "noDescription": "技能 {{name}} 没有描述",
     "sameName": "技能名 {{name}} 已被 {{path}} 使用",
     "notInCatalog": "{{id}} 不在技能目录里",
+    "noRestore": "这个技能留着的那一份已经没了，恢复不了。",
     "noSuchSkill": "目录里没有技能 {{name}}",
     "needsGithub": "请提供 github.com 上的仓库，或仓库里的某个文件夹",
     "noSkillFile": "{{url}} 里没有 {{file}}",
@@ -2187,6 +2236,8 @@
     "draftFailed": "{{agent}} 没能起草描述：{{reason}}"
   },
   "thought": {
+    "listingNoAgent": "没有可用的智能体来翻译这段说明。请开启一个智能体，或检查「设置 › 通用 › 轻量任务的模型」。",
+    "listingFailed": "{{agent}} 没能翻译这段说明：{{reason}}",
     "translateNoAgent": "没有可用来翻译思考摘要的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
     "translateSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台翻译思考摘要。请开启其他支持临时会话清理的智能体、更新 {{agent}}，或在「设置 › 通用 › 轻量任务的模型」中更换。",
     "translateNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台翻译思考摘要。请开启支持临时会话清理的智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
@@ -2227,6 +2278,7 @@
     "timedOut": "生成未在 {{seconds}} 秒总时限内完成",
     "cancelled": "生成已取消",
     "noCommitMessage": "它的回复里没有提交信息",
+    "noListingText": "它的回复里没有条目文字",
     "noPullRequestDraft": "它的回复里没有 PR 标题",
     "noTranslation": "它的回复里没有译文",
     "noTitle": "它的回复里没有标题"
@@ -2287,6 +2339,8 @@
     "outcomeNames": "必须把结果名映射到名称",
     "localesMapping": "必须是语言代码的映射",
     "tooManyLocales": "语言不能超过 {{max}} 种",
+    "category": "必须是分类 id，比如 dev",
+    "tags": "必须是最多 {{max}} 个词的列表，每个词不超过 {{chars}} 个字符",
     "languageCode": "必须是语言代码，例如 zh-CN",
     "localeMapping": "必须是包含 name、description、when、steps 或 outcomes 的映射",
     "stepNames": "必须把步骤 id 映射到名称",

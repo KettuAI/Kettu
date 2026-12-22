@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { readKiloProfile } from './kilo'
+import { parseKiloProfile, readKiloProfile } from './kilo'
 
 const dirs: string[] = []
 
@@ -30,6 +30,152 @@ async function waitForExit(pid: number, timeoutMs = 2_000): Promise<boolean> {
 
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+describe('parseKiloProfile', () => {
+  it('returns null resetsAt for invalid, empty, or non-positive nextBillingAt values', () => {
+    for (const nextBillingAt of [
+      'invalid',
+      '',
+      '   ',
+      0,
+      -1000,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      null,
+      undefined,
+    ]) {
+      const usage = parseKiloProfile({
+        kiloPass: {
+          currentPeriodBaseCreditsUsd: 50,
+          currentPeriodUsageUsd: 10,
+          nextBillingAt,
+        },
+      })
+
+      expect(usage?.limits).toHaveLength(1)
+      expect(usage?.limits[0]?.resetsAt).toBeNull()
+    }
+  })
+
+  it('parses ISO strings and numeric Unix timestamps for nextBillingAt', () => {
+    const iso = '2026-12-31T00:00:00.000Z'
+    const expectedMs = Date.parse(iso)
+    const unixSeconds = Math.floor(expectedMs / 1000)
+
+    for (const nextBillingAt of [iso, unixSeconds, expectedMs, String(expectedMs)]) {
+      const usage = parseKiloProfile({
+        kiloPass: {
+          currentPeriodBaseCreditsUsd: 50,
+          currentPeriodUsageUsd: 10,
+          nextBillingAt,
+        },
+      })
+
+      expect(usage?.limits).toHaveLength(1)
+      expect(usage?.limits[0]).toMatchObject({
+        usedPercent: 20,
+        resetsAt: expectedMs,
+        state: 'ok',
+        amount: { used: 10, total: 50, unit: 'USD' },
+      })
+    }
+  })
+
+  it('reports ok state and null usedPercent when total quota is zero', () => {
+    const usage = parseKiloProfile({
+      kiloPass: {
+        currentPeriodBaseCreditsUsd: 0,
+        currentPeriodUsageUsd: 0,
+        nextBillingAt: 'invalid',
+      },
+    })
+
+    expect(usage).toEqual({
+      balances: [],
+      limits: [
+        expect.objectContaining({
+          window: 'monthly',
+          label: 'Kilo Pass',
+          usedPercent: null,
+          resetsAt: null,
+          state: 'ok',
+          amount: { used: 0, total: 0, unit: 'USD' },
+        }),
+      ],
+    })
+
+    const withBonusOffset = parseKiloProfile({
+      kiloPass: {
+        currentPeriodBaseCreditsUsd: 10,
+        currentPeriodBonusCreditsUsd: -10,
+        currentPeriodUsageUsd: 5,
+      },
+    })
+
+    expect(withBonusOffset?.limits[0]).toMatchObject({
+      usedPercent: null,
+      state: 'ok',
+      amount: { used: 5, total: 0, unit: 'USD' },
+    })
+  })
+
+  it('clamps negative used values to 0 percent with ok state', () => {
+    const usage = parseKiloProfile({
+      kiloPass: {
+        currentPeriodBaseCreditsUsd: 100,
+        currentPeriodUsageUsd: -15,
+      },
+    })
+
+    expect(usage?.limits[0]).toMatchObject({
+      usedPercent: 0,
+      state: 'ok',
+      amount: { used: -15, total: 100, unit: 'USD' },
+    })
+  })
+
+  it('clamps over-100 percent usage to 100 with reached state and includes bonus credits', () => {
+    const overQuota = parseKiloProfile({
+      balance: { balance: 12.5 },
+      kiloPass: {
+        currentPeriodBaseCreditsUsd: 80,
+        currentPeriodBonusCreditsUsd: 20,
+        currentPeriodUsageUsd: 150,
+        nextBillingAt: '2026-12-31T00:00:00.000Z',
+      },
+    })
+
+    expect(overQuota).toEqual({
+      balances: [{ label: 'Prepaid balance', amount: 12.5, currency: 'USD' }],
+      limits: [
+        expect.objectContaining({
+          window: 'monthly',
+          label: 'Kilo Pass',
+          usedPercent: 100,
+          resetsAt: Date.parse('2026-12-31T00:00:00.000Z'),
+          state: 'reached',
+          amount: { used: 150, total: 100, unit: 'USD' },
+        }),
+      ],
+    })
+
+    const exactQuota = parseKiloProfile({
+      profile: {
+        kilo_pass: {
+          currentPeriodBaseCreditsUsd: 80,
+          currentPeriodBonusCreditsUsd: 20,
+          currentPeriodUsageUsd: 100,
+        },
+      },
+    })
+
+    expect(exactQuota?.limits[0]).toMatchObject({
+      usedPercent: 100,
+      state: 'reached',
+      amount: { used: 100, total: 100, unit: 'USD' },
+    })
+  })
 })
 
 describe('readKiloProfile', () => {

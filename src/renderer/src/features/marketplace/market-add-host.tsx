@@ -1,8 +1,7 @@
-// Shared controller and dialogs for the rail's Add menu and Import flow so they work from any
-// Marketplace page (Discover, kind pages, Installed, Updates, Built into Kettu, Your listings,
-// and item pages).
+// Shared controller and dialogs for the rail's + (the Add dialog) and the agent import flow so
+// they work from any Marketplace page.
 
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { collectLocalSkillFolders } from '@shared/local-skill-batch'
 import type { BundlePlan } from '@shared/market-community'
@@ -13,25 +12,24 @@ import type { Conflict } from '@renderer/features/settings/theme-section'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
+import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadLocalThemes } from '@renderer/stores/themes'
 import { openMarketplace, setMarketplaceTab } from '@renderer/stores/view'
-import { useHostName } from '@renderer/stores/window-host'
 import { installSkill } from './actions'
 import type { SmartAddTab } from './add-dialogs'
-import { useAgentName } from './hooks'
-import { buildAgentImportSummary, formatSourceList } from './import-model'
 import { MarketAddDialogs } from './market-add-dialogs'
 import { itemKey } from './model'
 import { usePluginInstall } from './plugin-hooks'
+import { avatarPackReady } from './ready'
 import { retryWorkflows } from './workflow-actions'
 
 export interface MarketAddController {
-  importCount: number
+  /** Opens the Add dialog: GitHub, a folder or file, or an MCP server. */
+  openAdd: () => void
+  /** Opens the Add dialog on its GitHub tab, as search with no results does. */
   openAddGithub: () => void
-  openAddLocal: () => void
-  openAddMcp: (initialText?: string) => void
+  /** Imports what the agents already have, from Installed › Skills › Found elsewhere. */
   openImportAgents: (targetHostId?: string | null) => void
   dialogs: ReactNode
 }
@@ -39,11 +37,7 @@ export interface MarketAddController {
 export function useMarketAddController(): MarketAddController {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { useMarketplaceStore } = scope
   const themeReason = useReason()
-  const hostName = useHostName()
-  const agentName = useAgentName()
-  const locale = currentLocale()
   const pluginInstall = usePluginInstall()
 
   const [smartAddTab, setSmartAddTab] = useState<SmartAddTab | null>(null)
@@ -55,22 +49,6 @@ export function useMarketAddController(): MarketAddController {
   const [localSkillFolders, setLocalSkillFolders] = useState<string[]>([])
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
   const [themeConflict, setThemeConflict] = useState<Conflict | null>(null)
-
-  const discovery = useMarketplaceStore((s) => s.discovery)
-  const skillsData = useMarketplaceStore((s) => s.skills)
-  const keptSkills = scope.useSettingsStore((s) => s.settings.marketplace.skills)
-  const importSummary = useMemo(
-    () =>
-      buildAgentImportSummary(
-        discovery,
-        skillsData?.own,
-        keptSkills,
-        agentName,
-        t('mcp.project'),
-        locale,
-      ),
-    [discovery, skillsData?.own, keptSkills, agentName, t, locale],
-  )
 
   const refreshLocalThemes = useCallback(async () => {
     if (scope.hostId === null) {
@@ -210,6 +188,24 @@ export function useMarketAddController(): MarketAddController {
                 { tone: 'warning' },
               )
             }
+          } else if (item.kind === 'avatar-pack') {
+            try {
+              const res = await useAvatarPacksStore.getState().installFolder(target, scope.hostId)
+              if (!res.ok) {
+                toast(res.problems[0]?.message ?? t('appearance.installFailed'), undefined, {
+                  tone: 'warning',
+                })
+              } else {
+                avatarPackReady(scope, res.pack.name)
+                if (single) setMarketplaceTab('installed', 'avatars')
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
           } else if (item.kind === 'mcp-server' && target.toLowerCase().endsWith('.mcpb')) {
             try {
               const staged = await scope.request('market.bundlePrepareLocal', { path: target })
@@ -231,16 +227,7 @@ export function useMarketAddController(): MarketAddController {
     [handleThemeInstallResult, pluginInstall, scope, t],
   )
 
-  const computerLabel =
-    scope.hostId === null ? t('redesign.add.thisComputer') : hostName(scope.hostId)
-  const importAgentsText = formatSourceList(importSummary.sourceNames, locale)
-
   const openAddGithub = useCallback(() => setSmartAddTab('github'), [])
-  const openAddLocal = useCallback(() => setSmartAddTab('local'), [])
-  const openAddMcp = useCallback(
-    (initialText = '') => setMcpDialog({ open: true, initialText }),
-    [],
-  )
   const openImportAgents = useCallback(
     (targetHostId?: string | null) =>
       setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId),
@@ -251,9 +238,6 @@ export function useMarketAddController(): MarketAddController {
     <MarketAddDialogs
       smartAddTab={smartAddTab}
       onSmartAddTabChange={setSmartAddTab}
-      computerLabel={computerLabel}
-      importCount={importSummary.total}
-      importAgentsText={importAgentsText}
       importHostId={importHostId}
       onImportHostIdChange={setImportHostId}
       mcpDialog={mcpDialog}
@@ -272,10 +256,8 @@ export function useMarketAddController(): MarketAddController {
   )
 
   return {
-    importCount: importSummary.total,
+    openAdd: openAddGithub,
     openAddGithub,
-    openAddLocal,
-    openAddMcp,
     openImportAgents,
     dialogs,
   }

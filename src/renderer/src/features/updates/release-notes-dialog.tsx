@@ -197,8 +197,12 @@ export function ReleaseNotesDialogView({
     )
   }
 
+  const protection = isPendingRestart
+    ? ({ protected: true, surface: 'update' } as const)
+    : ({ protected: false } as const)
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} surface="update">
+    <Dialog {...protection} open={open} onOpenChange={onOpenChange}>
       <DialogContent
         ref={popupRef}
         initialFocus={popupRef}

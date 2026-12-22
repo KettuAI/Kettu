@@ -1,4 +1,4 @@
-// Lazy-loaded dialogs backing the Marketplace rail's Add menu and Import flow.
+// Lazy-loaded dialogs behind the Marketplace's + (the Add dialog) and the agent import flow.
 
 import { lazy, Suspense, type ReactNode } from 'react'
 import type { BundlePlan } from '@shared/market-community'
@@ -9,7 +9,6 @@ import { isWeb } from '@renderer/lib/platform'
 import { HostScopeContext, scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import type { SmartAddTab } from './add-dialogs'
-import { openPublishSheet } from './publish-flow'
 import { addWorkflowFromFile } from './workflow-actions'
 
 const McpAddDialog = lazy(() =>
@@ -31,9 +30,6 @@ const SmartAddDialog = lazy(() =>
 export interface MarketAddDialogsProps {
   smartAddTab: SmartAddTab | null
   onSmartAddTabChange: (next: SmartAddTab | null) => void
-  computerLabel: string
-  importCount: number
-  importAgentsText: string
   importHostId: string | null | undefined
   onImportHostIdChange: (next: string | null | undefined) => void
   mcpDialog: { open: boolean; initialText: string }
@@ -53,9 +49,6 @@ export interface MarketAddDialogsProps {
 export function MarketAddDialogs({
   smartAddTab,
   onSmartAddTabChange,
-  computerLabel,
-  importCount,
-  importAgentsText,
   importHostId,
   onImportHostIdChange,
   mcpDialog,
@@ -81,14 +74,9 @@ export function MarketAddDialogs({
             open
             initialTab={smartAddTab}
             onOpenChange={(open) => onSmartAddTabChange(open ? smartAddTab : null)}
-            computerName={computerLabel}
-            importCount={importCount}
-            importAgentsText={importAgentsText}
             onInstallGithubItems={onInstallGithubItems}
             onInstallLocalItems={onInstallLocalItems}
-            onSwitchToPublishGithub={(url) => openPublishSheet({ github: url })}
             onOpenMcpPaste={(initialText) => onMcpDialogChange({ open: true, initialText })}
-            onOpenImport={() => onImportHostIdChange(scope.hostId)}
             onPickWebTheme={
               isWeb
                 ? () =>

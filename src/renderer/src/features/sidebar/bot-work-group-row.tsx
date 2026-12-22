@@ -157,12 +157,12 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
       style={{ paddingLeft: INDENT_PAD, WebkitTouchCallout: 'none' }}
     >
       <RowBody>
-        <span className="ui-as-chat-row__logo relative">
+        <span className="ui-as-chat-row__logo ui-as-chat-row__logo--bot relative">
           <BotAvatar
             avatar={bot?.avatar ?? UNKNOWN_BOT_AVATAR}
             name={name}
             botId={botId}
-            size={14}
+            size={18}
             surface="sidebar"
           />
         </span>
@@ -176,6 +176,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
         <RowEnd empty={!hasEndContent}>
           {!open && hasDraft && (
             <span
+              data-kettu-slot="row-badge"
               data-session-draft-tag=""
               data-surface={current ? '' : undefined}
               title={t('sidebar:row.draftTooltip')}
@@ -197,11 +198,13 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
   return (
     <li className="relative flex shrink-0 flex-col">
       <div
+        data-kettu-slot="session-row"
         className="ui-as-chat-row"
         data-indent=""
         data-menu={menuOpen || moreOpen || undefined}
         data-has-tools="1"
         data-has-badges=""
+        data-reserve-end=""
       >
         <ContextMenu
           onOpenChange={(next) => {

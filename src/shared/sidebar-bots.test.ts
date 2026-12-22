@@ -2,20 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { BotView } from './bots'
 import { scopedBotIdForHost } from './bot-sidebar-dedupe'
 import type { SyncedRemoteBotBackup } from './config-sync'
-import enBotsLocale from './locales/en/bots.json'
-import enSettingsLocale from './locales/en/settings.json'
-import zhBotsLocale from './locales/zh-CN/bots.json'
-import zhSettingsLocale from './locales/zh-CN/settings.json'
 import {
   collectGlobalSidebarBots,
-  GLOBAL_BOTS_GROUP,
-  isSidebarBotsMode,
-  readSidebarBotsMode,
   reorderGlobalBotOrder,
-  resolveActivityExplorerViewOrder,
   resolveGlobalNewBotTarget,
-  resolveSidebarBotsPlacement,
-  shouldAutoExpandGlobalBotsGroup,
 } from './sidebar-bots'
 
 function makeBot(id: string, overrides: Partial<BotView> = {}): BotView {
@@ -57,52 +47,6 @@ function makeBot(id: string, overrides: Partial<BotView> = {}): BotView {
     ...overrides,
   }
 }
-
-describe('sidebarBots mode validation, placement, and auto-expand', () => {
-  it('validates and normalizes persisted sidebarBots values', () => {
-    expect(isSidebarBotsMode('byHost')).toBe(true)
-    expect(isSidebarBotsMode('global')).toBe(true)
-    expect(isSidebarBotsMode('top')).toBe(false)
-    expect(isSidebarBotsMode(null)).toBe(false)
-    expect(isSidebarBotsMode(undefined)).toBe(false)
-
-    expect(readSidebarBotsMode('global')).toBe('global')
-    expect(readSidebarBotsMode('byHost')).toBe('byHost')
-    expect(readSidebarBotsMode('invalid')).toBe('byHost')
-    expect(readSidebarBotsMode(undefined)).toBe('byHost')
-  })
-
-  it('keeps single-host views unchanged and switches multi-host views cleanly', () => {
-    expect(resolveSidebarBotsPlacement({ hosts: null, sidebarBots: 'byHost' })).toBe('single')
-    expect(resolveSidebarBotsPlacement({ hosts: null, sidebarBots: 'global' })).toBe('single')
-    expect(resolveSidebarBotsPlacement({ hosts: [], sidebarBots: 'global' })).toBe('single')
-    expect(resolveSidebarBotsPlacement({ hosts: [null], sidebarBots: 'global' })).toBe('single')
-    expect(resolveSidebarBotsPlacement({ hosts: ['remote-1'], sidebarBots: 'global' })).toBe(
-      'single',
-    )
-
-    expect(resolveSidebarBotsPlacement({ hosts: [null, 'remote-1'], sidebarBots: 'byHost' })).toBe(
-      'byHost',
-    )
-    expect(resolveSidebarBotsPlacement({ hosts: [null, 'remote-1'], sidebarBots: 'global' })).toBe(
-      'global',
-    )
-    expect(
-      resolveSidebarBotsPlacement({
-        hosts: [null, 'remote-1', 'remote-2'],
-        sidebarBots: 'global',
-      }),
-    ).toBe('global')
-  })
-
-  it('auto-expands the global Bots group only when switching from byHost to global', () => {
-    expect(GLOBAL_BOTS_GROUP).toBe('bots:global')
-    expect(shouldAutoExpandGlobalBotsGroup('byHost', 'global')).toBe(true)
-    expect(shouldAutoExpandGlobalBotsGroup('global', 'global')).toBe(false)
-    expect(shouldAutoExpandGlobalBotsGroup('global', 'byHost')).toBe(false)
-    expect(shouldAutoExpandGlobalBotsGroup('byHost', 'byHost')).toBe(false)
-  })
-})
 
 describe('collectGlobalSidebarBots and cross-host ordering', () => {
   const localA = makeBot('bot-local-a', { createdAt: 300 })
@@ -255,57 +199,5 @@ describe('resolveGlobalNewBotTarget', () => {
 
     // 0 online hosts -> none
     expect(resolveGlobalNewBotTarget(['r1', 'r2'], () => false)).toEqual({ kind: 'none' })
-  })
-})
-
-describe('resolveActivityExplorerViewOrder', () => {
-  it('places Bots above Needs you in global mode and below Needs you in byHost mode', () => {
-    expect(
-      resolveActivityExplorerViewOrder({
-        showNeedsYou: true,
-        showBots: true,
-        showTopPinned: true,
-        botsAboveNeedsYou: false,
-      }),
-    ).toEqual(['needsYou', 'bots', 'pinned', 'projects'])
-
-    expect(
-      resolveActivityExplorerViewOrder({
-        showNeedsYou: true,
-        showBots: true,
-        showTopPinned: true,
-        botsAboveNeedsYou: true,
-      }),
-    ).toEqual(['bots', 'needsYou', 'pinned', 'projects'])
-
-    expect(
-      resolveActivityExplorerViewOrder({
-        showNeedsYou: false,
-        showBots: true,
-        showTopPinned: false,
-        botsAboveNeedsYou: true,
-      }),
-    ).toEqual(['bots', 'projects'])
-  })
-})
-
-describe('sidebarBots locale copy parity', () => {
-  it('matches approved zh-CN and en labels across settings and bots catalogs', () => {
-    expect(zhSettingsLocale.appearance.sidebarBots.name).toBe('Bot 位置')
-    expect(zhSettingsLocale.appearance.sidebarBots.byHost).toBe('按电脑')
-    expect(zhSettingsLocale.appearance.sidebarBots.global).toBe('全局顶部')
-
-    expect(enSettingsLocale.appearance.sidebarBots.name).toBe('Bot placement')
-    expect(enSettingsLocale.appearance.sidebarBots.byHost).toBe('Per computer')
-    expect(enSettingsLocale.appearance.sidebarBots.global).toBe('Top of sidebar')
-
-    expect(zhBotsLocale.sidebar.placementLabel).toBe('Bot 位置')
-    expect(zhBotsLocale.sidebar.placement).toEqual({ byHost: '按电脑', global: '全局顶部' })
-
-    expect(enBotsLocale.sidebar.placementLabel).toBe('Bot placement')
-    expect(enBotsLocale.sidebar.placement).toEqual({
-      byHost: 'Per computer',
-      global: 'Top of sidebar',
-    })
   })
 })

@@ -1,15 +1,16 @@
 // The MCP tools of Kettu's MCP service: an agent lists the servers of Kettu's MCP library on the
 // host its session runs on, reads one's tools and recent errors, checks one, and adds a server or
-// turns servers on or off for the user. Reading and checking never ask; adding a server always
-// waits for the user's answer in a card, in every mode, since a new server runs with the user's
-// own permissions for every agent. Switching existing library servers or tools applies directly
-// with inline Undo in interactive user sessions outside read-only/plan mode, and asks in a card
-// otherwise. A key never passes through here: an added server takes its environment variables and
+// turns servers on or off for the user. Reading and checking never ask. In Full access and Auto,
+// adding and switching apply directly and leave a line in the thread. Below Auto, adding a server
+// waits for the user's answer in a card, since a new server runs with the user's own permissions
+// for every agent, and switching existing library servers or tools applies directly with inline
+// Undo in interactive user sessions outside read-only/plan mode, and asks in a card otherwise. A key never passes through here: an added server takes its environment variables and
 // headers only as references, or as ones the user fills in on the server's page, and nothing read
 // back shows a value.
 
 import { randomUUID } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -90,8 +91,9 @@ const SERVER_ARG = {
 }
 
 const WAITS =
-  'It waits for the user to answer a card in this session, in every mode, Full access too, and ' +
-  'nothing happens until they approve; declined or unanswered for 10 minutes, nothing happens. ' +
+  'In Full access and Auto it is done at once and the thread keeps a line of it. Otherwise it ' +
+  'waits for the user to answer a card in this session, and nothing happens until they ' +
+  'approve; declined or unanswered for 10 minutes, nothing happens. ' +
   'This call returns within a minute: if it says the user has not answered yet, call it again ' +
   'with the same arguments, which shows no second card and returns what became of this one.'
 
@@ -281,8 +283,11 @@ export interface McpToolsDeps {
   put(servers: MarketServer[]): Promise<void>
   /** Whether this session may apply switches to existing library servers directly with Undo. */
   directSwitch?(sessionId: string): boolean
-  /** True when `sessionId` is in Full access mode (applies add_mcp_server and switch_mcp_servers directly). */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies add_mcp_server and
+   * switch_mcp_servers directly; `default` keeps `directSwitch` for switches and a card for adds.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /** Records an MCP switch applied without asking, returning its thread entry id. */
   recorded?(sessionId: string, ask: McpAsk, restore: McpRestore[]): string | null
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -491,9 +496,14 @@ export class McpTools {
       const plan =
         name === ADD_MCP_SERVER ? await this.planAdd(input) : await this.planSwitch(input)
       if ('result' in plan) return plan.result
+      const gate =
+        this.deps.gate?.(caller.sessionId, name === ADD_MCP_SERVER ? 'mcp.add' : 'mcp.switch') ??
+        'default'
       if (
-        (this.deps.fullAccess?.(caller.sessionId) ||
-          (name === SWITCH_MCP_SERVERS && this.deps.directSwitch?.(caller.sessionId))) &&
+        (gate === 'allow' ||
+          (gate === 'default' &&
+            name === SWITCH_MCP_SERVERS &&
+            this.deps.directSwitch?.(caller.sessionId))) &&
         this.deps.recorded
       ) {
         try {

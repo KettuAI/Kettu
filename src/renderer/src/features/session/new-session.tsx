@@ -210,6 +210,7 @@ import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { draftModelMentions } from './composer/model-mentions'
+import { draftSessionMentions } from './composer/session-mentions'
 import { PromptStashTray } from './composer/prompt-stash-tray'
 import { PromptStashTrigger } from './composer/prompt-stash-trigger'
 import { usePromptStash } from './composer/use-prompt-stash'
@@ -509,7 +510,11 @@ export function NewSessionView({
   }, [])
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col" {...drop.handlers}>
+    <div
+      data-kettu-region="new"
+      className="relative flex h-full min-h-0 flex-col"
+      {...drop.handlers}
+    >
       {/* The screen's own bar names nothing and draws no line: the heading below says where you
           are. A sub-session still leads with its parent. The start section pins from a fixed top
           offset inside the scroller so menus stay clear of the bar and typing does not create
@@ -964,7 +969,6 @@ function DraftComposer({
     selectedLibraryEntry && selectedLibraryEntry.workflow
       ? (selectedLibraryEntry as WireWorkflowEntry & { workflow: Workflow })
       : undefined
-  const marketTarget = selection?.kind === 'market' ? selection : null
   const aiDraftReady = selection?.kind === 'ai' && aiDraft !== null
   const setBoxError = box.setError
   useEffect(() => {
@@ -976,7 +980,7 @@ function DraftComposer({
   // When no workflow is chosen or AI planning has no draft yet, submitting plans in-place in Stage 1.
   const aiGenerateMode =
     workflowMode && (selection === null || (selection.kind === 'ai' && !aiDraftReady))
-  const startingTask = workflowMode && (Boolean(workflow) || Boolean(marketTarget) || aiDraftReady)
+  const startingTask = workflowMode && (Boolean(workflow) || aiDraftReady)
   const taskNoWorktreeRepos =
     startingTask &&
     taskWorktreeEligible &&
@@ -1021,7 +1025,8 @@ function DraftComposer({
     selection?.kind === 'library' &&
     selectedLibraryEntry !== undefined &&
     !selectedLibraryEntry.workflow
-  const workflowWillAutoApprove =
+  // A new session never approves a workflow; one that is not approved is approved on its page.
+  const workflowNeedsApproval =
     selection?.kind === 'library' &&
     selectedLibraryEntry?.workflow != null &&
     !usableWorkflow(selectedLibraryEntry)
@@ -1035,8 +1040,9 @@ function DraftComposer({
           ? !!agentId && !!taskProject && hasText && !held && attachments.length === 0
           : !!agentId &&
             !!taskProject &&
-            (!!workflow || !!marketTarget || aiDraftReady) &&
+            (!!workflow || aiDraftReady) &&
             !workflowUnreadable &&
+            !workflowNeedsApproval &&
             holdsMessage &&
             !held &&
             attachments.length === 0 &&
@@ -1448,7 +1454,7 @@ function DraftComposer({
         })
         return
       }
-      if (startingTask && (workflow || marketTarget || aiDraftReady)) {
+      if (startingTask && (workflow || aiDraftReady)) {
         const sourceConfig = preparedList ?? entry?.config ?? config ?? undefined
         const settledConfig = sourceConfig
           ? sourceConfig.map((opt) =>
@@ -1487,31 +1493,6 @@ function DraftComposer({
             box.setError(errorMessage(error))
             return
           }
-        } else if (targetEntry && workflowWillAutoApprove) {
-          try {
-            targetEntry = await hostAt(hostId, 'workflows.approve', {
-              workflowId: targetEntry.id,
-              hash: targetEntry.hash,
-            })
-            await useWorkflowsStore.getState().load(hostId)
-          } catch (error) {
-            box.setError(errorMessage(error))
-            return
-          }
-        } else if (!targetEntry && marketTarget) {
-          try {
-            const added = await hostAt(hostId, 'market.addCommunityWorkflow', {
-              id: marketTarget.listingId,
-            })
-            targetEntry = await hostAt(hostId, 'workflows.approve', {
-              workflowId: added.id,
-              hash: added.hash,
-            })
-            await useWorkflowsStore.getState().load(hostId)
-          } catch (error) {
-            box.setError(errorMessage(error))
-            return
-          }
         }
         if (targetEntry) {
           await startTask(targetEntry, kept, resolvedPermission)
@@ -1531,6 +1512,7 @@ function DraftComposer({
       const { baseText, content } = buildNewSessionFirstPrompt({
         rawText,
         quotes: draftQuotes(draftKey),
+        sessionMentions: draftSessionMentions(draftKey),
         modelMentions: draftModelMentions(draftKey),
         browserAnnotations,
         artifacts,
@@ -2168,9 +2150,7 @@ function DraftComposer({
                           ? t('newSession.workflow.aiPromptPlaceholder')
                           : t('newSession.workflow.promptPlaceholder', {
                               name:
-                                aiDraft?.workflow.name ??
-                                marketTarget?.name ??
-                                (workflow ? workflowName(workflow) : ''),
+                                aiDraft?.workflow.name ?? (workflow ? workflowName(workflow) : ''),
                             })
                       : t('newSession.describeTask')
               }
@@ -2268,13 +2248,6 @@ function DraftComposer({
           send={
             workflowMode ? (
               <div className="inline-flex items-center gap-2">
-                {(workflowWillAutoApprove || marketTarget) && (
-                  <span className="hidden text-[11px] text-tertiary sm:inline">
-                    {marketTarget
-                      ? t('newSession.workflow.autoInstallNotice')
-                      : t('newSession.workflow.autoApproveNotice')}
-                  </span>
-                )}
                 <Tooltip>
                   <TooltipTrigger render={<span className="kettu-send-wrap" />}>
                     <button

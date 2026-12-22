@@ -1,6 +1,6 @@
 import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import type { ReconciledExternalCard } from '@shared/external-quotas'
+import type { ExternalQuotaCardRoute, ReconciledExternalCard } from '@shared/external-quotas'
 import { resolveChosenHostFilter, type HostWorkspace } from '@shared/host-workspaces'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
@@ -102,6 +102,12 @@ export interface PlanCard {
   externalBrand?: string | null
   /** External source display title when this card originates from a plugin or HTTP provider. */
   externalSourceTitle?: string | null
+  /** External quota source key for targeted refreshes on standalone external cards. */
+  externalSourceKey?: string | null
+  /** True when this external card represents a pooled multi-account summary. */
+  externalPooled?: boolean
+  /** Model Provider routes bound to or inherited by this card for provider-route matching. */
+  externalRoutes?: readonly ExternalQuotaCardRoute[]
 }
 
 /** Rebuilds a native `PlanCard` after applying newer limits/balances from a merged external source. */
@@ -110,6 +116,7 @@ export function applyLimitsToPlanCard(
   limits: PlanLimit[],
   balances: ProviderBalance[],
   now: number,
+  inheritedRoutes?: readonly ExternalQuotaCardRoute[],
 ): PlanCard {
   const windows = cardWindows(limits, now)
   const { ringWindows, exhaustedSecondary } = ringSummaryFor(card.harnessId, limits, windows, now)
@@ -120,6 +127,7 @@ export function applyLimitsToPlanCard(
     exhaustedSecondary,
     limits,
     balances,
+    ...(inheritedRoutes && inheritedRoutes.length > 0 ? { externalRoutes: inheritedRoutes } : {}),
   }
 }
 
@@ -151,6 +159,9 @@ export function externalPlanCard(entry: ReconciledExternalCard, now: number): Pl
     hostScoped: false,
     externalBrand: card.brand,
     externalSourceTitle: card.sourceTitle,
+    externalSourceKey: card.sourceKey,
+    externalPooled: card.pooled !== null,
+    externalRoutes: entry.inheritedRoutes,
   }
 }
 
@@ -379,6 +390,9 @@ export function currentCard(
   key: string,
   activeModelValue?: string | null,
 ): PlanCard | null {
+  if (key.includes('\0ext:')) {
+    return cards.find((card) => card.key === key) ?? null
+  }
   const providerPrefix = activeModelValue?.trim().split('/')[0]?.trim() || null
   if (providerPrefix) {
     const providerKey = `${key}:${providerPrefix}`
@@ -407,6 +421,8 @@ export interface RingCardRef {
   hostId: string | null
   agentId: AgentId
   email: string | null
+  /** True when the kept card originates from an external quota source (matched strictly by key). */
+  external?: boolean
 }
 
 /** Whether a card has at least one ring window or balance to display in the sidebar ring. */
@@ -426,6 +442,7 @@ export function ringCardRef(card: PlanCard): RingCardRef {
     hostId: card.hostId,
     agentId: card.agentId,
     email: normalizedEmail(card.account),
+    ...(card.externalSourceTitle ? { external: true } : {}),
   }
 }
 
@@ -451,6 +468,7 @@ export function ringCard(
 
   const keptByKey = currentCard(displayable, kept.key)
   if (keptByKey) return keptByKey
+  if (kept.external) return null
 
   let enriched: PlanCard | null = null
   for (const card of displayable) {

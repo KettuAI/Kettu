@@ -433,7 +433,7 @@ export function forkEntry(
   agent: ForkCapabilities | undefined,
 ): string | null {
   const last = reply.agentIds.at(-1)
-  if (last === undefined || !agent?.forkSession) return null
+  if (typeof last !== 'string' || last === '' || !agent?.forkSession) return null
   if (reply.latest) return last
   if (agent.forkAtMessage && entryMessageId(last) !== null) return last
   return agent.forkAtMessageFallback ? last : null
@@ -445,7 +445,7 @@ export function isCarriedForkEntry(
   agent: ForkCapabilities | undefined,
 ): boolean {
   const last = reply.agentIds.at(-1)
-  if (last === undefined || !agent?.forkSession || reply.latest) return false
+  if (typeof last !== 'string' || last === '' || !agent?.forkSession || reply.latest) return false
   if (agent.forkAtMessage && entryMessageId(last) !== null) return false
   return agent.forkAtMessageFallback === true
 }

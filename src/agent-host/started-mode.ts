@@ -24,7 +24,12 @@ import {
   type RankedHarness,
 } from '@shared/permission-modes'
 import { availableModes, modeDescription, modeName } from './claude/config'
-import { DEFAULT_MODE as CODEX_DEFAULT, MODES as CODEX_MODES, type ModeId } from './codex/config'
+import {
+  DEFAULT_MODE as CODEX_DEFAULT,
+  MODES as CODEX_MODES,
+  modeOf as codexModeOf,
+  type ModeId,
+} from './codex/config'
 import {
   DEFAULT_PRESET as DSH_DEFAULT,
   MODE_KEYS as DSH_KEYS,
@@ -303,7 +308,7 @@ export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
         description: modeDescription(mode, tEnglish) ?? '',
       }
     case 'codex':
-      return CODEX_MODES.some((known) => known.id === mode)
+      return codexModeOf(mode) !== null
         ? {
             name: tEnglish(`codex.mode.${mode as ModeId}.name`),
             description: tEnglish(`codex.mode.${mode as ModeId}.description`),

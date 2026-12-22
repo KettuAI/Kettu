@@ -21,6 +21,7 @@ import {
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WEBHOOK_URL_CHARS,
+  botAccessOfLevel,
   isBotPrivate,
   type BotChannelProject,
   type BotView,
@@ -70,20 +71,16 @@ import {
 import { clockTime, daysBefore, monthDay, monthDayTime } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
-import { WEBHOOKS_FEATURE } from '@shared/remote/relay'
 import { relayHostLabel } from '@shared/remote/relay-ui-model'
 import { isWeb } from '@renderer/lib/platform'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
-import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { closeBotManage, openSession } from '@renderer/stores/view'
+import { closeBotManage, openSession, openSettingsRow } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './channel-entries'
 import { grantedProjects, projectKey } from './channel-view'
-
-const LEVELS = ['read', 'write', 'commands', 'full'] as const
-type Level = (typeof LEVELS)[number]
+import { PlaceMark } from './grant-rows'
 
 /** A secret just made, with the address and verification mode it belongs to. */
 export interface MadeSecret {
@@ -127,62 +124,37 @@ export function WebhookRows({
   const hooks = bot.webhooks ?? []
   const ownRelays = useSettingsStore((s) => s.settings.remote.ownRelays)
   const webhookRelayId = useSettingsStore((s) => s.settings.remote.webhookRelayId)
-  const ownReports = useRemoteStore((s) => s.status?.relay?.ownRelays ?? null)
-  const showRelaySelector =
+  const showRelayStatus =
     !isWeb && home === null && (ownRelays.length >= 2 || webhookRelayId !== null)
   // A private Bot turns every call away, whatever each hook's own switch says.
   const off = isBotPrivate(bot)
 
-  const selectWebhookRelay = (next: string): void => {
-    const target = next === '' ? null : next
-    void window.kettu.settings
-      .update({ remote: { webhookRelayId: target } })
-      .catch((error: unknown) => warn(error))
-  }
+  const selectedRelay = webhookRelayId
+    ? ownRelays.find((entry) => entry.id === webhookRelayId)
+    : null
+  const relayLabel = selectedRelay
+    ? selectedRelay.name?.trim()
+      ? `${selectedRelay.name.trim()} (${relayHostLabel(selectedRelay.url)})`
+      : relayHostLabel(selectedRelay.url)
+    : t('manage.webhookRelayAuto')
 
   return (
     <RowGroup>
-      {showRelaySelector && (
-        <PlainRow name={t('manage.webhookRelayName')} line={t('manage.webhookRelayHint')}>
-          <SettingSelect
-            label={t('manage.webhookRelayName')}
-            value={
-              webhookRelayId && ownRelays.some((entry) => entry.id === webhookRelayId)
-                ? webhookRelayId
-                : ''
-            }
-            className="kbm-select"
-            options={[
-              {
-                value: '',
-                label: t('manage.webhookRelayAuto'),
-                hint: t('manage.webhookRelayAutoHint'),
-              },
-              ...ownRelays.map((entry) => {
-                const report =
-                  ownReports?.find((r) => r.id === entry.id) ??
-                  ownReports?.find((r) => r.url === entry.url)
-                const hostLabel = relayHostLabel(entry.url)
-                const display = entry.name?.trim()
-                  ? `${entry.name.trim()} (${hostLabel})`
-                  : hostLabel
-                const supportsWebhooks = report?.features?.includes(WEBHOOKS_FEATURE)
-                const hint = !entry.enabled
-                  ? t('manage.webhookRelayDisabled')
-                  : supportsWebhooks === true
-                    ? t('manage.webhookRelaySupported')
-                    : supportsWebhooks === false
-                      ? t('manage.webhookRelayUnsupported')
-                      : hostLabel
-                return {
-                  value: entry.id,
-                  label: display,
-                  hint,
-                }
-              }),
-            ]}
-            onChange={selectWebhookRelay}
-          />
+      {showRelayStatus && (
+        <PlainRow
+          name={t('manage.webhookRelayName')}
+          line={t('manage.webhookRelayConnectedVia', { relay: relayLabel })}
+        >
+          <SetButton
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              closeBotManage()
+              openSettingsRow('remote', null, 'webhook-relay')
+            }}
+          >
+            {t('manage.webhookRelayChangeInSettings')}
+          </SetButton>
         </PlainRow>
       )}
       {hooks.map((hook) => (
@@ -279,6 +251,7 @@ function ProjectSelect({
   onChange: (project: BotChannelProject | null) => void
 }) {
   const { t } = useTranslation('bots')
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null)
   const projects = grantedProjects(bot, value ?? undefined)
   return (
     <SettingSelect
@@ -288,31 +261,21 @@ function ProjectSelect({
       className={fullWidth ? undefined : 'kbm-select'}
       options={[
         { value: '', label: t('manage.webhookProjectNone', { name: bot.name }) },
-        ...projects.map((project) => ({ value: projectKey(project), label: project.name })),
+        ...projects.map((project) => ({
+          value: projectKey(project),
+          label: project.name,
+          icon: (
+            <PlaceMark
+              kind="project"
+              hostId={project.hostId}
+              path={project.path}
+              home={home}
+              size={16}
+            />
+          ),
+        })),
       ]}
       onChange={(key) => onChange(projects.find((project) => projectKey(project) === key) ?? null)}
-    />
-  )
-}
-
-function LevelSelect({
-  value,
-  fullWidth,
-  onChange,
-}: {
-  value: Level
-  fullWidth?: boolean
-  onChange: (level: Level) => void
-}) {
-  const { t } = useTranslation('bots')
-  return (
-    <SettingSelect
-      label={t('manage.webhookLevel')}
-      value={value}
-      fullWidth={fullWidth}
-      className={fullWidth ? undefined : 'kbm-select'}
-      options={LEVELS.map((level) => ({ value: level, label: t(`manage.channelMax.${level}`) }))}
-      onChange={onChange}
     />
   )
 }
@@ -371,7 +334,7 @@ export function WebhookPage({
   const [busy, setBusy] = useState(false)
   useEscBack(onBack)
 
-  const entries = t('manage.pages.entries')
+  const entries = t('manage.pages.webhooks')
   if (!hook) {
     return (
       <>
@@ -604,8 +567,12 @@ export function WebhookPage({
               onChange={(project) => void save({ project })}
             />
           </PlainRow>
-          <PlainRow name={t('manage.webhookLevel')} line={t('manage.webhookLevelHint')}>
-            <LevelSelect value={hook.maxLevel} onChange={(maxLevel) => void save({ maxLevel })} />
+          <PlainRow name={t('manage.webhookCanChange')} line={t('manage.webhookCanChangeHint')}>
+            <SettingSwitch
+              label={t('manage.webhookCanChange')}
+              checked={botAccessOfLevel(hook.maxLevel) === 'write'}
+              onChange={(on) => void save({ maxLevel: on ? 'full' : 'read' })}
+            />
           </PlainRow>
           <PlainRow name={t('manage.webhookMerge')} line={t('manage.webhookMergeHint')}>
             <Fact>{t('manage.webhookMergeBy')}</Fact>
@@ -700,7 +667,12 @@ export function WebhookPage({
         </Section>
       </div>
 
-      <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+      <AlertDialog
+        protected
+        surface={confirm === 'rotate' ? 'secret-entry' : 'confirm'}
+        open={confirm !== null}
+        onOpenChange={(open) => !open && setConfirm(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -889,7 +861,7 @@ export function NewWebhookPage({
   const [name, setName] = useState('')
   const [instruction, setInstruction] = useState('')
   const [project, setProject] = useState<BotChannelProject | null>(null)
-  const [level, setLevel] = useState<Level>('read')
+  const [canChange, setCanChange] = useState(false)
   const [authMode, setAuthMode] = useState<BotWebhookAuthMode>('signature')
   const [authHeader, setAuthHeader] = useState('')
   const [callback, setCallback] = useState('')
@@ -906,7 +878,7 @@ export function NewWebhookPage({
       const res = await createWebhook(bot.id, {
         name: name.trim(),
         instruction: instruction.trim(),
-        maxLevel: level,
+        maxLevel: canChange ? 'full' : 'read',
         authMode,
         ...(customHeader ? { authHeader: customHeader } : {}),
         callbackUrl: callback.trim() || null,
@@ -928,7 +900,7 @@ export function NewWebhookPage({
   return (
     <>
       <ItemPageHeader
-        back={t('manage.pages.entries')}
+        back={t('manage.pages.webhooks')}
         onBack={onBack}
         item="hook:new"
         icon={<Icon icon={WebhookIcon} size={24} />}
@@ -972,9 +944,13 @@ export function NewWebhookPage({
                   </span>
                 </div>
                 <div className="kbh-field">
-                  <span className="kbh-field__label">{t('manage.webhookLevel')}</span>
-                  <LevelSelect value={level} fullWidth onChange={setLevel} />
-                  <span className="kbh-field__hint">{t('manage.webhookLevelHint')}</span>
+                  <span className="kbh-field__label">{t('manage.webhookCanChange')}</span>
+                  <SettingSwitch
+                    label={t('manage.webhookCanChange')}
+                    checked={canChange}
+                    onChange={setCanChange}
+                  />
+                  <span className="kbh-field__hint">{t('manage.webhookCanChangeHint')}</span>
                 </div>
                 <div className="kbh-field">
                   <span className="kbh-field__label">{t('manage.webhookAuthMode')}</span>

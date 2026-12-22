@@ -1829,7 +1829,7 @@ function ThemeHomeInner({
       />
 
       {!isBuiltIn && !baseInstalled?.plugin && (
-        <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
+        <AlertDialog protected surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>

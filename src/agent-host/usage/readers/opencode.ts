@@ -19,6 +19,28 @@ import {
 } from '../model'
 
 const AGENT_ID = 'opencode'
+
+/** Where an agent built on OpenCode's storage keeps its database, and how its rows are named. */
+export interface OpenCodeStore {
+  /** The agent the store belongs to: it prefixes the row keys, and its own cursors carry no prefix. */
+  agentId: AgentId
+  /** The folder in the XDG data home. */
+  folder: string
+  /** The variable naming the database: a path, or a file in the data folder. */
+  variable: string
+  file: string
+  /** Leaves out messages from before their session was created, which a fork copies in. */
+  skipCopied?: boolean
+}
+
+const OPENCODE: OpenCodeStore = {
+  agentId: AGENT_ID,
+  folder: 'opencode',
+  variable: 'OPENCODE_DB',
+  file: 'opencode.db',
+  // A fork copies its parent's settled messages, tokens included, under new ids.
+  skipCopied: true,
+}
 /** Outlasts OpenCode's own write transactions, which are short. */
 const BUSY_TIMEOUT_MS = 1000
 // SQLite's primary result codes, the low byte of node:sqlite's `errcode`.
@@ -44,6 +66,8 @@ interface Session {
   directory: string | null
   /** The latest `time_updated` of the session and its messages, in ms. */
   updated: number
+  /** When the session was created, in ms; read only for a store that skips copied messages. */
+  created: number | null
 }
 
 function pathModule(platform: Platform): path.PlatformPath {
@@ -51,7 +75,12 @@ function pathModule(platform: Platform): path.PlatformPath {
 }
 
 /** The database as OpenCode resolves it: `OPENCODE_DB` is taken from its data folder. */
-function databasePath(env: ScanContext['env'], home: string, platform: Platform): string | null {
+function databasePath(
+  store: OpenCodeStore,
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+): string | null {
   const p = pathModule(platform)
   const variable = (name: string): string | null => {
     const value = env[name]
@@ -59,31 +88,37 @@ function databasePath(env: ScanContext['env'], home: string, platform: Platform)
   }
   // A relative XDG_DATA_HOME is taken from the home directory, where agents are spawned.
   const xdg = variable('XDG_DATA_HOME')
-  const data = p.join(xdg ? p.resolve(home, xdg) : p.join(home, '.local', 'share'), 'opencode')
-  const file = variable('OPENCODE_DB') ?? 'opencode.db'
+  const data = p.join(xdg ? p.resolve(home, xdg) : p.join(home, '.local', 'share'), store.folder)
+  const file = variable(store.variable) ?? store.file
   return file === ':memory:' ? null : p.resolve(data, file)
 }
 
-function resolveExtraDatabasePath(raw: string, home: string, platform: Platform): string | null {
+function resolveExtraDatabasePath(
+  store: OpenCodeStore,
+  raw: string,
+  home: string,
+  platform: Platform,
+): string | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
   const p = pathModule(platform)
   const resolved = p.resolve(home, trimmed)
   if (resolved.endsWith('.db') || resolved.endsWith('.sqlite')) return resolved
-  return p.join(resolved, 'opencode.db')
+  return p.join(resolved, store.file)
 }
 
 function databasePaths(
+  store: OpenCodeStore,
   env: ScanContext['env'],
   home: string,
   platform: Platform,
   extraPaths?: readonly string[],
 ): string[] {
   const list: string[] = []
-  const primary = databasePath(env, home, platform)
+  const primary = databasePath(store, env, home, platform)
   if (primary) list.push(primary)
   for (const extra of extraPaths ?? []) {
-    const resolved = resolveExtraDatabasePath(extra, home, platform)
+    const resolved = resolveExtraDatabasePath(store, extra, home, platform)
     if (resolved) list.push(resolved)
   }
   const seen = new Set<string>()
@@ -154,11 +189,20 @@ const integer = (value: SQLOutputValue | undefined): number | null =>
   typeof value === 'number' && Number.isInteger(value) ? value : null
 const count = (value: SQLOutputValue | undefined): number => Math.max(0, integer(value) ?? 0)
 
-function sessionsOf(db: DatabaseSync, layout: Layout): Session[] {
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  return db
+    .prepare(`PRAGMA table_info(${table})`)
+    .all()
+    .some((row) => row.name === column)
+}
+
+function sessionsOf(db: DatabaseSync, layout: Layout, store: OpenCodeStore): Session[] {
+  // Without a creation time no message can be told apart as copied, so all count.
+  const created = store.skipCopied && hasColumn(db, layout.sessions, 'time_created')
   // A message can be written after its session's own time_updated.
   const rows = db
     .prepare(
-      `SELECT s.id, s.directory,
+      `SELECT s.id, s.directory,${created ? ' s.time_created AS created,' : ''}
          MAX(s.time_updated, COALESCE(MAX(m.time_updated), s.time_updated)) AS updated
        FROM ${layout.sessions} s
        LEFT JOIN ${layout.messages} m ON m.session_id = s.id
@@ -169,7 +213,12 @@ function sessionsOf(db: DatabaseSync, layout: Layout): Session[] {
   for (const row of rows) {
     const id = text(row.id)
     if (id)
-      sessions.push({ id, directory: text(row.directory), updated: integer(row.updated) ?? 0 })
+      sessions.push({
+        id,
+        directory: text(row.directory),
+        updated: integer(row.updated) ?? 0,
+        created: integer(row.created),
+      })
   }
   return sessions
 }
@@ -207,7 +256,19 @@ function isComplete(message: Row): boolean {
   return message.completed !== null && message.completed !== undefined
 }
 
-function rowOf(session: Session, message: Row, agentId: AgentId): UsageRow | null {
+/** A fork copies the source's messages, with their times, into the new session under new ids. */
+function isCopied(session: Session, message: Row): boolean {
+  if (session.created === null) return false
+  const created = integer(message.created) ?? integer(message.time_created)
+  return created !== null && created < session.created
+}
+
+function rowOf(
+  session: Session,
+  message: Row,
+  agentId: AgentId,
+  store: OpenCodeStore,
+): UsageRow | null {
   const id = text(message.id)
   if (!id) return null
   const input = count(message.input)
@@ -218,7 +279,7 @@ function rowOf(session: Session, message: Row, agentId: AgentId): UsageRow | nul
   if (input + output + reasoning + cacheRead + cacheWrite === 0) return null
   const created = integer(message.created)
   return {
-    key: `opencode:${session.id}:${id}`,
+    key: `${store.agentId}:${session.id}:${id}`,
     source: 'log',
     agentId,
     sessionId: session.id,
@@ -241,18 +302,21 @@ function readSession(
   layout: Layout,
   session: Session,
   agentId: AgentId,
+  store: OpenCodeStore,
 ): { rows: UsageRow[]; incomplete: boolean } {
   const rows: UsageRow[] = []
   let incomplete = false
   for (const message of statement.all(session.id)) {
     if (!layout.typed && message.role !== 'assistant') continue
     if (message.tokens === null) continue
+    // Counted in the session it was copied from.
+    if (store.skipCopied && isCopied(session, message)) continue
     // Its counts are still growing; the session is read again once it is done.
     if (!isComplete(message)) {
       incomplete = true
       continue
     }
-    const row = rowOf(session, message, agentId)
+    const row = rowOf(session, message, agentId, store)
     if (row) rows.push(row)
   }
   return { rows, incomplete }
@@ -268,11 +332,16 @@ function readWatermark(cursor: FileCursor | null): number | null {
   }
 }
 
-const cursorIdOf = (agentId: AgentId, id: string): string =>
-  agentId === AGENT_ID ? id : `${agentId}:${id}`
+const cursorIdOf = (store: OpenCodeStore, agentId: AgentId, id: string): string =>
+  agentId === store.agentId ? id : `${agentId}:${id}`
 
-const cursorOf = (agentId: AgentId, id: string, state: string | null): FileCursor => ({
-  id: cursorIdOf(agentId, id),
+const cursorOf = (
+  store: OpenCodeStore,
+  agentId: AgentId,
+  id: string,
+  state: string | null,
+): FileCursor => ({
+  id: cursorIdOf(store, agentId, id),
   agentId,
   size: 0,
   mtimeNs: 0n,
@@ -282,23 +351,28 @@ const cursorOf = (agentId: AgentId, id: string, state: string | null): FileCurso
 })
 
 /** Reads the sessions that changed; resolves false when one of them could not be read. */
-function readDatabase(file: string, agentId: AgentId, context: ScanContext): boolean {
+function readDatabase(
+  file: string,
+  agentId: AgentId,
+  context: ScanContext,
+  store: OpenCodeStore,
+): boolean {
   const db = new DatabaseSync(file, { readOnly: true, timeout: BUSY_TIMEOUT_MS })
   try {
     const layout = layoutOf(db)
     if (!layout) return true
     const messages = db.prepare(messageQuery(layout))
     let complete = true
-    for (const session of sessionsOf(db, layout)) {
+    for (const session of sessionsOf(db, layout, store)) {
       context.signal.throwIfAborted()
       const id = `${file}#${session.id}`
-      const rawCursor = context.cursor(cursorIdOf(agentId, id))
+      const rawCursor = context.cursor(cursorIdOf(store, agentId, id))
       const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
       const read = readWatermark(cursor)
       if (read !== null && session.updated <= read) continue
       let found: ReturnType<typeof readSession>
       try {
-        found = readSession(messages, layout, session, agentId)
+        found = readSession(messages, layout, session, agentId, store)
       } catch (error) {
         if (isBusy(error)) throw error
         context.log('warn', `Session ${session.id} could not be read: ${(error as Error).message}`)
@@ -308,7 +382,7 @@ function readDatabase(file: string, agentId: AgentId, context: ScanContext): boo
       const before = cursor?.state ?? null
       const state = found.incomplete ? before : JSON.stringify({ updated: session.updated })
       if (found.rows.length > 0 || state !== before) {
-        context.commit(found.rows, cursorOf(agentId, id, state))
+        context.commit(found.rows, cursorOf(store, agentId, id, state))
       }
     }
     return complete
@@ -317,22 +391,32 @@ function readDatabase(file: string, agentId: AgentId, context: ScanContext): boo
   }
 }
 
-export function createOpenCodeReader(agentId: AgentId = AGENT_ID): LogReader {
+/** A reader of an OpenCode-style database, such as a fork's that keeps OpenCode's tables. */
+export function createOpenCodeStoreReader(
+  store: OpenCodeStore,
+  agentId: AgentId = store.agentId,
+): LogReader {
   return {
     agentId,
     locations(env, home, platform = process.platform, extraPaths) {
-      return databasePaths(env, home, platform, extraPaths)
+      return databasePaths(store, env, home, platform, extraPaths)
     },
-    forAgent: (id) => createOpenCodeReader(id),
+    forAgent: (id) => createOpenCodeStoreReader(store, id),
     async scan(context) {
-      const files = databasePaths(context.env, context.home, context.platform, context.extraPaths)
+      const files = databasePaths(
+        store,
+        context.env,
+        context.home,
+        context.platform,
+        context.extraPaths,
+      )
       let foundAny = false
       const pending: { file: string; change: Change }[] = []
       for (const file of files) {
         const change = await changeOf(file)
         if (!change) continue
         foundAny = true
-        const rawCursor = context.cursor(cursorIdOf(agentId, file))
+        const rawCursor = context.cursor(cursorIdOf(store, agentId, file))
         const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
         if (unchanged(cursor, change.size, change.mtimeNs)) continue
         pending.push({ file, change })
@@ -347,9 +431,9 @@ export function createOpenCodeReader(agentId: AgentId = AGENT_ID): LogReader {
       for (const { file, change } of pending) {
         context.signal.throwIfAborted()
         try {
-          if (readDatabase(file, agentId, context)) {
+          if (readDatabase(file, agentId, context, store)) {
             context.commit([], {
-              ...cursorOf(agentId, file, null),
+              ...cursorOf(store, agentId, file, null),
               size: change.size,
               mtimeNs: change.mtimeNs,
             })
@@ -364,6 +448,10 @@ export function createOpenCodeReader(agentId: AgentId = AGENT_ID): LogReader {
       return true
     },
   }
+}
+
+export function createOpenCodeReader(agentId: AgentId = AGENT_ID): LogReader {
+  return createOpenCodeStoreReader(OPENCODE, agentId)
 }
 
 export const opencodeReader: LogReader = createOpenCodeReader()

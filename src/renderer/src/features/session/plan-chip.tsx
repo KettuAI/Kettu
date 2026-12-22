@@ -565,9 +565,7 @@ export function PlanPopoverBody({
         steps={steps}
         title={t('planChip.title')}
         formatTime={shortDuration}
-        className={
-          flat ? 'ks-plan-trail ks-plan-trail--flat scrollbar-thin' : 'ks-plan-trail scrollbar-thin'
-        }
+        className={flat ? 'ks-plan-trail ks-plan-trail--flat' : 'ks-plan-trail'}
         labels={{
           title: t('planChip.title'),
           running: t('planChip.trail.running'),

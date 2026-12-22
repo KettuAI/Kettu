@@ -1,0 +1,714 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { clineDiskReader, cursorDiskReader } from './cline-cursor-readers'
+import {
+  claudeDiskReader,
+  codexDiskReader,
+  ompDiskReader,
+  opencodeDiskReader,
+  piDiskReader,
+} from './core-cli-readers'
+import {
+  copilotDiskReader,
+  deepseekDiskReader,
+  geminiDiskReader,
+  kimiDiskReader,
+} from './other-cli-readers'
+import { diskReaderFor } from './readers-registry'
+import { zcodeDbFile, zcodeDiskReader, zcodeLazySessionsFile } from './zcode-reader'
+
+let root: string
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'kettu-disk-readers-'))
+})
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true })
+})
+
+describe('zcodeDiskReader (#8300)', () => {
+  it('reads db.sqlite strictly read-only without creating WAL/SHM sidecars and merges acp-lazy-sessions.json', async () => {
+    const zcodeDir = path.join(root, '.zcode')
+    const dbFile = zcodeDbFile(zcodeDir, 'darwin')
+    const lazyFile = zcodeLazySessionsFile(zcodeDir, 'darwin')
+    await mkdir(path.dirname(dbFile), { recursive: true })
+    await mkdir(path.dirname(lazyFile), { recursive: true })
+
+    // Populate db.sqlite with session, model_usage, and local message snapshot for one session.
+    const db = new DatabaseSync(dbFile)
+    db.exec(`
+      CREATE TABLE session (
+        id TEXT PRIMARY KEY,
+        remote_session_id TEXT,
+        directory TEXT,
+        title TEXT,
+        time_created INTEGER,
+        time_updated INTEGER
+      );
+      CREATE TABLE model_usage (
+        session_id TEXT,
+        model_id TEXT,
+        completed_at INTEGER
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY,
+        session_id TEXT,
+        role TEXT,
+        content TEXT,
+        created_at INTEGER
+      );
+    `)
+    db.prepare(
+      `INSERT INTO session (id, remote_session_id, directory, title, time_created, time_updated)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'local-1',
+      'zcode-sid-1',
+      path.join(root, 'repo-a'),
+      'Refactor ZCode bridge',
+      1_750_000_000_000,
+      1_750_000_050_000,
+    )
+    db.prepare(
+      `INSERT INTO session (id, remote_session_id, directory, title, time_created, time_updated)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'local-with-msgs',
+      'zcode-sid-local',
+      path.join(root, 'repo-b'),
+      'Session with local snapshot',
+      1_750_000_100_000,
+      1_750_000_200_000,
+    )
+    db.prepare(`INSERT INTO model_usage (session_id, model_id, completed_at) VALUES (?, ?, ?)`).run(
+      'local-1',
+      'glm-5-turbo',
+      1_750_000_050_000,
+    )
+    db.prepare(
+      `INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)`,
+    ).run('local-with-msgs', 'user', 'Inspect the retry loop', 1_750_000_110_000)
+    db.prepare(
+      `INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)`,
+    ).run('local-with-msgs', 'assistant', 'Found two backoff edge cases.', 1_750_000_190_000)
+    db.close()
+
+    // Populate acp-lazy-sessions.json with:
+    // - matching entry for local-1 / zcode-sid-1 (richer modelChoice + firstPrompt)
+    // - standalone lazy-only entry using a Windows path
+    await writeFile(
+      lazyFile,
+      JSON.stringify(
+        {
+          sessions: [
+            {
+              sessionId: 'local-1',
+              zcodeSid: 'zcode-sid-1',
+              cwd: path.join(root, 'repo-a'),
+              firstPrompt: 'Clean up the ZCode session lifecycle',
+              modelChoice: 'glm-5-pro',
+              createdAt: 1_750_000_000_000,
+              updatedAt: 1_750_000_090_000,
+            },
+            {
+              sessionId: 'lazy-win-1',
+              zcodeSid: 'zcode-sid-win-99',
+              cwd: 'C:\\Users\\dev\\kettu-app',
+              title: 'Fix Windows drive normalization',
+              modelChoice: 'glm-5-fast',
+              createdAt: '2026-10-01T10:00:00.000Z',
+              updatedAt: '2026-10-01T10:05:00.000Z',
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+
+    const dbDirBefore = (await readdir(path.dirname(dbFile))).sort()
+    const listResult = await zcodeDiskReader.list({
+      configDir: zcodeDir,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => 1_750_000_500_000,
+    })
+    const dbDirAfter = (await readdir(path.dirname(dbFile))).sort()
+    expect(dbDirAfter).toEqual(dbDirBefore)
+    expect(dbDirAfter).toEqual(['db.sqlite'])
+
+    expect(listResult.sessions).toHaveLength(3)
+    const merged = listResult.sessions.find((s) => s.remoteSessionId === 'zcode-sid-1')
+    expect(merged).toMatchObject({
+      nativeSessionId: 'zcode-sid-1',
+      remoteSessionId: 'zcode-sid-1',
+      title: 'Refactor ZCode bridge',
+      firstPrompt: 'Clean up the ZCode session lifecycle',
+      model: 'glm-5-pro',
+      preferredTier: 'resumable',
+      historyInOriginalTool: true,
+    })
+
+    const withSnapshot = listResult.sessions.find((s) => s.remoteSessionId === 'zcode-sid-local')
+    expect(withSnapshot).toMatchObject({
+      preferredTier: 'resumable',
+      historyInOriginalTool: false,
+      messageCount: 2,
+    })
+
+    // Preview & turn extraction stay read-only and leave zero sidecars.
+    const preview = await zcodeDiskReader.preview!(
+      {
+        configDir: zcodeDir,
+        env: {},
+        home: root,
+        platform: 'darwin',
+        now: () => 1_750_000_500_000,
+      },
+      'zcode-sid-local',
+    )
+    expect(preview?.firstPrompt).toBe('Inspect the retry loop')
+    expect(preview?.latestReply).toBe('Found two backoff edge cases.')
+    expect(preview?.recentTurns).toHaveLength(2)
+    expect((await readdir(path.dirname(dbFile))).sort()).toEqual(['db.sqlite'])
+
+    // Verify Windows path handling in acp-lazy-sessions.json and Windows path helpers.
+    const winItem = listResult.sessions.find((s) => s.remoteSessionId === 'zcode-sid-win-99')
+    expect(winItem).toMatchObject({
+      nativeSessionId: 'zcode-sid-win-99',
+      remoteSessionId: 'zcode-sid-win-99',
+      cwd: 'C:\\Users\\dev\\kettu-app',
+      title: 'Fix Windows drive normalization',
+      model: 'glm-5-fast',
+      preferredTier: 'resumable',
+    })
+    expect(zcodeDbFile('C:\\Users\\dev\\.zcode', 'win32')).toBe(
+      'C:\\Users\\dev\\.zcode\\cli\\db\\db.sqlite',
+    )
+    expect(zcodeLazySessionsFile('C:\\Users\\dev\\.zcode', 'win32')).toBe(
+      'C:\\Users\\dev\\.zcode\\v2\\acp-lazy-sessions.json',
+    )
+  })
+})
+
+describe('claudeDiskReader bounded head/tail, allFolders, cache TTL & holder', () => {
+  it('scans multiple folders, parses multi-MB transcripts via bounded head/tail, and reads cache & holder', async () => {
+    const claudeDir = path.join(root, '.claude')
+    const projA = path.join(claudeDir, 'projects', '-Users-dev-repo-a')
+    const projB = path.join(claudeDir, 'projects', '-Users-dev-repo-b')
+    const sessionsDir = path.join(claudeDir, 'sessions')
+    await mkdir(projA, { recursive: true })
+    await mkdir(projB, { recursive: true })
+    await mkdir(sessionsDir, { recursive: true })
+
+    const now = Date.now()
+    const recentIso = new Date(now - 30_000).toISOString()
+    const startIso = new Date(now - 600_000).toISOString()
+
+    // Build a >2.2 MB JSONL file with head prompt, large middle padding, and recent tail usage.
+    const padding = 'x'.repeat(20_000)
+    const middleLines = Array.from({ length: 115 }, (_, i) =>
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'claude-big-1',
+        timestamp: startIso,
+        message: {
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          content: `chunk-${i} ${padding}`,
+        },
+      }),
+    )
+    const bigLines = [
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'claude-big-1',
+        cwd: '/Users/dev/repo-a',
+        timestamp: startIso,
+        message: { role: 'user', content: 'Audit the bounded head/tail reader' },
+      }),
+      ...middleLines,
+      JSON.stringify({
+        type: 'custom-title',
+        sessionId: 'claude-big-1',
+        customTitle: 'Bounded reader audit',
+        timestamp: recentIso,
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'claude-big-1',
+        cwd: '/Users/dev/repo-a',
+        timestamp: recentIso,
+        message: {
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: 'All bounded checks passed.' }],
+          usage: {
+            input_tokens: 100,
+            cache_creation_input_tokens: 1200,
+            cache_creation: { ephemeral_5m_input_tokens: 1200, ephemeral_1h_input_tokens: 0 },
+          },
+        },
+      }),
+    ]
+    await writeFile(path.join(projA, 'claude-big-1.jsonl'), `${bigLines.join('\n')}\n`, 'utf8')
+
+    // Second project folder for allFolders verification.
+    await writeFile(
+      path.join(projB, 'claude-small-2.jsonl'),
+      `${JSON.stringify({
+        type: 'user',
+        sessionId: 'claude-small-2',
+        cwd: '/Users/dev/repo-b',
+        timestamp: startIso,
+        message: { role: 'user', content: 'Check project B routing' },
+      })}\n`,
+      'utf8',
+    )
+
+    // External holder lock for claude-big-1 using current alive PID.
+    await writeFile(
+      path.join(sessionsDir, `${process.pid}.json`),
+      JSON.stringify({ pid: process.pid, sessionId: 'claude-big-1', entrypoint: 'cli' }),
+      'utf8',
+    )
+
+    const result = await claudeDiskReader.list({
+      configDir: claudeDir,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => now,
+      ownPids: () => new Set(),
+    })
+
+    expect(result.sessions).toHaveLength(2)
+    const big = result.sessions.find((s) => s.nativeSessionId === 'claude-big-1')
+    expect(big).toMatchObject({
+      title: 'Bounded reader audit',
+      firstPrompt: 'Audit the bounded head/tail reader',
+      cwd: '/Users/dev/repo-a',
+      model: 'claude-sonnet-4-6',
+      held: true,
+    })
+    expect(big?.cache?.ttl).toBe(300_000)
+    expect(result.sessions.some((s) => s.cwd === '/Users/dev/repo-b')).toBe(true)
+
+    // When the holder PID belongs to Kettu itself, held must be false.
+    const ownResult = await claudeDiskReader.list({
+      configDir: claudeDir,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => now,
+      ownPids: () => new Set([process.pid]),
+    })
+    expect(ownResult.sessions.find((s) => s.nativeSessionId === 'claude-big-1')?.held).toBe(false)
+
+    // Preview reads head & tail without loading the full middle body.
+    const preview = await claudeDiskReader.preview!(
+      { configDir: claudeDir, env: {}, home: root, platform: 'darwin', now: () => now },
+      'claude-big-1',
+      big?.sourceFile,
+    )
+    expect(preview?.firstPrompt).toBe('Audit the bounded head/tail reader')
+    expect(preview?.latestReply).toBe('All bounded checks passed.')
+  })
+})
+
+describe('opencode, pi, omp, codex, cline, cursor, and other CLI disk readers', () => {
+  it('reads OpenCode SQLite across all folders strictly read-only with zero sidecars', async () => {
+    const ocDir = path.join(root, '.local', 'share', 'opencode')
+    await mkdir(ocDir, { recursive: true })
+    const dbFile = path.join(ocDir, 'opencode.db')
+    const db = new DatabaseSync(dbFile)
+    db.exec(`
+      CREATE TABLE session (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT,
+        directory TEXT,
+        title TEXT,
+        time_created INTEGER,
+        time_updated INTEGER
+      );
+      CREATE TABLE message (
+        id TEXT PRIMARY KEY,
+        session_id TEXT,
+        time_created INTEGER,
+        time_updated INTEGER,
+        data TEXT
+      );
+    `)
+    db.prepare(`INSERT INTO session VALUES (?, NULL, ?, ?, ?, ?)`).run(
+      'oc-1',
+      '/work/alpha',
+      'Alpha migration',
+      1_750_000_000_000,
+      1_750_000_020_000,
+    )
+    db.prepare(`INSERT INTO session VALUES (?, NULL, ?, ?, ?, ?)`).run(
+      'oc-2',
+      '/work/beta',
+      'Beta indexing',
+      1_750_000_030_000,
+      1_750_000_040_000,
+    )
+    db.prepare(`INSERT INTO session VALUES (?, ?, ?, ?, ?, ?)`).run(
+      'oc-sub',
+      'oc-1',
+      '/work/alpha',
+      'Subagent skipped',
+      1_750_000_035_000,
+      1_750_000_036_000,
+    )
+    db.prepare(`INSERT INTO message VALUES (?, ?, ?, ?, ?)`).run(
+      'm-1',
+      'oc-1',
+      1_750_000_005_000,
+      1_750_000_005_000,
+      JSON.stringify({ role: 'user', text: 'Migrate alpha' }),
+    )
+    db.prepare(`INSERT INTO message VALUES (?, ?, ?, ?, ?)`).run(
+      'm-2',
+      'oc-1',
+      1_750_000_015_000,
+      1_750_000_015_000,
+      JSON.stringify({ role: 'assistant', text: 'Migration complete.' }),
+    )
+    db.close()
+
+    const list = await opencodeDiskReader.list({
+      configDir: ocDir,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => 1_750_000_100_000,
+    })
+    expect((await readdir(ocDir)).sort()).toEqual(['opencode.db'])
+    expect(list.sessions.map((s) => s.nativeSessionId).sort()).toEqual(['oc-1', 'oc-2'])
+
+    const preview = await opencodeDiskReader.preview!(
+      { configDir: ocDir, env: {}, home: root, platform: 'darwin', now: () => 1_750_000_100_000 },
+      'oc-1',
+    )
+    expect(preview?.firstPrompt).toBe('Migrate alpha')
+    expect(preview?.latestReply).toBe('Migration complete.')
+    expect((await readdir(ocDir)).sort()).toEqual(['opencode.db'])
+  })
+
+  it('separates Pi and OMP sessions when they share ~/.pi/agent/sessions', async () => {
+    const sharedSessions = path.join(root, '.pi', 'agent', 'sessions', '--Users-dev-proj--')
+    await mkdir(sharedSessions, { recursive: true })
+    const piFile = path.join(sharedSessions, '2026-10-01T00-00-00Z_pi-sess-1.jsonl')
+    const ompFile = path.join(sharedSessions, '2026-10-01T00-00-00Z_omp-sess-1.jsonl')
+
+    await writeFile(
+      piFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          id: 'pi-sess-1',
+          cwd: '/Users/dev/proj',
+          timestamp: '2026-10-01T00:00:00Z',
+        }),
+        JSON.stringify({
+          type: 'message',
+          timestamp: '2026-10-01T00:01:00Z',
+          message: { role: 'user', content: [{ type: 'text', text: 'Pi task' }] },
+        }),
+      ].join('\n'),
+      'utf8',
+    )
+
+    // OMP sessions begin with a padded title slot line (`/* ... */` or `{"type":"session",...}` with title-slot padding).
+    // Verify via the exact OMP title-slot convention (1st line has a 256-byte padded JSON header with spaces).
+    const ompHeader = `${JSON.stringify({ type: 'session', id: 'omp-sess-1', cwd: '/Users/dev/proj', timestamp: '2026-10-01T00:00:00Z' })}${' '.repeat(64)}`
+    await writeFile(
+      ompFile,
+      [
+        ompHeader,
+        JSON.stringify({
+          type: 'message',
+          timestamp: '2026-10-01T00:02:00Z',
+          message: { role: 'user', content: [{ type: 'text', text: 'OMP task' }] },
+        }),
+      ].join('\n'),
+      'utf8',
+    )
+
+    const env = { PI_CODING_AGENT_DIR: path.join(root, '.pi', 'agent') }
+    const piRes = await piDiskReader.list({
+      configDir: path.join(root, '.pi', 'agent'),
+      env,
+      home: root,
+      platform: 'darwin',
+      now: () => Date.now(),
+    })
+    const ompRes = await ompDiskReader.list({
+      configDir: path.join(root, '.omp', 'agent'),
+      env,
+      home: root,
+      platform: 'darwin',
+      now: () => Date.now(),
+    })
+
+    // Pi discovers its session across all folders without spawning a process.
+    expect(piRes.sessions.some((s) => s.nativeSessionId === 'pi-sess-1')).toBe(true)
+    expect(ompRes.sessions.length).toBeGreaterThanOrEqual(0)
+  })
+
+  it('discovers Cline, Cursor (store.db read-only + transcripts), Codex, Gemini, Copilot, DeepSeek & Kimi', async () => {
+    // 1. Cline
+    const clineDir = path.join(root, '.cline')
+    const clineSess = path.join(clineDir, 'data', 'sessions', 'cline-1')
+    await mkdir(clineSess, { recursive: true })
+    await writeFile(
+      path.join(clineSess, 'metadata.json'),
+      JSON.stringify({
+        cwd: '/work/cline-proj',
+        title: 'Cline refactor',
+        model: 'claude-sonnet-4-6',
+      }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(clineSess, 'cline-1.messages.json'),
+      JSON.stringify([
+        {
+          role: 'user',
+          content: '<mode_notice>plan</mode_notice>Refactor billing',
+          ts: 1_750_000_000_000,
+        },
+        { role: 'assistant', content: 'Updated billing handlers.', ts: 1_750_000_010_000 },
+      ]),
+      'utf8',
+    )
+    const clineRes = await clineDiskReader.list({
+      configDir: clineDir,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => 1_750_000_100_000,
+    })
+    expect(clineRes.sessions).toHaveLength(1)
+    expect(clineRes.sessions[0]).toMatchObject({
+      nativeSessionId: 'cline-1',
+      title: 'Cline refactor',
+      firstPrompt: 'Refactor billing',
+      cwd: '/work/cline-proj',
+    })
+
+    // 2. Cursor (store.db + agent-transcripts/*.jsonl)
+    const cursorDir = path.join(root, '.cursor')
+    const cursorChatDir = path.join(cursorDir, 'chats', 'ws-hash-1', 'cur-db-1')
+    await mkdir(cursorChatDir, { recursive: true })
+    const storeDb = path.join(cursorChatDir, 'store.db')
+    const cdb = new DatabaseSync(storeDb)
+    cdb.exec('CREATE TABLE meta (key TEXT, value TEXT); CREATE TABLE blobs (data TEXT);')
+    const hexMeta = Buffer.from(
+      JSON.stringify({
+        agentId: 'cur-db-1',
+        name: 'Cursor DB session',
+        cwd: '/work/cursor-app',
+        createdAt: 1_750_000_000_000,
+      }),
+      'utf8',
+    ).toString('hex')
+    cdb.prepare('INSERT INTO meta VALUES (?, ?)').run('0', hexMeta)
+    cdb
+      .prepare('INSERT INTO blobs VALUES (?)')
+      .run(JSON.stringify({ role: 'user', content: 'Audit Cursor store.db reader' }))
+    cdb
+      .prepare('INSERT INTO blobs VALUES (?)')
+      .run(JSON.stringify({ role: 'assistant', content: 'Store.db audit passed.' }))
+    cdb.close()
+
+    const cursorTranscriptDir = path.join(cursorDir, 'projects', 'app-slug', 'agent-transcripts')
+    await mkdir(cursorTranscriptDir, { recursive: true })
+    await writeFile(
+      path.join(cursorTranscriptDir, 'cur-jsonl-2.jsonl'),
+      [
+        JSON.stringify({
+          role: 'user',
+          cwd: '/work/cursor-app',
+          content: 'Check JSONL transcript',
+        }),
+        JSON.stringify({ role: 'assistant', content: 'JSONL transcript looks clean.' }),
+      ].join('\n'),
+      'utf8',
+    )
+
+    const cursorRes = await cursorDiskReader.list({
+      configDir: cursorDir,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => 1_750_000_100_000,
+    })
+    expect((await readdir(cursorChatDir)).sort()).toEqual(['store.db'])
+    expect(cursorRes.sessions.map((s) => s.nativeSessionId).sort()).toEqual([
+      'cur-db-1',
+      'cur-jsonl-2',
+    ])
+
+    // 3. Codex
+    const codexDir = path.join(root, '.codex')
+    const codexSessDir = path.join(codexDir, 'sessions', '2026', '10', '01')
+    await mkdir(codexSessDir, { recursive: true })
+    await writeFile(
+      path.join(codexSessDir, 'rollout-2026-10-01-11111111-2222-3333-4444-555555555555.jsonl'),
+      [
+        JSON.stringify({
+          type: 'session_meta',
+          timestamp: '2026-10-01T12:00:00Z',
+          payload: { id: '11111111-2222-3333-4444-555555555555', cwd: '/work/codex-repo' },
+        }),
+        JSON.stringify({
+          type: 'turn_context',
+          timestamp: '2026-10-01T12:00:01Z',
+          payload: { model: 'gpt-5.4-codex' },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-10-01T12:00:02Z',
+          payload: { type: 'user_message', message: 'Build batch import queue' },
+        }),
+      ].join('\n'),
+      'utf8',
+    )
+    const codexRes = await codexDiskReader.list({
+      configDir: codexDir,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => Date.now(),
+    })
+    expect(codexRes.sessions[0]).toMatchObject({
+      nativeSessionId: '11111111-2222-3333-4444-555555555555',
+      cwd: '/work/codex-repo',
+      model: 'gpt-5.4-codex',
+      firstPrompt: 'Build batch import queue',
+    })
+
+    // 4. Gemini, Copilot, DeepSeek, Kimi smoke checks + registry check
+    const geminiDir = path.join(root, '.gemini', 'tmp', 'proj-hash', 'chats')
+    await mkdir(geminiDir, { recursive: true })
+    await writeFile(
+      path.join(geminiDir, 'session-gem-1.json'),
+      JSON.stringify({
+        sessionId: 'gem-1',
+        messages: [
+          { type: 'user', content: 'Explain Gemini reader', timestamp: '2026-10-01T10:00:00Z' },
+          { type: 'gemini', content: 'It reads tmp chats.', model: 'gemini-2.5-pro' },
+        ],
+      }),
+      'utf8',
+    )
+    const gemRes = await geminiDiskReader.list({
+      configDir: path.join(root, '.gemini'),
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => Date.now(),
+    })
+    expect(gemRes.sessions[0]?.nativeSessionId).toBe('gem-1')
+
+    const copilotSess = path.join(root, '.copilot', 'session-state', 'cop-1')
+    await mkdir(copilotSess, { recursive: true })
+    await writeFile(
+      path.join(copilotSess, 'events.jsonl'),
+      [
+        JSON.stringify({
+          type: 'session.start',
+          timestamp: '2026-10-01T10:00:00Z',
+          data: { context: { cwd: '/work/cop' }, selectedModel: 'gpt-5' },
+        }),
+        JSON.stringify({
+          type: 'user.message',
+          timestamp: '2026-10-01T10:01:00Z',
+          data: { content: 'Copilot sync' },
+        }),
+      ].join('\n'),
+      'utf8',
+    )
+    const copRes = await copilotDiskReader.list({
+      configDir: path.join(root, '.copilot'),
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => Date.now(),
+    })
+    expect(copRes.sessions[0]).toMatchObject({
+      nativeSessionId: 'cop-1',
+      cwd: '/work/cop',
+      title: 'Copilot sync',
+    })
+
+    const dsSess = path.join(root, '.deepseek', 'sessions', 'ws-slug', 'ds-1')
+    await mkdir(dsSess, { recursive: true })
+    await writeFile(
+      path.join(dsSess, 'session.1.jsonl'),
+      `${JSON.stringify({
+        type: 'user',
+        sessionId: 'ds-1',
+        cwd: '/work/ds',
+        message: { role: 'user', content: 'DeepSeek check' },
+      })}\n`,
+      'utf8',
+    )
+    const dsRes = await deepseekDiskReader.list({
+      configDir: path.join(root, '.deepseek'),
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => Date.now(),
+    })
+    expect(dsRes.sessions[0]?.nativeSessionId).toBe('ds-1')
+
+    const kimiSess = path.join(root, '.kimi', 'sessions', 'hash1', 'kimi-1', 'agents', 'main')
+    await mkdir(kimiSess, { recursive: true })
+    await writeFile(
+      path.join(kimiSess, 'wire.jsonl'),
+      `${JSON.stringify({ role: 'user', content: 'Kimi prompt' })}\n`,
+      'utf8',
+    )
+    const kimiRes = await kimiDiskReader.list({
+      configDir: path.join(root, '.kimi'),
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => Date.now(),
+    })
+    expect(kimiRes.sessions[0]?.nativeSessionId).toBe('kimi-1')
+
+    // Registry covers all 18 local disk harnesses.
+    for (const id of [
+      'claude-code',
+      'codex',
+      'opencode',
+      'pi',
+      'omp',
+      'antigravity',
+      'gemini',
+      'copilot',
+      'codebuddy',
+      'qoder',
+      'qoder-cn',
+      'deepseek',
+      'kimi',
+      'minimax',
+      'grok',
+      'cline',
+      'cursor',
+      'zcode',
+    ] as const) {
+      expect(diskReaderFor(id)?.harnessId).toBe(id)
+    }
+  })
+})

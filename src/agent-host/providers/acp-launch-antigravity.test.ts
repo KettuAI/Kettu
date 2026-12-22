@@ -140,6 +140,85 @@ describe('the gateway of an Antigravity session', () => {
     })
     expect(added.mirrors![0]!.source).toBe('/agents/work/.gemini')
   })
+
+  it('expands catalog effort variants without bare duplicates, sets tier vars to the starting variant, and keeps acpModel bare (#8546)', () => {
+    const spec = launch({
+      model: 'gemini-4-neon',
+      modelIds: ['gemini-4-neon', 'gemini-4-carbon', 'gpt-5.2'],
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      modelEfforts: {
+        'gemini-4-neon': ['low', 'medium', 'high', 'xhigh', 'max'],
+        'gemini-4-carbon': ['low', 'medium', 'high', 'xhigh'],
+        'gpt-5.2': ['low', 'medium', 'high'],
+      },
+    })
+
+    expect(spec.env.AGY_LLM_GATEWAY_MODELS).toBe(
+      [
+        'gemini-4-neon-medium',
+        'gemini-4-neon-low',
+        'gemini-4-neon-high',
+        'gemini-4-neon-xhigh',
+        'gemini-4-carbon-medium',
+        'gemini-4-carbon-low',
+        'gemini-4-carbon-high',
+        'gpt-5.2',
+      ].join(','),
+    )
+    // Tier variables use the starting effort variant so agy does not re-add the bare id alongside variants.
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_PRO).toBe('gemini-4-neon-medium')
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_FLASH).toBe('gemini-4-neon-medium')
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_FLASH_LITE).toBe('gemini-4-neon-medium')
+    // agy groups the variants back under the bare model id in ACP configOptions.
+    expect(spec.acpModel).toBe('gemini-4-neon')
+  })
+
+  it("keeps single-level, non-catalog, and literal-variant-colliding models bare and respects agy's 32-entry cap (#8546)", () => {
+    // Single level cannot group into thought_level in agy; keep bare so acpModel matches.
+    const single = launch({
+      model: 'gemini-4-neon',
+      modelIds: ['gemini-4-neon'],
+      efforts: ['high'],
+    })
+    expect(single.env.AGY_LLM_GATEWAY_MODELS).toBe('gemini-4-neon')
+    expect(single.env.AGY_LLM_GATEWAY_TIER_PRO).toBe('gemini-4-neon')
+    expect(single.acpModel).toBe('gemini-4-neon')
+
+    // Explicit literal variant as primary model must not be absorbed by expanding its bare peer.
+    const literalPrimary = launch({
+      model: 'gemini-4-neon-high',
+      modelIds: ['gemini-4-neon-high', 'gemini-4-neon'],
+      modelEfforts: {
+        'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+      },
+    })
+    expect(literalPrimary.env.AGY_LLM_GATEWAY_MODELS).toBe('gemini-4-neon-high,gemini-4-neon')
+    expect(literalPrimary.env.AGY_LLM_GATEWAY_TIER_PRO).toBe('gemini-4-neon-high')
+    expect(literalPrimary.acpModel).toBe('gemini-4-neon-high')
+
+    // 32-entry budget: primary variant group always fits; a secondary model whose variants would
+    // be split across entry 32 is skipped rather than emitting a broken partial group.
+    const fillers = Array.from({ length: 27 }, (_, i) => `m-${i}`)
+    const capped = launch({
+      model: 'gemini-4-neon',
+      modelIds: ['gemini-4-neon', ...fillers, 'gemini-4-carbon', 'tail-bare'],
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+      modelEfforts: {
+        'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+        'gemini-4-carbon': ['low', 'medium', 'high'],
+      },
+    })
+    const listed = capped.env.AGY_LLM_GATEWAY_MODELS!.split(',')
+    expect(listed).toHaveLength(32)
+    expect(listed.slice(0, 4)).toEqual([
+      'gemini-4-neon-medium',
+      'gemini-4-neon-low',
+      'gemini-4-neon-high',
+      'gemini-4-neon-xhigh',
+    ])
+    expect(listed.some((id) => id.startsWith('gemini-4-carbon'))).toBe(false)
+    expect(listed[31]).toBe('tail-bare')
+  })
 })
 
 describe('the folder of an Antigravity session on a model API', () => {

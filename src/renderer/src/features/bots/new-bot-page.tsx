@@ -378,7 +378,7 @@ export default function NewBotPage({
   }
 
   return (
-    <div className="kbn-page">
+    <div data-kettu-region="bot" className="kbn-page">
       <BotSettingsStyles />
       <TopBar>{null}</TopBar>
       <div className="kbn-scroll">
@@ -650,7 +650,7 @@ export default function NewBotPage({
                 grants={grants}
                 targets={targets}
                 servers={servers}
-                tabs={['projects']}
+                kind="projects"
                 level={newLevel}
                 label={t('grants.addProjects')}
                 onAdd={(added) => setGrants((all) => mergeGrants(all, added, targets))}
@@ -667,7 +667,7 @@ export default function NewBotPage({
                 grants={grants}
                 targets={targets}
                 servers={servers}
-                tabs={['ssh']}
+                kind="ssh"
                 label={t('grants.addSsh')}
                 onAdd={(added) => setGrants((all) => mergeGrants(all, added, targets))}
               />

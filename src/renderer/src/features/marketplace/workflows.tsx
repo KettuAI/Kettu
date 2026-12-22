@@ -1,4 +1,4 @@
-// Workflows in the Marketplace's directory: their rows, risk-aware Update button, and adding one
+// Workflows in the Marketplace's directory: their rows, Approve new version, and adding one
 // from a GitHub file or a .yaml file.
 
 import { useId, useState, type FormEvent } from 'react'
@@ -8,7 +8,6 @@ import { stepName, type WireWorkflowEntry } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { toast } from '@renderer/components/ui/toast'
 import { SetButton } from '@renderer/features/settings/controls'
 import {
   DIALOG_MONO_FIELD,
@@ -26,12 +25,11 @@ import { useHostAway } from '@renderer/stores/window-host'
 import { useBusy } from './hooks'
 import { itemKey } from './model'
 import {
-  addCommunityWorkflow,
   addWorkflowFile,
-  inspectCommunityWorkflowUpdate,
+  reviewWorkflowVersion,
   showAdded,
+  useNewWorkflowVersion,
   useWorkflowStanding,
-  type InspectedWorkflowUpdate,
 } from './workflow-actions'
 import { InstalledCheck, ItemRow, KettuMark, KindTag, StepsCount, StepsLine } from './rows'
 import {
@@ -48,7 +46,6 @@ import {
 } from './workflow-model'
 import { workflowSubject } from './tile-art'
 import { PluginByline } from './plugin-ui'
-import { WorkflowUpdateReviewDialog } from './update-dialogs'
 
 /**
  * Who a workflow comes from, after its name: a publisher of the Kettu Marketplace, with the Kettu
@@ -113,10 +110,13 @@ export function WorkflowRow({
   const name = workflowName(entry, locale)
   const state = workflowState(entry)
   const workflow = entry.workflow
-  const { update, takenDown } = useWorkflowStanding(entry)
+  const { takenDown } = useWorkflowStanding(entry)
+  const next = useNewWorkflowVersion(entry)
   const open = () => openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab })
-  const standing = update
-    ? t('workflow.newVersion', { version: update })
+  const standing = next
+    ? next.version
+      ? t('workflow.newVersion', { version: next.version })
+      : t('workflow.version.waiting')
     : takenDown
       ? t('community.takenDownLine')
       : null
@@ -153,7 +153,7 @@ export function WorkflowRow({
       fresh={fresh}
       onOpen={open}
       end={
-        update ? (
+        next ? (
           <WorkflowUpdateButton entry={entry} name={name} tab={tab} size="md" />
         ) : state === 'ready' ? (
           <InstalledCheck name={name} onOpen={open} />
@@ -166,89 +166,41 @@ export function WorkflowRow({
 }
 
 /**
- * Risk-aware Update button for a community workflow: inspects incoming revision first without
- * touching the installed file; low-risk revisions update & approve in one step, while high-risk
- * changes (new tools, removed review gates, remote host changes) open the centered review dialog.
+ * Approve new version, while a workflow has one the user has not approved: brings the listing's
+ * newer version beside the approved one, which keeps running, and opens the workflow's page, where
+ * the two flow charts are compared and the new version approved. On that page it only fetches.
  */
 export function WorkflowUpdateButton({
   entry,
   name,
   tab,
   size,
-  version,
+  stay,
 }: {
   entry: WireWorkflowEntry
   name: string
   tab: MarketplaceTab
   size?: 'sm' | 'md'
-  /** Named on the button, as a listing's page names it. */
-  version?: string
+  /** On the workflow's own page, whose approval card shows the version once fetched. */
+  stay?: boolean
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const offline = useHostAway(scope.hostId) !== null
   const listingId = listingOrigin(entry)?.listingId ?? ''
   const busy = useBusy(busyKey('community', listingId))
-  const knownRisk = scope.useMarketplaceStore((s) => s.workflowUpdateRisks[entry.id])
-  const [inspecting, setInspecting] = useState(false)
-  const [reviewing, setReviewing] = useState<InspectedWorkflowUpdate | null>(null)
-
-  const handleClick = async () => {
-    if (busy || inspecting || !listingId) return
-    setInspecting(true)
-    try {
-      const inspected = await inspectCommunityWorkflowUpdate(scope, entry)
-      if ('error' in inspected) {
-        toast(t('toast.updateFailed', { name, error: inspected.error }), undefined, {
-          tone: 'warning',
-        })
-        return
-      }
-      if (inspected.risk === 'review') {
-        setReviewing(inspected)
-        return
-      }
-      await addCommunityWorkflow(
-        scope,
-        { id: listingId, name },
-        { update: true, approve: true, stay: true, tab },
-      )
-    } finally {
-      setInspecting(false)
-    }
-  }
-
-  const label =
-    busy || inspecting
-      ? t('community.updating')
-      : knownRisk === 'review'
-        ? t('mcp.review')
-        : version
-          ? t('community.update', { version })
-          : t('workflow.update.button')
-
+  const label = t('workflow.version.approveNew')
   return (
-    <>
-      <Button
-        size={size}
-        variant={size ? 'secondary' : 'primary'}
-        disabled={offline}
-        loading={busy || inspecting}
-        aria-label={t('row.action', { action: label, name })}
-        onClick={() => void handleClick()}
-      >
-        {label}
-      </Button>
-      {reviewing && (
-        <WorkflowUpdateReviewDialog
-          inspected={reviewing}
-          open
-          onOpenChange={(open) => {
-            if (!open) setReviewing(null)
-          }}
-        />
-      )}
-    </>
+    <Button
+      size={size}
+      variant={size ? 'secondary' : 'primary'}
+      disabled={offline}
+      loading={busy}
+      aria-label={t('row.action', { action: label, name })}
+      onClick={() => void reviewWorkflowVersion(scope, entry, name, { tab, stay })}
+    >
+      {label}
+    </Button>
   )
 }
 

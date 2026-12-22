@@ -1,0 +1,353 @@
+/* Styles for Settings › Import & Migration, the 640px centered Migration Wizard, and the
+   first-run onboarding migration banner. Strictly references theme tokens from tokens.css. */
+
+/* ---- Settings rows: quiet neutral 32x32 monogram tiles & detection pills */
+
+.k-mig-tile {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  font-size: 12px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.02em;
+  color: var(--strong);
+  user-select: none;
+}
+
+.k-mig-source-row {
+  display: flex;
+  align-items: center;
+  gap: calc(12px * var(--spacing-scale));
+}
+
+.k-mig-dropdown-anchor {
+  display: block;
+  width: 100%;
+}
+
+.k-mig-source-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+}
+
+.k-mig-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.k-mig-pill[data-tone='detected'] {
+  background: var(--success-tint);
+  color: var(--success);
+}
+
+.k-mig-pill[data-tone='detected']::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--success);
+}
+
+.k-mig-pill[data-tone='verified'] {
+  background: var(--success-tint);
+  color: var(--success);
+}
+
+.k-mig-pill[data-tone='muted'] {
+  background: var(--chip);
+  color: var(--muted);
+}
+
+.k-mig-pill[data-tone='warn'] {
+  background: var(--settings-warn-bg);
+  color: var(--settings-warn-ink);
+}
+
+/* ---- Centered 640px Migration Wizard Dialog */
+
+.k-mig-wizard {
+  width: calc(100% - 2rem);
+}
+
+@media (min-width: 640px) {
+  .k-mig-wizard {
+    max-width: 640px;
+  }
+}
+
+.k-mig-wizard__subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: 6px;
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.k-mig-wizard__subhead-title {
+  font-weight: var(--weight-medium);
+  color: var(--text);
+}
+
+.k-mig-wizard__subhead-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.k-mig-wizard__card {
+  margin: 0;
+}
+
+.k-mig-wizard__row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+
+.k-mig-wizard__inline-note {
+  font-weight: var(--weight-normal);
+  color: var(--muted);
+}
+
+.k-mig-wizard__shield {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 10px 14px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text);
+}
+
+.k-mig-wizard__shield-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--muted);
+}
+
+/* Stage 1 progress bar & 3-line status card */
+
+.k-mig-progress-track {
+  position: relative;
+  height: 4px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--chip);
+}
+
+.k-mig-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--control-on);
+  transition: width 220ms ease;
+}
+
+.k-mig-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.k-mig-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--ui-size);
+  line-height: 20px;
+  color: var(--muted);
+}
+
+.k-mig-step[data-state='done'],
+.k-mig-step[data-state='active'] {
+  color: var(--strong);
+}
+
+.k-mig-step[data-state='error'] {
+  color: var(--danger);
+}
+
+.k-mig-step__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+.k-mig-step[data-state='done'] .k-mig-step__icon {
+  color: var(--success);
+}
+
+.k-mig-step[data-state='active'] .k-mig-step__icon {
+  color: var(--control-on);
+}
+
+.k-mig-step[data-state='error'] .k-mig-step__icon {
+  color: var(--danger);
+}
+
+.k-mig-step__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+}
+
+/* Stage 3 completion receipt */
+
+.k-mig-done-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.k-mig-done-icon {
+  display: inline-flex;
+  color: var(--success);
+}
+
+.k-mig-receipt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  font-size: var(--ui-size);
+  line-height: 20px;
+}
+
+.k-mig-receipt-row + .k-mig-receipt-row {
+  border-top: 0.5px solid var(--line);
+}
+
+.k-mig-receipt-label {
+  color: var(--text);
+}
+
+.k-mig-receipt-value {
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+  text-align: right;
+}
+
+.k-mig-receipt-value--muted {
+  font-weight: var(--weight-normal);
+  color: var(--muted);
+}
+
+.k-mig-skipped-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 10px 14px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+
+.k-mig-skipped-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-small);
+  line-height: 17px;
+}
+
+.k-mig-skipped-item + .k-mig-skipped-item {
+  padding-top: 6px;
+  border-top: 0.5px solid var(--line);
+}
+
+.k-mig-skipped-item b {
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+}
+
+.k-mig-skipped-item small {
+  color: var(--muted);
+}
+
+/* ---- First-run onboarding strip (quiet non-blocking banner at bottom of welcome screen) */
+
+.k-mig-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  width: 100%;
+  max-width: 720px;
+  margin-top: 20px;
+  padding: 12px 14px;
+  border-radius: calc(var(--radius) * 2);
+  background: var(--bg-surface);
+  box-shadow: var(--shell-card-shadow);
+  -webkit-app-region: no-drag;
+}
+
+.k-mig-strip__text {
+  display: flex;
+  flex: 1 1 200px;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.k-mig-strip__text b {
+  font-size: var(--ui-size);
+  line-height: 19px;
+  font-weight: var(--weight-semibold);
+  color: var(--shell-ink);
+}
+
+.k-mig-strip__text small {
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+
+.k-mig-strip__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.k-mig-strip__primary {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--control-on) 28%, transparent);
+}
+
+.k-mig-strip__primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+}

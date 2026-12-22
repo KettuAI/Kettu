@@ -346,6 +346,17 @@ export function subscribeHostThemes(hostId: string | null, listener: () => void)
   return other.themes.subscribe(() => listener())
 }
 
+/** Subscribes to changes in usage scan status on `hostId`, initializing its remote scope if needed. */
+export function subscribeHostUsageStatus(hostId: string | null, listener: () => void): () => void {
+  if (hostId === null) {
+    return useUsageStore.subscribe((next, prev) => {
+      if (next.status !== prev.status) listener()
+    })
+  }
+  const other = ensureScope(hostId)
+  return other.usage.subscribe(() => listener())
+}
+
 /** Loads a host's installed themes list once (deduplicating concurrent reads). */
 export async function loadHostThemes(hostId: string | null, force = false): Promise<void> {
   if (hostId === null) {

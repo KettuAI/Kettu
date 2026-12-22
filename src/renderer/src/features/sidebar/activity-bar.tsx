@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  MessageMultiple01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   Settings01Icon,
@@ -19,12 +20,20 @@ import {
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { botChats, type BotView } from '@shared/bots'
 import type { SidebarPage } from '@shared/settings'
 import { reorderVisibleSidebarPages } from '@shared/sidebar-activity-layout'
 import {
+  aggregateActivitySessionsSignal,
+  isActivitySessionsMainView,
   resolveActivityPageSignal,
   resolveHiddenPagesBadge,
+  resolveLastViewedSessionTarget,
   resolveNewSessionBadge,
+  resolveSessionsButtonBadge,
+  resolveSessionsClickAction,
+  resolveSessionsTooltipState,
   resolveSettingsBadge,
   type ActivityBarBadge,
   type ActivityPageSignalsInput,
@@ -49,13 +58,24 @@ import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
-import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { useAriaShortcut, useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAccountStore } from '@renderer/stores/account'
+import { useBotsStore } from '@renderer/stores/bots'
+import { isAway, shownHosts, useOtherHosts } from '@renderer/stores/hosts'
+import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
-import { openSettings, useViewStore } from '@renderer/stores/view'
+import {
+  openBot,
+  openSession,
+  openSettings,
+  setSidebarPanelOpen,
+  useViewStore,
+} from '@renderer/stores/view'
 import { InsecureMark } from './insecure-card'
 import { HiddenPagesMenu } from './nav-menu'
 import { useSidebarNavModel, type SidebarNavModel } from './sidebar-nav'
@@ -190,6 +210,7 @@ function ActivityPageButton({
     <button
       ref={handleRef}
       type="button"
+      data-kettu-slot="sidebar-item"
       data-ab-item={page}
       data-page={page}
       tabIndex={tabIndex}
@@ -260,6 +281,7 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
   const button = (
     <button
       type="button"
+      data-kettu-slot="sidebar-item"
       data-ab-item="newSession"
       data-page="new"
       tabIndex={tabIndex}
@@ -290,6 +312,219 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
   )
 }
 
+/**
+ * Fixed Sessions button directly under New session's rule, before the customizable pages.
+ * Lights up only when the main area shows a session (including Bot conversations), carries a
+ * single collapsed-only priority signal dot, and returns to the last viewed session or toggles
+ * the explorer panel.
+ */
+function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
+  const { t } = useTranslation('sidebar')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const shortcut = useFormattedShortcut('toggleSidebar')
+  const ariaShortcut = useAriaShortcut('toggleSidebar')
+
+  const mainKind = useViewStore((s) => s.main.kind)
+  const mainSessionId = useViewStore((s) => (s.main.kind === 'session' ? s.main.sessionId : null))
+  const mainBotEditHasId = useViewStore((s) => s.main.kind === 'bot-edit' && s.main.botId !== null)
+  const settingsOpen = useViewStore((s) => s.settings.open)
+  const isRoutineRunSession = useSessionsStore((s) =>
+    mainSessionId ? s.byId[mainSessionId]?.origin === 'routine' : false,
+  )
+  const isLit = isActivitySessionsMainView({
+    mainKind,
+    botEditHasBotId: mainBotEditHasId,
+    settingsOpen,
+    isRoutineRunSession,
+  })
+
+  const narrow = useNarrowWindow()
+  const sidebarCollapsed = useViewStore((s) => s.sidebarCollapsed)
+  const sidebarDrawer = useViewStore((s) => s.sidebarDrawer)
+  const sidebarPeeking = useViewStore((s) => s.sidebarPeek !== null)
+  const clickPanelCollapsed = narrow ? !sidebarDrawer : sidebarCollapsed
+  const showSignalDot = narrow ? !sidebarDrawer : sidebarCollapsed && !sidebarPeeking
+
+  const lastViewedSession = useViewStore((s) => s.lastViewedSession)
+  const sessionsById = useSessionsStore((s) => s.byId)
+  const botsById = useBotsStore((s) => s.byId)
+  const projects = useProjectsStore((s) => s.projects)
+
+  const resolvedLast = useMemo(
+    () =>
+      resolveLastViewedSessionTarget({
+        target: lastViewedSession,
+        sessionsById,
+        botsById,
+        isSessionProjectArchived: (session) => isSessionInArchivedProject(session, projects),
+        sessionTitleOf: sessionTitle,
+      }),
+    [lastViewedSession, sessionsById, botsById, projects],
+  )
+
+  const hostFilter = useViewStore((s) => s.hostFilter)
+  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
+  const otherHosts = useOtherHosts()
+  const botHomes = useBotsStore((s) => s.homes)
+  const botPendingMain = useBotsStore((s) => s.pendingMain)
+  const botPendingChat = useBotsStore((s) => s.pendingChat)
+
+  const signal = useMemo(() => {
+    if (!showSignalDot) {
+      return { waitingCount: 0, hasError: false, hasRunning: false, hasUnread: false }
+    }
+    const hosts = shownHosts(otherHosts, hostFilter, [], hostWorkspaces)
+    const remoteById = new Map(otherHosts.map((host) => [host.id, host]))
+    const onlineHosts = new Set<string | null>()
+    for (const hostId of hosts) {
+      if (hostId === null) {
+        onlineHosts.add(null)
+        continue
+      }
+      const remote = remoteById.get(hostId)
+      if (!remote || !isAway(remote.connection)) onlineHosts.add(hostId)
+    }
+    const visibleBots: BotView[] = []
+    let hasPendingBotStart = false
+    for (const hostId of onlineHosts) {
+      const hostBots = visibleBotsForHost({
+        byId: botsById,
+        homes: botHomes,
+        hostId,
+        away: false,
+      })
+      for (const bot of hostBots) {
+        visibleBots.push(bot)
+        if (
+          !bot.paused &&
+          (Boolean(botPendingMain?.[bot.id]) ||
+            botChats(bot).some((chat) => !chat.archived && Boolean(botPendingChat?.[chat.id])))
+        ) {
+          hasPendingBotStart = true
+        }
+      }
+    }
+    return aggregateActivitySessionsSignal({
+      sessions: Object.values(sessionsById),
+      bots: visibleBots,
+      hasPendingBotStart,
+      isSessionExcluded: (session) =>
+        !onlineHosts.has(hostOfSession(session)) || isSessionInArchivedProject(session, projects),
+    })
+  }, [
+    showSignalDot,
+    otherHosts,
+    hostFilter,
+    hostWorkspaces,
+    botsById,
+    botHomes,
+    botPendingMain,
+    botPendingChat,
+    sessionsById,
+    projects,
+  ])
+
+  const badge = resolveSessionsButtonBadge(signal, { collapsed: showSignalDot })
+  const tooltipState = resolveSessionsTooltipState({
+    isLit,
+    panelCollapsed: clickPanelCollapsed,
+    waitingCount: signal.waitingCount,
+    lastSessionTitle: resolvedLast?.title ?? null,
+  })
+
+  const label = t('activityBar.sessions.label')
+  let detail: string | null = null
+  let showShortcut = false
+  switch (tooltipState.kind) {
+    case 'waiting':
+      detail = t('activityBar.sessions.showListWaiting', { count: tooltipState.count })
+      break
+    case 'back-to':
+      detail = t('activityBar.sessions.backTo', { title: tooltipState.title })
+      break
+    case 'hide-list':
+      detail = t('activityBar.sessions.hideList')
+      showShortcut = true
+      break
+    case 'show-list':
+      detail = t('activityBar.sessions.showList')
+      showShortcut = true
+      break
+    case 'label-only':
+      break
+  }
+
+  const ariaLabel = detail
+    ? showShortcut
+      ? `${label} \u00b7 ${detail} ${shortcut}`
+      : `${label} \u00b7 ${detail}`
+    : label
+
+  const handleClick = () => {
+    const action = resolveSessionsClickAction({
+      mainIsSession: isLit,
+      panelCollapsed: clickPanelCollapsed,
+      lastSession: resolvedLast?.target ?? null,
+    })
+    switch (action.kind) {
+      case 'toggle-panel':
+        setSidebarPanelOpen(action.openPanel)
+        break
+      case 'open-session':
+        if (action.target.kind === 'bot') openBot(action.target.botId)
+        else openSession(action.target.sessionId, action.target.projectPath)
+        if (action.openPanel) setSidebarPanelOpen(true)
+        break
+      case 'open-panel-only':
+        setSidebarPanelOpen(true)
+        break
+      case 'noop':
+        break
+    }
+  }
+
+  const button = (
+    <button
+      type="button"
+      data-ab-item="sessions"
+      tabIndex={tabIndex}
+      aria-label={ariaLabel}
+      aria-keyshortcuts={showShortcut ? ariaShortcut : undefined}
+      aria-current={isLit ? 'page' : undefined}
+      data-open={menuOpen ? '' : undefined}
+      onClick={handleClick}
+      className="kettu-ab-btn"
+    >
+      <Icon icon={MessageMultiple01Icon} size={20} stroke={1.65} />
+      <ActivityCornerBadge badge={badge} />
+    </button>
+  )
+
+  return (
+    <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <Tooltip disabled={menuOpen}>
+        <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
+        <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+          <span>{label}</span>
+          {detail && (
+            <small
+              className={
+                tooltipState.kind === 'back-to' ? 'max-w-56 truncate opacity-70' : 'opacity-70'
+              }
+            >
+              {detail}
+            </small>
+          )}
+          {showShortcut && <kbd className="font-sans opacity-60">{shortcut}</kbd>}
+        </TooltipContent>
+      </Tooltip>
+      <ContextMenuContent align="start" alignOffset={-4} side="right" sideOffset={8}>
+        <ActivityBarCommonMenuItems />
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
 function ActivityMoreButton({
   nav,
   signalsInput,
@@ -308,6 +543,7 @@ function ActivityMoreButton({
   const button = (
     <button
       type="button"
+      data-kettu-slot="sidebar-item"
       data-ab-item="more"
       tabIndex={tabIndex}
       aria-label={t('nav.moreAria')}
@@ -452,6 +688,7 @@ function ActivitySettingsButton({ tabIndex }: { tabIndex: number }) {
         render={
           <button
             type="button"
+            data-kettu-slot="user-action"
             data-ab-item="settings"
             tabIndex={tabIndex}
             aria-label={ariaLabel}
@@ -550,6 +787,7 @@ export function ActivityBar() {
   const tabStop = useMemo(() => {
     const valid = new Set<string>([
       'newSession',
+      'sessions',
       ...nav.visiblePages,
       ...(nav.hiddenPages.length > 0 ? ['more'] : []),
       'insecure',
@@ -570,6 +808,7 @@ export function ActivityBar() {
   return (
     <nav
       ref={barRef}
+      data-kettu-region="activity-bar"
       className="kettu-ab-bar"
       aria-label={t('activityBar.navLabel')}
       onKeyDown={handleKeyDown}
@@ -582,6 +821,7 @@ export function ActivityBar() {
       <div className="kettu-ab-bar__top">
         <ActivityNewSessionButton nav={nav} tabIndex={tabIndexOf('newSession')} />
         <span className="kettu-ab-sep" aria-hidden="true" />
+        <ActivitySessionsButton tabIndex={tabIndexOf('sessions')} />
         <SortableList
           className="kettu-ab-pages"
           onMove={handleMovePage}

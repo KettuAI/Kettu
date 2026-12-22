@@ -109,6 +109,7 @@ import {
   validateSettingsPatch,
 } from '../main/settings-schema'
 import { createDaemonAccountAttacher } from './account'
+import type { AgentFolders } from '../main/agent-folders'
 import { startDaemonAdmin } from './admin'
 import {
   callControl,
@@ -1124,6 +1125,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       })
     }
     let themesRef: ThemeStore | null = null
+    let daemonAgentFolders: AgentFolders | null = null
     const running = new Hosts({
       bundleDir: options.bundleDir,
       dataPath: options.dataPath,
@@ -1206,6 +1208,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             await assertSafeScratchSettingsOnDisk(merged, validated, {
               userDataPath: settings.dataPath,
             })
+          },
+          addAgent: async (harnessId, name, configDir) => {
+            if (!daemonAgentFolders) throw new Error('Daemon agent registry is still starting.')
+            daemonAgentFolders.remember(configDir)
+            return daemonAgentFolders.add(harnessId, name, configDir, { readOnlyExisting: true })
           },
         }),
       themeCall: (call) =>
@@ -1642,6 +1649,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       sshAudit,
       themes,
       sync: configSync,
+      onAgentFolders: (folders) => {
+        daemonAgentFolders = folders
+      },
       useOwnRelay: useOwn,
       addOwnRelay: addOwn,
       updateOwnRelay: updateOwn,

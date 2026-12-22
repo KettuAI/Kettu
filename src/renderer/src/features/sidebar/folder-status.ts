@@ -5,7 +5,6 @@ import {
   type CollapsedFolderBackground,
   type CollapsedFolderIndicatorKind,
   type CollapsedFolderStatusCounts,
-  type CollapsedRoutineSummary,
 } from '@shared/sidebar-collapsed'
 import type { TaskSummary } from '@shared/workflow'
 import type { SessionNode } from '@renderer/stores/sessions'
@@ -39,20 +38,18 @@ export function folderStatusCounts(
   {
     away = false,
     tasks = [],
-    routines = [],
   }: {
     away?: boolean
     tasks?: readonly TaskSummary[]
-    routines?: readonly CollapsedRoutineSummary[]
   } = {},
 ): FolderStatusCounts | null {
-  return collectCollapsedFolderStatus(nodes, { away, tasks, routines })?.counts ?? null
+  return collectCollapsedFolderStatus(nodes, { away, tasks })?.counts ?? null
 }
 
 /**
  * Aggregated status for a project folder header. Returns null while the folder is expanded, while
- * its host is unreachable, or when no session, task, or routine inside is running or needs
- * attention.
+ * its host is unreachable, or when no session or task inside is running or needs attention. `row`
+ * names the one state a folded row shows: waiting, then failed, then running work, then unread.
  */
 export function collapsedFolderStatus(
   nodes: readonly SessionNode[],
@@ -60,17 +57,15 @@ export function collapsedFolderStatus(
     collapsed,
     away = false,
     tasks = [],
-    routines = [],
   }: {
     collapsed: boolean
     away?: boolean
     tasks?: readonly TaskSummary[]
-    routines?: readonly CollapsedRoutineSummary[]
   },
 ): FolderStatus | null {
   if (!collapsed || away) return null
 
-  const collected = collectCollapsedFolderStatus(nodes, { away, tasks, routines })
+  const collected = collectCollapsedFolderStatus(nodes, { away, tasks })
   if (!collected) return null
 
   const activeRunning = collected.counts.running > 0 || collected.hasConcurrentRunning
@@ -86,7 +81,7 @@ export function collapsedFolderStatus(
     hasRunning: collected.hasRunning,
     row: {
       waiting: collected.counts.waiting,
-      failed: !collected.hasRunning && collected.counts.failed > 0,
+      failed: collected.counts.failed > 0,
       running: activeRunning,
       interrupted: !collected.hasRunning && collected.counts.interrupted > 0,
       background,

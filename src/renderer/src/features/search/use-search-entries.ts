@@ -15,7 +15,6 @@ import {
   type HostSearchFailure,
 } from '@shared/global-search'
 import { foldBulk, queryWords } from '@shared/search-fold'
-import { formatSearchSessionTrailing, isSessionSettled } from '@shared/session-settle'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { artifactKind, recency } from '@renderer/features/artifacts/model'
 import { settingRow } from '@renderer/features/marketplace/plugin-model'
@@ -344,7 +343,6 @@ export function useLazyArchivedSessions(
 interface CachedSessionSearchEntry {
   lineOf: ReturnType<typeof useSessionLine>
   isArchivedRow: boolean
-  isSettledRow: boolean
   trailing: string
   entry: SearchEntry
 }
@@ -364,7 +362,6 @@ function useSessionEntries(
 
   return useMemo(() => {
     const archivedTag = t('search.archivedTag')
-    const settledTag = t('search.settledTag')
     const out: SearchEntry[] = []
     const seen = new Set<string>()
     const pushSummary = (summary: SessionSummary, forceArchived: boolean) => {
@@ -386,22 +383,10 @@ function useSessionEntries(
       }
       seen.add(summary.id)
       const isArchivedRow = includeArchived && archived
-      const isSettledRow = !archived && isSessionSettled(summary)
       const age = shortAgo(summary.updatedAt)
-      const trailing = formatSearchSessionTrailing({
-        age,
-        archived: isArchivedRow,
-        settled: isSettledRow,
-        archivedTag,
-        settledTag,
-      })
+      const trailing = isArchivedRow ? `${archivedTag} \u00b7 ${age}` : age
       const cached = sessionEntryCache.get(summary)
-      if (
-        cached &&
-        cached.lineOf === lineOf &&
-        cached.isArchivedRow === isArchivedRow &&
-        cached.isSettledRow === isSettledRow
-      ) {
+      if (cached && cached.lineOf === lineOf && cached.isArchivedRow === isArchivedRow) {
         if (cached.trailing === trailing) {
           out.push(cached.entry)
           return
@@ -410,7 +395,6 @@ function useSessionEntries(
         sessionEntryCache.set(summary, {
           lineOf,
           isArchivedRow,
-          isSettledRow,
           trailing,
           entry: refreshed,
         })
@@ -434,7 +418,7 @@ function useSessionEntries(
         hostId,
         ...(isArchivedRow ? { archived: true, summary } : {}),
       }
-      sessionEntryCache.set(summary, { lineOf, isArchivedRow, isSettledRow, trailing, entry })
+      sessionEntryCache.set(summary, { lineOf, isArchivedRow, trailing, entry })
       out.push(entry)
     }
     for (const summary of Object.values(byId)) pushSummary(summary, false)
@@ -613,7 +597,6 @@ export function useConversationEntries(
   const shows = useShowsHost()
   return useMemo(() => {
     const archivedTag = t('search.archivedTag')
-    const settledTag = t('search.settledTag')
     return hits.flatMap((hit): SearchEntry[] => {
       const summary = byId[hit.sessionId] ?? hit.summary
       if (!summary || !shows(hostOfSession(summary))) return []
@@ -632,7 +615,6 @@ export function useConversationEntries(
       }
       const { title, meta } = lineOf(summary)
       const isArchivedRow = includeArchived && archived
-      const isSettledRow = !archived && isSessionSettled(summary)
       const matches = hit.matches ?? 1
       const age = shortAgo(summary.updatedAt)
       return [
@@ -642,13 +624,7 @@ export function useConversationEntries(
           title,
           // The number of messages is told only when it is more than the one shown.
           meta: matches > 1 ? `${meta} · ${t('search.matches', { count: matches })}` : meta,
-          trailing: formatSearchSessionTrailing({
-            age,
-            archived: isArchivedRow,
-            settled: isSettledRow,
-            archivedTag,
-            settledTag,
-          }),
+          trailing: isArchivedRow ? `${archivedTag} \u00b7 ${age}` : age,
           haystack: '',
           at: summary.updatedAt,
           sessionId: summary.id,
@@ -1066,19 +1042,19 @@ function useSectionEntries(): SearchEntry[] {
   return useMemo(() => {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
     return SETTINGS_SECTIONS.filter((id) => !(isWeb && id === 'account')).map((id): SearchEntry => {
-      const usage = id === 'usage'
-      const title = usage ? t('usage:settings.title') : t(`settings:sections.${id}`)
-      const inEnglish = usage ? english('usage:settings.title') : english(`settings:sections.${id}`)
-      const description = usage
-        ? t('usage:settings.description')
-        : t(id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`)
+      const title = t(`settings:sections.${id}`)
+      const inEnglish = english(`settings:sections.${id}`)
+      const description = t(
+        id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`,
+      )
+      const extra = id === 'providers' ? t('settings:providers.keywords') : ''
       return {
         kind: 'section',
         key: `section:${id}`,
         title,
         meta: description,
         trailing: null,
-        haystack: haystackOf(title, inEnglish, description),
+        haystack: haystackOf(title, inEnglish, description, extra),
         at: 0,
         section: id,
       }

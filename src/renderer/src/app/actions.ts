@@ -5,6 +5,11 @@ import {
   type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
+import {
+  restoreSessionMentionTokens,
+  splitSessionMentionsPrompt,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import { queuedAttachmentOverflow } from '@shared/composer-attachments'
@@ -85,6 +90,7 @@ import {
 import {
   draftSessionMentions,
   hydrateDraftSessionMentions,
+  restoreDraftSessionMentions,
   setDraftSessionMentions,
 } from '@renderer/features/session/composer/session-mentions'
 import {
@@ -423,12 +429,18 @@ function splitRestorablePrompt(
   text: string
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
+  sessionMentions: SessionMentionRef[]
 } {
   const cleaned = stripLegacyBotContext(raw)
   const parsedArtifacts = splitAttachedArtifactsPrompt(cleaned)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : cleaned
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-  const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
+  const restoredSessions = parsedSessions
+    ? restoreSessionMentionTokens(parsedSessions.text, parsedSessions.sessions)
+    : null
+  const text = restoredSessions ? restoredSessions.text : afterBrowser
   const artifacts = (parsedArtifacts?.artifacts ?? []).map((artifact) =>
     hostId && !artifact.hostId ? { ...artifact, hostId } : artifact,
   )
@@ -436,6 +448,7 @@ function splitRestorablePrompt(
     text,
     artifacts,
     browserAnnotations: parsedBrowser?.annotations ?? [],
+    sessionMentions: restoredSessions?.refs ?? [],
   }
 }
 
@@ -474,12 +487,14 @@ function draftIsPrompt(
   expectedText: string = promptText(prompt),
 ): boolean {
   hydrateDraftQuotes(draft)
+  hydrateDraftSessionMentions(draft)
   hydrateDraftModelMentions(draft)
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
   const composed = composeNewSessionDraftText({
     text: readDraft(draft),
     quotes: draftQuotes(draft),
+    sessionMentions: draftSessionMentions(draft),
     modelMentions: draftModelMentions(draft),
     browserAnnotations: draftBrowserAnnotations(draft),
     artifacts: draftArtifactAttachments(draft),
@@ -839,6 +854,9 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
   if (parsed.browserAnnotations.length > 0) {
     restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
   }
+  if (parsed.sessionMentions.length > 0) {
+    restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
+  }
   const items = draftAttachments(sessionId)
   restoreAttachments(sessionId, content, hostId)
   // The message's attachments go in front of those the composer held.
@@ -944,6 +962,10 @@ export async function editQueuedMessage(
     if (parsed.browserAnnotations.length > 0) {
       hydrateDraftBrowserAnnotations(sessionId)
       restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
+    }
+    if (parsed.sessionMentions.length > 0) {
+      hydrateDraftSessionMentions(sessionId)
+      restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
     }
     const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
     const links = item.content.flatMap((c) =>
@@ -1264,11 +1286,6 @@ export async function pinSession(
   if (pinned && scope !== 'project') {
     expandPinnedGroup()
   }
-}
-
-/** Marks or unmarks a session as manually settled on its host. */
-export async function settleSession(sessionId: string, settled: boolean): Promise<void> {
-  await host('sessions.settle', { sessionId, settled })
 }
 
 /**

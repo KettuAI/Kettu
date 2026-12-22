@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import { applyPatches, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { ZCODE } from '../agents/zcode'
@@ -29,6 +29,7 @@ import {
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   zcodeCredentialsFile,
 } from './credentials'
+import { ZCodeTurnMapper } from './mapper'
 
 const tempDirs: string[] = []
 
@@ -1310,5 +1311,398 @@ describe('ZCodeConnection', () => {
     await legacy.prompt(legacyOpened.sessionId, [{ type: 'text', text: 'Legacy turn' }])
     expect(spawnCalls[2]!.args[spawnCalls[2]!.args.indexOf('--mode') + 1]).toBe('build')
     legacy.close()
+  })
+
+  it('decodes split multi-byte UTF-8 CJK and Emoji chunks across stdout and stderr (#8412)', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    await mkdir(home, { recursive: true })
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+
+    // Writes a UTF-8 string across consecutive chunks split inside multi-byte sequences.
+    const writeSplitUtf8 = (stream: PassThrough, text: string, chunkSize: number): void => {
+      const buf = Buffer.from(text, 'utf8')
+      for (let offset = 0; offset < buf.length; offset += chunkSize) {
+        stream.write(buf.subarray(offset, offset + chunkSize))
+      }
+    }
+
+    const cjkAndEmoji = '你好世界，中文流式输出 🚀🎉🔥'
+    const tailCjkAndEmoji = '尾部无换行：完成 ✅🧪'
+    const stderrCjkAndEmoji = '错误详情：网络异常 🚫🔥'
+    const collectText = '摘要标题：多字节测试 🎯🌟'
+    const collectErrText = '采集失败：权限不足 ⛔🧩'
+
+    let scenario: 'prompt-stdout' | 'prompt-stderr' | 'collect-stdout' | 'collect-stderr' =
+      'prompt-stdout'
+
+    const spawn: HostedSpawn = (opts) =>
+      mockChild(({ stdout, stderr, close }) => {
+        if (scenario === 'prompt-stdout') {
+          const line1 = `${JSON.stringify({
+            type: 'model.streaming',
+            payload: { kind: 'text_delta', delta: cjkAndEmoji },
+          })}\n`
+          const line2 = JSON.stringify({
+            type: 'model.streaming',
+            payload: { kind: 'text_delta', delta: tailCjkAndEmoji },
+          })
+          // 2-byte chunks split every 3-byte CJK character and 4-byte Emoji across boundaries.
+          writeSplitUtf8(stdout, line1 + line2, 2)
+          close(0)
+          return
+        }
+        if (scenario === 'prompt-stderr') {
+          // 1-byte chunks split every byte of 3-byte CJK and 4-byte Emoji sequences.
+          writeSplitUtf8(stderr, stderrCjkAndEmoji, 1)
+          close(1)
+          return
+        }
+        if (scenario === 'collect-stdout') {
+          const payload = JSON.stringify({ sessionId: 'collect-utf8-1', response: collectText })
+          writeSplitUtf8(stdout, payload, 2)
+          close(0)
+          return
+        }
+        writeSplitUtf8(stderr, collectErrText, 2)
+        close(1)
+      }, opts.signal)
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      cliVersion: '4.0.0',
+      spawn,
+    })
+    await conn.initialize()
+    const opened = await conn.newSession('/repo')
+    const { target, thread } = createTarget()
+    conn.register(opened.sessionId, target)
+
+    // 1. prompt() stdout with split 3-byte CJK and 4-byte Emoji (including trailing flush on close).
+    const turnResult = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'stream utf8' }])
+    expect(turnResult.stopReason).toBe('end_turn')
+    const firstId = thread().order[0]
+    expect(firstId).toBeDefined()
+    const entry = thread().byId[firstId!]
+    expect(entry?.kind).toBe('agent')
+    if (entry?.kind === 'agent') {
+      expect(entry.markdown).toBe(`${cjkAndEmoji}${tailCjkAndEmoji}`)
+      expect(entry.markdown).not.toContain('\uFFFD')
+    }
+
+    // 2. prompt() stderr with split 3-byte CJK and 4-byte Emoji on non-zero exit.
+    scenario = 'prompt-stderr'
+    const promptErr = await conn
+      .prompt(opened.sessionId, [{ type: 'text', text: 'fail utf8' }])
+      .catch((error: unknown) => error)
+    expect(promptErr).toBeInstanceOf(AgentRequestError)
+    expect((promptErr as Error).message).toContain(stderrCjkAndEmoji)
+    expect((promptErr as Error).message).not.toContain('\uFFFD')
+
+    // 3. collect() stdout and stderr with split multi-byte UTF-8 chunks.
+    scenario = 'collect-stdout'
+    const collected = await conn.collect(opened.sessionId, 'collect utf8')
+    expect(collected).toEqual([collectText])
+    expect(collected[0]).not.toContain('\uFFFD')
+
+    scenario = 'collect-stderr'
+    const collectErr = await conn
+      .collect(opened.sessionId, 'collect fail utf8')
+      .catch((error: unknown) => error)
+    expect(collectErr).toBeInstanceOf(AgentRequestError)
+    expect((collectErr as Error).message).toContain(collectErrText)
+    expect((collectErr as Error).message).not.toContain('\uFFFD')
+
+    conn.close()
+  })
+
+  it('rejects cleanly and terminates the child when processLine throws in stdout data or close flush (#8412)', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    await mkdir(home, { recursive: true })
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+
+    let mode:
+      'data-multi-line' | 'mapper-throw' | 'close-flush' | 'kill-fallback' | 'normal-recovery' =
+      'data-multi-line'
+    const signals: (AbortSignal | undefined)[] = []
+    let killSpy = vi.fn(() => true)
+    const delayedChildren: { stdout: PassThrough; close: (code: number | null) => void }[] = []
+
+    const spawn: HostedSpawn = (opts) => {
+      signals.push(opts.signal)
+      if (mode === 'data-multi-line') {
+        const proc = new EventEmitter() as ChildProcess
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        Object.assign(proc, { stdin, stdout, stderr })
+        const close = (code: number | null): void => {
+          stdout.end()
+          stderr.end()
+          proc.emit('close', code, null)
+        }
+        // Intentionally do NOT close synchronously on abort to prove prompt() rejects immediately.
+        delayedChildren.push({ stdout, close })
+        queueMicrotask(() => {
+          const line1 = `${JSON.stringify({
+            type: 'model.streaming',
+            payload: { kind: 'text_delta', delta: 'first' },
+          })}\n`
+          const line2 = `${JSON.stringify({
+            type: 'model.streaming',
+            payload: { kind: 'text_delta', delta: 'second' },
+          })}\n`
+          stdout.write(line1 + line2)
+        })
+        return proc
+      }
+      if (mode === 'mapper-throw') {
+        return mockChild(({ stdout }) => {
+          stdout.write(
+            `${JSON.stringify({
+              type: 'model.streaming',
+              payload: { kind: 'text_delta', delta: 'trigger mapper' },
+            })}\n`,
+          )
+        }, opts.signal)
+      }
+      if (mode === 'close-flush') {
+        return mockChild(({ stdout, close }) => {
+          // Trailing line without a newline is processed inside the close handler.
+          stdout.write(
+            JSON.stringify({
+              type: 'result',
+              sessionId: 'z-close-flush',
+              response: 'tail without newline',
+            }),
+          )
+          close(0)
+        }, opts.signal)
+      }
+      if (mode === 'kill-fallback') {
+        const proc = new EventEmitter() as ChildProcess
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        killSpy = vi.fn(() => true)
+        Object.assign(proc, { stdin, stdout, stderr, kill: killSpy })
+        // Ignores opts.signal to verify the direct child.kill() fallback for synthetic processes.
+        queueMicrotask(() => {
+          stdout.write(
+            `${JSON.stringify({
+              type: 'model.streaming',
+              payload: { kind: 'text_delta', delta: 'kill fallback' },
+            })}\n`,
+          )
+        })
+        return proc
+      }
+      return mockChild(({ stdout, close }) => {
+        stdout.write(
+          `${JSON.stringify({
+            type: 'result',
+            sessionId: 'z-recovered',
+            response: 'recovered',
+          })}\n`,
+        )
+        close(0)
+      }, opts.signal)
+    }
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      cliVersion: '4.0.0',
+      spawn,
+    })
+    await conn.initialize()
+    const opened = await conn.newSession('/repo')
+
+    // 1. target.apply throws inside stdout data handler -> aborts child, stops processing, rejects once.
+    const base1 = createTarget()
+    let applyCalls = 0
+    const throwingTarget1: SessionTarget = {
+      ...base1.target,
+      apply: () => {
+        applyCalls += 1
+        throw new Error('apply exploded in data handler')
+      },
+    }
+    conn.register(opened.sessionId, throwingTarget1)
+    await expect(
+      conn.prompt(opened.sessionId, [{ type: 'text', text: 'boom in data' }]),
+    ).rejects.toThrow('apply exploded in data handler')
+    expect(signals[0]?.aborted).toBe(true)
+    expect(applyCalls).toBe(1)
+
+    // Subsequent chunks and late close after rejection are ignored safely.
+    const delayedChild = delayedChildren[0]
+    expect(delayedChild).toBeDefined()
+    delayedChild?.stdout.write(
+      `${JSON.stringify({
+        type: 'model.streaming',
+        payload: { kind: 'text_delta', delta: 'after rejection' },
+      })}\n`,
+    )
+    delayedChild?.close(0)
+    expect(applyCalls).toBe(1)
+
+    // 2. ZCodeTurnMapper.mapLine throws inside stdout data handler -> aborts child and rejects cleanly.
+    mode = 'mapper-throw'
+    const base2 = createTarget()
+    conn.register(opened.sessionId, base2.target)
+    const mapSpy = vi.spyOn(ZCodeTurnMapper.prototype, 'mapLine').mockImplementation(() => {
+      throw new Error('mapper exploded')
+    })
+    try {
+      await expect(
+        conn.prompt(opened.sessionId, [{ type: 'text', text: 'boom in mapper' }]),
+      ).rejects.toThrow('mapper exploded')
+      expect(signals[1]?.aborted).toBe(true)
+    } finally {
+      mapSpy.mockRestore()
+    }
+
+    // 3. target.apply throws during final trailing-line flush on close -> rejects instead of hanging.
+    mode = 'close-flush'
+    const base3 = createTarget()
+    const throwingTarget3: SessionTarget = {
+      ...base3.target,
+      apply: () => {
+        throw new Error('apply exploded on close flush')
+      },
+    }
+    conn.register(opened.sessionId, throwingTarget3)
+    await expect(
+      conn.prompt(opened.sessionId, [{ type: 'text', text: 'boom in close' }]),
+    ).rejects.toThrow('apply exploded on close flush')
+
+    // 4. Child ignoring AbortSignal without pid still gets terminated via child.kill().
+    mode = 'kill-fallback'
+    const base4 = createTarget()
+    const throwingTarget4: SessionTarget = {
+      ...base4.target,
+      apply: () => {
+        throw new Error('apply exploded kill fallback')
+      },
+    }
+    conn.register(opened.sessionId, throwingTarget4)
+    await expect(
+      conn.prompt(opened.sessionId, [{ type: 'text', text: 'boom kill fallback' }]),
+    ).rejects.toThrow('apply exploded kill fallback')
+    expect(signals[3]?.aborted).toBe(true)
+    expect(killSpy).toHaveBeenCalledTimes(1)
+
+    // 5. Session activeTurn state is cleared after failure so subsequent turns run normally.
+    mode = 'normal-recovery'
+    const base5 = createTarget()
+    conn.register(opened.sessionId, base5.target)
+    const recovered = await conn.prompt(opened.sessionId, [
+      { type: 'text', text: 'recover after throw' },
+    ])
+    expect(recovered.stopReason).toBe('end_turn')
+
+    conn.close()
+  })
+
+  it('passes --resume with importedRemoteSessionId for Tier B imported ZCode sessions (#8300)', async () => {
+    const dataDir = await makeTempDir()
+    const spawnedArgs: string[][] = []
+    const spawn: HostedSpawn = (opts) => {
+      spawnedArgs.push([...opts.args])
+      return mockChild(({ stdout, close }) => {
+        stdout.write(
+          `${JSON.stringify({
+            type: 'session.created',
+            payload: { sessionId: 'zcode-imported-sid-77' },
+          })}\n`,
+        )
+        stdout.write(
+          `${JSON.stringify({
+            type: 'model.streaming',
+            payload: { kind: 'text_delta', delta: 'Resumed imported ZCode session.' },
+          })}\n`,
+        )
+        stdout.write(`${JSON.stringify({ type: 'turn.completed', payload: {} })}\n`)
+        close(0)
+      }, opts.signal)
+    }
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      spec: {
+        command: 'zcode',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'zcode', args: [], env: {} },
+      },
+      env: {},
+      kettuDir: dataDir,
+      home: dataDir,
+      platform: process.platform,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        authState: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spawn,
+    })
+
+    await conn.initialize()
+    const target = createTarget()
+    conn.register('zcode-imported-sid-77', target.target)
+    await conn.resumeSession('zcode-imported-sid-77', dataDir, {
+      importedRemoteSessionId: 'zcode-imported-sid-77',
+    })
+    const result = await conn.prompt('zcode-imported-sid-77', [
+      { type: 'text', text: 'Continue imported task' },
+    ])
+    expect(result.stopReason).toBe('end_turn')
+    expect(spawnedArgs).toHaveLength(1)
+    const resumeIdx = spawnedArgs[0]!.indexOf('--resume')
+    expect(resumeIdx).toBeGreaterThan(-1)
+    expect(spawnedArgs[0]![resumeIdx + 1]).toBe('zcode-imported-sid-77')
+    conn.close()
   })
 })

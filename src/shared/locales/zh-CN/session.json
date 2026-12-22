@@ -380,7 +380,7 @@
       "timeout": "没有及时回答",
       "revoked": "本次会话已允许，后来撤回"
     },
-    "where": "点按、输入和截图，截图会交给这个智能体的模型 API"
+    "where": "点按、输入和截图，截图会交给这个智能体的模型服务商"
   },
   "terminalAccess": {
     "decision": {
@@ -1196,18 +1196,7 @@
     "removedWithAttachments_other": "含 {{count}} 个附件 · {{seconds}} 秒内撤销可原位恢复",
     "undo": "撤销",
     "comments_other": "{{count}} 条评论 · {{text}}",
-    "more_other": "还有 {{count}} 条",
-    "header_other": "排队 {{count}} 条",
-    "headerNote": "这一轮结束后从上往下依次发出",
-    "headerPaused": "已暂停，点继续后从上往下依次发出",
-    "next": "下一条",
-    "hide": "收起",
-    "removeAll": "全部移除",
-    "removeAllAsk_other": "移除全部 {{count}} 条排队的消息？",
-    "removeAllNote": "移除后不能恢复",
-    "above_other": "上面还有 {{count}} 条",
-    "below_other": "下面还有 {{count}} 条",
-    "commentsTag_other": "{{count}} 条评论"
+    "count_other": "{{count}} 条排队"
   },
   "interSessionQueue": {
     "label": "等待执行的任务：{{count}} 项",
@@ -1509,7 +1498,7 @@
       "about": {
         "claude-code": "Anthropic 出品，用 Claude 订阅或 API key 登录。",
         "codex": "OpenAI 出品，用 ChatGPT 或 API key 登录。",
-        "opencode": "开源，可以接任意模型 API。",
+        "opencode": "开源，可以接任意模型服务商。",
         "pi": "小巧、可扩展的终端智能体。"
       },
       "found": "已在这台电脑上找到",
@@ -1605,14 +1594,9 @@
       "aiPrefParallel": "允许并行与跨主机",
       "libraryGroup": "我的工作流",
       "libraryMeta": "我的工作流 · {{count}} 步",
-      "marketGroup": "市场工作流模板",
-      "marketGroupHint": "选中即预览蓝图",
-      "marketAutoAddMeta": "市场 · {{handle}} · 启动时自动添加",
-      "marketSignedOut": "登录 Kettu 账号即可直接浏览和选用市场模板。",
-      "marketEmpty": "暂无更多匹配的市场工作流模板。",
-      "pickerSearch": "搜索我的工作流或市场模板…",
+      "pickerSearch": "搜索已批准的工作流",
       "pickerFooter": "选中后直接在主屏预览完整执行蓝图",
-      "browseMarketplace": "全部市场 →",
+      "browseMarketplace": "去市场找",
       "editSchema": "编排",
       "reviewBadge": "审阅",
       "crossReviewBadge": "换人",
@@ -1620,7 +1604,7 @@
       "autoNode": "自动选模型",
       "nodeClickHint": "点击任意智能体节点可单独指定该步模型或跨主机目标",
       "toolsLabel": "所需工具",
-      "needsApprovalHint": "该工作流尚未批准或已改动，批准后即可直接启动。",
+      "needsApprovalHint": "这个工作流还没批准，或者有新版本等你批准。去它的页面看过流程再批准。",
       "approveNow": "批准并启用",
       "approvedToast": "已批准「{{name}}」",
       "stepStrategyLabel": "节点「{{step}}」模型：",
@@ -1634,8 +1618,6 @@
       "executionSettingsHint": "本次运行的可选高级设置，默认配置即可直接执行。",
       "autoTrayLabel": "Auto",
       "autoTrayHint": "每步自动挑选最合适的模型，点击可调整执行策略。",
-      "autoApproveNotice": "点击开始将自动批准并执行",
-      "autoInstallNotice": "点击开始将自动安装并执行",
       "aiPlanTitle": "原地规划你的工作流",
       "aiPlanInputPlaceholder": "描述你想要的流程步骤（如：先收集需求输入、再协作设计、前后端并行开发、最后人工审阅）…",
       "aiPlanButton": "生成流程图",
@@ -1652,7 +1634,8 @@
         "input": "输入",
         "collab": "协作",
         "review": "审阅"
-      }
+      },
+      "approveOnPage": "去批准"
     }
   },
   "signIn": {
@@ -1877,7 +1860,10 @@
       "labelWith": "跳到最新，{{state}}",
       "tooltipWith": "{{state}} · 跳到最新",
       "failed": "出错停止"
-    }
+    },
+    "openWorkflow": "打开工作流页",
+    "undoWorkflow": "撤销",
+    "workflowRemoved": "已从库里删掉。"
   },
   "routine": {
     "link": "打开定时任务 {{name}}",
@@ -2316,7 +2302,7 @@
       "modeAll": "全部已允许模型",
       "modePool": "限定候选模型",
       "modePoolCount": "已限定（{{count}}）",
-      "allHint": "Auto 可从「设置 › 智能体」中已允许的智能体及其任意模型中自动选择。",
+      "allHint": "Auto 可从「设置 › 工作流」中已允许的智能体及其任意模型中自动选择。",
       "removeCandidate": "移除 {{agent}} · {{model}}",
       "emptyWarning": "尚未选择任何候选模型。Auto 步骤将暂停并提示调整，不会静默回退到不限范围。",
       "noneUsableWarning": "当前候选池中没有可用模型。请在设置中启用智能体 / 打开 Auto 许可，或调整本次候选池。",
@@ -2547,6 +2533,20 @@
     }
   },
   "marketPublish": {
+    "auto": {
+      "note": "完全访问，没有等你确认",
+      "handle": "作者名定为 @{{handle}}（以后不能改）",
+      "item": "打开条目",
+      "page": "打开发布页",
+      "published": "打开「发布」"
+    },
+    "ready": {
+      "title": "填好了，去看一下",
+      "version": "{{name}} {{version}} 填好了，去看一下",
+      "text": "智能体把条目填好了。打开发布页，看看别人会看到什么，想改的就地改，在那里发布。",
+      "old": "这张卡片来自旧版 Kettu，请到「市场 › 发布」里找它。",
+      "look": "去看一下"
+    },
     "kind": {
       "skill": "Skill",
       "plugin": "插件",
@@ -2557,6 +2557,7 @@
       "avatar-pack": "Bot 头像包"
     },
     "visibility": {
+      "link": "有链接的人",
       "public": "所有人",
       "private": "只有我",
       "unlisted": "已下架"

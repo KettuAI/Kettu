@@ -24,7 +24,6 @@ import {
 } from '@renderer/stores/marketplace'
 import {
   setMarketplaceSubtab,
-  setMarketplaceTab,
   type MarketplaceInstalledTab,
   type MarketplaceTab,
 } from '@renderer/stores/view'
@@ -52,13 +51,11 @@ import {
   SortDropdown,
   WorkflowsKindPage,
 } from './discover-views'
-import { HostSentence } from './host-tile'
 import { MarketPageHead, MarketRailToggleButton } from './market-rail'
-import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
+import { useMarketplaceScopeInfo } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { MarketAway } from './parts'
-import { openPublishFolder } from './publish-flow'
 import { QuietNote, SkeletonSection } from './rows'
 import { useInstalledSearchMatches, type InstalledSearchMatches } from './search-installed-hooks'
 import { ThemesGalleryView } from './theme-gallery'
@@ -66,7 +63,6 @@ import { retryWorkflows, useWorkflows } from './workflow-actions'
 
 const loadInstalledView = () => import('./installed')
 const loadYourListings = () => import('./your-listings')
-const loadUpdatesPage = () => import('./updates-page')
 
 const InstalledView = lazy(() =>
   loadInstalledView().then((module) => ({ default: module.InstalledView })),
@@ -136,6 +132,10 @@ function useDiscoverSources(): DiscoverSources {
         : [],
     [hostId, hasMultipleComputers, nativeAll.plugins],
   )
+  const featuredPicks = useMarketplaceStore((s) => s.featuredPicks)
+  useEffect(() => {
+    if (!catalogOff) void useMarketplaceStore.getState().loadFeatured()
+  }, [catalogOff, useMarketplaceStore])
   const rawCommunityPages = useMarketplaceStore((s) => s.communityPages)
   const localCommunityPages = LOCAL_SCOPE.useMarketplaceStore((s) => s.communityPages)
   const mergedCommunityPages = useMemo(() => {
@@ -156,8 +156,10 @@ function useDiscoverSources(): DiscoverSources {
       search,
       communityPages: mergedCommunityPages,
       catalogOff,
+      ...(featuredPicks && !catalogOff ? { featuredPicks } : {}),
     }),
     [
+      featuredPicks,
       catalog,
       catalogPending,
       skills,
@@ -177,15 +179,13 @@ export function Directory({
   subtab,
   forceSearch = false,
   onOpenAddGithub,
-  onOpenAddMcp,
   onOpenImport,
 }: {
   tab: MarketplaceTab
   subtab: MarketplaceInstalledTab
   forceSearch?: boolean
   onOpenAddGithub: () => void
-  onOpenAddMcp: () => void
-  onOpenImport: (targetHostId?: string | null) => void
+  onOpenImport?: (targetHostId?: string | null) => void
 }) {
   const { i18n } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -208,7 +208,6 @@ export function Directory({
     const prefetch = () => {
       void loadInstalledView()
       void loadYourListings()
-      void loadUpdatesPage()
     }
     if (typeof window.requestIdleCallback === 'function') {
       const id = window.requestIdleCallback(prefetch, { timeout: 600 })
@@ -287,6 +286,7 @@ export function Directory({
       const store = useMarketplaceStore.getState()
       useMarketplaceStore.setState({ communityPages: {} })
       void store.loadCommunity({}, true)
+      void store.loadFeatured(true)
       if (communityKey !== null && communityKey !== communityScopeKey({})) {
         void store.loadCommunity(
           communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
@@ -362,12 +362,7 @@ export function Directory({
               query=""
               subtab={subtab}
               onSubtabChange={(next) => setMarketplaceSubtab(next)}
-              onOpenImport={onOpenImport}
-              onOpenAddMcp={onOpenAddMcp}
-              onOpenDiscover={() => setMarketplaceTab('all')}
-              onPublishPath={
-                cloudOff ? undefined : (path) => openPublishFolder({ path, draftId: null })
-              }
+              onOpenImport={onOpenImport ?? (() => {})}
               checkingUpdates={checkingUpdates}
               latestCheckedAt={latestCheckedAt}
               checkUpdatesDisabled={chosenOffline}
@@ -465,8 +460,6 @@ function DiscoverBody({
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
   const { useMarketplaceStore } = useHostScope()
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
-  const chosen = useChosenComputerFacts()
   const catalogOff = useMarketplaceCatalogOffHere()
   const isSearching = query.length > 0
 
@@ -557,19 +550,7 @@ function DiscoverBody({
         </section>
       ) : (
         <>
-          <MarketPageHead
-            title={t('v2.spaces.discover')}
-            subtitle={
-              hasMultipleComputers ? (
-                <HostSentence
-                  render={(token) => t('computers.discover.subtitle', { name: token })}
-                  facts={chosen}
-                />
-              ) : (
-                t('rail.discoverSubtitle')
-              )
-            }
-          />
+          <MarketPageHead title={t('v2.spaces.discover')} subtitle={t('rail.discoverSubtitle')} />
 
           {catalogOff && <LocalCatalogOffCard discover />}
 
@@ -587,11 +568,6 @@ function DiscoverBody({
                   onSeeAll={() => onExpandSection(section.id)}
                 />
               ))}
-              {hasMultipleComputers && (
-                <p className="mk4-note">
-                  {t('computers.discover.footerNote', { name: chosen.name })}
-                </p>
-              )}
             </>
           )}
         </>

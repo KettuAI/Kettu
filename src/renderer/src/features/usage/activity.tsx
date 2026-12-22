@@ -119,7 +119,11 @@ export function Activity({
         )
 
   return (
-    <section className={`k-u-card k-u-act ${className ?? ''}`} aria-labelledby="activity-title">
+    <section
+      data-kettu-slot="usage-chart"
+      className={`k-u-card k-u-act ${className ?? ''}`}
+      aria-labelledby="activity-title"
+    >
       <header className="k-u-card__head">
         <h3 id="activity-title">{t('activity.title')}</h3>
         <span className="k-u-meta">

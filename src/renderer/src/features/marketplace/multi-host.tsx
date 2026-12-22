@@ -41,7 +41,7 @@ export interface MarketplaceScopeValue {
   allHosts: readonly MarketplaceTargetHost[]
   /** True when this desktop client has more than one computer. */
   hasMultipleComputers: boolean
-  /** Switches the Marketplace's chosen computer without changing the sidebar or Settings. */
+  /** Moves the app's computer picker, which the Marketplace follows, to another computer. */
   selectHost: (hostId: string | null) => void
 }
 

@@ -1,5 +1,4 @@
-import { useRef, useState } from 'react'
-import { Add01Icon, ArrowDown01Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -9,7 +8,6 @@ import {
   useOtherHosts,
   type OtherHost,
 } from '@renderer/stores/hosts'
-import { AddHostDialog } from './host-add'
 import { openHostSettings } from './host-sections'
 import { connectionText, routeName } from './host-text'
 import { HostIcon } from './remote-parts'
@@ -17,17 +15,14 @@ import { HostIcon } from './remote-parts'
 /**
  * The host whose sections the list's lower part shows: this computer or another host it connects
  * to. Each shows its system's logo, its name and its state; one away cannot be reached, so it is
- * listed but cannot be chosen. The last item adds another computer.
+ * listed but cannot be chosen.
  */
 export function HostPicker({ hostId }: { hostId: string | null }) {
   const { t } = useTranslation('settings')
   const hosts = useOtherHosts()
   const self = useHostsStore((s) => s.status?.self ?? null)
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
-  const keyFailed = useHostsStore((s) => s.status?.keyFailed === true)
   const selfTriggerLabel = useLocalHostLabel(t('hostPicker.selfUnnamed'))
-  const [adding, setAdding] = useState(false)
-  const trigger = useRef<HTMLButtonElement>(null)
   const chosen = hostId === null ? null : hosts.find((host) => host.id === hostId)
   const state = (host: OtherHost) =>
     host.connection.state === 'online'
@@ -54,17 +49,9 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
             disabled: isAway(host.connection),
             onSelect: () => openHostSettings(host.id),
           })),
-          {
-            label: t('hosts.add.button'),
-            icon: Add01Icon,
-            divider: true,
-            disabled: keyFailed,
-            onSelect: () => setAdding(true),
-          },
         ]}
         trigger={({ open, toggle }) => (
           <button
-            ref={trigger}
             type="button"
             className="ui-ss-select k-select"
             aria-label={t('hostPicker.label')}
@@ -82,7 +69,6 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
           </button>
         )}
       />
-      <AddHostDialog open={adding} onOpenChange={setAdding} finalFocus={trigger} />
     </div>
   )
 }

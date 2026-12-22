@@ -484,14 +484,14 @@ export class SessionMapper {
     const thought = blockText(message.content, 'reasoning')
     if (thought) {
       // Both come in one event, so each gets an id of its own up front.
-      const id = messageEntryId(ctx, 'thought', message.id, { preferSuffix: true })!
+      const id = messageEntryId(ctx, 'thought', message.id, { preferSuffix: true }) ?? ctx.nextId()
       if (!ctx.thread.byId[id]) {
         addEntry(ctx, out, { kind: 'thought', id, markdown: thought, streaming: false })
       }
     }
     const text = blockText(message.content, 'text')
     if (text) {
-      const id = messageEntryId(ctx, 'agent', message.id)!
+      const id = messageEntryId(ctx, 'agent', message.id) ?? ctx.nextId()
       if (!ctx.thread.byId[id]) {
         addEntry(ctx, out, {
           kind: 'agent',

@@ -487,6 +487,11 @@ export interface IpcInvokeContract {
   'dialog:choose-mcpb-file': { args: []; result: string | null }
   'dialog:choose-extension-file': { args: []; result: string | null }
   'dialog:choose-publish-zip': { args: []; result: string | null }
+  'dialog:choose-migration-folder': { args: [defaultPath: string | null]; result: string | null }
+  'dialog:choose-migration-package': {
+    args: [mode: 'auto' | 'file' | 'folder']
+    result: string | null
+  }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
   'settings:add-agent': {
     args: [
@@ -1824,6 +1829,10 @@ export interface KettuApi {
     chooseExtensionFile(): Promise<string | null>
     /** Picks a local .zip archive for publishing to the Marketplace. */
     choosePublishZip(): Promise<string | null>
+    /** Picks an external workbench directory to scan read-only (shows hidden folders). */
+    chooseMigrationFolder(defaultPath?: string | null): Promise<string | null>
+    /** Picks a standard migration folder (`kettu-migration.json`), Bot `.zip`, or `ROLE.md` folder. */
+    chooseMigrationPackage(mode?: 'auto' | 'file' | 'folder'): Promise<string | null>
     chooseShell(): Promise<string | null>
     /**
      * Asks where to save a session's conversation as Markdown, named after its title. The path

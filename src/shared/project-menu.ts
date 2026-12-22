@@ -18,35 +18,29 @@ export function hostSupportsWorktreeSettings(version: string | null | undefined)
 export type ProjectMenuItem =
   | 'newSession'
   | 'newRoutine'
-  | 'edit'
   | 'pin'
   | 'group'
-  | 'sortBy'
+  | 'openWith'
   | 'importSessions'
-  | 'openInTerminal'
-  | 'showInFileManager'
-  | 'copyPath'
-  | 'worktreeSettings'
   | 'archiveFinished'
   | 'showArchived'
+  | 'settings'
   | 'archive'
   | 'remove'
+
+/** The items of a project menu's Open with submenu. */
+export type ProjectOpenWithItem =
+  'openInTerminal' | 'showInFileManager' | 'copyPath' | 'openInEditor'
 
 export interface ProjectMenuContext {
   /** Whether the file manager on this computer can reveal the project folder (desktop + local). */
   revealable: boolean
   /** Whether opening a terminal in this project's folder is allowed. */
   terminal: boolean
-  /** Whether the project is not known to be outside a Git repository. */
-  git: boolean
-  /** Whether the project's host supports worktree settings RPCs. */
-  worktreeSettings: boolean
   /** Whether the project's host supports pinning projects. */
   canPin: boolean
   /** Whether the project's host supports named sidebar project groups. */
   canGroup?: boolean
-  /** Whether the project's host supports per-project session sorting. */
-  canSort?: boolean
   /** Count of finished, archivable sessions in this project (enables one-click Archive finished). */
   finishedCount?: number
   /** Whether the project's host supports archiving projects. */
@@ -59,54 +53,58 @@ export interface ProjectMenuContext {
 
 /**
  * The groups a project's menu shows, filtered by capabilities and permissions rather than host
- * locality, with no empty groups.
+ * locality, with no empty groups. Sorting lives on the headings, not on a project's row.
  */
 export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] {
   const groups: ProjectMenuItem[][] = [
-    [
-      'newSession',
-      'newRoutine',
-      'edit',
-      ...(ctx.canPin ? (['pin'] as const) : []),
-      ...(ctx.canGroup ? (['group'] as const) : []),
-    ],
-    ...(ctx.canSort ? [['sortBy' as const]] : []),
-    [
-      'importSessions',
-      ...(ctx.terminal ? (['openInTerminal'] as const) : []),
-      ...(ctx.revealable ? (['showInFileManager'] as const) : []),
-      'copyPath',
-    ],
-    ctx.git && ctx.worktreeSettings ? ['worktreeSettings'] : [],
+    ['newSession', 'newRoutine'],
+    [...(ctx.canPin ? (['pin'] as const) : []), ...(ctx.canGroup ? (['group'] as const) : [])],
+    ['openWith', 'importSessions'],
     [...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []), 'showArchived'],
-    [...(ctx.canArchive ? (['archive'] as const) : []), 'remove'],
+    ['settings', ...(ctx.canArchive ? (['archive'] as const) : []), 'remove'],
   ]
   return groups.filter((group) => group.length > 0)
 }
 
 /**
+ * What a project's Open with submenu holds: the terminal where allowed, then the file manager and
+ * code editors for a folder on this computer, and copying the path, which always works.
+ */
+export function projectOpenWithItems(
+  ctx: Pick<ProjectMenuContext, 'revealable' | 'terminal'>,
+): ProjectOpenWithItem[] {
+  return [
+    ...(ctx.terminal ? (['openInTerminal'] as const) : []),
+    ...(ctx.revealable ? (['showInFileManager'] as const) : []),
+    'copyPath',
+    ...(ctx.revealable ? (['openInEditor'] as const) : []),
+  ]
+}
+
+/**
  * Whether a project menu item is disabled. Actions that require the project folder on disk wait
  * while it is missing (`gone`) or its host is offline (`away`); host-level metadata and Settings
- * navigation only wait while the host is `away`; copying the path string is always available.
+ * navigation only wait while the host is `away`; copying the path string is always available, so
+ * Open with, which holds it, is too.
  */
 export function isProjectMenuItemDisabled(
-  item: ProjectMenuItem,
+  item: ProjectMenuItem | ProjectOpenWithItem,
   ctx: Pick<ProjectMenuContext, 'gone' | 'away'>,
 ): boolean {
   switch (item) {
     case 'copyPath':
+    case 'openWith':
       return false
     case 'newSession':
     case 'newRoutine':
     case 'importSessions':
     case 'openInTerminal':
     case 'showInFileManager':
-    case 'worktreeSettings':
+    case 'openInEditor':
       return ctx.gone || ctx.away
-    case 'edit':
+    case 'settings':
     case 'pin':
     case 'group':
-    case 'sortBy':
     case 'archiveFinished':
     case 'showArchived':
     case 'archive':
@@ -115,15 +113,13 @@ export function isProjectMenuItemDisabled(
   }
 }
 
-export type NoProjectMenuItem = 'newSession' | 'pin' | 'sortBy' | 'archiveFinished' | 'showArchived'
+export type NoProjectMenuItem = 'newSession' | 'pin' | 'archiveFinished' | 'showArchived'
 
 export interface NoProjectMenuContext {
   /** True when the No project group belongs to this computer. */
   local: boolean
   /** Whether the host supports pinning the No project group. */
   canPin: boolean
-  /** Whether the host supports sorting sessions inside the No project group. */
-  canSort?: boolean
   /** Count of finished, archivable sessions in the No project group. */
   finishedCount?: number
   /** Whether the remote host is offline / unreachable. */
@@ -134,7 +130,6 @@ export interface NoProjectMenuContext {
 export function noProjectMenuGroups(ctx: NoProjectMenuContext): NoProjectMenuItem[][] {
   const groups: NoProjectMenuItem[][] = [
     ['newSession', ...(ctx.canPin ? (['pin'] as const) : [])],
-    ...(ctx.canSort ? [['sortBy' as const]] : []),
     [...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []), 'showArchived'],
   ]
   return groups.filter((group) => group.length > 0)
@@ -148,7 +143,6 @@ export function isNoProjectMenuItemDisabled(
   switch (item) {
     case 'newSession':
     case 'pin':
-    case 'sortBy':
     case 'archiveFinished':
     case 'showArchived':
       return ctx.away

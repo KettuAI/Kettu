@@ -4,7 +4,6 @@
 import { hasWorkflowSessionWaiting } from './activity-workflow'
 import type { SessionSummary } from './agent-host'
 import type { ProjectSortMode } from './project-sort'
-import type { RoutineView } from './routines'
 import { isProjectPinned } from './session-pin'
 import type { TaskSummary } from './workflow'
 
@@ -35,7 +34,6 @@ export type SidebarViewSessionSummary = Pick<
   SessionSummary,
   | 'id'
   | 'archivedAt'
-  | 'settledAt'
   | 'origin'
   | 'status'
   | 'phase'
@@ -62,15 +60,11 @@ export interface SidebarViewSessionNode<
   }
 }
 
-/** Minimal routine fields read when matching project routine rows against status filters. */
-export type SidebarViewRoutineSummary = Pick<RoutineView, 'activeRun' | 'unseen'>
-
 /** Structural sidebar row shape compatible with `SidebarRow` in the renderer store. */
 export type SidebarViewRow<TNode extends SidebarViewSessionNode = SidebarViewSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; botId?: string; nodes: readonly TNode[] }
-  | { kind: 'routine'; id: string; routine: SidebarViewRoutineSummary }
 
 /** Normalized status flags for a session node or sidebar row. */
 export interface SidebarRowStatusFlags {
@@ -193,9 +187,7 @@ export function sessionNodeStatusFlags(
   node: SidebarViewSessionNode,
   options?: { away?: boolean },
 ): SidebarRowStatusFlags {
-  if (options?.away || node.summary.archivedAt != null || node.summary.settledAt != null) {
-    return EMPTY_FLAGS
-  }
+  if (options?.away || node.summary.archivedAt != null) return EMPTY_FLAGS
 
   let waiting = false
   let running = false
@@ -247,7 +239,7 @@ export function sessionNodeStatusFlags(
   return { waiting, running, starting, unread }
 }
 
-/** Resolves status flags for any sidebar row (session, workflow task, folded bot-work, or routine). */
+/** Resolves status flags for any sidebar row (session, workflow task, or folded bot-work). */
 export function sidebarRowStatusFlags(
   row: SidebarViewRow,
   options?: { away?: boolean },
@@ -269,16 +261,6 @@ export function sidebarRowStatusFlags(
       if (flags.starting) starting = true
     }
     return { waiting, running, starting, unread: false }
-  }
-
-  if (row.kind === 'routine') {
-    const status = row.routine.activeRun?.status
-    return {
-      waiting: status === 'waiting',
-      running: status === 'running',
-      starting: status === 'starting',
-      unread: row.routine.unseen.ended > 0,
-    }
   }
 
   const { task, origin } = row
@@ -335,7 +317,7 @@ export function matchesSidebarStatusFilters(
 
 /**
  * Applies `"Show active sessions first"` inside a project or No-project group:
- * - Routine rows always stay first, followed by project-pinned sessions in their existing order.
+ * - Project-pinned sessions always stay first in their existing order.
  * - Remaining active rows float above inactive rows in tier order: waiting -> running -> starting.
  * - Inactive rows keep the exact relative order produced by the project's own sort mode.
  * - When `previous` is provided, rows that remain in the exact same active tier preserve their
@@ -356,7 +338,6 @@ export function orderSidebarRowsActiveFirst<TRow extends SidebarViewRow>(
 
   const away = options.away ?? false
   const previous = options.previous ?? null
-  const routines: TRow[] = []
   const projectPinned: TRow[] = []
   const active: Array<{
     row: TRow
@@ -369,10 +350,6 @@ export function orderSidebarRowsActiveFirst<TRow extends SidebarViewRow>(
 
   let baseIndex = 0
   for (const row of rows) {
-    if (row.kind === 'routine') {
-      routines.push(row)
-      continue
-    }
     if (row.kind === 'session' && isProjectPinned(row.node.summary)) {
       projectPinned.push(row)
       continue
@@ -408,7 +385,7 @@ export function orderSidebarRowsActiveFirst<TRow extends SidebarViewRow>(
   }
 
   return {
-    rows: [...routines, ...projectPinned, ...active.map((item) => item.row), ...inactive],
+    rows: [...projectPinned, ...active.map((item) => item.row), ...inactive],
     snapshot,
   }
 }

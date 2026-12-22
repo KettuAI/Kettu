@@ -71,7 +71,7 @@ function MessageScrollerViewport({
     <MessageScrollerPrimitive.Viewport
       data-slot="message-scroller-viewport"
       className={cn(
-        'size-full min-h-0 min-w-0 scrollbar-thin scrollbar-gutter-stable overflow-y-auto overscroll-contain contain-content data-pending-scroll:invisible',
+        'size-full min-h-0 min-w-0 scrollbar-gutter-stable overflow-y-auto overscroll-contain contain-content data-pending-scroll:invisible',
         className,
       )}
       onPointerDown={(event) => {
@@ -94,12 +94,7 @@ function MessageScrollerContent({
   return (
     <MessageScrollerPrimitive.Content
       data-slot="message-scroller-content"
-      // scrollbar-color is inherited, so without its own value here a change of the viewport's
-      // would recalculate the style of the whole thread.
-      className={cn(
-        'flex h-max min-h-full flex-col gap-6 [scrollbar-color:var(--scrollbar-thumb)_var(--scrollbar-track)]',
-        className,
-      )}
+      className={cn('flex h-max min-h-full flex-col gap-6', className)}
       {...props}
     />
   )

@@ -26,7 +26,6 @@ import {
 import type { HostRelay } from '@shared/remote/relay'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
-import { hostAdvertisesSessionSettle } from '@shared/session-settle'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -462,7 +461,29 @@ export function orderedHosts(
 export function sidebarHosts(): (string | null)[] | null {
   const hosts = otherHosts(useHostsStore.getState())
   const { hostFilter, hostOrder } = useViewStore.getState()
-  return hosts.length > 0 ? shownHosts(hosts, hostFilter, hostOrder) : null
+  if (hosts.length === 0) return null
+  const shown = shownHosts(hosts, hostFilter, hostOrder)
+  return useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat'
+    ? flatHostOrder(shown, hosts)
+    : shown
+}
+
+/**
+ * The order the Flat arrangement lists computers' projects in: this computer, then the other
+ * computers by name, the ones offline last.
+ */
+export function flatHostOrder(
+  ids: readonly (string | null)[],
+  hosts: readonly OtherHost[],
+): (string | null)[] {
+  const byId = new Map(hosts.map((host) => [host.id, host]))
+  const rank = (id: string | null) =>
+    id === null ? 0 : isAway(byId.get(id)?.connection ?? null) ? 2 : 1
+  const name = (id: string | null) => (id === null ? '' : (byId.get(id)?.name ?? id))
+  return [...ids].sort(
+    (a, b) =>
+      rank(a) - rank(b) || name(a).localeCompare(name(b), undefined, { sensitivity: 'base' }),
+  )
 }
 
 /** The other hosts whose sessions show greyed now. */
@@ -561,51 +582,6 @@ export function useHostSupportsExistingWorktree(hostId: string | null): boolean 
       features: host.connection.state === 'online' ? host.connection.features : undefined,
     }))
     return hostAdvertisesExistingWorktree({ isWeb, hostId, remoteHosts })
-  })
-  if (hostId === null) return isWeb ? webSupports : true
-  return remoteSupports
-}
-
-/**
- * Whether `hostId` advertises `SESSION_SETTLE_FEATURE` (`sessions.settle` + `settledAt`).
- * Local desktop host always supports it; older remote/web hosts hide the settle action.
- */
-export function hostSupportsSessionSettle(hostId: string | null): boolean {
-  const webConn = isWeb ? useWebHostStore.getState().host?.connection : undefined
-  const remoteHosts = useHostsStore.getState().status?.hosts?.map((host) => ({
-    id: host.id,
-    online: host.connection.state === 'online',
-    features: host.connection.state === 'online' ? host.connection.features : undefined,
-  }))
-  return hostAdvertisesSessionSettle({
-    isWeb,
-    hostId,
-    webOnline: webConn?.state === 'online',
-    webFeatures: webConn?.state === 'online' ? webConn.features : undefined,
-    remoteHosts,
-  })
-}
-
-/** Reactive subscription to whether `hostId` supports settling sessions. */
-export function useHostSupportsSessionSettle(hostId: string | null): boolean {
-  const webSupports = useWebHostStore((state) => {
-    if (!isWeb || hostId !== null) return false
-    const conn = state.host?.connection
-    return hostAdvertisesSessionSettle({
-      isWeb: true,
-      hostId: null,
-      webOnline: conn?.state === 'online',
-      webFeatures: conn?.state === 'online' ? conn.features : undefined,
-    })
-  })
-  const remoteSupports = useHostsStore((state) => {
-    if (hostId === null) return false
-    const remoteHosts = state.status?.hosts?.map((host) => ({
-      id: host.id,
-      online: host.connection.state === 'online',
-      features: host.connection.state === 'online' ? host.connection.features : undefined,
-    }))
-    return hostAdvertisesSessionSettle({ isWeb, hostId, remoteHosts })
   })
   if (hostId === null) return isWeb ? webSupports : true
   return remoteSupports

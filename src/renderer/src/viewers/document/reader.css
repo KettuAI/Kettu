@@ -260,7 +260,6 @@
   padding-left: var(--mark-room);
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
 }
 .kd-prose .tableWrapper:has(col:nth-child(4)) {
   --out: calc(
@@ -332,7 +331,6 @@ html:not([data-print]) .kd-prose .tableWrapper:has(col:nth-child(4)) :is(th, td)
   font: 13px/1.7 var(--font-mono);
   white-space: pre;
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 .kd-prose pre code {
   font: inherit;

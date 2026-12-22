@@ -1,15 +1,17 @@
 // The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, and changes rows for them. Interactive user sessions (outside read-only
-// or plan mode) apply ordinary settings at once and leave a line with Undo in the thread; read-only
-// or plan sessions, delegated/background/external sessions, and high-risk security boundary rows
-// always wait for the user's answer in a card. Secrets, paths and actions never change through
-// them, and a secret's value never leaves the host.
+// takes the user to a row, and changes rows for them. Full access and Auto apply every row at once
+// and leave a line with Undo in the thread. Below Auto, interactive user sessions (outside
+// read-only or plan mode) apply ordinary settings the same way, while read-only or plan sessions,
+// delegated/background/external sessions, and high-risk security boundary rows wait for the
+// user's answer in a card. Secrets, paths and actions never change through them, and a secret's
+// value never leaves the host.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { SettingsPatch } from '@shared/settings'
+import type { GateAction, GateDecision } from '../permission-gates'
 import {
   asksAlways,
   CATALOG,
@@ -192,8 +194,11 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
-  /** True when the session is in Full access mode (applies all settings directly, including asksAlways). */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies every setting directly,
+   * including the rows that always ask in Ask mode; `default` keeps the rule above.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -720,7 +725,8 @@ export class SettingsTools {
   }
 
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
-    if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
+    const direct = this.deps.gate?.(caller.sessionId, 'settings.change') === 'allow'
+    if (this.deps.isBotWork?.(caller.sessionId) && !direct) {
       throw new Refusal(
         'A Bot work session cannot change Kettu settings or show settings confirmation cards. ' +
           'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
@@ -819,10 +825,7 @@ export class SettingsTools {
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    if (
-      this.deps.fullAccess?.(caller.sessionId) ||
-      (this.deps.directAccess(caller.sessionId) && !askAlways)
-    ) {
+    if (direct || (this.deps.directAccess(caller.sessionId) && !askAlways)) {
       try {
         await this.applyItems(items, snapshot)
       } catch (error) {

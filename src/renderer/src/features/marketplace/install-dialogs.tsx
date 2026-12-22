@@ -16,6 +16,7 @@ import {
   InformationCircleIcon,
   Key01Icon,
   Login02Icon,
+  Message01Icon,
   RefreshIcon,
   SourceCodeIcon,
   Tick02Icon,
@@ -36,7 +37,9 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { toast } from '@renderer/components/ui/toast'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { agentName } from '@renderer/stores/agents'
@@ -47,6 +50,7 @@ import {
   useHostScope,
   type HostScope,
 } from '@renderer/stores/host-scope'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openNewSession } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import {
@@ -68,6 +72,7 @@ import {
   type McpInstallStage,
 } from './install-dialog-state'
 import { mcpExamplePrompts } from './item-page-model'
+import { Group, Line } from './plugin-install'
 import { PromptRow } from './item-page-parts'
 import { oauthFlow } from './model'
 import { useMarketplaceScopeInfo } from './multi-host'
@@ -204,6 +209,63 @@ function DeviceExpiryLine({ service, expiresAt }: { service: string; expiresAt: 
   )
 }
 
+/**
+ * When a server just added works: new sessions have it at once; an open session gets it once it
+ * attaches again, which Use now does between turns.
+ */
+function WhenItWorks({ serverName, hostId }: { serverName: string; hostId: string | null }) {
+  const { t } = useTranslation('marketplace')
+  const replicas = useThreadsStore((s) => s.replicas)
+  const [used, setUsed] = useState<readonly string[]>([])
+  const open = Object.entries(replicas).flatMap(([sessionId, replica]) => {
+    const session = replica.state?.session
+    if (!session || sessionHost(sessionId) !== hostId) return []
+    if (!(session.mcpChanged ?? []).includes(serverName)) return []
+    return [{ sessionId, title: session.title, agentId: session.agentId }]
+  })
+  const applyNow = (sessionId: string, title: string) => {
+    host('sessions.applyMcp', { sessionId })
+      .then(() => setUsed((ids) => [...ids, sessionId]))
+      .catch((error: unknown) =>
+        toast(t('get.ready.useNowFailed', { name: title, error: errorMessage(error) }), undefined, {
+          tone: 'warning',
+        }),
+      )
+  }
+  return (
+    <div className="mx-install-done__try">
+      <Group heading={t('get.ready.whenTitle')}>
+        <Line
+          icon={Tick02Icon}
+          title={t('get.ready.newSessions')}
+          note={t('get.ready.newSessionsReady')}
+          end={<span className="mx-pill">{t('get.ready.readyTag')}</span>}
+        />
+        {open.map(({ sessionId, title, agentId }) => {
+          const name = title ?? t('get.ready.newSessions')
+          return (
+            <Line
+              key={sessionId}
+              icon={Message01Icon}
+              title={name}
+              note={t('get.ready.openSessionNote', { agent: agentName(agentId, hostId) })}
+              end={
+                used.includes(sessionId) ? (
+                  <span className="mx-pill">{t('get.ready.usedNow')}</span>
+                ) : (
+                  <Button size="sm" variant="secondary" onClick={() => applyNow(sessionId, name)}>
+                    {t('get.ready.useNow')}
+                  </Button>
+                )
+              }
+            />
+          )
+        })}
+      </Group>
+    </div>
+  )
+}
+
 function ReadySheetView({
   server,
   account,
@@ -255,6 +317,7 @@ function ReadySheetView({
         <h2>{t('redesign.ready.title', { name: server.title })}</h2>
         <p>{bodyText}</p>
       </div>
+      <WhenItWorks serverName={server.title} hostId={targetHostId} />
       {samplePrompt && (
         <div className="mx-install-done__try">
           <div className="mx-sheet-lbl">
@@ -749,7 +812,7 @@ function McpInstallBody({
             loading={installing}
             iconRight={oauth ? <Icon icon={ArrowUpRight01Icon} size={14} /> : undefined}
           >
-            {oauth ? t('redesign.install.continueTo', { name: server.title }) : t('row.install')}
+            {oauth ? t('get.verb.connect') : t('get.verb.install')}
           </Button>
         </div>
       </div>

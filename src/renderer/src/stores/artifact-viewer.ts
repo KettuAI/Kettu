@@ -1,5 +1,11 @@
 import { create } from 'zustand'
+import { normalizeWebPageFile } from '@shared/artifact-change-walk'
 import { normalizeArtifactVersionPatch, type ArtifactCompareState } from '@shared/artifact-compare'
+import {
+  ArtifactScrollStore,
+  type ArtifactScrollPosition,
+  type ArtifactScrollTarget,
+} from '@shared/artifact-scroll'
 
 /** What the viewer lets the user do with the content: look, pin comments, or change it. */
 export type ViewerMode = 'view' | 'comment' | 'edit'
@@ -88,7 +94,9 @@ export function setViewerState(
     const was = s.byId[id] ?? VIEWER_DEFAULTS
     const partial = typeof patch === 'function' ? patch(was) : patch
     const normalized = normalizeArtifactVersionPatch(was, partial)
-    const next: ViewerState = { ...was, ...partial, ...normalized }
+    const file =
+      'file' in partial ? normalizeWebPageFile(partial.file) : normalizeWebPageFile(was.file)
+    const next: ViewerState = { ...was, ...partial, ...normalized, file }
     const same = (Object.keys(next) as Array<keyof ViewerState>).every((k) => next[k] === was[k])
     return same ? s : { byId: { ...s.byId, [id]: next } }
   })
@@ -126,12 +134,50 @@ export function keepCameraBeforeOpen(id: string, page: string, camera: ViewerCam
   else before.delete(`${id}\0${page}`)
 }
 
-/** Clears cached viewer and camera state for hidden artifacts (or all when `ids` is omitted). */
+// Scroll positions move frequently, so they live outside Zustand in a bounded LRU map keyed by
+// panel/session, artifact, version, and sub-page.
+const artifactScrolls = new ArtifactScrollStore()
+
+/** Reads and refreshes recency for a saved viewer scroll position, or null when absent. */
+export function savedArtifactScroll(target: ArtifactScrollTarget): ArtifactScrollPosition | null {
+  return artifactScrolls.get(target)
+}
+
+/** Whether a saved viewer scroll position exists for `target` without changing LRU order. */
+export function hasSavedArtifactScroll(target: ArtifactScrollTarget): boolean {
+  return artifactScrolls.has(target)
+}
+
+/** Saves a viewer scroll position for `target`. */
+export function saveArtifactScroll(
+  target: ArtifactScrollTarget,
+  position: Partial<ArtifactScrollPosition>,
+): void {
+  artifactScrolls.set(target, position)
+}
+
+/** Clears saved viewer scroll positions for a specific artifact tab closed in `panel`. */
+export function clearArtifactScrollForPanelArtifact(panel: string, artifactId: string): void {
+  artifactScrolls.clearPanelArtifact(panel, artifactId)
+}
+
+/** Clears all saved viewer scroll positions belonging to `panel`. */
+export function clearArtifactScrollForPanel(panel: string): void {
+  artifactScrolls.clearPanel(panel)
+}
+
+/** Moves saved viewer scroll positions from a draft panel key to its created session id. */
+export function migrateArtifactScrollPanel(fromPanel: string, toPanel: string): void {
+  artifactScrolls.migratePanel(fromPanel, toPanel)
+}
+
+/** Clears cached viewer, camera, and scroll state for hidden artifacts (or all when `ids` is omitted). */
 export function clearArtifactViewerState(ids?: ReadonlySet<string>): void {
   if (!ids) {
     useArtifactViewerStore.setState({ byId: {} })
     cameras.clear()
     before.clear()
+    artifactScrolls.clear()
     return
   }
   if (ids.size === 0) return
@@ -152,4 +198,5 @@ export function clearArtifactViewerState(ids?: ReadonlySet<string>): void {
       if (ids.has(id)) map.delete(key)
     }
   }
+  artifactScrolls.clearArtifacts(ids)
 }

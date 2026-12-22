@@ -1,15 +1,12 @@
-// Settings › Developer tools › SSH servers components:
-//   - Master switch and three overview rows (Servers, Credentials, Audit log)
-//   - Servers sub-page with grouped server cards, live batch checks, inline host-key & sign-in fixes,
-//     "Sign in with..." dropdown, Agent access leases, and active port forwards.
+// The SSH servers page: the master switch, then the servers themselves (no extra click), what
+// needs the user under each row, the agents' access grants, open port forwards, and the audit log
+// link. The body mounts as one row so the section can sit in Developer tools or on its own page.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
   AlertCircleIcon,
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
   ArrowRight01Icon,
   Clock01Icon,
   Copy01Icon,
@@ -17,40 +14,31 @@ import {
   Edit02Icon,
   File02Icon,
   Globe02Icon,
-  Key01Icon,
   Link01Icon,
   RefreshIcon,
-  Search01Icon,
   ServerStack02Icon,
-  SquareLockPasswordIcon,
-  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { Trans } from '@renderer/components/trans'
 import {
   buildSshRevokeLeaseParams,
+  formatSshDialogError,
   isConfigSshServer,
   serverSignInMode,
+  sshLoginUsage,
+  sshServerDisplayName,
   type ManagedSshServer,
   type SshAccessLease,
   type SshCredentialMeta,
   type SshPortForward,
   type SshTrustHostKeyEntry,
 } from '@shared/ssh-vault'
+import { Trans } from '@renderer/components/trans'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SystemLogo } from '@renderer/components/system-logo'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { openLinkIn } from '@renderer/features/session/open-link'
@@ -63,36 +51,34 @@ import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
-import { openSettingsItem, settingsBack } from '@renderer/stores/view'
-import { CopyAction, IconAction, SetButton, SettingSwitch } from '../controls'
-import { EmptyCard, Group, GroupNote, ItemLine, ItemRow, PageHeader, RowShell } from '../rows'
-import {
-  SshCredentialQuickDialog,
-  type SshQuickCredentialKind,
-} from './ssh-credential-quick-dialog'
+import { openSettingsItem } from '@renderer/stores/view'
+import { CopyAction, FindField, IconAction, SetButton, SettingSwitch } from '../controls'
+import { EmptyCard, Group, GroupNote, ItemLine, ItemRow, RowShell } from '../rows'
+import { SshAddDialog, type SshAddedServer } from './ssh-add-dialog'
+import { SshDeleteConfirm } from './ssh-delete-confirm'
 import { SshEditDialog } from './ssh-edit-dialog'
 import {
   compactFingerprint,
   effectiveServerStatus,
-  formatCredentialRowSummary,
-  formatCredentialType,
+  formatCheckedAgo,
+  formatLoginRowSummary,
   formatProbeErrorSummary,
   formatServerAddress,
-  formatSignInFailureReason,
   formatSignInStatusLabel,
   formatUnreachableStatusLabel,
-  isNeedsYouStatus,
   probeRawErrorText,
   serverOsLogo,
   shortHostKeyAlgo,
   type SshRowDisplayStatus,
 } from './ssh-format'
-import { SshImportDialog } from './ssh-import-dialog'
+import type { SshConfigDiscovery } from './ssh-import-tab'
+import { SshPasswordDialog } from './ssh-password-dialog'
 import './ssh-servers.css'
 
 const CHECK_CONCURRENCY = 4
-const OTHER_GROUP_SENTINEL = '__other__'
-let nextBatchRunId = 0
+const SEARCH_FROM = 10
+const JUST_ADDED_MS = 3000
+const UNDO_MS = 5000
 
 function formatLeaseRemaining(
   expiresAt: number | null,
@@ -114,7 +100,17 @@ function formatLeaseRemaining(
   return t('sshServers.leases.leftSecs', { seconds: diffSec })
 }
 
-/** Master switch row control in Settings › Developer tools › SSH servers. */
+/** Statuses the attention notice counts: everything that is neither fine nor in progress. */
+function needsAttention(status: SshRowDisplayStatus): boolean {
+  return (
+    status === 'signin_failed' ||
+    status === 'new_host_key' ||
+    status === 'host_key_changed' ||
+    status === 'unreachable'
+  )
+}
+
+/** The master switch; turning it off closes every open connection. */
 export function SshMasterSwitch() {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
@@ -125,17 +121,13 @@ export function SshMasterSwitch() {
     void refreshSshVault(scope)
   }, [scope])
 
-  const enabled = snapshot?.enabled ?? false
-
   const toggle = async (next: boolean): Promise<void> => {
     setBusy(true)
     try {
       await scope.api.sshVault.setEnabled(next)
-      if (!next) {
-        toast(t('sshServers.toast.disabledDisconnected'))
-      }
+      if (!next) toast(t('sshServers.toast.disabledDisconnected'))
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      toast(formatSshDialogError(error))
     } finally {
       setBusy(false)
     }
@@ -144,134 +136,15 @@ export function SshMasterSwitch() {
   return (
     <SettingSwitch
       label={t('sshServers.enabled.name')}
-      checked={enabled}
+      checked={snapshot?.enabled ?? false}
       disabled={busy || (loading && !snapshot)}
       onChange={(checked) => void toggle(checked)}
     />
   )
 }
 
-/** Developer tools › SSH servers › Servers overview row. */
-export function SshDevtoolsServersRow() {
-  const { t } = useTranslation('settings')
-  const scope = useHostScope()
-  const { snapshot } = useHostSshState(scope.hostId)
-  const { totalCount, readyCount } = useMemo(() => {
-    const servers = snapshot?.servers ?? []
-    const empty = new Set<string>()
-    return {
-      totalCount: servers.length,
-      readyCount: servers.filter((s) => effectiveServerStatus(s, empty) === 'ready').length,
-    }
-  }, [snapshot?.servers])
-
-  const right =
-    totalCount === 0 ? null : readyCount > 0 ? (
-      <span className="ss-end-note">
-        <span className="k-dot" data-tone="ok" aria-hidden />
-        {t('sshServers.devtools.readyCount', { count: readyCount })}
-      </span>
-    ) : (
-      <span className="ss-end-note">
-        {t('sshServers.devtools.serverCount', { count: totalCount })}
-      </span>
-    )
-
-  return (
-    <ItemRow
-      item="servers"
-      label={t('sshServers.devtools.serversName')}
-      tile={<Icon icon={ServerStack02Icon} size={20} />}
-      name={t('sshServers.devtools.serversName')}
-      right={right}
-      onOpen={() => openSettingsItem('ssh-servers', 'servers')}
-    >
-      <ItemLine>
-        <Trans
-          i18nKey="sshServers.devtools.serversDesc"
-          ns="settings"
-          components={{ code: <code className="ss-code" /> }}
-        />
-      </ItemLine>
-    </ItemRow>
-  )
-}
-
-/** Developer tools › SSH servers › Credentials overview row. */
-export function SshDevtoolsCredentialsRow() {
-  const { t } = useTranslation('settings')
-  const scope = useHostScope()
-  const { snapshot } = useHostSshState(scope.hostId)
-  const count = snapshot?.credentials.length ?? 0
-
-  return (
-    <ItemRow
-      item="credentials"
-      label={t('sshServers.devtools.credentialsName')}
-      tile={<Icon icon={Key01Icon} size={20} />}
-      name={t('sshServers.devtools.credentialsName')}
-      right={count > 0 ? <span className="ss-end-note">{count}</span> : null}
-      onOpen={() => openSettingsItem('ssh-servers', 'credentials')}
-    >
-      <ItemLine>{t('sshServers.devtools.credentialsDesc')}</ItemLine>
-    </ItemRow>
-  )
-}
-
-/** Developer tools › SSH servers › Audit log overview row. */
-export function SshDevtoolsAuditRow() {
-  const { t } = useTranslation('settings')
-  const scope = useHostScope()
-  const [todayCount, setTodayCount] = useState(0)
-
-  useEffect(() => {
-    let cancelled = false
-    const startOfToday = new Date()
-    startOfToday.setHours(0, 0, 0, 0)
-    const cutoff = startOfToday.getTime()
-    void scope.api.sshVault
-      .queryAudit({ limit: 200 })
-      .then((records) => {
-        if (cancelled) return
-        setTodayCount(records.filter((r) => r.timestamp >= cutoff).length)
-      })
-      .catch(() => {
-        // Ignore audit count failure on overview row.
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [scope])
-
-  return (
-    <ItemRow
-      item="audit"
-      label={t('sshServers.devtools.auditName')}
-      tile={<Icon icon={File02Icon} size={20} />}
-      name={t('sshServers.devtools.auditName')}
-      right={
-        todayCount > 0 ? (
-          <span className="ss-end-note">
-            {t('sshServers.devtools.auditToday', { count: todayCount })}
-          </span>
-        ) : null
-      }
-      onOpen={() => openSettingsItem('ssh-servers', 'audit')}
-    >
-      <ItemLine>{t('sshServers.devtools.auditDesc')}</ItemLine>
-    </ItemRow>
-  )
-}
-
-interface BatchCheckState {
-  runId: number
-  total: number
-  done: number
-  ready: number
-}
-
-/** Settings › Developer tools › SSH servers › Servers page. */
-export function SshServersPage() {
+/** The page body under the master switch. */
+export function SshServersBody() {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
   const { snapshot, leases, forwards, loaded, loading, error } = useHostSshState(scope.hostId)
@@ -294,259 +167,281 @@ export function SshServersPage() {
     void refreshSshVault(scope)
   }, [scope])
 
-  const servers = useMemo(() => snapshot?.servers ?? [], [snapshot])
+  const enabled = snapshot?.enabled ?? false
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set())
+  const [pendingDeletes, setPendingDeletes] = useState<{ id: string; name: string }[]>([])
+  // One map for the component's life; timers are not render state.
+  const [deleteTimers] = useState(() => new Map<string, number>())
+  useEffect(() => {
+    return () => {
+      for (const [id, timer] of deleteTimers) {
+        window.clearTimeout(timer)
+        void scope.api.sshVault.deleteServers([id]).catch((err: unknown) => {
+          toast(formatSshDialogError(err))
+        })
+      }
+      deleteTimers.clear()
+    }
+  }, [scope, deleteTimers])
+  const allServers = useMemo(() => snapshot?.servers ?? [], [snapshot])
+  const servers = useMemo(() => allServers.filter((s) => !hidden.has(s.id)), [allServers, hidden])
   const credentials = useMemo(() => snapshot?.credentials ?? [], [snapshot])
-  const plainTextSecrets = snapshot?.plainTextSecrets ?? false
+  const usage = useMemo(() => sshLoginUsage(servers, credentials), [servers, credentials])
   const credById = useMemo(() => new Map(credentials.map((c) => [c.id, c])), [credentials])
-  const serverById = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers])
+  const serverById = useMemo(() => new Map(allServers.map((s) => [s.id, s])), [allServers])
 
   const [search, setSearch] = useState('')
-  const [groupFilter, setGroupFilter] = useState<string>('all')
-  const [onlyNeedsYou, setOnlyNeedsYou] = useState(false)
-
-  // Live check state
+  const [onlyAttention, setOnlyAttention] = useState(false)
   const [checkingIds, setCheckingIds] = useState<Set<string>>(() => new Set())
-  const [batchCheck, setBatchCheck] = useState<BatchCheckState | null>(null)
-  const [dismissedNewKeyIds, setDismissedNewKeyIds] = useState<Set<string>>(() => new Set())
+  const [checkingAll, setCheckingAll] = useState(false)
+  const [dismissedNewKey, setDismissedNewKey] = useState<Set<string>>(() => new Set())
   const [trustBusyId, setTrustBusyId] = useState<string | null>(null)
+  const [justAdded, setJustAdded] = useState<Set<string>>(() => new Set())
+  const [flashId, setFlashId] = useState<string | null>(null)
 
-  // Dialogs
   const [addOpen, setAddOpen] = useState(false)
-  const [editingServer, setEditingServer] = useState<ManagedSshServer | null>(null)
-  const [quickCred, setQuickCred] = useState<{
-    server: ManagedSshServer
-    kind: SshQuickCredentialKind
-  } | null>(null)
+  const [addTab, setAddTab] = useState<'manual' | 'import'>('manual')
+  const [editing, setEditing] = useState<ManagedSshServer | null>(null)
+  const [passwordFor, setPasswordFor] = useState<ManagedSshServer | null>(null)
+  const [discovery, setDiscovery] = useState<SshConfigDiscovery>({ state: 'loading' })
 
-  // Live lease countdown ticker
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    if (leases.length === 0) return
-    const timer = window.setInterval(() => setNow(Date.now()), 15_000)
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
     return () => window.clearInterval(timer)
-  }, [leases.length])
+  }, [])
+
+  const loadDiscovery = useCallback(() => {
+    void scope.api.sshVault
+      .discoverConfig()
+      .then((result) =>
+        setDiscovery(
+          result.state === 'ok'
+            ? { state: 'ok', candidates: result.candidates }
+            : { state: 'failed' },
+        ),
+      )
+      .catch(() => setDiscovery({ state: 'failed' }))
+  }, [scope])
+  useEffect(() => {
+    loadDiscovery()
+  }, [loadDiscovery])
+  // Already-added marks follow the vault.
+  const liveDiscovery: SshConfigDiscovery = useMemo(() => {
+    if (discovery.state !== 'ok') return discovery
+    const aliases = new Set(servers.map((s) => s.alias.toLowerCase()))
+    return {
+      state: 'ok',
+      candidates: discovery.candidates.map((c) => ({
+        ...c,
+        alreadyAdded: aliases.has(c.alias.toLowerCase()),
+      })),
+    }
+  }, [discovery, servers])
+  const importable =
+    liveDiscovery.state === 'ok'
+      ? liveDiscovery.candidates.filter((c) => !c.alreadyAdded && !c.gitOnly).length
+      : 0
 
   const allGroups = useMemo(() => {
     const set = new Set<string>()
-    for (const s of servers) {
-      if (s.groups[0]) set.add(s.groups[0])
-    }
+    for (const s of servers) if (s.groups[0]) set.add(s.groups[0])
     return [...set].sort((a, b) => a.localeCompare(b))
   }, [servers])
 
-  const hasUngrouped = useMemo(() => servers.some((s) => s.groups.length === 0), [servers])
-
   const statusById = useMemo(() => {
     const map = new Map<string, SshRowDisplayStatus>()
-    for (const s of servers) {
-      map.set(s.id, effectiveServerStatus(s, checkingIds))
-    }
+    for (const s of servers) map.set(s.id, effectiveServerStatus(s, checkingIds))
     return map
   }, [servers, checkingIds])
 
   const counts = useMemo(() => {
-    let ready = 0
-    let newKey = 0
-    let signin = 0
-    let changed = 0
-    let unreachable = 0
+    const c = { ready: 0, signin: 0, newKey: 0, changed: 0, unreachable: 0 }
     for (const s of servers) {
-      const st = statusById.get(s.id) ?? 'unchecked'
-      if (st === 'ready') ready += 1
-      else if (st === 'new_host_key') newKey += 1
-      else if (st === 'signin_failed') signin += 1
-      else if (st === 'host_key_changed') changed += 1
-      else if (st === 'unreachable') unreachable += 1
+      const st = statusById.get(s.id)
+      if (st === 'ready') c.ready++
+      else if (st === 'signin_failed') c.signin++
+      else if (st === 'new_host_key') c.newKey++
+      else if (st === 'host_key_changed') c.changed++
+      else if (st === 'unreachable') c.unreachable++
     }
-    return {
-      total: servers.length,
-      ready,
-      newKey,
-      signin,
-      changed,
-      needsYou: newKey + signin + changed,
-      unreachable,
-    }
+    return { ...c, attention: c.signin + c.newKey + c.changed + c.unreachable }
   }, [servers, statusById])
 
-  const effectiveOnlyNeedsYou = onlyNeedsYou && counts.needsYou > 0
-
+  const showOnlyAttention = onlyAttention && counts.attention > 0
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return servers.filter((s) => {
-      if (effectiveOnlyNeedsYou) {
-        const st = statusById.get(s.id) ?? 'unchecked'
-        if (!isNeedsYouStatus(st)) return false
-      }
-      if (groupFilter === OTHER_GROUP_SENTINEL) {
-        if (s.groups.length > 0) return false
-      } else if (groupFilter !== 'all') {
-        if (s.groups[0] !== groupFilter && !s.groups.includes(groupFilter)) return false
-      }
-      if (q) {
-        const hay =
-          `${s.alias} ${s.host} ${s.username} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
-      return true
+      if (showOnlyAttention && !needsAttention(statusById.get(s.id) ?? 'unchecked')) return false
+      if (!q || servers.length < SEARCH_FROM) return true
+      const hay =
+        `${sshServerDisplayName(s)} ${s.alias} ${s.host} ${s.username} ${s.groups.join(' ')}`.toLowerCase()
+      return hay.includes(q)
     })
-  }, [servers, search, groupFilter, effectiveOnlyNeedsYou, statusById])
+  }, [servers, search, showOnlyAttention, statusById])
 
-  const groupedServers = useMemo(() => {
+  const grouped = useMemo(() => {
     const buckets = new Map<string, ManagedSshServer[]>()
-    const ungrouped: ManagedSshServer[] = []
+    const other: ManagedSshServer[] = []
     for (const s of filtered) {
-      const primary = s.groups[0]
-      if (primary) {
-        const list = buckets.get(primary)
-        if (list) list.push(s)
-        else buckets.set(primary, [s])
-      } else {
-        ungrouped.push(s)
-      }
+      const g = s.groups[0]
+      if (g) buckets.set(g, [...(buckets.get(g) ?? []), s])
+      else other.push(s)
     }
-    const groups: { key: string; label?: string; items: ManagedSshServer[] }[] = []
-    for (const name of [...buckets.keys()].sort((a, b) => a.localeCompare(b))) {
-      groups.push({ key: name, label: name, items: buckets.get(name)! })
+    const out: { key: string; label?: string; items: ManagedSshServer[] }[] = [
+      ...[...buckets.keys()]
+        .sort((a, b) => a.localeCompare(b))
+        .map((g) => ({ key: g, label: g, items: buckets.get(g)! })),
+    ]
+    if (other.length > 0)
+      out.push({ key: '\u0000other', label: t('sshServers.groups.other'), items: other })
+    // One group needs no heading.
+    if (
+      allGroups.length === 0 ||
+      (out.length === 1 && other.length === 0 && allGroups.length <= 1)
+    ) {
+      for (const g of out) g.label = undefined
     }
-    if (ungrouped.length > 0) {
-      // Show "Other" when there are named groups; otherwise keep a single unlabeled card.
-      const showOtherHeader = groups.length > 0 || allGroups.length > 0
-      groups.push({
-        key: OTHER_GROUP_SENTINEL,
-        label: showOtherHeader ? t('sshServers.groups.other') : undefined,
-        items: ungrouped,
-      })
-    }
-    return groups
+    return out
   }, [filtered, allGroups.length, t])
 
   const runChecks = useCallback(
-    async (ids: string[], showBatchBanner = false) => {
+    async (ids: string[]) => {
       const unique = [...new Set(ids)]
       if (unique.length === 0) return
-
-      // Re-open any previously dismissed new-host-key drawer when explicitly re-checking.
-      setDismissedNewKeyIds((prev) => {
+      setDismissedNewKey((prev) => {
         if (prev.size === 0) return prev
         const next = new Set(prev)
         for (const id of unique) next.delete(id)
         return next
       })
-      setCheckingIds((prev) => {
-        const next = new Set(prev)
-        for (const id of unique) next.add(id)
-        return next
-      })
-
-      const useBanner = showBatchBanner || unique.length > 1
-      const runId = ++nextBatchRunId
-      if (useBanner) {
-        setBatchCheck({ runId, total: unique.length, done: 0, ready: 0 })
-      }
-
+      setCheckingIds((prev) => new Set([...prev, ...unique]))
       const queue = [...unique]
-      const workerCount = Math.min(CHECK_CONCURRENCY, queue.length)
       const worker = async (): Promise<void> => {
         while (queue.length > 0) {
-          const id = queue.shift()
-          if (!id) break
-          let isReady = false
+          const id = queue.shift()!
           try {
-            const results = await scope.request('ssh.probeServers', { serverIds: [id] })
-            isReady = results[0]?.status === 'verified'
+            await scope.request('ssh.probeServers', { serverIds: [id] })
           } catch (err) {
-            if (unique.length === 1) {
-              toast(err instanceof Error ? err.message : String(err))
-            }
+            if (unique.length === 1) toast(formatSshDialogError(err))
           } finally {
             setCheckingIds((prev) => {
               const next = new Set(prev)
               next.delete(id)
               return next
             })
-            if (useBanner) {
-              setBatchCheck((prev) =>
-                prev && prev.runId === runId
-                  ? {
-                      runId,
-                      total: prev.total,
-                      done: prev.done + 1,
-                      ready: prev.ready + (isReady ? 1 : 0),
-                    }
-                  : prev,
-              )
-            }
           }
         }
       }
-
-      await Promise.all(Array.from({ length: workerCount }, () => worker()))
-
-      if (useBanner) {
-        setBatchCheck((prev) => (prev && prev.runId === runId ? null : prev))
-      }
-      // Refresh vault snapshot in case push event is slightly delayed on remote hosts.
+      await Promise.all(
+        Array.from({ length: Math.min(CHECK_CONCURRENCY, queue.length) }, () => worker()),
+      )
       void refreshSshVault(scope)
     },
     [scope],
   )
 
-  const handleTrustHostKey = async (
-    server: ManagedSshServer,
-    entry: SshTrustHostKeyEntry,
-  ): Promise<void> => {
+  const checkAll = async (): Promise<void> => {
+    setCheckingAll(true)
+    try {
+      await runChecks(servers.map((s) => s.id))
+    } finally {
+      setCheckingAll(false)
+    }
+  }
+
+  const highlight = useCallback((ids: string[], tag: boolean) => {
+    if (tag) {
+      setJustAdded(new Set(ids))
+      window.setTimeout(() => setJustAdded(new Set()), JUST_ADDED_MS)
+    }
+    const first = ids[0]
+    if (!first) return
+    setFlashId(first)
+    window.setTimeout(() => setFlashId((cur) => (cur === first ? null : cur)), JUST_ADDED_MS)
+    window.setTimeout(() => {
+      document
+        .querySelector(`[data-ssh-server="${CSS.escape(first)}"]`)
+        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }, 50)
+  }, [])
+
+  const handleAdded = (added: SshAddedServer[]): void => {
+    if (added.length === 0) return
+    highlight(
+      added.map((a) => a.id),
+      true,
+    )
+    const one = added.length === 1 ? added[0]! : null
+    toast(
+      one
+        ? one.unreachable
+          ? t('sshServers.toast.addedUnreachable', { name: one.name })
+          : t('sshServers.toast.added', { name: one.name })
+        : t('sshServers.toast.addedMany', { count: added.length }),
+    )
+    void runChecks(added.map((a) => a.id))
+  }
+
+  const handleTrust = async (server: ManagedSshServer, entry: SshTrustHostKeyEntry) => {
     setTrustBusyId(server.id)
     try {
       await scope.api.sshVault.trustHostKeys([entry])
-      setDismissedNewKeyIds((prev) => {
-        const next = new Set(prev)
-        next.delete(server.id)
-        return next
-      })
       await runChecks([server.id])
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err))
+      toast(formatSshDialogError(err))
     } finally {
       setTrustBusyId(null)
     }
   }
 
-  const handleSwitchSignIn = async (
-    server: ManagedSshServer,
-    mode: 'ssh_config' | 'credential',
-    credentialId: string | null,
-  ): Promise<void> => {
-    try {
-      await scope.api.sshVault.upsertServer({
-        id: server.id,
-        alias: server.alias,
-        host: server.host,
-        port: server.port,
-        username: server.username,
-        groups: server.groups,
-        tier: server.tier,
-        jumpServerId: server.jumpServerId,
-        proxyJump: server.proxyJump,
-        configFile: server.configFile,
-        source: server.source,
-        signIn: mode,
-        credentialId: mode === 'ssh_config' ? null : credentialId,
-        note: server.note,
-      })
-      await runChecks([server.id])
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err))
-    }
+  const unhide = (id: string): void => {
+    setHidden((prev) => {
+      const next = new Set(prev)
+      next.delete(id)
+      return next
+    })
   }
 
-  const handleDeleteServer = async (server: ManagedSshServer): Promise<void> => {
-    try {
-      await scope.api.sshVault.deleteServers([server.id])
-      toast(t('sshServers.toast.removed', { count: 1 }))
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err))
-    }
+  const deleteNow = (id: string): void => {
+    void scope.api.sshVault.deleteServers([id]).catch((err: unknown) => {
+      toast(formatSshDialogError(err))
+      unhide(id)
+    })
+  }
+
+  // Toasts sit under the Settings dialog, so the undo stays in the list: the server is hidden at
+  // once and deleted when the strip times out, or right away when the page closes.
+  const handleDelete = (server: ManagedSshServer): void => {
+    const id = server.id
+    setHidden((prev) => new Set(prev).add(id))
+    setPendingDeletes((prev) => [
+      ...prev.filter((p) => p.id !== id),
+      { id, name: sshServerDisplayName(server) },
+    ])
+    const timers = deleteTimers
+    window.clearTimeout(timers.get(id))
+    timers.set(
+      id,
+      window.setTimeout(() => {
+        timers.delete(id)
+        setPendingDeletes((prev) => prev.filter((p) => p.id !== id))
+        deleteNow(id)
+      }, UNDO_MS),
+    )
+  }
+
+  const undoDelete = (id: string): void => {
+    window.clearTimeout(deleteTimers.get(id))
+    deleteTimers.delete(id)
+    setPendingDeletes((prev) => prev.filter((p) => p.id !== id))
+    unhide(id)
+  }
+
+  const handleDeleteSavedLogin = (id: string): void => {
+    void scope.api.sshVault.deleteCredential(id).catch((err: unknown) => {
+      toast(formatSshDialogError(err))
+    })
   }
 
   const handleRevokeLease = async (lease?: SshAccessLease): Promise<void> => {
@@ -554,25 +449,21 @@ export function SshServersPage() {
       await scope.request('ssh.revokeLease', buildSshRevokeLeaseParams(lease))
       toast(lease ? t('sshServers.toast.leaseRevoked') : t('sshServers.toast.allLeasesRevoked'))
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err))
+      toast(formatSshDialogError(err))
     }
   }
 
   const canPreviewForward = canOpenForwardInBuiltInBrowser(scope.hostId, isWeb)
-
   const handleOpenForward = (forward: SshPortForward): void => {
     if (canPreviewForward) {
       openLinkIn(forward.previewUrl, 'session', forward.sessionId)
       return
     }
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(forward.previewUrl).then(
-        () => toast(t('sshServers.toast.forwardCopied', { url: forward.previewUrl })),
-        (err: unknown) => toast(err instanceof Error ? err.message : String(err)),
-      )
-    }
+    void navigator.clipboard?.writeText(forward.previewUrl).then(
+      () => toast(t('sshServers.toast.forwardCopied', { url: forward.previewUrl })),
+      (err: unknown) => toast(formatSshDialogError(err)),
+    )
   }
-
   const handleStopForward = async (forward?: SshPortForward): Promise<void> => {
     try {
       await scope.request('ssh.stopForward', forward ? { id: forward.id } : { all: true })
@@ -580,378 +471,334 @@ export function SshServersPage() {
         forward ? t('sshServers.toast.forwardStopped') : t('sshServers.toast.allForwardsStopped'),
       )
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err))
+      toast(formatSshDialogError(err))
     }
   }
 
-  const handleCopyBoth = (expected?: string, received?: string): void => {
-    const lines = [
-      expected ? `${t('sshServers.fingerprint.expected')}: ${expected}` : null,
-      received ? `${t('sshServers.fingerprint.received')}: ${received}` : null,
-    ].filter(Boolean)
-    if (lines.length === 0) return
-    void navigator.clipboard.writeText(lines.join('\n')).then(
-      () => toast(t('sshServers.toast.copiedBoth')),
-      (err: unknown) => toast(err instanceof Error ? err.message : String(err)),
-    )
+  const summary = (() => {
+    if (servers.length === 0) return null
+    if (counts.ready === servers.length)
+      return t('sshServers.list.allReady', { count: servers.length })
+    const parts: string[] = []
+    if (counts.ready > 0) parts.push(t('sshServers.list.readyPart', { count: counts.ready }))
+    if (counts.attention > 0)
+      parts.push(t('sshServers.list.attentionPart', { count: counts.attention }))
+    const rest = servers.length - counts.ready - counts.attention
+    if (rest > 0 && parts.length === 0) return t('sshServers.list.notChecked', { count: rest })
+    return t('sshServers.list.summary', { parts: parts.join(t('sshServers.list.sep')) })
+  })()
+
+  const attentionDetail = [
+    counts.signin > 0 ? t('sshServers.attention.signin', { count: counts.signin }) : null,
+    counts.newKey > 0 ? t('sshServers.attention.newKey', { count: counts.newKey }) : null,
+    counts.unreachable > 0
+      ? t('sshServers.attention.unreachable', { count: counts.unreachable })
+      : null,
+    counts.changed > 0 ? t('sshServers.attention.changed', { count: counts.changed }) : null,
+  ]
+    .filter(Boolean)
+    .join(t('sshServers.list.sep'))
+
+  const configServers = servers.filter(isConfigSshServer)
+  const openAdd = (tab: 'manual' | 'import'): void => {
+    setAddTab(tab)
+    setAddOpen(true)
   }
 
-  // Page subtitle summary
-  const pageSubtitle = useMemo(() => {
-    if (counts.total === 0) return t('sshServers.page.emptySub')
-    if (batchCheck) return t('sshServers.page.totalOnly', { count: counts.total })
-    if (counts.ready === counts.total) {
-      return t('sshServers.page.allReady', { count: counts.total })
-    }
-    const parts = [t('sshServers.page.totalOnly', { count: counts.total })]
-    if (counts.ready > 0) parts.push(t('sshServers.page.readyPart', { count: counts.ready }))
-    if (counts.needsYou > 0)
-      parts.push(t('sshServers.page.needYouPart', { count: counts.needsYou }))
-    if (counts.unreachable > 0) {
-      parts.push(t('sshServers.page.unreachablePart', { count: counts.unreachable }))
-    }
-    return parts.join(' · ')
-  }, [counts, batchCheck, t])
-
-  // Needs-you breakdown text
-  const needsYouDetail = useMemo(() => {
-    const bits: string[] = []
-    if (counts.newKey > 0) bits.push(t('sshServers.summary.newKey', { count: counts.newKey }))
-    if (counts.signin > 0) bits.push(t('sshServers.summary.signin', { count: counts.signin }))
-    if (counts.changed > 0) bits.push(t('sshServers.summary.changed', { count: counts.changed }))
-    if (bits.length === 0) return ''
-    return t('sshServers.summary.join', { list: bits.join(t('sshServers.summary.sep')) })
-  }, [counts, t])
-
-  const groupFilterLabel =
-    groupFilter === 'all'
-      ? t('sshServers.filter.allGroups')
-      : groupFilter === OTHER_GROUP_SENTINEL
-        ? t('sshServers.groups.other')
-        : groupFilter
-
-  const batchPct = batchCheck
-    ? Math.max(8, Math.round((batchCheck.done / Math.max(1, batchCheck.total)) * 100))
-    : 0
-
-  const configHintNote = (
-    <GroupNote>
-      <Trans
-        i18nKey="sshServers.page.configHint"
-        ns="settings"
-        components={{ code: <code className="ss-code" /> }}
-      />
-    </GroupNote>
+  const headActions = (
+    <>
+      <SetButton
+        type="button"
+        variant="secondary"
+        size="md"
+        disabled={checkingAll || servers.length === 0}
+        icon={checkingAll ? <Spinner /> : <Icon icon={RefreshIcon} size={14} />}
+        onClick={() => void checkAll()}
+      >
+        {checkingAll ? t('sshServers.list.checkingAll') : t('sshServers.list.checkAll')}
+      </SetButton>
+      <SetButton
+        type="button"
+        variant="primary"
+        size="md"
+        icon={<Icon icon={Add01Icon} size={14} />}
+        data-ssh-add-trigger=""
+        onClick={() => openAdd('manual')}
+      >
+        {t('sshServers.list.add')}
+      </SetButton>
+    </>
   )
 
-  return (
-    <div>
-      <button type="button" onClick={() => settingsBack()} className="k-back">
-        <Icon icon={ArrowLeft01Icon} size={14} />
-        {t('sections.devtools')}
-      </button>
-
-      <PageHeader title={t('sections.ssh-servers')}>{pageSubtitle}</PageHeader>
-
-      {servers.length > 0 && (
-        <div className="ss-bar">
-          <label className="ss-search">
-            <Icon icon={Search01Icon} size={14} />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('sshServers.filter.searchShort')}
-              className="h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none placeholder:text-placeholder focus:border-(--control-on)"
-            />
-          </label>
-
-          {(allGroups.length > 0 || groupFilter !== 'all') && (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <button type="button" className="ss-plain">
-                    <span>{groupFilterLabel}</span>
-                    <Icon icon={ArrowDown01Icon} size={14} />
-                  </button>
-                }
-              />
-              <DropdownMenuContent align="start" className="w-[180px]">
-                <DropdownMenuItem onClick={() => setGroupFilter('all')}>
-                  <span className="ss-mi-text">
-                    <b>{t('sshServers.filter.allGroups')}</b>
-                  </span>
-                  {groupFilter === 'all' && <Icon icon={Tick02Icon} size={14} />}
-                </DropdownMenuItem>
-                {allGroups.map((g) => (
-                  <DropdownMenuItem key={g} onClick={() => setGroupFilter(g)}>
-                    <span className="ss-mi-text">
-                      <b>{g}</b>
-                    </span>
-                    {groupFilter === g && <Icon icon={Tick02Icon} size={14} />}
-                  </DropdownMenuItem>
-                ))}
-                {hasUngrouped && allGroups.length > 0 && (
-                  <DropdownMenuItem onClick={() => setGroupFilter(OTHER_GROUP_SENTINEL)}>
-                    <span className="ss-mi-text">
-                      <b>{t('sshServers.groups.other')}</b>
-                    </span>
-                    {groupFilter === OTHER_GROUP_SENTINEL && <Icon icon={Tick02Icon} size={14} />}
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-
-          <div className="ss-bar-actions">
-            {!batchCheck && (
-              <SetButton
-                type="button"
-                variant="secondary"
-                size="md"
-                icon={<Icon icon={RefreshIcon} size={14} />}
-                onClick={() =>
-                  void runChecks(
-                    servers.map((s) => s.id),
-                    true,
-                  )
-                }
-              >
-                {t('sshServers.actions.checkAll')}
-              </SetButton>
-            )}
-            <SetButton
-              type="button"
-              variant="primary"
-              size="md"
-              icon={<Icon icon={Add01Icon} size={14} />}
-              onClick={() => setAddOpen(true)}
-            >
-              {t('sshServers.actions.addServers')}
+  const undoStrip =
+    pendingDeletes.length > 0 ? (
+      <div className="ss-undo-list">
+        {pendingDeletes.map((p) => (
+          <div key={p.id} role="status" className="ss-undo">
+            <Icon icon={Delete02Icon} size={15} />
+            <span>{t('sshServers.toast.deleted', { name: p.name })}</span>
+            <SetButton type="button" variant="secondary" size="sm" onClick={() => undoDelete(p.id)}>
+              {t('sshServers.toast.undo')}
             </SetButton>
           </div>
-        </div>
-      )}
+        ))}
+      </div>
+    ) : null
 
+  return (
+    <div className="k-groups ss-body">
       {error && (
-        <div className="ss-summary">
-          <div className="k-alert" data-tone="red">
-            <Icon icon={AlertCircleIcon} size={18} />
-            <span className="k-alert__body">
-              <b>{error}</b>
-            </span>
-          </div>
-        </div>
-      )}
-
-      {batchCheck && (
-        <div className="ss-progress" role="status" aria-live="polite">
-          <span className="ss-progress__lead">
-            <TurnDots phase="working" className="size-3" />
-          </span>
-          <span className="ss-progress__text">
-            <b>{t('sshServers.checking.title', { count: batchCheck.total })}</b>
-            <small>{t('sshServers.checking.sub', { ready: batchCheck.ready })}</small>
-          </span>
-          <span className="ss-progress__bar" aria-hidden>
-            <i style={{ width: `${batchPct}%` }} />
+        <div className="k-alert" data-tone="red">
+          <Icon icon={AlertCircleIcon} size={18} />
+          <span className="k-alert__body">
+            <b>{error}</b>
           </span>
         </div>
       )}
 
-      {!batchCheck && counts.needsYou > 0 && (
-        <div className="ss-summary">
-          <div className="k-alert" data-tone="amber">
-            <Icon icon={Alert02Icon} size={18} />
-            <span className="k-alert__body">
-              <b>{t('sshServers.summary.title', { count: counts.needsYou })}</b>
-              {needsYouDetail && <small>{needsYouDetail}</small>}
-            </span>
-            <span className="ss-acts">
-              <SetButton
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setOnlyNeedsYou((v) => !v)}
-              >
-                {effectiveOnlyNeedsYou
-                  ? t('sshServers.summary.showAll')
-                  : t('sshServers.summary.showOnlyThese')}
-              </SetButton>
-            </span>
-          </div>
+      {loading && !loaded ? (
+        <div role="status" className="ss-loading">
+          <TurnDots phase="working" className="size-3.5" />
+          <span>{t('sshServers.loading')}</span>
         </div>
-      )}
-
-      <div className="k-groups">
-        {loading && !loaded ? (
-          <div
-            role="status"
-            className="flex items-center justify-center gap-2 rounded-2xl border border-border-subtle bg-subtle py-10 text-hint text-secondary"
-          >
-            <TurnDots phase="working" className="size-3.5" />
-            <span>{t('sshServers.loading')}</span>
-          </div>
-        ) : servers.length === 0 ? (
+      ) : servers.length === 0 ? (
+        <>
+          {undoStrip}
           <EmptyCard
-            title={t('sshServers.page.emptyTitle')}
-            hint={t('sshServers.page.emptyHint')}
+            title={t('sshServers.list.emptyTitle')}
+            hint={t('sshServers.list.emptyHint')}
             action={
-              <SetButton
-                type="button"
-                variant="primary"
-                size="md"
-                icon={<Icon icon={Add01Icon} size={14} />}
-                onClick={() => setAddOpen(true)}
-              >
-                {t('sshServers.actions.addServers')}
-              </SetButton>
+              <span className="ss-acts">
+                <SetButton
+                  type="button"
+                  variant="primary"
+                  size="md"
+                  icon={<Icon icon={Add01Icon} size={14} />}
+                  data-ssh-add-trigger=""
+                  onClick={() => openAdd('manual')}
+                >
+                  {t('sshServers.list.add')}
+                </SetButton>
+                {importable > 0 && (
+                  <SetButton
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    onClick={() => openAdd('import')}
+                  >
+                    {t('sshServers.addDialog.tabImport', { count: importable })}
+                  </SetButton>
+                )}
+              </span>
             }
           />
-        ) : groupedServers.length === 0 ? (
-          <EmptyCard
-            title={t('sshServers.filter.noMatches')}
-            action={
-              (search || groupFilter !== 'all' || effectiveOnlyNeedsYou) && (
+        </>
+      ) : (
+        <section className="k-group" aria-label={t('sshServers.list.title')}>
+          <header className="ui-sg-head ui-ss-head">
+            <span>
+              <h2>
+                {t('sshServers.list.title')}
+                <span className="k-num">· {servers.length}</span>
+              </h2>
+              {summary && <p>{summary}</p>}
+            </span>
+            <span className="k-head-actions">{headActions}</span>
+          </header>
+
+          {undoStrip}
+
+          {counts.attention > 0 && (
+            <div className="k-alert ss-attention" data-tone="amber">
+              <Icon icon={Alert02Icon} size={18} />
+              <span className="k-alert__body">
+                <b>{t('sshServers.attention.title', { count: counts.attention })}</b>
+                <small>{t('sshServers.attention.detail', { list: attentionDetail })}</small>
+              </span>
+              <span className="ss-acts">
                 <SetButton
                   type="button"
                   variant="secondary"
                   size="sm"
-                  onClick={() => {
-                    setSearch('')
-                    setGroupFilter('all')
-                    setOnlyNeedsYou(false)
-                  }}
+                  onClick={() => setOnlyAttention((v) => !v)}
                 >
-                  {t('sshServers.summary.showAll')}
+                  {showOnlyAttention
+                    ? t('sshServers.attention.showAll')
+                    : t('sshServers.attention.showOnly')}
                 </SetButton>
-              )
-            }
-          />
-        ) : (
-          groupedServers.map((grp, idx) => {
-            const isLast = idx === groupedServers.length - 1
+              </span>
+            </div>
+          )}
+
+          {servers.length >= SEARCH_FROM && (
+            <FindField
+              value={search}
+              onChange={setSearch}
+              label={t('sshServers.list.search')}
+              clearLabel={t('sshServers.list.clearSearch')}
+              className="ss-find"
+              deferComposing
+            />
+          )}
+
+          {grouped.length === 0 ? (
+            <EmptyCard title={t('sshServers.list.noMatches')} />
+          ) : (
+            grouped.map((grp) => (
+              <div key={grp.key} className="ss-server-group">
+                {grp.label && (
+                  <p className="ss-group-label">
+                    {grp.label} · {grp.items.length}
+                  </p>
+                )}
+                <div className="ui-sg-card">
+                  {grp.items.map((server) => {
+                    const cred = server.credentialId ? credById.get(server.credentialId) : undefined
+                    const sharedWith =
+                      cred && serverSignInMode(server) !== 'ssh_config'
+                        ? (usage.get(cred.id) ?? []).filter((s) => s.id !== server.id)
+                        : []
+                    return (
+                      <ServerRow
+                        key={server.id}
+                        server={server}
+                        status={statusById.get(server.id) ?? 'unchecked'}
+                        cred={cred}
+                        sharedWith={sharedWith}
+                        jumpName={
+                          server.jumpServerId
+                            ? (() => {
+                                const j = serverById.get(server.jumpServerId)
+                                return j ? sshServerDisplayName(j) : undefined
+                              })()
+                            : server.proxyJump
+                        }
+                        now={now}
+                        justAdded={justAdded.has(server.id)}
+                        flash={flashId === server.id}
+                        dismissedNewKey={dismissedNewKey.has(server.id)}
+                        trustBusy={trustBusyId === server.id}
+                        deleteButton={
+                          <SshDeleteConfirm
+                            server={server}
+                            credentials={credentials}
+                            usage={usage}
+                            onConfirm={() => handleDelete(server)}
+                          />
+                        }
+                        onCheck={() => void runChecks([server.id])}
+                        onEdit={() => setEditing(server)}
+                        onChangePassword={() => setPasswordFor(server)}
+                        onTrust={(entry) => void handleTrust(server, entry)}
+                        onDismissNewKey={() =>
+                          setDismissedNewKey((prev) => new Set(prev).add(server.id))
+                        }
+                      />
+                    )
+                  })}
+                </div>
+              </div>
+            ))
+          )}
+
+          {configServers.length > 0 && (
+            <GroupNote>
+              <Trans
+                i18nKey="sshServers.list.configNote"
+                ns="settings"
+                values={{
+                  names: configServers.slice(0, 3).map(sshServerDisplayName).join('、'),
+                }}
+                components={{ code: <code className="ss-code" /> }}
+              />
+            </GroupNote>
+          )}
+        </section>
+      )}
+
+      {enabled && leases.length > 0 && (
+        <Group
+          label={t('sshServers.leases.groupTitle')}
+          count={leases.length}
+          actions={
+            <SetButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleRevokeLease()}
+            >
+              {t('sshServers.leases.revokeAll')}
+            </SetButton>
+          }
+        >
+          {leases.map((lease) => {
+            const session = sessionsById[lease.sessionId]
+            const title = session?.title || lease.agentName
+            const names = lease.serverIds.map((id, i) => {
+              const s = serverById.get(id)
+              return s ? sshServerDisplayName(s) : (lease.serverAliases[i] ?? id)
+            })
+            const serversText =
+              names.slice(0, 4).join('、') + (names.length > 4 ? ` +${names.length - 4}` : '')
+            const detail = [
+              session?.title ? lease.agentName : null,
+              serversText,
+              lease.level === 'exec'
+                ? t('sshServers.leases.runCommands')
+                : t('sshServers.leases.readOnly'),
+              formatLeaseRemaining(lease.expiresAt, now, t('sshServers.leases.thisSession'), t),
+            ].filter(Boolean)
             return (
-              <Group
-                key={grp.key}
-                label={grp.label}
-                count={grp.label ? grp.items.length : undefined}
-                note={isLast ? configHintNote : undefined}
-              >
-                {grp.items.map((server) => (
-                  <ServerRow
-                    key={server.id}
-                    server={server}
-                    status={statusById.get(server.id) ?? 'unchecked'}
-                    credentials={credentials}
-                    credById={credById}
-                    serverById={serverById}
-                    dismissedNewKey={dismissedNewKeyIds.has(server.id)}
-                    trustBusy={trustBusyId === server.id}
-                    onCheck={() => void runChecks([server.id])}
-                    onEdit={() => setEditingServer(server)}
-                    onRemove={() => void handleDeleteServer(server)}
-                    onTrust={(entry) => void handleTrustHostKey(server, entry)}
-                    onDismissNewKey={() =>
-                      setDismissedNewKeyIds((prev) => new Set(prev).add(server.id))
-                    }
-                    onSwitchSignIn={(mode, credId) => void handleSwitchSignIn(server, mode, credId)}
-                    onCreateCredential={(kind) => setQuickCred({ server, kind })}
-                    onCopyBoth={handleCopyBoth}
-                  />
-                ))}
-              </Group>
+              <RowShell key={lease.id}>
+                <div className="ui-sg-row">
+                  <span className="k-thing">
+                    <span className="k-mark" aria-hidden>
+                      {session?.agentId ? (
+                        <AgentMark agent={session.agentId} size={20} hostId={scope.hostId} />
+                      ) : (
+                        <Icon icon={Clock01Icon} size={20} />
+                      )}
+                    </span>
+                    <span className="ui-sg-label k-lines">
+                      <b className="k-row-title">{title}</b>
+                      <small>{detail.join(' · ')}</small>
+                    </span>
+                  </span>
+                  <span className="ui-sg-control">
+                    <SetButton
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void handleRevokeLease(lease)}
+                    >
+                      {t('sshServers.leases.revoke')}
+                    </SetButton>
+                  </span>
+                </div>
+              </RowShell>
             )
-          })
-        )}
+          })}
+        </Group>
+      )}
 
-        {leases.length > 0 && (
-          <Group
-            label={t('sshServers.leases.groupTitle')}
-            count={leases.length}
-            actions={
-              <SetButton
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => void handleRevokeLease()}
-              >
-                {t('sshServers.leases.revokeAll')}
-              </SetButton>
-            }
-          >
-            {leases.map((lease) => {
-              const session = sessionsById[lease.sessionId]
-              const title = session?.title || lease.agentName
-              const serversText =
-                lease.serverAliases.slice(0, 4).join(', ') +
-                (lease.serverAliases.length > 4 ? ` +${lease.serverAliases.length - 4}` : '')
-              const levelText =
-                lease.level === 'exec'
-                  ? t('sshServers.leases.runCommands')
-                  : t('sshServers.leases.readOnly')
-              const remaining = formatLeaseRemaining(
-                lease.expiresAt,
-                now,
-                t('sshServers.leases.thisSession'),
-                t,
-              )
-              const detailParts = [
-                session?.title ? lease.agentName : null,
-                serversText,
-                levelText,
-                remaining,
-              ].filter(Boolean)
-
-              return (
-                <RowShell key={lease.id}>
-                  <div className="ui-sg-row">
-                    <span className="k-thing">
-                      <span className="k-mark" aria-hidden>
-                        {session?.agentId ? (
-                          <AgentMark agent={session.agentId} size={20} hostId={scope.hostId} />
-                        ) : (
-                          <Icon icon={Clock01Icon} size={20} />
-                        )}
-                      </span>
-                      <span className="ui-sg-label k-lines">
-                        <b className="k-row-title">{title}</b>
-                        <small>{detailParts.join(' · ')}</small>
-                      </span>
-                    </span>
-                    <span className="ui-sg-control">
-                      <SetButton
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => void handleRevokeLease(lease)}
-                      >
-                        {t('sshServers.leases.revoke')}
-                      </SetButton>
-                    </span>
-                  </div>
-                </RowShell>
-              )
-            })}
-          </Group>
-        )}
-
-        {forwards.length > 0 && (
-          <Group
-            label={t('sshServers.forwards.title')}
-            count={forwards.length}
-            actions={
-              <SetButton
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => void handleStopForward()}
-              >
-                {t('sshServers.forwards.stopAll')}
-              </SetButton>
-            }
-          >
-            {forwards.map((forward) => (
+      {forwards.length > 0 && (
+        <Group
+          label={t('sshServers.forwards.title')}
+          count={forwards.length}
+          actions={
+            <SetButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => void handleStopForward()}
+            >
+              {t('sshServers.forwards.stopAll')}
+            </SetButton>
+          }
+        >
+          {forwards.map((forward) => {
+            const s = serverById.get(forward.serverId)
+            return (
               <RowShell key={forward.id}>
                 <div className="ui-sg-row">
                   <span className="k-thing">
@@ -959,7 +806,9 @@ export function SshServersPage() {
                       <Icon icon={Link01Icon} size={18} />
                     </span>
                     <span className="ui-sg-label k-lines">
-                      <b className="k-row-title">{forward.serverAlias}</b>
+                      <b className="k-row-title">
+                        {s ? sshServerDisplayName(s) : forward.serverAlias}
+                      </b>
                       <small className="ss-addr">
                         {formatForwardRemoteTarget(forward)} → {forward.localHost}:
                         {forward.localPort}
@@ -993,129 +842,163 @@ export function SshServersPage() {
                   </span>
                 </div>
               </RowShell>
-            ))}
-          </Group>
-        )}
-      </div>
+            )
+          })}
+        </Group>
+      )}
 
-      <SshImportDialog
+      <Group label={t('sshServers.list.records')}>
+        <AuditLinkRow />
+      </Group>
+
+      <SshAddDialog
+        key={addTab}
         open={addOpen}
-        servers={servers}
-        credentials={credentials}
-        allGroups={allGroups}
+        initialTab={addTab}
         onOpenChange={setAddOpen}
-        onImported={(ids) => {
-          if (ids.length > 0) void runChecks(ids, true)
-        }}
-      />
-
-      <SshEditDialog
-        open={editingServer !== null}
-        server={editingServer}
         servers={servers}
         credentials={credentials}
+        usage={usage}
         allGroups={allGroups}
-        onOpenChange={(open) => {
-          if (!open) setEditingServer(null)
+        discovery={liveDiscovery}
+        onAdded={handleAdded}
+        onShowServer={(id) => highlight([id], false)}
+        onImported={(ids) => {
+          if (ids.length > 0) {
+            highlight(ids, false)
+            void runChecks(ids)
+          }
+          loadDiscovery()
         }}
-        onSaved={(saved, shouldRecheck) => {
-          if (shouldRecheck) void runChecks([saved.id])
-        }}
-        onCreateCredential={(srv, kind) => setQuickCred({ server: srv, kind })}
+        onDeleteSavedLogin={handleDeleteSavedLogin}
       />
-
-      <SshCredentialQuickDialog
-        open={quickCred !== null}
-        kind={quickCred?.kind ?? 'password'}
-        server={quickCred?.server ?? null}
-        plainTextSecrets={plainTextSecrets}
+      <SshEditDialog
+        server={editing}
         onOpenChange={(open) => {
-          if (!open) setQuickCred(null)
+          if (!open) setEditing(null)
         }}
-        onSaved={(serverId) => {
-          void runChecks([serverId])
+        servers={servers}
+        credentials={credentials}
+        usage={usage}
+        allGroups={allGroups}
+        onSaved={(ids) => void runChecks(ids)}
+        onDelete={handleDelete}
+        onDeleteSavedLogin={handleDeleteSavedLogin}
+      />
+      <SshPasswordDialog
+        server={passwordFor}
+        onOpenChange={(open) => {
+          if (!open) setPasswordFor(null)
         }}
+        credentials={credentials}
+        usage={usage}
+        onSaved={(ids) => void runChecks(ids)}
       />
     </div>
+  )
+}
+
+/** Records › Audit log, with today's count. */
+function AuditLinkRow() {
+  const { t } = useTranslation('settings')
+  const scope = useHostScope()
+  const [todayCount, setTodayCount] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    void scope.api.sshVault
+      .queryAudit({ limit: 200 })
+      .then((records) => {
+        if (!cancelled) setTodayCount(records.filter((r) => r.timestamp >= start.getTime()).length)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [scope])
+
+  return (
+    <ItemRow
+      item="audit"
+      label={t('sshServers.audit.name')}
+      tile={<Icon icon={File02Icon} size={20} />}
+      name={t('sshServers.audit.name')}
+      right={
+        todayCount > 0 ? (
+          <span className="ss-end-note">
+            {t('sshServers.list.auditToday', { count: todayCount })}
+          </span>
+        ) : null
+      }
+      onOpen={() => openSettingsItem('ssh-servers', 'audit')}
+    >
+      <ItemLine>{t('sshServers.list.auditDesc')}</ItemLine>
+    </ItemRow>
   )
 }
 
 function ServerRow({
   server,
   status,
-  credentials,
-  credById,
-  serverById,
+  cred,
+  sharedWith,
+  jumpName,
+  now,
+  justAdded,
+  flash,
   dismissedNewKey,
   trustBusy,
+  deleteButton,
   onCheck,
   onEdit,
-  onRemove,
+  onChangePassword,
   onTrust,
   onDismissNewKey,
-  onSwitchSignIn,
-  onCreateCredential,
-  onCopyBoth,
 }: {
   server: ManagedSshServer
   status: SshRowDisplayStatus
-  credentials: SshCredentialMeta[]
-  credById: Map<string, SshCredentialMeta>
-  serverById: Map<string, ManagedSshServer>
+  cred: SshCredentialMeta | undefined
+  sharedWith: ManagedSshServer[]
+  jumpName: string | undefined
+  now: number
+  justAdded: boolean
+  flash: boolean
   dismissedNewKey: boolean
   trustBusy: boolean
+  deleteButton: React.ReactNode
   onCheck: () => void
   onEdit: () => void
-  onRemove: () => void
+  onChangePassword: () => void
   onTrust: (entry: SshTrustHostKeyEntry) => void
   onDismissNewKey: () => void
-  onSwitchSignIn: (mode: 'ssh_config' | 'credential', credentialId: string | null) => void
-  onCreateCredential: (kind: SshQuickCredentialKind) => void
-  onCopyBoth: (expected?: string, received?: string) => void
 }) {
   const { t } = useTranslation('settings')
   const { t: tSsh } = useTranslation('ssh')
-  const mode = serverSignInMode(server)
-  const fromConfig = isConfigSshServer(server)
-  const cred = server.credentialId ? credById.get(server.credentialId) : undefined
-  const jumpLabel =
-    (server.jumpServerId ? serverById.get(server.jumpServerId)?.alias : undefined) ??
-    server.proxyJump
-
-  // Show sign-in method on the row ONLY when it is not SSH config.
-  const authSummary = mode !== 'ssh_config' ? formatCredentialRowSummary(cred, t) : null
+  const configSignIn = serverSignInMode(server) === 'ssh_config'
+  const loginSummary = configSignIn ? null : formatLoginRowSummary(cred, sharedWith, t)
   const osLogo = serverOsLogo(server.remoteOs)
-
   const offered = server.lastCheck?.offeredKey
   const expected = server.lastCheck?.expectedKey
   const rawError = probeRawErrorText(server)
   const checkStamp = server.lastCheck?.checkedAt ?? 0
-  const [expandedRawStamp, setExpandedRawStamp] = useState<number | null>(null)
-  const rawOpen = expandedRawStamp !== null && expandedRawStamp === checkStamp
+  const [rawOpenStamp, setRawOpenStamp] = useState<number | null>(null)
+  const rawOpen = rawOpenStamp !== null && rawOpenStamp === checkStamp
+  const rowRef = useRef<HTMLDivElement>(null)
 
-  const showNewKeyFix = status === 'new_host_key' && !dismissedNewKey && Boolean(offered)
-  const showNewKeyFallbackFix = status === 'new_host_key' && !offered
-  const showSigninFix = status === 'signin_failed'
-  const showChangedFix = status === 'host_key_changed' && Boolean(offered)
-  const showChangedFallbackFix = status === 'host_key_changed' && !offered
-  const showUnreachableFix = status === 'unreachable'
-
-  const unreachableLabel = formatUnreachableStatusLabel(server, t, tSsh)
-  const signinLabel = formatSignInStatusLabel(server, t, tSsh)
-
-  const rawErrorToggle = rawError ? (
+  const rawToggle = rawError ? (
     <button
       type="button"
       className="ss-raw-toggle"
       aria-expanded={rawOpen}
-      onClick={() => setExpandedRawStamp((prev) => (prev === checkStamp ? null : checkStamp))}
+      onClick={() => setRawOpenStamp((prev) => (prev === checkStamp ? null : checkStamp))}
     >
       <Icon icon={ArrowRight01Icon} size={13} />
       <span>{tSsh('probeError.rawToggle')}</span>
     </button>
   ) : null
-
-  const rawErrorPanel =
+  const rawPanel =
     rawError && rawOpen ? (
       <div className="ss-raw-error">
         <pre data-selectable="">{rawError}</pre>
@@ -1123,8 +1006,42 @@ function ServerRow({
       </div>
     ) : null
 
+  const checkAgain = (
+    <SetButton type="button" variant="ghost" size="sm" onClick={onCheck}>
+      {t('sshServers.fix.checkAgain')}
+    </SetButton>
+  )
+
+  const copyBoth = (): void => {
+    const lines = [
+      expected ? `${t('sshServers.fingerprint.expected')}: ${expected.fingerprint}` : null,
+      offered ? `${t('sshServers.fingerprint.received')}: ${offered.fingerprint}` : null,
+    ].filter(Boolean)
+    void navigator.clipboard.writeText(lines.join('\n')).then(
+      () => toast(t('sshServers.toast.copiedBoth')),
+      (err: unknown) => toast(formatSshDialogError(err)),
+    )
+  }
+
+  const trustEntry = offered
+    ? {
+        serverId: server.id,
+        algorithm: offered.algorithm,
+        fingerprint: offered.fingerprint,
+        publicKeyBase64: offered.publicKeyBase64,
+        hostPattern: offered.hostPattern,
+      }
+    : null
+
   return (
-    <div className="k-row ss-server" data-dim={status === 'git_only' ? '' : undefined}>
+    <div
+      ref={rowRef}
+      className="k-row ss-server"
+      data-ssh-server={server.id}
+      data-dim={status === 'git_only' ? '' : undefined}
+      data-just={justAdded || undefined}
+      data-flash={flash || undefined}
+    >
       <div className="ui-sg-row">
         <span className="k-thing">
           <span className="k-mark ss-os" aria-hidden>
@@ -1137,26 +1054,22 @@ function ServerRow({
           <span className="ui-sg-label k-lines">
             <b className="k-row-title">
               <span className="k-host-title">
-                <span className="k-name">{server.alias}</span>
+                <span className="k-name">{sshServerDisplayName(server)}</span>
                 {server.tier === 'production' && (
                   <span className="ss-prod">{t('sshServers.badges.production')}</span>
                 )}
+                {justAdded && <span className="ss-just">{t('sshServers.list.justAdded')}</span>}
               </span>
             </b>
             <small>
               <span className="ss-addr">{formatServerAddress(server)}</span>
-              {jumpLabel ? ` · ${t('sshServers.row.via', { jump: jumpLabel })}` : ''}
-              {authSummary ? ` · ${authSummary}` : ''}
+              {jumpName ? ` · ${t('sshServers.row.via', { jump: jumpName })}` : ''}
+              {loginSummary ? ` · ${loginSummary}` : ''}
             </small>
           </span>
         </span>
-
         <span className="k-end">
-          <ServerStatusMark
-            status={status}
-            signinLabel={signinLabel}
-            unreachableLabel={unreachableLabel}
-          />
+          <StatusMark server={server} status={status} now={now} />
           <span className="ss-tools">
             <IconAction
               label={t('sshServers.actions.check')}
@@ -1165,23 +1078,38 @@ function ServerRow({
               onClick={onCheck}
             />
             <IconAction label={t('sshServers.actions.edit')} icon={Edit02Icon} onClick={onEdit} />
-            <IconAction
-              label={t('sshServers.actions.remove')}
-              icon={Delete02Icon}
-              danger
-              onClick={onRemove}
-            />
+            {deleteButton}
           </span>
         </span>
       </div>
 
-      {showNewKeyFix && offered && (
+      {status === 'signin_failed' && (
+        <div className="ss-fix">
+          <p>{formatProbeErrorSummary(server, t, tSsh)}</p>
+          <span className="ss-acts">
+            {configSignIn ? (
+              <SetButton type="button" variant="secondary" size="sm" onClick={onEdit}>
+                {t('sshServers.fix.changeSignIn')}
+              </SetButton>
+            ) : (
+              <SetButton type="button" variant="secondary" size="sm" onClick={onChangePassword}>
+                {t('sshServers.fix.changePassword')}
+              </SetButton>
+            )}
+            {checkAgain}
+            {rawToggle}
+          </span>
+          {rawPanel}
+        </div>
+      )}
+
+      {status === 'new_host_key' && !dismissedNewKey && offered && trustEntry && (
         <div className="ss-fix">
           <p>
             <Trans
               i18nKey="sshServers.fix.newKeyDesc"
               ns="settings"
-              values={{ alias: server.alias }}
+              values={{ alias: sshServerDisplayName(server) }}
               components={{ code: <code className="ss-code" /> }}
             />
           </p>
@@ -1195,18 +1123,10 @@ function ServerRow({
           <span className="ss-acts">
             <SetButton
               type="button"
-              variant="primary"
+              variant="secondary"
               size="sm"
               loading={trustBusy}
-              onClick={() =>
-                onTrust({
-                  serverId: server.id,
-                  algorithm: offered.algorithm,
-                  fingerprint: offered.fingerprint,
-                  publicKeyBase64: offered.publicKeyBase64,
-                  hostPattern: offered.hostPattern,
-                })
-              }
+              onClick={() => onTrust(trustEntry)}
             >
               {t('sshServers.fix.trust')}
             </SetButton>
@@ -1223,115 +1143,18 @@ function ServerRow({
         </div>
       )}
 
-      {showNewKeyFallbackFix && (
+      {((status === 'new_host_key' && !offered) || (status === 'host_key_changed' && !offered)) && (
         <div className="ss-fix">
           <p>{formatProbeErrorSummary(server, t, tSsh)}</p>
           <span className="ss-acts">
-            <button type="button" className="ss-link" onClick={onCheck}>
-              {t('sshServers.fix.checkAgain')}
-            </button>
-            {rawErrorToggle}
+            {checkAgain}
+            {rawToggle}
           </span>
-          {rawErrorPanel}
+          {rawPanel}
         </div>
       )}
 
-      {showSigninFix && (
-        <div className="ss-fix">
-          <p>{formatSignInFailureReason(server, t, tSsh)}</p>
-          <span className="ss-acts">
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    className="ui-buttonc"
-                    data-variant="secondary"
-                    data-size="sm"
-                  >
-                    <span className="ui-buttonc__label">{t('sshServers.fix.signInWith')}</span>
-                  </button>
-                }
-              />
-              <DropdownMenuContent align="start" className="w-[264px]">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>
-                    {t('sshServers.signIn.menuTitle', { alias: server.alias })}
-                  </DropdownMenuLabel>
-                  {fromConfig && (
-                    <DropdownMenuItem onClick={() => onSwitchSignIn('ssh_config', null)}>
-                      <Icon icon={ServerStack02Icon} size={15} />
-                      <span className="ss-mi-text">
-                        <b>{t('sshServers.signIn.sshConfig')}</b>
-                        {mode === 'ssh_config' && (
-                          <small>{t('sshServers.signIn.failedJustNow')}</small>
-                        )}
-                      </span>
-                      {mode === 'ssh_config' && <Icon icon={Tick02Icon} size={14} />}
-                    </DropdownMenuItem>
-                  )}
-                  {credentials.map((item) => {
-                    const active = mode === 'credential' && server.credentialId === item.id
-                    return (
-                      <DropdownMenuItem
-                        key={item.id}
-                        onClick={() => onSwitchSignIn('credential', item.id)}
-                      >
-                        <Icon
-                          icon={
-                            item.authType === 'managed_password'
-                              ? SquareLockPasswordIcon
-                              : Key01Icon
-                          }
-                          size={15}
-                        />
-                        <span className="ss-mi-text">
-                          <b>{item.name}</b>
-                          <small>{formatCredentialType(item, t)}</small>
-                        </span>
-                        {active && <Icon icon={Tick02Icon} size={14} />}
-                      </DropdownMenuItem>
-                    )
-                  })}
-                </DropdownMenuGroup>
-                {(fromConfig || credentials.length > 0) && <DropdownMenuSeparator />}
-                <DropdownMenuItem onClick={() => onCreateCredential('password')}>
-                  <Icon icon={Add01Icon} size={15} />
-                  <span className="ss-mi-text">
-                    <b>{t('sshServers.signIn.newPassword')}</b>
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onCreateCredential('key')}>
-                  <Icon icon={Add01Icon} size={15} />
-                  <span className="ss-mi-text">
-                    <b>{t('sshServers.signIn.newKey')}</b>
-                  </span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <button type="button" className="ss-link" onClick={onCheck}>
-              {t('sshServers.fix.checkAgain')}
-            </button>
-            {rawErrorToggle}
-          </span>
-          {rawErrorPanel}
-        </div>
-      )}
-
-      {showUnreachableFix && (
-        <div className="ss-fix">
-          <p>{formatProbeErrorSummary(server, t, tSsh)}</p>
-          <span className="ss-acts">
-            <button type="button" className="ss-link" onClick={onCheck}>
-              {t('sshServers.fix.checkAgain')}
-            </button>
-            {rawErrorToggle}
-          </span>
-          {rawErrorPanel}
-        </div>
-      )}
-
-      {showChangedFix && offered && (
+      {status === 'host_key_changed' && offered && trustEntry && (
         <div className="ss-fix">
           <div className="k-alert ss-alert-stack" data-tone="red">
             <Icon icon={AlertCircleIcon} size={18} />
@@ -1351,72 +1174,68 @@ function ServerRow({
                   }}
                 />
               </small>
-            </span>
-            <span className="ss-acts">
-              <SetButton
-                type="button"
-                variant="secondary"
-                size="sm"
-                loading={trustBusy}
-                onClick={() =>
-                  onTrust({
-                    serverId: server.id,
-                    algorithm: offered.algorithm,
-                    fingerprint: offered.fingerprint,
-                    publicKeyBase64: offered.publicKeyBase64,
-                    hostPattern: offered.hostPattern,
-                  })
-                }
-              >
-                {t('sshServers.fix.trustNewKey')}
-              </SetButton>
-              <SetButton
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={trustBusy}
-                onClick={() => onCopyBoth(expected?.fingerprint, offered.fingerprint)}
-              >
-                {t('sshServers.fix.copyBoth')}
-              </SetButton>
+              <span className="ss-acts">
+                <SetButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={trustBusy}
+                  onClick={() => onTrust({ ...trustEntry, replace: true })}
+                >
+                  {t('sshServers.fix.trustNewKey')}
+                </SetButton>
+                <SetButton
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={trustBusy}
+                  onClick={copyBoth}
+                >
+                  {t('sshServers.fix.copyBoth')}
+                </SetButton>
+              </span>
             </span>
           </div>
         </div>
       )}
-      {showChangedFallbackFix && (
+
+      {status === 'unreachable' && (
         <div className="ss-fix">
           <p>{formatProbeErrorSummary(server, t, tSsh)}</p>
           <span className="ss-acts">
-            <button type="button" className="ss-link" onClick={onCheck}>
-              {t('sshServers.fix.checkAgain')}
-            </button>
-            {rawErrorToggle}
+            {checkAgain}
+            {rawToggle}
           </span>
-          {rawErrorPanel}
+          {rawPanel}
         </div>
       )}
     </div>
   )
 }
 
-function ServerStatusMark({
+/** A server's connection state as the SSH servers list shows it. */
+export function StatusMark({
+  server,
   status,
-  signinLabel,
-  unreachableLabel,
+  now,
 }: {
+  server: ManagedSshServer
   status: SshRowDisplayStatus
-  signinLabel: string
-  unreachableLabel: string
+  now: number
 }) {
   const { t } = useTranslation('settings')
+  const { t: tSsh } = useTranslation('ssh')
 
   if (status === 'ready') {
-    const label = t('sshServers.status.ready')
+    const ago = formatCheckedAgo(server.lastCheck?.checkedAt, now, t)
+    const label = ago
+      ? t('sshServers.status.readyChecked', { when: ago })
+      : t('sshServers.status.ready')
     return (
       <Tooltip>
         <TooltipTrigger
           render={
-            <span className="ss-status" data-kind="ready" aria-label={label}>
+            <span className="ss-status" data-kind="ready" aria-label={label} tabIndex={0}>
               <i />
             </span>
           }
@@ -1425,72 +1244,38 @@ function ServerStatusMark({
       </Tooltip>
     )
   }
-
   if (status === 'checking') {
-    const label = t('sshServers.status.checking')
     return (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <span className="ss-status" data-kind="checking" aria-label={label}>
-              <TurnDots phase="working" className="size-3" />
-            </span>
-          }
-        />
-        <TooltipContent>{label}</TooltipContent>
-      </Tooltip>
-    )
-  }
-
-  if (status === 'signin_failed') {
-    return (
-      <span className="ss-status" data-kind="signin">
-        <i />
-        {signinLabel}
+      <span className="ss-status" data-kind="checking">
+        <Spinner className="size-3" />
+        {t('sshServers.status.checking')}
       </span>
     )
   }
-
-  if (status === 'new_host_key') {
-    return (
-      <span className="ss-status" data-kind="newkey">
-        <i />
-        {t('sshServers.status.newHostKey')}
-      </span>
-    )
-  }
-
-  if (status === 'host_key_changed') {
-    return (
-      <span className="ss-status" data-kind="changed">
-        <i />
-        {t('sshServers.status.hostKeyChanged')}
-      </span>
-    )
-  }
-
-  if (status === 'unreachable') {
-    return (
-      <span className="ss-status" data-kind="down">
-        <i />
-        {unreachableLabel}
-      </span>
-    )
-  }
-
-  if (status === 'git_only') {
-    return (
-      <span className="ss-status" data-kind="git">
-        <i />
-        {t('sshServers.status.gitOnly')}
-      </span>
-    )
-  }
-
+  const kind = {
+    signin_failed: 'signin',
+    new_host_key: 'newkey',
+    host_key_changed: 'changed',
+    unreachable: 'down',
+    git_only: 'git',
+    unchecked: 'unchecked',
+  }[status]
+  const text =
+    status === 'signin_failed'
+      ? formatSignInStatusLabel(server, t, tSsh)
+      : status === 'unreachable'
+        ? formatUnreachableStatusLabel(server, t, tSsh)
+        : status === 'new_host_key'
+          ? t('sshServers.status.newHostKey')
+          : status === 'host_key_changed'
+            ? t('sshServers.status.hostKeyChanged')
+            : status === 'git_only'
+              ? t('sshServers.status.gitOnly')
+              : t('sshServers.status.unchecked')
   return (
-    <span className="ss-status" data-kind="unchecked">
+    <span className="ss-status" data-kind={kind}>
       <i />
-      {t('sshServers.status.unchecked')}
+      {text}
     </span>
   )
 }

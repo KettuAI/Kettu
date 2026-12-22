@@ -8,17 +8,21 @@
 // ends in `/v1beta` for Gemini or `/v1` for OpenAI chat; any other goes through the protocol bridge.
 
 import path from 'node:path'
-import { agyTakesGateway } from '@shared/agent-providers'
+import { agyTakesGateway, antigravityCatalogEffortLevels } from '@shared/agent-providers'
 import { splitGeminiEndpoint } from '@shared/providers'
 import type { AcpProviderLaunch, AcpProviderLaunchInput, ProviderUserContext } from './acp-launch'
 import {
   hasHeader,
   requireUser,
+  startingEffort,
   trimSlashes,
   unsupported,
   withoutVersion,
 } from './acp-launch-common'
 import { PRIVATE_DIR_TOKEN } from './private-run'
+
+/** Maximum number of model entries agy retains from `AGY_LLM_GATEWAY_MODELS`. */
+const AGY_GATEWAY_MAX_MODELS = 32
 
 /** The folder agy takes with `--gemini-dir`, in the run's own folder. */
 const GEMINI_FOLDER = 'gemini'
@@ -84,6 +88,32 @@ function gatewayAuth(input: AcpProviderLaunchInput): {
   return { key: input.token, headers }
 }
 
+/**
+ * Expands a catalog-backed model with >= 2 supported effort levels into `<id>-<level>` gateway
+ * variants so agy groups them back under bare `<id>` and exposes `thought_level`. The starting
+ * effort variant comes first so agy opens directly on that level while sorting choices canonically.
+ */
+function gatewayEffortVariants(
+  modelId: string,
+  rawEfforts: readonly string[] | undefined,
+): { variants: string[]; startingVariant: string } | null {
+  if (!rawEfforts || rawEfforts.length < 2) return null
+  const catalog = antigravityCatalogEffortLevels(modelId)
+  if (catalog.length < 2) return null
+  const levels: string[] = []
+  for (const raw of rawEfforts) {
+    const level = raw.trim().toLowerCase()
+    if (catalog.includes(level) && !levels.includes(level)) levels.push(level)
+  }
+  if (levels.length < 2) return null
+  const start = startingEffort(levels) ?? levels[0]!
+  const ordered = [start, ...levels.filter((level) => level !== start)]
+  return {
+    variants: ordered.map((level) => `${modelId}-${level}`),
+    startingVariant: `${modelId}-${start}`,
+  }
+}
+
 export function antigravity(input: AcpProviderLaunchInput): AcpProviderLaunch {
   let wire: 'genai' | 'openai'
   let url: string
@@ -108,20 +138,47 @@ export function antigravity(input: AcpProviderLaunchInput): AcpProviderLaunch {
   if (input.model.includes(',')) throw new Error('Antigravity cannot use a model id with a comma')
   const user = requireUser(input)
   // The model the session starts on comes first, and is the one its side requests use.
-  const models = [input.model, ...input.modelIds].filter(
+  const uniqueModels = [input.model, ...input.modelIds].filter(
     (id, index, all) => !id.includes(',') && all.indexOf(id) === index,
   )
+  const rawEffortsFor = (id: string): readonly string[] | undefined =>
+    input.modelEfforts && id in input.modelEfforts
+      ? input.modelEfforts[id]
+      : id === input.model
+        ? input.efforts
+        : undefined
+  // Expand models with >= 2 catalog-supported effort levels into `<id>-<level>` variants while
+  // omitting their bare id (mixing bare + variants disables agy's `thought_level` grouping). Stay
+  // within agy's 32-entry list cap without splitting a model's variant group, and avoid colliding
+  // with an explicit literal variant chosen as `input.model`.
+  const gatewayModels: string[] = []
+  let activeTierModel = input.model
+  for (const id of uniqueModels) {
+    const expanded = gatewayEffortVariants(id, rawEffortsFor(id))
+    const collidesWithPrimary =
+      expanded !== null && id !== input.model && expanded.variants.includes(input.model)
+    const entries = expanded && !collidesWithPrimary ? expanded.variants : [id]
+    const fresh = entries.filter((entry) => !gatewayModels.includes(entry))
+    if (fresh.length === 0) continue
+    if (gatewayModels.length > 0 && gatewayModels.length + fresh.length > AGY_GATEWAY_MAX_MODELS) {
+      continue
+    }
+    if (id === input.model && expanded) {
+      activeTierModel = expanded.startingVariant
+    }
+    gatewayModels.push(...fresh)
+  }
   const { key, headers } = gatewayAuth(input)
   return {
     env: {
       AGY_LLM_GATEWAY_URL: trimSlashes(url),
       AGY_LLM_GATEWAY_WIRE_PROTOCOL: wire,
-      AGY_LLM_GATEWAY_MODELS: models.join(','),
+      AGY_LLM_GATEWAY_MODELS: gatewayModels.join(','),
       AGY_LLM_GATEWAY_API_KEY: key,
       AGY_LLM_GATEWAY_HEADERS: JSON.stringify(headers),
-      AGY_LLM_GATEWAY_TIER_PRO: input.model,
-      AGY_LLM_GATEWAY_TIER_FLASH: input.model,
-      AGY_LLM_GATEWAY_TIER_FLASH_LITE: input.model,
+      AGY_LLM_GATEWAY_TIER_PRO: activeTierModel,
+      AGY_LLM_GATEWAY_TIER_FLASH: activeTierModel,
+      AGY_LLM_GATEWAY_TIER_FLASH_LITE: activeTierModel,
       // An empty value is the same as none, which keeps the user's own gateway settings, a proxy
       // or certificates for one, from reaching this endpoint.
       AGY_LLM_GATEWAY_EXTRA_MODELS: '',

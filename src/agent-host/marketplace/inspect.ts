@@ -7,6 +7,12 @@ import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { crc32 } from 'node:zlib'
 import JSZip from 'jszip'
+import {
+  AVATAR_PACK_MANIFEST,
+  AVATAR_PACK_MAX_BYTES,
+  AVATAR_PACK_MAX_FILES,
+  validateAvatarPackFiles,
+} from '@shared/avatar-packs'
 import type { HostThemeInstallFile } from '@shared/host-control'
 import type {
   MarketInspectGithubResult,
@@ -15,6 +21,7 @@ import type {
   MarketInspectSummary,
   PublishCandidate,
 } from '@shared/market-inspect'
+import { isReadmeFile, LISTING_FILE } from '@shared/listing-manifest'
 import { PUBLISH_LIMITS, toHandle, type PublishableKind } from '@shared/market-publish'
 import { displayTitle } from '@shared/marketplace'
 import { validateThemePackage } from '@shared/theme-package'
@@ -223,7 +230,11 @@ function dirHasTarballLink(tarball: Tarball, folder: string): string | null {
 function filterThemePackageFiles<T extends { path: string }>(files: readonly T[]): T[] {
   return files.filter(
     (file) =>
-      file.path === 'theme.json' || file.path === 'theme.css' || file.path.startsWith('assets/'),
+      file.path === 'theme.json' ||
+      file.path === 'theme.css' ||
+      file.path.startsWith('assets/') ||
+      file.path === LISTING_FILE ||
+      isReadmeFile(file.path),
   )
 }
 
@@ -356,6 +367,55 @@ function inspectThemeFiles(
     subpath,
     isFile,
     summary,
+    valid: true,
+  }
+}
+
+/** A Bot avatar pack: a folder with `avatars.json` and its images, checked as installing checks it. */
+function inspectAvatarPackFiles(
+  files: readonly { path: string; data: Buffer }[],
+  subpath: string,
+  fallbackName: string,
+  linkFound: string | null,
+): MarketInspectItem {
+  const bytes = files.reduce((sum, file) => sum + file.data.length, 0)
+  const base = {
+    key: itemKey('avatar-pack', subpath),
+    kind: 'avatar-pack' as const,
+    subpath,
+    summary: { fileCount: files.length, bytes },
+  }
+  if (linkFound !== null) {
+    return {
+      ...base,
+      name: fallbackName,
+      version: null,
+      description: null,
+      valid: false,
+      problem: `Symlinks are not allowed (${linkFound})`,
+    }
+  }
+  const checked = validateAvatarPackFiles(
+    files.map((file) => ({ path: file.path, bytes: new Uint8Array(file.data) })),
+  )
+  if (!checked.ok) {
+    const first = checked.problems[0]
+    return {
+      ...base,
+      name: fallbackName,
+      version: null,
+      description: null,
+      valid: false,
+      problem: first ? `${first.message} (${first.path})` : 'Invalid avatar pack',
+    }
+  }
+  const { manifest } = checked
+  return {
+    ...base,
+    name: manifest.name,
+    slug: manifest.id,
+    version: manifest.version,
+    description: manifest.description || null,
     valid: true,
   }
 }
@@ -850,8 +910,8 @@ export async function extractGithubThemeFiles(
     }
   }
 
-  // Filter out unrelated repository files (e.g., README.md, LICENSE) that `validateThemePackage` rejects,
-  // while keeping theme.json, theme.css, and assets/** intact for strict validation.
+  // Filter out unrelated repository files (e.g., LICENSE) that `validateThemePackage` rejects, while
+  // keeping the theme's own files and its listing text intact for strict validation.
   const themeRelevant = filterThemePackageFiles(rawFiles)
   const checked = validateThemePackage(themeRelevant)
   if (!checked.ok) {
@@ -1092,12 +1152,13 @@ async function inspectSingleLocalPackageDir(
   appVersion: string,
 ): Promise<MarketInspectItem | null> {
   const at = (name: string) => path.join(dir, name)
-  const [hasPlugin, hasTheme, hasSkill, hasServer, hasWorkflow] = await Promise.all([
+  const [hasPlugin, hasTheme, hasSkill, hasServer, hasWorkflow, hasAvatarPack] = await Promise.all([
     fileExists(at(MANIFEST_FILE)),
     fileExists(at('theme.json')),
     fileExists(at(SKILL_FILE)),
     fileExists(at('server.json')),
     fileExists(at('workflow.yaml')),
+    fileExists(at(AVATAR_PACK_MANIFEST)),
   ])
   const fallbackName = path.basename(dir)
 
@@ -1139,6 +1200,15 @@ async function inspectSingleLocalPackageDir(
     const item = inspectWorkflowBuffer(data, subpath, fallbackName, null, false)
     item.localPath = at('workflow.yaml')
     if (item.valid) item.workflowText = data.toString('utf8')
+    return item
+  }
+  if (hasAvatarPack) {
+    const { files, linkFound } = await readLocalDirFiles(dir, {
+      maxFiles: AVATAR_PACK_MAX_FILES,
+      maxBytes: AVATAR_PACK_MAX_BYTES,
+    })
+    const item = inspectAvatarPackFiles(files, subpath, fallbackName, linkFound)
+    item.localPath = dir
     return item
   }
   return null

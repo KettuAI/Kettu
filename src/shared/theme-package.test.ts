@@ -16,6 +16,7 @@ import {
   themeHasAssetRefs,
   themeNeedsPackageExport,
   themePinnedMode,
+  themePreviewAsset,
   themeVariant,
 } from './themes'
 
@@ -576,6 +577,77 @@ describe('whole-package validation security boundaries', () => {
       expect(wrongRes.error.code).toBe('invalid-font')
       expect(wrongRes.error.file).toBe('theme.json')
     }
+  })
+
+  it('checks light and dark preview images and names the file that fails', () => {
+    const manifest = {
+      kettuTheme: 2,
+      name: 'Two Previews',
+      previews: { light: 'assets/light.png', dark: 'assets/dark.webp' },
+      light: { colors: {} },
+      dark: { colors: {} },
+    }
+    const ok = validateThemePackage([
+      file('theme.json', manifest),
+      file('assets/light.png', PNG_BYTES),
+      file('assets/dark.webp', WEBP_BYTES),
+    ])
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.pkg.theme.previews).toEqual({ light: 'assets/light.png', dark: 'assets/dark.webp' })
+      expect(themePreviewAsset(ok.pkg.theme, 'dark')).toBe('assets/dark.webp')
+      expect(themePreviewAsset(ok.pkg.theme, 'light')).toBe('assets/light.png')
+    }
+
+    const missing = validateThemePackage([
+      file('theme.json', manifest),
+      file('assets/light.png', PNG_BYTES),
+    ])
+    expect(missing.ok).toBe(false)
+    if (!missing.ok) {
+      expect(missing.error).toMatchObject({ code: 'missing-asset', asset: 'assets/dark.webp' })
+    }
+
+    const big = new Uint8Array(THEME_ASSET_MAX_BYTES.image + 1)
+    big.set(PNG_BYTES, 0)
+    const tooBig = validateThemePackage([
+      file('theme.json', manifest),
+      file('assets/light.png', big),
+      file('assets/dark.webp', WEBP_BYTES),
+    ])
+    expect(tooBig.ok).toBe(false)
+    if (!tooBig.ok) expect(tooBig.error.file).toBe('assets/light.png')
+
+    const outside = parseThemeFile(
+      JSON.stringify({ ...manifest, previews: { light: '../light.png' } }),
+    )
+    expect(outside.ok).toBe(false)
+  })
+
+  it('reads the single preview as the image of a theme without per-mode previews', () => {
+    const darkOnly = parseThemeFile(
+      JSON.stringify({
+        kettuTheme: 2,
+        name: 'Dark Only',
+        previews: { dark: 'assets/dark.png' },
+        dark: { colors: {} },
+      }),
+    )
+    expect(darkOnly.ok).toBe(true)
+    if (darkOnly.ok) expect(themePreviewAsset(darkOnly.theme, 'light')).toBe('assets/dark.png')
+
+    const single = parseThemeFile(
+      JSON.stringify({
+        kettuTheme: 2,
+        name: 'Single',
+        preview: 'assets/preview.png',
+        light: { colors: {} },
+        dark: { colors: {} },
+      }),
+    )
+    expect(single.ok).toBe(true)
+    if (single.ok) expect(themePreviewAsset(single.theme, 'dark')).toBe('assets/preview.png')
+    expect(themePreviewAsset(null, 'light')).toBeNull()
   })
 
   it('checks theme.css against package assets and reports CSS file and line on failure', () => {

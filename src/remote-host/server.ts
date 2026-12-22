@@ -90,7 +90,6 @@ import {
   SESSION_EXISTING_WORKTREE_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
-  SESSION_SETTLE_FEATURE,
   STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
@@ -118,6 +117,12 @@ import {
 } from '@shared/remote/push'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
+import {
+  privateAddress,
+  type DeviceSessionReport,
+  type SessionPath,
+  type SessionVia,
+} from '@shared/remote/sessions'
 import { sanitizeInboxFilename } from '@shared/remote/inbox'
 import {
   BYTES_FEATURE,
@@ -135,7 +140,12 @@ import {
   type StreamCancel,
   type StreamRef,
 } from '@shared/remote/streams'
-import { decodeRelayBytes, encodeRelayBytes, type HostRelay } from '@shared/remote/relay'
+import {
+  decodeRelayBytes,
+  encodeRelayBytes,
+  relayOrigin,
+  type HostRelay,
+} from '@shared/remote/relay'
 import {
   REGIONS_CHANNEL_FEATURE,
   type RelayOwnMessage,
@@ -307,16 +317,49 @@ export interface RemoteServerOptions {
   now?: () => number
 }
 
-/** Authoritative 7-way inbound transport classification for a device connection. */
-export type AcceptVia =
-  | 'lan-direct'
-  | 'direct'
-  | 'ssh'
-  | 'p2p'
-  | 'own-relay'
-  | 'official-relay'
-  | 'community-relay'
-  | 'main-relay'
+/** Authoritative inbound transport classification for a device connection. */
+export type AcceptVia = SessionVia
+
+/** What the listener that accepted a connection knows of where it came from. */
+export interface AcceptInfo {
+  /** The relay's origin, for a connection a relay joined. */
+  relay?: string
+  /** The peer's address, for a direct connection; reported only when it is private. */
+  address?: string
+}
+
+/** How often the host times a round trip on each device's connection. */
+const PROBE_MS = 60_000
+
+/** A ping not answered in this long is given up for timing; the keepalive judges the connection. */
+const PROBE_TIMEOUT_MS = 15_000
+
+/** Bytes a connection carried, which its session adds up over the connections it moves across. */
+interface ByteCounts {
+  in: number
+  out: number
+}
+
+/** `transport`, counting the bytes it carries into `counts`. */
+function countedTransport(transport: Transport, counts: ByteCounts): Transport {
+  return {
+    send: (message) => {
+      counts.out += message.byteLength
+      transport.send(message)
+    },
+    onMessage: (listener) =>
+      transport.onMessage((message) => {
+        counts.in += message.byteLength
+        listener(message)
+      }),
+    onClose: (listener) => transport.onClose(listener),
+    close: () => transport.close(),
+    buffered: () => transport.buffered(),
+    drained: () => transport.drained(),
+    pause: () => transport.pause(),
+    resume: () => transport.resume(),
+  }
+}
 
 /** True when a connection arrived through any relay (self-hosted or cloud). */
 export function isViaRelay(via: AcceptVia): boolean {
@@ -362,6 +405,8 @@ export class RemoteServer {
   private terminalAllowed: boolean
   private stopped = false
   private sweeper: ReturnType<typeof setInterval> | null = null
+  private prober: ReturnType<typeof setInterval> | null = null
+  private timedTimer: ReturnType<typeof setTimeout> | null = null
   private readonly now: () => number
   /** Each device's uploads in flight and their bytes not yet written, over all its connections. */
   readonly uploads: UploadCounts
@@ -380,9 +425,12 @@ export class RemoteServer {
    * Takes a device's connection, which ends at its first message unless that names a device.
    * Only one the relay joined, and so signed in to the host's account, may ask to be added.
    */
-  accept(transport: Transport, via: AcceptVia = 'direct'): void {
+  accept(transport: Transport, via: AcceptVia = 'direct', info: AcceptInfo = {}): void {
     if (this.stopped) return transport.close()
-    this.connections.add(new DeviceConnection(transport, this, via))
+    const bytes: ByteCounts = { in: 0, out: 0 }
+    this.connections.add(
+      new DeviceConnection(countedTransport(transport, bytes), this, via, info, bytes),
+    )
   }
 
   /** The host's Kettu account now, null while it is signed in to none. */
@@ -500,6 +548,35 @@ export class RemoteServer {
     for (const session of this.sessions) {
       if (session.device.id === deviceId) session.withdrawn(message)
     }
+  }
+
+  /**
+   * Each connected device's session as its owner sees it: the path, the relay, the round trip and
+   * the standby. A device with two sessions open reports the newest.
+   */
+  sessionReports(): DeviceSessionReport[] {
+    const byDevice = new Map<string, DeviceSessionReport>()
+    for (const session of this.sessions) {
+      const report = session.report()
+      if (!report) continue
+      const before = byDevice.get(report.device)
+      if (!before || before.since < report.since) byDevice.set(report.device, report)
+    }
+    return [...byDevice.values()]
+  }
+
+  /** Times a round trip on every device's connection now, as Test all asks. */
+  probeSessions(): void {
+    for (const session of this.sessions) session.probe()
+  }
+
+  /** A round trip was timed: the owner hears it with the next report. */
+  sessionTimed(): void {
+    if (this.timedTimer || this.stopped) return
+    this.timedTimer = setTimeout(() => {
+      this.timedTimer = null
+      if (!this.stopped) this.options.changed()
+    }, 1_000)
   }
 
   /** The ids of the devices connected to a session now. */
@@ -625,6 +702,8 @@ export class RemoteServer {
     if (this.sweeper || this.stopped) return
     void this.sweep()
     this.sweeper = setInterval(() => void this.sweep(), SWEEP_MS)
+    this.prober = setInterval(() => this.probeSessions(), PROBE_MS)
+    this.prober.unref?.()
   }
 
   /** Removes the devices not seen for 90 days; one with a session open now is seen. */
@@ -654,6 +733,10 @@ export class RemoteServer {
     this.refusedTimer = null
     if (this.sweeper) clearInterval(this.sweeper)
     this.sweeper = null
+    if (this.prober) clearInterval(this.prober)
+    this.prober = null
+    if (this.timedTimer) clearTimeout(this.timedTimer)
+    this.timedTimer = null
     this.options.pairing.stop()
     this.options.discovery?.stop()
     await Promise.all([
@@ -856,13 +939,30 @@ class DeviceConnection {
   readonly viaCommunityRelay: boolean
   readonly viaMainRelay: boolean
   readonly viaBlockedRdRelay: boolean
+  /** The origin of the relay that joined it, for a relayed connection. */
+  readonly relay: string | null
+  /** The peer's address, only when it is private, for a direct connection. */
+  readonly address: string | null
+  /** The last round trip the host timed on it, in milliseconds. */
+  rtt: number | null = null
+  /** When the host's ping went out, while it waits for the pong. */
+  private probedAt: number | null = null
+  /** What the session already counted of `bytes`. */
+  private readonly counted: ByteCounts = { in: 0, out: 0 }
 
   constructor(
     readonly transport: Transport,
     private readonly server: RemoteServer,
     via: AcceptVia,
+    info: AcceptInfo = {},
+    readonly bytes: ByteCounts = { in: 0, out: 0 },
   ) {
     this.acceptVia = via
+    this.relay = isViaRelay(via) && info.relay ? relayOrigin(info.relay) : null
+    this.address =
+      (via === 'lan-direct' || via === 'direct') && info.address
+        ? privateAddress(info.address)
+        : null
     this.viaRelay = isViaRelay(via)
     this.viaOfficialRelay = isViaOfficialRelay(via)
     this.viaCommunityRelay = via === 'community-relay'
@@ -1102,6 +1202,7 @@ class DeviceConnection {
     if (this.keepalive && message.kind === 'json') {
       const keepalive = keepaliveMessage(message.value)
       if (keepalive === 'ping') this.sendNow({ type: 'pong' } satisfies Pong)
+      if (keepalive === 'pong') this.timed()
       if (keepalive) return
     }
     if (this.session) return this.session.receive(this, message)
@@ -1355,12 +1456,55 @@ class DeviceConnection {
     if (version < KEEPALIVE_VERSION) return
     this.keepalive = new Keepalive({
       ...(this.server.options.keepalive ?? HOST_KEEPALIVE),
-      ping: () => this.sendNow({ type: 'ping' } satisfies Ping),
+      ping: () => {
+        this.probedAt = Date.now()
+        this.sendNow({ type: 'ping' } satisfies Ping)
+      },
       silent: () => {
         this.server.options.log('info', `Device ${this.device?.id} stopped answering`)
         this.end()
       },
     })
+  }
+
+  /**
+   * Pings the device to time a round trip, unless a ping is out; devices before the keepalive do
+   * not answer one.
+   */
+  probe(): void {
+    if (!this.keepalive || this.state === 'closed') return
+    const now = Date.now()
+    if (this.probedAt !== null && now - this.probedAt < PROBE_TIMEOUT_MS) return
+    this.probedAt = now
+    this.sendNow({ type: 'ping' } satisfies Ping)
+  }
+
+  /** A pong came: the round trip since the ping. */
+  private timed(): void {
+    if (this.probedAt === null) return
+    const rtt = Date.now() - this.probedAt
+    this.probedAt = null
+    if (rtt > PROBE_TIMEOUT_MS) return
+    this.rtt = rtt
+    this.server.sessionTimed()
+  }
+
+  /** The bytes carried since the session last took them, which it now counts as its own. */
+  takeBytes(): ByteCounts {
+    const taken = { in: this.bytes.in - this.counted.in, out: this.bytes.out - this.counted.out }
+    this.counted.in = this.bytes.in
+    this.counted.out = this.bytes.out
+    return taken
+  }
+
+  /** The bytes carried that the session did not take yet. */
+  peekBytes(): ByteCounts {
+    return { in: this.bytes.in - this.counted.in, out: this.bytes.out - this.counted.out }
+  }
+
+  /** Where this connection came in, as its session's report names it. */
+  path(): SessionPath {
+    return this.relay ? { via: this.acceptVia, relay: this.relay } : { via: this.acceptVia }
   }
 
   /** Sends on this connection, outside the session's numbered messages. */
@@ -1466,6 +1610,10 @@ class DeviceSession {
   /** Whether the latest welcome advertised P2P signaling, and this session's responder state. */
   private offersP2p = false
   private p2p: PeerAnswers | null = null
+  /** When the session opened, which its owner's report says. */
+  private readonly openedAt: number = Date.now()
+  /** Bytes of the connections the session moved off. */
+  private readonly moved: ByteCounts = { in: 0, out: 0 }
 
   constructor(
     private readonly server: RemoteServer,
@@ -1531,6 +1679,36 @@ class DeviceSession {
   /** Whether the session runs on a connection now. */
   get connected(): boolean {
     return this.state === 'open'
+  }
+
+  private countBytes(connection: DeviceConnection): void {
+    const taken = connection.takeBytes()
+    this.moved.in += taken.in
+    this.moved.out += taken.out
+  }
+
+  /** The session as its owner's report shows it, while it runs on a connection. */
+  report(): DeviceSessionReport | null {
+    const connection = this.connection
+    if (!connection || this.state !== 'open') return null
+    const live = connection.peekBytes()
+    return {
+      device: this.device.id,
+      ...connection.path(),
+      ...(connection.address ? { address: connection.address } : {}),
+      rtt: connection.rtt,
+      since: this.openedAt,
+      bytesIn: this.moved.in + live.in,
+      bytesOut: this.moved.out + live.out,
+      ...(this.standby ? { standby: this.standby.path() } : {}),
+    }
+  }
+
+  /** Times a round trip on the session's connection, and its standby's. */
+  probe(): void {
+    if (this.state !== 'open') return
+    this.connection?.probe()
+    this.standby?.probe()
   }
 
   /** Whether the device is connected and in the foreground, not asking for the background pace. */
@@ -1608,6 +1786,7 @@ class DeviceSession {
     if (this.awayTimer) clearTimeout(this.awayTimer)
     this.awayTimer = null
     const previous = this.connection
+    if (previous && previous !== connection) this.countBytes(previous)
     this.connection = connection
     this.state = 'open'
     if (this.standby === connection) this.standby = null
@@ -1760,6 +1939,7 @@ class DeviceSession {
     }
     if (connection !== this.connection) return
     const wasForeground = this.foreground
+    this.countBytes(connection)
     this.connection = null
     this.outbox.detach()
     if (this.state !== 'open') return
@@ -1943,7 +2123,6 @@ class DeviceSession {
         SESSION_SCOPE_FEATURE,
         SESSION_AUTHORIZED_ROOT_FEATURE,
         SESSION_EXISTING_WORKTREE_FEATURE,
-        SESSION_SETTLE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
         FILE_TRANSFER_FEATURE,

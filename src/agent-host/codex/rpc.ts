@@ -56,6 +56,13 @@ const CR = 0x0d
 interface Pending {
   resolve(value: unknown): void
   reject(error: Error): void
+  cleanup?(): void
+}
+
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error('The Codex RPC request was aborted')
 }
 
 function isRpcChannel(stream: RpcStream): stream is RpcChannel {
@@ -412,16 +419,44 @@ export class RpcPeer {
     return this.ended
   }
 
-  request<T>(method: string, params?: unknown, onId?: (id: RequestId) => void): Promise<T> {
+  request<T>(
+    method: string,
+    params?: unknown,
+    onId?: (id: RequestId) => void,
+    signal?: AbortSignal,
+  ): Promise<T> {
     if (this.ended) return Promise.reject(new RpcClosed())
+    if (signal?.aborted) return Promise.reject(abortError(signal))
     const id = this.nextId++
     onId?.(id)
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
+      let onAbort: (() => void) | null = null
+      const cleanup = (): void => {
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort)
+          onAbort = null
+        }
+      }
+      if (signal) {
+        onAbort = () => {
+          const entry = this.pending.get(id)
+          if (!entry) return
+          this.pending.delete(id)
+          cleanup()
+          reject(abortError(signal))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      this.pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        cleanup,
+      })
       try {
         this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })
       } catch (error) {
         this.pending.delete(id)
+        cleanup()
         reject(error)
       }
     })
@@ -487,6 +522,7 @@ export class RpcPeer {
     const pending = this.pending.get(id)
     if (!pending) return
     this.pending.delete(id)
+    pending.cleanup?.()
     if (error) {
       pending.reject(
         new RpcError(
@@ -521,7 +557,10 @@ export class RpcPeer {
   private finish(): void {
     if (this.ended) return
     this.ended = true
-    for (const pending of this.pending.values()) pending.reject(new RpcClosed())
+    for (const pending of this.pending.values()) {
+      pending.cleanup?.()
+      pending.reject(new RpcClosed())
+    }
     this.pending.clear()
     for (const served of this.served.values()) served.abort(new RpcClosed())
     this.served.clear()

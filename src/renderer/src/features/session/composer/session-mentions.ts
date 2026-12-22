@@ -1,31 +1,39 @@
-// Draft-scoped inline project session references (for Bot chat `@` mentions) and live hooks
-// providing permission-scoped Bot project sessions plus delegatable Agents for the `@` popover.
+// Draft-scoped inline session references (for `@` mentions, sidebar drag, and row context menu),
+// live hooks providing candidates for regular chats and permission-scoped Bot chats, shared
+// eligibility checks, and lazy hover-card preview metadata (turn count + last reply snippet).
 
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
 import { resolveTargetAgentState } from '@shared/agent-availability'
-import type { DelegateAgentStatus, DelegateTargetAgent } from '@shared/agent-host'
+import type { DelegateAgentStatus, DelegateTargetAgent, SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import {
+  botGrantForSessionCandidate,
   filterGrantedBotSessions,
+  filterMentionableSessions,
+  findSessionMentionTokens,
+  isMentionableRegularCandidate,
   SESSION_MENTION_LIMIT,
   sessionMentionToken,
   type BotSessionMentionCandidate,
+  type FilteredMentionableSessions,
   type GrantedBotSessionRow,
   type SessionMentionRef,
 } from '@shared/bot-session-mentions'
-import { isBotPlaceGrant, type BotView } from '@shared/bots'
+import { botWorkVisibility, isBotPlaceGrant, type BotView } from '@shared/bots'
 import type { Platform } from '@shared/platform'
-import { botHost, host } from '@renderer/lib/host'
+import { botHost, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { hostPlatform } from '@renderer/lib/platform'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { hostSupportsArchivedLazy } from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { filterDelegateAgents, isDelegatableAgentStatus } from './delegation'
 import { readDraftSessionMentions, writeDraftSessionMentions } from './drafts'
 
@@ -107,7 +115,38 @@ function pruneOverflow(items: readonly SessionMentionRef[], text: string): Sessi
 export type AddSessionMentionInput = Omit<SessionMentionRef, 'kind' | 'id'>
 
 /**
- * Records a selected project session for `draft` and returns its inline token (`[[session:<id>]]`),
+ * Finds the end offset of an existing chip token referencing `sessionId` inside `currentText`,
+ * so re-picking/dropping an already referenced session moves the caret after it instead of
+ * inserting a duplicate.
+ */
+export function findExistingSessionMentionEnd(
+  draft: string,
+  currentText: string,
+  sessionId: string,
+): number | null {
+  const current = draftSessionMentions(draft)
+  if (current.length === 0 || !currentText.includes('[[session:')) return null
+  const byId = new Map(current.map((item) => [item.id, item]))
+  const matches = findSessionMentionTokens(currentText, (id) => byId.get(id) ?? null)
+  const hit = matches.find((match) => match.session.sessionId === sessionId)
+  return hit ? hit.to : null
+}
+
+/**
+ * Counts how many distinct sessions are currently referenced in `currentText` for `draft`.
+ */
+export function countActiveSessionMentions(draft: string, currentText: string): number {
+  const current = draftSessionMentions(draft)
+  if (current.length === 0 || !currentText.includes('[[session:')) return 0
+  const activeIds = new Set<string>()
+  TOKEN_RE.lastIndex = 0
+  for (const match of currentText.matchAll(TOKEN_RE)) activeIds.add(match[1]!)
+  return new Set(current.filter((item) => activeIds.has(item.id)).map((item) => item.sessionId))
+    .size
+}
+
+/**
+ * Records a selected session for `draft` and returns its inline token (`[[session:<id>]]`),
  * or null when the message already references the maximum number of distinct sessions.
  * Re-selecting a session already referenced in `text` updates its metadata and reuses its token id.
  */
@@ -146,6 +185,31 @@ export function addDraftSessionMention(
   return sessionMentionToken(id)
 }
 
+/**
+ * True when a referenced session has been deleted from the sessions store (only after the store
+ * has loaded sessions, so initial startup never falsely flags chips as deleted).
+ */
+export function isSessionMentionDeleted(
+  sessionId: string,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+): boolean {
+  if (Object.keys(sessionsById).length === 0) return false
+  return !(sessionId in sessionsById)
+}
+
+/**
+ * Returns the set of deleted session ids referenced by `refs` so sending omits them cleanly.
+ */
+export function deletedSessionMentionIds(refs: readonly SessionMentionRef[]): ReadonlySet<string> {
+  const byId = useSessionsStore.getState().byId
+  if (refs.length === 0 || Object.keys(byId).length === 0) return new Set()
+  const out = new Set<string>()
+  for (const ref of refs) {
+    if (!(ref.sessionId in byId)) out.add(ref.sessionId)
+  }
+  return out
+}
+
 function inferPlatform(
   clientHostId: string | null,
   rawPath: string,
@@ -162,7 +226,355 @@ function normalizePlatform(raw: string | undefined): Platform | null {
   return null
 }
 
+function buildLookupMaps() {
+  const hostsStatus = useHostsStore.getState().status
+  const projects = useProjectsStore.getState().projects
+  const hostNames = new Map<string, string>()
+  const hostPlatforms = new Map<string, Platform>()
+  const offlineHosts = new Set<string>()
+  for (const entry of hostsStatus?.hosts ?? []) {
+    if (entry.name?.trim()) hostNames.set(entry.id, entry.name.trim())
+    const platform = normalizePlatform(entry.platform)
+    if (platform) hostPlatforms.set(entry.id, platform)
+    if (isAway(entry.connection)) offlineHosts.add(entry.id)
+  }
+  return { hostNames, hostPlatforms, offlineHosts, projects, hostsStatus }
+}
+
+function summaryToCandidate(
+  summary: SessionSummary,
+  maps: {
+    hostNames: ReadonlyMap<string, string>
+    hostPlatforms: ReadonlyMap<string, Platform>
+    offlineHosts: ReadonlySet<string>
+    projects: ReturnType<typeof useProjectsStore.getState>['projects']
+  },
+  botsById?: ReturnType<typeof useBotsStore.getState>['byId'] | null,
+): BotSessionMentionCandidate {
+  const clientHostId = hostOfPath(summary.projectPath)
+  const rawPath = hostPath(summary.projectPath)
+  const rawOwner = summary.projectOwner ? hostPath(summary.projectOwner) : null
+  const projectName = findProjectForSession(maps.projects ?? [], summary)?.name ?? null
+  const hostName = clientHostId !== null ? (maps.hostNames.get(clientHostId) ?? null) : null
+  const visibility =
+    summary.origin === 'bot_work'
+      ? botWorkVisibility(
+          summary,
+          summary.bot?.botId
+            ? (botsById ?? useBotsStore.getState().byId)[summary.bot.botId]
+            : undefined,
+        )
+      : null
+
+  return {
+    sessionId: summary.id,
+    title: summary.title,
+    origin: summary.origin,
+    parentId: summary.parentId,
+    agentId: summary.agentId,
+    status: summary.status,
+    attention: summary.attention,
+    permissionCount: summary.permissionCount,
+    archivedAt: summary.archivedAt,
+    scratch: summary.scratch,
+    prepared: Boolean(summary.prepared),
+    missing: summary.missing,
+    updatedAt: summary.updatedAt,
+    clientHostId,
+    projectPath: rawPath,
+    projectOwnerPath: rawOwner,
+    projectName,
+    hostName,
+    offline: clientHostId !== null && maps.offlineHosts.has(clientHostId),
+    botWorkVisibility: visibility,
+    platform: inferPlatform(clientHostId, rawPath, maps.hostPlatforms),
+  }
+}
+
+export type SessionEligibilityResult =
+  | { ok: true; ref: AddSessionMentionInput }
+  | {
+      ok: false
+      reason: 'current' | 'unsupported' | 'offline' | 'ungranted' | 'limit'
+      message: string
+    }
+
+/**
+ * Shared eligibility check used by the `@` menu, sidebar drag, and sidebar row context menu so
+ * all three entry points enforce identical rules and produce the same user-facing reason copy.
+ */
+export function checkComposerSessionEligibility(
+  summary: SessionSummary,
+  target: {
+    botId: string | null
+    currentSessionId: string | null
+    draft: string
+    currentText?: string
+  },
+  translate: (key: string, options?: Record<string, unknown>) => string,
+): SessionEligibilityResult {
+  if (target.currentSessionId && summary.id === target.currentSessionId) {
+    return {
+      ok: false,
+      reason: 'current',
+      message: translate('composer:mentions.cannotReferenceCurrent'),
+    }
+  }
+
+  const maps = buildLookupMaps()
+  const candidate = summaryToCandidate(summary, maps)
+  if (candidate.offline) {
+    const computer = candidate.hostName ?? translate('composer:place.unknownHost')
+    return {
+      ok: false,
+      reason: 'offline',
+      message: translate('composer:mentions.computerOfflineReason', { name: computer }),
+    }
+  }
+
+  const title = candidate.title?.trim() || translate('composer:mentions.untitledSession')
+  const projectName = candidate.scratch
+    ? translate('composer:place.noProject')
+    : candidate.projectName?.trim() ||
+      hostPath(summary.projectPath).split(/[\\/]/).filter(Boolean).pop() ||
+      translate('composer:place.noProject')
+
+  let botHostId: string | null = candidate.clientHostId
+  if (target.botId) {
+    const botsState = useBotsStore.getState()
+    const bot = botsState.byId[target.botId] ?? null
+    const botHomeHostId = bot ? (botsState.homes?.[bot.id] ?? botHost(bot.id)) : null
+    const grants = bot && Array.isArray(bot.grants) ? bot.grants : []
+    const knownRemoteIds = new Set((maps.hostsStatus?.hosts ?? []).map((entry) => entry.id))
+    let selfHostId: string | null = null
+    if (botHomeHostId !== null && maps.hostsStatus?.hosts) {
+      for (const grant of grants) {
+        if (isBotPlaceGrant(grant) && grant.hostId !== null && !knownRemoteIds.has(grant.hostId)) {
+          selfHostId = grant.hostId
+          break
+        }
+      }
+    }
+    const granted = botGrantForSessionCandidate(candidate, {
+      grants,
+      botHomeHostId,
+      selfHostId,
+    })
+    if (!granted) {
+      const botName = bot?.name ?? 'Bot'
+      return {
+        ok: false,
+        reason: 'ungranted',
+        message: translate('composer:mentions.botNotGrantedReason', {
+          bot: botName,
+          project: projectName,
+        }),
+      }
+    }
+    botHostId = granted.hostId
+  } else if (!isMentionableRegularCandidate(candidate, { includeArchived: true })) {
+    return {
+      ok: false,
+      reason: 'unsupported',
+      message: translate('composer:mentions.cannotReferenceType'),
+    }
+  }
+
+  const currentText = target.currentText ?? ''
+  if (findExistingSessionMentionEnd(target.draft, currentText, summary.id) === null) {
+    if (countActiveSessionMentions(target.draft, currentText) >= SESSION_MENTION_LIMIT) {
+      return {
+        ok: false,
+        reason: 'limit',
+        message: translate('composer:mentions.sessionLimit', { count: SESSION_MENTION_LIMIT }),
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    ref: {
+      sessionId: summary.id,
+      hostId: botHostId,
+      clientHostId: candidate.clientHostId,
+      ...(candidate.hostName ? { hostName: candidate.hostName } : {}),
+      projectPath: candidate.scratch ? '' : candidate.projectPath,
+      projectName,
+      title,
+      status: summary.status,
+    },
+  }
+}
+
 const NO_SESSIONS: GrantedBotSessionRow[] = []
+const NO_ARCHIVED_SUMMARIES: readonly SessionSummary[] = []
+const EMPTY_REGULAR: FilteredMentionableSessions & {
+  totalUnfiltered: number
+  totalThisProjectUnfiltered: number
+} = {
+  thisProject: [],
+  other: [],
+  all: [],
+  totalUnfiltered: 0,
+  totalThisProjectUnfiltered: 0,
+}
+const EMPTY_BOT_GRANTED: { rows: GrantedBotSessionRow[]; totalCount: number } = {
+  rows: NO_SESSIONS,
+  totalCount: 0,
+}
+
+/**
+ * Fetches archived sessions from this computer and online paired hosts on demand when the
+ * user toggles "Show archived" in the `@` session browser.
+ */
+function useLazyArchivedSessions(enabled: boolean): readonly SessionSummary[] {
+  const hostsStatus = useHostsStore((s) => (enabled ? s.status : null))
+  const [items, setItems] = useState<readonly SessionSummary[]>(NO_ARCHIVED_SUMMARIES)
+
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    const targets: (string | null)[] = []
+    if (hostSupportsArchivedLazy(null)) targets.push(null)
+    for (const entry of hostsStatus?.hosts ?? []) {
+      if (!isAway(entry.connection) && hostSupportsArchivedLazy(entry.id)) {
+        targets.push(entry.id)
+      }
+    }
+    if (targets.length === 0) return
+    void Promise.allSettled(
+      targets.map(async (hostId) => {
+        const res =
+          hostId === null
+            ? await host('sessions.listArchived', { limit: 100 })
+            : await hostAt(hostId, 'sessions.listArchived', { limit: 100 })
+        return res.items.map((item) => item.summary)
+      }),
+    ).then((results) => {
+      if (cancelled) return
+      const merged: SessionSummary[] = []
+      const seen = new Set<string>()
+      for (const result of results) {
+        if (result.status !== 'fulfilled') continue
+        for (const summary of result.value) {
+          if (seen.has(summary.id)) continue
+          seen.add(summary.id)
+          merged.push(summary)
+        }
+      }
+      setItems(merged)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [enabled, hostsStatus])
+
+  return enabled ? items : NO_ARCHIVED_SUMMARIES
+}
+
+/**
+ * Candidate sessions for regular chats (and the New session page), grouped into `thisProject`
+ * and `other`, sorted needs approval -> running -> most recent.
+ */
+export function useRegularMentionableSessions({
+  enabled,
+  query,
+  excludeSessionId,
+  projectPath,
+  includeArchived,
+}: {
+  enabled: boolean
+  query: string | null
+  excludeSessionId: string | null
+  projectPath: string | null
+  includeArchived: boolean
+}): FilteredMentionableSessions & { totalUnfiltered: number; totalThisProjectUnfiltered: number } {
+  const { t } = useTranslation('composer')
+  const active = enabled && query !== null
+  const sessionsById = useSessionsStore((s) => (active ? s.byId : null))
+  const projects = useProjectsStore((s) => (active ? s.projects : null))
+  const hostsStatus = useHostsStore((s) => (active ? s.status : null))
+  const botsById = useBotsStore((s) => (active ? s.byId : null))
+  const lazyArchived = useLazyArchivedSessions(active && includeArchived)
+  const untitledLabel = t('mentions.untitledSession')
+  const noProjectLabel = t('place.noProject')
+
+  return useMemo(() => {
+    if (!active || !sessionsById || query === null) {
+      return EMPTY_REGULAR
+    }
+    const hostNames = new Map<string, string>()
+    const hostPlatforms = new Map<string, Platform>()
+    const offlineHosts = new Set<string>()
+    for (const entry of hostsStatus?.hosts ?? []) {
+      if (entry.name?.trim()) hostNames.set(entry.id, entry.name.trim())
+      const platform = normalizePlatform(entry.platform)
+      if (platform) hostPlatforms.set(entry.id, platform)
+      if (isAway(entry.connection)) offlineHosts.add(entry.id)
+    }
+
+    const currentHostId = projectPath ? hostOfPath(projectPath) : null
+    const currentRawPath = projectPath ? hostPath(projectPath) : null
+    const currentProjectPlatform = currentRawPath
+      ? inferPlatform(currentHostId, currentRawPath, hostPlatforms)
+      : hostPlatform()
+
+    const byId = new Map<string, SessionSummary>()
+    for (const summary of Object.values(sessionsById)) byId.set(summary.id, summary)
+    for (const summary of lazyArchived) {
+      if (!byId.has(summary.id)) byId.set(summary.id, summary)
+    }
+
+    const maps = { hostNames, hostPlatforms, offlineHosts, projects: projects ?? [] }
+    const candidates: BotSessionMentionCandidate[] = []
+    for (const summary of byId.values()) {
+      candidates.push(summaryToCandidate(summary, maps, botsById))
+    }
+
+    const unfiltered = filterMentionableSessions(candidates, {
+      excludeSessionId,
+      currentHostId,
+      currentProjectPath: currentRawPath,
+      currentProjectPlatform,
+      includeArchived,
+      query: '',
+      untitledLabel,
+      noProjectLabel,
+    })
+    const filtered =
+      query.trim() === ''
+        ? unfiltered
+        : filterMentionableSessions(candidates, {
+            excludeSessionId,
+            currentHostId,
+            currentProjectPath: currentRawPath,
+            currentProjectPlatform,
+            includeArchived,
+            query,
+            untitledLabel,
+            noProjectLabel,
+          })
+
+    return {
+      ...filtered,
+      totalUnfiltered: unfiltered.all.length,
+      totalThisProjectUnfiltered: unfiltered.thisProject.length,
+    }
+  }, [
+    active,
+    sessionsById,
+    projects,
+    hostsStatus,
+    botsById,
+    lazyArchived,
+    excludeSessionId,
+    projectPath,
+    includeArchived,
+    query,
+    untitledLabel,
+    noProjectLabel,
+  ])
+}
 
 /**
  * Active/recent unarchived user sessions inside projects granted to `botId`, filtered by the
@@ -175,6 +587,7 @@ export function useBotGrantedSessions(
 ): {
   bot: BotView | null
   rows: GrantedBotSessionRow[]
+  totalCount: number
   hasGrants: boolean
 } {
   const { t } = useTranslation('composer')
@@ -190,10 +603,12 @@ export function useBotGrantedSessions(
     bot && Array.isArray(bot.grants) && bot.grants.some((g) => isBotPlaceGrant(g)),
   )
 
-  const rows = useMemo<GrantedBotSessionRow[]>(() => {
-    if (!active || !bot || !sessionsById || query === null) return NO_SESSIONS
+  const { rows, totalCount } = useMemo<{ rows: GrantedBotSessionRow[]; totalCount: number }>(() => {
+    if (!active || !bot || !sessionsById || query === null) {
+      return EMPTY_BOT_GRANTED
+    }
     const grants = Array.isArray(bot.grants) ? bot.grants : []
-    if (grants.length === 0) return NO_SESSIONS
+    if (grants.length === 0) return EMPTY_BOT_GRANTED
 
     const botHomeHostId = botHome ?? botHost(bot.id)
     const knownRemoteIds = new Set((hostsStatus?.hosts ?? []).map((entry) => entry.id))
@@ -209,50 +624,42 @@ export function useBotGrantedSessions(
 
     const hostNames = new Map<string, string>()
     const hostPlatforms = new Map<string, Platform>()
+    const offlineHosts = new Set<string>()
     for (const entry of hostsStatus?.hosts ?? []) {
       if (entry.name?.trim()) hostNames.set(entry.id, entry.name.trim())
       const platform = normalizePlatform(entry.platform)
       if (platform) hostPlatforms.set(entry.id, platform)
+      if (isAway(entry.connection)) offlineHosts.add(entry.id)
     }
 
-    const candidates: BotSessionMentionCandidate[] = []
-    for (const summary of Object.values(sessionsById)) {
-      const clientHostId = hostOfPath(summary.projectPath)
-      const rawPath = hostPath(summary.projectPath)
-      const rawOwner = summary.projectOwner ? hostPath(summary.projectOwner) : null
-      const projectName = findProjectForSession(projects ?? [], summary)?.name ?? null
-      const hostName = clientHostId !== null ? (hostNames.get(clientHostId) ?? null) : null
+    const maps = { hostNames, hostPlatforms, offlineHosts, projects: projects ?? [] }
+    const candidates: BotSessionMentionCandidate[] = Object.values(sessionsById).map((summary) =>
+      summaryToCandidate(summary, maps),
+    )
 
-      candidates.push({
-        sessionId: summary.id,
-        title: summary.title,
-        origin: summary.origin,
-        status: summary.status,
-        attention: summary.attention,
-        permissionCount: summary.permissionCount,
-        archivedAt: summary.archivedAt,
-        scratch: summary.scratch,
-        prepared: Boolean(summary.prepared),
-        missing: summary.missing,
-        updatedAt: summary.updatedAt,
-        clientHostId,
-        projectPath: rawPath,
-        projectOwnerPath: rawOwner,
-        projectName,
-        hostName,
-        platform: inferPlatform(clientHostId, rawPath, hostPlatforms),
-      })
-    }
-
-    return filterGrantedBotSessions(candidates, {
+    const all = filterGrantedBotSessions(candidates, {
       grants,
       botHomeHostId,
       selfHostId,
       excludeSessionId,
-      query,
-      limit: query.trim() === '' ? 8 : 16,
+      query: '',
+      limit: Number.MAX_SAFE_INTEGER,
       untitledLabel,
     })
+    const filtered =
+      query.trim() === ''
+        ? all
+        : filterGrantedBotSessions(candidates, {
+            grants,
+            botHomeHostId,
+            selfHostId,
+            excludeSessionId,
+            query,
+            limit: Number.MAX_SAFE_INTEGER,
+            untitledLabel,
+          })
+
+    return { rows: filtered, totalCount: all.length }
   }, [
     active,
     bot,
@@ -265,7 +672,107 @@ export function useBotGrantedSessions(
     untitledLabel,
   ])
 
-  return { bot, rows, hasGrants }
+  return { bot, rows, totalCount, hasGrants }
+}
+
+interface SessionPreviewCacheEntry {
+  turnCount: number | null
+  lastReply: string | null
+  fetchedAt: number
+}
+
+const PREVIEW_CACHE = new Map<string, SessionPreviewCacheEntry>()
+const PREVIEW_TTL_MS = 30_000
+
+/** Strips basic Markdown decoration so the hover card's two-line last-reply snippet reads cleanly. */
+function plainReplySnippet(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_~>]+/g, '')
+    .replace(/\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned || null
+}
+
+/**
+ * Lazily resolves turn count and last assistant reply preview for a session chip hover card.
+ * Prefers the live thread replica when loaded; falls back to `sessions.outputs` + `sessions.outline`.
+ */
+export function useSessionMentionPreview(
+  sessionId: string,
+  clientHostId: string | null,
+  offline: boolean,
+): { turnCount: number | null; lastReply: string | null } {
+  const replica = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const localDerived = useMemo(() => {
+    if (!replica) return null
+    let userTurns = 0
+    let lastAssistant: string | null = null
+    for (let i = replica.order.length - 1; i >= 0; i--) {
+      const entry = replica.byId[replica.order[i]!]
+      if (!entry) continue
+      if (entry.kind === 'user') userTurns++
+      if (!lastAssistant && entry.kind === 'agent') {
+        lastAssistant = plainReplySnippet(entry.markdown)
+      }
+    }
+    return {
+      turnCount: userTurns > 0 ? userTurns : null,
+      lastReply: lastAssistant,
+    }
+  }, [replica])
+
+  const [fetched, setFetched] = useState<{
+    sessionId: string
+    turnCount: number | null
+    lastReply: string | null
+  } | null>(null)
+
+  const cachedNow = PREVIEW_CACHE.get(sessionId) ?? null
+
+  useEffect(() => {
+    if (offline) return
+    const cached = PREVIEW_CACHE.get(sessionId)
+    if (cached && Date.now() - cached.fetchedAt < PREVIEW_TTL_MS) return
+    let cancelled = false
+    const callOutputs =
+      clientHostId === null
+        ? host('sessions.outputs', { sessionId })
+        : hostAt(clientHostId, 'sessions.outputs', { sessionId })
+    const callOutline =
+      clientHostId === null
+        ? host('sessions.outline', { sessionId })
+        : hostAt(clientHostId, 'sessions.outline', { sessionId })
+    void Promise.allSettled([callOutputs, callOutline]).then(([outRes, outlineRes]) => {
+      if (cancelled) return
+      const lastReply = outRes.status === 'fulfilled' ? plainReplySnippet(outRes.value.reply) : null
+      const turnCount =
+        outlineRes.status === 'fulfilled' && outlineRes.value.entries.length > 0
+          ? outlineRes.value.entries.length
+          : null
+      PREVIEW_CACHE.set(sessionId, { turnCount, lastReply, fetchedAt: Date.now() })
+      setFetched({ sessionId, turnCount, lastReply })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, clientHostId, offline])
+
+  const remoteData =
+    fetched?.sessionId === sessionId
+      ? fetched
+      : cachedNow
+        ? { turnCount: cachedNow.turnCount, lastReply: cachedNow.lastReply }
+        : null
+  return {
+    turnCount: localDerived?.turnCount ?? remoteData?.turnCount ?? null,
+    lastReply: localDerived?.lastReply ?? remoteData?.lastReply ?? null,
+  }
 }
 
 const NO_AGENTS: DelegateTargetAgent[] = []

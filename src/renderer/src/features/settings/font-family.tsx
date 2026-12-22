@@ -1,12 +1,17 @@
-// A face installed on this computer, picked from a searchable menu: the terminal's, and the
-// interface's, replies' and code's in Appearance (each with an optional Chinese font). Where the
-// window cannot list fonts, a name typed into the search is used as it is.
+// Settings › Appearance › Text: unified 4-row table (UI, Reply, Code, Terminal) pairing primary
+// font, optional CJK font, and size controls with a single live 4-line preview below.
 
 import { useRef, useState } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { fontStack, userFontStack } from '@shared/font-stack'
+import {
+  CODE_SIZE_NUMBER_FIELD,
+  TERMINAL_SIZE_NUMBER_FIELD,
+  TEXT_SIZE_NUMBER_FIELD,
+  ZOOM_NUMBER_FIELD,
+} from '@shared/number-field'
 import {
   cjkFontKey,
   isFontFamilyName,
@@ -23,11 +28,14 @@ import {
   ComboboxItem,
   ComboboxList,
 } from '@renderer/components/ui/combobox'
+import { terminalFontStack } from '@renderer/features/terminal/font-stack'
 import { listInstalledFonts, type FontList } from '@renderer/features/terminal/local-fonts'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, LoadingDots } from './controls'
-import { FlashMark, RowGroup, RowShell, RowText } from './rows'
+import { NumberField } from './number-field'
+import { FlashMark, RowGroup, RowShell } from './rows'
 import { useApply } from './use-apply'
 
 // Rows are drawn a page at a time, more as the list scrolls: hundreds of rows at once block the
@@ -73,19 +81,185 @@ const ROLE_THEME_FALLBACK: Record<UserFontRole, string> = {
 }
 
 /**
- * Settings › Appearance › Fonts: primary and optional Chinese pickers for interface, replies and
- * code, followed by a live mixed Latin/digits/code/Chinese preview.
+ * Settings › Appearance › Text: 4-row table (UI, Reply, Code, Terminal) combining font, CJK font,
+ * and size controls with one live 4-line preview below.
  */
-export function FontsCard() {
+export function TextCard() {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const fonts = useSettingsStore((s) => s.settings.appearance.fonts)
+  const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
+  const textSize = useSettingsStore((s) => s.settings.appearance.textSize)
+  const codeSize = useSettingsStore((s) => s.settings.appearance.codeSize)
+  const terminalFontFamily = useSettingsStore((s) => s.settings.terminal.fontFamily) ?? null
+  const terminalFontSize = useSettingsStore((s) => s.settings.terminal.fontSize)
+  const [apply, error] = useApply()
+
+  const updateFont = (key: UserFontKey, id: string | null) => {
+    const next = { ...fonts }
+    if (id === null) delete next[key]
+    else next[key] = id
+    apply({ appearance: { fonts: next } })
+  }
 
   return (
     <RowGroup>
-      {USER_FONT_ROLES.map((role) => (
-        <UserFontRoleRow key={role} role={role} />
-      ))}
+      <div className="k-text-table" role="table" aria-label={t('appearance.groups.text')}>
+        <div className="k-text-table__head" role="row">
+          <span role="columnheader" />
+          <span role="columnheader">{t('appearance.text.columns.font')}</span>
+          <span role="columnheader">{t('appearance.text.columns.cjk')}</span>
+          <span role="columnheader">{t('appearance.text.columns.size')}</span>
+        </div>
+
+        {USER_FONT_ROLES.map((role) => {
+          const cjkKey = cjkFontKey(role)
+          const primary = fonts[role] ?? null
+          const cjk = fonts[cjkKey] ?? null
+          const roleLabel = t(`appearance.fonts.preview.${role}Label`)
+          const primaryName = t(`appearance.fonts.${role}.name`)
+          const cjkName = t(`appearance.fonts.${role}.cjkName`)
+
+          return (
+            <div
+              key={role}
+              role="row"
+              data-setting-row={`font-${role}`}
+              className="k-row k-text-table__row"
+            >
+              <FlashMark id={`font-${role}`} />
+              <span role="rowheader" className="k-text-table__role">
+                {roleLabel}
+              </span>
+              <span role="cell" className="k-text-table__cell">
+                <FontPicker
+                  label={primaryName}
+                  family={primary}
+                  defaultLabel={t('appearance.fonts.default')}
+                  monospace={role === 'code'}
+                  fallback={ROLE_FALLBACK[role]}
+                  triggerClassName="k-select--full"
+                  error={null}
+                  onPick={(id) => updateFont(role, id)}
+                />
+              </span>
+              <span
+                role="cell"
+                data-setting-row={`font-${role}-cjk`}
+                className="k-row k-text-table__cell"
+              >
+                <FlashMark id={`font-${role}-cjk`} />
+                <FontPicker
+                  label={cjkName}
+                  family={cjk}
+                  defaultLabel={t('appearance.fonts.cjkDefault')}
+                  monospace={false}
+                  fallback={ROLE_FALLBACK[role]}
+                  sample={t('appearance.fonts.cjkSample')}
+                  triggerClassName="k-select--full"
+                  error={null}
+                  onPick={(id) => updateFont(cjkKey, id)}
+                />
+              </span>
+              <span
+                role="cell"
+                data-setting-row={
+                  role === 'ui' ? 'zoom' : role === 'prose' ? 'text-size' : 'code-size'
+                }
+                className="k-row k-text-table__cell"
+              >
+                <FlashMark
+                  id={role === 'ui' ? 'zoom' : role === 'prose' ? 'text-size' : 'code-size'}
+                />
+                {role === 'ui' ? (
+                  isWeb ? (
+                    <span className="k-text-table__muted" aria-hidden>
+                      —
+                    </span>
+                  ) : (
+                    <NumberField
+                      label={t('appearance.zoom.name')}
+                      value={Math.round(zoom * 100)}
+                      spec={ZOOM_NUMBER_FIELD}
+                      fullWidth
+                      data-number-field="zoom"
+                      onChange={(percent) => {
+                        if (percent !== null) apply({ appearance: { zoom: percent / 100 } })
+                      }}
+                    />
+                  )
+                ) : role === 'prose' ? (
+                  <NumberField
+                    label={t('appearance.textSize.name')}
+                    value={textSize}
+                    spec={TEXT_SIZE_NUMBER_FIELD}
+                    fullWidth
+                    data-number-field="text-size"
+                    onChange={(next) => {
+                      if (next !== null) apply({ appearance: { textSize: next } })
+                    }}
+                  />
+                ) : (
+                  <NumberField
+                    label={t('appearance.codeSize.name')}
+                    value={codeSize}
+                    spec={CODE_SIZE_NUMBER_FIELD}
+                    fullWidth
+                    data-number-field="code-size"
+                    onChange={(next) => {
+                      if (next !== null) apply({ appearance: { codeSize: next } })
+                    }}
+                  />
+                )}
+              </span>
+            </div>
+          )
+        })}
+
+        <div role="row" data-setting-row="font-family" className="k-row k-text-table__row">
+          <FlashMark id="font-family" />
+          <span role="rowheader" className="k-text-table__role">
+            {t('appearance.text.terminalLabel')}
+          </span>
+          <span role="cell" className="k-text-table__cell">
+            <FontPicker
+              label={t('terminal.fontFamily.name')}
+              family={terminalFontFamily}
+              defaultLabel={t('terminal.fontFamily.default')}
+              monospace
+              fallback="var(--font-mono)"
+              triggerClassName="k-select--full"
+              error={null}
+              onPick={(id) => apply({ terminal: { fontFamily: id } })}
+            />
+          </span>
+          <span role="cell" className="k-text-table__cell">
+            <span className="k-text-table__muted">{t('appearance.text.sameAsCode')}</span>
+          </span>
+          <span role="cell" data-setting-row="font-size" className="k-row k-text-table__cell">
+            <FlashMark id="font-size" />
+            <NumberField
+              label={t('terminal.fontSize.name')}
+              value={terminalFontSize}
+              spec={TERMINAL_SIZE_NUMBER_FIELD}
+              fullWidth
+              data-number-field="terminal-size"
+              onChange={(next) => {
+                if (next !== null) apply({ terminal: { fontSize: next } })
+              }}
+            />
+          </span>
+        </div>
+      </div>
+
+      {error && (
+        <RowShell>
+          <div className="k-block">
+            <ControlError error={error} wrap />
+          </div>
+        </RowShell>
+      )}
+
       <RowShell>
         <div className="k-font-preview-row">
           <span aria-hidden className="k-preview-label">
@@ -109,94 +283,27 @@ export function FontsCard() {
                 </span>
               </div>
             ))}
+            <div
+              className="k-font-preview__line k-font-preview__line--terminal"
+              data-font-preview-role="terminal"
+            >
+              <span className="k-font-preview__tag">{t('appearance.text.terminalLabel')}</span>
+              <span
+                className="k-font-preview__sample"
+                style={{
+                  fontFamily: terminalFontFamily
+                    ? terminalFontStack(terminalFontFamily, 'var(--code-face)')
+                    : 'var(--code-face)',
+                  fontSize: terminalFontSize,
+                }}
+              >
+                ~/code/kettu main $ pnpm test · ✓ 29 passed
+              </span>
+            </div>
           </div>
         </div>
       </RowShell>
     </RowGroup>
-  )
-}
-
-function UserFontRoleRow({ role }: { role: UserFontRole }) {
-  const { t } = useTranslation('settings')
-  const { useSettingsStore } = useHostScope()
-  const fonts = useSettingsStore((s) => s.settings.appearance.fonts)
-  const [apply, error] = useApply()
-  const cjkKey = cjkFontKey(role)
-  const primary = fonts[role] ?? null
-  const cjk = fonts[cjkKey] ?? null
-  const primaryName = t(`appearance.fonts.${role}.name`)
-  const cjkName = t(`appearance.fonts.${role}.cjkName`)
-
-  const updateFont = (key: UserFontKey, id: string | null) => {
-    const next = { ...fonts }
-    if (id === null) delete next[key]
-    else next[key] = id
-    apply({ appearance: { fonts: next } })
-  }
-
-  return (
-    <RowShell id={`font-${role}`}>
-      <div className="k-block k-font-role">
-        <div className="k-font-role__head">
-          <RowText name={primaryName} description={t(`appearance.fonts.${role}.description`)} />
-          <ControlError error={error} />
-        </div>
-        <div className="k-font-pair">
-          <div className="k-field k-font-field">
-            <span className="k-font-field__head">
-              <span>{t('appearance.fonts.primaryLabel')}</span>
-              {primary && (
-                <button
-                  type="button"
-                  className="k-font-clear"
-                  aria-label={t('appearance.fonts.resetPrimary', { role: primaryName })}
-                  onClick={() => updateFont(role, null)}
-                >
-                  {t('appearance.fonts.reset')}
-                </button>
-              )}
-            </span>
-            <FontPicker
-              label={primaryName}
-              family={primary}
-              defaultLabel={t('appearance.fonts.default')}
-              monospace={role === 'code'}
-              fallback={ROLE_FALLBACK[role]}
-              triggerClassName="k-select--full"
-              error={null}
-              onPick={(id) => updateFont(role, id)}
-            />
-          </div>
-          <div data-setting-row={`font-${role}-cjk`} className="k-row k-field k-font-field">
-            <FlashMark id={`font-${role}-cjk`} />
-            <span className="k-font-field__head">
-              <span>{t('appearance.fonts.cjkLabel')}</span>
-              {cjk && (
-                <button
-                  type="button"
-                  className="k-font-clear"
-                  aria-label={t('appearance.fonts.resetCjk', { role: cjkName })}
-                  onClick={() => updateFont(cjkKey, null)}
-                >
-                  {t('appearance.fonts.reset')}
-                </button>
-              )}
-            </span>
-            <FontPicker
-              label={cjkName}
-              family={cjk}
-              defaultLabel={t('appearance.fonts.cjkDefault')}
-              monospace={false}
-              fallback={ROLE_FALLBACK[role]}
-              sample={t('appearance.fonts.cjkSample')}
-              triggerClassName="k-select--full"
-              error={null}
-              onPick={(id) => updateFont(cjkKey, id)}
-            />
-          </div>
-        </div>
-      </div>
-    </RowShell>
   )
 }
 

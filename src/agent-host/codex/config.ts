@@ -25,7 +25,8 @@ export const FAST_ID = 'fast-mode'
 export const SERVICE_TIER_ID = 'service-tier'
 export const STANDARD_SERVICE_TIER = 'default'
 
-export type ModeId = 'read-only' | 'workspace-write' | 'agent' | 'agent-full-access'
+export type ModeId =
+  'read-only' | 'workspace-write' | 'agent' | 'danger-full-access-ask' | 'agent-full-access'
 
 interface Mode {
   id: ModeId
@@ -69,9 +70,17 @@ export const MODES: readonly Mode[] = [
   },
 ]
 
+const FULL_ACCESS_ASK_MODE: Mode = {
+  id: 'danger-full-access-ask',
+  approvalPolicy: 'on-request',
+  approvalsReviewer: 'user',
+  sandbox: { type: 'dangerFullAccess' },
+}
+
 export const DEFAULT_MODE: ModeId = 'agent'
 
 export function modeOf(id: string): Mode | null {
+  if (id === FULL_ACCESS_ASK_MODE.id) return FULL_ACCESS_ASK_MODE
   return MODES.find((mode) => mode.id === id) ?? null
 }
 
@@ -118,7 +127,8 @@ const CODEX_MODE_RANK: Readonly<Record<ModeId, number>> = {
   'read-only': 1,
   'workspace-write': 2,
   agent: 3,
-  'agent-full-access': 4,
+  'danger-full-access-ask': 4,
+  'agent-full-access': 5,
 }
 
 /** Maps a Kettu workflow/enforced permission tier to Codex's corresponding mode (fail-closed to `read-only`). */
@@ -147,8 +157,7 @@ export function modeFromPolicy(
 ): ModeId {
   const sandbox = settings.sandbox?.type
   if (sandbox === 'dangerFullAccess' || sandbox === 'externalSandbox') {
-    if (settings.approvalPolicy === 'never') return 'agent-full-access'
-    return settings.approvalsReviewer === 'user' ? 'workspace-write' : 'agent'
+    return settings.approvalPolicy === 'never' ? 'agent-full-access' : 'danger-full-access-ask'
   }
   if (sandbox === 'readOnly') return 'read-only'
   if (sandbox === 'workspaceWrite') {
@@ -198,18 +207,28 @@ export function modeFromCodexConfig(config: Record<string, unknown> | null | und
   const rawApproval =
     effective.approval_policy !== undefined ? effective.approval_policy : effective.approvalPolicy
   const approvalPolicy = normalizedConfigString(rawApproval)
+  const hasApprovalPolicy =
+    rawApproval !== undefined &&
+    rawApproval !== null &&
+    (typeof rawApproval !== 'string' || approvalPolicy !== null)
   const approvalsReviewer =
     normalizedConfigString(effective.approvals_reviewer) ??
     normalizedConfigString(effective.approvalsReviewer)
+  const autoReviewed =
+    approvalsReviewer === 'auto_review' || approvalsReviewer === 'guardian_subagent'
 
   if (sandbox === 'danger-full-access') {
-    if (approvalPolicy === 'never') return 'agent-full-access'
-    return approvalsReviewer === 'user' ? 'workspace-write' : 'agent'
+    return approvalPolicy === 'never' ? 'agent-full-access' : 'danger-full-access-ask'
   }
   if (sandbox === 'read-only') return 'read-only'
-  if (sandbox === 'workspace-write' || sandbox === null) {
+  if (sandbox === 'workspace-write') {
     if (approvalPolicy === 'never') return 'agent'
-    if (approvalsReviewer === 'user') return 'workspace-write'
+    return autoReviewed ? 'agent' : 'workspace-write'
+  }
+  if (sandbox === null) {
+    if (approvalPolicy === 'never') return 'agent'
+    if (autoReviewed) return 'agent'
+    if (approvalsReviewer === 'user' || hasApprovalPolicy) return 'workspace-write'
     return DEFAULT_MODE
   }
   return DEFAULT_MODE
@@ -697,6 +716,10 @@ export function buildConfig(
       ...(activeModelId ? { modelId: activeModelId } : {}),
     })
   }
+  const offeredModes =
+    settings.mode === FULL_ACCESS_ASK_MODE.id
+      ? [...MODES.slice(0, -1), FULL_ACCESS_ASK_MODE, MODES[MODES.length - 1]!]
+      : MODES
   const options: ConfigOption[] = [
     {
       id: MODE_ID,
@@ -705,7 +728,7 @@ export function buildConfig(
       category: 'mode',
       type: 'select',
       value: settings.mode,
-      choices: MODES.map((mode) => ({
+      choices: offeredModes.map((mode) => ({
         value: mode.id,
         name: t(`codex.mode.${mode.id}.name`),
         description: t(`codex.mode.${mode.id}.description`),

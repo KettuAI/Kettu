@@ -1,0 +1,94 @@
+/* Kettu draws every scrollbar itself, the same on macOS, Windows and Linux: nothing at rest, a thin
+   line while the user scrolls that fades a moment after, and a wider bar on a track once the pointer
+   reaches it, so it can be dragged. lib/scrollbars.ts animates the three properties below on a
+   scroller it marks; one it has not marked keeps its bar hidden. The pseudo-elements only apply
+   while scrollbar-width and scrollbar-color are auto, which they are unless a place hides its bar.
+   The window installs it through conditional-styles.ts, which copies it into protected surfaces
+   too; the type viewers' pages import it. */
+
+@property --scrollbar-paint {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: transparent;
+}
+@property --scrollbar-track-paint {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: transparent;
+}
+@property --scrollbar-thumb-width {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 4px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* Menus, popovers and text fields take a narrower gutter. A plain list rather than :is(), so
+     each selector is only tested against elements with its attribute, tag or class. */
+  [role='menu'],
+  [role='listbox'],
+  [data-slot='popover-content'],
+  [data-slot='select-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  [data-slot='context-menu-content'],
+  [data-slot='context-menu-sub-content'],
+  [data-slot='combobox-content'],
+  [data-slot='combobox-list'],
+  [data-slot='hover-card-content'],
+  textarea,
+  .kettu-prompt .cm-scroller {
+    --scrollbar-gutter-size: var(--scrollbar-size-tight);
+  }
+  ::-webkit-scrollbar {
+    width: var(--scrollbar-gutter-size, var(--scrollbar-size));
+    height: var(--scrollbar-gutter-size, var(--scrollbar-size));
+    background: transparent;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-track {
+    --scrollbar-track-paint: inherit;
+    border: 1px solid transparent;
+    border-radius: var(--scrollbar-radius);
+    background: var(--scrollbar-track-paint) padding-box;
+  }
+  ::-webkit-scrollbar-thumb {
+    --scrollbar-paint: inherit;
+    --scrollbar-thumb-width: inherit;
+    min-width: 32px;
+    min-height: 32px;
+    border: 0 solid transparent;
+    border-radius: var(--scrollbar-radius);
+    background: var(--scrollbar-paint) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:vertical {
+    border-width: var(--scrollbar-inset) var(--scrollbar-inset) var(--scrollbar-inset)
+      max(
+        0px,
+        calc(
+          var(--scrollbar-gutter-size, var(--scrollbar-size)) - var(--scrollbar-inset) -
+            var(--scrollbar-thumb-width)
+        )
+      );
+  }
+  ::-webkit-scrollbar-thumb:horizontal {
+    border-width: max(
+        0px,
+        calc(
+          var(--scrollbar-gutter-size, var(--scrollbar-size)) - var(--scrollbar-inset) -
+            var(--scrollbar-thumb-width)
+        )
+      )
+      var(--scrollbar-inset) var(--scrollbar-inset) var(--scrollbar-inset);
+  }
+  /* Where the script does not reach (a protected surface), the bar still shows under the pointer
+     and while held. */
+  ::-webkit-scrollbar-thumb:hover {
+    --scrollbar-paint: var(--scrollbar-thumb-hover);
+  }
+  ::-webkit-scrollbar-thumb:active {
+    --scrollbar-paint: var(--scrollbar-thumb-active);
+  }
+}

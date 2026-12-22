@@ -1261,6 +1261,7 @@ export function BoardContent({
       <>
         <aside
           ref={railRef}
+          data-kettu-pane="board"
           className="kb-floating-rail"
           aria-label={t('title')}
           data-overflow-scroll={floatScrollState.overflow ? 'true' : undefined}

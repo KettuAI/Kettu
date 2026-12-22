@@ -116,22 +116,34 @@ export function AppIconTiles() {
             <span className="k-app-icons-group__label">
               {t(`appearance.appIcon.groups.${key}`)}
             </span>
-            <div className="k-app-icons">
+            <div className="k-app-icons" data-group={key}>
               {icons.map((id) => {
                 const selected = id === chosen
-                const label = t(`appearance.appIcon.options.${id}`)
+                const fullLabel = t(`appearance.appIcon.options.${id}`)
+                const groupPrefix = `${t(`appearance.appIcon.groups.${key}`)} `
+                const tileLabel =
+                  key === 'origami' && fullLabel.startsWith(groupPrefix)
+                    ? fullLabel.slice(groupPrefix.length)
+                    : fullLabel
                 return (
-                  <Toggle key={id} value={id} data-app-icon={id} className="k-app-icon">
+                  <Toggle
+                    key={id}
+                    value={id}
+                    data-app-icon={id}
+                    aria-label={fullLabel}
+                    title={fullLabel}
+                    className="k-app-icon"
+                  >
                     <span className="k-app-icon__preview" aria-hidden>
-                      <img src={appIconUrl(id)} alt="" width={56} height={56} draggable={false} />
+                      <img src={appIconUrl(id)} alt="" width={40} height={40} draggable={false} />
                     </span>
                     <span className="k-app-icon__name">
                       {selected && (
                         <span className="k-app-icon__check" aria-hidden>
-                          <Icon icon={Tick02Icon} size={13} />
+                          <Icon icon={Tick02Icon} size={11} />
                         </span>
                       )}
-                      <b>{label}</b>
+                      <b>{tileLabel}</b>
                     </span>
                   </Toggle>
                 )
@@ -140,7 +152,7 @@ export function AppIconTiles() {
           </div>
         ))}
       </ToggleGroup>
-      {canCheckMacDock && (
+      {canCheckMacDock && chosen !== 'kettu' && (
         <RowGroup label={t('appearance.groups.appIcon')}>
           <RowShell id="mac-sync-app-bundle-icon">
             <RowLine

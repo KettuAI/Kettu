@@ -17,6 +17,7 @@ import {
   DashboardSpeed02Icon,
   Download01Icon,
   FlashIcon,
+  InformationCircleIcon,
   Link01Icon,
   Message01Icon,
   Search01Icon,
@@ -36,6 +37,7 @@ import {
   pluginViewRevision,
   type InstalledKettuPlugin,
   type PluginLogEntry,
+  type PluginSkippedUpdate,
   type PluginState,
   type PluginTemplateSummary,
 } from '@shared/plugins'
@@ -76,7 +78,12 @@ import { cleanItemCopy } from '@shared/marketplace-item'
 import { PluginToolAgentsDialog } from './dialogs'
 import { useAgentName, useBusy } from './hooks'
 import { homeShort, itemKey, keptItemKey } from './model'
-import { applyAvailablePluginUpdate, pluginBusy, setPluginOn } from './plugin-actions'
+import {
+  applyAvailablePluginUpdate,
+  pluginBusy,
+  restoreSkippedUpdate,
+  setPluginOn,
+} from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
@@ -1208,6 +1215,9 @@ export function PluginHome({
           </Button>
         </div>
       )}
+      {!plugin.held && !plugin.availableUpdate && plugin.skippedUpdate && (
+        <SkippedUpdateBanner plugin={plugin} skipped={plugin.skippedUpdate} />
+      )}
       {plugin.updateError && !plugin.held && (
         <p className="k-mkt-stale" role="status">
           <span>{t('plugin.row.updateError', { error: plugin.updateError })}</span>
@@ -1226,6 +1236,8 @@ export function PluginHome({
         </p>
       )}
 
+      <PluginInstalledSide plugin={plugin} />
+
       <div className="k-mkt-body">
         <PluginBody
           plugin={plugin}
@@ -1235,8 +1247,54 @@ export function PluginHome({
           flash={flash}
           onRemoved={back}
         />
-        <PluginInstalledSide plugin={plugin} publisher={publisher(plugin)} />
       </div>
     </ListingFrame>
+  )
+}
+
+/** A version the user skipped: named here, with the way to be reminded of it again. */
+function SkippedUpdateBanner({
+  plugin,
+  skipped,
+}: {
+  plugin: InstalledKettuPlugin
+  skipped: PluginSkippedUpdate
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const busy = useBusy(pluginBusy(plugin.id))
+  const permissions = permissionRows(skipped.held?.permissions ?? []).map((row) =>
+    row.domain
+      ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
+      : t(row.nameKey as 'plugin.permission.tools.name'),
+  )
+  return (
+    <div className="k-plug-banner" role="status">
+      <Icon icon={InformationCircleIcon} size={16} />
+      <span>
+        <b>
+          {skipped.version
+            ? t('get.update.skippedTitle', { version: skipped.version })
+            : t('get.update.skippedTitleNoVersion')}
+        </b>
+        <small>
+          {permissions.length > 0
+            ? t('get.update.skippedBodyPermissions', {
+                permissions: new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
+                  permissions,
+                ),
+              })
+            : t('get.update.skippedBody')}
+        </small>
+      </span>
+      <Button
+        size="md"
+        variant="secondary"
+        loading={busy}
+        onClick={() => void restoreSkippedUpdate(scope, plugin)}
+      >
+        {t('get.update.restore')}
+      </Button>
+    </div>
   )
 }

@@ -69,12 +69,17 @@
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
     "topLevelOnly": "Only a top-level session can be pinned",
     "cannotArchive": "This session cannot be archived on its own",
-    "cannotSettle": "This session cannot be settled",
-    "cannotSettleWaiting": "Answer the pending approval before settling this session",
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
+    "externalWorktreeProtected": "This session uses an external Git worktree that Kettu did not create, so it cannot be removed or modified automatically.",
+    "importCwdMissing": "The original folder {{path}} no longer exists on disk. Choose a replacement folder or import as a transcript replica.",
+    "unregisteredConfigDir": "This session belongs to an isolated {{agent}} configuration folder ({{path}}) that is not registered in Kettu. Register that folder as an independent agent or continue with another agent.",
+    "importedResumableTitle": "Resumable session from {{agent}}",
+    "importedResumableDescription": "Earlier messages are stored inside {{agent}}. Send a message to resume this conversation in place.",
+    "importedReplicaTitle": "Imported transcript from {{agent}}",
+    "importedReplicaDescription": "Earlier messages were imported as a read-only transcript replica. Send a message to continue with the selected agent.",
     "untitled": "Untitled session",
     "title": {
       "noContent": "This session has no conversation content to title yet",
@@ -398,6 +403,10 @@
     "continueColdCachePaused": {
       "title": "Automatic continue paused (prompt cache expired)",
       "description": "This session's prompt cache expired while waiting for the limit reset and its context is large ({{tokens}} tokens). Automatic continue was paused to avoid a costly cold-cache rewrite. You can continue manually, compact the session, or start a fresh session."
+    },
+    "workflowApproved": {
+      "title": "Approved workflow “{{name}}” {{version}}",
+      "description": "This session is in Full access, so the version this agent brought in was approved without asking."
     }
   },
   "attention": {
@@ -1157,6 +1166,10 @@
         "name": "Auto review",
         "description": "Only ask about potentially unsafe actions"
       },
+      "danger-full-access-ask": {
+        "name": "Full access (on request)",
+        "description": "Any file or network; ask when approval is needed"
+      },
       "agent-full-access": {
         "name": "Full access",
         "description": "Any file or network, without approval"
@@ -1870,6 +1883,13 @@
     "noCommit": "The branch to work from has no commit"
   },
   "marketPublish": {
+    "writeNoAgent": "No agent is available to write the listing text. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "writeSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot write listing text in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
+    "writeNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot write listing text in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",
+    "writePinnedNoHidden": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, and no fallback agent is available. Choose another model there or update {{agent}}.",
+    "writePinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
+    "writePinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
+    "writeFailed": "{{agent}} could not write the listing text: {{reason}}",
     "handleInvalid": "A publisher name is 1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit.",
     "handleTaken": "@{{handle}} is taken. Choose another publisher name.",
     "publisherFailed": "Could not set the publisher name: {{reason}}",
@@ -1954,8 +1974,35 @@
       "pluginServer": "The MCP server {{name}} can’t be read, so installing would leave it out. Give it an explicit type (stdio, streamable-http or sse): for stdio one program or a file of the package, for a remote one an https address.",
       "scriptNotAllowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
       "pluginRead": "The package can’t be installed as it is: {{reason}}",
-      "pluginTitle": "The display name is longer than {{count}} characters.",
-      "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing."
+      "themeAssetMissing": "theme.json names {{file}}, which isn’t in the package. Add the file or fix the path.",
+      "themeAssetTooLarge": "{{file}} is larger than a theme package allows. Make it smaller.",
+      "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
+      "listingFile": {
+        "json": ".kettu/listing.json isn’t valid JSON in UTF-8.",
+        "object": ".kettu/listing.json must be a JSON object.",
+        "unknown": "{{field}} isn’t a field of .kettu/listing.json. Check its spelling.",
+        "language": "language must be a BCP 47 language tag, such as en or zh-CN.",
+        "line": "{{field}} must be one line of text.",
+        "category": "category must be a category id, such as dev.",
+        "tags": "tags must be at most 12 words of at most 32 characters.",
+        "path": "{{field}} must be a path inside the folder.",
+        "screenshots": "screenshots must list at most 8 paths inside the folder.",
+        "examples": "examples must map language tags to at most 6 one-line requests each, each at most 120 characters wide (a CJK character counts as two).",
+        "locales": "{{field}} must map language tags to objects with a name and a description.",
+        "localeTag": "{{field}} isn’t a BCP 47 language tag, such as en or zh-CN.",
+        "homepage": "homepage must be an https address.",
+        "license": "license must be an SPDX identifier, such as MIT."
+      },
+      "english": {
+        "name": "It has no English name. English is what every other language falls back to: write it under locales.en in .kettu/listing.json.",
+        "description": "It has no English one-line description. English is what every other language falls back to: write it under locales.en in .kettu/listing.json."
+      },
+      "long": {
+        "name": "The name ({{language}}) is {{over}} characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
+        "nameWide": "The name ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
+        "description": "The one-line description ({{language}}) is {{over}} characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
+        "descriptionWide": "The one-line description ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it."
+      }
     }
   },
   "marketCommunity": {
@@ -1999,6 +2046,7 @@
     "notDevelopment": "Only a plugin added from a folder can be reloaded.",
     "noUpdate": "No update is waiting for this plugin.",
     "noPrevious": "There’s no earlier version of this plugin to go back to.",
+    "noRestore": "Nothing waits to be restored for this plugin.",
     "noSetting": "This plugin has no setting {{key}} to set.",
     "channelTitle": {
       "permission": "A request needs your answer",
@@ -2160,6 +2208,7 @@
     "noDescription": "The skill {{name}} has no description",
     "sameName": "{{path}} has its name, {{name}}",
     "notInCatalog": "{{id}} is not in the skills catalog",
+    "noRestore": "The copy of this skill is gone, so it cannot be restored.",
     "noSuchSkill": "The catalog has no skill {{name}}",
     "needsGithub": "Give a github.com repository, or a folder in one",
     "noSkillFile": "There is no {{file}} in {{url}}",
@@ -2201,6 +2250,8 @@
     "draftFailed": "{{agent}} could not draft the description: {{reason}}"
   },
   "thought": {
+    "listingNoAgent": "No agent is available to translate this description. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "listingFailed": "{{agent}} could not translate this description: {{reason}}",
     "translateNoAgent": "No agent is available to translate this thinking summary. Enable an agent or check Settings › General › Model for lightweight tasks.",
     "translateSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot translate thinking summaries in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
     "translateNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot translate thinking summaries in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",
@@ -2241,6 +2292,7 @@
     "timedOut": "generation did not finish within the {{seconds}} s limit",
     "cancelled": "generation was cancelled",
     "noCommitMessage": "its reply held no commit message",
+    "noListingText": "its reply held no listing text",
     "noPullRequestDraft": "its reply held no pull request title",
     "noTranslation": "its reply held no translation",
     "noTitle": "its reply held no title"
@@ -2301,6 +2353,8 @@
     "outcomeNames": "must map outcome names to names",
     "localesMapping": "must be a mapping of language codes",
     "tooManyLocales": "has more than {{max}} languages",
+    "category": "must be a category id such as dev",
+    "tags": "must be a list of at most {{max}} words of at most {{chars}} characters",
     "languageCode": "must be a language code such as zh-CN",
     "localeMapping": "must be a mapping with name, description, when, steps or outcomes",
     "stepNames": "must map step ids to names",

@@ -131,6 +131,7 @@ export function PullRequestsBadge({
       ref={self}
       role="img"
       aria-label={label}
+      data-kettu-slot="row-badge"
       data-pr-badge=""
       className="relative inline-flex h-5 shrink-0 items-center gap-[3px] rounded-[5px] px-[3px] text-[12px] font-normal text-tertiary tabular-nums hover:bg-selected data-popup-open:bg-selected"
     >

@@ -1310,7 +1310,7 @@
   white-space: nowrap;
 }
 
-/* 5px round-ended quota bar; time-gone shade and tick appear only on the hovered/focused row */
+/* 5px round-ended quota bar; the time-gone shade and tick are always drawn, the hovered row gets a ring */
 .k-u-qbar {
   position: relative;
   display: block;

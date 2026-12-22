@@ -1,9 +1,8 @@
-// Settings › Agents › Custom slash commands: hook returning the RowDef for user-authored commands.
+// Settings › Agents › Custom commands: compact single-row card for user-authored slash commands.
 
 import { useTranslation } from 'react-i18next'
 import type { GroupDef, RowDef } from './model'
-import { RowLine, RowShell } from './rows'
-import { CommandsFolderControl } from './user-commands-roles-view'
+import { CommandsFolderRow } from './user-commands-roles-view'
 
 export function useUserCommandsRolesRows(): RowDef[] {
   const { t } = useTranslation('settings')
@@ -16,13 +15,8 @@ export function useUserCommandsRolesRows(): RowDef[] {
       id: 'user-commands',
       setting: 'agents.user-commands',
       group,
-      layout: 'block',
-      render: (text) => (
-        <RowShell>
-          <RowLine text={text} />
-          <CommandsFolderControl />
-        </RowShell>
-      ),
+      layout: 'custom',
+      render: () => <CommandsFolderRow />,
     },
   ]
 }

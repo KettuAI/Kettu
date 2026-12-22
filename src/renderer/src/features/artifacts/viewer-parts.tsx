@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
+import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -100,6 +101,8 @@ export function ArtifactSurface({
   editor,
   actions,
   onPageChosen,
+  scrollTarget = null,
+  skipInitialRestore = false,
 }: {
   url: string
   shown: ShownVersion
@@ -114,6 +117,8 @@ export function ArtifactSurface({
   editor?: ArtifactEditor
   actions?: PageActions
   onPageChosen?: (index: number) => void
+  scrollTarget?: ArtifactScrollTarget | null
+  skipInitialRestore?: boolean
 }) {
   if (shown.canvas) {
     return (
@@ -146,6 +151,8 @@ export function ArtifactSurface({
         reloads={reloads}
         since={since}
         editor={editor}
+        scrollTarget={scrollTarget}
+        skipInitialRestore={skipInitialRestore}
       />
     </div>
   )

@@ -255,6 +255,8 @@ export interface SettingsFile {
   remoteDirectVersion?: 1
   /** Set once legacy default startedSessions limits (working: 3, reports: 10) were migrated to unlimited. */
   startedSessionsLimitsVersion?: 1
+  /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
+  usageLogsVersion?: 1
   initialSetup: InitialSetup
   general: {
     language: LanguageSetting
@@ -327,8 +329,8 @@ export interface SettingsFile {
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
-    textSize: 'small' | 'default' | 'large' // the composer: 14, 15 or 16 px; thread prose a pixel less
-    codeSize: CodeSize // step for code blocks, inline code, the editor and diffs (-1, 0 or +1 px)
+    textSize: TextSize // the composer in px (12-22, default 15); thread prose a pixel less
+    codeSize: CodeSize // code blocks, inline code, editor and diffs in px (10-20, default 12)
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
@@ -340,8 +342,7 @@ export interface SettingsFile {
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     sidebarActivityTime: boolean // show compact last-activity time on idle session rows
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
-    sidebarPins: SidebarPinsMode // where pinned items appear in the all-computers sidebar
-    sidebarBots: SidebarBotsMode // where Bots appear in the all-computers sidebar
+    sidebarArrangement: SidebarArrangement // how the sidebar lays out several computers: by computer or flat
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
@@ -398,7 +399,7 @@ export interface SettingsFile {
   agentProxies: Partial<Record<AgentId, AgentProxySettings>>
   terminal: {
     shellPath?: string // picked in a native dialog; the platform default when absent
-    fontSize: 12 | 13 | 14
+    fontSize: TerminalFontSize
     fontFamily?: string // an installed face tried before the theme's code font
     ctrlCopyPaste: boolean // Windows and Linux: Ctrl+C copies a selection and Ctrl+V pastes
   }
@@ -829,22 +830,112 @@ export function normalizeAppIcon(value: unknown): AppIcon | null {
   return isAppIcon(value) ? value : null
 }
 
-/** The font size presets for code blocks, inline code, the editor and diffs. */
-export const CODE_SIZES = ['small', 'default', 'large'] as const
-export type CodeSize = (typeof CODE_SIZES)[number]
+/** Text size bounds, default and presets (composer in px; thread prose 1 px less). */
+export const TEXT_SIZE_MIN = 12
+export const TEXT_SIZE_MAX = 22
+export const DEFAULT_TEXT_SIZE = 15
+export const TEXT_SIZE_PRESETS = [12, 13, 14, 15, 16, 17, 18, 20, 22] as const
+export type TextSize = number
+
+const LEGACY_TEXT_SIZES: Readonly<Record<string, number>> = {
+  small: 14,
+  default: 15,
+  large: 16,
+}
+
+export function isTextSize(value: unknown): value is TextSize {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= TEXT_SIZE_MIN &&
+    value <= TEXT_SIZE_MAX
+  )
+}
+
+/** Accepts pixel values (12-22) and legacy named presets (`small`/`default`/`large`). */
+export function normalizeTextSize(value: unknown): TextSize | null {
+  if (isTextSize(value)) return value
+  if (typeof value === 'string' && Object.hasOwn(LEGACY_TEXT_SIZES, value)) {
+    return LEGACY_TEXT_SIZES[value]!
+  }
+  return null
+}
+
+/** Code font size bounds, default and presets (in px). */
+export const CODE_SIZE_MIN = 10
+export const CODE_SIZE_MAX = 20
+export const DEFAULT_CODE_SIZE = 12
+export const CODE_SIZE_PRESETS = [10, 11, 12, 13, 14, 15, 16, 18, 20] as const
+export type CodeSize = number
+
+const LEGACY_CODE_SIZES: Readonly<Record<string, number>> = {
+  small: 11,
+  default: 12,
+  large: 13,
+}
+
+const LEGACY_CODE_SIZE_OFFSETS: Readonly<Record<number, number>> = {
+  [-1]: 11,
+  0: 12,
+  1: 13,
+}
 
 export function isCodeSize(value: unknown): value is CodeSize {
-  return (CODE_SIZES as readonly unknown[]).includes(value)
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= CODE_SIZE_MIN &&
+    value <= CODE_SIZE_MAX
+  )
+}
+
+/** Accepts pixel values (10-20) and legacy named presets (`small`/`default`/`large`). */
+export function normalizeCodeSize(value: unknown): CodeSize | null {
+  if (isCodeSize(value)) return value
+  if (typeof value === 'string' && Object.hasOwn(LEGACY_CODE_SIZES, value)) {
+    return LEGACY_CODE_SIZES[value]!
+  }
+  return null
+}
+
+/** Migrates persisted code sizes from pixel values, legacy named presets, or legacy (-1/0/+1) offsets. */
+export function migrateCodeSize(value: unknown): CodeSize | null {
+  const normalized = normalizeCodeSize(value)
+  if (normalized !== null) return normalized
+  if (typeof value === 'number' && Object.hasOwn(LEGACY_CODE_SIZE_OFFSETS, value)) {
+    return LEGACY_CODE_SIZE_OFFSETS[value]!
+  }
+  return null
+}
+
+/** Terminal font size bounds, default and presets (in px). */
+export const TERMINAL_FONT_SIZE_MIN = 9
+export const TERMINAL_FONT_SIZE_MAX = 24
+export const DEFAULT_TERMINAL_FONT_SIZE = 13
+export const TERMINAL_FONT_SIZE_PRESETS = [10, 11, 12, 13, 14, 15, 16, 18, 20, 24] as const
+export type TerminalFontSize = number
+
+export function isTerminalFontSize(value: unknown): value is TerminalFontSize {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= TERMINAL_FONT_SIZE_MIN &&
+    value <= TERMINAL_FONT_SIZE_MAX
+  )
 }
 
 /** The default width presets for the conversation column (thread and composer). */
-/** Where pinned projects and sessions appear when the sidebar shows multiple computers. */
-export const SIDEBAR_PINS_MODES = ['byHost', 'global'] as const
-export type SidebarPinsMode = (typeof SIDEBAR_PINS_MODES)[number]
+/**
+ * How the sidebar lays out several computers: `byHost` puts each computer's Bots, pins and projects
+ * under its heading; `flat` lists every computer's Bots in one section and their pins and projects
+ * in another, with no computer headings. They look the same while one computer is shown.
+ */
+export const SIDEBAR_ARRANGEMENTS = ['byHost', 'flat'] as const
+export type SidebarArrangement = (typeof SIDEBAR_ARRANGEMENTS)[number]
 
-/** Where Bots appear when the sidebar shows multiple computers. */
-export const SIDEBAR_BOTS_MODES = ['byHost', 'global'] as const
-export type SidebarBotsMode = (typeof SIDEBAR_BOTS_MODES)[number]
+export function readSidebarArrangement(value: unknown): SidebarArrangement {
+  return value === 'flat' ? 'flat' : 'byHost'
+}
 
 /** How this computer is labeled when it has no custom name. */
 export const THIS_COMPUTER_NAMES = ['thisComputer', 'systemName'] as const
@@ -885,10 +976,31 @@ export function readUsageIndicators(value: unknown): UsageIndicator[] {
   return USAGE_INDICATORS.filter((item) => kept.has(item))
 }
 
-/** Chrome's page zoom steps from 80% to 150%. */
-export const ZOOM_LEVELS = [0.8, 0.9, 1, 1.1, 1.25, 1.5] as const
-export type ZoomLevel = (typeof ZOOM_LEVELS)[number]
+/** Interface zoom bounds (50%-200%), default (100%) and stepped presets. */
+export const ZOOM_PERCENT_MIN = 50
+export const ZOOM_PERCENT_MAX = 200
+export const DEFAULT_ZOOM_PERCENT = 100
+export const ZOOM_MIN = ZOOM_PERCENT_MIN / 100
+export const ZOOM_MAX = ZOOM_PERCENT_MAX / 100
+export const ZOOM_PRESET_PERCENTS = [80, 90, 100, 110, 125, 150, 175, 200] as const
+export const ZOOM_LEVELS = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2] as const
+export type ZoomLevel = number
 export type ZoomStep = -1 | 0 | 1
+
+const ZOOM_EPSILON = 1e-6
+
+/** Normalizes a zoom scale factor representing a whole percent from 50% to 200%; null otherwise. */
+export function normalizeZoom(value: unknown): ZoomLevel | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  const percent = Math.round(value * 100)
+  if (percent < ZOOM_PERCENT_MIN || percent > ZOOM_PERCENT_MAX) return null
+  if (Math.abs(value * 100 - percent) > ZOOM_EPSILON) return null
+  return percent / 100
+}
+
+export function isZoomLevel(value: unknown): value is ZoomLevel {
+  return normalizeZoom(value) !== null
+}
 
 export type ProxySettings =
   | { mode: 'environment' }
@@ -1093,6 +1205,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   agentRegistrationVersion: 1,
   remoteDirectVersion: 1,
   startedSessionsLimitsVersion: 1,
+  usageLogsVersion: 1,
   initialSetup: { done: false },
   general: {
     language: 'system',
@@ -1156,8 +1269,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
     effortGlow: false,
-    textSize: 'default',
-    codeSize: 'default',
+    textSize: DEFAULT_TEXT_SIZE,
+    codeSize: DEFAULT_CODE_SIZE,
     conversationWidth: 'standard',
     codeBlockWrap: false,
     codeBlockExpand: false,
@@ -1170,8 +1283,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarAutoFollow: true,
     sidebarActivityTime: true,
     closeSidePanelWithLastTab: false,
-    sidebarPins: 'byHost',
-    sidebarBots: 'byHost',
+    sidebarArrangement: 'byHost',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
@@ -1203,7 +1315,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   agentOrder: [],
   proxy: { mode: 'environment' },
   agentProxies: {},
-  terminal: { fontSize: 13, ctrlCopyPaste: false },
+  terminal: { fontSize: DEFAULT_TERMINAL_FONT_SIZE, ctrlCopyPaste: false },
   git: {
     backgroundFetch: false,
     worktreeRoot: null,
@@ -1233,7 +1345,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
   usage: {
-    fromComputer: false,
+    fromComputer: true,
     sidebar: 'today',
     limits: 'used',
     tokenUnit: 'locale',
@@ -1277,11 +1389,17 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   onboarding: { done: false, step: 'welcome' },
 }
 
-/** The zoom one step in (1) or out (-1), held at the ends; 0 returns to the default. */
+/** The zoom one preset step in (1) or out (-1), held at the ends; 0 returns to 100%. */
 export function stepZoom(zoom: ZoomLevel, step: ZoomStep): ZoomLevel {
   if (step === 0) return DEFAULT_SETTINGS.appearance.zoom
-  const at = ZOOM_LEVELS.indexOf(zoom) + step
-  return ZOOM_LEVELS[Math.min(Math.max(at, 0), ZOOM_LEVELS.length - 1)]!
+  if (step > 0) {
+    const next = ZOOM_LEVELS.find((level) => level > zoom + ZOOM_EPSILON)
+    return next ?? Math.max(zoom, ZOOM_LEVELS[ZOOM_LEVELS.length - 1]!)
+  }
+  for (let i = ZOOM_LEVELS.length - 1; i >= 0; i--) {
+    if (ZOOM_LEVELS[i]! < zoom - ZOOM_EPSILON) return ZOOM_LEVELS[i]!
+  }
+  return Math.min(zoom, ZOOM_LEVELS[0]!)
 }
 
 /**

@@ -18,7 +18,6 @@ import {
   Home01Icon,
   MoreHorizontalIcon,
   SquareLock01Icon,
-  UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -56,12 +55,11 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -85,6 +83,7 @@ import {
 } from '@renderer/stores/hosts'
 import {
   botWorkTrees,
+  hostGroup,
   sessionTitle,
   useSessionsStore,
   type SessionNode,
@@ -99,32 +98,20 @@ import {
   openBot,
   openBotEditor,
   openNewSession,
-  setBotDensity,
   THIS_COMPUTER,
   toggleBotExpanded,
   toggleBotsGroup,
   toggleGlobalBotsGroup,
   useViewStore,
-  type BotSidebarDensity,
 } from '@renderer/stores/view'
-import { countBotRunningSessions, shouldShowBotsSectionRunningBadge } from './bot-group-model'
-import {
-  useGlobalBots,
-  useGlobalBotsRunningCount,
-  useHostBots,
-  useHostBotsRunningCount,
-} from './bot-group-hooks'
-import {
-  BotMenuItems,
-  BotSizeMenuItems,
-  BotSubChatDialogs,
-  BotSubChatMenuItems,
-  SidebarBotsMenu,
-} from './bot-menu'
+import { countBotRunningSessions } from './bot-group-model'
+import { useBotImportHost, useGlobalBots, useHostBots } from './bot-group-hooks'
+import { BotFoldAvatars, BotHeadMenuItems, BotHeadMoreButton } from './bot-head'
+import { BotMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
-import { resolveRemoteHostPill, showsHostAcrossHosts } from './host-pill-model'
+import { resolveRemoteHostPill } from './host-pill-model'
 
 const DeleteBotDialog = lazy(() =>
   import('@renderer/features/bots/delete-bot-dialog').then((m) => ({ default: m.DeleteBotDialog })),
@@ -146,19 +133,16 @@ import { hasSessionIndicator } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TreeLine } from './tree-line'
+import { RowHostName } from './row-host-name'
 
 /** The most chats an open Bot lists, the main chat among them; a last row links to the rest. */
 const MAX_EXPANDED_CHATS = 6
 
-/** The chats' tree line hangs from the avatar's centre, which the stylesheet sets per density. */
+/** The chats' tree line hangs from the avatar's centre, which the stylesheet sets. */
 const CHATS_TREE_LEFT = 'var(--bot-tree-x)'
 
-/** 各行尺寸档位下与两行文字总高度严格对齐的头像边长（S 32 / M 38 / L 44）。 */
-const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
-  compact: 32,
-  comfortable: 38,
-  detailed: 44,
-}
+/** As tall as a row's two lines of text: 19 + 2 + 17. */
+const BOT_ROW_AVATAR_SIZE = 38
 
 /** 调整单主机内 Bot 的拖拽顺序并持久化到本设备。 */
 function moveBot(hostId: string | null, bots: readonly BotView[], from: number, to: number): void {
@@ -296,49 +280,34 @@ function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boole
 }
 
 /**
- * Collapsible Bots section header for single-host and global views: collapse toggle, running
- * indicator, hover/context row-size and placement menu, and New Bot action.
+ * A Bot section's heading in the classic sidebar: its name and count fold it. On hover its More
+ * menu (also its context menu) and New Bot follow; folded, a row of avatars sits at its end.
  */
 function BotsSectionHeader({
   label,
   open,
-  runningCount,
-  showSizeControl,
-  showPlacementControl = false,
-  density,
+  entries,
   groupKey,
   onToggle,
+  importHost,
   addControl,
   menuActive = false,
 }: {
   label: string
   open: boolean
-  runningCount: number
-  showSizeControl: boolean
-  showPlacementControl?: boolean
-  density: BotSidebarDensity
+  entries: readonly { bot: BotView; away: boolean }[]
   groupKey: string
   onToggle: () => void
+  importHost: string | null | undefined
   addControl?: ReactNode
   menuActive?: boolean
 }) {
-  const { t } = useTranslation('bots')
-  const [sizeOpen, setSizeOpen] = useState(false)
-  const [sizeMounted, setSizeMounted] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const [ctxOpen, setCtxOpen] = useState(false)
   const [ctxMounted, setCtxMounted] = useState(false)
-  const showHeaderMenu = showSizeControl || showPlacementControl
-  const headerMenuItems =
-    sizeMounted || ctxMounted ? (
-      <>
-        {showSizeControl && <BotSizeMenuItems value={density} onChange={setBotDensity} />}
-        {showSizeControl && showPlacementControl && <DropdownMenuSeparator />}
-        {showPlacementControl && <SidebarBotsMenu />}
-      </>
-    ) : null
-  const headerToolLabel = showSizeControl ? t('sidebar.menu.rowSize') : t('sidebar.placementLabel')
-  const showRunningBadge = shouldShowBotsSectionRunningBadge({ open, runningCount })
-  const runningLabel = showRunningBadge ? t('sidebar.runningCount', { count: runningCount }) : ''
+  const botIds = useMemo(() => entries.map((entry) => entry.bot.id), [entries])
+  const menuItems = <BotHeadMenuItems importHost={importHost} botIds={botIds} />
+  const folded = !open && entries.length > 0
 
   const headerButton = (
     <button
@@ -355,80 +324,45 @@ function BotsSectionHeader({
       className="ui-as-side__label kettu-host-label kettu-side-label"
     >
       <span className="kettu-host-label__name">{label}</span>
+      {entries.length > 0 && <span className="kettu-bots-head__count">{entries.length}</span>}
       <span className="kettu-side-label__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={12} />
       </span>
-      {showRunningBadge && (
-        <span
-          role="img"
-          aria-label={runningLabel}
-          title={runningLabel}
-          className="kettu-bot-section-running ml-auto grid size-4 shrink-0 place-items-center"
-        >
-          <TurnDots phase="working" />
-        </span>
-      )}
     </button>
   )
 
   return (
     <div
       className="kettu-host-head kettu-bots-head"
-      data-menu={sizeOpen || ctxOpen || menuActive || undefined}
+      data-folded={folded || undefined}
+      data-menu={moreOpen || ctxOpen || menuActive || undefined}
     >
-      {showHeaderMenu ? (
-        <ContextMenu
-          onOpenChange={(next) => {
-            setCtxOpen(next)
-            if (next) setCtxMounted(true)
-          }}
-          onOpenChangeComplete={(next) => {
-            if (!next) setCtxMounted(false)
-          }}
-        >
-          <ContextMenuTrigger render={headerButton} />
-          {ctxMounted && <ContextMenuContent>{headerMenuItems}</ContextMenuContent>}
-        </ContextMenu>
-      ) : (
-        headerButton
-      )}
-      {showHeaderMenu && (
-        <DropdownMenu
-          open={sizeOpen}
-          onOpenChange={(next) => {
-            setSizeOpen(next)
-            if (next) setSizeMounted(true)
-          }}
-          onOpenChangeComplete={(next) => {
-            if (!next) setSizeMounted(false)
-          }}
-        >
-          <DropdownMenuTrigger
-            render={
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={headerToolLabel}
-                title={headerToolLabel}
-                className="ui-as-chat-row__tool kettu-bot-size-tool"
-              />
-            }
-          >
-            <Glyph icon={showSizeControl ? UnfoldMoreIcon : MoreHorizontalIcon} size={14} />
-          </DropdownMenuTrigger>
-          {sizeMounted && (
-            <DropdownMenuContent align="start">{headerMenuItems}</DropdownMenuContent>
-          )}
-        </DropdownMenu>
-      )}
-      {addControl}
+      <ContextMenu
+        onOpenChange={(next) => {
+          setCtxOpen(next)
+          if (next) setCtxMounted(true)
+        }}
+        onOpenChangeComplete={(next) => {
+          if (!next) setCtxMounted(false)
+        }}
+      >
+        <ContextMenuTrigger render={headerButton} />
+        {ctxMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
+      </ContextMenu>
+      {folded && <BotFoldAvatars entries={entries} size={20} interactive onMore={onToggle} />}
+      <span className="kettu-bots-head__tools">
+        <BotHeadMoreButton
+          items={menuItems}
+          className="ui-as-chat-row__tool"
+          onOpenChange={setMoreOpen}
+        />
+        {addControl}
+      </span>
     </div>
   )
 }
 
-/**
- * 单主机视图下位于项目列表上方的 Bots 分区：支持折叠、对齐 Pinned 的悬停行尺寸菜单（含右键）及新建 Bot。
- */
+/** The Bots of the one computer shown, above its projects, under a heading that folds them. */
 export const BotsGroup = memo(function BotsGroup({
   hostId = null,
   away = false,
@@ -438,9 +372,8 @@ export const BotsGroup = memo(function BotsGroup({
 }) {
   const { t } = useTranslation('bots')
   const loaded = useBotsStore((s) => s.loaded)
-  const botCount = useHostBots(hostId, away).length
-  const runningCount = useHostBotsRunningCount(hostId, away)
-  const density = useViewStore((s) => s.botDensity)
+  const bots = useHostBots(hostId, away)
+  const entries = useMemo(() => bots.map((bot) => ({ bot, away })), [bots, away])
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
   if (!loaded) return null
   const label = t('sidebar.section')
@@ -450,11 +383,10 @@ export const BotsGroup = memo(function BotsGroup({
       <BotsSectionHeader
         label={label}
         open={open}
-        runningCount={runningCount}
-        showSizeControl={botCount > 0}
-        density={density}
+        entries={entries}
         groupKey={botsGroupKey(hostId)}
         onToggle={() => toggleBotsGroup(hostId)}
+        importHost={away ? undefined : hostId}
         addControl={
           !away ? (
             <button
@@ -463,7 +395,7 @@ export const BotsGroup = memo(function BotsGroup({
               aria-label={t('sidebar.add')}
               title={t('sidebar.add')}
               onClick={() => openBotEditor(null, { hostId })}
-              className="ui-as-chat-row__tool kettu-add-project"
+              className="ui-as-chat-row__tool"
             >
               <Glyph icon={Add01Icon} size={14} />
             </button>
@@ -476,9 +408,8 @@ export const BotsGroup = memo(function BotsGroup({
 })
 
 /**
- * Multi-host global Bots section placed above Needs you when `appearance.sidebarBots === 'global'`:
- * merges Bots of all shown hosts with cross-host ordering, RemoteHostPill on remote rows, and
- * host-aware New Bot creation.
+ * The Flat arrangement's Bot section: every shown computer's Bots in one list with cross-host
+ * ordering and host-aware New Bot creation. No row names its computer; hovering one points it out.
  */
 export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   hosts,
@@ -490,9 +421,8 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   const { t } = useTranslation('bots')
   const loaded = useBotsStore((s) => s.loaded)
   const entries = useGlobalBots(hosts, away)
-  const runningCount = useGlobalBotsRunningCount(hosts, away)
-  const density = useViewStore((s) => s.botDensity)
   const open = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
+  const importHost = useBotImportHost(hosts)
   const [addOpen, setAddOpen] = useState(false)
   if (!loaded) return null
   const label = t('sidebar.section')
@@ -502,17 +432,15 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
       <BotsSectionHeader
         label={label}
         open={open}
-        runningCount={runningCount}
-        showSizeControl={entries.length > 0}
-        showPlacementControl={showsHostAcrossHosts(hosts)}
-        density={density}
+        entries={entries}
         groupKey={GLOBAL_BOTS_GROUP}
         onToggle={toggleGlobalBotsGroup}
         menuActive={addOpen}
+        importHost={importHost}
         addControl={
           <NewBotHostPickerButton
             hosts={hosts}
-            buttonClassName="ui-as-chat-row__tool kettu-add-project"
+            buttonClassName="ui-as-chat-row__tool"
             onOpenChange={setAddOpen}
           />
         }
@@ -522,7 +450,7 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   )
 })
 
-/** Merged cross-host Bot list for global placement, supporting local cross-host drag ordering. */
+/** Merged cross-host Bot list for the Flat arrangement, supporting local cross-host drag ordering. */
 export function GlobalBotList({
   hosts,
   away,
@@ -531,11 +459,9 @@ export function GlobalBotList({
   away: readonly string[]
 }) {
   const entries = useGlobalBots(hosts, away)
-  const density = useViewStore((s) => s.botDensity)
-  const showHost = showsHostAcrossHosts(hosts)
   const movable = entries.length > 1
   return (
-    <div className="kettu-bot-list" data-density={density}>
+    <div className="kettu-bot-list">
       <SortableList
         className="kettu-bot-rows"
         onMove={(from, to) =>
@@ -548,14 +474,18 @@ export function GlobalBotList({
         onPress={(id) => openBot(id)}
       >
         {entries.map((entry, index) => (
-          <SortableGroup key={entry.bot.id} id={entry.bot.id} index={index} disabled={!movable}>
+          <SortableGroup
+            key={entry.bot.id}
+            id={entry.bot.id}
+            index={index}
+            disabled={!movable}
+            host={hostGroup(entry.hostId)}
+          >
             {(handleRef) => (
               <BotRow
                 bot={entry.bot}
                 hostId={entry.hostId}
                 away={entry.away}
-                showHost={showHost}
-                density={density}
                 handleRef={handleRef}
               />
             )}
@@ -583,10 +513,9 @@ export const HostBots = memo(function HostBots({
 /** 单台电脑下的 Bot 列表，支持拖拽排序。 */
 export function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId, away)
-  const density = useViewStore((s) => s.botDensity)
   const movable = !away && bots.length > 1
   return (
-    <div className="kettu-bot-list" data-density={density}>
+    <div className="kettu-bot-list">
       <SortableList
         className="kettu-bot-rows"
         onMove={(from, to) => moveBot(hostId, bots, from, to)}
@@ -594,15 +523,7 @@ export function BotList({ hostId, away }: { hostId: string | null; away: boolean
       >
         {bots.map((bot, index) => (
           <SortableGroup key={bot.id} id={bot.id} index={index} disabled={!movable}>
-            {(handleRef) => (
-              <BotRow
-                bot={bot}
-                hostId={hostId}
-                away={away}
-                density={density}
-                handleRef={handleRef}
-              />
-            )}
+            {(handleRef) => <BotRow bot={bot} hostId={hostId} away={away} handleRef={handleRef} />}
           </SortableGroup>
         ))}
       </SortableList>
@@ -643,14 +564,12 @@ const BotRow = memo(function BotRow({
   hostId,
   away,
   showHost = false,
-  density,
   handleRef,
 }: {
   bot: BotView
   hostId?: string | null
   away: boolean
   showHost?: boolean
-  density: BotSidebarDensity
   handleRef: (element: Element | null) => void
 }) {
   const { t } = useTranslation(['bots', 'sidebar'])
@@ -786,7 +705,7 @@ const BotRow = memo(function BotRow({
 
   const newChatLabel = t('bots:sidebar.newChatIn', { name: bot.name })
   const hasMultipleChats = openChats.length > 1
-  const showExpandPill = hasMultipleChats && density !== 'compact'
+  const showExpandPill = hasMultipleChats
   const showSubchats = hasMultipleChats && expanded
   const orderedChats = useMemo(
     () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries) : []),
@@ -842,7 +761,6 @@ const BotRow = memo(function BotRow({
   }, [headerRunning.hasUnshownRunning, headerRunning.suppressRunningIndicator, status])
   // 展开子对话时选中高亮落在当前打开的子对话上，与项目会话行一致。
   const chatSelected = viewing && visibleChats.some((chat) => chat.id === activeChatId)
-  const avatarSize = DENSITY_AVATAR_SIZE[density]
 
   const menuItems =
     menuMounted || moreMounted ? (
@@ -852,7 +770,6 @@ const BotRow = memo(function BotRow({
         away={away}
         hasMultipleChats={hasMultipleChats}
         expanded={expanded}
-        density={density}
         onRequestDelete={() => setDeleteOpen(true)}
       />
     ) : null
@@ -861,6 +778,7 @@ const BotRow = memo(function BotRow({
     <button
       ref={handleRef}
       type="button"
+      data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       tabIndex={-1}
       title={bot.name}
@@ -890,7 +808,7 @@ const BotRow = memo(function BotRow({
           avatar={bot.avatar}
           name={bot.name}
           botId={bot.id}
-          size={avatarSize}
+          size={BOT_ROW_AVATAR_SIZE}
           status={liveState.effectiveStatus}
           surface="sidebar"
           className={cn(
@@ -902,6 +820,7 @@ const BotRow = memo(function BotRow({
       <span className="kettu-bot-row__text">
         <span className="kettu-bot-row__head">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          <RowHostName hostId={home} />
           <span className="kettu-bot-row__agent" title={modelShort}>
             <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
           </span>
@@ -956,6 +875,7 @@ const BotRow = memo(function BotRow({
     <div className="kettu-bot-card-wrap">
       <div
         className="ui-as-chat-folder-row kettu-bot-row"
+        data-bot-id={bot.id}
         data-has-tools=""
         data-menu={moreOpen || menuOpen || undefined}
         data-away={away || undefined}

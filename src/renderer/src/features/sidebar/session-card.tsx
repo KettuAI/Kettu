@@ -16,6 +16,7 @@ import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { countdown, duration, longAgo } from '@renderer/lib/format'
 import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -23,6 +24,7 @@ import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -84,22 +86,7 @@ export function SessionCard({
     <LinkSessionContext value={summary.id}>
       <div className="flex flex-col">
         <div className="flex flex-col gap-1 px-3.5 pt-3 pb-3">
-          <p className="text-label font-semibold text-pretty wrap-anywhere text-primary">
-            {sessionTitle(summary)}
-          </p>
-          <div className="flex min-w-0 items-center gap-1.5 text-hint text-tertiary">
-            <AgentMark agent={summary.agentId} size={14} hostId={hostId} />
-            <span className="min-w-0 truncate">
-              {agentName(summary.agentId, hostId)}
-              {model && <> · {model}</>}
-            </span>
-            {summary.branch && (
-              <span className="flex min-w-0 items-center gap-1">
-                <Glyph icon={GitBranchIcon} size={12} className="shrink-0 text-icon" />
-                <span className="truncate font-mono text-code">{summary.branch}</span>
-              </span>
-            )}
-          </div>
+          {/* Which computer first, as the sidebar's other hover cards say it. */}
           <div
             data-session-card-host=""
             className="flex min-w-0 items-center gap-1.5 text-hint text-tertiary"
@@ -117,7 +104,19 @@ export function SessionCard({
                 <span aria-hidden className="opacity-45">
                   ·
                 </span>
-                <span className="min-w-0 truncate">{attribution.projectName}</span>
+                <span
+                  data-session-card-project=""
+                  className="inline-flex min-w-0 items-center gap-1"
+                >
+                  {ownerProject && (
+                    <ProjectMark
+                      icon={ownerProject.icon}
+                      repo={isProjectRepository(ownerProject)}
+                      size={12}
+                    />
+                  )}
+                  <span className="min-w-0 truncate">{attribution.projectName}</span>
+                </span>
               </>
             )}
             {botLabel && (
@@ -134,6 +133,22 @@ export function SessionCard({
                   <span className="truncate">{botLabel}</span>
                 </span>
               </>
+            )}
+          </div>
+          <p className="text-label font-semibold text-pretty wrap-anywhere text-primary">
+            {sessionTitle(summary)}
+          </p>
+          <div className="flex min-w-0 items-center gap-1.5 text-hint text-tertiary">
+            <AgentMark agent={summary.agentId} size={14} hostId={hostId} />
+            <span className="min-w-0 truncate">
+              {agentName(summary.agentId, hostId)}
+              {model && <> · {model}</>}
+            </span>
+            {summary.branch && (
+              <span className="flex min-w-0 items-center gap-1">
+                <Glyph icon={GitBranchIcon} size={12} className="shrink-0 text-icon" />
+                <span className="truncate font-mono text-code">{summary.branch}</span>
+              </span>
             )}
           </div>
         </div>
@@ -219,17 +234,6 @@ function State({
     )
   }
   const failed = status.failed
-  if (!failed && summary.settledAt != null) {
-    return (
-      <span className="flex min-w-0 items-center gap-1.5">
-        <Glyph icon={CheckmarkCircle02Icon} size={13} className="shrink-0 text-tertiary" />
-        <span className="truncate tabular-nums">
-          <span className="font-medium text-secondary">{t('card.settled')}</span>{' '}
-          {longAgo(summary.settledAt, now)}
-        </span>
-      </span>
-    )
-  }
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <Glyph

@@ -144,8 +144,8 @@ describe('Bot grant levels', () => {
         'junk',
       ]),
     ).toEqual([
-      { kind: 'project', hostId: null, path: '/a', level: 'commands' },
-      { kind: 'computer', hostId: 'h1', level: 'write' },
+      { kind: 'project', hostId: null, path: '/a', level: 'full' },
+      { kind: 'computer', hostId: 'h1', level: 'full' },
     ])
 
     // Collapses same-path folder + project pairs to a single project grant without downgrading,
@@ -160,9 +160,9 @@ describe('Bot grant levels', () => {
         { kind: 'folder', hostId: 'host-other', path: '/workspace/demo', level: 'read' },
       ]),
     ).toEqual([
-      { kind: 'project', hostId: null, path: '/workspace/demo/', level: 'commands' },
+      { kind: 'project', hostId: null, path: '/workspace/demo/', level: 'full' },
       { kind: 'project', hostId: 'host-remote', path: '/srv/app', level: 'full' },
-      { kind: 'folder', hostId: null, path: '/workspace', level: 'write' },
+      { kind: 'folder', hostId: null, path: '/workspace', level: 'full' },
       { kind: 'folder', hostId: 'host-other', path: '/workspace/demo', level: 'read' },
     ])
   })
@@ -185,10 +185,10 @@ describe('Bot grant levels', () => {
         'commands',
       ),
     ).toEqual([
-      { kind: 'computer', hostId: null, level: 'commands' },
-      { kind: 'project', hostId: 'host-linux', path: '/srv/api', name: 'api', level: 'commands' },
+      { kind: 'computer', hostId: null, level: 'full' },
+      { kind: 'project', hostId: 'host-linux', path: '/srv/api', name: 'api', level: 'full' },
       { kind: 'folder', hostId: 'host-linux', path: '/data/logs', level: 'read' },
-      { kind: 'folder', hostId: 'host-linux', path: '/data/out', level: 'commands' },
+      { kind: 'folder', hostId: 'host-linux', path: '/data/out', level: 'full' },
     ])
   })
 
@@ -234,8 +234,8 @@ describe('Bot grant levels', () => {
         platformOf,
       ),
     ).toEqual([
-      { kind: 'project', hostId: 'win-box', path: 'c:/work/demo/', level: 'commands' },
-      { kind: 'folder', hostId: 'win-box', path: 'C:\\Work', level: 'write' },
+      { kind: 'project', hostId: 'win-box', path: 'c:/work/demo/', level: 'full' },
+      { kind: 'folder', hostId: 'win-box', path: 'C:\\Work', level: 'full' },
       { kind: 'project', hostId: 'linux-box', path: '/srv/app', level: 'full' },
       { kind: 'folder', hostId: 'other-box', path: 'C:\\Work\\Demo', level: 'read' },
     ])
@@ -603,6 +603,7 @@ describe('requestedModeGrantLevel and botWorkExecutionLevel (#7424)', () => {
     expect(requestedModeGrantLevel('codex', 'read-only')).toBe('read')
     expect(requestedModeGrantLevel('codex', 'plan')).toBe('read')
     expect(requestedModeGrantLevel('codex', 'default')).toBe('read')
+    expect(requestedModeGrantLevel('codex', 'danger-full-access-ask')).toBe('full')
     expect(requestedModeGrantLevel('codex', 'agent-full-access')).toBe('full')
     expect(requestedModeGrantLevel('codex', 'full-access')).toBe('full')
 

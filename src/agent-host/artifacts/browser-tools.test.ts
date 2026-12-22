@@ -1,3 +1,4 @@
+import { gatePasses } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserCallAnswer, BrowserCallResult } from '@shared/browser'
 import { BrowserTools } from './browser-tools'
@@ -126,7 +127,7 @@ describe('BrowserTools browser_take_screenshot MIME type emission', () => {
     })
   })
 
-  it('bypasses upload approval card in Full access (isFullAccess) while keeping it in relaxed non-Full-access mode', async () => {
+  it('bypasses the upload card in Full access while keeping it in Auto', async () => {
     const uploadRequest = {
       id: 'up-1',
       site: 'example.com',
@@ -146,7 +147,7 @@ describe('BrowserTools browser_take_screenshot MIME type emission', () => {
       projectOf: () => '/repo',
       access: {
         fullAccess: () => true,
-        isFullAccess: () => true,
+        uploadDirect: () => gatePasses('full', 'browser.upload'),
         ask: async () => 'deny',
         askUpload: askUploadFull,
         used: usedFull,
@@ -169,7 +170,7 @@ describe('BrowserTools browser_take_screenshot MIME type emission', () => {
       projectOf: () => '/repo',
       access: {
         fullAccess: () => true,
-        isFullAccess: () => false,
+        uploadDirect: () => gatePasses('auto', 'browser.upload'),
         ask: async () => 'deny',
         askUpload: askUploadRelaxed,
         used: () => {},

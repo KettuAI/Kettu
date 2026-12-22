@@ -488,7 +488,7 @@ function MiniAccountRing({
   )
 }
 
-/** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and hover-for-time-gone hint. */
+/** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and what the bars' tick means. */
 export function QuotaToolbar({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
   const { t } = useTranslation('usage')
   const hasAny = quota.cards.length > 0 || quota.externalSections.length > 0
@@ -501,7 +501,7 @@ export function QuotaToolbar({ quota, away }: { quota: PlanQuotaState; away: boo
       <span className="k-u-bar__end">
         <span className="k-u-key">
           <Icon icon={InformationCircleIcon} size={13} />
-          <span>{t('quota.hoverHint')}</span>
+          <span>{t('quota.tickHint')}</span>
         </span>
       </span>
     </div>
@@ -1110,6 +1110,7 @@ function QuotaAccountCard({
       )}
       <article
         ref={sortable ? sortableRef : undefined}
+        data-kettu-slot="card"
         tabIndex={0}
         aria-label={cardLabel}
         aria-describedby={sortHintId}
@@ -1249,7 +1250,7 @@ function QuotaAccountCard({
   )
 }
 
-/** One window row: fixed 4-column bar layout; hovering or focusing reveals time gone + tooltip. */
+/** One window row: 4-column bar layout, time gone always drawn; hover or focus opens the tooltip. */
 function QuotaBarRow({
   card,
   item,
@@ -1350,11 +1351,9 @@ function QuotaBarRow({
           data-tone={analysis.tone}
           data-hl={active || undefined}
         >
-          {active && timeMark !== null && (
-            <s style={{ width: `${(timeMark * 100).toFixed(1)}%` }} />
-          )}
+          {timeMark !== null && <s style={{ width: `${(timeMark * 100).toFixed(1)}%` }} />}
           {fillShare > 0.001 && <i style={{ width: `${(fillShare * 100).toFixed(1)}%` }} />}
-          {active && timeMark !== null && <b style={{ left: `${(timeMark * 100).toFixed(1)}%` }} />}
+          {timeMark !== null && <b style={{ left: `${(timeMark * 100).toFixed(1)}%` }} />}
         </span>
         <b aria-hidden className="k-u-qrow__p k-num">
           {shownPct}%

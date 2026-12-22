@@ -519,7 +519,8 @@ function readCachedBlockingAndWaiting(
             notInstalled: false,
             reason: null,
           })
-        } else if (market.workflowUpdateRisks[entry.id] === 'review') {
+        } else if (entry.pending) {
+          // A new version waits beside the approved one for the user to compare and approve.
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -807,12 +808,7 @@ export function useMarketInboxMonitor(): void {
       title,
       {
         label: tm('inbox.toast.goToIt'),
-        onClick: () =>
-          openMarketInbox({
-            focus: candidate.id,
-            fromToast: true,
-            source: 'toast',
-          }),
+        onClick: () => openMarketInbox(),
       },
       {
         tone: 'warning',

@@ -1,5 +1,10 @@
 import type { Platform } from './platform'
-import type { ThreadEntry, ThreadState, UserContent } from './thread'
+import {
+  isOptimisticSendingId,
+  type ThreadEntry,
+  type ThreadState,
+  type UserContent,
+} from './thread'
 
 /** Maximum recent sent prompts retained in memory per session for cancel-restore matching. */
 export const MAX_TRACKED_SENT_PROMPTS = 10
@@ -180,7 +185,7 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 }
 
 function isOptimisticEntryId(entryId: string | null): boolean {
-  return entryId !== null && entryId.startsWith('sending-')
+  return isOptimisticSendingId(entryId)
 }
 
 function appendBounded<T>(list: readonly T[], item: T, limit: number): readonly T[] {

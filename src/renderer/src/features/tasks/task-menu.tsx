@@ -30,27 +30,10 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
-import { updateTask } from './actions'
-
-/** Archives with a toast that undoes it. */
-function archiveTask(task: TaskSummary): void {
-  void updateTask(task.id, { archived: true }).then(
-    () =>
-      toast(
-        i18n.t('tasks:menu.archived', { title: task.title }),
-        {
-          label: i18n.t('sidebar:row.undo'),
-          onClick: () => void updateTask(task.id, { archived: false }).catch(() => {}),
-        },
-        { icon: Archive01Icon },
-      ),
-    () => {},
-  )
-}
+import { archiveTask, updateTask } from './actions'
 
 /**
  * A task's actions, for its row's context and More menus and its page's More menu: open, pin,
@@ -215,7 +198,7 @@ export function DeleteTaskDialog({
     }
   }
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('menu.deleteTitle', { title: task.title })}</AlertDialogTitle>

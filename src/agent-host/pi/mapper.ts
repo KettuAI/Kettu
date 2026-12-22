@@ -915,7 +915,7 @@ export class SessionMapper {
     kind: 'agent' | 'thought',
     text: string,
   ): void {
-    const id = messageEntryId(ctx, kind, this.blockKey(reply, index))!
+    const id = messageEntryId(ctx, kind, this.blockKey(reply, index)) ?? ctx.nextId()
     const existing = ctx.thread.byId[id]
     if (existing?.kind === kind) {
       out.patches.push({ op: 'entry.appendText', id, text })
@@ -1042,7 +1042,7 @@ export class SessionMapper {
           return
         }
         if (text.trim() === '') return
-        const id = messageEntryId(ctx, kind, blockKey)!
+        const id = messageEntryId(ctx, kind, blockKey) ?? ctx.nextId()
         if (kind === 'agent') {
           addEntry(ctx, out, {
             kind: 'agent',

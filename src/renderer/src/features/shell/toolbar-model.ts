@@ -236,7 +236,7 @@ export function activityDotToneClass(tone: ActivityBucket): string {
   }
 }
 
-/** Opens Settings > Appearance scrolled to the Toolbar group (or a specific row inside it). */
+/** Opens Settings > Layout scrolled to the Toolbar group (or a specific row inside it). */
 export function customizeToolbar(item?: 'toggle' | ToolbarHideableItem): void {
-  openSettingsRow('appearance', null, toolbarRow(item ?? 'toggle'))
+  openSettingsRow('layout', null, toolbarRow(item ?? 'toggle'))
 }

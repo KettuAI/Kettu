@@ -34,6 +34,7 @@ export type ReasoningEffort = string
 
 export type AskForApproval =
   | 'untrusted'
+  | 'on-failure'
   | 'on-request'
   | 'never'
   | {

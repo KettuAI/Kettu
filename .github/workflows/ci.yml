@@ -96,9 +96,9 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .tsbuildinfo
-          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-${{ github.sha }}
+          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig*.json') }}-${{ github.sha }}
           restore-keys: |
-            tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-
+            tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig*.json') }}-
       # Run the independent TypeScript projects concurrently across the runner's CPU cores,
       # buffering logs per project so errors stay readable.
       - name: Run typechecks in parallel
@@ -195,7 +195,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
       - name: Run tests
         run: >-
-          pnpm exec vitest run
+          pnpm test:plugin-api && pnpm exec vitest run
           ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '--maxWorkers=6' || '' }}
 
   bridge:
@@ -213,12 +213,55 @@ jobs:
         working-directory: native/bridge
         run: go test -race ./...
 
+  # Type checks and unit tests never render the interface, so a page that crashes as it opens
+  # passes them. This builds the app as it is run from source and clicks through it under Xvfb:
+  # the first run, every page of the sidebar, the composer's menus and every Settings section, in
+  # English with the classic sidebar and in Chinese with the activity bar. The release run does
+  # the same with the packaged app. GitHub's runner, since it needs Xvfb and Electron's libraries.
+  gui:
+    name: GUI smoke
+    needs: prepare
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      # With install scripts: Electron's binary and node-pty built for it.
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - run: pnpm build:only
+      - name: Install Xvfb
+        run: command -v xvfb-run >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - name: Click through every page
+        run: |
+          electron="$(node -p "require('electron')")"
+          run() {
+            xvfb-run -a --server-args='-screen 0 1440x900x24' node tools/gui-smoke/run.mjs \
+              --app "$electron" --arg "$PWD" --no-sandbox "$@"
+          }
+          status=0
+          run --locale en --sidebar classic --out "$RUNNER_TEMP/gui-smoke/en-classic" || status=1
+          run --locale zh-CN --sidebar activity --out "$RUNNER_TEMP/gui-smoke/zh-CN-activity" || status=1
+          exit "$status"
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gui-smoke
+          path: ${{ runner.temp }}/gui-smoke
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The name is the check the ruleset on main requires. A skipped job still reports a check, which
   # counts as passing, so a draft's skipped run must not be named CI, or a pull request marked ready
   # could merge before the run that marking it ready starts has reported. GitHub shows a skipped
   # job's name unevaluated; evaluated, it would read `CI (draft)`. Neither is CI.
   check:
-    needs: [prepare, typecheck, lint, test, bridge]
+    needs: [prepare, typecheck, lint, test, bridge, gui]
     name: ${{ github.event.pull_request.draft && needs.prepare.outputs.draft != 'false' && 'CI (draft)' || 'CI' }}
     if: ${{ always() && !cancelled() && (!github.event.pull_request.draft || needs.prepare.outputs.draft == 'false') }}
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNNER || vars.LINUX_RUNNER) || 'ubuntu-24.04' }}
@@ -230,12 +273,13 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
           BRIDGE_RESULT: ${{ needs.bridge.result }}
+          GUI_RESULT: ${{ needs.gui.result }}
         run: |
           if [ "$PREPARE_RESULT" != "success" ]; then
             echo "::error::prepare job ended with $PREPARE_RESULT"
             exit 1
           fi
-          for pair in "typecheck:$TYPECHECK_RESULT" "lint:$LINT_RESULT" "test:$TEST_RESULT" "bridge:$BRIDGE_RESULT"; do
+          for pair in "typecheck:$TYPECHECK_RESULT" "lint:$LINT_RESULT" "test:$TEST_RESULT" "bridge:$BRIDGE_RESULT" "gui:$GUI_RESULT"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then

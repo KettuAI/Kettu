@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from 'react'
 import {
-  ArrowRight01Icon,
   Clock01Icon,
   GithubIcon,
   InformationCircleIcon,
@@ -12,16 +11,15 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
-import { deriveAboutUpdatesSummary, isSameReleaseVersion, type UpdateStatus } from '@shared/updates'
+import { isSameReleaseVersion, type UpdateStatus } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { useRefresh } from '@renderer/components/refresh'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { useHostContext, useHostHas } from '@renderer/lib/host-features'
+import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb, webMode, webVersion } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
-import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   checkForUpdates,
@@ -31,14 +29,12 @@ import {
   useUpdatesStore,
   type ReleaseNotesContext,
 } from '@renderer/stores/updates'
-import { openSettings } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { AboutStarButton } from '@renderer/features/github-star/star-prompts'
 import {
   BetaChannelPill,
   BetaVerificationWell,
 } from '@renderer/features/updates/beta-verification-well'
-import { AboutCrossHostBanner } from '@renderer/features/updates/fleet-update-card'
 import { toast } from '@renderer/components/ui/toast'
 import { refreshWebCache } from '@renderer/web/cache-refresh'
 import {
@@ -142,7 +138,6 @@ export function RefreshWebCache() {
 
 export function UpdateRow({
   status,
-  hideCrossHost = false,
   hideCheck = false,
   showBeta = false,
 }: {
@@ -358,118 +353,7 @@ export function UpdateRow({
         {action && <span className="ui-sg-control">{action}</span>}
       </div>
       {showBeta && <BetaVerificationWell />}
-      {!isWeb && !hideCrossHost && <AboutCrossHostBanner />}
     </>
-  )
-}
-
-/** Compact summary line in Settings › About linking cleanly to the dedicated Settings › Updates page. */
-export function AboutUpdatesSummaryRow({ status }: { status?: UpdateStatus | null }) {
-  const { t } = useTranslation('settings')
-  const storeStatus = useUpdatesStore((s) => (status === undefined ? s.status : null))
-  const justChecked = useUpdatesStore((s) => s.justChecked)
-  const resolvedStatus = status === undefined ? storeStatus : status
-  const current = resolvedStatus?.current ?? null
-  const updatable = useHostHas('updates')
-  const onHost = useHostContext()
-  const githubOnly = useGitHubOnly()
-  const now = useNow()
-  const fleet = useFleetCombinedView()
-  const summary = deriveAboutUpdatesSummary({
-    isWeb,
-    status: resolvedStatus,
-    justChecked,
-    updatable,
-    githubOnly,
-    fleetAttentionCount: !isWeb ? fleet.combined.totalAttention : 0,
-    fleetAvailableCount: !isWeb ? fleet.combined.totalTriggerable : 0,
-    fleetLastCheckedAt: !isWeb ? fleet.lastCheckedAt : null,
-  })
-
-  let title: string
-  switch (summary.kind) {
-    case 'attention':
-      title = t('about.updates.summaryAttention', { count: summary.count })
-      break
-    case 'available':
-      title = t('about.updates.summaryAvailable', { count: summary.count })
-      break
-    case 'none':
-      title = t('about.updates.none', onHost)
-      break
-    case 'notChecked':
-      title = t('about.updates.notChecked')
-      break
-    case 'checking':
-      title = t('about.updates.checking')
-      break
-    case 'downloading':
-      title = t('about.updates.downloading', { version: summary.version })
-      break
-    case 'moving':
-      title = t('about.updates.moving')
-      break
-    case 'moveFailed':
-      title = t('about.updates.moveFailed')
-      break
-    case 'githubUnreachable':
-      title = t('about.updates.githubUnreachable')
-      break
-    case 'failed':
-      title = t('about.updates.failed')
-      break
-    case 'offDevelopment':
-      title = t('about.updates.offDevelopment')
-      break
-    case 'offPackageManager':
-      title = t('about.updates.offPackageManager')
-      break
-    case 'upToDate':
-      title = t('about.updates.upToDate')
-      break
-  }
-
-  const detailParts = [
-    current ? t('about.updates.summaryVersion', { version: current }) : null,
-    summary.checkedAt !== null
-      ? t('about.updates.checkedAgo', { ago: mediumAgo(summary.checkedAt, now) })
-      : null,
-  ].filter(Boolean)
-  const detail = detailParts.length > 0 ? detailParts.join(' · ') : null
-
-  return (
-    <div className="k-line">
-      <span className="ui-sg-label">
-        <b className="k-row-title">
-          {summary.showDot && <span className="k-dot" data-tone="warn" aria-hidden="true" />}
-          {title}
-        </b>
-        {detail && <small className="k-num">{detail}</small>}
-      </span>
-      <span className="ui-sg-control">
-        {current && (
-          <SetButton
-            onClick={() =>
-              openReleaseNotes({
-                version: current,
-                fromVersion: null,
-                context: 'about',
-                overDialog: true,
-              })
-            }
-          >
-            {t('about.updates.whatsNew')}
-          </SetButton>
-        )}
-        <SetButton
-          variant={summary.highlight ? 'primary' : 'secondary'}
-          iconRight={<Icon icon={ArrowRight01Icon} size={13} />}
-          onClick={() => openSettings('updates')}
-        >
-          {t('about.updates.viewUpdates')}
-        </SetButton>
-      </span>
-    </div>
   )
 }
 

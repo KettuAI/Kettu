@@ -257,7 +257,7 @@
     "readingTime": "Reading…",
     "allModels": "All models",
     "thisMonth": "Month",
-    "hoverHint": "Hover a row to see how much of the window has passed",
+    "tickHint": "The line on a bar shows how much of the window has passed",
     "viewAccountUsage": "View account usage",
     "usingCredits": "Using credits",
     "usingExtraUsage": "Using extra usage",
@@ -467,6 +467,7 @@
     "description_web": "Kettu counts the tokens of every turn it runs from now on. To include what the agents used before, and in a terminal, count from their logs on {{host}}.",
     "fromComputer": "Count usage on this computer",
     "fromComputer_web": "Count usage on {{host}}",
+    "openSettings": "Open Settings",
     "waiting": "Kettu counts the tokens of every turn it runs from now on."
   },
   "error": {
@@ -517,8 +518,8 @@
     "fromComputer": {
       "name": "Usage on this computer",
       "name_web": "Usage on {{host}}",
-      "description": "Also count Claude Code, Codex, opencode, Pi, Google Antigravity, Grok, and ZCode logs from outside Kettu. Token counts, models and times only, never content.",
-      "description_web": "Also count Claude Code, Codex, opencode, Pi, Google Antigravity, Grok, and ZCode logs on {{host}} from outside Kettu. Token counts, models and times only, never content.",
+      "description": "Also count local CLI logs from outside Kettu (Claude Code, Codex, opencode, Pi, Oh My Pi, Google Antigravity, Gemini CLI, GitHub Copilot, CodeBuddy, DeepSeek, Kimi Code, MiniMax, Grok, Qoder, Qoder CN, ZCode, Cline, Qwen Code, Kilo Code, goose, Hermes Agent, Mistral Vibe, and Devin), including auto-discovered profile folders. Token counts, models and times only, never content.",
+      "description_web": "Also count local CLI logs on {{host}} from outside Kettu (Claude Code, Codex, opencode, Pi, Oh My Pi, Google Antigravity, Gemini CLI, GitHub Copilot, CodeBuddy, DeepSeek, Kimi Code, MiniMax, Grok, Qoder, Qoder CN, ZCode, Cline, Qwen Code, Kilo Code, goose, Hermes Agent, Mistral Vibe, and Devin), including auto-discovered profile folders. Token counts, models and times only, never content.",
       "keywords": "logs history import tokens statistics"
     },
     "logToggle": "Scan local logs for {{agent}}",

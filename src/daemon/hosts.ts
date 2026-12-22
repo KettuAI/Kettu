@@ -102,6 +102,7 @@ import {
   type RelayReport,
   type RemoteStatus,
 } from '@shared/remote/status'
+import { withSessions } from '@shared/remote/sessions'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
@@ -896,6 +897,7 @@ export class Hosts {
       systemName: this.options.hostName,
       devices: status?.devices ?? [],
       online: status?.online ?? [],
+      ...withSessions(status?.sessions),
       plainTextKey: true,
       service: true,
       direct: status?.direct ?? { state: 'off' },

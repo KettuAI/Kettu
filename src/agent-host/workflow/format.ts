@@ -48,6 +48,8 @@ import {
   type WorkflowProblem,
   type WorkflowStep,
 } from '@shared/workflow'
+import { languageTag } from '@shared/listing-locale'
+import { LISTING_METADATA_LIMITS } from '@shared/listing-manifest'
 import { translate, translateEnglish, type HostKey, type HostMessage } from '../i18n'
 
 // The words to translate for a problem, kept apart so its `message` stays English and plain data.
@@ -76,6 +78,7 @@ const OUTCOME_CHARS = 60
 const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 const LOCALE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/
 const MAX_LOCALES = 20
+const CATEGORY = /^[a-z0-9][a-z0-9-]{0,31}$/
 const HAND_INS: readonly HandIn[] = ['document', 'outcome', 'note']
 const BYS: readonly StepBy[] = ['agent', 'you']
 const ENDS: readonly TaskEnd[] = ['done', 'dropped']
@@ -719,6 +722,32 @@ function readOutcomeNames(
   return byStep
 }
 
+/** The Marketplace category a workflow is listed under, such as `dev`; shown only. */
+function readCategory(value: unknown, p: Problems): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string' || !CATEGORY.test(value.trim())) {
+    p.add('category', 'workflowFile.category')
+    return null
+  }
+  return value.trim()
+}
+
+/** The words a workflow is found by in the Marketplace; shown only. */
+function readTags(value: unknown, p: Problems): string[] {
+  if (value === undefined || value === null) return []
+  const max = LISTING_METADATA_LIMITS.tags
+  const chars = LISTING_METADATA_LIMITS.tagChars
+  if (
+    !Array.isArray(value) ||
+    value.length > max ||
+    value.some((tag) => typeof tag !== 'string' || tag.trim() === '' || tag.trim().length > chars)
+  ) {
+    p.add('tags', 'workflowFile.tags', { max, chars })
+    return []
+  }
+  return [...new Set((value as string[]).map((tag) => tag.trim()))]
+}
+
 function readLocales(value: unknown, p: Problems): Record<string, WorkflowLocale> {
   const locales: Record<string, WorkflowLocale> = {}
   if (value === undefined || value === null) return locales
@@ -731,7 +760,7 @@ function readLocales(value: unknown, p: Problems): Record<string, WorkflowLocale
     p.add('locales', 'workflowFile.tooManyLocales', { max: MAX_LOCALES })
   for (const [code, raw] of entries.slice(0, MAX_LOCALES)) {
     const path = join('locales', code)
-    if (!LOCALE.test(code)) {
+    if (!LOCALE.test(code) && languageTag(code) === null) {
       p.add(path, 'workflowFile.languageCode')
       continue
     }
@@ -894,7 +923,18 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
     knownKeys(
       value,
       '',
-      ['format', 'name', 'short_name', 'description', 'when', 'limits', 'steps', 'locales'],
+      [
+        'format',
+        'name',
+        'short_name',
+        'description',
+        'when',
+        'category',
+        'tags',
+        'limits',
+        'steps',
+        'locales',
+      ],
       p,
     )
     shortName = singleLineText(value, 'short_name', '', WORKFLOW_SHORT_NAME_CHARS, p, true)
@@ -924,6 +964,8 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
         'name',
         'description',
         'when',
+        'category',
+        'tags',
         'locales',
         'send_back_limit',
         'max_rounds',
@@ -946,6 +988,8 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
   const name = text(value, 'name', '', WORKFLOW_NAME_CHARS, p)
   const description = text(value, 'description', '', WORKFLOW_DESCRIPTION_CHARS, p, true) ?? ''
   const when = whenText(value, '', p)
+  const category = readCategory(own(value, 'category'), p)
+  const tags = readTags(own(value, 'tags'), p)
   const locales = readLocales(own(value, 'locales'), p)
   const stepsValue = own(value, 'steps')
   if (!Array.isArray(stepsValue) || stepsValue.length === 0) {
@@ -964,6 +1008,8 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
     ...(shortName === null ? {} : { shortName }),
     description,
     ...(when === null ? {} : { when }),
+    ...(category === null ? {} : { category }),
+    ...(tags.length === 0 ? {} : { tags }),
     locales,
     sendBackLimit,
     ...(maxRounds === null ? {} : { maxRounds }),

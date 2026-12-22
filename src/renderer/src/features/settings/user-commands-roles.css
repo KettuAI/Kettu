@@ -1,5 +1,22 @@
 /* User-authored Commands & Roles controls in Settings > Agents */
 
+.k-user-cr-row {
+  display: flex;
+  flex-direction: column;
+}
+.k-user-cr__tile {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--chip);
+  color: var(--muted);
+  flex: none;
+}
+.k-user-cr__expand {
+  padding: 0 14px 12px;
+}
 .k-user-cr {
   display: flex;
   flex-direction: column;

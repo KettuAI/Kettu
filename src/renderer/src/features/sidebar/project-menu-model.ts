@@ -1,5 +1,11 @@
+import type { Project } from '@shared/agent-host'
+import { hostSupportsWorktreeSettings } from '@shared/project-menu'
 import { newSession } from '@renderer/app/actions'
 import { focusedPane } from '@renderer/features/split/layout'
+import { hostOfPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
+import { useGitStore } from '@renderer/stores/git'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   createTerminal,
@@ -16,6 +22,7 @@ import {
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 
 export {
   WORKTREE_SETTINGS_SINCE,
@@ -25,10 +32,12 @@ export {
   noProjectMenuGroups,
   projectCopyPathText,
   projectMenuGroups,
+  projectOpenWithItems,
   type NoProjectMenuContext,
   type NoProjectMenuItem,
   type ProjectMenuContext,
   type ProjectMenuItem,
+  type ProjectOpenWithItem,
 } from '@shared/project-menu'
 
 /**
@@ -57,4 +66,30 @@ export async function openProjectTerminal(projectPath: string): Promise<void> {
   ) {
     await createTerminal(projectPath, draft)
   }
+}
+
+/** The version reported by a remote host (or the web client's host); null on the local desktop host. */
+function useProjectHostVersion(hostId: string | null): string | null {
+  const other = useHostsStore((s) =>
+    hostId === null ? null : (s.status?.hosts?.find((h) => h.id === hostId)?.version ?? null),
+  )
+  const web = useWebHostStore((s) => s.host?.version ?? null)
+  if (hostId !== null) return other
+  return isWeb ? web : null
+}
+
+/**
+ * Whether a project offers worktree settings: it holds a Git repository and its host implements
+ * them.
+ */
+export function useProjectWorktreeSettings(project: Project): boolean {
+  // Left out once the project is known not to contain any Git repository.
+  const git = useGitStore((s) => {
+    if (project.repositories) {
+      return project.repositories.some((repo) => repo.git && !repo.missing)
+    }
+    return s.status[project.path]?.repo !== null
+  })
+  const hostVersion = useProjectHostVersion(hostOfPath(project.path))
+  return git && hostSupportsWorktreeSettings(hostVersion)
 }

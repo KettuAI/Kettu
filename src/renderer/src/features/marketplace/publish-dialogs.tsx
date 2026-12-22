@@ -2,7 +2,12 @@
 // withdrawing a version and the files of a version.
 
 import { useEffect, useId, useState, type FormEvent } from 'react'
-import { Globe02Icon, SquareLock02Icon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
+import {
+  Globe02Icon,
+  SquareLock02Icon,
+  ViewOffSlashIcon,
+  Link01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   HANDLE,
@@ -39,6 +44,7 @@ import './publish-flow.css'
 
 const DETAILS_VISIBILITY_ICON = {
   public: Globe02Icon,
+  link: Link01Icon,
   private: SquareLock02Icon,
   unlisted: ViewOffSlashIcon,
 } as const satisfies Record<ListingVisibility, unknown>
@@ -91,6 +97,7 @@ export function ListingDialogs({
         </SettingsDialogContent>
       </Dialog>
       <ConfirmDialog
+        surface="publish"
         open={dialog?.kind === 'delete'}
         onOpenChange={close}
         title={t('published.dialogs.delete.title', { name: listing?.name ?? '' })}
@@ -107,6 +114,7 @@ export function ListingDialogs({
         }}
       />
       <ConfirmDialog
+        surface="publish"
         open={dialog?.kind === 'withdraw'}
         onOpenChange={close}
         title={t('published.dialogs.withdraw.title', {
@@ -258,6 +266,7 @@ function DetailsForm({ listing, onDone }: { listing: MineListing; onDone: () => 
   }
   const options: { value: ListingVisibility; label: string }[] = [
     { value: 'public', label: t('published.visibility.public') },
+    { value: 'link', label: t('published.visibility.link') },
     { value: 'private', label: t('published.visibility.private') },
     ...(listing.visibility === 'unlisted'
       ? [{ value: 'unlisted' as const, label: t('published.visibility.unlisted') }]

@@ -150,7 +150,7 @@ function OpenView({
           back={view.depth > 1 ? view.back : undefined}
         />
       </div>
-      <AlertDialog open={asking} onOpenChange={setAsking}>
+      <AlertDialog protected surface="confirm" open={asking} onOpenChange={setAsking}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

@@ -6,6 +6,7 @@ import {
   Alert02Icon,
   AlertCircleIcon,
   ArrowDown01Icon,
+  ArrowRight01Icon,
   Cancel01Icon,
   Download04Icon,
   RefreshIcon,
@@ -13,8 +14,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, AgentTask, ProgramMethod, VersionMoveReason } from '@shared/agent-host'
-import { updateOffer } from '@shared/agent-update-offer'
-import { fleetHarnessKey, resolveHarnessListUpdateAction } from '@shared/fleet-harness-updates'
+import {
+  fleetHarnessKey,
+  fleetHarnessRowId,
+  resolveHarnessListUpdateAction,
+} from '@shared/fleet-harness-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import type { HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -63,7 +67,7 @@ import {
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
-import { requestFleetHarnessUpdates } from '@renderer/features/updates/harness-updates'
+import { openFleetUpdatesSettings } from './host-sections'
 import {
   ConfigFrame,
   DismissButton,
@@ -111,44 +115,50 @@ import { environmentText } from './environment-text'
 import { entryText } from './model'
 import { useApply } from './use-apply'
 
-/** A check the user started counts as just done for this long, then it reads as "checked ago". */
-const JUST_CHECKED_MS = 60_000
-
 type SettingsT = ReturnType<typeof useTranslation<'settings'>>['t']
-
-/**
- * Checks every harness for updates. The store records a failure as `updateCheck.error`, so reject
- * as well, which keeps a failed check from showing the icon's check.
- */
-async function checkForUpdates(agents: AgentsStoreHook): Promise<void> {
-  await agents.getState().checkUpdates()
-  const error = agents.getState().updateCheck.error
-  if (error) throw new Error(error)
-}
-
-function startUpdate(agents: AgentsStoreHook, harness: HarnessId): void {
-  void agents.getState().update(harness)
-}
-
-function startCliUpdate(agents: AgentsStoreHook, harness: HarnessId): void {
-  void agents.getState().updateCli(harness)
-}
 
 function cancelTask(agents: AgentsStoreHook, harness: HarnessId): void {
   void agents.getState().cancelTask(harness)
 }
 
-/** Runs a failed task again, by the route it took; an update with a route is the program's own. */
-function retryTask(
+/** Runs a failed install task again, by the route it took. */
+function retryInstallTask(
   agents: AgentsStoreHook,
   settings: SettingsHook,
   harness: HarnessId,
   task: AgentTask,
 ): void {
-  if (task.kind === 'update') {
-    if (task.method) startCliUpdate(agents, harness)
-    else startUpdate(agents, harness)
-  } else void startInstall(agents, settings, harness, installRoute(task))
+  void startInstall(agents, settings, harness, installRoute(task))
+}
+
+/** Quiet link pointing to Settings › Updates focused on a specific host's harness program. */
+function HarnessUpdateAvailableLink({
+  hostId,
+  agentId,
+  version,
+}: {
+  hostId: string | null
+  agentId: AgentStatus['id']
+  version: string | null | undefined
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <button
+      type="button"
+      className="k-host-update-link"
+      onClick={(event) => {
+        event.stopPropagation()
+        openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, agentId) })
+      }}
+    >
+      <span>
+        {version
+          ? t('harnesses.updateAvailable', { version })
+          : t('harnesses.updateAvailableGeneric')}
+      </span>
+      <Icon icon={ArrowRight01Icon} size={12} />
+    </button>
+  )
 }
 
 function methodName(t: SettingsT, method: ProgramMethod): string {
@@ -214,16 +224,30 @@ function HarnessState({ status }: { status: AgentStatus }) {
   }
   if (task?.state === 'failed') {
     const updating = task.kind === 'update'
-    return (
+    return updating ? (
+      <button
+        type="button"
+        data-tone="attention"
+        className="k-host-update-link"
+        title={task.error ?? undefined}
+        onClick={(event) => {
+          event.stopPropagation()
+          openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, status.id) })
+        }}
+      >
+        <span>{t('agents.update.failed')}</span>
+        <Icon icon={ArrowRight01Icon} size={12} />
+      </button>
+    ) : (
       <span className="ui-ss-badge k-badge-error">
         <button
           type="button"
           title={task.error ?? undefined}
-          onClick={() => retryTask(useAgentsStore, useSettingsStore, harness, task)}
+          onClick={() => retryInstallTask(useAgentsStore, useSettingsStore, harness, task)}
           className="k-badge-action"
         >
           <Icon icon={RefreshIcon} size={12} />
-          {t(updating ? 'agents.update.failed' : 'agents.install.failed')}
+          {t('agents.install.failed')}
         </button>
         <PillClose
           label={t('agents.task.dismiss')}
@@ -263,24 +287,7 @@ function HarnessState({ status }: { status: AgentStatus }) {
   const cliUpdate = status.cli?.update
   const version = cliUpdate?.version ?? status.update?.cliVersion ?? status.update?.adapterVersion
   if (updateAction) {
-    return (
-      <>
-        {version && <Pill tone="attention">{t('harnesses.versionOut', { version })}</Pill>}
-        <SetButton
-          variant="primary"
-          title={cliUpdate?.command}
-          // Self-installed CLIs confirm their exact update command via the fleet update flow;
-          // Kettu's own package updates directly here.
-          onClick={() =>
-            updateAction.kind === 'cli'
-              ? void requestFleetHarnessUpdates([updateAction.target])
-              : startUpdate(useAgentsStore, updateAction.harnessId)
-          }
-        >
-          {t('agents.update.button')}
-        </SetButton>
-      </>
-    )
+    return <HarnessUpdateAvailableLink hostId={hostId} agentId={status.id} version={version} />
   }
   if (updated) return <StateDot label={t('agents.update.done')} />
   // A harness on the machine gets the fix for why it cannot run; one still to install keeps the
@@ -314,9 +321,11 @@ function HarnessState({ status }: { status: AgentStatus }) {
   }
   if (status.cli?.newerVersion) {
     return (
-      <Pill tone="attention">
-        {t('harnesses.versionOut', { version: status.cli.newerVersion })}
-      </Pill>
+      <HarnessUpdateAvailableLink
+        hostId={hostId}
+        agentId={status.id}
+        version={status.cli.newerVersion}
+      />
     )
   }
   return showsCurrent(status) ? <StateDot label={t('agents.update.upToDate')} /> : null
@@ -396,83 +405,6 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
     >
       {summary && <ItemLine>{summary}</ItemLine>}
     </ItemRow>
-  )
-}
-
-/** The harnesses with an update on offer that none is already running or waiting for. */
-function useUpdatableTargets(harnesses: AgentStatus[]) {
-  const { hostId } = useHostScope()
-  const activeKeys = useUpdatesStore(
-    useShallow((s) => [
-      ...s.fleetHarnessInstalling,
-      ...s.fleetHarnessQueued,
-      ...s.fleetHarnessWaiting,
-    ]),
-  )
-  return harnesses
-    .filter(
-      (h) =>
-        updateOffer(h) !== null &&
-        h.task?.state !== 'running' &&
-        !activeKeys.includes(fleetHarnessKey(hostId, h.id)),
-    )
-    .map((h) => ({ hostId, agentId: h.id }))
-}
-
-/** The Installed group's own actions: update all outdated harnesses, check for updates, and timestamp. */
-export function HarnessGroupActions() {
-  const { useAgentsStore } = useHostScope()
-  const { t } = useTranslation('settings')
-  const check = useAgentsStore((s) => s.updateCheck)
-  const harnesses = useAgentsStore(useShallow((s) => harnessStatuses(s.order, s.byId)))
-  const updatableTargets = useUpdatableTargets(harnesses)
-  const refresh = useRefresh({ busy: check.running })
-  const now = useNow()
-  const checkable = harnesses.some(
-    (h) =>
-      !programUnchecked(h) &&
-      (!!h.package || !!h.release?.registry || h.updateCheckedAt !== null || !!h.cli),
-  )
-  const lastAt = Math.max(0, ...harnesses.map((h) => h.updateCheckedAt ?? 0)) || null
-  const pending = harnesses.filter((h) => h.update || h.cli?.update || h.cli?.newerVersion).length
-  const meta: ReactNode =
-    refresh.phase === 'turning' ? null : check.error ? (
-      <span className="k-error" title={check.error}>
-        {t('agents.update.checkFailed')}
-      </span>
-    ) : check.finishedAt && now - check.finishedAt < JUST_CHECKED_MS ? (
-      pending > 0 ? (
-        t('agents.update.justChecked', { count: pending })
-      ) : (
-        t('agents.update.allCurrent')
-      )
-    ) : lastAt ? (
-      pending > 0 ? (
-        t('agents.update.checkedAgoUpdates', { ago: mediumAgo(lastAt, now), count: pending })
-      ) : (
-        t('agents.update.checkedAgo', { ago: mediumAgo(lastAt, now) })
-      )
-    ) : null
-  return (
-    <>
-      {meta && <span className="k-muted k-head-meta">{meta}</span>}
-      {updatableTargets.length > 0 && (
-        <SetButton
-          variant="primary"
-          onClick={() => void requestFleetHarnessUpdates(updatableTargets)}
-        >
-          {t('agents.update.updateAll', { count: updatableTargets.length })}
-        </SetButton>
-      )}
-      {checkable && (
-        <SetButton
-          loading={refresh.phase === 'turning'}
-          onClick={() => void refresh.run(() => checkForUpdates(useAgentsStore)).catch(() => {})}
-        >
-          {t('agents.update.check')}
-        </SetButton>
-      )}
-    </>
   )
 }
 
@@ -759,7 +691,7 @@ function UninstallRow({ status }: { status: AgentStatus }) {
           {t('harnesses.uninstall.button')}
         </DangerButton>
       </RowFrame>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -820,12 +752,10 @@ function VersionGroup({ status }: { status: AgentStatus }) {
   )
 }
 
-/** The harness's version and updates, with its check. */
+/** The harness's version as status only, with a link to Updates when a newer version is available. */
 function VersionRow({ status }: { status: AgentStatus }) {
-  const { useAgentsStore } = useHostScope()
+  const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
-  const check = useAgentsStore((s) => s.updateCheck)
-  const refresh = useRefresh({ busy: check.running })
   const now = useNow()
   const version = harnessVersion(status)
   const checkedAt = status.updateCheckedAt
@@ -834,14 +764,16 @@ function VersionRow({ status }: { status: AgentStatus }) {
     (!!status.package || !!status.cli || !!status.release?.registry || checkedAt !== null)
   const updating = status.task?.kind === 'update' && status.task.state === 'running'
   const next =
-    status.cli?.update?.version ?? status.cli?.newerVersion ?? status.update?.cliVersion ?? null
+    status.cli?.update?.version ??
+    status.cli?.newerVersion ??
+    status.update?.cliVersion ??
+    status.update?.adapterVersion ??
+    null
   // A stale check does not make a missing program current, so it gets no green dot.
   const current = !next && !status.update && showsCurrent(status)
   const stated = !!next || !!status.update || current
   const line: ReactNode = !checks ? (
     t('agents.ownInstaller')
-  ) : refresh.phase === 'turning' ? (
-    t('agents.update.checking')
   ) : updating ? (
     t('agents.update.updating')
   ) : (
@@ -894,14 +826,8 @@ function VersionRow({ status }: { status: AgentStatus }) {
         />
       }
     >
-      {checks && (
-        <SetButton
-          loading={refresh.phase === 'turning'}
-          disabled={updating}
-          onClick={() => void refresh.run(() => checkForUpdates(useAgentsStore)).catch(() => {})}
-        >
-          {t('agents.update.check')}
-        </SetButton>
+      {(next || status.update) && !updating && (
+        <HarnessUpdateAvailableLink hostId={hostId} agentId={status.id} version={next} />
       )}
     </RowFrame>
   )
@@ -929,7 +855,7 @@ const SWITCH_BACK_LINE = {
  * by hand.
  */
 function AutomaticUpdatesRow({ status }: { status: AgentStatus }) {
-  const { useAgentsStore } = useHostScope()
+  const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
   const now = useNow()
   const [apply, error] = useApply()
@@ -970,9 +896,7 @@ function AutomaticUpdatesRow({ status }: { status: AgentStatus }) {
     >
       <ControlError error={error} />
       {unchecked && !busy && (
-        <SetButton onClick={() => startUpdate(useAgentsStore, status.harnessId)}>
-          {t('harnesses.updateTo', { version: unchecked })}
-        </SetButton>
+        <HarnessUpdateAvailableLink hostId={hostId} agentId={status.id} version={unchecked} />
       )}
       <SettingSwitch
         label={t('harnesses.autoUpdate.name')}
@@ -1007,7 +931,7 @@ function FailedVersionNotice({ status }: { status: AgentStatus }) {
  * the update that does when there is one. Kettu never installs a chosen version of it.
  */
 function VersionWarningNotice({ status }: { status: AgentStatus }) {
-  const { useAgentsStore } = useHostScope()
+  const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
   const warning = status.versionWarning
   if (!warning) return null
@@ -1028,12 +952,11 @@ function VersionWarningNotice({ status }: { status: AgentStatus }) {
       }
       action={
         update && !busy ? (
-          <SetButton
-            variant="primary"
-            onClick={() => startCliUpdate(useAgentsStore, status.harnessId)}
-          >
-            {t('harnesses.updateTo', { version: update.version })}
-          </SetButton>
+          <HarnessUpdateAvailableLink
+            hostId={hostId}
+            agentId={status.id}
+            version={update.version}
+          />
         ) : undefined
       }
       more={update ? <CommandLine command={update.command} /> : undefined}
@@ -1052,7 +975,7 @@ function VersionWarningNotice({ status }: { status: AgentStatus }) {
 
 /** An update on offer, under way, failed or just done, in one notice under the page's title. */
 function TaskNotice({ status, installed }: { status: AgentStatus; installed: boolean }) {
-  const { useAgentsStore } = useHostScope()
+  const { hostId, useAgentsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common', 'agents'])
   const updated = useAgentsStore((s) => s.updated[status.id])
   const taskError = useAgentsStore((s) => s.taskErrors[status.id])
@@ -1117,9 +1040,11 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
             : t('agents.update.noticeTitle', { name, version: cliUpdate.version })
         }
         action={
-          <SetButton variant="primary" onClick={() => startCliUpdate(useAgentsStore, harness)}>
-            {t('harnesses.updateTo', { version: cliUpdate.version })}
-          </SetButton>
+          <HarnessUpdateAvailableLink
+            hostId={hostId}
+            agentId={status.id}
+            version={cliUpdate.version}
+          />
         }
         more={<CommandLine command={cliUpdate.command} />}
       >
@@ -1171,11 +1096,7 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
               : 'harnesses.switchBack.titleKettu',
           { name: moving?.name ?? name, current },
         )}
-        action={
-          <SetButton variant="primary" onClick={() => startUpdate(useAgentsStore, harness)}>
-            {t('harnesses.switchBack.button', { version: to })}
-          </SetButton>
-        }
+        action={<HarnessUpdateAvailableLink hostId={hostId} agentId={status.id} version={to} />}
       >
         {t(reason === 'registry' ? 'harnesses.switchBack.body' : 'harnesses.switchBack.bodyKettu', {
           name,
@@ -1203,9 +1124,11 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
               : t('agents.update.noticeTitleAdapter', { name })
         }
         action={
-          <SetButton variant="primary" onClick={() => startUpdate(useAgentsStore, harness)}>
-            {t('agents.update.button')}
-          </SetButton>
+          <HarnessUpdateAvailableLink
+            hostId={hostId}
+            agentId={status.id}
+            version={cli ?? status.update.adapterVersion}
+          />
         }
       >
         {adapter
@@ -1241,9 +1164,9 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
   return null
 }
 
-/** A failed install or update: why, its log, and retry, copy or dismiss. */
+/** A failed install or update: why, its log, and retry (install) or open Updates (update). */
 function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTask }) {
-  const { useAgentsStore, useSettingsStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const updating = task.kind === 'update'
   return (
@@ -1255,12 +1178,24 @@ function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTa
         <>
           <TaskLog task={task} />
           <span className="k-end k-wrap">
-            <SetButton
-              icon={<Icon icon={RefreshIcon} size={14} />}
-              onClick={() => retryTask(useAgentsStore, useSettingsStore, status.harnessId, task)}
-            >
-              {t('common:actions.retry')}
-            </SetButton>
+            {updating ? (
+              <SetButton
+                onClick={() =>
+                  openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, status.id) })
+                }
+              >
+                {t('hosts.goToUpdates')}
+              </SetButton>
+            ) : (
+              <SetButton
+                icon={<Icon icon={RefreshIcon} size={14} />}
+                onClick={() =>
+                  retryInstallTask(useAgentsStore, useSettingsStore, status.harnessId, task)
+                }
+              >
+                {t('common:actions.retry')}
+              </SetButton>
+            )}
             <LogCopyButton task={task} />
           </span>
         </>
@@ -1511,7 +1446,7 @@ function ProgramGroup({ status }: { status: AgentStatus }) {
 
 /** Kettu's own package for the harness: Claude Code's SDK or an ACP adapter, and its updates. */
 function PackageGroup({ status }: { status: AgentStatus }) {
-  const { useAgentsStore } = useHostScope()
+  const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
   const pkg = status.package
   if (!pkg) return null
@@ -1539,14 +1474,11 @@ function PackageGroup({ status }: { status: AgentStatus }) {
           }
         >
           {status.update && (
-            <SetButton
-              variant="primary"
-              onClick={() => startUpdate(useAgentsStore, status.harnessId)}
-            >
-              {t(status.automatic?.back ? 'harnesses.switchBack.button' : 'harnesses.updateTo', {
-                version: status.update.adapterVersion,
-              })}
-            </SetButton>
+            <HarnessUpdateAvailableLink
+              hostId={hostId}
+              agentId={status.id}
+              version={status.update.adapterVersion}
+            />
           )}
         </RowFrame>
         {pkg.isSdk && status.automatic && <AutomaticUpdatesRow status={status} />}

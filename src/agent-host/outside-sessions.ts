@@ -394,7 +394,9 @@ export function claudeOutside(deps: {
       if (file) piFound.delete(key)
       const env = deps.piEnv ? await deps.piEnv(agentId) : await deps.env()
       const folders = await piFolders(env, deps.platform, deps.home, configDir)
-      file = (await findPiSessionFile(folders, projectPath, acpSessionId)) ?? undefined
+      file =
+        (await findPiSessionFile(folders, projectPath, acpSessionId, null, deps.platform)) ??
+        undefined
       if (!file) return null
       piFound.delete(key)
       piFound.set(key, file)

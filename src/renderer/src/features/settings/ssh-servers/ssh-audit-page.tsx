@@ -10,15 +10,17 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { SshAuditAction, SshAuditRecord } from '@shared/ssh-vault'
+import { sshServerDisplayName, type SshAuditAction, type SshAuditRecord } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { settingsBack } from '@renderer/stores/view'
 import { SetButton } from '../controls'
 import { SshSelect, type SshSelectOption } from './ssh-select'
+import { takePendingAuditQuery } from './ssh-audit-query'
 
 const ACTION_FILTERS: readonly ('all' | SshAuditAction)[] = [
   'all',
@@ -47,10 +49,19 @@ function formatTime(ts: number): string {
 
 export function SshAuditPage() {
   const { t } = useTranslation('settings')
-  const { api } = useHostScope()
+  const scope = useHostScope()
+  const { api } = scope
+  const { snapshot } = useHostSshState(scope.hostId)
+  // The log records aliases; it shows each server's current name.
+  const nameOf = useMemo(() => {
+    const byAlias = new Map(
+      (snapshot?.servers ?? []).map((s) => [s.alias.toLowerCase(), sshServerDisplayName(s)]),
+    )
+    return (alias: string) => byAlias.get(alias.toLowerCase()) ?? alias
+  }, [snapshot])
 
   const [action, setAction] = useState<'all' | SshAuditAction>('all')
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(takePendingAuditQuery)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [records, setRecords] = useState<SshAuditRecord[]>([])
   const [settledKey, setSettledKey] = useState<string | null>(null)
@@ -120,7 +131,7 @@ export function SshAuditPage() {
       <div>
         <button type="button" onClick={() => settingsBack()} className="k-back">
           <Icon icon={ArrowLeft01Icon} size={14} />
-          {t('sections.devtools')}
+          {t('sections.ssh-servers')}
         </button>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -211,7 +222,7 @@ export function SshAuditPage() {
                     {t(`sshServers.audit.actions.${rec.action}`)}
                   </span>
                   <span className="font-mono text-[12px] font-medium text-foreground">
-                    {rec.servers.join(', ')}
+                    {rec.servers.map(nameOf).join(', ')}
                   </span>
                   {rec.tier === 'production' && (
                     <span className="rounded bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold text-(--danger)">

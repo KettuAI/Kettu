@@ -9,6 +9,7 @@ import {
   folderName,
   listSessionFiles,
   piFolders,
+  piSessionDir,
   piSessionsDir,
   piSessionsLocation,
   type PiFolders,
@@ -159,5 +160,172 @@ describe('listing the sessions of a folder', () => {
       },
     ])
     expect(await listSessionFiles(at, '/work/none')).toEqual([])
+  })
+
+  it('matches Windows drive-letter case, path casing, slashes, trailing slashes, and extended prefixes', async () => {
+    const at = await folders()
+    const lowerBucket = path.join(
+      at.sessions,
+      folderName('e:\\OneDrive\\AI_Learn_Projects\\langgraph'),
+    )
+    const prompt = (text: string, timestamp: string) => ({
+      type: 'message',
+      id: 'u',
+      parentId: null,
+      timestamp,
+      message: { role: 'user', content: [{ type: 'text', text }] },
+    })
+
+    await write(lowerBucket, 'a_lower-drive.jsonl', [
+      header('lower-drive', 'e:\\OneDrive\\AI_Learn_Projects\\langgraph'),
+      prompt('Lowercase drive header', '2026-12-20T10:00:00.000Z'),
+    ])
+    await write(lowerBucket, 'b_forward-slash.jsonl', [
+      header('forward-slash', 'e:/OneDrive/AI_Learn_Projects/langgraph/'),
+      prompt('Forward slashes with trailing slash', '2026-12-20T11:00:00.000Z'),
+    ])
+    await write(lowerBucket, 'c_mixed-case.jsonl', [
+      header('mixed-case', 'E:\\onedrive\\ai_learn_projects\\langgraph\\'),
+      prompt('Mixed segment casing', '2026-12-20T12:00:00.000Z'),
+    ])
+    await write(at.sessions, 'd_extended-flat.jsonl', [
+      header('extended-flat', '\\\\?\\E:\\OneDrive\\AI_Learn_Projects\\langgraph'),
+      prompt('Extended-length prefix in flat dir', '2026-12-20T13:00:00.000Z'),
+    ])
+    // Different drive and sibling folder must stay excluded.
+    await write(lowerBucket, 'e_other-drive.jsonl', [
+      header('other-drive', 'D:\\OneDrive\\AI_Learn_Projects\\langgraph'),
+      prompt('Wrong drive', '2026-12-20T14:00:00.000Z'),
+    ])
+    await write(at.sessions, 'f_other-folder.jsonl', [
+      header('other-folder', 'E:\\OneDrive\\AI_Learn_Projects\\other'),
+      prompt('Wrong folder', '2026-12-20T15:00:00.000Z'),
+    ])
+
+    const expectedIds = ['extended-flat', 'mixed-case', 'forward-slash', 'lower-drive']
+
+    const upperTarget = await listSessionFiles(
+      at,
+      'E:\\OneDrive\\AI_Learn_Projects\\langgraph',
+      null,
+      'win32',
+    )
+    expect(upperTarget.map((session) => session.sessionId)).toEqual(expectedIds)
+
+    const forwardTrailingTarget = await listSessionFiles(
+      at,
+      'E:/OneDrive/AI_Learn_Projects/langgraph/',
+      null,
+      'win32',
+    )
+    expect(forwardTrailingTarget.map((session) => session.sessionId)).toEqual(expectedIds)
+
+    const lowerTrailingTarget = await listSessionFiles(
+      at,
+      'e:\\OneDrive\\AI_Learn_Projects\\langgraph\\',
+      null,
+      'win32',
+    )
+    expect(lowerTrailingTarget.map((session) => session.sessionId)).toEqual(expectedIds)
+
+    const extendedTarget = await listSessionFiles(
+      at,
+      '\\\\?\\E:\\OneDrive\\AI_Learn_Projects\\langgraph',
+      null,
+      'win32',
+    )
+    expect(extendedTarget.map((session) => session.sessionId)).toEqual(expectedIds)
+  })
+
+  it('finds Windows sessions across drive-letter casing, slashes, and trailing slashes', async () => {
+    const at = await folders()
+    const lowerBucket = path.join(
+      at.sessions,
+      folderName('e:\\OneDrive\\AI_Learn_Projects\\langgraph'),
+    )
+    const otherBucket = path.join(at.sessions, folderName('C:\\other\\project'))
+    const file = await write(lowerBucket, '2026-12-20T10-00-00-000Z_win-1.jsonl', [
+      header('win-1', 'e:\\OneDrive\\AI_Learn_Projects\\langgraph'),
+    ])
+    // Even if another folder holds a copy of the same id, the case-matched bucket wins first.
+    await write(otherBucket, '2026-12-19T10-00-00-000Z_win-1.jsonl', [
+      header('win-1', 'C:\\other\\project'),
+    ])
+
+    expect(
+      await findSessionFile(
+        at,
+        'E:\\OneDrive\\AI_Learn_Projects\\langgraph',
+        'win-1',
+        null,
+        'win32',
+      ),
+    ).toBe(file)
+    expect(
+      await findSessionFile(at, 'E:/OneDrive/AI_Learn_Projects/langgraph/', 'win-1', null, 'win32'),
+    ).toBe(file)
+  })
+
+  it('normalizes Windows separators and trailing slashes in piSessionDir', async () => {
+    const env = { USERPROFILE: 'C:\\Users\\alice' }
+    expect(await piSessionDir(env, 'win32', 'E:/OneDrive/AI_Learn_Projects/langgraph/')).toBe(
+      'C:\\Users\\alice\\.pi\\agent\\sessions\\--E--OneDrive-AI_Learn_Projects-langgraph--',
+    )
+    expect(
+      await piSessionDir(env, 'win32', '\\\\?\\e:\\OneDrive\\AI_Learn_Projects\\langgraph\\'),
+    ).toBe('C:\\Users\\alice\\.pi\\agent\\sessions\\--e--OneDrive-AI_Learn_Projects-langgraph--')
+
+    const { root } = await folders()
+    const agent = path.join(root, 'agent')
+    const posixEnv = { HOME: root, PI_CODING_AGENT_DIR: agent }
+    expect(await piSessionDir(posixEnv, 'linux', '/work/app/')).toBe(
+      path.posix.join(agent, 'sessions', '--work-app--'),
+    )
+    expect(await piSessionDir(posixEnv, 'linux', '/work/App')).toBe(
+      path.posix.join(agent, 'sessions', '--work-App--'),
+    )
+  })
+
+  it('keeps POSIX cwd comparison case-sensitive while normalizing trailing slashes', async () => {
+    const at = await folders()
+    const own = path.join(at.sessions, folderName('/work/app'))
+    const prompt = (text: string, timestamp: string) => ({
+      type: 'message',
+      id: 'u',
+      parentId: null,
+      timestamp,
+      message: { role: 'user', content: [{ type: 'text', text }] },
+    })
+
+    await write(own, 'a_exact.jsonl', [
+      header('exact', '/work/app'),
+      prompt('Exact path', '2026-12-20T10:00:00.000Z'),
+    ])
+    await write(own, 'b_trailing.jsonl', [
+      header('trailing', '/work/app/'),
+      prompt('Trailing slash', '2026-12-20T11:00:00.000Z'),
+    ])
+    await write(own, 'c_upper.jsonl', [
+      header('upper', '/work/App'),
+      prompt('Different case', '2026-12-20T12:00:00.000Z'),
+    ])
+    await write(at.sessions, 'd_flat-upper.jsonl', [
+      header('flat-upper', '/work/App'),
+      prompt('Different case in flat dir', '2026-12-20T13:00:00.000Z'),
+    ])
+
+    for (const platform of ['linux', 'darwin'] as const) {
+      const listed = await listSessionFiles(at, '/work/app', null, platform)
+      expect(listed.map((session) => session.sessionId)).toEqual(['trailing', 'exact'])
+
+      const listedWithTrailing = await listSessionFiles(at, '/work/app/', null, platform)
+      expect(listedWithTrailing.map((session) => session.sessionId)).toEqual(['trailing', 'exact'])
+
+      const listedUpper = await listSessionFiles(at, '/work/App', null, platform)
+      const upperIds = listedUpper.map((session) => session.sessionId)
+      expect(upperIds).toContain('flat-upper')
+      expect(upperIds).not.toContain('exact')
+      expect(upperIds).not.toContain('trailing')
+    }
   })
 })

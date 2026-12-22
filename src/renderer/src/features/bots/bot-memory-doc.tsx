@@ -1042,7 +1042,7 @@ export function BotMemoryDocPage({
       </div>
 
       {canDelete && (
-        <AlertDialog open={removing} onOpenChange={setRemoving}>
+        <AlertDialog protected surface="confirm" open={removing} onOpenChange={setRemoving}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>

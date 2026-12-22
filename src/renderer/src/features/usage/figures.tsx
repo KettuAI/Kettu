@@ -159,7 +159,11 @@ export function FigureCards({
   const average = perPeriod(facts.tokens)
   const requestAverage = perPeriod(requests)
   return (
-    <section className="k-u-card k-u-figs k-u-span-12" aria-label={t('figures.label')}>
+    <section
+      data-kettu-slot="usage-chart"
+      className="k-u-card k-u-figs k-u-span-12"
+      aria-label={t('figures.label')}
+    >
       <Figure
         icon={Activity01Icon}
         label={t('figures.tokens')}

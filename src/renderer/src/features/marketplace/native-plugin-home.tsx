@@ -56,12 +56,14 @@ import type { MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { backLabelForTab } from './item-page-model'
 import { PublisherField } from './market-card'
-import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
+import { useChosenComputerFacts } from './multi-host'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useNativePlugin, useNativePluginsStore } from './native-plugin-hooks'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { PluginSide } from './plugin-ui'
 import { KindTag } from './rows'
+import { nativeReady } from './native-install'
+import { NativeInstallDialog } from './native-install-dialog'
 import { NativePluginIcon } from './native-plugin-icon'
 import './native-plugin-home.css'
 
@@ -499,7 +501,6 @@ export function NativePluginHome({
 }: NativePluginHomeProps) {
   const { t } = useTranslation('marketplace')
   const locale = currentLocale()
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const chosen = useChosenComputerFacts()
   const { plugin, loading, error } = useNativePlugin(id)
   const [busy, setBusy] = useState<
@@ -515,6 +516,7 @@ export function NativePluginHome({
   >(null)
   const [confirmUninstall, setConfirmUninstall] = useState(false)
   const [sessionGuardOpen, setSessionGuardOpen] = useState(false)
+  const [askingInstall, setAskingInstall] = useState(false)
   const resolvedBackLabel = backLabel ?? backLabelForTab(tab, t)
 
   if (!plugin) {
@@ -566,17 +568,7 @@ export function NativePluginHome({
     setBusy('install')
     try {
       await window.kettu.nativePlugins.install(plugin.id)
-      const undoAction = {
-        label: t('redesign.toast.undo'),
-        onClick: () => void window.kettu.nativePlugins.uninstall(plugin.id).catch(() => {}),
-      }
-      toast(
-        hasMultipleComputers
-          ? t('multiHost.toast.pluginInstalledOn', { name: title, host: chosen.name })
-          : t('nativePlugins.toast.installed', { name: title }),
-        undoAction,
-        { tone: 'success' },
-      )
+      nativeReady(plugin, chosen.name)
     } catch (err) {
       toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
@@ -925,7 +917,7 @@ export function NativePluginHome({
                   <Icon icon={Download04Icon} size={14} />
                 )
               }
-              onClick={() => void handleInstall()}
+              onClick={() => setAskingInstall(true)}
             >
               {installing
                 ? installProgress?.stage === 'verifying'
@@ -1023,6 +1015,8 @@ export function NativePluginHome({
           </Button>
         </div>
       )}
+
+      <PluginSide rows={sideRows} />
 
       <div className="k-mkt-body">
         <div className="k-mkt-body__main kettu-sd k-plug-home">
@@ -1141,9 +1135,18 @@ export function NativePluginHome({
             confirm={t('nativePlugins.remove.confirm')}
             action={handleUninstall}
           />
+          {askingInstall && (
+            <NativeInstallDialog
+              plugin={plugin}
+              host={chosen.name}
+              onCancel={() => setAskingInstall(false)}
+              onInstall={() => {
+                setAskingInstall(false)
+                void handleInstall()
+              }}
+            />
+          )}
         </div>
-
-        <PluginSide rows={sideRows} />
       </div>
     </ListingFrame>
   )

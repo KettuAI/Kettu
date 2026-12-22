@@ -233,11 +233,11 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
 
   if (!task) {
     return listLoaded ? (
-      <div className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
+      <div data-kettu-region="task" className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
         <Missing />
       </div>
     ) : (
-      <div className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
+      <div data-kettu-region="task" className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
         <TopBar>
           <Skeleton className="h-4 w-48" />
         </TopBar>
@@ -339,7 +339,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   // overlays, and width breakpoint transitions so local UI state (cursor, scroll, flowchart
   // viewport, and composer focus) never resets.
   return (
-    <div className="relative flex h-full min-h-0 flex-1">
+    <div data-kettu-region="task" className="relative flex h-full min-h-0 flex-1">
       <ResizablePanelGroup
         orientation="horizontal"
         defaultLayout={defaultLayout}

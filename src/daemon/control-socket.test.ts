@@ -1,7 +1,9 @@
 // Unit tests for POSIX daemon control socket locking, stale-lock recovery, and ownership-checked release.
 
 import {
+  link,
   lstat,
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -11,6 +13,7 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -130,6 +133,22 @@ function serveReal(pid: number, dir: string): (bindPath: string) => Promise<Cont
   return (bindPath) => serveControl(bindPath, handlers, () => {})
 }
 
+async function createStaleUnixSocket(socketPath: string): Promise<void> {
+  const stagedPath = `${socketPath}.stale-seed`
+  const server = createServer()
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(stagedPath, () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+  await link(stagedPath, socketPath)
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+  await rm(stagedPath, { force: true })
+  expect((await lstat(socketPath)).isSocket()).toBe(true)
+}
+
 describe('claimControlSocket (POSIX)', () => {
   it('holds an exclusive 0600 lock until release completes and cleans up idempotently', async () => {
     const dir = await makeTempDir()
@@ -196,8 +215,8 @@ describe('claimControlSocket (POSIX)', () => {
     const dir = await makeTempDir()
     const socketPath = path.join(dir, 'control.sock')
 
-    // Leave behind a stale socket file as if a previous daemon died without cleanup.
-    await writeFile(socketPath, 'stale-socket-entry', 'utf8')
+    // Leave behind a real stale Unix socket as if a previous daemon died without cleanup.
+    await createStaleUnixSocket(socketPath)
 
     let servedCount = 0
     const attempts = Array.from({ length: 5 }, (_, index) =>
@@ -338,7 +357,7 @@ describe('claimControlSocket (POSIX)', () => {
       `${JSON.stringify({ pid: 999999, owner: 'crashed-daemon', createdAt: Date.now() - 60_000 })}\n`,
       { mode: 0o600 },
     )
-    await writeFile(socketPath, 'stale', 'utf8')
+    await createStaleUnixSocket(socketPath)
 
     const claimed = await claimControlSocket(socketPath, serveReal(process.pid, dir), {
       isPidAlive: (pid) => pid !== 999999,
@@ -563,6 +582,87 @@ describe('claimControlSocket (POSIX)', () => {
     )
 
     expect(await readFile(targetPath, 'utf8')).toBe('keep-me')
+  })
+
+  it('replaces a stray regular file at socketPath and treats ENOTSOCK as not running', async () => {
+    const dir = await makeTempDir()
+    const socketPath = path.join(dir, 'control.sock')
+
+    await writeFile(socketPath, 'stray-regular-file', 'utf8')
+    await expect(callControl(socketPath, 'status', undefined, 500)).rejects.toBeInstanceOf(
+      NotRunning,
+    )
+
+    const claimed = await claimControlSocket(socketPath, serveReal(process.pid, dir))
+    cleanup.push({ claimed })
+
+    expect((await lstat(socketPath)).isSocket()).toBe(true)
+    const status = await callControl(socketPath, 'status', undefined, 2000)
+    expect(status.pid).toBe(process.pid)
+    await claimed.release()
+
+    // Also exercise raw ENOTSOCK directly so Linux CI verifies the macOS probe path.
+    await writeFile(socketPath, 'stray-regular-file-2', 'utf8')
+    const claimedAfterEnotsock = await claimControlSocket(socketPath, serveReal(process.pid, dir), {
+      probeStatus: async () => {
+        throw Object.assign(new Error('connect ENOTSOCK'), { code: 'ENOTSOCK' })
+      },
+    })
+    cleanup.push({ claimed: claimedAfterEnotsock })
+    expect((await lstat(socketPath)).isSocket()).toBe(true)
+    expect((await callControl(socketPath, 'status', undefined, 2000)).pid).toBe(process.pid)
+  })
+
+  it('refuses symlinks, directories, and live non-daemon listeners at socketPath', async () => {
+    const dir = await makeTempDir()
+    const socketPath = path.join(dir, 'control.sock')
+    const lockPath = controlLockPath(socketPath)
+    const targetPath = path.join(dir, 'victim.txt')
+
+    // Case 1: symlink at socketPath is refused without following or deleting its target.
+    await writeFile(targetPath, 'keep-target', 'utf8')
+    await symlink(targetPath, socketPath)
+
+    await expect(claimControlSocket(socketPath, serveReal(process.pid, dir))).rejects.toThrow(
+      /symlinked control socket/,
+    )
+    expect((await lstat(socketPath)).isSymbolicLink()).toBe(true)
+    expect(await readFile(targetPath, 'utf8')).toBe('keep-target')
+    expect(await lstat(lockPath).catch(() => null)).toBeNull()
+    await rm(socketPath, { force: true })
+
+    // Case 2: directory at socketPath is refused cleanly without removing it.
+    await mkdir(socketPath)
+    await expect(claimControlSocket(socketPath, serveReal(process.pid, dir))).rejects.toThrow(
+      /non-socket control path/,
+    )
+    expect((await lstat(socketPath)).isDirectory()).toBe(true)
+    expect(await lstat(lockPath).catch(() => null)).toBeNull()
+    await rm(socketPath, { recursive: true, force: true })
+
+    // Case 3: live non-daemon Unix socket listener is treated as AlreadyRunning and left intact.
+    const foreignServer = createServer((socket) => socket.destroy())
+    await new Promise<void>((resolve, reject) => {
+      foreignServer.once('error', reject)
+      foreignServer.listen(socketPath, () => {
+        foreignServer.off('error', reject)
+        resolve()
+      })
+    })
+    cleanup.push({
+      server: {
+        close: () => new Promise<void>((resolve) => foreignServer.close(() => resolve())),
+      },
+    })
+    const foreignStat = await lstat(socketPath)
+
+    await expect(claimControlSocket(socketPath, serveReal(process.pid, dir))).rejects.toMatchObject(
+      { name: 'AlreadyRunning', pid: null },
+    )
+    const afterStat = await lstat(socketPath)
+    expect(afterStat.dev).toBe(foreignStat.dev)
+    expect(afterStat.ino).toBe(foreignStat.ino)
+    expect(await lstat(lockPath).catch(() => null)).toBeNull()
   })
 
   it('supports direct-bind fallback and Windows named pipe passthrough without lock files', async () => {

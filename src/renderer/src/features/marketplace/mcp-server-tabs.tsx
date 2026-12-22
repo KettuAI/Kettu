@@ -55,7 +55,7 @@ import { openSession } from '@renderer/stores/view'
 import { changeServer, goesTo, setServerAgents } from './actions'
 import { McpToolChangesBanner, McpToolChangesDialog } from './mcp-tool-changes'
 import { startVisiblePoll, useAgentName, useMcpToolChanges } from './hooks'
-import { McpSignIn } from './mcp-library'
+import { McpSignIn } from './mcp-sign-in'
 import { homeShort } from './model'
 
 const REFRESH_MS = 5_000

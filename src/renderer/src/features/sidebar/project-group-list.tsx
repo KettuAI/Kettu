@@ -26,7 +26,9 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   ArrowUp01Icon,
-  FolderMinusIcon,
+  FolderAddIcon,
+  FolderLibraryIcon,
+  FolderRemoveIcon,
   Layers01Icon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
@@ -36,7 +38,6 @@ import { useShallow } from 'zustand/react/shallow'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import type { HostSidebarEntry } from '@shared/project-sort'
 import { SORTABLE_DROP_SLOP_Y_PX } from '@shared/sidebar-sortable'
-import { findRoutineProject, selectProjectsRoutines } from '@shared/sidebar-project-routines'
 import {
   aggregateProjectGroupStatus,
   MAX_PROJECT_GROUP_NAME,
@@ -63,14 +64,13 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
-import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { addProjectFromDialog, newSession } from '@renderer/app/actions'
+import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { errorMessage, routineHost } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { errorMessage } from '@renderer/lib/host'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { ownedProjectFolders, useProjectsStore } from '@renderer/stores/projects'
-import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   groupSessionTree,
   projectGroupSummaries,
@@ -78,12 +78,13 @@ import {
 } from '@renderer/stores/sessions'
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
-import { useShowsHost } from '@renderer/stores/window-host'
 import { folderStatusCounts, folderStatusText } from './folder-status'
 import { dissolveGroupAndCleanup } from './project-group-actions'
 import { SessionIndicator } from './session-indicator'
+import { MenuWhat } from './sidebar-menu-parts'
 import { useIsGroupTabStop } from './tab-stop-store'
 import { useRenaming } from './use-renaming'
+import { RowHostName } from './row-host-name'
 
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const projectGroupSensors = [
@@ -784,6 +785,45 @@ function DraggableProjectSlot({
   )
 }
 
+/**
+ * Open project into a group: asks for a folder as Open project does (this computer's system
+ * dialog, another host's folder browser), files the project under `groupId` and opens it in a new
+ * session. `dialog` mounts where the opener lives.
+ */
+function useOpenProjectIntoGroup(
+  hostId: string | null,
+  groupId: string,
+): { open: () => void; dialog: ReactNode } {
+  // Null until the host's folders are first asked for, so the dialog mounts only then.
+  const [browsing, setBrowsing] = useState<boolean | null>(null)
+  const warn = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
+  const opened = async (path: string) => {
+    await useProjectsStore.getState().update(path, { groupId }).catch(warn)
+    newSession(path)
+  }
+  return {
+    open: () => {
+      if (hostId !== null) {
+        setBrowsing(true)
+        return
+      }
+      void addProjectFromDialog().then((path) => (path ? opened(path) : undefined), warn)
+    },
+    dialog:
+      hostId !== null && browsing !== null ? (
+        <HostFolderDialog
+          hostId={hostId}
+          open={browsing}
+          onOpenChange={setBrowsing}
+          onOpened={(path) => {
+            setBrowsing(false)
+            return opened(path)
+          }}
+        />
+      ) : null,
+  }
+}
+
 const ProjectGroupSection = memo(function ProjectGroupSection({
   hostId,
   group,
@@ -901,6 +941,12 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
   const handleDissolve = () => {
     void dissolveGroupAndCleanup(hostId, group)
   }
+  const openInto = useOpenProjectIntoGroup(hostId, group.id)
+  // The group's + starts a session in its first project that is on disk, or, with none, opens one.
+  const startIn = projects.find((project) => !project.missing) ?? null
+  const startLabel = startIn
+    ? t('project.newSessionIn', { name: startIn.name })
+    : t('projectGroup.menu.openProjectInto')
 
   const toggle = () => onToggleCollapse(collapseKey)
   const isTabStop = useIsGroupTabStop(collapseKey)
@@ -923,6 +969,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
   const menuItems =
     ctxMounted || moreMounted ? (
       <>
+        <MenuWhat name={group.name} hostId={hostId} />
         <DropdownMenuGroup>
           <DropdownMenuItem disabled={away} onClick={() => rename.menu.onRename()}>
             <MenuGlyph icon={PencilEdit01Icon} />
@@ -943,12 +990,16 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
+          <DropdownMenuItem disabled={away} onClick={openInto.open}>
+            <MenuGlyph icon={FolderAddIcon} />
+            {t('projectGroup.menu.openProjectInto')}
+          </DropdownMenuItem>
           <DropdownMenuItem disabled={away} onClick={onCreateGroup}>
-            <MenuGlyph icon={Add01Icon} />
+            <MenuGlyph icon={FolderLibraryIcon} />
             {t('projectGroup.menu.newGroup')}
           </DropdownMenuItem>
           <DropdownMenuItem disabled={away} onClick={handleDissolve}>
-            <MenuGlyph icon={FolderMinusIcon} />
+            <MenuGlyph icon={FolderRemoveIcon} />
             {t('projectGroup.menu.ungroup')}
           </DropdownMenuItem>
         </DropdownMenuGroup>
@@ -973,6 +1024,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
         <Glyph icon={ArrowRight01Icon} size={12} />
       </span>
       <span className="kettu-pg-head__name">{group.name}</span>
+      <RowHostName hostId={hostId} />
       <span className="kettu-pg-head__count tabular-nums">{projects.length}</span>
       {!open && !away && projects.length > 0 && (
         <span className="kettu-pg-head__status">
@@ -1052,37 +1104,47 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
                 </ContextMenuContent>
               )}
             </ContextMenu>
-            {!away && (
-              <span className="ui-as-chat-row__tools kettu-pg-head__tools">
-                <DropdownMenu
-                  open={moreOpen}
-                  onOpenChange={setMoreOpen}
-                  onOpenChangeComplete={(next) => {
-                    rename.menu.onOpenChangeComplete(next)
-                    if (!next) setMoreMounted(false)
-                  }}
+            <span className="ui-as-chat-row__tools kettu-pg-head__tools">
+              <DropdownMenu
+                open={moreOpen}
+                onOpenChange={setMoreOpen}
+                onOpenChangeComplete={(next) => {
+                  rename.menu.onOpenChangeComplete(next)
+                  if (!next) setMoreMounted(false)
+                }}
+              >
+                <DropdownMenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t('row.moreFor', { title: group.name })}
+                      title={t('row.more')}
+                      className="ui-as-chat-row__tool"
+                    />
+                  }
                 >
-                  <DropdownMenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={t('row.moreFor', { title: group.name })}
-                        title={t('row.more')}
-                        className="ui-as-chat-row__tool"
-                      />
-                    }
-                  >
-                    <Glyph icon={MoreHorizontalIcon} size={14} />
-                  </DropdownMenuTrigger>
-                  {moreMounted && (
-                    <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
-                      {menuItems}
-                    </DropdownMenuContent>
-                  )}
-                </DropdownMenu>
-              </span>
-            )}
+                  <Glyph icon={MoreHorizontalIcon} size={15} />
+                </DropdownMenuTrigger>
+                {moreMounted && (
+                  <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
+                    {menuItems}
+                  </DropdownMenuContent>
+                )}
+              </DropdownMenu>
+              {!away && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={startLabel}
+                  title={startLabel}
+                  onClick={() => (startIn ? newSession(startIn.path) : openInto.open())}
+                  className="ui-as-chat-row__tool"
+                >
+                  <Glyph icon={Add01Icon} size={14} />
+                </button>
+              )}
+            </span>
           </>
         )}
       </div>
@@ -1113,13 +1175,15 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
           )}
         </div>
       )}
+      {openInto.dialog}
     </section>
   )
 })
 
 /**
- * Aggregated status dots shown on a collapsed project group header. Only mounted while the group
- * is collapsed and its host is online so expanded groups pay zero subscription cost.
+ * The one state a collapsed project group header shows: waiting, then failed, then running work,
+ * then unread. Only mounted while the group is collapsed and its host is online so expanded groups
+ * pay zero subscription cost.
  */
 function CollapsedGroupStatus({
   hostId,
@@ -1134,26 +1198,13 @@ function CollapsedGroupStatus({
 }) {
   const { t } = useTranslation('sidebar')
   const tasksById = useTasksStore((s) => s.summaries)
-  const showsHost = useShowsHost()
-  const groupRoutines = useRoutinesStore(
-    useShallow((s) =>
-      selectProjectsRoutines(s.order, s.byId, projects, allProjects, {
-        showsHost,
-        hostOfRoutine: routineHost,
-        hostOfPath,
-      }),
-    ),
-  )
   const [waiting, failed, running, background, interrupted, starting, unread] = useSessionsStore(
     useShallow((s): [number, number, number, number, number, number, number] => {
       const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {
         const summaries = projectGroupSummaries(s.byId, project, hostId, allProjects)
         const tree = groupSessionTree(summaries, project, hostId, allProjects, shownBotIds)
         const tasks = listedTasks(tasksById, ownedProjectFolders(project, allProjects))
-        const routines = groupRoutines.filter(
-          (routine) => findRoutineProject(routine, allProjects)?.path === project.path,
-        )
-        return folderStatusCounts(tree, { away: false, tasks, routines })
+        return folderStatusCounts(tree, { away: false, tasks })
       })
       const aggregated = aggregateProjectGroupStatus(perProject)
       if (!aggregated) return [0, 0, 0, 0, 0, 0, 0]
@@ -1181,35 +1232,6 @@ function CollapsedGroupStatus({
 
   const label = folderStatusText(t, summary.counts)
 
-  // Surface both waiting-approval and running indicators together when both are active inside
-  // the collapsed group so neither signal is hidden behind the other.
-  if (summary.hasWaiting && summary.hasRunning) {
-    const dots =
-      summary.counts.running > 0 ? (
-        <TurnDots phase="working" />
-      ) : summary.counts.starting > 0 ? (
-        <TurnDots phase="thinking" />
-      ) : (
-        <BackgroundDots />
-      )
-    return (
-      <span
-        role="img"
-        aria-label={label}
-        title={label}
-        className="inline-flex shrink-0 items-center gap-1.5"
-      >
-        <span
-          aria-hidden
-          className="size-2 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]"
-        />
-        <span aria-hidden className="grid">
-          {dots}
-        </span>
-      </span>
-    )
-  }
-
   const activeRunning = summary.counts.running > 0
   const startingOnly = !activeRunning && summary.counts.starting > 0
   const backgroundOnly = !activeRunning && !startingOnly && summary.counts.background > 0
@@ -1218,7 +1240,7 @@ function CollapsedGroupStatus({
     <SessionIndicator
       status={{
         waiting: summary.counts.waiting,
-        failed: !summary.hasRunning && summary.counts.failed > 0,
+        failed: summary.counts.failed > 0,
         running: activeRunning,
         interrupted: !summary.hasRunning && summary.counts.interrupted > 0,
         background: backgroundOnly ? { commands: 0, subagents: 0, unnamed: true } : null,
