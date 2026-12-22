@@ -11697,6 +11697,12 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-host-update-link:hover {
   background: var(--accent-soft);
 }
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='quiet'] {
+  color: var(--text-tertiary);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='quiet']:hover {
+  background: var(--bg-hover);
+}
 :is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='attention'] {
   color: var(--attention);
 }

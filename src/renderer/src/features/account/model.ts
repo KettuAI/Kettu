@@ -597,8 +597,6 @@ export function settingsAttention({
   return (
     appDismissed ||
     fleetPending ||
-    items.some(
-      (item) => (item.kind === 'harness' || item.kind === 'browser-extension') && item.skipped,
-    )
+    items.some((item) => item.kind === 'browser-extension' && item.skipped)
   )
 }
