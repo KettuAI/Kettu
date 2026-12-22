@@ -1547,6 +1547,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'backgroundMotion', (file) => file.appearance.backgroundMotion),
   },
+  'appearance.trust-in-kettu-look': {
+    section: 'appearance',
+    row: 'trust-in-kettu-look',
+    group: 'appearance.groups.theme',
+    name: 'appearance.trustInKettuLook.name',
+    description: 'appearance.trustInKettuLook.description',
+    keywords: 'appearance.trustInKettuLook.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'trustInKettuLook', (file) => file.appearance.trustInKettuLook),
+  },
 
   // ---- Notifications
   'notifications.preview': {

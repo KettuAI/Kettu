@@ -1,5 +1,6 @@
 // Checked theme CSS: enforces that theme.css (and inline SVG styles) stay data-only, referencing
-// only the package's own assets/ and never importing, hitting the network, or injecting text.
+// only the package's own assets/ and never importing or hitting the network. Text it writes is kept
+// off surfaces that ask for trust when it is applied (`theme-css-text.ts`).
 
 import {
   ident,
@@ -42,7 +43,6 @@ export type ThemeCssError =
   | { code: 'css-import'; file: string; line: number }
   | { code: 'css-at-rule'; rule: string; file: string; line: number }
   | { code: 'css-url'; file: string; line: number }
-  | { code: 'css-content'; file: string; line: number }
   | { code: 'missing-asset'; asset: string; file: string; line: number }
   | { code: 'invalid-font'; file: string; line: number }
 
@@ -63,7 +63,6 @@ export interface ValidateThemeCssOptions {
 }
 
 const HTML_BREAKOUT = /<\s*\/?\s*(?:style|script)\b/i
-const COUNTER_SEPARATOR = /^[.\-/: ]{0,2}$/
 // Marked pure, so that a page that never checks a theme's CSS leaves this module and css-tree out.
 const UTF8_ENCODER = /* @__PURE__ */ new TextEncoder()
 
@@ -91,25 +90,6 @@ const FORBIDDEN_FUNCTIONS = new Set([
 ])
 
 const FORBIDDEN_PROPERTIES = new Set(['behavior', '-moz-binding'])
-
-// Built-in counter styles only, preventing arbitrary UI text smuggling through custom counter styles.
-const STANDARD_COUNTER_STYLES = new Set([
-  'none',
-  'disc',
-  'circle',
-  'square',
-  'decimal',
-  'decimal-leading-zero',
-  'lower-roman',
-  'upper-roman',
-  'lower-greek',
-  'lower-latin',
-  'upper-latin',
-  'lower-alpha',
-  'upper-alpha',
-  'armenian',
-  'georgian',
-])
 
 const IMAGE_ASSET_KINDS: readonly ThemeAssetKind[] = ['image', 'svg']
 const SVG_ASSET_KINDS: readonly ThemeAssetKind[] = ['svg']
@@ -194,9 +174,7 @@ export function validateThemeCss(
 
   let earliest: IndexedError | null = null
   const record = (offset: number, error: ThemeCssError): void => {
-    // `content: attr()` fails twice at one offset; the content error says more.
-    const moreSpecific = offset === earliest?.offset && error.code === 'css-content'
-    if (!earliest || offset < earliest.offset || moreSpecific) earliest = { offset, error }
+    if (!earliest || offset < earliest.offset) earliest = { offset, error }
   }
 
   // Pass 1: CSS Syntax Level 3 token scan catches bad tokens, CDO/CDC, unclosed strings/comments,
@@ -235,7 +213,8 @@ export function validateThemeCss(
     }
     if (type === tokenTypes.Function) {
       const name = decodeIdent(raw.slice(0, -1))
-      if (FORBIDDEN_FUNCTIONS.has(name)) {
+      // `attr()` depends on where it stands, which only the tree tells.
+      if (name !== 'attr' && FORBIDDEN_FUNCTIONS.has(name)) {
         record(start, { code: 'css-syntax', file, line: lineForOffset(start) })
       }
     }
@@ -260,7 +239,7 @@ export function validateThemeCss(
     allowedKinds: readonly ThemeAssetKind[],
     offset: number,
     line: number,
-    wrongKindCode: 'css-url' | 'css-content' | 'invalid-font',
+    wrongKindCode: 'css-url' | 'invalid-font',
     allowSvgFragment = false,
   ): boolean => {
     if (!allowAssets) {
@@ -297,7 +276,7 @@ export function validateThemeCss(
   const checkUrlFunction = (
     fn: FunctionNode,
     allowedKinds: readonly ThemeAssetKind[],
-    wrongKindCode: 'css-url' | 'css-content' | 'invalid-font',
+    wrongKindCode: 'css-url' | 'invalid-font',
     allowSvgFragment = false,
   ): void => {
     const args = nonWhitespaceChildren(fn)
@@ -310,144 +289,17 @@ export function validateThemeCss(
     checkAssetUrl(args[0]!.value, allowedKinds, offset, line, wrongKindCode, allowSvgFragment)
   }
 
-  const checkImageSetFunction = (
-    fn: FunctionNode,
-    wrongKindCode: 'css-url' | 'css-content',
-    inContentContext: boolean,
-  ): void => {
-    let sawImage = false
+  /** The strings of an `image-set()`; its `url()` parts are met on their own. */
+  const checkImageSetFunction = (fn: FunctionNode): void => {
     for (const child of nonWhitespaceChildren(fn)) {
-      if (child.type === 'String') {
-        sawImage = true
-        checkAssetUrl(
-          child.value,
-          IMAGE_ASSET_KINDS,
-          offsetForNode(child),
-          lineForNode(child),
-          wrongKindCode,
-        )
-        continue
-      }
-      if (child.type === 'Url') {
-        sawImage = true
-        if (inContentContext) {
-          checkAssetUrl(
-            child.value,
-            IMAGE_ASSET_KINDS,
-            offsetForNode(child),
-            lineForNode(child),
-            wrongKindCode,
-          )
-        }
-        continue
-      }
-      if (child.type === 'Function') {
-        const inner = decodeIdent(child.name)
-        if (inner === 'url' || inner === 'src') {
-          sawImage = true
-          if (inContentContext) checkUrlFunction(child, IMAGE_ASSET_KINDS, wrongKindCode)
-          continue
-        }
-        if (inner === 'type') continue
-        if (inContentContext) {
-          record(offsetForNode(child), { code: 'css-content', file, line: lineForNode(child) })
-        }
-      }
-    }
-    if (inContentContext && !sawImage) {
-      record(offsetForNode(fn), { code: 'css-content', file, line: lineForNode(fn) })
-    }
-  }
-
-  const checkCounterFunction = (fn: FunctionNode, plural: boolean): void => {
-    const args = nonWhitespaceChildren(fn)
-    const offset = offsetForNode(fn)
-    const line = lineForNode(fn)
-    const failContent = () => record(offset, { code: 'css-content', file, line })
-
-    // Split top-level arguments on comma operators.
-    const groups: CssNode[][] = [[]]
-    for (const arg of args) {
-      if (arg.type === 'Operator' && arg.value === ',') {
-        groups.push([])
-      } else {
-        groups[groups.length - 1]!.push(arg)
-      }
-    }
-
-    if (!plural) {
-      if (groups.length < 1 || groups.length > 2) return failContent()
-      const [nameGroup, styleGroup] = groups
-      if (nameGroup!.length !== 1 || nameGroup![0]!.type !== 'Identifier') return failContent()
-      if (styleGroup) {
-        if (styleGroup.length !== 1 || styleGroup[0]!.type !== 'Identifier') return failContent()
-        if (!STANDARD_COUNTER_STYLES.has(decodeIdent(styleGroup[0]!.name))) return failContent()
-      }
-      return
-    }
-
-    if (groups.length < 2 || groups.length > 3) return failContent()
-    const [nameGroup, sepGroup, styleGroup] = groups
-    if (nameGroup!.length !== 1 || nameGroup![0]!.type !== 'Identifier') return failContent()
-    if (sepGroup!.length !== 1 || sepGroup![0]!.type !== 'String') return failContent()
-    if (!COUNTER_SEPARATOR.test(sepGroup![0]!.value)) return failContent()
-    if (styleGroup) {
-      if (styleGroup.length !== 1 || styleGroup[0]!.type !== 'Identifier') return failContent()
-      if (!STANDARD_COUNTER_STYLES.has(decodeIdent(styleGroup[0]!.name))) return failContent()
-    }
-  }
-
-  const checkContentDeclaration = (decl: Declaration): void => {
-    const offset = offsetForNode(decl)
-    const line = lineForNode(decl)
-    if (decl.value.type !== 'Value') {
-      record(offset, { code: 'css-content', file, line })
-      return
-    }
-    const items = nonWhitespaceChildren(decl.value)
-    if (items.length === 0) {
-      record(offset, { code: 'css-content', file, line })
-      return
-    }
-    if (items.length === 1 && items[0]!.type === 'Identifier') {
-      const keyword = decodeIdent(items[0]!.name)
-      if (keyword === 'none' || keyword === 'normal') return
-      record(offsetForNode(items[0]!), { code: 'css-content', file, line: lineForNode(items[0]!) })
-      return
-    }
-    for (const item of items) {
-      const itemOffset = offsetForNode(item)
-      const itemLine = lineForNode(item)
-      if (item.type === 'String') {
-        if (item.value.length > 0) {
-          record(itemOffset, { code: 'css-content', file, line: itemLine })
-        }
-        continue
-      }
-      if (item.type === 'Url') {
-        checkAssetUrl(item.value, IMAGE_ASSET_KINDS, itemOffset, itemLine, 'css-content')
-        continue
-      }
-      if (item.type === 'Function') {
-        const fn = decodeIdent(item.name)
-        if (fn === 'url' || fn === 'src') {
-          checkUrlFunction(item, IMAGE_ASSET_KINDS, 'css-content')
-          continue
-        }
-        if (fn === 'image-set' || fn === '-webkit-image-set') {
-          checkImageSetFunction(item, 'css-content', true)
-          continue
-        }
-        if (fn === 'counter') {
-          checkCounterFunction(item, false)
-          continue
-        }
-        if (fn === 'counters') {
-          checkCounterFunction(item, true)
-          continue
-        }
-      }
-      record(itemOffset, { code: 'css-content', file, line: itemLine })
+      if (child.type !== 'String') continue
+      checkAssetUrl(
+        child.value,
+        IMAGE_ASSET_KINDS,
+        offsetForNode(child),
+        lineForNode(child),
+        'css-url',
+      )
     }
   }
 
@@ -456,8 +308,6 @@ export function validateThemeCss(
   walk(ast, {
     enter(this: WalkContext, node: CssNode) {
       const inFontFace = this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face'
-      const inContent =
-        this.declaration !== null && decodeIdent(this.declaration.property) === 'content'
 
       if (node.type === 'Atrule') {
         const name = decodeIdent(node.name)
@@ -480,14 +330,10 @@ export function validateThemeCss(
           record(offsetForNode(node), { code: 'css-syntax', file, line: lineForNode(node) })
           return
         }
-        if (prop === 'content') {
-          checkContentDeclaration(node)
-        }
         return
       }
 
       if (node.type === 'Url') {
-        if (inContent) return
         const allowSvgFragment =
           imageSetDepth === 0 && allowsSvgFilterFragment(this.declaration, inFontFace)
         checkAssetUrl(
@@ -506,11 +352,16 @@ export function validateThemeCss(
         if (IMAGE_SET_FUNCTIONS.has(fn)) {
           imageSetDepth++
         }
-        if (FORBIDDEN_FUNCTIONS.has(fn)) {
+        // The one place `attr()` is text and nothing else.
+        const isText =
+          fn === 'attr' &&
+          imageSetDepth === 0 &&
+          this.declaration !== null &&
+          decodeIdent(this.declaration.property) === 'content'
+        if (FORBIDDEN_FUNCTIONS.has(fn) && !isText) {
           record(offsetForNode(node), { code: 'css-syntax', file, line: lineForNode(node) })
           return
         }
-        if (inContent) return
         if (fn === 'url' || fn === 'src') {
           const allowSvgFragment =
             fn === 'url' &&
@@ -525,7 +376,7 @@ export function validateThemeCss(
           return
         }
         if (IMAGE_SET_FUNCTIONS.has(fn)) {
-          checkImageSetFunction(node, 'css-url', false)
+          checkImageSetFunction(node)
         }
         return
       }

@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
+import en from '../locales/en/components.json'
+import zh from '../locales/zh-CN/components.json'
 import { COMPONENT_IDS } from './catalog'
 import { checkComponent } from './files'
 import { componentReference } from './reference'
@@ -15,6 +17,12 @@ it('gives a template to start from for every part, without a mistake', () => {
     const source = { id, html: read(`${id}.html`), css: read(`${id}.css`) }
     expect(checkComponent(source, new Map())).toEqual([])
   }
+})
+
+it('names every part in both languages', () => {
+  const names = COMPONENT_IDS.map((id) => id.replaceAll('.', '-')).sort()
+  expect(Object.keys(en.names).sort()).toEqual(names)
+  expect(Object.keys(zh.names).sort()).toEqual(names)
 })
 
 it('keeps the reference for theme authors as the components declare themselves', async () => {

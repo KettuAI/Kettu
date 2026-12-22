@@ -689,6 +689,11 @@
       "description": "Off, animations pause while another app is in front, which saves power. They always pause while the window is out of sight.",
       "keywords": "animation focus blur unfocused inactive window pause performance battery gpu"
     },
+    "trustInKettuLook": {
+      "name": "Keep approvals and sign-in in Kettu's look",
+      "description": "Off, a theme also restyles approvals, sign-in, installing and deleting. Their words and buttons always come from Kettu.",
+      "keywords": "theme approval permission sign in dialog secure trust protected default look"
+    },
     "alwaysOnTop": {
       "name": "Always on top",
       "description": "Keep the Kettu window above other apps. {{shortcut}} toggles it from anywhere.",

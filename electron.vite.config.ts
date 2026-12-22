@@ -171,7 +171,7 @@ export default defineConfig({
               // which would bring the parser into every window's launch.
               {
                 name: 'theme-css',
-                test: /[\\/](?:src[\\/]shared[\\/](?:theme-css|theme-components[\\/](?!layout).*)\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
+                test: /[\\/](?:src[\\/]shared[\\/](?:theme-css(?:-text)?|theme-components[\\/](?!layout).*)\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
                 includeDependenciesRecursively: false,
                 priority: 41,
               },
