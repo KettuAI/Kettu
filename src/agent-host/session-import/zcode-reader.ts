@@ -19,6 +19,7 @@ import {
   sanitizeSnippet,
   toIsoTimestamp,
 } from './bounded-io'
+import { firstPromptText, takeNewestTurns, withOlderTurns, type NewestTurns } from './newest-turns'
 import type {
   DiskListResult,
   DiskPreviewData,
@@ -223,7 +224,8 @@ interface ZCodeSqliteMessagesSpec {
   roleCol: string | null
   contentCol: string | null
   timeCol: string | null
-  orderCol: string | null
+  /** Columns that put a session's messages in conversation order. */
+  orderCols: string[]
 }
 
 function probeMessageTable(
@@ -237,13 +239,18 @@ function probeMessageTable(
     if (!sessionCol) continue
     const contentCol = pickColumn(cols, ['content', 'text', 'data', 'body', 'message', 'payload'])
     if (!contentCol) continue
+    const timeCol = pickColumn(cols, ['time_created', 'created_at', 'createdAt', 'timestamp'])
+    const seqCol = pickColumn(cols, ['seq'])
     return {
       table: name,
       sessionCol,
       roleCol: pickColumn(cols, ['role', 'type', 'sender', 'author']),
       contentCol,
-      timeCol: pickColumn(cols, ['time_created', 'created_at', 'createdAt', 'timestamp']),
-      orderCol: pickColumn(cols, ['seq', 'id', 'time_created', 'created_at', 'rowid']),
+      timeCol,
+      // An id need not grow with time, so it only settles messages of the same time.
+      orderCols: seqCol
+        ? [seqCol]
+        : [timeCol, pickColumn(cols, ['id']) ?? 'rowid'].filter((col) => col !== null),
     }
   }
   return null
@@ -569,43 +576,44 @@ async function readZCodeLocalTurns(
   dbFile: string,
   sessionIds: readonly string[],
   platform: Platform,
-  limit = 200,
-): Promise<DiskReplicaTurn[]> {
+): Promise<NewestTurns> {
+  const none: NewestTurns = { turns: [], firstPrompt: null }
   const uniqueIds = [...new Set(sessionIds.filter((id) => id.trim().length > 0))]
-  if (uniqueIds.length === 0) return []
+  if (uniqueIds.length === 0) return none
   const result = await withReadOnlySqlite(
     dbFile,
     (db) => {
       const tables = sqliteTables(db)
       const spec = probeMessageTable(db, tables)
-      if (!spec) return [] as DiskReplicaTurn[]
+      if (!spec) return none
       const placeholders = uniqueIds.map(() => '?').join(', ')
-      const orderBy = spec.orderCol ? `ORDER BY ${spec.orderCol} ASC` : ''
-      const rows = db
-        .prepare(
-          `SELECT
-             ${spec.roleCol ?? 'NULL'} AS role,
-             ${spec.contentCol ?? 'NULL'} AS content,
-             ${spec.timeCol ?? 'NULL'} AS created_at
-           FROM ${spec.table}
-           WHERE ${spec.sessionCol} IN (${placeholders})
-           ${orderBy}
-           LIMIT ?`,
-        )
-        .all(...uniqueIds, limit) as SqlRow[]
-      const turns: DiskReplicaTurn[] = []
-      for (const row of rows) {
+      const rows = (order: 'ASC' | 'DESC') =>
+        db
+          .prepare(
+            `SELECT
+               ${spec.roleCol ?? 'NULL'} AS role,
+               ${spec.contentCol ?? 'NULL'} AS content,
+               ${spec.timeCol ?? 'NULL'} AS created_at
+             FROM ${spec.table}
+             WHERE ${spec.sessionCol} IN (${placeholders})
+             ORDER BY ${spec.orderCols.map((col) => `${col} ${order}`).join(', ')}`,
+          )
+          .iterate(...uniqueIds)
+      const toTurn = (row: SqlRow): DiskReplicaTurn | null => {
         const role = normalizeRole(row.role, row.content)
         const text = extractMessageTextFromSql(row.content).trim()
-        if (!role || !text) continue
+        if (!role || !text) return null
         const at = parseTimestampMs(row.created_at) ?? undefined
-        turns.push({ role, text, ...(at !== undefined ? { at } : {}) })
+        return { role, text, ...(at !== undefined ? { at } : {}) }
       }
-      return turns
+
+      const turns = takeNewestTurns(rows('DESC'), toTurn)
+      const firstPrompt = turns[0]?.olderOmitted ? firstPromptText(rows('ASC'), toTurn) : null
+      return { turns, firstPrompt }
     },
     { platform },
   )
-  return result.value ?? []
+  return result.value ?? none
 }
 
 export const zcodeDiskReader: DiskSessionReader = {
@@ -645,7 +653,8 @@ export const zcodeDiskReader: DiskSessionReader = {
     )
     if (!matched) return null
 
-    const turns = await readZCodeLocalTurns(dbFile, [...matchingIds], ctx.platform, 50)
+    const read = await readZCodeLocalTurns(dbFile, [...matchingIds], ctx.platform)
+    const { turns } = read
     const firstUser = turns.find((turn) => turn.role === 'user')
     const lastAssistant = [...turns].reverse().find((turn) => turn.role === 'assistant')
     const recentTurns: PreviewTurn[] = turns.slice(-6).map((turn) => ({
@@ -654,7 +663,7 @@ export const zcodeDiskReader: DiskSessionReader = {
       at: toIsoTimestamp(turn.at),
     }))
     const userTurnCount = turns.filter((turn) => turn.role === 'user').length
-    return {
+    const preview: DiskPreviewData = {
       title: matched.title,
       firstPrompt: sanitizePreviewText(firstUser?.text ?? matched.firstPrompt),
       latestReply: sanitizePreviewText(lastAssistant?.text),
@@ -667,6 +676,7 @@ export const zcodeDiskReader: DiskSessionReader = {
       cwd: matched.cwd,
       remoteSessionId: matched.remoteSessionId ?? matched.nativeSessionId,
     }
+    return withOlderTurns(preview, read, matched.messageCount)
   },
 
   async extractTurns(ctx: DiskReaderContext, nativeSessionId: string): Promise<DiskReplicaTurn[]> {
@@ -677,6 +687,6 @@ export const zcodeDiskReader: DiskSessionReader = {
       readLazySessionsJson(lazyFile, ctx.platform),
     ])
     const ids = matchingSessionIds(nativeSessionId, [...sqliteResult.entries, ...lazyEntries])
-    return readZCodeLocalTurns(dbFile, [...ids], ctx.platform, 500)
+    return (await readZCodeLocalTurns(dbFile, [...ids], ctx.platform)).turns
   },
 }

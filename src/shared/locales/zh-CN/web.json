@@ -158,6 +158,7 @@
     "choose": "选择"
   },
   "notifications": {
+    "stillRunning_other": "后台仍有 {{count}} 个任务运行 · {{body}}",
     "testTitle": "Kettu",
     "testBody": "通知已打开。这个页面开着时，需要你的智能体会这样找到你。",
     "openOnly": "这个页面要在浏览器里开着才有通知，放在后台标签页也行；关掉的页面收不到。",

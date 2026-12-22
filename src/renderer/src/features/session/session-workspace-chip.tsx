@@ -59,7 +59,7 @@ import {
 } from '@renderer/lib/workspace-popover'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH } from './project-scripts'
-import { rowGlide } from './row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { useSessionWorkspaceModel, type SessionWorkspaceModel } from './session-header-hooks'
 import { TurnDots } from './turn-dots'
 import { WORKTREE_ICON } from './worktree/worktree-icon'

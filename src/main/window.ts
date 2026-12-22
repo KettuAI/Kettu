@@ -3,12 +3,7 @@ import { BaseWindow, BrowserWindow, nativeTheme, screen, shell, type WebContents
 import type { AppCommand } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import { PAGE_RECOVERY_HASH } from '@shared/page-recovery'
-import {
-  DEFAULT_SETTINGS,
-  type SettingsFile,
-  type SidebarStyle,
-  type ZoomLevel,
-} from '@shared/settings'
+import { DEFAULT_SETTINGS, type SettingsFile, type ZoomLevel } from '@shared/settings'
 import { themeVariant, type Theme } from '@shared/themes'
 import { mayOpenWindow } from './artifacts/guards'
 import { applyWindowAppIcon, currentWindowIcon } from './app-icon'
@@ -35,7 +30,6 @@ import {
 } from './window-bounds'
 import {
   buildTitleBarOverlay,
-  syncTrafficLightPositions,
   trafficLightPosition,
   type TitleBarOverlayOptions,
 } from './window-controls'
@@ -68,7 +62,6 @@ const DEFAULT_SIZE = DEFAULT_WINDOW_SIZE
 const MIN_SIZE = MIN_WINDOW_SIZE
 
 let zoom: ZoomLevel = DEFAULT_SETTINGS.appearance.zoom
-let sidebarStyle: SidebarStyle = DEFAULT_SETTINGS.appearance.sidebarStyle
 let alwaysOnTop: boolean = DEFAULT_SETTINGS.appearance.alwaysOnTop
 
 // The menu bar panel's window: never the one to talk to, transparent over the system's material,
@@ -378,25 +371,18 @@ function shouldDeferWin32ThemeOverlay(window: BrowserWindow): boolean {
   return true
 }
 
-/** Zooms every window and moves its window controls with the top bar. */
+/** Zooms every window and keeps its window controls centred on the title row. */
 export function applyZoom(factor: ZoomLevel): void {
   if (factor === zoom) return
   zoom = factor
   for (const window of appWindows()) {
     window.webContents.setZoomFactor(zoom)
     if (process.platform === 'darwin') {
-      window.setWindowButtonPosition(trafficLightPosition(zoom, sidebarStyle))
+      window.setWindowButtonPosition(trafficLightPosition(zoom))
     } else {
       window.setTitleBarOverlay(titleBarOverlay(windowModeForUpdate(window)))
     }
   }
-}
-
-/** Moves macOS traffic lights immediately when the sidebar style switches between Classic and Activity bar. */
-export function applySidebarStyle(style: SidebarStyle): void {
-  if (style === sidebarStyle) return
-  sidebarStyle = style
-  syncTrafficLightPositions(appWindows(), zoom, sidebarStyle)
 }
 
 /** 将指定主窗口的置顶状态同步到系统层级（开启时使用 floating 级，避免压盖托盘面板与系统弹窗）。 */
@@ -655,7 +641,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     ...(icon ? { icon } : {}),
     titleBarStyle: 'hidden',
     ...(isMac
-      ? { trafficLightPosition: trafficLightPosition(zoom, sidebarStyle) }
+      ? { trafficLightPosition: trafficLightPosition(zoom) }
       : { titleBarOverlay: titleBarOverlay(initialMode) }),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -703,7 +689,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     window.on('leave-full-screen', () => {
       syncFullScreen(false)
       if (!window.isDestroyed()) {
-        window.setWindowButtonPosition(trafficLightPosition(zoom, sidebarStyle))
+        window.setWindowButtonPosition(trafficLightPosition(zoom))
       }
     })
     window.webContents.on('did-finish-load', () => syncFullScreen(window.isFullScreen()))

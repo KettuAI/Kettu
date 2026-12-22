@@ -26,7 +26,7 @@ import { Notice } from '@renderer/features/settings/rows'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
 import { storageBytes } from '@renderer/lib/format'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
@@ -58,16 +58,12 @@ import {
 
 const NO_DETECTED_SOURCES: DetectedSource[] = []
 
-const RAIL_GLIDE: GlideFillOptions = {
+const attachRailGlide = glideRef({
   // The gap between two Bots keeps the fill; the headings and package cards hide it.
   resolve: (target) =>
     target.closest('.k-bi-bot-row') ?? (target.closest('.k-bi-source-list') ? undefined : null),
   ownsFill: (row) => row.matches('[data-active]'),
-}
-
-function attachRailGlide(el: HTMLElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, RAIL_GLIDE) : undefined
-}
+})
 
 function newScanId(prefix = 'botimp'): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`

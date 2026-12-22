@@ -39,7 +39,7 @@ import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorMessage } from '@renderer/lib/host'
 import { useDefaultBrowser } from '@renderer/stores/site-icons'
 import { openSettingsRow } from '@renderer/stores/view'
@@ -55,14 +55,9 @@ import { BrowserMark, KeychainPrompt, SiteTile } from './sign-in-parts'
 import { safeStorageItem, shortBrowserName, usedAgo } from './sign-in-text'
 
 // Browsers that cannot be read and Google's own site, which cannot be brought, are no rows to pick.
-const SIGN_INS_GLIDE: GlideFillOptions = {
+const attachSignInsGlide = glideRef({
   resolve: (target) => target.closest('.ksi-src:not([data-disabled]), .ksi-site:not([data-off])'),
-}
-
-/** Ref of the list of browsers or of sites: one hover fill glides between its rows. */
-function attachSignInsGlide(list: HTMLDivElement | null): (() => void) | void {
-  if (list && supportsFineHover()) return attachGlideFill(list, SIGN_INS_GLIDE)
-}
+})
 
 /** The dialog that brings sign-ins from the user's own browsers, mounted once for the window. */
 export function SignInsDialog() {

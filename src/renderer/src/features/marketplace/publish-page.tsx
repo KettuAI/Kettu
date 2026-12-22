@@ -36,7 +36,7 @@ import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { currentLocale } from '@renderer/lib/i18n'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { languageName } from './publish-language'
 
 const glideOptions = pageGlide('.pp-pop__r:not(:disabled)', '[data-on], :focus-visible')

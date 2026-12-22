@@ -1,12 +1,14 @@
 import {
   ArrowRight01Icon,
   Clock01Icon,
+  Copy01Icon,
   Delete02Icon,
   Download04Icon,
   FolderOpenIcon,
   Image01Icon,
   LinkSquare02Icon,
   MessageAdd01Icon,
+  MessageEdit01Icon,
   PencilEdit02Icon,
   RefreshIcon,
   FolderExportIcon,
@@ -18,8 +20,9 @@ import { useTranslation } from 'react-i18next'
 import { NO_SESSION } from '@shared/artifacts'
 import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
 import { EXPORT_FORMATS, type ArtifactTypeName } from '@shared/artifact-types'
+import { copyText } from '@renderer/features/settings/remote-web-admin'
 import { basename } from '@renderer/lib/format'
-import { artifactRefOf, errorMessage } from '@renderer/lib/host'
+import { artifactHost, artifactRefOf, errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
 import { progressToast, toast } from '@renderer/components/ui/toast'
@@ -30,7 +33,9 @@ import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { openSessionWithArtifact } from '@renderer/stores/view'
 import { useArtifactPublished } from './artifact-host'
 import { removeCard } from './card-dust'
+import type { ArtifactKind } from './model'
 import { saveBack, stopSaveBackSync } from './save-back'
+import { editInNewSession, referenceText } from './send-targets'
 
 /** Whether this browser can save a folder, which exporting a version of several files needs. */
 export function canSaveFolders(): boolean {
@@ -115,6 +120,10 @@ export interface MenuTarget {
   /** The files of `version`, which a browser without a folder picker cannot export as several. */
   files: number
   sessionId: string
+  kind: ArtifactKind
+  /** The folder it is in: its project's, a Bot's space, or a scratch folder for No project. */
+  project: string
+  scratch: boolean
   deletedAt: number | null
   /** The type it was made from, which exports to its own formats; null for a page. */
   type?: ArtifactTypeName | null
@@ -300,6 +309,17 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
   if (onShare) {
     entries.push({ key: 'share', label: t('menu.share'), icon: Share08Icon, run: onShare })
   }
+  entries.push({
+    key: 'copy-reference',
+    label: t('menu.copyReference'),
+    icon: Copy01Icon,
+    run: () =>
+      void copyText(referenceText(target, target.project, target.scratch)).then((copied) =>
+        copied
+          ? toast(t('menu.referenceCopied'))
+          : toast(t('menu.referenceCopyFailed'), undefined, { tone: 'warning' }),
+      ),
+  })
   entries.push(
     exports.length > 1
       ? {
@@ -342,6 +362,20 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
       run: () => openSessionWithArtifact(session.id, session.projectPath, target.id),
     })
   }
+  entries.push({
+    key: 'edit-new-session',
+    label: t('menu.editInNewSession'),
+    icon: MessageEdit01Icon,
+    run: () => {
+      const hostId = artifactHost(target.id)
+      void editInNewSession(target.project, {
+        id: target.id,
+        title: target.title,
+        kind: target.kind,
+        ...(hostId ? { hostId } : {}),
+      }).catch(failed)
+    },
+  })
   entries.push({
     key: 'delete',
     label: asks ? t('menu.deleteAsk') : t('menu.delete'),

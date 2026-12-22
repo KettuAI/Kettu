@@ -101,6 +101,7 @@ import { limitPercent, shownPercent, type LimitView } from '@renderer/lib/plan-l
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { refreshExternalQuotas } from '@renderer/stores/external-quotas'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -125,6 +126,8 @@ import {
   type PlanLimitGroup,
   type PlanLimitItem,
 } from './plan-limit-groups'
+
+const glideServers = rowGlide('.kettu-ctx__mcp-row', ':has(.kettu-ctx__mcp-more[data-popup-open])')
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -821,7 +824,7 @@ function McpServersPart({
         <Collapsible open={expanded} className="kettu-ctx__mcp-panel">
           <CollapsibleContent className="kettu-ctx__collapse">
             <div className="kettu-ctx__collapse-inner">
-              <ul id={listId} className="kettu-ctx__mcp-list">
+              <ul ref={glideServers} id={listId} className="kettu-ctx__mcp-list">
                 {servers.map((server) => (
                   <McpServerRow
                     key={server.serverId}

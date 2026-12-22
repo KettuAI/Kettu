@@ -415,7 +415,7 @@ const TOP_GAP = 8
 
 // Top toasts hang a gap under the top bar, which a theme may resize.
 function topAnchorOffsetOf(area: HTMLElement): number {
-  const bar = Number.parseFloat(window.getComputedStyle(area).getPropertyValue('--top-bar'))
+  const bar = Number.parseFloat(window.getComputedStyle(area).getPropertyValue('--head-height'))
   return (Number.isFinite(bar) && bar > 0 ? bar : 52) + TOP_GAP - TOAST_INSET
 }
 

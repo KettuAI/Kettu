@@ -1,6 +1,6 @@
 import type { PluginActionsContent } from '@shared/plugin-views'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { ViewGlyph } from './parts'
 import { busyKey, type ActionHandle } from './use-plugin-view'
 

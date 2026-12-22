@@ -50,7 +50,7 @@ import {
   type StashedPrompt,
 } from '@renderer/stores/prompt-stash'
 import { browserAnnotationLabel } from './browser-annotations'
-import { rowGlide } from '../row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { glideTrayRows } from '../tray-glide'
 
 const glideStash = rowGlide('.ks-stash-item')

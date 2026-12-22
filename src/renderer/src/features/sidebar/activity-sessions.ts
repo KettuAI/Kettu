@@ -860,6 +860,7 @@ function sameBackground(a: Background | null, b: Background | null): boolean {
     a.commands === b.commands &&
     a.subagents === b.subagents &&
     (a.monitors ?? 0) === (b.monitors ?? 0) &&
+    (a.workflows ?? 0) === (b.workflows ?? 0) &&
     (a.scheduled ?? 0) === (b.scheduled ?? 0) &&
     Boolean(a.unnamed) === Boolean(b.unnamed)
   )

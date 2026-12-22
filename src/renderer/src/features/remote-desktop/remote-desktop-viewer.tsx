@@ -44,8 +44,10 @@ import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { LoadingDots, Segmented } from '@renderer/features/settings/controls'
-import { useCornered } from '@renderer/features/shell/corner'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
+import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
+import { SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
+import { cn } from '@renderer/lib/utils'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   attachRemoteDesktopViewer,
@@ -224,6 +226,7 @@ function p2pReasonCopyKey(reason: string | undefined): P2pReasonCopyKey {
 export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerProps) {
   const { t } = useTranslation('remoteDesktop')
   const cornered = useCornered()
+  const captioned = useCaptioned()
   const sessionKey = remoteDesktopSessionKey(hostId)
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey] ?? null)
 
@@ -824,7 +827,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     <div data-kettu-region="remote-desktop" className="k-rd-page">
       <header
         data-kettu-region="topbar"
-        className="k-rd-header app-region-drag"
+        className={cn('k-rd-header app-region-drag', SHEET_HEAD)}
         data-cornered={cornered || undefined}
       >
         {cornered && <CornerControlsSpace />}
@@ -972,6 +975,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             <span>{t('viewer.disconnect')}</span>
           </button>
         </div>
+        {captioned && <CaptionSpace />}
       </header>
 
       <div className="k-rd-banners">

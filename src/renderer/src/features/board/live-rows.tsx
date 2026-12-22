@@ -1,13 +1,5 @@
 import { memo, useId, useMemo, useState } from 'react'
-import {
-  Clock01Icon,
-  ComputerTerminal01Icon,
-  InformationCircleIcon,
-  Message01Icon,
-  StopIcon,
-  Timer02Icon,
-  ViewIcon,
-} from '@hugeicons/core-free-icons'
+import { InformationCircleIcon, Message01Icon, StopIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import {
@@ -22,6 +14,7 @@ import {
 } from '@renderer/features/session/subagent/progress'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { useBoardStore } from '@renderer/stores/board'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
@@ -29,6 +22,7 @@ import { askedStep, currentStep, lastLine, subagentWaiting } from './board-model
 import { Clock, Countdown, Fold } from './row-parts'
 import { StatusRow } from './status-row'
 import { TaskDetail } from './task-detail'
+import { taskIcon } from './task-icon'
 import { useStopAgent, useStopTask } from './use-stop-task'
 import { useTaskOutput } from './use-task-output'
 
@@ -71,7 +65,7 @@ export const AgentLive = memo(function AgentLive({
   const stopUnsupported = child.origin === 'subagent' && canCancelSubagent === false
 
   return (
-    <div className="kb-item" data-wait={waiting || undefined}>
+    <div className="kb-item" data-board-item={child.id} data-wait={waiting || undefined}>
       <StatusRow
         hitTarget={
           <button
@@ -143,17 +137,11 @@ export const AgentLive = memo(function AgentLive({
   )
 })
 
-function taskIcon(task: BackgroundTaskView) {
-  if (task.schedule?.mode === 'timer') return Timer02Icon
-  if (task.schedule?.mode === 'cron') return Clock01Icon
-  if (task.kind === 'monitor') return ViewIcon
-  return ComputerTerminal01Icon
-}
-
 function taskSubinfo(task: BackgroundTaskView): string | undefined {
   if (task.schedule?.mode === 'timer') return 'timer'
   if (task.schedule?.mode === 'cron') return 'cron'
   if (task.kind === 'monitor') return 'watch'
+  if (task.kind === 'workflow') return 'workflow'
   return undefined
 }
 
@@ -176,6 +164,17 @@ export const TaskLive = memo(function TaskLive({
   const { t } = useTranslation('board')
   const id = useId()
   const [open, setOpen] = useState(false)
+  // Asked for by the live dock: its details open, which show its output.
+  const focusSeq = useBoardStore((s) =>
+    s.focusRequest?.sessionId === sessionId && s.focusRequest.itemId === task.id
+      ? s.focusRequest.seq
+      : 0,
+  )
+  const [focusedSeq, setFocusedSeq] = useState(0)
+  if (focusSeq > focusedSeq) {
+    setFocusedSeq(focusSeq)
+    setOpen(true)
+  }
   const capability = backgroundTaskStopCapability(task)
   const outputReadable = backgroundTaskOutputReadable(task)
   const output = useTaskOutput(sessionId, task.id, {
@@ -268,7 +267,7 @@ export const TaskLive = memo(function TaskLive({
   )
 
   return (
-    <div className="kb-item" data-open={open || undefined}>
+    <div className="kb-item" data-board-item={task.id} data-open={open || undefined}>
       <StatusRow
         hitTarget={
           <button

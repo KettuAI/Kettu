@@ -58,7 +58,7 @@ import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { surfaceMention } from '@renderer/features/session/composer/chips'
 import { moveTerminalPlacement } from '@renderer/features/shell/open-surfaces'
 import { PaneIcon, PaneSpinner, PanelButton } from '@renderer/features/shell/panel-button'
-import { SHEET } from '@renderer/features/shell/sheet'
+import { SHEET, SHEET_BELOW } from '@renderer/features/shell/sheet'
 import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -329,7 +329,7 @@ export function TerminalBottomDock({
         data-kettu-region="bottom-dock"
         data-kettu-pane="terminal"
         data-bottom-terminal={panel}
-        className={cn('kp-pane kp-bottom-dock', SHEET)}
+        className={cn('kp-pane kp-bottom-dock', SHEET, SHEET_BELOW)}
         style={{ height }}
       >
         <LinkSessionContext value={panelBrowserSession(panel)}>

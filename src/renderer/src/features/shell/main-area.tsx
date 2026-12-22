@@ -316,7 +316,8 @@ function MainAreaContent() {
       <PageSheet>
         <Suspense fallback={null}>
           <NewBotPage
-            key={`new:${main.example ?? ''}:${main.prefill?.proposal?.entryId ?? ''}:${main.hostId ?? ''}`}
+            // Not keyed by host: switching it keeps what was filled in.
+            key={`new:${main.example ?? ''}:${main.prefill?.proposal?.entryId ?? ''}`}
             example={main.example ?? null}
             prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}

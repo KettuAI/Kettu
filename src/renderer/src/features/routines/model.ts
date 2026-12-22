@@ -121,6 +121,11 @@ export function dayDate(at: number, now = Date.now()): string {
     : format().weekdayDateYear.format(at)
 }
 
+/** A day and time that keeps its date however near it is: "Wed, Oct 28, 9:00 AM". */
+export function dateTime(at: number, now = Date.now()): string {
+  return i18n.t('routines:when.date', { date: dayDate(at, now), time: format().clock.format(at) })
+}
+
 /** A run's day and time: "Today, 9:00 AM", "Yesterday, 10:58 PM", "Wed, Oct 28, 9:00 AM". */
 export function runDay(at: number, now = Date.now()): string {
   const days = dayDelta(at, now)
@@ -269,6 +274,11 @@ export function runStatus(run: RunDigest): string {
       }
       return i18n.t('routines:run.skippedOverlap')
   }
+}
+
+/** Whether a run failed and has no session to open, so its row holds the details itself. */
+export function isFailedWithoutSession(run: RunDigest, session: unknown): boolean {
+  return !session && FAILED_RUN_STATUSES.includes(run.status)
 }
 
 /** Why a run failed, else the first line of its output, else what became of it. */

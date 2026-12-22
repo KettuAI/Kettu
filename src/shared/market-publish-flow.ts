@@ -4,7 +4,7 @@
 
 import type { PublishPlan } from './agent-host'
 import type { ListingText } from './market-listing-text'
-import type { PublishVisibility } from './market-publish'
+import type { PublishVisibility, UnsavedListing } from './market-publish'
 
 export interface PublishFlowEdits {
   name?: string
@@ -21,6 +21,8 @@ export interface PublishFlowEdits {
   examples?: string[]
   homepage?: string | null
   license?: string | null
+  /** What of these an existing listing does not have yet. */
+  unsaved?: UnsavedListing
   /** The lightweight model already picked a category once for this publish. */
   prepared?: boolean
 }

@@ -48,6 +48,8 @@ export interface DiskReplicaTurn {
   role: 'user' | 'assistant'
   text: string
   at?: number
+  /** Set on the first turn only: the session has older ones that the reader left out. */
+  olderOmitted?: true
 }
 
 export interface DiskReaderContext {

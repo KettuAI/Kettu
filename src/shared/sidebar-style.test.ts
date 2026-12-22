@@ -2,21 +2,16 @@ import { describe, expect, it } from 'vitest'
 import {
   ACTIVITY_BAR_CHROME_WIDTH,
   ACTIVITY_BAR_COLUMN_WIDTH,
-  ACTIVITY_CORNER_NO_LIGHTS_X,
   ACTIVITY_PANEL_MIN_WIDTH,
   ACTIVITY_SIDEBAR_WIDTH_DEFAULT,
   ACTIVITY_SIDEBAR_WIDTH_MAX,
   ACTIVITY_SIDEBAR_WIDTH_MIN,
-  ACTIVITY_TRAFFIC_LIGHT_X,
   clampActivitySidebarWidth,
-  CLASSIC_TRAFFIC_LIGHT_X,
-  computeActivityCornerGeometry,
   DEFAULT_SIDEBAR_STYLE,
   isSidebarStyle,
   readSidebarStyle,
   resolveEffectiveSidebarStyle,
   SIDEBAR_STYLES,
-  TRAFFIC_LIGHTS_RESERVE,
 } from './sidebar-style'
 
 describe('sidebar-style', () => {
@@ -63,42 +58,5 @@ describe('sidebar-style', () => {
     expect(clampActivitySidebarWidth(200)).toBe(ACTIVITY_SIDEBAR_WIDTH_MIN)
     expect(clampActivitySidebarWidth(324.4)).toBe(324)
     expect(clampActivitySidebarWidth(620)).toBe(ACTIVITY_SIDEBAR_WIDTH_MAX)
-  })
-
-  it('computes Activity bar top-left corner geometry with macOS traffic lights and without lights', () => {
-    expect(CLASSIC_TRAFFIC_LIGHT_X).toBe(20)
-    expect(ACTIVITY_TRAFFIC_LIGHT_X).toBe(64)
-    expect(ACTIVITY_CORNER_NO_LIGHTS_X).toBe(64)
-    expect(TRAFFIC_LIGHTS_RESERVE).toBe(60)
-
-    // macOS window at 100%: traffic lights at x = 64, controls at x = 138 (64 + 60 + 14),
-    // sheet starts at x = 52 so --corner-inset = 86 (content starts ~x = 258 after 104 + 16).
-    expect(computeActivityCornerGeometry({ hasLights: true, zoom: 1, cornerGap: 14 })).toEqual({
-      cornerLeft: 64,
-      controlsStartX: 138,
-      cornerInset: 86,
-    })
-
-    // Zoomed macOS windows keep the unzoomed 60 pt traffic light reserve clear of controls.
-    for (const zoom of [0.9, 1.1, 1.25]) {
-      const geo = computeActivityCornerGeometry({ hasLights: true, zoom, cornerGap: 14 })
-      expect(geo.cornerLeft).toBe(64)
-      expect(geo.controlsStartX).toBeCloseTo(64 + 60 / zoom + 14, 6)
-      expect(geo.cornerInset).toBeCloseTo(geo.controlsStartX - ACTIVITY_BAR_COLUMN_WIDTH, 6)
-      expect(geo.controlsStartX * zoom).toBeGreaterThanOrEqual(Math.round(64 * zoom) + 60)
-    }
-
-    // No lights on the left (macOS full screen, Web, Windows/Linux): controls start at x = 64,
-    // right of the 52 px Activity bar column, so --corner-inset = 12 (52 + 12 = 64).
-    expect(computeActivityCornerGeometry({ hasLights: false, zoom: 1, cornerGap: 14 })).toEqual({
-      cornerLeft: 64,
-      controlsStartX: 64,
-      cornerInset: 12,
-    })
-    expect(computeActivityCornerGeometry({ hasLights: false, zoom: 1.25, cornerGap: 12 })).toEqual({
-      cornerLeft: 64,
-      controlsStartX: 64,
-      cornerInset: 12,
-    })
   })
 })

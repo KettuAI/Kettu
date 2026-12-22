@@ -70,8 +70,9 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const leftKey = left.join(',')
   const rightKey = right.join(',')
 
-  // Fold only while the sidebar head is shown beside the left group.
-  const active = narrow ? drawer : !collapsed || peek
+  // Fold only while the sidebar head is shown beside the left group; the activity bar's panel
+  // floats without one.
+  const active = narrow ? drawer : !collapsed || (peek && sidebarStyle !== 'activity')
   const chromeConfigKey = `${zoom}|${sidebarStyle}|${debug ? 1 : 0}|${fullScreen ? 1 : 0}|${narrow ? 1 : 0}|${phone ? 1 : 0}|${leftKey}|${rightKey}|${showHistory ? 1 : 0}`
 
   const widthCacheRef = useRef(new Map<string, number>())

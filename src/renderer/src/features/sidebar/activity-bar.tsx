@@ -820,7 +820,6 @@ export function ActivityBar() {
     >
       <div className="kettu-ab-bar__top">
         <ActivityNewSessionButton nav={nav} tabIndex={tabIndexOf('newSession')} />
-        <span className="kettu-ab-sep" aria-hidden="true" />
         <ActivitySessionsButton tabIndex={tabIndexOf('sessions')} />
         <SortableList
           className="kettu-ab-pages"

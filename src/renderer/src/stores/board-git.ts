@@ -21,6 +21,7 @@ import {
   resolveActiveRepository,
   sameRepoPath,
   statusChangedCount,
+  taskRepositoryBranch,
   type RepoLocationKind,
 } from './project-repos'
 
@@ -70,6 +71,8 @@ export type BoardGitContext =
       isTaskWorktree: boolean
       shouldLoadSummaries: boolean
       activeRepoRoot: string | null
+      /** The pull request of the active repository's branch. */
+      branchPr: PullRequest | null
       allRepos: BoardGitRepoItem[]
       changedRepos: BoardGitRepoItem[]
       cleanRepos: BoardGitRepoItem[]
@@ -180,6 +183,7 @@ function buildMultiContext({
   isTaskWorktree,
   shouldLoadSummaries,
   activeRepoRoot,
+  branchPr,
   items,
   hasLoadedStatus,
 }: {
@@ -187,6 +191,7 @@ function buildMultiContext({
   isTaskWorktree: boolean
   shouldLoadSummaries: boolean
   activeRepoRoot: string | null
+  branchPr: PullRequest | null
   items: readonly BoardGitRepoItem[]
   hasLoadedStatus: boolean
 }): Extract<BoardGitContext, { mode: 'multi' }> {
@@ -217,6 +222,7 @@ function buildMultiContext({
     isTaskWorktree,
     shouldLoadSummaries,
     activeRepoRoot,
+    branchPr,
     allRepos: [...items],
     changedRepos,
     cleanRepos,
@@ -273,8 +279,31 @@ export function resolveBoardGitContext({
 
   const findStatus = (path: string | null | undefined): GitStatus | undefined =>
     path ? (statusMap[path] ?? statusByKey.get(normalizeRepoPathKey(path))) : undefined
-  const findPr = (path: string | null | undefined): PullRequest | null =>
-    path ? (currentPrMap[path] ?? prByKey.get(normalizeRepoPathKey(path)) ?? null) : null
+  // The first folder whose pull request was read decides, also when it has none. Callers pass only
+  // folders of the repository on show, never the main project folder behind a worktree.
+  const findPr = (...paths: string[]): PullRequest | null => {
+    for (const path of paths) {
+      const pr = currentPrMap[path] ?? prByKey.get(normalizeRepoPathKey(path))
+      if (pr !== undefined) return pr
+    }
+    return null
+  }
+  // A session may work in a subfolder of the active repository, whose reads are kept under it.
+  const findActivePr = (
+    activeRepoRoot: string | null,
+    roots: readonly string[],
+  ): PullRequest | null => {
+    if (activeRepoRoot === null) return null
+    const workRoot = roots
+      .filter((root) => isPathWithinRepo(workFolder, root))
+      .reduce<string | null>(
+        (best, root) => (best && best.length >= root.length ? best : root),
+        null,
+      )
+    return workRoot !== null && sameRepoPath(workRoot, activeRepoRoot)
+      ? findPr(activeRepoRoot, workFolder)
+      : findPr(activeRepoRoot)
+  }
 
   // 1. 多仓库任务工作树（task-folder worktree）
   if (taskWorktree?.repositories) {
@@ -287,7 +316,7 @@ export function resolveBoardGitContext({
         mode: 'single',
         repoRoot: status.projectPath,
         status,
-        branchPr: findPr(onlyRoot) ?? findPr(workFolder) ?? findPr(baseProjectPath),
+        branchPr: findPr(onlyRoot, workFolder),
         summaryKey: taskWorktree.path,
         shouldLoadSummaries: false,
       }
@@ -317,10 +346,12 @@ export function resolveBoardGitContext({
       )
       const source = projectMeta?.source ?? repoSummary?.source ?? 'discovered'
       const unborn = liveReady ? !live.head.oid : !!repoSummary?.unborn
-      const detached = liveReady ? live.head.detached : false
+      const detached = liveReady
+        ? live.head.detached
+        : repoSummary !== undefined && !repoSummary.failed && !unborn && repoSummary.branch === null
       const branch = liveReady
         ? (live.head.branch ?? (live.head.detached ? (live.head.oid?.slice(0, 7) ?? null) : null))
-        : (repoSummary?.branch ?? taskWorktree.branch)
+        : taskRepositoryBranch(repoSummary, taskWorktree.branch)
       const upstream = liveReady ? (live.upstream?.name ?? null) : (repoSummary?.upstream ?? null)
       const ahead = liveReady ? (live.upstream?.ahead ?? 0) : (repoSummary?.ahead ?? 0)
       const behind = liveReady ? (live.upstream?.behind ?? 0) : (repoSummary?.behind ?? 0)
@@ -370,6 +401,7 @@ export function resolveBoardGitContext({
       isTaskWorktree: true,
       shouldLoadSummaries: true,
       activeRepoRoot,
+      branchPr: findActivePr(activeRepoRoot, candidateRoots),
       items,
       hasLoadedStatus,
     })
@@ -447,6 +479,10 @@ export function resolveBoardGitContext({
         isTaskWorktree: false,
         shouldLoadSummaries: needsRepositorySummaries(ownerProject),
         activeRepoRoot,
+        branchPr: findActivePr(
+          activeRepoRoot,
+          merged.map((item) => item.root),
+        ),
         items,
         hasLoadedStatus,
       })
@@ -462,7 +498,7 @@ export function resolveBoardGitContext({
       mode: 'single',
       repoRoot: status.projectPath,
       status,
-      branchPr: findPr(singleRoot) ?? findPr(workFolder) ?? findPr(baseProjectPath),
+      branchPr: findPr(singleRoot, workFolder),
       summaryKey: isSingleWorktreeSession ? null : summaryKey,
       shouldLoadSummaries: !isSingleWorktreeSession && needsRepositorySummaries(ownerProject),
     }
@@ -475,7 +511,7 @@ export function resolveBoardGitContext({
     mode: 'single',
     repoRoot: status.projectPath,
     status,
-    branchPr: findPr(workFolder) ?? findPr(baseProjectPath),
+    branchPr: findPr(workFolder),
     summaryKey: null,
     shouldLoadSummaries: false,
   }

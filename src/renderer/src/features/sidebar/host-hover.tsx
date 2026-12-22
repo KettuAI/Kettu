@@ -22,7 +22,7 @@ import { mediumAgo } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useGitStore } from '@renderer/stores/git'
+import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import {
   compactDisplayPath,
@@ -468,6 +468,10 @@ function ProjectCard({
     }),
   )
   const { repos, changes } = useRepoCounts(project)
+  const reposPath = project && isMultiRepoProject(project) ? project.path : null
+  useEffect(() => {
+    if (reposPath) void loadProjectRepositories(reposPath).catch(() => {})
+  }, [reposPath])
   const hostLabel = useHostLabel(hostId)
   const sessions = [
     t('hostHover.sessionsCount', { count }),
@@ -509,7 +513,7 @@ function ProjectCard({
       <CardRows rows={rows} />
       {project && isMultiRepoProject(project) && (
         <div className="kettu-host-card__repos">
-          <ProjectReposCard project={project} open={false} bare onClose={onClose} />
+          <ProjectReposCard project={project} onClose={onClose} />
         </div>
       )}
     </>

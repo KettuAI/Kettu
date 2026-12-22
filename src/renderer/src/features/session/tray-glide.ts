@@ -1,4 +1,4 @@
-import { rowGlide } from './row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
 /** The composer tray's rows; whole-computer control paints its row solid and keeps that. */
 export const glideTrayRows = rowGlide(

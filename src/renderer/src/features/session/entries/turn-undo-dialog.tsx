@@ -43,7 +43,7 @@ import { findProjectForRepoPath, sameRepoPath } from '@renderer/stores/project-r
 import { useProjectsStore } from '@renderer/stores/projects'
 import { Clamp } from '../clamp'
 import { Diff } from '../markdown'
-import { rowGlide } from '../row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { PANEL } from './helpers'
 
 const glideFiles = rowGlide('.ks-undo__file-head')

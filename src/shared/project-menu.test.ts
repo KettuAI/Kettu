@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import enSidebar from './locales/en/sidebar.json'
 import zhSidebar from './locales/zh-CN/sidebar.json'
 import {
+  hostImportsToNoProject,
   isProjectMenuItemDisabled,
   noProjectMenuGroups,
   projectCopyPathText,
@@ -56,11 +57,23 @@ describe('project menu layout (#8628)', () => {
 
   it('leaves sorting out of the No project menu', () => {
     expect(
-      noProjectMenuGroups({ local: true, canPin: true, finishedCount: 3, away: false }),
-    ).toEqual([
-      ['newSession', 'pin'],
-      ['archiveFinished', 'showArchived'],
-    ])
+      noProjectMenuGroups({
+        local: true,
+        canPin: true,
+        canImport: true,
+        finishedCount: 3,
+        away: false,
+      }),
+    ).toEqual([['newSession', 'pin'], ['importSessions'], ['archiveFinished', 'showArchived']])
+  })
+})
+
+describe('No project import gate (#8907)', () => {
+  it('hides the import from hosts before 0.1.95, the first release that takes it', () => {
+    expect(hostImportsToNoProject('0.1.94')).toBe(false)
+    expect(hostImportsToNoProject('0.1.95')).toBe(true)
+    expect(hostImportsToNoProject('0.0.0')).toBe(true)
+    expect(hostImportsToNoProject(null)).toBe(true)
   })
 })
 

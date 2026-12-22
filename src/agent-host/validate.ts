@@ -5128,9 +5128,14 @@ export function createValidators(platform: Platform): Validators {
     'sessions.import': (params) => {
       const o = fields(params)
       const projectPath =
-        o.projectPath === undefined ? undefined : absolutePath(o, 'projectPath', platform)
+        o.projectPath === undefined || o.projectPath === null
+          ? o.projectPath
+          : absolutePath(o, 'projectPath', platform)
       const overrideCwd =
         o.overrideCwd === undefined ? undefined : absolutePath(o, 'overrideCwd', platform)
+      if (projectPath === null && overrideCwd !== undefined) {
+        throw invalidParams('overrideCwd does not go with No project')
+      }
       const sourceHarnessId =
         o.sourceHarnessId === undefined ? undefined : harnessIdField(o, 'sourceHarnessId')
       const configDir =
@@ -5298,9 +5303,14 @@ export function createValidators(platform: Platform): Validators {
           )
         }
         const projectPath =
-          entry.projectPath === undefined ? undefined : absolutePath(entry, 'projectPath', platform)
+          entry.projectPath === undefined || entry.projectPath === null
+            ? entry.projectPath
+            : absolutePath(entry, 'projectPath', platform)
         const overrideCwd =
           entry.overrideCwd === undefined ? undefined : absolutePath(entry, 'overrideCwd', platform)
+        if (projectPath === null && overrideCwd !== undefined) {
+          throw invalidParams(`items[${index}].overrideCwd does not go with No project`)
+        }
         const configDir =
           entry.configDir === undefined || entry.configDir === null
             ? entry.configDir

@@ -10,7 +10,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@renderer/components/ui/empty'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { Badges, FootActions, ViewGlyph } from './parts'
 import { VIEW_ICONS } from './icons'
 import { busyKey, type ActionHandle } from './use-plugin-view'

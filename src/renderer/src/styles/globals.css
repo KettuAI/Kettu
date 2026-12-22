@@ -438,7 +438,7 @@ html[data-window-translucent] .ui-as-side {
   height: var(--card-header);
 }
 @utility h-top-bar {
-  height: var(--top-bar);
+  height: var(--head-height);
 }
 
 /* Inline icons sit centred on the text around them. */
@@ -567,7 +567,7 @@ html[data-window-translucent] .ui-as-side {
 }
 
 /* Windows and Linux: the page cannot dim the window's own controls, so a scrim starts under the
-   band they sit in, which leaves the band and the controls the same shade. */
+   row they sit in, which leaves the row and the controls the same shade. */
 :root[data-client='desktop']:not([data-platform='darwin'])
   :is(
     .kettu-settings-scrim,
@@ -575,7 +575,7 @@ html[data-window-translucent] .ui-as-side {
     [data-slot='dialog-overlay'],
     [data-slot='alert-dialog-overlay']
   ) {
-  top: var(--title-bar);
+  top: var(--title-row);
 }
 
 /* A block of light, 40% of its track wide, crossing the track at one speed: each lap starts and ends

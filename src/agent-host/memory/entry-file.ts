@@ -27,6 +27,15 @@ export function isMemoryIndexFile(name: string): boolean {
   return name.toLowerCase() === MEMORY_INDEX_FILE.toLowerCase()
 }
 
+/** The line every generated index has held under its heading since the first one. */
+export const MEMORY_INDEX_NOTE =
+  'Kettu writes this list from the entry files beside it; change those, not this file.'
+
+/** Whether a file is an index Kettu generated, and not a `MEMORY.md` someone wrote. */
+export function isGeneratedMemoryIndex(name: string, text: string): boolean {
+  return isMemoryIndexFile(name) && text.includes(MEMORY_INDEX_NOTE)
+}
+
 /** Whether `id` is a valid, non-reserved builtin Markdown memory entry ID. */
 export function isValidBuiltinMemoryId(id: string): boolean {
   return MEMORY_ID.test(id) && !isReservedMemoryId(id)
@@ -137,6 +146,12 @@ function time(value: string | undefined): number | null {
 function nullable(value: string | undefined): string | null {
   const text = oneLine(value ?? '')
   return text === '' || text === 'null' || text === '~' ? null : text
+}
+
+/** Whether `text` has the header Kettu writes, not another tool's frontmatter. */
+export function hasEntryHeader(text: string): boolean {
+  const { fields } = splitFrontmatter(text)
+  return ['title', 'description', 'agent', 'session'].every((key) => fields[key] !== undefined)
 }
 
 /** An entry as its file gives it; the times are null where the file has none that parse. */

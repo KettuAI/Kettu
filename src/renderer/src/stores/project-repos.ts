@@ -2,11 +2,12 @@
 // sidebar summaries, session directory tags, and cross-repository GitHub references.
 
 import type { Project, ProjectRepository, SessionSummary } from '@shared/agent-host'
-import type {
-  GitHubRepository,
-  GitStatus,
-  ProjectRepositorySource,
-  RepositorySummary,
+import {
+  changedFileCount,
+  type GitHubRepository,
+  type GitStatus,
+  type ProjectRepositorySource,
+  type RepositorySummary,
 } from '@shared/git'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 
@@ -165,8 +166,19 @@ export function findProjectForRepoPath(
 /** Total uncommitted file count from a live `GitStatus`. */
 export function statusChangedCount(status: GitStatus | undefined): number {
   if (!status?.repo) return 0
-  const { staged, unstaged, untracked, conflicted } = status.changes
-  return staged + unstaged + untracked + conflicted
+  return changedFileCount(status.changes)
+}
+
+/**
+ * The branch of a task worktree's repository before its live status is known. A summary git could
+ * read is right even without a branch (detached or unborn); the task's branch only stands in for
+ * one that is missing or failed.
+ */
+export function taskRepositoryBranch(
+  summary: RepositorySummary | undefined,
+  taskBranch: string,
+): string | null {
+  return summary && !summary.failed ? summary.branch : taskBranch
 }
 
 export interface ResolveActiveRepositoryInput {

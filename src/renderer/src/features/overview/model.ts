@@ -119,12 +119,14 @@ export function sessionBackground(node: SessionNode): Background | null {
   const subagents = Math.max(joined?.subagents ?? 0, liveSubagents)
   const commands = joined?.commands ?? 0
   const monitors = joined?.monitors ?? 0
+  const workflows = joined?.workflows ?? 0
   const scheduled = joined?.scheduled ?? 0
-  if (commands + subagents + monitors + scheduled > 0) {
+  if (commands + subagents + monitors + workflows + scheduled > 0) {
     return {
       commands,
       subagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(scheduled > 0 ? { scheduled } : {}),
     }
   }

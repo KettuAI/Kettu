@@ -1,19 +1,21 @@
 // A routine's runs beside its settings, newest first under its next run: what each did, how
 // long, and its session.
 
-import { useEffect, useState, type ReactNode } from 'react'
-import { Alert02Icon, Clock01Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { Alert02Icon, ArrowDown01Icon, Clock01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { RoutineView } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
+import { FailedRunDetails } from './failed-run'
 import { Notice } from './kit'
 import {
+  isFailedWithoutSession,
   runDay,
   runDuration,
   runEntries,
@@ -69,8 +71,8 @@ function NextRun({ at, now }: { at: number; now: number }) {
 }
 
 /**
- * The routine's history, 50 at a time with Show more. A run with a session opens it; a skipped
- * one, or one whose session was removed, is not a button.
+ * The routine's history, 50 at a time with Show more. A run with a session opens it, and a failed
+ * one without a session expands in place; any other without one is not a button.
  */
 export function RunHistory({ routine }: { routine: RoutineView }) {
   const { t } = useTranslation('routines')
@@ -143,6 +145,7 @@ export function RunHistory({ routine }: { routine: RoutineView }) {
       {runEntries(state.items).map((entry) => (
         <RunRow
           key={entry.run.id}
+          routine={routine}
           entry={entry}
           now={now}
           active={entry.run.id === activeId}
@@ -169,11 +172,13 @@ export function RunHistory({ routine }: { routine: RoutineView }) {
 }
 
 function RunRow({
+  routine,
   entry,
   now,
   active,
   fresh,
 }: {
+  routine: RoutineView
   entry: RunEntry
   now: number
   /** The run at work or waiting, which the card shows lit. */
@@ -184,6 +189,9 @@ function RunRow({
   const { run, skipped } = entry
   const live = useSessionsStore((s) => (run.sessionId ? s.byId[run.sessionId] : undefined))
   const session = run.session ?? live ?? null
+  const expands = isFailedWithoutSession(run, session)
+  const [expanded, setExpanded] = useState(false)
+  const detailsId = useId()
   const time = runTime(run, now)
   const took = runDuration(run, now)
   const trigger = skipped > 1 ? t('run.skippedTimes', { count: skipped }) : runTrigger(run)
@@ -201,8 +209,15 @@ function RunRow({
             {took && ` · ${took}`}
           </span>
         </span>
-        {time !== null && <span className="k-run__line">{runSummary(run)}</span>}
+        {time !== null && !(expands && expanded) && (
+          <span className="k-run__line">{runSummary(run)}</span>
+        )}
       </span>
+      {expands && (
+        <span className="k-run__chev" data-open={expanded || undefined} aria-hidden>
+          <Icon icon={ArrowDown01Icon} size={14} />
+        </span>
+      )}
     </>
   )
 
@@ -211,6 +226,22 @@ function RunRow({
     'data-active': active || undefined,
     'data-fresh': fresh || undefined,
   }
+  if (expands)
+    return (
+      <>
+        <button
+          type="button"
+          className="k-run"
+          aria-expanded={expanded}
+          aria-controls={expanded ? detailsId : undefined}
+          onClick={() => setExpanded(!expanded)}
+          {...marks}
+        >
+          {body}
+        </button>
+        {expanded && <FailedRunDetails id={detailsId} routine={routine} run={run} now={now} />}
+      </>
+    )
   if (!session)
     return (
       <div className="k-run" {...marks}>

@@ -43,9 +43,9 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { loadSources } from '@renderer/stores/sign-ins'
 import { openSettings } from '@renderer/stores/view'
 import './external-browser.css'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
-const TABS_GLIDE = paneGlide('.k-ext-tab')
+const TABS_GLIDE = rowGlide('.k-ext-tab')
 
 export function BrowserEngineSwitcher({
   engine,

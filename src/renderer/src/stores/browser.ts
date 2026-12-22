@@ -543,6 +543,7 @@ function resolveDraftComposerForBrowser(
     draft: newSessionDraftId({
       projectPath: startPath,
       noProject: pane.view.noProject || !!parent?.scratch,
+      scratchFolder: pane.view.scratchFolder,
       hostId,
       parentId: pane.view.parentId ?? null,
     }),

@@ -1767,6 +1767,8 @@ export interface StillRunning {
   subagents: number
   /** Running monitors (e.g. timeout-watched commands). Optional for older hosts. */
   monitors?: number
+  /** Running workflows, counted under `commands` by older hosts. */
+  workflows?: number
   /** Running scheduled timers or recurring crons. Optional for older hosts. */
   scheduled?: number
   /** The agent starts a turn of its own to report once that work ends. */
@@ -1785,7 +1787,7 @@ export function isWaitingBackground(summary: Pick<SessionSummary, 'status' | 'ph
 
 /**
  * Whether a session currently has active background work expected to finish or report back
- * (non-daemon commands, sub-agents, monitors, schedules, or an unnamed wait). When the host
+ * (non-daemon commands, sub-agents, monitors, workflows, schedules, or an unnamed wait). When the host
  * explicitly reports `stillRunning: null`, passive waits (such as idle Swarm workers or daemon
  * preview servers) do not count as active background work even while the prompt stays open.
  */
@@ -1798,6 +1800,7 @@ export function hasActiveBackgroundWork(
       still.commands > 0 ||
       still.subagents > 0 ||
       (still.monitors ?? 0) > 0 ||
+      (still.workflows ?? 0) > 0 ||
       (still.scheduled ?? 0) > 0 ||
       still.unnamed === true
     )

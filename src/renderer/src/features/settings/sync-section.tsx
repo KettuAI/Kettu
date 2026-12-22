@@ -12,7 +12,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { isWeb } from '@renderer/lib/platform'
+import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
   buildSyncBackendOptions,
@@ -659,6 +659,8 @@ export function SyncOnboardingHeroCard() {
 /** 未登录态引导卡片：引导登录免费启用官方 E2EE 云同步（Free 1 GB / Pro 20 GB），或直接切换自建 Relay / 第三方插件后端。 */
 export function SyncFreeHeroCard() {
   const { t } = useTranslation('settings')
+  // A self-hosted web client has no account of its own: the host signs in.
+  const canSignIn = !isWeb || isHosted
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useConfigSyncStore((s) =>
@@ -688,9 +690,11 @@ export function SyncFreeHeroCard() {
           </div>
         </div>
         <div className="ks-onboard__actions">
-          <SetButton variant="primary" size="md" onClick={() => openSettings('account')}>
-            {t('sync.free.signInAction')}
-          </SetButton>
+          {canSignIn && (
+            <SetButton variant="primary" size="md" onClick={() => openSettings('account')}>
+              {t('sync.free.signInAction')}
+            </SetButton>
+          )}
           {ownRelayBackend && (
             <SetButton
               variant="secondary"
@@ -715,6 +719,7 @@ export function SyncFreeHeroCard() {
             </SetButton>
           )}
         </div>
+        {!canSignIn && <p className="ks-onboard__desc">{t('account.signInOnHost')}</p>}
         {ownRelayUnavailableReason && (
           <p className="ks-onboard__desc">{ownRelayUnavailableReason}</p>
         )}

@@ -16,7 +16,7 @@ import { toolLabel } from '@renderer/features/session/entries/helpers'
 import { ansiRuns, extractCommandContent, exitOf } from '@renderer/features/session/entries/shell'
 import { toolTime } from '@renderer/features/session/tool-times'
 
-export type CommandRunKind = 'monitor' | 'shell' | 'timer' | 'cron' | 'other'
+export type CommandRunKind = 'monitor' | 'shell' | 'workflow' | 'timer' | 'cron' | 'other'
 export type CommandRunStatus = 'running' | 'completed' | 'failed' | 'stopped'
 export type LogLineLevel = 'normal' | 'warn' | 'error'
 
@@ -140,6 +140,7 @@ function backgroundKindOf(task: BackgroundTaskView): CommandRunKind {
   if (task.schedule?.mode === 'cron') return 'cron'
   if (task.kind === 'monitor') return 'monitor'
   if (task.kind === 'shell') return 'shell'
+  if (task.kind === 'workflow') return 'workflow'
   return 'other'
 }
 

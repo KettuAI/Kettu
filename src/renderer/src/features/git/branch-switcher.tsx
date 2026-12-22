@@ -34,7 +34,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { menuCollisionPadding } from '@renderer/lib/platform'
@@ -62,7 +62,7 @@ interface PickedWorktreeBranch {
   resolution: WorktreeBranchResolution
 }
 
-const WORKTREE_ACTIONS_GLIDE: GlideFillOptions = {
+const attachWorktreeActionsGlide = glideRef({
   resolve: (target) => {
     const row = target.closest('[data-slot^="worktree-action-"]')
     if (row) return row.matches(':disabled') ? null : row
@@ -70,11 +70,7 @@ const WORKTREE_ACTIONS_GLIDE: GlideFillOptions = {
     return target.matches('[data-slot="worktree-branch-actions"]') ? undefined : null
   },
   followFocus: true,
-}
-
-function attachWorktreeActionsGlide(el: HTMLDivElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, WORKTREE_ACTIONS_GLIDE) : undefined
-}
+})
 
 /**
  * Switches the session's branch: a search field over the branches, this session's first, the

@@ -431,10 +431,8 @@ export function place(
   if (layout === 'fleet') {
     const top = cloud.y + cloud.h + 56
     const least = Math.max(56, tallest(columns.left) + 6)
-    const step = Math.max(
-      least,
-      Math.min(86, (height - top - 40) / Math.max(1, columns.left.length)),
-    )
+    const rows = columns.left.length + (columns.more > 0 ? 1 : 0)
+    const step = Math.max(least, Math.min(86, (height - top - 40) / Math.max(1, rows)))
     columns.left.forEach((id, i) => {
       anchors.set(id, { x: pad, y: top + i * step, ax: 0, ay: 0, slot: 'left' })
     })
@@ -472,10 +470,10 @@ export function place(
     return {
       anchors,
       cloud,
-      more: null,
+      more: columns.more > 0 ? { x: pad, y: top + columns.left.length * step + 4 } : null,
       moreRight: null,
       zones: { left: { x: pad, y: top - 26 }, right: null },
-      height: Math.max(top + columns.left.length * least, bottom) + 20,
+      height: Math.max(top + rows * least, bottom) + 20,
     }
   }
   // Tall groups of relays take from the room the lines have below them.

@@ -853,3 +853,94 @@ describe('session ids and links that lead out of the sessions folder (#8698)', (
     expect((await entry.reader.list(ctx(configDir))).sessions).toHaveLength(1)
   })
 })
+
+describe('sessions with more messages than an import takes (#8875)', () => {
+  const TOTAL = 1_100
+  const role = (i: number): string => (i % 2 === 0 ? 'user' : 'assistant')
+  const json = (i: number): string => JSON.stringify({ role: role(i), content: `message ${i}` })
+  const create = async (file: string, schema: string): Promise<DatabaseSync> => {
+    await mkdir(path.dirname(file), { recursive: true })
+    const db = new DatabaseSync(file)
+    db.exec(`${schema}; BEGIN`)
+    return db
+  }
+
+  const stores = [
+    {
+      reader: opencodeDiskReader,
+      seed: async (dir: string): Promise<void> => {
+        const db = await create(
+          path.join(dir, 'opencode.db'),
+          `CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT);
+           CREATE TABLE message (
+             id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT
+           );
+           INSERT INTO session VALUES ('long', 'Long session')`,
+        )
+        const insert = db.prepare(`INSERT INTO message VALUES (?, 'long', ?, ?, ?)`)
+        for (let i = 0; i < TOTAL; i++) {
+          insert.run(`m-${i}`, 1_750_000_000_000 + i * 10, 0, json(i))
+          // A step that only ran tools has no text and takes no place among the messages.
+          insert.run(`t-${i}`, 1_750_000_000_001 + i * 10, 0, '{"role":"assistant"}')
+        }
+        db.exec('COMMIT')
+        db.close()
+      },
+    },
+    {
+      reader: zcodeDiskReader,
+      seed: async (dir: string): Promise<void> => {
+        const db = await create(
+          zcodeDbFile(dir, 'darwin'),
+          `CREATE TABLE session (id TEXT PRIMARY KEY);
+           CREATE TABLE message (
+             id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT
+           );
+           INSERT INTO session VALUES ('long')`,
+        )
+        const insert = db.prepare(`INSERT INTO message VALUES (?, 'long', ?, ?)`)
+        // Ids that sort against the time the messages were sent.
+        for (let i = 0; i < TOTAL; i++) {
+          insert.run(`m-${9_999 - i}`, 1_750_000_000_000 + i, json(i))
+        }
+        db.exec('COMMIT')
+        db.close()
+      },
+    },
+    {
+      reader: cursorDiskReader,
+      seed: async (dir: string): Promise<void> => {
+        const db = await create(
+          path.join(dir, 'chats', 'workspace', 'long', 'store.db'),
+          'CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)',
+        )
+        const insert = db.prepare('INSERT INTO blobs VALUES (?, ?)')
+        for (let i = 0; i < TOTAL; i++) insert.run(`b-${9_999 - i}`, Buffer.from(json(i)))
+        db.exec('COMMIT')
+        db.close()
+      },
+    },
+  ]
+
+  it.each(stores)('$reader.harnessId keeps the end of the conversation', async (entry) => {
+    await entry.seed(root)
+    const ctx: DiskReaderContext = {
+      configDir: root,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => 1_750_000_100_000,
+    }
+
+    const turns = await entry.reader.extractTurns!(ctx, 'long')
+    expect(turns.map((turn) => turn.text)).toEqual(
+      Array.from({ length: 500 }, (_, i) => `message ${TOTAL - 500 + i}`),
+    )
+    expect(turns.map((turn) => turn.olderOmitted === true)).toEqual(turns.map((_, i) => i === 0))
+
+    const preview = await entry.reader.preview!(ctx, 'long')
+    expect(preview?.firstPrompt).toBe('message 0')
+    expect(preview?.latestReply).toBe(`message ${TOTAL - 1}`)
+    expect(preview?.recentTurns.at(-1)?.text).toBe(`message ${TOTAL - 1}`)
+  })
+})
