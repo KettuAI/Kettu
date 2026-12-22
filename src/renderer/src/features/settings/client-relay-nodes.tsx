@@ -36,6 +36,7 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
+import { attachRelayNodesGlide } from './settings-glide'
 
 /** Subscribes to official relay nodes only while the relay summary row is mounted. */
 export function ClientRelayNodesSummaryFromStore() {
@@ -302,6 +303,7 @@ export function ClientRelayNodesCard({
         <p className="k-block-note">{t('hosts.relayNodes.unavailableNote')}</p>
       )}
       <ul
+        ref={attachRelayNodesGlide}
         className="k-inset k-list k-relay-nodes k-relay-modal-list"
         role="radiogroup"
         aria-label={t(isWeb ? 'hosts.relayNodes.groupWeb' : 'hosts.relayNodes.group')}

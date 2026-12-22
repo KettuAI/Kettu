@@ -34,6 +34,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { menuCollisionPadding } from '@renderer/lib/platform'
@@ -59,6 +60,20 @@ type Loaded = { list: BranchList; error: null } | { list: null; error: string } 
 interface PickedWorktreeBranch {
   branch: BranchInfo
   resolution: WorktreeBranchResolution
+}
+
+const WORKTREE_ACTIONS_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest('[data-slot^="worktree-action-"]')
+    if (row) return row.matches(':disabled') ? null : row
+    // The gap between the two actions belongs to the list itself; the header above does not.
+    return target.matches('[data-slot="worktree-branch-actions"]') ? undefined : null
+  },
+  followFocus: true,
+}
+
+function attachWorktreeActionsGlide(el: HTMLDivElement | null): (() => void) | undefined {
+  return el && supportsFineHover() ? attachGlideFill(el, WORKTREE_ACTIONS_GLIDE) : undefined
 }
 
 /**
@@ -352,7 +367,11 @@ function WorktreeBranchActions({
   const rawFolder = branch.worktree ? hostPath(branch.worktree) : ''
 
   return (
-    <div data-slot="worktree-branch-actions" className="flex flex-col gap-0.5">
+    <div
+      ref={attachWorktreeActionsGlide}
+      data-slot="worktree-branch-actions"
+      className="relative isolate flex flex-col gap-0.5 [--glide-fill-bg:var(--bg-hover)]"
+    >
       <div className="mb-0.5 flex h-7.5 items-center gap-1.5 pr-1.5">
         <Button variant="ghost" size="icon-sm" aria-label={t('switcher.back')} onClick={onBack}>
           <Glyph icon={ArrowLeft01Icon} size={14} />
@@ -373,7 +392,7 @@ function WorktreeBranchActions({
         disabled={!session}
         data-slot="worktree-action-open"
         onClick={onOpenSession}
-        className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none hover:bg-hover focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
+        className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
       >
         <Glyph icon={LinkSquare02Icon} size={14} className="shrink-0 text-secondary" />
         <span className="shrink-0">{t('switcher.openWorktreeSession')}</span>
@@ -387,7 +406,7 @@ function WorktreeBranchActions({
         disabled={!resolution.newSessionTarget}
         data-slot="worktree-action-new"
         onClick={onNewSession}
-        className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none hover:bg-hover focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
+        className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
       >
         <Glyph icon={Add01Icon} size={14} className="shrink-0 text-secondary" />
         <span className="min-w-0 truncate">{t('switcher.newSessionInWorktree')}</span>

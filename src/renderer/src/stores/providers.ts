@@ -6,6 +6,7 @@ import type { ProviderImportLink } from '@shared/provider-links'
 import { applyProviderPatchOptimistic } from '@shared/provider-mutation-queue'
 import {
   presetIconSvgDataUrl,
+  withProviderModels,
   type ModelProvider,
   type ProviderBalance,
   type ProviderCreateInput,
@@ -303,7 +304,7 @@ export function useProvidersActions(): ProvidersScopeActions {
         const mHostKey = providerMutationHostKey(hostId)
         return providerMutationQueue.enqueue(mHostKey, providerId, {
           initialBaseline: fallbackProvider,
-          applyOptimistic: (base) => ({ ...base, models: transform(base.models) }),
+          applyOptimistic: (base) => withProviderModels(base, transform(base.models)),
           execute: (base) => {
             if (!base) {
               return Promise.reject(new Error(`Provider "${providerId}" was not found.`))

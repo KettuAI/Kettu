@@ -1,9 +1,10 @@
 import {
+  useCallback,
   useContext,
   type ComponentProps,
   type KeyboardEventHandler,
   type ReactNode,
-  type Ref,
+  type RefObject,
 } from 'react'
 import {
   Alert02Icon,
@@ -16,6 +17,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { cn } from '@renderer/lib/utils'
 import { Skel } from './loading'
+import { attachCardGlide } from './settings-glide'
 import { FlashContext, rowText, type GroupDef, type RowDef, type SectionDef } from './model'
 
 /** A section's title and its one line under it, as the settings screens draw a page's head. */
@@ -48,11 +50,22 @@ export function RowGroup({
   children: ReactNode
   label?: string
   rowId?: string
-  ref?: Ref<HTMLDivElement>
+  ref?: RefObject<HTMLDivElement | null>
 }) {
+  const attach = useCallback(
+    (card: HTMLDivElement) => {
+      if (ref) ref.current = card
+      const detach = attachCardGlide(card)
+      return () => {
+        if (ref) ref.current = null
+        detach?.()
+      }
+    },
+    [ref],
+  )
   return (
     <div
-      ref={ref}
+      ref={attach}
       data-kettu-slot="card"
       data-setting-row={rowId}
       className="ui-sg-card"

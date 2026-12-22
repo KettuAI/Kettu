@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import type { RoutineView } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -27,11 +28,13 @@ import {
 } from './model'
 import { RunMark } from './run-mark'
 
+const glideRuns = pageGlide('button.k-run', '[data-active]')
+
 /** The Runs card: its head and count, then its next run and its runs, or why there are none. */
 export function RunsCard({ count, children }: { count?: number; children: ReactNode }) {
   const { t } = useTranslation('routines')
   return (
-    <aside className="ui-sg-card k-runs" aria-label={t('routine.runs')}>
+    <aside ref={glideRuns} className="ui-sg-card k-runs" aria-label={t('routine.runs')}>
       <header className="k-runs__head">
         <b>{t('routine.runs')}</b>
         <span className="ui-as-section-head__count">{count ?? 0}</span>

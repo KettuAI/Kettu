@@ -4,9 +4,9 @@ import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OPENCODE } from '../agents/opencode'
-import type { HostedSpawnOptions } from '../driver'
+import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { ServerError, SseParser, httpApi, listeningUrl, locationQuery, startServer } from './server'
 import type { ServerEvent } from './protocol'
 
@@ -386,5 +386,105 @@ describe('startServer', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  })
+})
+
+describe('a server that does not start', () => {
+  const URL_LINE = '{"url":"http://127.0.0.1:4096"}\n'
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  /** A child that ignores the end of its stdin and only ends once its spawn signal aborts. */
+  function stuckServer(): { context: HostedContext; child: ChildProcess; stopped: () => boolean } {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      pid: 1234,
+    }) as unknown as ChildProcess
+    let stopped = false
+    const context: HostedContext = {
+      def: OPENCODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        authState: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: 'opencode',
+        args: ['acp'],
+        env: {},
+        shell: false,
+        display: { command: 'opencode', args: ['acp'], env: {} },
+      },
+      env: {},
+      spawn: ({ signal }) => {
+        signal?.addEventListener('abort', () => {
+          stopped = true
+          child.emit('exit', null, 'SIGTERM')
+        })
+        return child
+      },
+    }
+    return { context, child, stopped: () => stopped }
+  }
+
+  it('stops the process and its output reader when the address never comes', async () => {
+    vi.useFakeTimers()
+    const { context, child, stopped } = stuckServer()
+    const failed = startServer(context).catch((error: unknown) => error)
+    expect(child.stdout!.listenerCount('data')).toBe(1)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(await failed).toMatchObject({ message: 'OpenCode did not start its server' })
+    expect(child.stdout!.listenerCount('data')).toBe(0)
+    expect(child.stdin!.writableEnded).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(true)
+  })
+
+  it.each([
+    ['fails', () => new Response('{}', { status: 500 })],
+    ['names no version', () => new Response('{}')],
+  ])('stops a process that ignores EOF when its info %s', async (_case, answer) => {
+    vi.useFakeTimers()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer())
+    const { context, child, stopped } = stuckServer()
+    const failed = startServer(context).catch((error: unknown) => error)
+    child.stdout!.emit('data', URL_LINE)
+    expect(await failed).toBeInstanceOf(Error)
+    expect(child.stdin!.writableEnded).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(true)
+  })
+
+  it('leaves a process that exits by itself to report its own exit', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('refused'))
+    const { context, child, stopped } = stuckServer()
+    const failed = startServer(context).catch((error: unknown) => error)
+    child.stdout!.emit('data', URL_LINE)
+    expect(await failed).toMatchObject({ message: 'refused' })
+    child.emit('exit', 1, null)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(false)
+  })
+
+  it('keeps a server that started running', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response('{"version":"2.5.0"}'),
+    )
+    const { context, child, stopped } = stuckServer()
+    const starting = startServer(context)
+    child.stdout!.emit('data', URL_LINE)
+    expect((await starting).version).toBe('2.5.0')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(stopped()).toBe(false)
+    expect(child.stdin!.writableEnded).toBe(false)
   })
 })

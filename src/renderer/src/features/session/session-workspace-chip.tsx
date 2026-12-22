@@ -59,9 +59,12 @@ import {
 } from '@renderer/lib/workspace-popover'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH } from './project-scripts'
+import { rowGlide } from './row-glide'
 import { useSessionWorkspaceModel, type SessionWorkspaceModel } from './session-header-hooks'
 import { TurnDots } from './turn-dots'
 import { WORKTREE_ICON } from './worktree/worktree-icon'
+
+const glideTargets = rowGlide('.ks-workspace-open-item')
 
 function ScriptIcon({ icon, size = 14 }: { icon?: ProjectScriptIcon; size?: number }) {
   return (
@@ -629,7 +632,7 @@ export function SessionWorkspacePopoverContent({
           </div>
 
           {pickerOpen && (
-            <div className="ks-workspace-open-list" data-workspace-open-list="">
+            <div ref={glideTargets} className="ks-workspace-open-list" data-workspace-open-list="">
               <div className="ks-workspace-open-list__group">
                 <div className="ks-workspace-open-list__label">
                   {t('session:workspace.openIn.groupFileManager')}

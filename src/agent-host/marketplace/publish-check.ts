@@ -26,7 +26,7 @@ import {
   type PublishableKind,
 } from '@shared/market-publish'
 import {
-  guessLanguage,
+  guessListingLanguage,
   listingTextIssues,
   missingListingLanguages,
   type ListingTextIssue,
@@ -1021,7 +1021,8 @@ function readListing(check: FolderCheck, file: CheckedFile | undefined): void {
   if (listing?.tags) check.tags = listing.tags
   const locales = mergeListingLocales(check.locales, listing?.locales)
   check.locales = Object.keys(locales).length > 0 ? locales : null
-  check.language = listing?.language ?? guessLanguage(check.description ?? check.name)
+  check.language =
+    listing?.language ?? guessListingLanguage(`${check.name} ${check.description ?? ''}`)
   const text = {
     name: check.name,
     description: check.description,

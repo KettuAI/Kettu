@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { BOT_SETTINGS_PAGES, resolveBotSettingsPage } from './bot-settings-sections'
+import {
+  BOT_SETTINGS_PAGES,
+  botGrantAskPage,
+  resolveBotSettingsPage,
+} from './bot-settings-sections'
 
 describe('bot settings pages', () => {
   it('lists the fourteen pages in nav order', () => {
@@ -19,6 +23,11 @@ describe('bot settings pages', () => {
       'computer',
       'lifecycle',
     ])
+  })
+
+  it('puts a pending SSH request on SSH servers and any other on Projects & computers', () => {
+    expect(botGrantAskPage({ ssh: { alias: 'web', level: 'exec' } })).toBe('ssh')
+    expect(botGrantAskPage({})).toBe('projects')
   })
 
   it('maps current and older page keys to the page they open', () => {

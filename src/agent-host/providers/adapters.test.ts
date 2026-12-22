@@ -549,6 +549,42 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(await readFile(settingsPath, 'utf8')).toBe(original)
   })
 
+  it('matches a configuration to the provider with its key when several share the address (#8988)', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const endpoints = { anthropic: 'http://127.0.0.1:3425' }
+    const keys: Record<string, string> = {
+      magpie: 'key-of-the-first',
+      'magpie-2': 'key-of-the-second',
+    }
+    const matched = async (env: Record<string, string>, boundProviderIds: string[] = []) => {
+      await writeFile(
+        path.join(claudeDir, 'settings.json'),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: endpoints.anthropic, ...env } }),
+      )
+      const found = await scanDiscoveredProvidersWithSecrets({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+        presets: [],
+        existingProviders: [
+          makeProvider({ id: 'magpie', name: 'Magpie', endpoints }),
+          makeProvider({ id: 'magpie-2', name: 'Magpie 2', endpoints }),
+        ],
+        readProviderKey: async (id) => keys[id] ?? null,
+        boundProviderIds,
+      })
+      return found[0].discovered.matchedProviderId
+    }
+    expect(await matched({ ANTHROPIC_AUTH_TOKEN: 'key-of-the-second' })).toBe('magpie-2')
+    expect(await matched({ ANTHROPIC_AUTH_TOKEN: 'key-of-the-first' }, ['magpie-2'])).toBe('magpie')
+    expect(await matched({ ANTHROPIC_AUTH_TOKEN: 'key-of-neither' })).toBeUndefined()
+    expect(await matched({}, ['magpie-2'])).toBe('magpie-2')
+  })
+
   it('终端直写按 authKind 写入、自动加密备份并可干净清理且保留用户其它设置', async () => {
     const root = await makeTempDir()
     const claudeDir = path.join(root, '.claude')

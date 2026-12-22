@@ -5,11 +5,14 @@ import { useMemo } from 'react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { pageGlide } from '@renderer/lib/page-glide'
 import type { DiscoverKind } from './discover-model'
 import { HighlightedText } from './discover-views'
 import { cardKeyDown } from './installed-common'
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import type { InstalledSearchMatches } from './search-installed-hooks'
+
+const glideRows = pageGlide('.mk4-r')
 
 export function SearchInstalledSection({
   query,
@@ -42,7 +45,7 @@ export function SearchInstalledSection({
           <span className="mk4-gh__sub">{t('computers.search.installedSub')}</span>
         )}
       </div>
-      <div className="mk4-card">
+      <div ref={glideRows} className="mk4-card">
         {visible.map((item) => (
           <div
             key={item.key}

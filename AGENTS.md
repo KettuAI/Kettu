@@ -21,8 +21,13 @@ Kettu is only a GUI: it implements no agent. It drives Claude Code through the C
 ### Interface
 
 - Design every state: loading (`Skeleton`), empty (`Empty`), error, and hover, focus, active and disabled.
-- Check every screen in both light and dark themes, at small and large window sizes.
+- Check every screen in both light and dark themes, at small and large window sizes, and with many items as well as few: lists, cards and graphs stay readable when they are full.
+- Everything follows the theme. Toasts, menus, popovers and floating bars are cards of the page in light and in dark, and their tokens have a value for each. A token belongs to the part it is named after: never borrow another part's token as a fixed color, since it changes with that part. The ink that stays dark in both themes is `--night`.
 - Take colors, radii, sizes and timings from the theme tokens in `src/renderer/src/styles/tokens.css` and `globals.css`; no raw colors or magic numbers. `pnpm lint` rejects a color literal outside the tokens.
+- The hover of a list glides. Rows that can be pointed at, in pages, tables, settings, menus and dialogs alike, share one fill that moves to the row under the pointer, and draw no hover background of their own. Use `attachGlideFill` (`src/renderer/src/lib/glide-fill.ts`), or `GlideList` or `useGlideRows` with `GlideHighlight` (`src/renderer/src/components`), and add no other implementation. Judge it in the running app, moving fast and slowly, since a screenshot does not show it.
+- Hover never shifts the layout, and nothing jumps in front of its neighbors.
+- Cards of one grid have one size, however long their text is: cut the text, never stretch the card.
+- A model provider can be added more than once, each with its own name, address and key. Having one never disables adding another.
 - Motion is purposeful and restrained, and always honors reduce-motion. Micro-interactions are CSS; Motion handles springs, layout, exits and gestures.
 - Respect platform conventions: macOS traffic lights and `Cmd` shortcuts, `Ctrl` on Windows and Linux.
 

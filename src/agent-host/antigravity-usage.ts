@@ -184,6 +184,22 @@ export class AntigravityLimitsError extends Error {
   }
 }
 
+/** Error thrown when Google refuses the account because Antigravity does not serve its region. */
+export class AntigravityRegionError extends AntigravityLimitsError {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AntigravityRegionError'
+  }
+}
+
+const AGY_REGION_REFUSAL_RE =
+  /\bUNSUPPORTED_LOCATION\b|not\s+(?:currently\s+)?available\s+in\s+your\s+(?:current\s+)?(?:location|region|country)/i
+
+/** Whether `text` says Antigravity refused the account for its region. */
+export function isAgyRegionRefusal(text: string): boolean {
+  return AGY_REGION_REFUSAL_RE.test(text) && !isAgyAccountVerificationError(text)
+}
+
 /** Reads structured recovery details attached to an `AntigravityLimitsError`, if any. */
 export function antigravityLimitsErrorAction(error: unknown): LimitsErrorAction | null {
   return error instanceof AntigravityLimitsError ? (error.action ?? null) : null
@@ -400,6 +416,28 @@ async function recentAgyCliLogTransientError(
   return null
 }
 
+/** agy may only log "Account ineligible" and exit, leaving nothing useful in its output. */
+async function recentAgyCliLogRegionRefusal(
+  home: string | null,
+  platform: Platform,
+  sinceMs: number,
+): Promise<boolean> {
+  return (await readRecentAgyCliLogs(home, platform, sinceMs)).some(isAgyRegionRefusal)
+}
+
+function regionError(name: string): AntigravityRegionError {
+  return new AntigravityRegionError(t('agent.antigravityRegionUnavailable', { agent: name }))
+}
+
+/** Whether agy answered with a successful reply, which a logged region warning must not discard. */
+function hasUsageReply(stdout: string): boolean {
+  try {
+    return replyError(JSON.parse(stdout) as unknown) === null
+  } catch {
+    return false
+  }
+}
+
 async function recentAgyCliLogVerificationAction(
   home: string | null,
   platform: Platform,
@@ -501,6 +539,8 @@ async function runUsageInvocation(
       { antigravityAuth: 'confirmed' },
     )
   }
+  // Before the auth checks: a refusal may carry a 403, but signing in again would not help.
+  if (isAgyRegionRefusal(outputText) && !hasUsageReply(run.stdout)) throw regionError(deps.name)
   if (isAgyExplicitAuthRejection(outputText) && !isAgyAccountVerificationError(outputText)) {
     throw new AgentRequestError(
       'auth_required',
@@ -518,6 +558,9 @@ async function runUsageInvocation(
     )
   }
   if (signIn || SIGN_IN_PROMPT.test(outputText)) {
+    if (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt)) {
+      throw regionError(deps.name)
+    }
     const logTransient = await recentAgyCliLogTransientError(
       effectiveHome,
       deps.platform,
@@ -555,6 +598,12 @@ async function runUsageInvocation(
   } catch {
     if (allowSubcommandFallback && UNSUPPORTED_USAGE_SUBCOMMAND.test(outputText)) {
       return { ok: false, fallback: true }
+    }
+    if (
+      !isAgyAccountVerificationError(outputText) &&
+      (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt))
+    ) {
+      throw regionError(deps.name)
     }
     const cliError = cliErrorLine(outputText)
     if (cliError) {
@@ -841,6 +890,9 @@ export async function readAntigravityUsage(
               action,
             )
           }
+          if (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt)) {
+            throw regionError(deps.name)
+          }
           if (isAgyExplicitAuthRejection(failed)) {
             throw new AgentRequestError(
               'auth_required',
@@ -860,10 +912,20 @@ export async function readAntigravityUsage(
           throw new Error(t('agent.antigravityLimitsFailed', { agent: deps.name, error: failed }))
         }
         const usage = parseAntigravityUsage(reply, now)
+        const adminManaged = isAntigravityAdminManagedUsage(reply)
+        if (
+          !adminManaged &&
+          !usage?.limits.length &&
+          !usage?.balances.length &&
+          (isAgyRegionRefusal(outputText) ||
+            (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt)))
+        ) {
+          throw regionError(deps.name)
+        }
         if (!usage) {
           throw new Error(t('agent.unreadableLimits', { agent: deps.name, command: '/usage' }))
         }
-        return isAntigravityAdminManagedUsage(reply) ? { ...usage, adminManaged: true } : usage
+        return adminManaged ? { ...usage, adminManaged: true } : usage
       } catch (error) {
         const delayMs =
           attempt < retryDelays.length ? computeRetryDelayMs(retryDelays[attempt]!, random) : null

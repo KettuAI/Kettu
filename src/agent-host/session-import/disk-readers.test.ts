@@ -197,6 +197,46 @@ describe('zcodeDiskReader (#8300)', () => {
       'C:\\Users\\dev\\.zcode\\v2\\acp-lazy-sessions.json',
     )
   })
+
+  it('extracts local turns by remote ID when only db.sqlite or only the lazy file maps it', async () => {
+    const zcodeDir = path.join(root, '.zcode')
+    const dbFile = zcodeDbFile(zcodeDir, 'darwin')
+    const lazyFile = zcodeLazySessionsFile(zcodeDir, 'darwin')
+    await mkdir(path.dirname(dbFile), { recursive: true })
+    await mkdir(path.dirname(lazyFile), { recursive: true })
+    const db = new DatabaseSync(dbFile)
+    db.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, remote_session_id TEXT);
+      CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT);
+      INSERT INTO session VALUES ('local-db', 'remote-db'), ('local-other', 'remote-other');
+      INSERT INTO messages (session_id, role, content) VALUES
+        ('local-db', 'user', 'Inspect the retry loop'),
+        ('local-db', 'assistant', 'Found two backoff edge cases.'),
+        ('local-other', 'user', 'Unrelated session'),
+        ('local-lazy', 'user', 'Mapped by the lazy file');
+    `)
+    db.close()
+    await writeFile(
+      lazyFile,
+      JSON.stringify({ sessions: [{ sessionId: 'local-lazy', zcodeSid: 'remote-lazy' }] }),
+      'utf8',
+    )
+    const ctx: DiskReaderContext = {
+      configDir: zcodeDir,
+      env: {},
+      home: root,
+      platform: 'darwin',
+      now: () => 1_750_000_500_000,
+    }
+
+    expect(await zcodeDiskReader.extractTurns!(ctx, 'remote-lazy')).toEqual([
+      { role: 'user', text: 'Mapped by the lazy file' },
+    ])
+    expect(await zcodeDiskReader.extractTurns!(ctx, 'remote-db')).toEqual([
+      { role: 'user', text: 'Inspect the retry loop' },
+      { role: 'assistant', text: 'Found two backoff edge cases.' },
+    ])
+  })
 })
 
 describe('claudeDiskReader bounded head/tail, allFolders, cache TTL & holder', () => {

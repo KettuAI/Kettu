@@ -92,6 +92,11 @@ export interface SidebarRevealKeyBuilders {
 export interface SidebarRevealInput {
   sessionId: string
   sessionsById: Readonly<Record<string, SessionSummary>>
+  /**
+   * Every direct child of a session, archived or not, in any order. Pass a cached index's lookup
+   * to spare status filters a scan of all of `sessionsById`.
+   */
+  childrenOf?: (parentId: string) => readonly SessionSummary[]
   projects: readonly Project[]
   tasks?: Readonly<Record<string, TaskSummary>>
   noProjects?: Readonly<Record<string, NoProject>>
@@ -703,32 +708,37 @@ function pushUnique(target: string[], key: string): void {
   if (!target.includes(key)) target.push(key)
 }
 
-/**
- * Lightweight O(depth + projects + tasks) availability check used by UI controls (such as the
- * sidebar "Locate current session" button) so streaming ticks on unrelated sessions never scan
- * sibling rows or cause re-renders.
- */
-function buildRevealSessionNode(
+function indexChildren(
   sessionsById: Readonly<Record<string, SessionSummary>>,
-  rootId: string,
-): SidebarViewSessionNode | null {
-  const root = sessionsById[rootId]
-  if (!root || root.archivedAt != null) return null
+): (parentId: string) => readonly SessionSummary[] {
   const childrenByParent = new Map<string, SessionSummary[]>()
   for (const summary of Object.values(sessionsById)) {
-    if (summary.archivedAt != null || !summary.parentId) continue
+    if (!summary.parentId) continue
     let list = childrenByParent.get(summary.parentId)
     if (!list) childrenByParent.set(summary.parentId, (list = []))
     list.push(summary)
   }
+  return (parentId) => childrenByParent.get(parentId) ?? []
+}
+
+function buildRevealSessionNode(
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  rootId: string,
+  childrenOf?: (parentId: string) => readonly SessionSummary[],
+): SidebarViewSessionNode | null {
+  const root = sessionsById[rootId]
+  if (!root || root.archivedAt != null) return null
+  const allChildrenOf = childrenOf ?? indexChildren(sessionsById)
+  const liveChildrenOf = (parentId: string) =>
+    allChildrenOf(parentId).filter((child) => child.archivedAt == null)
   const seen = new Set<string>()
   const build = (summary: SessionSummary): SidebarViewSessionNode => {
     seen.add(summary.id)
-    const direct = childrenByParent.get(summary.id) ?? []
+    const direct = liveChildrenOf(summary.id)
     const subagents: SessionSummary[] = []
     const children: SidebarViewSessionNode[] = []
     const walkChildren = (parentId: string) => {
-      for (const child of childrenByParent.get(parentId) ?? []) {
+      for (const child of liveChildrenOf(parentId)) {
         if (seen.has(child.id)) continue
         if (child.origin === 'subagent') {
           subagents.push(child)
@@ -776,7 +786,7 @@ function matchesRevealStatusFilters(
   if (resolved.kind === 'task-step') {
     const originId = resolved.task.from?.sessionId
     const origin = originId
-      ? (buildRevealSessionNode(input.sessionsById, originId) ?? undefined)
+      ? (buildRevealSessionNode(input.sessionsById, originId, input.childrenOf) ?? undefined)
       : undefined
     return matchesSidebarStatusFilters(
       { kind: 'task', id: resolved.task.id, task: resolved.task, origin },
@@ -784,7 +794,11 @@ function matchesRevealStatusFilters(
       { away },
     )
   }
-  const rootNode = buildRevealSessionNode(input.sessionsById, resolved.rootSession.id)
+  const rootNode = buildRevealSessionNode(
+    input.sessionsById,
+    resolved.rootSession.id,
+    input.childrenOf,
+  )
   if (!rootNode) return false
   if ('adoptingTask' in resolved && resolved.adoptingTask) {
     return matchesSidebarStatusFilters(
@@ -800,6 +814,11 @@ function matchesRevealStatusFilters(
   )
 }
 
+/**
+ * Lightweight O(depth + projects + tasks) availability check used by UI controls (such as the
+ * sidebar "Locate current session" button) so streaming ticks on unrelated sessions never scan
+ * sibling rows or cause re-renders. With status filters on, pass `childrenOf` to keep it so.
+ */
 export function checkSessionRevealAvailability(
   input: SidebarRevealInput,
 ): SidebarRevealAvailability {

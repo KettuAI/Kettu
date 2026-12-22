@@ -584,6 +584,7 @@
     "antigravityTokenRefreshFailed": "{{agent}}'s refresh token was rejected by Google ({{detail}}). It may have been issued by a different OAuth Client ID than agy or revoked — sign in again with Google in Kettu.",
     "antigravityLimitsFailed": "{{agent}} could not read its plan limits: {{error}}",
     "antigravityNoPlan": "{{agent}} named no Google plan, so it has no plan limits to read. If you use it with a Google account, sign in again.",
+    "antigravityRegionUnavailable": "{{agent}} is not available in your region.",
     "antigravityMediaBudgetUpgradeVersion": "This session's accumulated images or media attachments exceeded {{agent}}'s {{limit}} per-request inline media limit (agy {{version}}). In this version, follow-up replies and /compact will keep failing on this session. Update agy to {{minVersion}} or newer in Settings › Harnesses (or run `agy update`), or start a new session.",
     "antigravityMediaBudgetUpgrade": "This session's accumulated images or media attachments exceeded {{agent}}'s {{limit}} per-request inline media limit. In agy versions before {{minVersion}}, follow-up replies and /compact will keep failing on this session. Update agy to {{minVersion}} or newer in Settings › Harnesses (or run `agy update`), or start a new session.",
     "antigravityMediaBudgetExceeded": "The images or media attachments in this request exceeded {{agent}}'s {{limit}} per-request inline media limit. Reduce the number or size of media files in a single turn, or start a new session.",

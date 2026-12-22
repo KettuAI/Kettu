@@ -63,6 +63,7 @@ import {
 } from '@shared/agents'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
+import { providerModelsCleared } from '@shared/providers'
 import {
   AGENT_COLORS,
   AGENT_NAME_CHARS,
@@ -183,6 +184,7 @@ import {
   SettingSwitch,
   Skel,
 } from './controls'
+import { useAddAgentRequest, type AddAgentRequest } from './add-agent-request'
 import { AntigravityLoginDialog } from './antigravity-login-dialog'
 import { consumePendingAgyLogin, requestAgyLoginDialog } from './antigravity-login-state'
 import { AgentCapabilitiesGroup } from './agent-capabilities'
@@ -600,9 +602,24 @@ export function AgentsGroupActions() {
 /** Adding stays discoverable before the first harness is installed. */
 function AddAgentButton({ primary = false }: { primary?: boolean }) {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const addable = useAddable()
+  const request = useAddAgentRequest((s) => (s.request?.hostId === hostId ? s.request : null))
+  const [preset, setPreset] = useState<AddAgentRequest | null>(null)
+  if (request && request !== preset) {
+    setPreset(request)
+    setOpen(true)
+  }
+  // Taken over above, so the list does not open the dialog again when it next shows.
+  useEffect(() => {
+    if (request) useAddAgentRequest.setState({ request: null })
+  }, [request])
+  const onOpenChange = (next: boolean): void => {
+    setOpen(next)
+    if (!next) setPreset(null)
+  }
   const add = (): void => {
     if (addable.length === 0) openHarnessSettings(null)
     else setOpen(true)
@@ -617,7 +634,13 @@ function AddAgentButton({ primary = false }: { primary?: boolean }) {
       >
         {t('agents.add.button')}
       </SetButton>
-      <AddAgentDialog open={open} onOpenChange={setOpen} harnesses={addable} finalFocus={trigger} />
+      <AddAgentDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        harnesses={addable}
+        preset={preset}
+        finalFocus={trigger}
+      />
     </>
   )
 }
@@ -670,11 +693,14 @@ function AddAgentDialog({
   open,
   onOpenChange,
   harnesses,
+  preset,
   finalFocus,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   harnesses: AgentStatus[]
+  /** Fills the form in for a separate agent of a harness; null for an empty one. */
+  preset: AddAgentRequest | null
   /** Takes focus on close: the dialog's autofocused field is taken for the opener otherwise. */
   finalFocus: RefObject<HTMLElement | null>
 }) {
@@ -820,12 +846,22 @@ function AddAgentDialog({
 
   const hostScopeKey = hostId ?? '__local__'
   const scopeKey = `${open ? 'open' : 'closed'}:${hostScopeKey}`
-  const [seenScopeKey, setSeenScopeKey] = useState(scopeKey)
+  const [seenScopeKey, setSeenScopeKey] = useState(`closed:${hostScopeKey}`)
+  const ofPreset = useAgentsStore((s) =>
+    preset ? s.order.filter((id) => s.byId[id]?.harnessId === preset.harnessId).length : 0,
+  )
   if (seenScopeKey !== scopeKey) {
     setSeenScopeKey(scopeKey)
     const prevHostKey = seenScopeKey.slice(seenScopeKey.indexOf(':') + 1)
     if (!open || prevHostKey !== hostScopeKey) {
       resetFormState()
+    }
+    const presetHarness = harnesses.find((h) => h.harnessId === preset?.harnessId)
+    if (open && presetHarness) {
+      setHarness(presetHarness.harnessId)
+      setName(`${presetHarness.harnessName} ${ofPreset + 1}`)
+      setFolder('new')
+      setAgyConfigMode('shared')
     }
   }
 
@@ -1543,7 +1579,9 @@ function AddAgentDialog({
                           const modelsSummary =
                             provider.models.length === 0
                               ? t('agents.modelProviders.noModelsHint')
-                              : t('agents.modelProviders.modelCount', { count: enabledCount })
+                              : providerModelsCleared(provider)
+                                ? t('agents.modelProviders.noneTicked')
+                                : t('agents.modelProviders.modelCount', { count: enabledCount })
                           const balance = provider.isLocal
                             ? null
                             : formatProviderBalance(

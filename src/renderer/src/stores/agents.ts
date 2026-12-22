@@ -598,6 +598,25 @@ export async function clearAgentCredentials(
   await hostAt(hostId, 'agents.clearCredentials', { agentId })
 }
 
+/**
+ * The account a sign-in the agent shares with its vendor's apps was changed to outside Kettu; null
+ * when the user knows it, or has accepted it with `accept`. A host that cannot say, as an older
+ * one, never holds a message back.
+ */
+export async function checkSharedAccount(
+  hostId: string | null,
+  agentId: AgentId,
+  accept?: string,
+): Promise<string | null> {
+  return hostAt(hostId, 'agents.checkSharedAccount', {
+    agentId,
+    ...(accept !== undefined ? { accept } : {}),
+  }).then(
+    ({ account }) => account,
+    () => null,
+  )
+}
+
 /** `agents.signInLink`: opens the page in this device's browser, if this window asked for it. */
 export function receiveSignInLink(hostId: string | null, agentId: AgentId, url: string): void {
   const key = signInKey(hostId, agentId)

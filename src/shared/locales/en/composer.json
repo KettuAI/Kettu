@@ -141,6 +141,9 @@
     "openAgentSettings": "Open Agent Settings",
     "noModelSourcesTitle": "{{agent}} has no model sources enabled",
     "noModelSourcesDesc": "The official source is disabled and no usable model provider is turned on. Open Agent Settings to re-enable the official source or enable a model provider.",
+    "noModelsTickedDesc": "The official source is disabled and every model of the providers below is unticked. Choose models to use, or re-enable the official source in Agent Settings.",
+    "chooseModels": "Choose models",
+    "chooseModelsOf": "Choose models of {{provider}}",
     "useAgent": "Use {{agent}}",
     "reading": "Reading {{agent}}’s models…",
     "readFailed": "Couldn’t read {{agent}}’s models",
@@ -888,6 +891,12 @@
     "restore": "Restore",
     "attachmentsSkipped_one": "{{count}} attachment couldn’t be restored",
     "attachmentsSkipped_other": "{{count}} attachments couldn’t be restored"
+  },
+  "sharedAccount": {
+    "title": "Account is now {{account}}",
+    "body": "It was switched in the Antigravity app or terminal, which share this sign-in. Your message waits here.",
+    "continue": "Continue",
+    "separate": "New separate agent"
   },
   "geminiTrust": {
     "title": "Folder isn’t trusted by Gemini CLI",

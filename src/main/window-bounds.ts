@@ -106,6 +106,29 @@ export function matchingWorkArea(rect: Rect, workAreas: readonly Rect[]): Rect |
 }
 
 /**
+ * The saved bounds shrunk to fit `home`, moved fully inside it. A window that still spans onto
+ * another connected display keeps its position as long as both ends of its title bar are visible.
+ */
+function fitInto(home: Rect, bounds: Rect, workAreas: readonly Rect[], min: Size): Rect {
+  const size = clampSize(bounds, home, min)
+  const kept: Rect = { x: bounds.x, y: Math.max(home.y, bounds.y), ...size }
+  const spans = workAreas.some((area) => area !== home && overlapArea(kept, area) > 0)
+  const titleBarVisible = [kept.x, kept.x + kept.width - 1].every((x) => {
+    const end: Rect = { x, y: kept.y, width: 1, height: VISIBLE_STRIP.depth }
+    return workAreas.some((area) => {
+      const visible = overlap(end, area)
+      return visible.width > 0 && visible.height >= VISIBLE_STRIP.height
+    })
+  })
+  if (spans && titleBarVisible) return kept
+  return {
+    x: clamp(bounds.x, home.x, Math.max(home.x, home.x + home.width - size.width)),
+    y: clamp(bounds.y, home.y, Math.max(home.y, home.y + home.height - size.height)),
+    ...size,
+  }
+}
+
+/**
  * Where to open the window. A saved position is kept on the display with the largest visible
  * overlap so multi-monitor setups (including negative-x side monitors and menu bar/notch offsets)
  * restore onto their previous display, while disconnected monitors fall back cleanly to `primary`.
@@ -138,11 +161,7 @@ export function placeWindow(
   }
 
   if (home) {
-    const size = clampSize(bounds, home, min)
-    return {
-      bounds: { x: bounds.x, y: Math.max(home.y, bounds.y), ...size },
-      maximized: saved.maximized,
-    }
+    return { bounds: fitInto(home, bounds, workAreas, min), maximized: saved.maximized }
   }
 
   // Fallback for windows whose body sits on a still-connected monitor while the top edge drifted
@@ -154,21 +173,7 @@ export function placeWindow(
       bodyVisible.width >= minVisibleWidth &&
       bodyVisible.height >= Math.min(VISIBLE_STRIP.depth, bounds.height)
     ) {
-      const size = clampSize(bounds, matched, min)
-      const x =
-        bodyVisible.width >= minVisibleWidth
-          ? clamp(
-              bounds.x,
-              matched.x - size.width + minVisibleWidth,
-              matched.x + matched.width - minVisibleWidth,
-            )
-          : clamp(bounds.x, matched.x, Math.max(matched.x, matched.x + matched.width - size.width))
-      const maxTop = Math.max(matched.y, matched.y + matched.height - VISIBLE_STRIP.depth)
-      const y = clamp(bounds.y, matched.y, maxTop)
-      return {
-        bounds: { x: Math.round(x), y: Math.round(y), ...size },
-        maximized: saved.maximized,
-      }
+      return { bounds: fitInto(matched, bounds, workAreas, min), maximized: saved.maximized }
     }
   }
 

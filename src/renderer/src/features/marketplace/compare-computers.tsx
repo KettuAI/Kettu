@@ -43,6 +43,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { mediumAgo } from '@renderer/lib/format'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import {
   failureId,
   retryInstallFailure,
@@ -66,6 +67,16 @@ import { useThingInstaller } from './thing-install'
 import { ThingTile } from './thing-parts'
 
 const EMPTY_NEEDS = new Map<string | null, number>()
+
+const HOST_MENU_GLIDE: GlideFillOptions = {
+  // Only gaps lie between the computers, so the fill waits there.
+  resolve: (target) => target.closest('.mk4-hostmenu__item') ?? undefined,
+  followFocus: true,
+}
+
+function attachHostMenuGlide(el: HTMLDivElement | null): (() => void) | undefined {
+  return el && supportsFineHover() ? attachGlideFill(el, HOST_MENU_GLIDE) : undefined
+}
 
 function useCompareColumnText(): (computer: ComputerFacts) => string {
   const { t } = useTranslation('marketplace')
@@ -403,6 +414,7 @@ export function CompareComputersView({ onClose }: { onClose: () => void }) {
                 </label>
               )}
               <div
+                ref={attachHostMenuGlide}
                 role="menu"
                 className="mk4-hostmenu__list"
                 aria-label={t('marketplace:computers.compare.addComputer')}

@@ -13,6 +13,7 @@ import {
 import { harnessOf } from '@shared/agents'
 import type { AgentId, ConfigOption, SessionProviderView, SideChatRoute } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ChooseModelsItems } from '@renderer/components/providers/choose-models'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -393,7 +394,10 @@ export const SideChatControls = memo(function SideChatControls({
   )
 
   const hasModelChoices =
-    (route !== 'none' && (ownOfficialLists.all.length > 0 || ownProviderLists.all.length > 0)) ||
+    (route !== 'none' &&
+      (ownOfficialLists.all.length > 0 ||
+        ownProviderLists.all.length > 0 ||
+        ownModels.cleared.length > 0)) ||
     visibleOtherAgents.length > 0
 
   return (
@@ -572,6 +576,16 @@ export const SideChatControls = memo(function SideChatControls({
                     </DropdownMenuGroup>
                   </Fragment>
                 ))}
+                {ownModels.cleared.length > 0 && (
+                  <>
+                    {(showFollowSession ||
+                      ownMainModels.length > 0 ||
+                      ownProviderGroups.length > 0) && <DropdownMenuSeparator />}
+                    <DropdownMenuGroup>
+                      <ChooseModelsItems providers={ownModels.cleared} hostId={hostId} />
+                    </DropdownMenuGroup>
+                  </>
+                )}
               </>
             )}
             {visibleOtherAgents.length > 0 && (
@@ -608,7 +622,8 @@ export const SideChatControls = memo(function SideChatControls({
                     const activeOther = override.agentId === other.agentId
                     const hasSubModels =
                       Boolean(otherOfficialLists && otherOfficialLists.all.length > 0) ||
-                      Boolean(otherProviderLists && otherProviderLists.all.length > 0)
+                      Boolean(otherProviderLists && otherProviderLists.all.length > 0) ||
+                      otherModels.cleared.length > 0
                     if (hasSubModels) {
                       const officialGroups = otherOfficialLists
                         ? groupByProvider(moreInOrder(otherOfficialLists.all))
@@ -700,6 +715,15 @@ export const SideChatControls = memo(function SideChatControls({
                                 })}
                               </DropdownMenuGroup>
                             ))}
+                            {otherModels.cleared.length > 0 && (
+                              <DropdownMenuGroup>
+                                <DropdownMenuSeparator />
+                                <ChooseModelsItems
+                                  providers={otherModels.cleared}
+                                  hostId={hostId}
+                                />
+                              </DropdownMenuGroup>
+                            )}
                           </DropdownMenuSubContent>
                         </DropdownMenuSub>
                       )

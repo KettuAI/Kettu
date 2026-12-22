@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { Copy01Icon, Globe02Icon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { ChooseModelsItems } from '@renderer/components/providers/choose-models'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { NotificationToggleKey } from '@shared/attention'
@@ -126,7 +127,11 @@ import { resolveDefaultAgentSettingState } from '@shared/agent-availability'
 import { harnessOf } from '@shared/agents'
 import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
-import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
+import {
+  clearedBoundProvidersFor,
+  useAgentProvidersStore,
+  useHostModelProviders,
+} from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { resolveSessionTitleConstraintsCommit } from '@shared/settings-draft-input'
 import { NumberField } from './number-field'
@@ -463,8 +468,13 @@ function PinnedModelMenuGroup({
             config: hostProviderConfigs[agent.agentId],
             officialLabel: t('agents.modelProviders.officialDefault'),
           })
+          const cleared = clearedBoundProvidersFor(
+            agent.agentId,
+            hostProviderConfigs[agent.agentId],
+            hostProviders,
+          )
           const mark = <AgentMark agent={agent.agentId} size={15} hostId={hostId} />
-          if (groups.length === 0) {
+          if (groups.length === 0 && cleared.length === 0) {
             const reading = firstReads[agentKey(hostId, agent.agentId)]?.reading === true
             return (
               <DropdownMenuItem key={agent.agentId} disabled>
@@ -515,6 +525,12 @@ function PinnedModelMenuGroup({
                     </DropdownMenuGroup>
                   ))}
                 </DropdownMenuRadioGroup>
+                {cleared.length > 0 && (
+                  <>
+                    {groups.length > 0 && <DropdownMenuSeparator />}
+                    <ChooseModelsItems providers={cleared} hostId={hostId} />
+                  </>
+                )}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           )

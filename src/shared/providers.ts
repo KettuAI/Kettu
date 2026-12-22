@@ -292,8 +292,52 @@ export interface ModelProvider {
   budget: ProviderBudget | null
   status: ProviderStatus
   models: readonly ProviderModel[]
+  /**
+   * True once the user has ticked or unticked a model, so that ticking none means none. Absent on
+   * a provider nobody picked from, whose unticked models are still offered.
+   */
+  modelsPicked?: boolean
   createdAt: number
   updatedAt: number
+}
+
+/** The part of a provider that says which of its models are offered. */
+export type ProviderModelSelection = Pick<ModelProvider, 'models' | 'modelsPicked'>
+
+/** Whether the user unticked every model of the provider, which then offers none. */
+export function providerModelsCleared(provider: Partial<ProviderModelSelection>): boolean {
+  const models = provider.models ?? []
+  return provider.modelsPicked === true && models.length > 0 && !models.some((m) => m.enabled)
+}
+
+/**
+ * The models a provider offers in menus and automatic picks: the ticked ones, or all of them while
+ * the user has not picked any, since a large catalog arrives unticked.
+ */
+export function offeredProviderModels(provider: ProviderModelSelection): ProviderModel[] {
+  const available = provider.models.filter((m) => !m.missingUpstream)
+  const enabled = available.filter((m) => m.enabled)
+  return enabled.length > 0 || provider.modelsPicked === true ? enabled : available
+}
+
+/** The model a provider starts with when none is named, or '' when it offers none. */
+export function defaultProviderModelId(provider: ProviderModelSelection): string {
+  if (providerModelsCleared(provider)) return ''
+  const model =
+    offeredProviderModels(provider)[0] ??
+    provider.models.find((m) => m.enabled) ??
+    provider.models[0]
+  return model?.id ?? ''
+}
+
+/** Replaces a provider's models, noting a pick when a model it already had is ticked or unticked. */
+export function withProviderModels<T extends ProviderModelSelection>(
+  provider: T,
+  models: readonly ProviderModel[],
+): T {
+  const before = new Map(provider.models.map((m) => [m.id, m.enabled]))
+  const picked = models.some((m) => before.has(m.id) && before.get(m.id) !== m.enabled)
+  return { ...provider, models: [...models], ...(picked ? { modelsPicked: true } : {}) }
 }
 
 export interface ProviderCreateInput {
@@ -687,6 +731,60 @@ export function isLocalEndpoints(endpoints: ProviderEndpoints): boolean {
 const PROTOCOL_ENDPOINT_SUFFIX_RE = /\/(?:messages|chat\/completions|responses|models)$/i
 const ANTHROPIC_V1_ENDPOINT_SUFFIX_RE = /\/v1\/(?:messages|chat\/completions|responses|models)$/i
 const GEMINI_MODEL_ACTION_SUFFIX_RE = /\/models\/[^/]+:(?:stream)?generatecontent$/i
+
+/** Normalizes an address for comparing its host and path with a provider's or a preset's. */
+function normalizeEndpointForMatch(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    const path = parsed.pathname.replace(/\/+$/, '')
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${path.toLowerCase()}`
+  } catch {
+    return null
+  }
+}
+
+/** Whether `rawUrl` is any of the `endpoints`, with or without a trailing `/v1` or `/v1beta`. */
+export function matchesEndpointMap(rawUrl: string, endpoints: ProviderEndpoints): boolean {
+  const target = normalizeEndpointForMatch(rawUrl)
+  if (!target) return false
+  for (const candidate of [
+    endpoints.anthropic,
+    endpoints.chat,
+    endpoints.responses,
+    endpoints.gemini,
+  ]) {
+    if (!candidate) continue
+    const normalized = normalizeEndpointForMatch(candidate)
+    if (!normalized) continue
+    if (target === normalized) return true
+    if (target.replace(/\/v1(?:beta)?$/, '') === normalized.replace(/\/v1(?:beta)?$/, '')) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Whether two provider names read the same in a list. */
+export function sameProviderName(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase()
+}
+
+/** `name`, or with the first free number after it ("Magpie 2") when a provider already has it. */
+export function freeProviderName(
+  name: string,
+  providers: readonly Pick<ModelProvider, 'name'>[],
+): string {
+  const base = name.trim()
+  const taken = (candidate: string) =>
+    providers.some((provider) => sameProviderName(provider.name, candidate))
+  if (!base || !taken(base)) return base
+  for (let i = 2; ; i++) {
+    const suffix = ` ${i}`
+    const candidate = `${base.slice(0, PROVIDER_MAX_NAME_CHARS - suffix.length)}${suffix}`
+    if (!taken(candidate)) return candidate
+  }
+}
 
 /**
  * Strips mistakenly pasted trailing API operation paths (such as `/messages`, `/chat/completions`,

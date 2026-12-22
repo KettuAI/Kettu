@@ -24,7 +24,7 @@ import {
   type ModelMentionRef,
   type TargetAgentModes,
 } from '@shared/model-mentions'
-import type { ModelProvider } from '@shared/providers'
+import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import type { ConfigOption } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import { botPickerLevelsOn, resolveSavedModel } from '@renderer/lib/bot-ui-state'
@@ -223,7 +223,7 @@ export function resolveModelMentionMetadata(input: {
         // Check bound custom providers if official list is empty
         const bound = usableBoundProvidersFor(harnessId, providerConfig, providers)
         const firstProv = bound[0]
-        const firstProvModel = firstProv?.provider.models[0]
+        const firstProvModel = firstProv && offeredProviderModels(firstProv.provider)[0]
         if (firstProv && firstProvModel) {
           providerId = firstProv.provider.id
           providerName = firstProv.provider.name
@@ -402,7 +402,7 @@ export function useModelMentionCandidates({
       if (supportsModelProviders(harnessId)) {
         const bound = usableBoundProvidersFor(harnessId, providerConfig, hostProviders)
         for (const item of bound) {
-          for (const provModel of item.provider.models) {
+          for (const provModel of offeredProviderModels(item.provider)) {
             candidates.push({
               agentId: status.id,
               agentName: status.name,

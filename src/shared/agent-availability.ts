@@ -8,12 +8,13 @@ import {
   type AgentProvidersConfig,
 } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
-import type { ModelProvider } from './providers'
+import type { ModelProvider, ProviderModelSelection } from './providers'
 
 /** Minimal Model API provider shape needed for usability routing checks. */
-export type AgentOverlayProvider = Pick<ModelProvider, 'id' | 'endpoints'> & {
-  status?: { protocols?: ModelProvider['status']['protocols'] }
-}
+export type AgentOverlayProvider = Pick<ModelProvider, 'id' | 'endpoints'> &
+  Partial<ProviderModelSelection> & {
+    status?: { protocols?: ModelProvider['status']['protocols'] }
+  }
 
 /** Optional per-host Model API provider store slice overlaid on top of `AgentStatus`. */
 export interface AgentProviderOverlay {

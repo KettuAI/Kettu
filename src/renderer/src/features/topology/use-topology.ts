@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { DiscoveredHosts } from '@shared/remote/discovery'
 import type { RemoteStatus } from '@shared/remote/status'
 import { pollInTurn } from '@shared/remote/poll'
 import { withSessions } from '@shared/remote/sessions'
@@ -42,8 +43,14 @@ function useSelf(): { name: string; platform: string; deviceId: string | null } 
   return useMemo(() => ({ name, platform, deviceId }), [name, platform, deviceId])
 }
 
-/** The local view: `hostId`'s computer at the center, or this one when it is null. */
-export function useLocalTopology(hostId: string | null): Topology {
+/**
+ * The local view: `hostId`'s computer at the center, or this one when it is null, with the
+ * computers `account` lists around this one.
+ */
+export function useLocalTopology(
+  hostId: string | null,
+  account: DiscoveredHosts | null = null,
+): Topology {
   const self = useSelf()
   const localStatus = useRemoteStore((s) => s.status)
   const targetStatus = scopeOfHost(hostId).useRemoteStore((s) => s.status)
@@ -70,8 +77,10 @@ export function useLocalTopology(hostId: string | null): Topology {
       relayNodes,
       mainRelayUrl: mainRelayOrigin(relayNodes),
       selfDeviceId: self.deviceId,
+      // What the account lists is about this computer, not about the one at the center.
+      account: target ? null : account,
     })
-  }, [hostId, localStatus, targetStatus, others, relayNodes, self])
+  }, [hostId, localStatus, targetStatus, others, relayNodes, self, account])
 }
 
 /** The other computers' remote access status, read while `active`, by host id. */
@@ -107,8 +116,11 @@ function useFleetStatuses(active: boolean, hostIds: string[]): Record<string, Re
   return statuses
 }
 
-/** Every computer this client added, each with the sessions it reports. */
-export function useFleetTopology(active: boolean): Topology {
+/** Every computer this client added, each with the sessions it reports, and the account's others. */
+export function useFleetTopology(
+  active: boolean,
+  account: DiscoveredHosts | null = null,
+): Topology {
   const self = useSelf()
   const localStatus = useRemoteStore((s) => s.status)
   const others = useOtherHosts()
@@ -140,6 +152,7 @@ export function useFleetTopology(active: boolean): Topology {
       relayNodes,
       mainRelayUrl: mainRelayOrigin(relayNodes),
       selfDeviceId: self.deviceId,
+      account,
     })
-  }, [localStatus, others, relayNodes, self, statuses])
+  }, [localStatus, others, relayNodes, self, statuses, account])
 }

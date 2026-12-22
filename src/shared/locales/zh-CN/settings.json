@@ -1713,7 +1713,8 @@
       "administrator-managed": "套餐用量由管理员管理。",
       "model-provider-managed": "套餐用量由你的模型服务商 管理。",
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
-      "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。"
+      "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。",
+      "region-unavailable": "当前地区不可用。"
     },
     "modelApiReasons": {
       "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型服务商。",
@@ -1981,7 +1982,7 @@
       "loginDialog": {
         "title": "连接 Google 账号 · {{name}}",
         "descriptionIsolated": "凭据独立写入当前目录（0600），绝不触碰系统钥匙串或其他账号。",
-        "descriptionDefault": "登录本机默认的 Google Antigravity 账号。",
+        "descriptionDefault": "登录与本机系统共享的 Google 账号：Antigravity 应用和终端里的 agy 也用它，会一起切换。",
         "starting": "正在启动本地 agy 并生成授权链接…",
         "startingHint": "已注入独立 HOME 与本地文件凭据模式。",
         "startFailedTitle": "启动 Google 登录失败",
@@ -2406,6 +2407,7 @@
       "modelCount": "{{count}} 个模型",
       "modelCount_other": "{{count}} 个模型",
       "noModelsHint": "0 个模型 · 点击添加",
+      "noneTicked": "未勾选任何模型",
       "emptyModelsDesc": "还没有模型，可点击「同步」自动拉取或「添加模型」手动填写。",
       "openDetail": "完整设置",
       "editConnection": "编辑连接",
@@ -4374,10 +4376,18 @@
       "cloud": "云端 · 中继",
       "noRelays": "没有登录任何中继",
       "zoneIn": "连到本机的设备",
-      "zoneOut": "本机连出去的电脑",
+      "zoneOut": "你的其他电脑",
+      "accountComputer": "同一个账号的电脑",
+      "account": {
+        "available": "还没连接",
+        "remote_off": "没开远程访问",
+        "offline": "离线"
+      },
       "zoneDevices": "设备",
       "more_other": "另有 {{count}} 台",
       "relayChip_other": "{{pool}} · 另有 {{count}} 个",
+      "relayChipAll_other": "{{pool}} · {{count}} 个",
+      "relayChipAllLabel_other": "{{pool}}：{{count}} 个中继，点按查看列表",
       "relayChipLabel_other": "{{pool}}：另有 {{count}} 个中继，点按查看列表",
       "empty": "现在没有设备连进来。",
       "remoteOff": "远程访问关着，没有设备能连进来；只画这台电脑连出去的连接。",
@@ -4506,6 +4516,11 @@
         "own": "访问密钥"
       },
       "inspector": {
+        "connect": "连接",
+        "account": {
+          "available": "它登录了同一个账号，但还没和这台电脑连上。连接后，就能在这里打开它的项目和会话。",
+          "remote_off": "它开着机，但没打开远程访问，或对账号隐藏了。在那台电脑上打开后就能连接。"
+        },
         "byPath": "这些连接怎么走",
         "noLinks": "现在没有连接。",
         "count_other": "{{count}} 条",
@@ -5359,7 +5374,7 @@
       "groupCount": "{{count}}",
       "groupLocal": "本机运行",
       "groupLocalHint": "跑在这台电脑上 · API key 可选",
-      "added": "已添加",
+      "addedCount": "已添加 {{count}} 个",
       "emptyCommonHint": "选一个常用的直接添加，或填写自定义地址：",
       "viewAll": "全部 {{count}} 个",
       "allCount": "全部 {{count}} 个 API",
@@ -5619,6 +5634,10 @@
       "addressAutoDetectHint": "只填一个基础地址，测试时自动探测 Anthropic、OpenAI Chat 和 OpenAI Responses。",
       "localPresetAddressHint": "修改主机或端口会同步更新下方各协议端点，也可在「高级」中逐项调整。",
       "customNamePlaceholder": "Magpie / 公司网关",
+      "nameRequired": "请输入名称。",
+      "nameTaken": "已有名为“{{name}}”的服务商，请换一个名称。",
+      "sameAddressHint": "“{{name}}”已在使用这个地址，仍可再添加一个。",
+      "sameAddressKeyHint": "“{{name}}”已在使用这个地址和密钥，仍可再添加一个。",
       "advancedToggle": "高级",
       "advancedHintPreset": "改接口地址、认证方式、请求头或余额查询",
       "advancedHintCustom": "手动指定各接口地址、认证方式、请求头或余额查询",
@@ -5671,7 +5690,7 @@
         "bannerTargetHost": "目标域名",
         "bannerKeyPrefilled": "已预填 API key（掩码保护）",
         "bannerCustomHeadersHint": "链接附带了自定义请求头，已在下方「高级」中展开，保存前可按需核对。",
-        "bannerDuplicateHint": "本地已有同类条目，保存会新建独立配置，不会覆盖原条目。",
+        "bannerDuplicateHint": "已有这个服务商。保存会再添加一个，原有的保持不变。",
         "bannerUnknownPresetFallback": "当前清单未收录预设「{{preset}}」，已改用链接中的自定义地址。",
         "errorInvalid": "导入链接格式无效，请检查链接是否完整。",
         "errorEndpoint": "导入链接中的接口地址无效（仅支持 http / https 且不能含账号密码）。",
