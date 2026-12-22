@@ -1454,7 +1454,7 @@ describe('Managed SSH tools in a Bot session', () => {
       },
     ])
     expect(granted).toEqual([
-      { serverId: 'prod-1', level: 'read', name: 'prod-1', permanent: false },
+      { serverId: 'prod-1', level: 'read', name: 'prod-1', permanent: false, outside: false },
     ])
     expect(accessCards).toEqual([])
   })
@@ -1471,7 +1471,7 @@ describe('Managed SSH tools in a Bot session', () => {
     expect(result.isError).toBeFalsy()
     expect(botCards.map((c) => [c.current, c.level])).toEqual([['read', 'exec']])
     expect(granted).toEqual([
-      { serverId: 'logs-02', level: 'exec', name: 'logs-02', permanent: true },
+      { serverId: 'logs-02', level: 'exec', name: 'logs-02', permanent: true, outside: false },
     ])
   })
 
