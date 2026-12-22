@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { ArrowUpRight01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AccountPlan, AccountStatus, AccountUsage } from '@shared/account'
+import { deviceValue, storageValue, usageLevel, usageShare } from '@shared/account-usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -17,10 +18,9 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
 import { isHosted, isWeb } from '@renderer/lib/platform'
-import { limitLevel } from '@renderer/lib/plan-limit'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   cancelSignIn,
@@ -282,22 +282,6 @@ export function PlanName({ plan }: { plan: AccountPlan }) {
   return <Pill>{plan.name}</Pill>
 }
 
-// 1024-based, so a plan's 1 GiB reads 1 GB, as it is sold.
-const STORAGE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
-
-function storageSize(n: number): string {
-  let value = n
-  let unit = 0
-  while (value >= 1024 && unit < STORAGE_UNITS.length - 1) {
-    value /= 1024
-    unit++
-  }
-  const number = new Intl.NumberFormat(currentLocale(), {
-    maximumFractionDigits: unit === 0 ? 0 : 1,
-  })
-  return `${number.format(value)} ${STORAGE_UNITS[unit]}`
-}
-
 function UsageMeter({
   used,
   limit,
@@ -312,21 +296,21 @@ function UsageMeter({
   if (limit === null) {
     return <Meter value={used > 0 ? 12 : 0} level="ok" text={text} label={label} />
   }
-  const share = limit > 0 ? (used / limit) * 100 : used > 0 ? 100 : 0
-  const level = limitLevel({
-    usedPercent: share,
-    state: used >= limit && limit > 0 ? 'reached' : 'ok',
-  })
-  return <Meter value={share} level={level} text={text} label={label} />
+  return (
+    <Meter
+      value={usageShare(used, limit)}
+      level={usageLevel(used, limit)}
+      text={text}
+      label={label}
+    />
+  )
 }
 
 /** The signed-in clients against the plan's limit; more than it after a downgrade. */
 export function DeviceUsage({ plan, usage }: { plan: AccountPlan; usage: AccountUsage }) {
   const { t } = useTranslation('settings')
-  const text = t('account.devices.used', {
-    used: usage.devices,
-    limit: plan.maxDevices === null ? '∞' : plan.maxDevices,
-  })
+  const { used, limit } = deviceValue(plan, usage)
+  const text = t('account.devices.used', { used, limit })
   return (
     <UsageMeter
       used={usage.devices}
@@ -339,10 +323,8 @@ export function DeviceUsage({ plan, usage }: { plan: AccountPlan; usage: Account
 
 export function StorageUsage({ plan, usage }: { plan: AccountPlan; usage: AccountUsage }) {
   const { t } = useTranslation('settings')
-  const text = t('account.storage.used', {
-    used: storageSize(usage.storageBytes),
-    limit: storageSize(plan.storageBytes),
-  })
+  const { used, limit } = storageValue(plan, usage, storageBytes)
+  const text = t('account.storage.used', { used, limit })
   return (
     <UsageMeter
       used={usage.storageBytes}
