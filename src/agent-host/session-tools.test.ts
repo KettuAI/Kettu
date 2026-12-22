@@ -30,7 +30,7 @@ import {
   crossHostReportText,
   reportText,
   SESSION_TOOLS,
-  SessionTools,
+  SessionTools as HostSessionTools,
   sessionRoleRestrictionNote,
   sessionToolsForRole,
   sliceReply,
@@ -48,6 +48,18 @@ import {
 } from './session-tools'
 import type { ModeRank, StartedScope } from './started-mode'
 import { cameThroughChannel, type SessionStart } from './turn-origin'
+
+/** Stub dispatchers give whole targets, which answer the lookup of one host as well. */
+class SessionTools extends HostSessionTools {
+  constructor(deps: SessionToolsDeps) {
+    const stub = deps.dispatcher as Partial<SessionDispatcher> | undefined
+    if (stub && !stub.localTarget) {
+      stub.localTarget = async () => (await stub.listTargets!())[0]!
+      stub.resolveTarget = stub.resolveHost as SessionDispatcher['resolveTarget']
+    }
+    super(deps)
+  }
+}
 
 const caller: Caller = { sessionId: 'starter', project: '/repo' }
 
