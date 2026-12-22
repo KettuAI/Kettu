@@ -72,6 +72,7 @@ import { GATEWAY_TOOL } from '../tool-gateway'
 import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
 import { versionAtLeast } from '../versions'
 import {
+  autoCompactWindow,
   compactWindows,
   hasOneMillionContextSuffix,
   resolveContextWindow,
@@ -1004,6 +1005,11 @@ export class ClaudeConnection implements AgentConnection {
   /** Detected or observed Claude Code CLI version used for capability gating. */
   private cliVersion: string | null = null
   private readonly sessions = new Map<string, Session>()
+  /**
+   * The window each model's latest result reported, by lowercase id, for the sessions without a
+   * result yet whose context report is clamped to the auto-compact window.
+   */
+  private readonly modelWindows = new Map<string, number>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, Pending>()
   /** Prompts awaiting `ready()` by session id so `cancel()` aborts dispatch even across reopens. */
@@ -2715,6 +2721,10 @@ export class ClaudeConnection implements AgentConnection {
         ? new Map([[session.model ?? 'claude', tokenTotals(result.usage ?? {})]])
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
+    for (const [model, usage] of Object.entries(totals)) {
+      const size = positiveContextWindow(usage.contextWindow)
+      if (size !== null) this.modelWindows.set(model.toLowerCase(), size)
+    }
     const mainModel = mainModelWithSuffix(session, session.model)
     const resolved = mainModel ? this.resolveWindow(session, mainModel, true) : null
     this.deliver({
@@ -4558,13 +4568,20 @@ export class ClaudeConnection implements AgentConnection {
     session: Session,
     model: string,
     main: boolean,
-    reportedOverride?: number | null,
+    contextReported: number | null = null,
   ): ResolvedContextWindow {
     const effective = main ? (mainModelWithSuffix(session, model) ?? model) : model
-    const reported =
-      reportedOverride !== undefined ? reportedOverride : ownWindow(session.totals, effective)
-    const rawWindow = session.rawWindows.get(effective.toLowerCase()) ?? null
-    return resolveContextWindow(session.compact, effective, reported, rawWindow)
+    const key = effective.toLowerCase()
+    // Claude Code clamps either `rawMaxTokens` or `modelUsage[model].contextWindow` to the
+    // auto-compact window, depending on its version, so the widest report is the model's own.
+    const known = Math.max(
+      ownWindow(session.totals, effective) ?? 0,
+      session.rawWindows.get(key) ?? 0,
+      contextReported ?? 0,
+    )
+    const clamped = known > 0 && known === autoCompactWindow(session.compact, effective)
+    const reported = clamped ? Math.max(known, this.modelWindows.get(key) ?? 0) : known
+    return resolveContextWindow(session.compact, effective, reported > 0 ? reported : null)
   }
 
   async readContext(
