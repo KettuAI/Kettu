@@ -19,6 +19,9 @@ export function useReason(): (error: Failure) => string {
         case 'missing-variant':
           message = t('appearance.theme.errors.missing-variant', { variant: error.variant })
           break
+        case 'newer-kettu':
+          message = t('appearance.theme.errors.newer-kettu', { version: error.version })
+          break
         case 'missing-asset':
           message = t('appearance.theme.errors.missing-asset', { asset: error.asset })
           break

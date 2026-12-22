@@ -47,7 +47,7 @@ import { ModelMark, ProviderModelMark } from '@renderer/features/session/compose
 import { isSelect } from '@renderer/features/session/composer/options'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { errorMessage } from '@renderer/lib/host'
-import { useHostHas } from '@renderer/lib/host-features'
+import { useHostHas, useMaxPinnedModels } from '@renderer/lib/host-features'
 import {
   optionsFailed,
   optionsLoaded,
@@ -97,7 +97,7 @@ const DEFERRED_MODEL_ROW_CLASS =
 
 /**
  * Unified Settings › Agents › [Agent] › Models table:
- * combines Menu home pinning/reordering (max 4), per-model Auto-compact window pickers, and
+ * combines Menu home pinning/reordering , per-model Auto-compact window pickers, and
  * user-added custom/relay model IDs inside one card.
  */
 export const FavoriteModelsGroup = memo(
@@ -105,6 +105,7 @@ export const FavoriteModelsGroup = memo(
     const { t } = useTranslation('settings')
     const { hostId, request, useSettingsStore } = useHostScope()
     const settable = useHostHas('pinnedModels') === true
+    const maxPinned = useMaxPinnedModels()
     const hasCompact = takesAutoCompact(status.id)
     const compact = useAutoCompactState(status, hasCompact)
     const claude = status.harnessId === 'claude-code'
@@ -382,7 +383,11 @@ export const FavoriteModelsGroup = memo(
     if (!showPinColumn && !hasCompact && !showCustomIds) return null
 
     const pinnedCount = pinned?.length ?? 0
-    const full = pinnedCount >= MAX_PINNED_MODELS
+    const full = pinnedCount >= maxPinned
+    const fullText =
+      maxPinned < MAX_PINNED_MODELS
+        ? t('agents.favorites.fullOldHost', { count: maxPinned, max: MAX_PINNED_MODELS })
+        : t('agents.favorites.full', { count: maxPinned })
     const showCompactCol = hasCompact
     const perModelCompact =
       hasCompact && compact.perModel && compact.settings !== null && compact.spec !== null
@@ -400,7 +405,7 @@ export const FavoriteModelsGroup = memo(
       })),
     ]
 
-    const groupTitle = t('agents.models.group')
+    const groupTitle = showPinColumn ? t('agents.favorites.name') : t('agents.models.group')
     const groupDesc = showPinColumn
       ? t('agents.models.description')
       : hasCompact
@@ -438,7 +443,7 @@ export const FavoriteModelsGroup = memo(
               id: FAVORITE_MODELS_ROW,
               label: groupTitle,
               description: groupDesc,
-              ...(favorites.length > 0 && { count: favorites.length }),
+              ...(showPinColumn && { count: `${pinnedCount} / ${maxPinned}` }),
               actions: showPinColumn ? (
                 <SetButton variant="ghost" disabled={pinnedCount === 0} onClick={reset}>
                   {t('agents.favorites.reset')}
@@ -446,6 +451,11 @@ export const FavoriteModelsGroup = memo(
               ) : undefined,
             }}
           />
+          {showPinColumn && (
+            <p role="status" className="k-models-full">
+              {full && fullText}
+            </p>
+          )}
         </div>
         <RowGroup>
           {(showPinColumn || showCompactCol) && (
@@ -541,6 +551,7 @@ export const FavoriteModelsGroup = memo(
                           item={item}
                           on={false}
                           full={full}
+                          fullText={fullText}
                           showCompactCol={showCompactCol}
                           compactCell={renderCompactCell(item.compactKey, item.name)}
                           onToggle={handleToggle}
@@ -555,6 +566,7 @@ export const FavoriteModelsGroup = memo(
                       item={item}
                       on={false}
                       full={full}
+                      fullText={fullText}
                       showCompactCol={showCompactCol}
                       compactCell={renderCompactCell(item.compactKey, item.name)}
                       onToggle={handleToggle}
@@ -758,6 +770,7 @@ const ModelLine = memo(function ModelLine({
   item,
   on,
   full = false,
+  fullText,
   showCompactCol,
   compactCell,
   handleRef,
@@ -766,6 +779,7 @@ const ModelLine = memo(function ModelLine({
   item: FavoriteModelItem
   on: boolean
   full?: boolean
+  fullText?: string
   showCompactCol: boolean
   compactCell: ReactNode
   handleRef?: (element: Element | null) => void
@@ -809,9 +823,7 @@ const ModelLine = memo(function ModelLine({
         {full ? (
           <Tooltip>
             <TooltipTrigger render={<span className="flex" />}>{control}</TooltipTrigger>
-            <TooltipContent>
-              {t('agents.favorites.full', { count: MAX_PINNED_MODELS })}
-            </TooltipContent>
+            <TooltipContent>{fullText}</TooltipContent>
           </Tooltip>
         ) : (
           control

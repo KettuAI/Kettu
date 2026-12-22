@@ -71,6 +71,8 @@ export interface ToolSession {
   startedBy: string | null
   /** Off the sidebar, its own archive or a parent's. */
   archived: boolean
+  /** Pinned by the user; absent when a paired computer's older version does not say. */
+  pinned?: boolean
   projectPath: string
   /** The project's own path when `projectPath` is one of its additional folders. */
   projectOwner?: string

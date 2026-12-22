@@ -14,6 +14,8 @@ export const PLUGIN_ANSWER_TIMEOUT_MS = 30_000
 export const PLUGIN_ACTION_TIMEOUT_MS = 115_000
 /** How long `network.download` waits for the response when its `timeoutMs` is left out. */
 export const PLUGIN_DOWNLOAD_TIMEOUT_MS = 60_000
+/** The same for `network.upload`, which sends a file of up to 10 MB first. */
+export const PLUGIN_UPLOAD_TIMEOUT_MS = 60_000
 /** 流式文件投递 `remote.inbox.send` 的宿主等待超时（120 秒）。 */
 export const PLUGIN_INBOX_SEND_WAIT_MS = 120_000
 /** Host-side wait cap for `projects.add` (exceeds the 90s confirmation card timeout so expiry settles cleanly). */
@@ -203,8 +205,11 @@ export type PluginHostToMain =
 export function pluginCallWaitMs(name: string, args: readonly unknown[]): number {
   if (name === 'remote.inbox.send') return PLUGIN_INBOX_SEND_WAIT_MS
   if (name === 'projects.add') return PLUGIN_PROJECT_ADD_WAIT_MS
-  if (name !== 'network.fetch' && name !== 'network.download') return PLUGIN_ANSWER_TIMEOUT_MS
-  const init = args[1]
+  const upload = name === 'network.upload'
+  if (name !== 'network.fetch' && name !== 'network.download' && !upload) {
+    return PLUGIN_ANSWER_TIMEOUT_MS
+  }
+  const init = upload ? args[0] : args[1]
   const asked =
     typeof init === 'object' && init !== null ? (init as { timeoutMs?: unknown }).timeoutMs : null
   const timeout =
@@ -212,6 +217,8 @@ export function pluginCallWaitMs(name: string, args: readonly unknown[]): number
       ? asked
       : name === 'network.download'
         ? PLUGIN_DOWNLOAD_TIMEOUT_MS
-        : 0
+        : upload
+          ? PLUGIN_UPLOAD_TIMEOUT_MS
+          : 0
   return Math.min(PLUGIN_NETWORK_WAIT_MAX_MS, Math.max(PLUGIN_ANSWER_TIMEOUT_MS, timeout + 5_000))
 }

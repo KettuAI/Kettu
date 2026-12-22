@@ -132,6 +132,10 @@ export interface BotSessionBridge {
   restoreBotChat?(sessionId: string): Promise<void>
   /** Puts a chat session at another level: what it answers itself and the agent's mode. */
   setBotChatLevel?(sessionId: string, level: BotGrantLevel): Promise<void>
+  /** Lowers a live group chat that goes further than its channel lets it now. */
+  capBotChat?(sessionId: string): Promise<void>
+  /** Lowers a local work session before its work goes on; false when its agent cannot be. */
+  lowerBotWork?(sessionId: string, level: BotGrantLevel): Promise<boolean>
   /** A session's title, null when it is gone. */
   sessionTitle?(sessionId: string): string | null
   /** 同步重命名本地会话标题。 */
@@ -196,12 +200,16 @@ export interface BotSessionBridge {
     sessionId: string,
     draft: Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>,
   ): Promise<string | null>
+  /** The Bot chat a session was opened for, known before the chat names the session. */
+  botChatIdOf?(sessionId: string): string | null
+  /** The folder a session works in; null once it is gone. */
+  folderOf?(sessionId: string): string | null
   /** Settles a channel chat's reply card. */
   updateChannelReplyEntry?(
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
     >,
   ): Promise<void>
   /** Archives a local session. */
@@ -289,6 +297,8 @@ export interface BotSessionBridge {
   rebindBotSessionsHome?(botId: string, hostId: string): Promise<string[] | void>
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
+  /** Whether the session came through a channel, itself or through the sessions that started it. */
+  cameThroughChannel?(sessionId: string): boolean
   /** Stops a local Bot work session if active and creates a separate user-owned copy in the same project. */
   copyBotWorkSession?(sessionId: string): Promise<SessionSummary>
   /** Inserts an escalated work-session request card into a Bot's main chat thread. */

@@ -11,7 +11,7 @@ import type {
   PublishManifest,
 } from '@shared/market-publish'
 import { COMMIT, tarball } from '../testing/tarball'
-import { changelogOf, pinLinks } from './github-fields'
+import { changelogOf, pinLinks, readmeLead } from './github-fields'
 import { GithubPublish } from './github-publish'
 import { parseGithubInput } from './inspect'
 import { PublishStaging } from './publish-staging'
@@ -456,6 +456,19 @@ describe('the fields of an item', () => {
   })
 })
 
+/** Code blocks with a link and words in them, each closed only by its last line. */
+const FENCED = [
+  '````md\n```\n[x](d.md)\n```\n````',
+  '~~~~md\n~~~\n[x](d.md)\n~~~\n~~~~',
+  '~~~md\n```\n[x](d.md)\n```\n~~~',
+  '```md\n``` not closed\n[x](d.md)\n`````',
+  '   ````md title="a"\n```\n[x](d.md)\n```\n  ````',
+  '- ````md\n  ```\n  [x](d.md)\n  ```\n  ````',
+  '1. Run\n\n   ````md\n   ```\n   [x](d.md)\n   ```\n   ````',
+  '> ````md\n> ```\n> [x](d.md)\n> ```\n> ````',
+  '    ```\n    [x](d.md)\n    ```',
+]
+
 describe('pinLinks', () => {
   const pin = (text: string, folder = 'a/b') =>
     pinLinks(text, { owner: 'ada', repo: 'kit' }, COMMIT, folder)
@@ -520,6 +533,40 @@ describe('pinLinks', () => {
       expect(pin(text), text).toBe(text)
     }
     expect(pin('[x](../d.md)', '')).toBe('[x](../d.md)')
+  })
+
+  it('leaves a code block whole and points what follows it', () => {
+    for (const text of FENCED) {
+      for (const block of [text, text.replace(/\n/g, '\r\n')]) {
+        const pinned = `${block}\n\n[y](${BLOB}/a/b/e.md)\n`
+        expect(pin(`${block}\n\n[y](e.md)\n`), block).toBe(pinned)
+      }
+    }
+    for (const text of ['```md\n[x](d.md)\n\n[y](e.md)', '~~~~\n~~~\n[x](d.md)\n````\n']) {
+      expect(pin(text), text).toBe(text)
+    }
+  })
+
+  it('leaves code spans of any length as they are', () => {
+    for (const text of [
+      '`` ` [x](d.md) ``',
+      '```[x](d.md)```',
+      'Run\n    ```\n    [x](d.md)\n    ```',
+    ]) {
+      expect(pin(text), text).toBe(text)
+      expect(pin(`${text} [y](e.md)`), text).toBe(`${text} [y](${BLOB}/a/b/e.md)`)
+    }
+  })
+})
+
+describe('readmeLead', () => {
+  it('takes the first prose outside code blocks', () => {
+    for (const text of FENCED) {
+      for (const block of [text, text.replace(/\n/g, '\r\n')]) {
+        expect(readmeLead(`# Kit\n\n${block}\n\nA **calm** kit.\n`), block).toBe('A calm kit.')
+      }
+    }
+    expect(readmeLead('# Kit\n\n```sh\nnpm i\n\nNot prose.')).toBeNull()
   })
 })
 

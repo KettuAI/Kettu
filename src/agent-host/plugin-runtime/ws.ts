@@ -11,6 +11,7 @@ import WebSocket, { type RawData } from 'ws'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_WS_EVENTS, PLUGIN_WS_LIMITS } from '@shared/plugin-bot-channels'
 import type { Env } from '../find-command'
+import { t } from '../i18n'
 import {
   createProxyAgent,
   resolveProxyForUrl,
@@ -44,6 +45,10 @@ const FORBIDDEN_HEADERS = new Set([
 export interface PluginWebSocketsDeps {
   deliver(pluginId: string, event: string, payload: unknown): void
   customOrigins?: (pluginId: string) => readonly string[]
+  /** How many Bot channel connections a plugin runs, each of which may hold a socket. */
+  connections?: (pluginId: string) => number
+  /** A plugin was refused a socket, or has one again after that: `refusal` says so. */
+  refusalChanged?: () => void
   env?: () => Env
   /** Resolves the OS system proxy when no env or custom proxy applies. */
   resolveSystemProxy?: SystemProxyResolver
@@ -97,10 +102,17 @@ function rawDataToBuffer(data: RawData): Buffer {
 
 export class PluginWebSockets {
   private readonly sockets = new Map<string, ManagedSocket>()
+  /** What a plugin was told when it had all the sockets it may have, until it gets one again. */
+  private readonly refused = new Map<string, string>()
   private readonly platform: Platform
 
   constructor(private readonly deps: PluginWebSocketsDeps) {
     this.platform = deps.platform ?? (process.platform as Platform)
+  }
+
+  /** Why a plugin was last refused a socket, for its page; null when nothing holds it back. */
+  refusal(pluginId: string): string | null {
+    return this.refused.get(pluginId) ?? null
   }
 
   open(pluginId: string, permissions: readonly string[], rawOptions: unknown): { id: string } {
@@ -117,8 +129,15 @@ export class PluginWebSockets {
     for (const item of this.sockets.values()) {
       if (item.pluginId === pluginId) activeForPlugin++
     }
-    if (activeForPlugin >= PLUGIN_WS_LIMITS.maxSockets) {
-      throw new Error(`A plugin may hold at most ${PLUGIN_WS_LIMITS.maxSockets} open WebSockets`)
+    const allowed = PLUGIN_WS_LIMITS.baseSockets + (this.deps.connections?.(pluginId) ?? 0)
+    if (activeForPlugin >= allowed) {
+      const text = t('plugins.network.tooManySockets', { count: allowed })
+      if (this.refused.get(pluginId) !== text) {
+        this.refused.set(pluginId, text)
+        this.deps.log?.('warn', `${pluginId}: ${text}`)
+        this.deps.refusalChanged?.()
+      }
+      throw new Error(text)
     }
 
     const origins = this.deps.customOrigins?.(pluginId) ?? []
@@ -157,7 +176,7 @@ export class PluginWebSockets {
       this.attachSocket(managed, url, httpEquivalent, custom, headers, protocols, resolved)
       this.sockets.set(id, managed)
     } else {
-      // Reserve the slot while system proxy resolution is in flight so maxSockets and close() work.
+      // Reserve the slot while system proxy resolution is in flight so the cap and close() work.
       this.sockets.set(id, managed)
       let asyncResolved: ResolvedProxy = { url: null, source: 'direct' }
       void resolveProxyForUrl(httpEquivalent, env, this.platform, this.deps.resolveSystemProxy)
@@ -187,6 +206,7 @@ export class PluginWebSockets {
         })
     }
 
+    if (this.refused.delete(pluginId)) this.deps.refusalChanged?.()
     return { id }
   }
 
@@ -327,6 +347,7 @@ export class PluginWebSockets {
 
   /** Closes every open WebSocket owned by a plugin (on deactivate, crash, or uninstall). */
   closeAll(pluginId: string): void {
+    if (this.refused.delete(pluginId)) this.deps.refusalChanged?.()
     for (const [id, managed] of [...this.sockets.entries()]) {
       if (managed.pluginId !== pluginId) continue
       managed.closed = true

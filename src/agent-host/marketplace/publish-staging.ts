@@ -7,6 +7,7 @@ import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { isReadmeFile, LISTING_FILE } from '@shared/listing-manifest'
+import { COMPONENTS_DIR } from '@shared/theme-components/files'
 import { THEME_PACKAGE_MAX_BYTES, THEME_PACKAGE_MAX_FILES } from '@shared/themes'
 import { HostError } from '../errors'
 import { safePackagePath } from '../plugins/package'
@@ -144,6 +145,7 @@ export class PublishStaging {
             file.path === 'theme.json' ||
             file.path === 'theme.css' ||
             file.path.startsWith('assets/') ||
+            file.path.startsWith(COMPONENTS_DIR) ||
             file.path === LISTING_FILE ||
             isReadmeFile(file.path),
         )

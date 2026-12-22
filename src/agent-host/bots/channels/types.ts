@@ -1,6 +1,7 @@
 // Shared types for plugin-provided bidirectional Bot channels.
 
 import type { BotChannelReplyMode, PluginBotChannelCapabilities } from '@shared/plugin-bot-channels'
+import type { AuditedFiles } from './outbound'
 
 /** A message the sender replied to, carried as data marked with its author, never as instructions. */
 export interface ChannelQuotedMessage {
@@ -111,6 +112,8 @@ export interface ChannelPairedTarget {
    * opts out, `null` leaves support unspecified until probed on send.
    */
   proactiveSend: boolean | null
+  /** Whether the channel's plugin sends the files of a message. */
+  outboundFiles?: boolean
 }
 
 /** Proactive outbound message payload sent to a channel plugin via `botChannel.send`. */
@@ -167,6 +170,8 @@ export interface ChannelOutboundAuditEntry {
   titlePreview?: string
   bodyPreview: string
   bodyChars: number
+  /** How many files were to go with it, and those that could. */
+  files?: AuditedFiles
   ok: boolean
   messageId: string | null
   code?: ChannelSendErrorCode

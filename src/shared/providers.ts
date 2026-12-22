@@ -58,8 +58,10 @@ export interface ProviderModel {
   id: string
   /** Optional display label; falls back to `id`. */
   name?: string
-  /** Context window in tokens, or null when unknown and awaiting user input. */
+  /** Context window in tokens, or null when unknown. */
   contextWindow: number | null
+  /** True when `contextWindow` comes from public model data, not from the provider or the user. */
+  contextFilled?: boolean
   /** Maximum output tokens when known. */
   maxOutputTokens?: number | null
   /** Whether this model supports reasoning / extended thinking. */
@@ -77,8 +79,12 @@ export interface ProviderModel {
   source: ProviderModelSource
   /** Flagged when a `/v1/models` sync newly discovered this model. */
   isNew?: boolean
+  /** When `isNew` was set, in ms since the epoch; a model stops being new after a week. */
+  newSince?: number
   /** Flagged when a `/v1/models` sync no longer sees this model upstream. */
   missingUpstream?: boolean
+  /** When a sync first missed this model, in ms since the epoch. */
+  missingSince?: number
   /** Preserves user edits when following preset manifest updates. */
   userModified?: boolean
 }
@@ -190,6 +196,14 @@ export interface ProviderStatus {
   httpStatus?: number | null
   protocols?: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>>
 }
+
+/**
+ * What happens with models the provider adds later: all of them go into the menu, only the ones of
+ * a series that is already in it, or none.
+ */
+export type ProviderNewModels = 'all' | 'series' | 'none'
+
+export const PROVIDER_NEW_MODELS: readonly ProviderNewModels[] = ['all', 'series', 'none']
 
 export interface ProviderBudget {
   monthlyAmount: number
@@ -306,15 +320,24 @@ export interface ModelProvider {
    * a provider nobody picked from, whose unticked models are still offered.
    */
   modelsPicked?: boolean
+  /** Switched off by the user: no menu and nothing automatic offers its models. */
+  disabled?: boolean
+  /** The user's choice for models added later; absent while the catalog's size decides. */
+  newModels?: ProviderNewModels
+  /** When the provider last answered with its models, in ms since the epoch. */
+  modelsCheckedAt?: number | null
+  /** Set when an update turned it on for the agents, until the user has read so. */
+  turnedOn?: boolean
   createdAt: number
   updatedAt: number
 }
 
 /** The part of a provider that says which of its models are offered. */
-export type ProviderModelSelection = Pick<ModelProvider, 'models' | 'modelsPicked'>
+export type ProviderModelSelection = Pick<ModelProvider, 'models' | 'modelsPicked' | 'disabled'>
 
-/** Whether the user unticked every model of the provider, which then offers none. */
+/** Whether the provider offers no model: it is switched off, or the user unticked all of them. */
 export function providerModelsCleared(provider: Partial<ProviderModelSelection>): boolean {
+  if (provider.disabled === true) return true
   const models = provider.models ?? []
   return provider.modelsPicked === true && models.length > 0 && !models.some((m) => m.enabled)
 }
@@ -324,6 +347,7 @@ export function providerModelsCleared(provider: Partial<ProviderModelSelection>)
  * the user has not picked any, since a large catalog arrives unticked.
  */
 export function offeredProviderModels(provider: ProviderModelSelection): ProviderModel[] {
+  if (provider.disabled === true) return []
   const available = provider.models.filter((m) => !m.missingUpstream)
   const enabled = available.filter((m) => m.enabled)
   return enabled.length > 0 || provider.modelsPicked === true ? enabled : available
@@ -390,6 +414,7 @@ export interface ProviderCreateInput {
   models?: readonly ProviderModel[]
   /** The user ticked or unticked a model while adding it (see `ModelProvider.modelsPicked`). */
   modelsPicked?: boolean
+  newModels?: ProviderNewModels
 }
 
 export interface ProviderUpdatePatch {
@@ -405,6 +430,10 @@ export interface ProviderUpdatePatch {
   quotaSpec?: ProviderQuotaSpec | null
   budget?: ProviderBudget | null
   models?: readonly ProviderModel[]
+  disabled?: boolean
+  /** Null goes back to what suits the catalog's size. */
+  newModels?: ProviderNewModels | null
+  turnedOn?: false
 }
 
 export type ProviderProbeMode = 'models' | 'minimal_request'
@@ -431,6 +460,8 @@ export interface ProviderDiscoveredModel {
   id: string
   name?: string
   contextWindow: number | null
+  /** True when `contextWindow` comes from public model data, not from the provider. */
+  contextFilled?: boolean
   maxOutputTokens?: number | null
   reasoning?: boolean
   reasoningLevels?: readonly ModelReasoningLevel[]
@@ -494,6 +525,8 @@ export interface ProviderRefreshModelsInput {
 
 export interface ProviderRefreshModelsResult {
   updatedIds: readonly string[]
+  /** The providers that did not answer with their models; absent from an older host. */
+  failedIds?: readonly string[]
 }
 
 /** 从智能体配置文件中只读发现的第三方服务商或本地反代脱敏视图（不含明文密钥）。 */

@@ -29,6 +29,17 @@ export interface RecordedFetchRequest {
   raw?: string
   timeoutMs?: number
   download?: boolean
+  /** What `network.upload` sent; `body` and `raw` are then left out. */
+  upload?: RecordedUpload
+}
+
+export interface RecordedUpload {
+  /** The form field, or undefined when the bytes are the whole body. */
+  field?: string
+  name: string
+  contentType: string
+  fields: Record<string, string>
+  bytes: Buffer
 }
 
 export interface FakeFetchResponse {
@@ -65,7 +76,7 @@ export interface PluginHarnessOptions {
   colorMode?: 'light' | 'dark' | null
   /** Initial deterministic clock timestamp in epoch milliseconds. */
   now?: number
-  /** Handler answering `network.fetch` and `network.download` calls. */
+  /** Handler answering `network.fetch`, `network.download` and `network.upload` calls. */
   fetch?: (req: RecordedFetchRequest) => FakeFetchResponse | Promise<FakeFetchResponse>
   /** Handler invoked on `network.ws.open`. */
   wsOpen?: (socket: FakeWsSocket) => void | Promise<void>
@@ -179,6 +190,11 @@ export interface PluginTestHarness {
   setSetting: (key: string, value: string | boolean) => void
   setSecret: (key: string, value: string | null) => void
   setCredentials: (connection: string, values: Record<string, string>) => void
+  /**
+   * Emits an event. For `botChannel.reply` and `botChannel.send`, give each of `payload.files` its
+   * `bytes` (a string or a Buffer): the listener gets a handle and the size instead, which work
+   * until it settles, and no files at all when the channel does not declare `outboundFiles`.
+   */
   emit: (event: string, payload?: unknown) => Promise<unknown[]>
   hook: (event: string, payload?: unknown) => Promise<unknown>
   tool: (toolName: string, args?: unknown) => Promise<unknown>

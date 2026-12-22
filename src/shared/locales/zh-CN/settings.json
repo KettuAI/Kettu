@@ -453,6 +453,7 @@
         "not-theme": "不是 Kettu 主题",
         "not-package": "不是有效的主题包",
         "newer-format": "需要更新版本的 Kettu",
+        "newer-kettu": "需要 Kettu {{version}} 或更新的版本",
         "reserved-name": "名称与内置主题相同",
         "missing-variant": "缺少 {{variant}} 变体",
         "invalid-field": "{{path}} 无效",
@@ -1784,7 +1785,8 @@
       "description": "选中的模型按这个顺序排在模型菜单的首页，其余都在更多模型里。",
       "keywords": "常用模型 模型菜单 首页 更多模型 顺序 排序 置顶 自定义 自动",
       "reset": "恢复自动",
-      "full": "最多选 {{count}} 个常用模型。关掉一个才能再选。",
+      "full": "最多 {{count}} 个，先关掉一个再选。",
+      "fullOldHost": "最多 {{count}} 个，先关掉一个再选。这台电脑的 Kettu 版本较旧，更新后最多可选 {{max}} 个。",
       "move": "移动{{name}}"
     },
     "piPermissionModes": {
@@ -5962,6 +5964,7 @@
       "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
       "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
       "error": "同步遇到错误：{{message}}",
+      "withLastSync": "{{headline}} · 上次同步：{{age}}",
       "keyMismatch": "本机的同步密钥与云端数据不匹配。请换成能正常同步的电脑上的密钥。",
       "replaceKey": "替换密钥",
       "quotaName": "云端密文库用量",

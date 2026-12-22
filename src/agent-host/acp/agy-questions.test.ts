@@ -523,6 +523,46 @@ describe("agy's questions in the question card", () => {
     })
   })
 
+  it('shows a round whole from agy 1.6.2 on, and gives each answer to its question', async () => {
+    const choice = (title: string, ...names: string[]) => ({
+      type: 'string',
+      title,
+      oneOf: names.map((name, index) => ({ const: String(index + 1), title: name })),
+    })
+    const other = { type: 'string', title: 'Other' }
+    // As agy 1.6.1 and 1.6.2 sent it for one `ask_question` of three questions.
+    const schema = {
+      type: 'object',
+      properties: {
+        q1: choice('Which db?', '(Recommended) Postgres', 'SQLite'),
+        q1_other: other,
+        q2: choice('Which host?', '(Recommended) Local', 'Cloud'),
+        q2_other: other,
+        q3: choice('Ship?', 'Yes (Recommended)', 'No'),
+        q3_other: other,
+      },
+    }
+    const answer = async () => ({
+      answers: [
+        { question: 0, choices: [1] },
+        { question: 2, choices: [], text: 'Later' },
+      ],
+    })
+    const now = await ask('1.6.2', answer, { schema })
+    expect(now.requests).toHaveLength(1)
+    expect(now.requests[0]!.questionsTogether).toBe(true)
+    expect(now.requests[0]!.questions?.map((q) => [q.question, q.options[0]!.label])).toEqual([
+      ['Which db?', '(Recommended) Postgres'],
+      ['Which host?', '(Recommended) Local'],
+      ['Ship?', 'Yes (Recommended)'],
+    ])
+    const accepted = [{ action: 'accept', content: { q1: '2', q3_other: 'Later' } }]
+    expect(now.seen.responses).toEqual(accepted)
+    const before = await ask('1.6.1', answer, { schema })
+    expect(before.requests[0]).not.toHaveProperty('questionsTogether')
+    expect(before.seen.responses).toEqual(accepted)
+  })
+
   it('declines and logs when nothing was answered', async () => {
     const { seen } = await ask('1.5.15', async () => ({ answers: [] }))
     expect(seen.responses).toEqual([{ action: 'decline' }])

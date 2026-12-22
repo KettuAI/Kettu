@@ -139,6 +139,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.theme',
   'appearance.colorTheme',
   'appearance.themeMix',
+  'appearance.themeComponents',
   'appearance.appIcon',
   // Note: appearance.macSyncAppBundleIcon stays local-only because writing custom icon metadata
   // onto a macOS .app bundle affects strict codesign verification and must be opted into per Mac.
