@@ -31498,4 +31498,31 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(hostMock).not.toHaveBeenCalledWith('projects.add', expect.anything())
     })
   })
+
+  describe('side chat reading place (#8973)', () => {
+    const place = { item: 'e3', entry: 'e3', offset: -12, from: null, older: null }
+
+    it('keeps the place apart from the thread, drops it for a new question or a gone session', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      const side = await import('./side-chat')
+      const threads = await import('./threads')
+      const key = rp.sideChatPlace('s1')
+      const thread = { ...place, item: 't1', entry: 't1' }
+
+      rp.leaveThread('s1', thread)
+      rp.leaveThread(key, place)
+      expect(rp.readingPosition(key)).toEqual(place)
+      expect(rp.readingPosition('s1')).toEqual(thread)
+
+      hostMock.mockResolvedValue({ outcome: 'asked' })
+      await side.askSide('s1', 'Why?', null)
+      expect(rp.readingPosition(key)).toBeNull()
+      expect(rp.readingPosition('s1')).toEqual(thread)
+
+      rp.leaveThread(key, place)
+      threads.forgetSession('s1')
+      expect(rp.readingPosition(key)).toBeNull()
+      expect(rp.readingPosition('s1')).toBeNull()
+    })
+  })
 })
