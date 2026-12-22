@@ -24,7 +24,7 @@ import {
   planTriggerWidthMorph,
   shouldRecordTriggerWidth,
 } from "@shared/model-picker-morph";
-import { computeFlyoutVerticalLayout } from "@shared/model-picker-flyout";
+import { computeFlyoutVerticalLayout, computeFlyoutWidth } from "@shared/model-picker-flyout";
 import {
   isModelPickerReducedMotion,
   MODEL_PICKER_SWAP_CSS,
@@ -41,6 +41,7 @@ import { useProtectedContainer } from "@renderer/components/ui/protected-surface
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 import { activeElementInRoot, eventOriginTarget, eventTargetsContainer } from "../../lib/affect-popover";
+import { isRated, StrengthBars, StrengthColumns, strengthsText, useFlyWidths } from "./model-picker-strengths";
 
 /*
  * Model Picker (clean style) – the model menu of an AI chat, in a single self-contained file.
@@ -162,6 +163,8 @@ export type PickerLabels = {
   searchModels: string;
   noModels: string;
   noMatch: string;
+  /** Heading over the models `fillOnly` adds to the list */
+  recent: string;
   /** The trigger with no model chosen */
   choose: string;
 };
@@ -177,6 +180,7 @@ const defaultLabels: PickerLabels = {
   searchModels: "Search models",
   noModels: "No models available",
   noMatch: "No models match",
+  recent: "Recently used",
   choose: "Choose a model",
 };
 
@@ -263,6 +267,8 @@ export type ModelPickerProps = {
   fillList?: boolean;
   /** Kettu: the ids in the order the list and More models show them, whatever the fill promotes */
   order?: readonly string[];
+  /** Kettu: the only models of More models the fill may promote, in order, under a heading of their own */
+  fillOnly?: readonly string[];
   /** Kettu: identity of the currently shown card (e.g. viewed agent or roles) */
   cardKey?: string;
   /** Kettu: directional entrance when switching cards via the rail */
@@ -311,11 +317,6 @@ const EFFORTS: { id: ModelEffort; label: string }[] = [
 ];
 /** How much longer the first token takes while the model thinks first */
 const THINK_FACTOR: Record<ModelEffort, number | undefined> = { low: 1.6, medium: 2.5, high: 4 };
-const STRENGTHS = [
-  { key: "speed", label: "Speed" },
-  { key: "quality", label: "Quality" },
-  { key: "cost", label: "Cost" },
-] as const;
 
 const ease = (t: number) => 1 - Math.pow(1 - t, 4);
 const reduced = () =>
@@ -327,7 +328,6 @@ const reduced = () =>
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   });
-const clamp = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(5, Math.round(n))) : 0);
 const pad = (n: number) => String(n).padStart(2, "0");
 /** 2.1s under a minute, then 2m 05s and 1h 04m – a long think never reads 125.0s */
 const seconds = (ms: number) => {
@@ -625,14 +625,14 @@ type OptionProps = {
 
 /** One model row – memoized, so pointing at a row in a long list stays quick */
 const Option = memo(function Option({ model: m, index: i, optionId, selected, active, lit, labels, onPoint, onPick, onDoublePick }: OptionProps) {
-  const rated = m.speed !== undefined || m.quality !== undefined || m.cost !== undefined;
+  const rated = isRated(m);
   return (
     <div
       id={optionId}
       role="option"
       aria-selected={selected}
       aria-disabled={m.disabled || undefined}
-      aria-label={`${m.name}${m.tag ? `, ${m.tag}` : ""}${m.description ? `, ${m.description}` : ""}${rated ? `. ${labels.speed} ${clamp(m.speed ?? 0)}/5, ${labels.quality} ${clamp(m.quality ?? 0)}/5, ${labels.cost} ${clamp(m.cost ?? 0)}/5` : ""}`}
+      aria-label={`${m.name}${m.tag ? `, ${m.tag}` : ""}${m.description ? `, ${m.description}` : ""}${strengthsText(m, labels)}`}
       className="ui-mdpc__option"
       data-opt-index={i}
       data-disabled={m.disabled ? "true" : undefined}
@@ -666,18 +666,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
         {m.note && <span className="kmp-optnote">{m.note}</span>}
       </span>
       {rated ? (
-        <span className="ui-mdpc__bars" aria-hidden="true">
-          {STRENGTHS.map((s, c) => {
-            const level = clamp(m[s.key] ?? 0);
-            return (
-              <span key={s.key} className="ui-mdpc__meter" style={{ ["--c" as string]: c }}>
-                {[0, 1, 2, 3, 4].map((k) => (
-                  <span key={k} className="ui-mdpc__seg" data-on={k < level ? "" : undefined} style={{ ["--s" as string]: k }} />
-                ))}
-              </span>
-            );
-          })}
-        </span>
+        <StrengthBars model={m} />
       ) : m.hideUnratedLabel ? null : (
         <span className="ui-mdpc__varies" aria-hidden="true">
           {labels.varies}
@@ -874,6 +863,7 @@ export function ModelPicker({
   idleCaption,
   fillList = false,
   order,
+  fillOnly,
   cardKey,
   cardEnter,
   cardBody,
@@ -941,7 +931,7 @@ export function ModelPicker({
   // Kettu: fill-the-list-first promotes leading More models into the main list while the open menu keeps its height
   const modelIds = models.map((m) => m.id).join("\n");
   const moreIds = more.map((m) => m.id).join("\n");
-  const fillSig = `${openGen}:${cardKey ?? ""}:${fillList ? 1 : 0}:${busy ? 1 : 0}:${cardBody ? 1 : 0}:${room ?? 0}:${fillLayoutGen}:${modelIds}:${moreIds}`;
+  const fillSig = `${openGen}:${cardKey ?? ""}:${fillList ? 1 : 0}:${busy ? 1 : 0}:${cardBody ? 1 : 0}:${room ?? 0}:${fillLayoutGen}:${modelIds}:${moreIds}:${fillOnly?.join("\n") ?? ""}`;
   const [fillState, setFillState] = useState<ModelPickerFillState>({
     sig: "",
     count: 0,
@@ -953,19 +943,20 @@ export function ModelPicker({
     fillList && isOpen && !busy && !cardBody && more.length > 0 && fillState.sig === fillSig
       ? (fillState.targetHeight ?? null)
       : null;
-  const { promoted, visibleModels, remainingMore } = applyModelPickerFill({
+  const { promoted, candidates, visibleModels, remainingMore } = applyModelPickerFill({
     models,
     more,
     fillList,
     promotedCount: rawPromoted,
     order,
+    fillOnly,
   });
   const shownMore = remainingMore.filter((m) =>
     moreFilter
       ? moreFilter(m, q)
       : !q || `${m.name} ${m.flyDetail ?? ""} ${m.group ?? ""}`.toLowerCase().includes(q),
   );
-  const anyRated = visibleModels.some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined);
+  const anyRated = visibleModels.some(isRated);
 
   // Kettu: the chosen model may be one of More models; then no row of the list is checked
   const chosen = models.concat(more).find((m) => m.id === chosenId) ?? models[0];
@@ -1222,7 +1213,8 @@ export function ModelPicker({
 
   // Kettu: adaptive popover height + fill-the-list-first promotion from More models
   const hasRail = Boolean(rail);
-  const nextOverflowModel = remainingMore[0];
+  const nextOverflowModel = candidates[0];
+  const fillsAll = candidates.length === remainingMore.length;
   useLayoutEffect(() => {
     const pop = popRef.current;
     if (!isOpen) {
@@ -1266,7 +1258,8 @@ export function ModelPicker({
 
     const rowHeight = measureFillRowHeight(list, nextOverflowModel, anyRated);
     const springHeight = measureSpringHeight(pop, springRef.current);
-    const moreHeight = moreRef.current?.offsetHeight ?? 0;
+    // The More models row only goes away when the fill may take every model under it
+    const moreHeight = fillsAll ? (moreRef.current?.offsetHeight ?? 0) : 0;
     const bounds = shownBounds(rootRef.current);
     const maxHeight = room ?? Math.max(200, Math.floor(bounds.bottom - bounds.top - 4));
     const minHeight = measureRailMinHeight(pop, card, hasRail);
@@ -1275,7 +1268,7 @@ export function ModelPicker({
       state: fillState,
       sig: fillSig,
       promoted,
-      remainingMoreCount: remainingMore.length,
+      remainingMoreCount: candidates.length,
       spareHeight: springHeight,
       moreHeight,
       popHeight: pop.offsetHeight,
@@ -1323,7 +1316,8 @@ export function ModelPicker({
     fillState,
     promoted,
     adaptiveHeight,
-    remainingMore.length,
+    candidates.length,
+    fillsAll,
     anyRated,
     nextOverflowModel,
   ]);
@@ -1457,6 +1451,12 @@ export function ModelPicker({
     if (!isOpen || !pointing) {
       fill.style.opacity = "0";
       listFillShownRef.current = false;
+      if (!isOpen) {
+        // Left low in a longer list, it would make a shorter one scroll and stop the fill
+        fill.setAttribute("data-glide", "false");
+        fill.style.transform = "";
+        fill.style.height = "0";
+      }
       return;
     }
     const row = listRef.current?.querySelector<HTMLElement>(`[data-opt-index="${safeActive}"]`);
@@ -1472,29 +1472,6 @@ export function ModelPicker({
     fill.style.opacity = "1";
     listFillShownRef.current = true;
   }, [isOpen, pointing, safeActive, cardKey, visibleModels.length, promoted]);
-
-  // Kettu: glide one shared fill layer behind the hovered/keyboard-active row in More models
-  useLayoutEffect(() => {
-    const fill = flyFillRef.current;
-    if (!fill) return;
-    if (!flyOpen || !flyPointing) {
-      fill.style.opacity = "0";
-      flyFillShownRef.current = false;
-      return;
-    }
-    const row = flyListRef.current?.querySelector<HTMLElement>(`[data-fly-index="${safeFlyActive}"]`);
-    if (!row) {
-      fill.style.opacity = "0";
-      flyFillShownRef.current = false;
-      return;
-    }
-    fill.setAttribute("data-glide", String(flyFillShownRef.current && !reduced()));
-    fill.style.transform = `translate(${row.offsetLeft}px, ${row.offsetTop}px)`;
-    fill.style.width = `${row.offsetWidth}px`;
-    fill.style.height = `${row.offsetHeight}px`;
-    fill.style.opacity = "1";
-    flyFillShownRef.current = true;
-  }, [flyOpen, flyPointing, safeFlyActive, query, shownMore.length]);
 
   // While open, a press outside closes it
   useEffect(() => {
@@ -1578,6 +1555,8 @@ export function ModelPicker({
     }, 220);
   };
   useEffect(() => () => window.clearTimeout(flyTimer.current), []);
+  const flyWidths = useFlyWidths(flyRef, flyListRef, flyOpen, `${cardKey ?? ""}\n${remainingMore.map((m) => m.id).join("\n")}`);
+  const [flyFit, setFlyFit] = useState<{ width: number; rated: boolean } | null>(null);
   // Beside the menu on the side with room, aligned with the More models row, allowed to rise above
   // a compact menu, clamped within the viewport/clipping container, and capped via --ui-mdpc-fly-room
   useLayoutEffect(() => {
@@ -1590,8 +1569,12 @@ export function ModelPicker({
       if (!pop || !card || !row || !fly) return;
       const box = pop.getBoundingClientRect();
       const { left: start, right: end, top: ceiling, bottom: floor } = shownBounds(rootRef.current);
-      const width = fly.offsetWidth;
-      const placed = flySideFor(box.left, box.right, start, end, width);
+      const minWidth = flyWidths?.minWidth ?? fly.offsetWidth;
+      const placed = flySideFor(box.left, box.right, start, end, minWidth);
+      const sideRoom = placed === "right" ? end - 12 - (box.right + 6) : box.left - 6 - (start + 12);
+      const fit = flyWidths ? computeFlyoutWidth({ ...flyWidths, room: sideRoom, span: end - start - 24 }) : null;
+      const width = fit?.width ?? fly.offsetWidth;
+      setFlyFit((prev) => (prev?.width === fit?.width && prev?.rated === fit?.rated ? prev : fit));
       const nextNudge =
         placed === "right"
           ? Math.min(0, end - 12 - (box.right + 6 + width))
@@ -1654,7 +1637,29 @@ export function ModelPicker({
       window.removeEventListener("resize", schedulePosition);
       pop?.removeEventListener("transitionend", onPopTransitionEnd);
     };
-  }, [flyOpen, query, promoted, shownMore.length, moreNote, cardKey, room, lift, shift, placedSide, anchorPos]);
+  }, [flyOpen, query, promoted, shownMore.length, moreNote, cardKey, room, lift, shift, placedSide, anchorPos, flyWidths, flyFit]);
+  // Kettu: glide one shared fill layer behind the hovered/keyboard-active row in More models
+  useLayoutEffect(() => {
+    const fill = flyFillRef.current;
+    if (!fill) return;
+    if (!flyOpen || !flyPointing) {
+      fill.style.opacity = "0";
+      flyFillShownRef.current = false;
+      return;
+    }
+    const row = flyListRef.current?.querySelector<HTMLElement>(`[data-fly-index="${safeFlyActive}"]`);
+    if (!row) {
+      fill.style.opacity = "0";
+      flyFillShownRef.current = false;
+      return;
+    }
+    fill.setAttribute("data-glide", String(flyFillShownRef.current && !reduced()));
+    fill.style.transform = `translate(${row.offsetLeft}px, ${row.offsetTop}px)`;
+    fill.style.width = `${row.offsetWidth}px`;
+    fill.style.height = `${row.offsetHeight}px`;
+    fill.style.opacity = "1";
+    flyFillShownRef.current = true;
+  }, [flyOpen, flyPointing, safeFlyActive, query, shownMore.length, flyFit]);
   const onFlyKey = (e: KeyboardEvent) => {
     const n = shownMore.length;
     if (e.key === "Escape") {
@@ -2086,11 +2091,7 @@ export function ModelPicker({
               : (head ?? <span>{labels.model}</span>)}
             {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
             {!head && anyRated && (
-              <span className="ui-mdpc__cols">
-                {STRENGTHS.map((s) => (
-                  <span key={s.key}>{labels[s.key]}</span>
-                ))}
-              </span>
+              <StrengthColumns labels={labels} />
             )}
           </div>
 
@@ -2130,6 +2131,11 @@ export function ModelPicker({
                 {visibleModels.map((m, i) => (
                   <Fragment key={m.id}>
                     {m.separated && i > 0 && <div className="ui-mdpc__sep" aria-hidden="true" />}
+                    {fillOnly && promoted > 0 && i === models.length && (
+                      <div className="ui-mdpc__fly-group" role="presentation">
+                        {labels.recent}
+                      </div>
+                    )}
                     <Option
                       model={m}
                       index={i}
@@ -2399,9 +2405,11 @@ export function ModelPicker({
             className="ui-mdpc__fly"
             data-overlay-layer=""
             data-side={flySide}
+            data-rated={flyFit?.rated ? "" : undefined}
             style={
               {
                 top: flyTop,
+                width: flyFit?.width,
                 translate: flyNudge ? `${flyNudge}px 0` : undefined,
                 ...(flyRoom !== null ? { "--ui-mdpc-fly-room": `${flyRoom}px` } : {}),
               } as CSSProperties
@@ -2427,6 +2435,11 @@ export function ModelPicker({
               }}
               onKeyDown={onFlyKey}
             />
+            {flyFit?.rated && (
+              <div className="ui-mdpc__fly-cols" aria-hidden="true">
+                <StrengthColumns labels={labels} />
+              </div>
+            )}
             <div
               ref={flyListRef}
               id={`${uid}-more`}
@@ -2442,7 +2455,7 @@ export function ModelPicker({
                 const rowDetail = m.flyCaption ?? m.caption ?? m.description;
                 const rowInfo = rowDetail && rowDetail !== m.name ? rowDetail : m.flyDetail;
                 const rowTitle = rowInfo ? `${m.name} · ${rowInfo}` : m.name;
-                const rowAriaLabel = rowInfo ? `${m.name}, ${rowInfo}` : m.name;
+                const rowAriaLabel = `${rowInfo ? `${m.name}, ${rowInfo}` : m.name}${strengthsText(m, labels)}`;
                 return (
                   <Fragment key={m.id}>
                     {m.group && m.group !== shownMore[i - 1]?.group && (
@@ -2472,16 +2485,19 @@ export function ModelPicker({
                       onClick={() => pickModel(m)}
                       onDoubleClick={onDoublePick ? () => pickModel(m, true) : undefined}
                     >
-                      <Glyph model={m} />
-                      <span className="ui-mdpc__title-name" dir="auto">
-                        {m.name}
-                      </span>
-                      {m.flyDetail && (
-                        <span className="ui-mdpc__fly-detail" dir="auto">
-                          {m.flyDetail}
+                      <span className="ui-mdpc__fly-main">
+                        <Glyph model={m} />
+                        <span className="ui-mdpc__title-name" dir="auto">
+                          {m.name}
                         </span>
-                      )}
-                      {m.id === chosen?.id && <CheckIcon />}
+                        {m.flyDetail && (
+                          <span className="ui-mdpc__fly-detail" dir="auto">
+                            {m.flyDetail}
+                          </span>
+                        )}
+                        {m.id === chosen?.id && <CheckIcon />}
+                      </span>
+                      {isRated(m) && <StrengthBars model={m} />}
                     </div>
                   </Fragment>
                 );
@@ -2608,7 +2624,7 @@ const css = /* css */ `
 .ui-mdpc__meter { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; height: 4px; }
 .ui-mdpc__seg { border-radius: 1px; background: var(--ui-mdpc-bar-off); transition: background-color 180ms ease, transform 260ms var(--ui-mdpc-ease); }
 .ui-mdpc__seg[data-on] { background: var(--ui-mdpc-bar); }
-.ui-mdpc__option[data-lit] .ui-mdpc__seg[data-on] { background: var(--ui-mdpc-accent); transition-delay: calc(var(--c) * 70ms + var(--s) * 45ms); animation: ui-mdpc-fill 360ms var(--ui-mdpc-ease) both; animation-delay: calc(var(--c) * 70ms + var(--s) * 45ms); }
+.ui-mdpc__option[data-lit] .ui-mdpc__seg[data-on], .ui-mdpc__fly-row[data-active] .ui-mdpc__seg[data-on] { background: var(--ui-mdpc-accent); transition-delay: calc(var(--c) * 70ms + var(--s) * 45ms); animation: ui-mdpc-fill 360ms var(--ui-mdpc-ease) both; animation-delay: calc(var(--c) * 70ms + var(--s) * 45ms); }
 .ui-mdpc__varies { flex: none; width: calc(136px * var(--ui-scale)); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); text-align: center; }
 
 /* ----- Switches and effort ----- */
@@ -2756,11 +2772,17 @@ ${MODEL_PICKER_SWAP_REDUCED_MOTION_CSS}
 .ui-mdpc__more-btn[data-open] { background: var(--ui-mdpc-fill); color: var(--ui-mdpc-ink); }
 .ui-mdpc__more-btn[data-side="left"] .ui-mdpc__chevron, .ui-mdpc[data-open] .ui-mdpc__more-btn[data-side="left"] .ui-mdpc__chevron { transform: rotate(90deg); }
 /* More models: a second card beside the menu */
-.ui-mdpc__fly { position: absolute; z-index: 1; left: calc(100% + 6px); width: calc(260px * var(--ui-scale)); padding: 4px; border-radius: 10px; background: var(--ui-mdpc-card); box-shadow: var(--ui-mdpc-shadow-pop); animation: ui-mdpc-fly-in 200ms var(--ui-mdpc-ease) both; }
+.ui-mdpc__fly { position: absolute; z-index: 1; left: calc(100% + 6px); min-width: calc(260px * var(--ui-scale)); padding: 4px; border-radius: 10px; background: var(--ui-mdpc-card); box-shadow: var(--ui-mdpc-shadow-pop); animation: ui-mdpc-fly-in 200ms var(--ui-mdpc-ease) both; }
 .ui-mdpc__fly[data-side="left"] { left: auto; right: calc(100% + 6px); animation-name: ui-mdpc-fly-in-left; }
 .ui-mdpc__fly-list { display: grid; max-height: min(240px * var(--ui-scale), var(--ui-mdpc-fly-room, 240px)); margin-top: 4px; overflow-y: auto; overscroll-behavior: contain; }
-.ui-mdpc__fly-row { display: flex; align-items: center; gap: 10px; min-height: calc(32px * var(--ui-scale)); padding: 0 8px; border-radius: 6px; font-weight: 500; color: var(--ui-mdpc-strong); cursor: pointer; }
+/* The bars of a row whose name needs their room wrap below it, out of sight */
+.ui-mdpc__fly-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; height: calc(32px * var(--ui-scale)); overflow: hidden; padding: 0 8px; border-radius: 6px; font-weight: 500; color: var(--ui-mdpc-strong); cursor: pointer; }
 .ui-mdpc__fly-row[data-active] { background: var(--ui-mdpc-fill); }
+.ui-mdpc__fly-main { display: flex; flex: 1 1 auto; align-items: center; gap: 10px; min-width: 0; height: 100%; }
+.ui-mdpc__fly:not([data-rated]) .ui-mdpc__bars { display: none; }
+/* One gutter for both, so the headings stay over the bars whether or not the list scrolls */
+.ui-mdpc__fly-cols, .ui-mdpc__fly[data-rated] .ui-mdpc__fly-list { --scrollbar-gutter-size: var(--scrollbar-size-tight); scrollbar-gutter: stable; }
+.ui-mdpc__fly-cols { display: flex; justify-content: flex-end; overflow: hidden; padding: 6px 8px 0; font-size: calc(11px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); }
 .ui-mdpc__fly-row .ui-mdpc__title-name { flex: 1; }
 .ui-mdpc__fly-detail { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; font-size: calc(12px * var(--ui-scale)); font-weight: 400; line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); white-space: nowrap; text-overflow: ellipsis; }
 .ui-mdpc__fly-note { margin: 4px -4px -4px; padding: 6px 12px 8px; border-top: 0.5px solid var(--ui-mdpc-line); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); }

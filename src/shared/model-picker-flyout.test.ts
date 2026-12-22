@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { computeFlyoutVerticalLayout, MODEL_PICKER_FLYOUT_MARGIN_PX } from './model-picker-flyout'
+import {
+  computeFlyoutVerticalLayout,
+  computeFlyoutWidth,
+  MODEL_PICKER_FLYOUT_MARGIN_PX,
+} from './model-picker-flyout'
 
 describe('computeFlyoutVerticalLayout', () => {
   it('aligns with the More models row using offset geometry without clipping when room is ample', () => {
@@ -185,5 +189,31 @@ describe('computeFlyoutVerticalLayout', () => {
     expect(at150.top).toBe(66)
     // scrollTop 300 -> rowTop -84, clamped by minTop = 0 + 8 - 80 = -72
     expect(at300.top).toBe(-72)
+  })
+})
+
+describe('computeFlyoutWidth (#8686)', () => {
+  const base = { ratedWidths: [330, 360, 400], plainWidth: 270, minWidth: 260, span: 900 }
+
+  it('fits the longest name with its strength bars where there is room', () => {
+    expect(computeFlyoutWidth({ ...base, room: 500 })).toEqual({ width: 400, rated: true })
+  })
+
+  it('keeps the bars of most models when one long name needs their room', () => {
+    expect(computeFlyoutWidth({ ...base, room: 370 })).toEqual({ width: 370, rated: true })
+  })
+
+  it('drops the bars before it cuts names', () => {
+    expect(computeFlyoutWidth({ ...base, room: 340 })).toEqual({ width: 270, rated: false })
+    expect(computeFlyoutWidth({ ...base, room: 100 })).toEqual({ width: 270, rated: false })
+    expect(computeFlyoutWidth({ ...base, plainWidth: 500, room: 100 }).width).toBe(360)
+    expect(computeFlyoutWidth({ ...base, room: 100, span: 240 }).width).toBe(260)
+  })
+
+  it('leaves no room for bars when no model is rated', () => {
+    expect(computeFlyoutWidth({ ...base, ratedWidths: [], room: 500 })).toEqual({
+      width: 270,
+      rated: false,
+    })
   })
 })

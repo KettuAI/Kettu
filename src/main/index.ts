@@ -144,7 +144,7 @@ import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
-import type { HostEvent } from '@shared/agent-host'
+import { MAX_PINNED_MODELS, type HostEvent } from '@shared/agent-host'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
   PROTOCOL_BRIDGE_PLUGIN_ID,
@@ -3216,6 +3216,7 @@ async function start(): Promise<void> {
         thumbnails: true,
         partThumbnails: true,
         pinnedModels: true,
+        maxPinnedModels: MAX_PINNED_MODELS,
         sessionImportV2: true,
         migration: true,
         drives: true,

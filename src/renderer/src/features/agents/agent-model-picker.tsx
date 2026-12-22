@@ -35,7 +35,7 @@ import {
   WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentStatus, KettuRole } from '@shared/agent-host'
+import { MAX_PINNED_MODELS, type AgentStatus, type KettuRole } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
   classifyProviderSwitch,
@@ -60,7 +60,7 @@ import {
   type ProviderSwitchMode,
   type SessionProviderTarget,
 } from '@shared/agent-providers'
-import { resolveModelPickerFillList } from '@shared/model-picker-fill'
+import { recentFillIds, resolveModelPickerFillList } from '@shared/model-picker-fill'
 import {
   defaultProviderModelId,
   offeredProviderModels,
@@ -1560,7 +1560,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     const pinnedRows = (shownOptions?.pinned ?? [])
       .map((id) => allRows.find((r) => r.id === id))
       .filter((r): r is PickerModel => Boolean(r))
-      .slice(0, MAIN_MODELS)
+      .slice(0, MAX_PINNED_MODELS)
 
     if (pinnedRows.length > 0) {
       const direct: PickerModel[] = [...pinnedRows]
@@ -1632,6 +1632,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const groupedModels = groupedSplit.direct
   const groupedMore = groupedSplit.more
   const rowSources = groupedSplit.sources
+  // Room the favorites leave goes to the models used last, never to ones the user has not picked.
+  const showsPins = Boolean(
+    shownOptions?.pinned?.some((id) => groupedModels.some((row) => row.id === id)),
+  )
+  const fillOnly = showsPins
+    ? recentFillIds([...recentMenuModels, ...(shownOptions?.recent ?? [])], groupedMore)
+    : undefined
 
   // Roles list (when viewing the top Roles slot in New session or Session).
   const startableAgents = useMemo(() => agents.filter(canStart), [agents])
@@ -2342,12 +2349,16 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           cardKey={viewed}
           cardEnter={cardEnter}
           cardBody={cardBody}
-          fillList={resolveModelPickerFillList({
-            isRolesView,
-            useGroupedMenu,
-            groupedHasFavorites: groupedSplit.hasFavorites,
-            flatHasFavorites: shownLists.hasFavorites,
-          })}
+          fillList={
+            (!isRolesView && Boolean(fillOnly?.length)) ||
+            resolveModelPickerFillList({
+              isRolesView,
+              useGroupedMenu,
+              groupedHasFavorites: groupedSplit.hasFavorites,
+              flatHasFavorites: shownLists.hasFavorites,
+            })
+          }
+          fillOnly={fillOnly}
           order={useGroupedMenu ? groupedSplit.order : undefined}
           allowReselect={isRolesView || !closeOnSelect}
           triggerMorphKey={triggerMorphKey}
@@ -2622,6 +2633,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 : t('controls.noModels'),
             noMatch: t('controls.noModelMatch'),
             choose: t('controls.chooseModel'),
+            recent: t('controls.recentModels'),
           }}
         />
       </div>
