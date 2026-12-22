@@ -298,6 +298,11 @@
   background: var(--bg-app);
   outline: none;
 }
+/* With no banner, the screen comes first on the card, whose rounded top it takes. */
+.kettu-sheet-head + .k-rd-banners:empty + .k-rd-stage {
+  border-top-left-radius: var(--sheet-inside-radius);
+  border-top-right-radius: var(--sheet-inside-radius);
+}
 
 .k-rd-viewport {
   position: relative;
