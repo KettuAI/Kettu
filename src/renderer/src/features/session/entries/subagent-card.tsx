@@ -13,6 +13,9 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { useMessageScroller } from '@renderer/components/ui/message-scroller'
 import { RingSpinner } from '@renderer/components/ui/spinner'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { press } from '@renderer/features/theme-components/press'
+import { Themed } from '@renderer/features/theme-components/themed'
 import { SessionMenuItems } from '@renderer/features/sidebar/session-menu'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
@@ -31,6 +34,16 @@ import type { EntryProps } from './basic'
 
 // How long a block brought into view stays marked.
 const HIGHLIGHT_MS = 1600
+
+/** What each state is called. */
+const SAID = {
+  waiting: 'status.needsApproval',
+  failed: 'status.failed',
+  running: 'status.running',
+  stopped: 'status.cancelled',
+  done: 'status.done',
+  pending: null,
+} as const
 
 /** A sub-agent's progress in its parent's thread, opening its detail page. */
 export const SubagentCard = memo(function SubagentCard({ sessionId, entryId }: EntryProps) {
@@ -71,6 +84,7 @@ function SubagentBlock({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const themed = useThemeComponent('thread.subagent')
   const childDot = useAgentDot(child?.agentId ?? null, child ? hostOfSession(child) : null)
   // Both: the ref is current at once for a reveal, and the state lets the observer follow the
   // root, a new element once the context menu wraps it.
@@ -88,7 +102,13 @@ function SubagentBlock({
   const progress = useProgressOf(child, digest)
   const parentConfig = useSessionView(child?.parentId ?? parentId)?.config
   const model = subagentModelName(parentConfig, digest?.model)
-  const rename = useRenaming(() => header.current)
+  // A theme's own button is in the root, without Kettu's.
+  const rename = useRenaming(
+    () =>
+      header.current ??
+      rootRef.current?.querySelector<HTMLElement>('[data-kc-action="open"]') ??
+      null,
+  )
 
   const { scrollToMessage } = useMessageScroller()
   const [highlight, setHighlight] = useState(0)
@@ -131,7 +151,20 @@ function SubagentBlock({
             ? 'done'
             : 'pending'
 
-  const block = (
+  const icon = (size: number, className?: string) => (
+    <AgentDotWrap color={childDot} size={size}>
+      <HugeiconsIcon
+        icon={SUBAGENT_ICON}
+        size={size}
+        strokeWidth={1.9}
+        aria-hidden
+        className={cn('ks-subagent__icon shrink-0', className)}
+      />
+    </AgentDotWrap>
+  )
+  const open = () => child && openSession(child.id, child.projectPath)
+  const name = child ? sessionTitle(child) : t('subagent.fallbackTitle')
+  const own = (
     <div
       ref={attachRoot}
       data-kettu-slot="subagent-result"
@@ -143,20 +176,11 @@ function SubagentBlock({
         ref={header}
         variant="ghost"
         disabled={!child}
-        onClick={() => child && openSession(child.id, child.projectPath)}
+        onClick={open}
         className="ks-subagent__head active:not-aria-[haspopup]:scale-100 focus-visible:ring-inset"
       >
-        <AgentDotWrap color={childDot} size={16}>
-          <HugeiconsIcon
-            icon={SUBAGENT_ICON}
-            strokeWidth={1.9}
-            aria-hidden
-            className="ks-subagent__icon size-4 shrink-0"
-          />
-        </AgentDotWrap>
-        <span className="ks-subagent__name">
-          {child ? sessionTitle(child) : t('subagent.fallbackTitle')}
-        </span>
+        {icon(16, 'size-4')}
+        <span className="ks-subagent__name">{name}</span>
         <span className="ks-subagent__desc">{child?.description}</span>
         {meta && <span className="ks-subagent__meta tabular-nums">{meta}</span>}
         <span className="grid w-4 shrink-0 place-items-center">
@@ -204,11 +228,48 @@ function SubagentBlock({
       )}
     </div>
   )
+  const said = SAID[state] && t(SAID[state])
+  const block = themed ? (
+    <Themed
+      of={themed}
+      data={{
+        state,
+        ...(said ? { said } : {}),
+        name,
+        ...(child?.description ? { about: child.description } : {}),
+        ...(model ? { model } : {}),
+        ...(progress.tools === null ? {} : { tools: progress.tools }),
+        ...(progress.elapsedMs === null ? {} : { seconds: Math.floor(progress.elapsedMs / 1000) }),
+        meta,
+      }}
+      actions={{
+        open: child
+          ? press({
+              label: [name, waiting ? null : said, child.description, meta]
+                .filter(Boolean)
+                .join(', '),
+              onPress: () => void open(),
+            })
+          : null,
+      }}
+      parts={{ agent: (size = 16) => icon(size) }}
+      root={{
+        ...(child ? { render: <ContextMenuTrigger className="select-auto" /> } : {}),
+        ref: attachRoot,
+        'data-kettu-slot': 'subagent-result',
+        'data-state': state,
+        className: cn(className, highlight > 0 && 'kettu-marked'),
+      }}
+      fallback={own}
+    />
+  ) : (
+    own
+  )
 
   if (!child) return block
   return (
     <ContextMenu onOpenChangeComplete={rename.menu.onOpenChangeComplete}>
-      <ContextMenuTrigger render={block} className="select-auto" />
+      {themed ? block : <ContextMenuTrigger render={block} className="select-auto" />}
       <ContextMenuContent
         finalFocus={rename.menu.finalFocus}
         onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
