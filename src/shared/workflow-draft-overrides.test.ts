@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import type { StepPick, Workflow } from './workflow'
+import type { RoleCheck, StepPick, Workflow } from './workflow'
 import {
   clearProjectWorkflowDraftOverrides,
   clearScopeWorkflowStepPins,
   EMPTY_WORKFLOW_DRAFT_OVERRIDES,
   filterStepPinsForWorkflow,
   getWorkflowDraftOverrides,
+  mergeRoleChecks,
+  roleFixes,
   updateWorkflowDraftOverrides,
+  withDraftStepRoles,
   workflowDraftScopeKey,
   type WorkflowDraftOverrides,
 } from './workflow-draft-overrides'
@@ -126,5 +129,61 @@ describe('workflow-draft-overrides (#6870)', () => {
     expect(filterStepPinsForWorkflow({ plan: PIN_A, stale: PIN_A }, wf)).toEqual({ plan: PIN_A })
     expect(filterStepPinsForWorkflow({ stale: PIN_A }, wf)).toBeUndefined()
     expect(filterStepPinsForWorkflow({}, wf)).toBeUndefined()
+  })
+})
+
+describe('roles chosen for one launch (#8623)', () => {
+  const workflow = {
+    steps: [
+      { id: 'plan', role: 'Codex' },
+      { id: 'build', role: 'Codex' },
+      { id: 'test', role: 'tester' },
+    ],
+  } as unknown as Workflow
+  const missing = (role: string, ...ids: string[]): RoleCheck['missing'][number] => ({
+    role,
+    steps: ids.map((id) => ({ id, hostId: null, host: null })),
+    roles: [],
+    sameNameAgent: null,
+  })
+  const check: RoleCheck = {
+    missing: [missing('Codex', 'plan', 'build'), missing('tester', 'test')],
+    unchecked: [],
+  }
+  const choices = (of: RoleCheck, roles: Record<string, string | null>) =>
+    roleFixes(of, workflow, roles).map(({ role, choice }) => [role, choice])
+
+  it('chooses another role or none for every step of a role and keeps the other overrides', () => {
+    const before = {
+      ...EMPTY_WORKFLOW_DRAFT_OVERRIDES,
+      maxRounds: 4,
+      stepPins: { plan: PIN_A },
+    }
+    const replaced = withDraftStepRoles(before, check.missing[0]!.steps, 'reviewer')
+    expect(replaced).toEqual({ ...before, stepRoles: { plan: 'reviewer', build: 'reviewer' } })
+    expect(choices(check, replaced.stepRoles)).toEqual([
+      ['Codex', 'reviewer'],
+      ['tester', undefined],
+    ])
+    const cleared = withDraftStepRoles(replaced, check.missing[0]!.steps, null)
+    expect(choices(check, cleared.stepRoles)[0]).toEqual(['Codex', null])
+  })
+
+  it('keeps what was chosen beside a new check, unless the chosen role is missing too', () => {
+    const roles = { plan: 'reviewer', build: 'reviewer' }
+    const left = { missing: [missing('tester', 'test')], unchecked: [] }
+    expect(choices(mergeRoleChecks(check, left, roles), roles)).toEqual([
+      ['Codex', 'reviewer'],
+      ['tester', undefined],
+    ])
+    const gone = { missing: [missing('reviewer', 'plan', 'build')], unchecked: [] }
+    expect(choices(mergeRoleChecks(check, gone, roles), roles)).toEqual([['reviewer', undefined]])
+  })
+
+  it('drops a role the workflow no longer names', () => {
+    const edited = {
+      steps: [{ id: 'plan' }, { id: 'test', role: 'tester' }],
+    } as unknown as Workflow
+    expect(roleFixes(check, edited, {}).map(({ role }) => role)).toEqual(['tester'])
   })
 })

@@ -21,9 +21,11 @@ import {
   isInAutoModelPool,
   normalizeAutoModelPool,
   stepIndex,
+  stepName,
   stepModeOf,
   stepPermissionCapMode,
   stepPrefixOf,
+  withStepRoles,
   workflowShortName,
   type AutoModelCandidate,
   type AutoPoolSource,
@@ -35,6 +37,7 @@ import {
   type PickCheck,
   type PickedBy,
   type ReportCheck,
+  type RoleCheck,
   type SentBack,
   type SessionTaskRef,
   type StepDeliverable,
@@ -43,6 +46,7 @@ import {
   type StepUserInput,
   type TaskCircuitBreaker,
   type TaskStepModelPolicy,
+  type Workflow,
   type WorkflowDefaultStepAgent,
   type WorkflowOutcome,
   type WorkflowStep,
@@ -57,7 +61,7 @@ import {
   isWorkflowStepSystemPromptTitle,
   workflowStepFallbackTitle,
 } from '@shared/workflow-step-title'
-import type { SessionSummary } from '@shared/agent-host'
+import type { HostParams, KettuRole, SessionSummary } from '@shared/agent-host'
 import { moveProviderRefs } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import type { FromSession } from '@shared/thread'
@@ -92,6 +96,7 @@ import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { MergeResult, TaskGit } from './git'
+import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
@@ -150,6 +155,7 @@ import {
   resolveRemoteProject,
   stepTargetSpecs,
 } from './remote'
+import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
   isMultiRepoWorktree,
   pathPlatformFor,
@@ -399,6 +405,8 @@ export interface TaskEngineDeps {
   ): Promise<TaskPermissionPolicy | null> | TaskPermissionPolicy | null
   /** What a role, by its reference, suggests; null when no role has it. */
   roleHint?(ref: string): Promise<RoleHint | null>
+  /** This computer's roles, to tell before a start which ones its steps name are missing. */
+  roles?(): Promise<KettuRole[]>
   events: TaskEvents
   /** Optional non-blocking Agent inbox callbacks to resolve or clean up task/step cards. */
   agentInbox?: {
@@ -1412,6 +1420,77 @@ export class TaskEngine implements TaskSessionHooks {
 
   // Starting.
 
+  /** What `tasks.checkRoles` answers, for a library workflow or the text of one not saved yet. */
+  async checkRoles(params: HostParams<'tasks.checkRoles'>): Promise<RoleCheck> {
+    const pins = { ...(params.pins ?? {}), ...(params.stepOverrides ?? {}) }
+    if ('workflowId' in params) {
+      const { id, workflow } = await this.deps.library.resolve(params.workflowId)
+      return this.rolesMissing(
+        withStepRoles(workflow, params.stepRoles),
+        pins,
+        this.deps.library.pins(id),
+      )
+    }
+    // Text that does not read has no steps to check; saving it says what is wrong with it.
+    const { workflow } = parseWorkflow(params.text)
+    if (!workflow) return { missing: [], unchecked: [] }
+    return this.rolesMissing(withStepRoles(workflow, params.stepRoles), pins, {})
+  }
+
+  private async rolesMissing(
+    workflow: Workflow,
+    pins: Record<string, StepPick>,
+    workflowPins: Record<string, StepPick>,
+  ): Promise<RoleCheck> {
+    const localRoles = this.deps.roles
+    const naming = workflow.steps.flatMap((step) =>
+      step.by === 'agent' && step.role !== undefined
+        ? [{ step, role: step.role, spec: stepTargetSpecs({ pins }, step, workflowPins).host }]
+        : [],
+    )
+    if (!localRoles || naming.length === 0) return { missing: [], unchecked: [] }
+    const selfId = this.deps.remote?.selfHostId() ?? ''
+    const selfName = this.deps.remote?.selfHostName() ?? ''
+    const remote = naming.some(({ spec }) => !isSelfHostRef(spec, selfId, selfName))
+    const refreshed = remote && (await this.refreshRemoteTargets(true))
+    const hosts = new Map<string, Promise<RoleHost>>()
+    const uses = await Promise.all(
+      naming.map(async ({ step, role, spec }): Promise<RoleUse> => {
+        const local = isSelfHostRef(spec, selfId, selfName)
+        const target = local || !refreshed ? null : findRemoteTarget(this.remoteTargets, spec!)
+        const key = local ? '' : (target?.hostId ?? spec!.toLowerCase())
+        const host =
+          hosts.get(key) ??
+          (local
+            ? localRoles().then((roles) => ({
+                hostId: null,
+                name: null,
+                roles,
+                agents: this.deps.agents().filter((agent) => !agent.disabled && !agent.missing),
+              }))
+            : this.remoteRoles(spec!, target))
+        hosts.set(key, host)
+        return { stepId: step.id, role, host: await host }
+      }),
+    )
+    return checkRoleUses(uses)
+  }
+
+  private async remoteRoles(spec: string, target: HostBridgeTarget | null): Promise<RoleHost> {
+    const hostId = target?.hostId ?? null
+    const ready = (target?.agents ?? []).filter((agent) => agent.ready)
+    const host = { hostId, name: target?.name ?? spec, agents: ready }
+    if (!target) return { ...host, roles: 'failed' }
+    if (!target.online || hostId === null) return { ...host, roles: 'offline' }
+    const answer = await this.callRemote(
+      { kind: 'list_roles', hostId },
+      this.remoteTargetsTimeoutMs(),
+    )
+    if (!answer.ok) return { ...host, roles: answer.code === 'offline' ? 'offline' : 'failed' }
+    if (answer.data === null) return { ...host, roles: 'unsupported' }
+    return { ...host, roles: Array.isArray(answer.data) ? (answer.data as KettuRole[]) : 'failed' }
+  }
+
   /**
    * Starts a task through a library workflow, or through `resolved`, one the user approved on a
    * card, such as a session's agent wrote for this requirement alone. `from.outside` when someone
@@ -1422,7 +1501,11 @@ export class TaskEngine implements TaskSessionHooks {
     from?: { sessionId: string; outside?: boolean },
     given?: ResolvedWorkflow,
   ): Promise<TaskView> {
-    const resolved = given ?? (await this.deps.library.resolve(params.workflowId))
+    const approved = given ?? (await this.deps.library.resolve(params.workflowId))
+    const resolved: ResolvedWorkflow = {
+      ...approved,
+      workflow: withStepRoles(approved.workflow, params.stepRoles),
+    }
     const projectPath = await this.deps.resolveProject(params.projectPath)
     const first = resolved.workflow.steps[0]!
     const initialPins: Record<string, StepPick> = {
@@ -1430,6 +1513,17 @@ export class TaskEngine implements TaskSessionHooks {
       ...(params.stepOverrides ?? {}),
     }
     const workflowPins = this.deps.library.pins(resolved.id)
+    // A start from a session, a routine's or a Bot's among them, has nobody to choose another role.
+    // One deleted after the client's own check fails its step, as one deleted mid-task does.
+    if (params.rolesChecked !== true) {
+      const { missing } = await this.rolesMissing(resolved.workflow, initialPins, workflowPins)
+      if (missing.length > 0) {
+        throw new HostError(
+          'restricted',
+          missingRolesText(missing, (id) => stepName(resolved.workflow, id)),
+        )
+      }
+    }
     const firstHostSpec =
       initialPins[first.id]?.host ?? workflowPins[first.id]?.host ?? first.host ?? null
     const firstIsRemote =

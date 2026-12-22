@@ -4,7 +4,14 @@
 // or workflows never leaks one target's temporary settings into another.
 
 import type { WorkflowPermissionMode } from './permission-modes'
-import type { AutoModelCandidate, StepPick, Workflow } from './workflow'
+import type {
+  AutoModelCandidate,
+  MissingRole,
+  RoleCheck,
+  RoleCheckStep,
+  StepPick,
+  Workflow,
+} from './workflow'
 
 const HOST_PATH_PREFIX = 'kettu-host:'
 const HOST_PATH_QUALIFIED = /^kettu-host:([0-9a-f]{32}):([\s\S]*)$/
@@ -18,6 +25,8 @@ export type WorkflowDraftSelection =
 export interface WorkflowDraftOverrides {
   readonly permissionMode: WorkflowPermissionMode | null
   readonly stepPins: Record<string, StepPick>
+  /** Roles for this launch only, by step id: another role's reference, or null for none. */
+  readonly stepRoles: Record<string, string | null>
   readonly stepModelMode: DraftStepModelMode
   readonly autoPoolOverride: AutoModelCandidate[] | null | undefined
   readonly maxRounds: number | null | undefined
@@ -27,6 +36,7 @@ export interface WorkflowDraftOverrides {
 export const EMPTY_WORKFLOW_DRAFT_OVERRIDES: WorkflowDraftOverrides = Object.freeze({
   permissionMode: null,
   stepPins: {},
+  stepRoles: {},
   stepModelMode: 'default',
   autoPoolOverride: undefined,
   maxRounds: undefined,
@@ -37,6 +47,7 @@ export function isWorkflowDraftOverridesEmpty(overrides: WorkflowDraftOverrides)
   return (
     overrides.permissionMode === null &&
     Object.keys(overrides.stepPins).length === 0 &&
+    Object.keys(overrides.stepRoles).length === 0 &&
     overrides.stepModelMode === 'default' &&
     overrides.autoPoolOverride === undefined &&
     overrides.maxRounds === undefined &&
@@ -119,26 +130,76 @@ export function clearProjectWorkflowDraftOverrides(
   return changed ? next : (map as Record<string, WorkflowDraftOverrides>)
 }
 
-/** Clears only step pins inside one scope (for example when an AI draft regenerates steps). */
+/** Clears only step pins and roles inside one scope (for example when an AI draft regenerates steps). */
 export function clearScopeWorkflowStepPins(
   map: Readonly<Record<string, WorkflowDraftOverrides>>,
   scopeKey: string | null | undefined,
 ): Record<string, WorkflowDraftOverrides> {
   return updateWorkflowDraftOverrides(map, scopeKey, (current) => {
-    if (Object.keys(current.stepPins).length === 0) return current
-    return { ...current, stepPins: {} }
+    if (Object.keys(current.stepPins).length === 0 && Object.keys(current.stepRoles).length === 0) {
+      return current
+    }
+    return { ...current, stepPins: {}, stepRoles: {} }
   })
 }
 
-/** Keeps only temporary step pins whose step id belongs to the target workflow. */
-export function filterStepPinsForWorkflow(
-  stepPins: Readonly<Record<string, StepPick>>,
+/** Keeps only temporary step pins, or roles, whose step id belongs to the target workflow. */
+export function filterStepPinsForWorkflow<T = StepPick>(
+  stepPins: Readonly<Record<string, T>>,
   workflow: Workflow | null | undefined,
-): Record<string, StepPick> | undefined {
+): Record<string, T> | undefined {
   const entries = Object.entries(stepPins)
   if (entries.length === 0) return undefined
   if (!workflow) return Object.fromEntries(entries)
   const stepIds = new Set(workflow.steps.map((step) => step.id))
   const kept = entries.filter(([stepId]) => stepIds.has(stepId))
   return kept.length > 0 ? Object.fromEntries(kept) : undefined
+}
+
+/** A missing role as the launch page lists it, with what the user chose in its place. */
+export interface RoleFix extends MissingRole {
+  /** Another role's reference, null for no role, or undefined while nothing is chosen. */
+  choice: string | null | undefined
+}
+
+/** The missing roles of the last check that still concern the workflow, chosen for or not. */
+export function roleFixes(
+  check: RoleCheck,
+  workflow: Workflow,
+  stepRoles: Readonly<Record<string, string | null>>,
+): RoleFix[] {
+  const own = new Map(workflow.steps.map((step) => [step.id, step.role]))
+  return check.missing.flatMap((item) => {
+    const steps = item.steps.filter(
+      ({ id }) => own.has(id) && (Object.hasOwn(stepRoles, id) || own.get(id) === item.role),
+    )
+    if (steps.length === 0) return []
+    const open = steps.some(
+      ({ id }) => (stepRoles[id] ?? own.get(id)) === item.role && stepRoles[id] !== null,
+    )
+    return [{ ...item, steps, choice: open ? undefined : stepRoles[steps[0]!.id] }]
+  })
+}
+
+/** A new check's answer, beside the roles the user already chose for since the last one. */
+export function mergeRoleChecks(
+  last: RoleCheck | undefined,
+  next: RoleCheck,
+  stepRoles: Readonly<Record<string, string | null>>,
+): RoleCheck {
+  const missing = new Set(next.missing.flatMap((item) => item.steps.map((step) => step.id)))
+  const chosen = (last?.missing ?? []).filter((item) =>
+    item.steps.every(({ id }) => Object.hasOwn(stepRoles, id) && !missing.has(id)),
+  )
+  return { missing: [...chosen, ...next.missing], unchecked: next.unchecked }
+}
+
+/** Chooses one role, or none, for every step given, and leaves the other overrides alone. */
+export function withDraftStepRoles(
+  current: WorkflowDraftOverrides,
+  steps: readonly Pick<RoleCheckStep, 'id'>[],
+  role: string | null,
+): WorkflowDraftOverrides {
+  const chosen = Object.fromEntries(steps.map(({ id }) => [id, role]))
+  return { ...current, stepRoles: { ...current.stepRoles, ...chosen } }
 }

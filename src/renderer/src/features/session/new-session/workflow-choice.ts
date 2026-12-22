@@ -4,6 +4,8 @@ import type { AgentId } from '@shared/thread'
 import {
   usableWorkflow,
   type AutoModelCandidate,
+  type RoleCheck,
+  type RoleCheckStep,
   type StepPick,
   type WireWorkflowEntry,
 } from '@shared/workflow'
@@ -29,6 +31,7 @@ import {
   filterStepPinsForWorkflow,
   getWorkflowDraftOverrides,
   updateWorkflowDraftOverrides,
+  withDraftStepRoles,
   workflowDraftScopeKey,
   type DraftStepModelMode,
   type WorkflowDraftOverrides,
@@ -129,6 +132,8 @@ interface WorkflowChoiceStore {
   recentIds: string[]
   /** Temporary launch overrides keyed by `(host, project, workflow selection)`. */
   draftOverrides: Record<string, WorkflowDraftOverrides>
+  /** What the last look for missing roles found, by the same key as `draftOverrides`. */
+  roleChecks: Record<string, RoleCheck>
   /** 让 Agent 自动规划工作流时的轻量偏好。 */
   aiPrefs: WorkflowAiPrefs
   /** Per-project Stage 1 AI planning drafts, inputs, in-flight requests, and errors. */
@@ -148,6 +153,7 @@ export const useWorkflowChoice = create<WorkflowChoiceStore>(() => ({
   ),
   recentIds: loadRecent(),
   draftOverrides: {},
+  roleChecks: {},
   aiPrefs: { ...DEFAULT_AI_PREFS },
   aiPlans: {},
 }))
@@ -196,6 +202,7 @@ export function chooseWorkflow(projectPath: string, workflowId: string | null): 
       modes,
       recentIds,
       draftOverrides: clearProjectWorkflowDraftOverrides(s.draftOverrides, projectPath),
+      roleChecks: {},
       aiPlans,
     }
   })
@@ -229,6 +236,7 @@ export function chooseWorkflowSelection(projectPath: string, selection: Workflow
       selections: { ...s.selections, [projectPath]: selection },
       recentIds,
       draftOverrides: clearProjectWorkflowDraftOverrides(s.draftOverrides, projectPath),
+      roleChecks: {},
       aiPlans,
     }
   })
@@ -252,6 +260,7 @@ export function clearWorkflowSelection(projectPath: string): void {
       chosen,
       selections: { ...s.selections, [projectPath]: null },
       draftOverrides: clearProjectWorkflowDraftOverrides(s.draftOverrides, projectPath),
+      roleChecks: {},
       aiPlans,
     }
   })
@@ -284,6 +293,28 @@ export function setDraftStepPin(
       return { ...current, stepPins }
     })
     return draftOverrides === s.draftOverrides ? s : { draftOverrides }
+  })
+}
+
+export function setDraftStepRoles(
+  scopeKey: string | null,
+  steps: readonly RoleCheckStep[],
+  role: string | null,
+): void {
+  useWorkflowChoice.setState((s) => {
+    const draftOverrides = updateWorkflowDraftOverrides(s.draftOverrides, scopeKey, (current) =>
+      withDraftStepRoles(current, steps, role),
+    )
+    return draftOverrides === s.draftOverrides ? s : { draftOverrides }
+  })
+}
+
+export function setRoleCheck(scopeKey: string, check: RoleCheck | null): void {
+  useWorkflowChoice.setState((s) => {
+    const roleChecks = { ...s.roleChecks }
+    if (check === null) delete roleChecks[scopeKey]
+    else roleChecks[scopeKey] = check
+    return { roleChecks }
   })
 }
 
@@ -560,6 +591,7 @@ export function taskStarted(projectPath?: string): void {
       draftOverrides: projectPath
         ? clearProjectWorkflowDraftOverrides(s.draftOverrides, projectPath)
         : {},
+      roleChecks: {},
       aiPlans,
     }
   })

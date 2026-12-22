@@ -270,6 +270,7 @@ import {
   PICK_REASON_CHARS,
   STEP_ALLOWED_PATH_CHARS,
   STEP_INPUT_CHOICE_CHARS,
+  TOOL_NAME,
   WORKFLOW_FILE_BYTES,
   WORKFLOW_ID_CHARS,
   TASK_NOTE_CHARS,
@@ -1296,6 +1297,32 @@ function stepPicks(value: unknown): Record<string, StepPick> {
   return out
 }
 
+function stepRoles(value: unknown): Record<string, string | null> {
+  const entries = Object.entries(fields(value))
+  if (entries.length > MAX_WORKFLOW_STEPS)
+    throw invalidParams(`stepRoles holds more than ${MAX_WORKFLOW_STEPS}`)
+  return Object.fromEntries(
+    entries.map(([key, role]) => {
+      if (key.length > 64) throw invalidParams('stepRoles names a step id that is too long')
+      if (role !== null && (typeof role !== 'string' || !TOOL_NAME.test(role)))
+        throw invalidParams('stepRoles must hold role references or null')
+      return [key, role]
+    }),
+  )
+}
+
+function checkRoles(value: unknown): HostParams<'tasks.checkRoles'> {
+  const o = fields(value)
+  return {
+    ...(o.workflowId === undefined
+      ? { text: string(o, 'text', WORKFLOW_FILE_BYTES) }
+      : { workflowId: workflowId(o) }),
+    ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(o.stepOverrides === undefined ? {} : { stepOverrides: stepPicks(o.stepOverrides) }),
+    ...(o.stepRoles === undefined ? {} : { stepRoles: stepRoles(o.stepRoles) }),
+  }
+}
+
 function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'inherit' | undefined {
   const value = o.permissionMode
   if (value === undefined) return undefined
@@ -1421,6 +1448,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
   const ignorePlanLimits = optionalFlag(o, 'ignorePlanLimits')
+  const rolesChecked = optionalFlag(o, 'rolesChecked')
   const maxRounds = optionalCircuitCap(o, 'maxRounds', MAX_WORKFLOW_ROUNDS)
   const maxDurationMinutes = optionalCircuitCap(
     o,
@@ -1444,6 +1472,8 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.stepOverrides === undefined ? {} : { stepOverrides: stepPicks(o.stepOverrides) }),
+    ...(o.stepRoles === undefined ? {} : { stepRoles: stepRoles(o.stepRoles) }),
+    ...(rolesChecked === undefined ? {} : { rolesChecked }),
     ...(o.worktree === undefined ? {} : { worktree: taskWorktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
     ...(language === undefined ? {} : { language }),
@@ -7096,6 +7126,7 @@ export function createValidators(platform: Platform): Validators {
     'tasks.list': none,
     'tasks.get': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.sessions': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.checkRoles': checkRoles,
     'tasks.start': (params) => taskStart(params, platform),
     'tasks.review': (params) => {
       const o = fields(params)

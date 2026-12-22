@@ -768,6 +768,8 @@ export type HostBridgeCall =
   /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
   | { kind: 'list_targets'; hostsOnly?: true }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
+  /** Answers with its `KettuRole[]`, or null from a host too old to list them. */
+  | { kind: 'list_roles'; hostId: string }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
   | { kind: 'inspect_session'; hostId: string; sessionId: string }
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
