@@ -11661,11 +11661,8 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-hosts {
   flex: none;
-  max-width: 45%;
-  overflow: hidden;
   font-size: var(--text-small);
   color: var(--muted);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-note {

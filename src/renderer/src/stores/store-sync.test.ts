@@ -18801,6 +18801,124 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(toastMock).toHaveBeenCalledTimes(1)
     })
 
+    it('opens the restart dialog when Retry follows a failed install of a ready update (#8491)', async () => {
+      installKettuBridge(vi.fn())
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, retryFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      useFleetUpdatesStore.setState({
+        batchActive: false,
+        batchMembers: {},
+        batchSkipped: {},
+        localErrors: {},
+      })
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local-mac', name: 'MacBook', platform: 'darwin', version: '0.1.85' },
+          hosts: [],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        dialogOpen: false,
+        status: makeUpdateStatus({
+          phase: 'failed',
+          state: { kind: 'ready', version: '0.1.86' },
+          outcome: { kind: 'failed', code: 'install_failed', message: 'Not started', at: NOW },
+        }),
+      })
+      expect(computeFleetSummary(NOW).nodes.find((n) => n.isSelf)?.phase).toBe('failed')
+
+      await retryFleetNode(null)
+
+      expect(useUpdatesStore.getState().dialogOpen).toBe(true)
+      expect(useFleetUpdatesStore.getState().batchActive).toBe(false)
+      expect(window.kettu.updates.download).not.toHaveBeenCalled()
+    })
+
+    it('lists no update of a turned-off agent unless it is running, queued or waiting (#6022)', async () => {
+      const { deriveFleetHarnessSummary, fleetHarnessKey } =
+        await import('@shared/fleet-harness-updates')
+      const { collectLocalPendingUpdates } = await import('@shared/open-updates')
+      const key = fleetHarnessKey(null, 'codex')
+      const agent = (overrides: Partial<AgentStatus> = {}): AgentStatus =>
+        ({
+          id: 'codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          isDefault: true,
+          registered: true,
+          disabled: true,
+          hidden: false,
+          state: 'ready',
+          version: '0.30.0',
+          package: null,
+          release: null,
+          update: null,
+          updateSkipped: false,
+          task: null,
+          cli: {
+            command: 'codex',
+            installed: { path: '/bin/codex', version: '0.30.0', variable: null, problem: null },
+            method: 'npm',
+            update: { version: '0.31.0', command: 'npm install -g @openai/codex@latest' },
+          },
+          ...overrides,
+        }) as unknown as AgentStatus
+      const summaryOf = (
+        status: AgentStatus,
+        queue: { waiting?: string[]; queued?: string[]; installing?: string[] } = {},
+      ) =>
+        deriveFleetHarnessSummary({
+          hosts: [
+            {
+              hostId: null,
+              hostName: 'Mac',
+              platform: 'darwin',
+              isSelf: true,
+              online: true,
+              statuses: [status],
+            },
+          ],
+          waiting: [],
+          queued: [],
+          installing: [],
+          batch: [],
+          ...queue,
+        })
+      const manual = {
+        cli: {
+          command: 'codex',
+          installed: { path: '/bin/codex', version: '0.30.0', variable: null, problem: null },
+          method: null,
+          update: null,
+          newerVersion: '0.31.0',
+        },
+      } as unknown as Partial<AgentStatus>
+      const task = (state: 'running' | 'failed') =>
+        ({
+          task: { kind: 'update', state, command: 'npm', method: 'npm', progress: [], error: null },
+        }) as unknown as Partial<AgentStatus>
+
+      for (const off of [agent(), agent(manual), agent(task('failed'))]) {
+        const summary = summaryOf(off)
+        expect(summary.items).toEqual([])
+        expect(summary.triggerableItems).toEqual([])
+        expect(summary.counts).toMatchObject({ total: 0, triggerable: 0, manual: 0, failed: 0 })
+        expect(
+          collectLocalPendingUpdates({ status: null, statuses: [off] } as never).activeHarnessIds,
+        ).toEqual([])
+      }
+      expect(summaryOf(agent({ disabled: false })).counts.triggerable).toBe(1)
+      expect(summaryOf(agent({ ...manual, disabled: false })).counts.manual).toBe(1)
+
+      expect(summaryOf(agent(task('running'))).items[0]?.phase).toBe('installing')
+      expect(summaryOf(agent(), { installing: [key] }).items[0]?.phase).toBe('installing')
+      expect(summaryOf(agent(), { queued: [key] }).items[0]?.phase).toBe('queued')
+      expect(summaryOf(agent(), { waiting: [key] }).items[0]?.phase).toBe('waiting')
+    })
+
     it('shows a beta remote host as updatable to 0.1.86-beta and triggers remote download cleanly', async () => {
       const requestMock = vi.fn(async (_hostId: string, method: string) => {
         if (method === 'updates.download') {

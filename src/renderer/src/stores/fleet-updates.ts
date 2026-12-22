@@ -2410,6 +2410,11 @@ export async function cancelFleetBatch(): Promise<void> {
 
 /** Retries one failed host without touching hosts that already succeeded. */
 export async function retryFleetNode(hostId: string | null): Promise<void> {
+  // An install that failed left its download ready, so only the restart is left to try again.
+  if (hostId === null && useUpdatesStore.getState().status?.state.kind === 'ready') {
+    await updateFleetNode(null)
+    return
+  }
   await updateFleetNode(hostId, { joinBatch: true })
 }
 

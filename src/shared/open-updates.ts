@@ -2,7 +2,7 @@
 // Dynamic Island update bar and OS update notifications) so clicking "View" never silently no-ops.
 
 import type { AgentStatus, AgentTask } from './agent-host'
-import { updateOffer } from './agent-update-offer'
+import { listsUpdate, updateOffer } from './agent-update-offer'
 import {
   deriveBrowserExtensionUpdateOffer,
   type BrowserExtensionUpdateStatus,
@@ -86,6 +86,7 @@ export function collectLocalPendingUpdates(
       (status.task?.kind === 'update' && status.task.state === 'failed') ||
       (!status.task && taskErrors[status.id]?.kind === 'update')
     const isQueuedOrWaiting = waitingSet.has(status.id) || queuedSet.has(status.id)
+    if (!listsUpdate(status, isRunning || isQueuedOrWaiting)) continue
     const hasOffer = updateOffer(status) !== null || Boolean(status.cli?.newerVersion)
 
     if (isRunning || isFailed || isQueuedOrWaiting || (hasOffer && !status.updateSkipped)) {

@@ -8,7 +8,13 @@ import { harnessOf, type AgentId, type HarnessId } from '@shared/thread'
 import { i18n } from '@renderer/lib/i18n'
 import type { HarnessSessionCount } from '@renderer/stores/sessions'
 import type { HarnessBatchEntry } from '@renderer/stores/updates'
-import type { AgentTaskErrors, AgentUpdateOffer, HarnessFailure, HarnessRun } from './agent-updates'
+import type {
+  AgentTaskErrors,
+  AgentUpdateOffer,
+  HarnessFailure,
+  HarnessRun,
+  HarnessUpdates,
+} from './agent-updates'
 import { harnessUpdates } from './agent-updates'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
 
@@ -114,9 +120,15 @@ function runningCounts(input: UpdatesInput): Partial<Record<HarnessId, number>> 
   return counts
 }
 
+function updatesOf(input: UpdatesInput): HarnessUpdates {
+  const requested = [...input.waiting, ...input.queued]
+  if (input.installing) requested.push(input.installing)
+  return harnessUpdates(input.statuses, input.taskErrors, requested)
+}
+
 /** Every update in the review list's order: Kettu first, then the harnesses used most. */
 export function updateItems(input: UpdatesInput): UpdateItem[] {
-  const { offers } = harnessUpdates(input.statuses, input.taskErrors)
+  const { offers } = updatesOf(input)
   const running = runningCounts(input)
   const used: Partial<Record<HarnessId, number>> = {}
   if (input.sessionCounts) {
@@ -152,7 +164,7 @@ export function updateItems(input: UpdatesInput): UpdateItem[] {
 
 /** The batch the card follows, each update where it is now. */
 export function updateBatch(input: UpdatesInput): BatchItem[] {
-  const { running, failures } = harnessUpdates(input.statuses, input.taskErrors)
+  const { running, failures } = updatesOf(input)
   return batchItems(input, running, failures)
 }
 
@@ -182,7 +194,7 @@ function batchItems(
  * ended, then those on offer.
  */
 export function updateCard(input: UpdatesInput): UpdateCard | null {
-  const { running, failed, failures } = harnessUpdates(input.statuses, input.taskErrors)
+  const { running, failed, failures } = updatesOf(input)
   const batch = batchItems(input, running, failures)
   const inBatch = (id: AgentId) => batch.some((item) => item.agentId === id)
   // An update started elsewhere, such as on the harness's settings page.
