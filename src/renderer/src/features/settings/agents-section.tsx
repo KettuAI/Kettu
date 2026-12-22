@@ -41,12 +41,7 @@ import {
   type AddAgentFlowState,
   type AddAgentPlan,
 } from '@shared/add-agent-flow'
-import {
-  formatProviderBalance,
-  isProviderKeyQuota,
-  resolveProviderRoute,
-  supportsModelProviders,
-} from '@shared/agent-providers'
+import { resolveProviderRoute, supportsModelProviders } from '@shared/agent-providers'
 import {
   CODEBUDDY_SITES,
   isFullAccessMode,
@@ -223,6 +218,8 @@ import {
 } from './rows'
 import { entryText, type RowDef } from './model'
 import { useApply } from './use-apply'
+import { hasBalanceFigure } from './providers/balance-age'
+import { BalanceFigure } from './providers/balance-figure'
 
 /** How long the dialog waits for the host to list an agent it just added, before giving up. */
 const ADDED_WAIT_MS = 10_000
@@ -1622,20 +1619,6 @@ function AddAgentDialog({
                               : providerModelsCleared(provider)
                                 ? t('agents.modelProviders.noneTicked')
                                 : t('agents.modelProviders.modelCount', { count: enabledCount })
-                          const balance = provider.isLocal
-                            ? null
-                            : formatProviderBalance(
-                                provider.balance,
-                                t('providers.detail.balance.unlimited'),
-                              )
-                          const balanceTitle =
-                            !provider.isLocal && provider.balance && !provider.balance.error
-                              ? provider.balance.unlimited
-                                ? t('providers.detail.balance.keyUnlimitedTooltip')
-                                : isProviderKeyQuota(provider.balance, provider.balanceSpec)
-                                  ? t('providers.detail.balance.keyQuotaGroup')
-                                  : undefined
-                              : undefined
                           const hasIssue =
                             provider.status.state === 'auth_error' ||
                             provider.status.state === 'unreachable' ||
@@ -1667,10 +1650,8 @@ function AddAgentDialog({
                                 <span className="kmp-arow__end">
                                   {hasIssue ? (
                                     <ProviderStatusDot provider={provider} />
-                                  ) : balance ? (
-                                    <span className="kmp-num kmp-muted" title={balanceTitle}>
-                                      {balance}
-                                    </span>
+                                  ) : hasBalanceFigure(provider) ? (
+                                    <BalanceFigure provider={provider} muted />
                                   ) : null}
                                   <SettingSwitch
                                     label={provider.name}

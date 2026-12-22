@@ -42,6 +42,7 @@ import {
   type ProviderProtocol,
   type ProviderProtocolTestResult,
   type ProviderQuotaSpec,
+  type ProviderRefreshBalancesInput,
   type ProviderRefreshModelsInput,
   type ProviderRefreshModelsResult,
   type ProviderStatus,
@@ -54,7 +55,7 @@ import {
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { Fetch } from '../proxy-fetch'
-import { detectProviderBalance, readProviderBalance } from './balance'
+import { detectProviderBalance, hasBalanceReader, readProviderBalance } from './balance'
 import { probeProviderQuota } from './quota'
 import type { ProviderLibraryService } from './index'
 import {
@@ -74,6 +75,8 @@ import {
 import { fetchProviderModels, testProviderConnection } from './probe'
 
 const STORE_VERSION = 1
+/** How long a balance is not asked for again unless the user asks. */
+export const BALANCE_FRESH_MS = 2 * 60_000
 const MANIFEST_REFRESH_TIMEOUT_MS = 15_000
 const MANIFEST_INITIAL_DELAY_MS = 60_000
 const MANIFEST_REFRESH_INTERVAL_MS = 60 * 60_000
@@ -517,6 +520,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     string,
     { generation: number; promise: Promise<boolean> }
   >()
+  /** When each balance was last asked for, whether or not that worked. */
+  private readonly balanceAskedAt = new Map<string, number>()
+  private readonly inFlightBalances = new Map<string, Promise<ProviderBalance | null>>()
   private readonly inFlightRemovals = new Map<string, Promise<void>>()
   private readonly pendingRemovalNotify = new Set<string>()
   /** Ids given to providers whose key is still being saved, so another create picks its own. */
@@ -540,6 +546,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.bumpConfigGeneration(providerId)
     this.modelsCheckedAt.delete(providerId)
     this.inFlightModelRefresh.delete(providerId)
+    this.forgetBalanceReads(providerId)
   }
 
   constructor(private readonly deps: ProviderLibraryDeps) {
@@ -631,6 +638,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.configGeneration.clear()
       this.modelsCheckedAt.clear()
       this.inFlightModelRefresh.clear()
+      this.balanceAskedAt.clear()
+      this.inFlightBalances.clear()
       this.pendingRemovalNotify.clear()
       this.loadedAddresses.clear()
       for (const item of parsed.providers) {
@@ -1303,6 +1312,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.entries.set(providerId, nextEntry)
       if (connectionConfigChanged) {
         this.invalidateConnectionCache(providerId)
+      } else if (balanceSpecChanged) {
+        this.forgetBalanceReads(providerId)
       }
       return nextEntry
     })
@@ -1500,6 +1511,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       this.modelsCheckedAt.delete(providerId)
       this.inFlightModelRefresh.delete(providerId)
+      this.forgetBalanceReads(providerId)
       this.configGeneration.delete(providerId)
       this.pendingRemovalNotify.add(providerId)
     }
@@ -2031,13 +2043,66 @@ export class ProviderLibrary implements ProviderLibraryService {
     return result
   }
 
+  /** Reads the balance now, whenever it was read last, sharing a read that is under way. */
   async refreshBalance(providerId: string): Promise<ProviderBalance | null> {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-    const view = this.toPublicView(current)
-    if (view.isLocal || !view.balanceSpec) return null
+    if (isLocalEndpoints(current.endpoints) || !current.balanceSpec) return null
     this.assertNotHeld(current)
+    return this.startBalanceRead(current)
+  }
 
+  /**
+   * Reads the balances that are due: after a turn, or when a client opens a view that needs them.
+   * Each provider is read at most once per `BALANCE_FRESH_MS`, failures included, whichever client
+   * asks. Never rejects: a failed read is kept with the balance.
+   */
+  async refreshBalances(input?: ProviderRefreshBalancesInput): Promise<void> {
+    if (this.stopped) return
+    const ids = input?.providerIds ? new Set(input.providerIds) : this.entries.keys()
+    const reads: Promise<unknown>[] = []
+    for (const id of ids) {
+      const entry = this.entries.get(id)
+      if (entry && this.balanceDue(entry)) reads.push(this.startBalanceRead(entry))
+    }
+    for (const read of await Promise.allSettled(reads)) {
+      if (read.status === 'rejected') {
+        this.log('warn', `Could not save a balance: ${(read.reason as Error).message}`)
+      }
+    }
+  }
+
+  private balanceDue(entry: StoredProvider): boolean {
+    if (isLocalEndpoints(entry.endpoints) || !hasBalanceReader(entry.balanceSpec)) return false
+    if (entry.authKind !== 'none' && !this.secretKeys.has(entry.id)) return false
+    if (this.isHeld(entry)) return false
+    const since =
+      this.now() - Math.max(this.balanceAskedAt.get(entry.id) ?? 0, entry.balance?.fetchedAt ?? 0)
+    // A time ahead of the clock, which was set back, does not hold the reads off.
+    return since < 0 || since >= BALANCE_FRESH_MS
+  }
+
+  private startBalanceRead(entry: StoredProvider): Promise<ProviderBalance | null> {
+    const underWay = this.inFlightBalances.get(entry.id)
+    if (underWay) return underWay
+    this.balanceAskedAt.set(entry.id, this.now())
+    const read = this.readBalance(entry).finally(() => {
+      if (this.inFlightBalances.get(entry.id) === read) this.inFlightBalances.delete(entry.id)
+    })
+    this.inFlightBalances.set(entry.id, read)
+    return read
+  }
+
+  /** What was read belongs to another account or query, so neither it nor its time counts. */
+  private forgetBalanceReads(providerId: string): void {
+    this.balanceAskedAt.delete(providerId)
+    this.inFlightBalances.delete(providerId)
+  }
+
+  private async readBalance(current: StoredProvider): Promise<ProviderBalance | null> {
+    const providerId = current.id
+    const view = this.toPublicView(current)
+    if (!view.balanceSpec) return null
     const generation = this.getConfigGeneration(providerId)
     const balanceSpecSnapshot = cloneBalanceSpec(current.balanceSpec)
     const apiKey = this.secretKeys.get(providerId) ?? null
@@ -2061,23 +2126,29 @@ export class ProviderLibrary implements ProviderLibraryService {
       balance = await readProviderBalance(view, apiKey, this.fetchFn, now)
     }
 
-    const latest = this.entries.get(providerId)
-    if (
-      !latest ||
-      this.stopped ||
-      this.getConfigGeneration(providerId) !== generation ||
-      !sameBalanceSpec(latest.balanceSpec, balanceSpecSnapshot)
-    ) {
-      return latest?.balance ? structuredClone(latest.balance) : null
-    }
-
-    if (detectedSpec) {
-      latest.balanceSpec = cloneBalanceSpec(detectedSpec)
-    }
-    latest.balance = balance
-    await this.persist()
-    this.notify()
-    return balance
+    // In the write queue, so a change being saved meanwhile is neither lost nor given this balance.
+    const saved = await this.runSerializedWrite(async () => {
+      const latest = this.entries.get(providerId)
+      if (
+        !latest ||
+        this.stopped ||
+        this.getConfigGeneration(providerId) !== generation ||
+        !sameBalanceSpec(latest.balanceSpec, balanceSpecSnapshot)
+      ) {
+        return { balance: latest?.balance ?? null, changed: false }
+      }
+      if (detectedSpec) latest.balanceSpec = cloneBalanceSpec(detectedSpec)
+      const last = latest.balance
+      latest.balance =
+        balance?.error && last && (last.total !== null || last.unlimited)
+          ? { ...last, error: balance.error }
+          : balance
+      const next = latest.balance
+      await this.writeEntriesSnapshot([...this.entries.values()].map(cloneProvider))
+      return { balance: next, changed: true }
+    })
+    if (saved.changed) this.notify()
+    return saved.balance ? structuredClone(saved.balance) : null
   }
 
   async syncModels(providerId: string): Promise<ProviderSyncModelsResult> {

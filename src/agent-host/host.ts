@@ -3221,6 +3221,9 @@ export class AgentHost {
       importDiscovery: this.importDiscovery,
       computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
+      providerUsed: (providerId) => {
+        void this.providers.refreshBalances({ providerIds: [providerId] })
+      },
       protocolBridge: this.protocolBridge,
       projects: this.projects,
       scratch: this.scratch,
@@ -13168,6 +13171,7 @@ export class AgentHost {
       },
       'providers.test': (input) => this.providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
+      'providers.refreshBalances': (input) => this.providers.refreshBalances(input ?? undefined),
       'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
       'providers.applyModelSync': (input) => this.providers.applyModelSync(input),
       'providers.refreshModels': (input) => this.providers.refreshModels(input ?? undefined),

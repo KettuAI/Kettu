@@ -179,6 +179,7 @@ import type {
   ProviderImportInput,
   ProviderImportResult,
   ProviderPresetsState,
+  ProviderRefreshBalancesInput,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,
   ProviderSyncApplyInput,
@@ -5185,6 +5186,11 @@ export interface HostContract {
     params: { providerId: string }
     result: ProviderBalanceReading | null
   }
+  /** Reads the balances that are due; the host limits how often, so clients ask on every opening. */
+  'providers.refreshBalances': {
+    params: ProviderRefreshBalancesInput | undefined
+    result: void
+  }
   'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
   'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
   'providers.refreshModels': {
@@ -5966,6 +5972,7 @@ export const HOST_METHODS = [
   'providers.remove',
   'providers.test',
   'providers.refreshBalance',
+  'providers.refreshBalances',
   'providers.syncModels',
   'providers.applyModelSync',
   'providers.refreshModels',
