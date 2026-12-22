@@ -89,42 +89,40 @@ export function AccountHostRow({ host }: { host: DiscoveredHost }) {
 
 /**
  * One of the account's computers that cannot be connected from here now, and why: added already,
- * remote access off there, or offline since it was last seen.
+ * added but signed in to another account now, remote access off there, or offline since it was
+ * last seen.
  */
 export function AccountComputerRow({ computer }: { computer: AccountComputer }) {
   const { t } = useTranslation('settings')
   const now = useNow()
   const system = computer.platform ? platformName(computer.platform) : null
-  const line =
-    computer.state === 'remote_off'
+  const hint = computer.otherAccount
+    ? t('hosts.account.computer.addedOtherAccountHint')
+    : computer.state === 'remote_off'
       ? t('hosts.account.computer.remoteOffHint')
-      : computer.state === 'offline' && computer.lastSeenAt !== undefined
-        ? [
-            system,
-            t('hosts.account.computer.lastSeen', { ago: mediumAgo(computer.lastSeenAt, now) }),
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : system
-  const end =
-    computer.state === 'added' ? (
-      <Pill tone="success">{t('hosts.account.computer.added')}</Pill>
-    ) : computer.state === 'remote_off' ? (
-      <Pill tone="warning">{t('hosts.account.computer.remoteOff')}</Pill>
-    ) : (
-      <Pill>{t('hosts.state.offline')}</Pill>
-    )
+      : null
+  const line =
+    computer.state === 'offline' && computer.lastSeenAt !== undefined
+      ? [system, t('hosts.account.computer.lastSeen', { ago: mediumAgo(computer.lastSeenAt, now) })]
+          .filter(Boolean)
+          .join(' · ')
+      : system
+  const end = computer.otherAccount ? (
+    <Pill tone="warning">{t('hosts.account.computer.addedOtherAccount')}</Pill>
+  ) : computer.state === 'added' ? (
+    <Pill tone="success">{t('hosts.account.computer.added')}</Pill>
+  ) : computer.state === 'remote_off' ? (
+    <Pill tone="warning">{t('hosts.account.computer.remoteOff')}</Pill>
+  ) : (
+    <Pill>{t('hosts.state.offline')}</Pill>
+  )
   return (
     <div className="ui-sg-row">
       <Thing
         mark={<DeviceTile icon={<HostIcon platform={computer.platform} />} />}
         name={<span className="k-name">{computer.name}</span>}
       >
-        {computer.state === 'remote_off' ? (
-          <small data-wrap="">{line}</small>
-        ) : (
-          line && <ItemLine>{line}</ItemLine>
-        )}
+        {hint ? <small data-wrap="">{hint}</small> : line && <ItemLine>{line}</ItemLine>}
       </Thing>
       <span className="ui-sg-control">{end}</span>
     </div>

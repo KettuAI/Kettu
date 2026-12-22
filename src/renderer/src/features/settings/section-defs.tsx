@@ -2099,7 +2099,10 @@ function useDesktopHostsSection(): SectionDef {
     const found = discovered?.state === 'ok' ? discovered.hosts : []
     const computers =
       discovered?.state === 'ok'
-        ? (discovered.computers ?? []).filter((computer) => computer.state !== 'added')
+        ? (discovered.computers ?? []).filter(
+            // One in the list above needs no second row; one folded out of it says why.
+            (computer) => computer.state !== 'added' || computer.otherAccount,
+          )
         : []
     const accountTotal = found.length + computers.length
     const account = group('account-hosts', t('hosts.account.group'), {
@@ -2131,9 +2134,11 @@ function useDesktopHostsSection(): SectionDef {
           item: {
             name: computer.name,
             description: t(
-              computer.state === 'remote_off'
-                ? 'hosts.account.computer.remoteOff'
-                : 'hosts.state.offline',
+              computer.otherAccount
+                ? 'hosts.account.computer.addedOtherAccount'
+                : computer.state === 'remote_off'
+                  ? 'hosts.account.computer.remoteOff'
+                  : 'hosts.state.offline',
             ),
           },
           group: account,
