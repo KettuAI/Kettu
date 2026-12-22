@@ -258,6 +258,7 @@ export type { SessionBrowserTab } from './browser'
 import type { ComputerAppDecision } from './computer-use'
 import type { ControlOutcome, SurfaceAccessDecision } from './control'
 import type { ContextBreakdown, ContextEstimates } from './context'
+import type { TextEncoding } from './text-encoding'
 import type {
   DeviceFileContent,
   FileContent,
@@ -467,7 +468,7 @@ import type {
   WorktreeInspection,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
-import type { PathCompletion } from './remote/host-admin'
+import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
 import type {
   PermissionScope,
@@ -2919,6 +2920,9 @@ export interface HostContract {
   // A Windows host's drives that answer now, by their roots (`C:\`), to go up past a drive's root;
   // other systems list none. Older hosts lack it, as their info's `drives` says.
   'paths.drives': { params: void; result: string[] }
+  // The home folder and the mounted data disks, for a folder picker to start from. Older hosts
+  // lack it, as their info's `places` says.
+  'paths.places': { params: void; result: PathPlaces }
   // Creates a single new folder named `name` directly inside `parent` on the host. Older hosts
   // lack it, as their info's `mkdir` says.
   'paths.mkdir': { params: { parent: string; name: string }; result: { path: string } }
@@ -4487,6 +4491,19 @@ export interface HostContract {
   'files.agentFolder': { params: { sessionId: string }; result: string | null }
   // A file of that folder, by its absolute path; read-only and never media.
   'files.readAgentFile': { params: { sessionId: string; path: string }; result: FileContent }
+  // The encoding a file is shown in, kept with its project and tried first for the project's other
+  // files that are not UTF-8; null recognizes them again. The file itself never changes. With
+  // `repository`, `path` is relative to the repository's root, as in `git.fileDiff`.
+  'files.setEncoding': {
+    params: {
+      projectPath: string
+      path: string
+      encoding: TextEncoding | null
+      repository?: boolean
+      sessionId?: string
+    }
+    result: void
+  }
   // A null `version` overwrites whatever the file holds.
   'files.write': {
     params: { projectPath: string; path: string; text: string; version: string | null }
@@ -5469,6 +5486,7 @@ export const HOST_METHODS = [
   'projects.mcp',
   'paths.complete',
   'paths.drives',
+  'paths.places',
   'paths.mkdir',
   'sessions.list',
   'sessions.listArchived',
@@ -5815,6 +5833,7 @@ export const HOST_METHODS = [
   'files.search',
   'files.agentFolder',
   'files.readAgentFile',
+  'files.setEncoding',
   'files.write',
   'files.create',
   'files.rename',

@@ -48,6 +48,7 @@ import {
   type MarkdownHeading,
 } from '@shared/markdown-toc'
 import { compareVersions } from '@shared/market-publish'
+import { TEXT_ENCODING_NAMES } from '@shared/text-encoding'
 import {
   DOCX_TYPE,
   MEDIA_DOCUMENT_NAME,
@@ -138,6 +139,7 @@ import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { clampRectToBounds, type AnchorRect } from './file-note-model'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
+import { EncodingSubmenu } from './encoding-menu'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
 import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
@@ -211,6 +213,10 @@ export function FilePreview({
   const externalRoot = !file.agent && !sameRepoPath(fileRoot, projectPath) ? fileRoot : undefined
   const displayPath = displayPathOf(projectPath, file)
   const markdown = isMarkdownPath(relPath) && file.content?.kind === 'text'
+  const encoding =
+    file.content?.kind === 'text' || file.content?.kind === 'binary'
+      ? file.content.encoding
+      : undefined
   const office = officeFormatOf(relPath)
   const local = useIsLocallyOpenablePath(fileRoot)
   const remoteDownloadable = canDownloadFromProject(fileRoot)
@@ -671,6 +677,19 @@ export function FilePreview({
                     {t('preview.showIn', { name: fileManagerName() })}
                   </DropdownMenuItem>
                 )}
+                {encoding && (
+                  <EncodingSubmenu
+                    target={{
+                      projectPath: fileRoot,
+                      path: relPath,
+                      ...(file.sessionId && { sessionId: file.sessionId }),
+                    }}
+                    shown={encoding}
+                    // The edits are of the text as it was read.
+                    disabled={file.dirty || file.saving}
+                    onChosen={() => readAgain(projectPath, file.path)}
+                  />
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -992,9 +1011,14 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
     )
   }
   if (file.content?.kind === 'text' && !file.content.editable) {
+    const used = file.content.encoding?.used
     return (
       <Bar tone="muted">
-        <span className="min-w-0 flex-1">{t('preview.readOnly')}</span>
+        <span className="min-w-0 flex-1">
+          {used && used !== 'utf-8'
+            ? t('preview.readOnlyEncoding', { encoding: TEXT_ENCODING_NAMES[used] })
+            : t('preview.readOnly')}
+        </span>
       </Bar>
     )
   }

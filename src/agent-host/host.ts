@@ -395,7 +395,10 @@ import { createExec, type ExecRunner } from './git/exec'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, createDirectory, listDrives } from './path-completion'
+import { listPlaces } from './host-places'
 import { folderName, pathKey, samePath } from './paths'
+import { NO_CHOICE, type EncodingChoice } from './text-encoding/decode'
+import { FileEncodingStore } from './text-encoding/store'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { CardImageProxy } from './plugin-runtime/card-images'
@@ -789,6 +792,7 @@ export class AgentHost {
   private readonly deviceAccess: DeviceAccessStore
   /** Where each of the owner's devices last left each artifact. */
   private readonly artifactPositions: ArtifactPositionStore
+  private readonly fileEncodings: FileEncodingStore
   private readonly artifactProjectFiles: ArtifactProjectFiles
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
@@ -1435,6 +1439,7 @@ export class AgentHost {
     })
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
+    this.fileEncodings = new FileEncodingStore(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.publishStaging = new PublishStaging()
     this.githubPublish = new GithubPublish({
@@ -10257,6 +10262,7 @@ export class AgentHost {
       ['writing workflow suggestions', () => this.workflowSuggestions.flush()],
       ['writing the agent inbox', () => this.agentInbox.flush()],
       ['writing artifact positions', () => this.artifactPositions.flush()],
+      ['writing file encodings', () => this.fileEncodings.flush()],
       ['writing artifact files', () => this.artifactProjectFiles.flush()],
     ]
   }
@@ -10508,6 +10514,49 @@ export class AgentHost {
     await this.assertReadableFolder(canonical, sessionId)
     await this.env.ready()
     return run(canonical)
+  }
+
+  /**
+   * Where the encoding chosen for `file` is kept: its project, and its path from there. A session's
+   * worktree counts as its project, so a choice holds in both.
+   */
+  private async encodingPlace(root: string, file: string): Promise<[string, string]> {
+    const { platform } = this.options
+    const paths = platform === 'win32' ? path.win32 : path.posix
+    const source = this.sessions.worktreeProject(root)
+    const project =
+      source ??
+      (await this.projects.matchOpen(root).then(
+        (record) => record.path,
+        () => root,
+      ))
+    const relative = paths.relative(source === null ? project : root, file)
+    const name = relative.split(paths.sep).join('/')
+    return [pathKey(project, platform), platform === 'win32' ? name.toLowerCase() : name]
+  }
+
+  private async encodingChoice(root: string, file: string): Promise<EncodingChoice> {
+    if (await this.fileEncodings.isEmpty()) return NO_CHOICE
+    return this.fileEncodings.get(...(await this.encodingPlace(root, file)))
+  }
+
+  private async setFileEncoding({
+    projectPath,
+    path: named,
+    encoding,
+    repository,
+    sessionId,
+  }: HostParams<'files.setEncoding'>): Promise<void> {
+    await this.filesReadCall(projectPath, sessionId, async (root) => {
+      const top = repository
+        ? await this.gitProjectCall(projectPath, (g, p) => g.repositoryRoot(p))
+        : root
+      if (top === null) throw new HostError('git_error', t('git.notRepository'))
+      const place = await this.encodingPlace(root, path.join(top, named))
+      await this.fileEncodings.set(...place, encoding)
+      // Nothing changed on disk, but every window that shows the folder reads its files again.
+      this.fileWatches.notify(root)
+    })
   }
 
   /** Where a link in an open folder leads, and whether that folder can join the link's project. */
@@ -11131,6 +11180,7 @@ export class AgentHost {
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.drives': () => listDrives(this.options.platform),
+      'paths.places': () => listPlaces(this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.mkdir': ({ parent, name }) =>
         createDirectory(parent, name, this.options.platform, this.options.homeDir ?? os.homedir()),
       'sessions.list': ({ projectPath, since, excludeArchived }) => {
@@ -12321,7 +12371,9 @@ export class AgentHost {
       'git.incoming': ({ projectPath, from }) =>
         this.gitProjectCall(projectPath, (g, p) => g.incoming(p, from)),
       'git.fileDiff': ({ projectPath, path, oldPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.fileDiff(p, path, oldPath, ref)),
+        this.gitProjectCall(projectPath, (g, p) =>
+          g.fileDiff(p, path, oldPath, ref, (file) => this.encodingChoice(p, file)),
+        ),
       'git.branches': ({ projectPath }) =>
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip }) =>
@@ -12479,10 +12531,13 @@ export class AgentHost {
       'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
         this.filesReadCall(projectPath, sessionId, async (root) => {
           // A device's media is read through its remote host, never main's media scheme.
-          const content = await this.files.read(root, path, asText, device !== null)
+          const content = await this.files.read(root, path, asText, device !== null, (file) =>
+            this.encodingChoice(root, file),
+          )
           this.fileWatches.opened(root, path)
           return content
         }),
+      'files.setEncoding': (params) => this.setFileEncoding(params),
       'files.search': ({ projectPath, query }) =>
         this.filesCall(projectPath, (root) => this.files.search(root, query)),
       'files.agentFolder': ({ sessionId }) => this.agentFiles.folder(sessionId),

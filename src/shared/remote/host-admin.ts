@@ -923,6 +923,8 @@ export interface HostInfo extends AppInfo {
   migration?: boolean
   /** Listing a Windows host's drives, with `paths.drives`; absent from hosts before it. */
   drives?: boolean
+  /** Listing the home folder and data disks with `paths.places`; absent from hosts before it. */
+  places?: boolean
   /** Creating a folder on the host with `paths.mkdir`; absent from hosts before it. */
   mkdir?: boolean
   /**
@@ -1540,6 +1542,18 @@ export interface PathCompletion {
    * `folder` was listed cleanly or on older hosts.
    */
   error?: 'denied' | 'missing' | 'unreadable'
+}
+
+/** A mounted data disk of a host, or a drive of a Windows host. */
+export interface PathVolume {
+  name: string
+  path: string
+}
+
+/** What `paths.places` lists. */
+export interface PathPlaces {
+  home: string
+  volumes: PathVolume[]
 }
 
 const VIAS: readonly string[] = ['code', 'account', 'ssh', 'reverse']
