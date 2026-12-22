@@ -5873,7 +5873,10 @@ export function createValidators(platform: Platform): Validators {
     'sessions.toolCatalog': (params) => {
       if (params === undefined || params === null) return {}
       const o = fields(params)
-      return o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }
+      return {
+        ...(o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }),
+        ...(o.limits === true ? { limits: true as const } : {}),
+      }
     },
     'sessions.toolInspect': session,
     'sessions.recordStepPaths': session,

@@ -3937,7 +3937,7 @@ export interface HostContract {
   }
   // 统一跨机调度 RPC：返回本机可用 Agent、选项缓存与角色列表。
   'sessions.toolCatalog': {
-    params: { agentId?: AgentId }
+    params: { agentId?: AgentId; limits?: true }
     result: RemoteAgentCatalog
   }
   // 统一跨机调度 RPC：返回单会话摘要、最新完整回复、权限模式与模型选项。

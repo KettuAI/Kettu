@@ -417,6 +417,7 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
+import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
   createBinaryHttpsTransport,
@@ -3063,6 +3064,9 @@ export class AgentHost {
         agentName: (sessionId) => this.sessions.agentName(sessionId),
         agentLabel: (agentId) => this.agents.name(agentId),
         agents: () => this.agents.statuses(),
+        planLimits: (agentId) => agentLimitWindows(this.agents.cachedUsageLimits(agentId)),
+        cameThroughChannel: (sessionId) =>
+          this.sessions.cameThroughChannel(sessionId, (id) => this.bots.sessionStart(id)),
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
@@ -11624,7 +11628,7 @@ export class AgentHost {
         return summary
       },
       'sessions.recordRemoteDelegation': (params) => sessions.recordRemoteDelegation(params),
-      'sessions.toolCatalog': async ({ agentId }): Promise<RemoteAgentCatalog> => {
+      'sessions.toolCatalog': async ({ agentId, limits }): Promise<RemoteAgentCatalog> => {
         const listed = this.agents
           .statuses()
           .filter((status) => agentId === undefined || status.id === agentId)
@@ -11684,7 +11688,11 @@ export class AgentHost {
           description: role.description,
           ...role.suggests,
         }))
-        return { agents, roles }
+        return {
+          agents,
+          roles,
+          ...(limits ? { limits: agentLimitWindows(this.agents.cachedUsageLimits(agentId)) } : {}),
+        }
       },
       'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
       'sessions.recordStepPaths': ({ sessionId }) => sessions.recordStepPaths(sessionId),

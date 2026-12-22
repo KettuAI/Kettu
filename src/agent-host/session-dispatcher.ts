@@ -616,11 +616,16 @@ export class SessionDispatcher {
     return answer.data as T
   }
 
-  async listRemoteAgents(hostId: string, agentId?: AgentId): Promise<RemoteAgentCatalog> {
+  async listRemoteAgents(
+    hostId: string,
+    agentId?: AgentId,
+    limits = false,
+  ): Promise<RemoteAgentCatalog> {
     return this.callBridge<RemoteAgentCatalog>({
       kind: 'list_agents',
       hostId,
       ...(agentId ? { agentId } : {}),
+      ...(limits ? { limits: true as const } : {}),
     })
   }
 
