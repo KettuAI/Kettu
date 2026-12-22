@@ -1,0 +1,12 @@
+<div class="head" k-if="titled || described || closable">
+  <div class="text">
+    <k-part class="title" name="title" />
+    <k-part class="description" name="description" />
+  </div>
+  <k-part name="tools" />
+  <k-part name="close" />
+</div>
+<div class="body" data-own="{own}" data-empty="{empty}">
+  <k-part class="content" name="body" />
+</div>
+<k-part class="foot" k-if="actions" name="footer" />

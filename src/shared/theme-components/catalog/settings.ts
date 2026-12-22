@@ -122,6 +122,32 @@ export const SETTINGS_COMPONENTS = {
       end: 'Its state, or its control',
     },
   },
+  'dialog.frame': {
+    about:
+      'The frame of every dialog. A dialog with a layout of its own (`own`) comes whole in `body`, its title and buttons too. What the template leaves out, Kettu adds.',
+    fields: {
+      kind: text('`dialog`, or `alert` for a question that has to be answered'),
+      size: text('`confirm`, `form`, `wide` or `viewer`, narrowest first'),
+      danger: flag('Whether its main button deletes or ends something'),
+      own: flag('Whether it lays itself out, with its own margin'),
+      empty: flag('Whether there is nothing between its words and its buttons'),
+      titled: flag('Whether it has a title'),
+      described: flag('Whether it has a line under the title'),
+      closable: flag('Whether it has a button that closes it'),
+      actions: flag('Whether it has buttons at its end'),
+    },
+    actions: {
+      close: 'Closes the dialog, for a button of the template in place of the part `close`',
+    },
+    parts: {
+      title: 'The title, which names the dialog for screen readers',
+      description: 'The line under it',
+      tools: 'Small buttons beside the title',
+      body: 'What is in it',
+      footer: 'Its buttons',
+      close: "Kettu's button that closes it",
+    },
+  },
   'menu.frame': {
     about:
       'A menu: from a button, on right click, a submenu, a choice of values or a list to search. Set `--k-highlight` for the color of the highlight that moves between its entries, `transparent` for none.',
