@@ -50,7 +50,6 @@ import {
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_SPACE_TEMP_KEEP_MS,
-  BOT_KEPT_TRIGGERED_SESSIONS,
   BOT_QUEUE_EXPIRE_MS,
   BOT_QUEUE_MAX,
   BOT_WEBHOOK_SESSION_KEY_CHARS,
@@ -2734,53 +2733,6 @@ export class BotManager {
         continue
       }
       if (!canDeleteBotRequest(req)) return true
-    }
-    return false
-  }
-
-  /**
-   * Fail-closed guard for archived `bot_work` retention cleanup: returns true if BotManager is
-   * not yet loaded, or if `sessionId` has any pending permission, active lifecycle hook,
-   * unarchived/unfinished `BotRequest`, pending delivery, active worktree, or active child request.
-   */
-  isWorkSessionProtectedForRetention(sessionId: string): boolean {
-    if (!this.loaded) return true
-    if (this.isStoppingSession(null, sessionId)) return true
-    for (const perm of this.workPermissions.values()) {
-      if (perm.snapshot.workSessionId === sessionId) return true
-    }
-    const matchedRequestIds = new Set<string>()
-    for (const req of this.requests.values()) {
-      if (req.targetHostId !== null || req.sessionId !== sessionId) continue
-      matchedRequestIds.add(req.id)
-      const lifecycleBusy =
-        this.finishingRequests.has(req.id) ||
-        this.deliveryCleaning.has(req.id) ||
-        this.autoArchivingWork.has(req.id) ||
-        this.pendingRework.has(req.id) ||
-        this.wakeBoundaries.has(req.id) ||
-        this.deliveryActions.hasPendingMainReport(req)
-      if (lifecycleBusy) return true
-      if (req.delivery?.steps?.some((step) => step.state === 'running')) return true
-      if (this.hasActiveWorkWorktree(req, sessionId)) return true
-      if (!req.supersededBy) {
-        if (!canDeleteBotRequest(req)) return true
-        if (req.archivedAt === null) return true
-        if (hasPendingBotDelivery(req.delivery)) return true
-      }
-    }
-    if (matchedRequestIds.size > 0) {
-      for (const other of this.requests.values()) {
-        if (!other.parentRequestId || !matchedRequestIds.has(other.parentRequestId)) continue
-        if (other.supersededBy) continue
-        if (
-          !canDeleteBotRequest(other) ||
-          other.archivedAt === null ||
-          hasPendingBotDelivery(other.delivery)
-        ) {
-          return true
-        }
-      }
     }
     return false
   }
@@ -10428,56 +10380,6 @@ export class BotManager {
   }
 
   /**
-   * Keeps the sessions of a Bot's latest triggered work; older ones go once idle and without a
-   * worktree holding changes, their rows staying in the work record.
-   */
-  private async trimTriggered(bot: Bot): Promise<void> {
-    const kept = [...this.requests.values()]
-      .filter((r) => r.botId === bot.id && r.sessionId !== null && this.isTriggered(r))
-      .sort((a, b) => b.createdAt - a.createdAt)
-    let removed = false
-    for (const request of kept.slice(BOT_KEPT_TRIGGERED_SESSIONS)) {
-      if (this.disposed) return
-      const sessionId = request.sessionId
-      if (!sessionId || !BOT_TERMINAL_STATUSES.has(request.status)) continue
-      if (this.webhookSessions.holds(request)) continue
-      const delivery = request.delivery
-      const worktreeLeft =
-        request.worktree &&
-        request.branch !== null &&
-        delivery?.cleanedAt === undefined &&
-        delivery?.choice !== 'discard'
-      if (worktreeLeft) continue
-      if (request.targetHostId === null) {
-        if (
-          this.deps.sessions.isSessionRunning(sessionId) ||
-          this.deps.sessions.isSessionInFront?.(sessionId) === true
-        ) {
-          continue
-        }
-        try {
-          await this.deps.sessions.deleteSession(sessionId)
-        } catch (error) {
-          this.deps.log('warn', `Could not remove an old session of ${bot.id}: ${String(error)}`)
-          continue
-        }
-      } else {
-        const res = await this.callRemote({
-          kind: 'delete_session',
-          hostId: request.targetHostId,
-          sessionId,
-        }).catch(() => null)
-        if (!res?.ok) continue
-      }
-      request.sessionId = null
-      request.updatedAt = this.now()
-      this.emitRequest(request)
-      removed = true
-    }
-    if (removed) await this.persistRequests()
-  }
-
-  /**
    * Moves queued work to the front of its Bot's line; the owner's call only. Work waiting for
    * other work still waits for it, then goes first.
    */
@@ -17319,11 +17221,6 @@ export class BotManager {
         this.refreshReleaseForRequest(this.bots.get(request.botId) ?? bot, request)
       }
       this.drainAfter(request)
-      if (this.isTriggered(request)) {
-        void this.trimTriggered(this.bots.get(bot.id) ?? bot).catch((error: unknown) => {
-          this.deps.log('warn', `Could not trim the sessions of bot ${bot.id}: ${String(error)}`)
-        })
-      }
     } finally {
       this.finishingRequests.delete(request.id)
       if (!this.disposed) this.webhookSessions.wake(request)
