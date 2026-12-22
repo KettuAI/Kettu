@@ -4377,6 +4377,8 @@
       "zoneOut": "本机连出去的电脑",
       "zoneDevices": "设备",
       "more_other": "另有 {{count}} 台",
+      "relayChip_other": "{{pool}} · 另有 {{count}} 个",
+      "relayChipLabel_other": "{{pool}}：另有 {{count}} 个中继，点按查看列表",
       "empty": "现在没有设备连进来。",
       "remoteOff": "远程访问关着，没有设备能连进来；只画这台电脑连出去的连接。",
       "ms": "{{ms}} ms",
@@ -4549,6 +4551,7 @@
         "throughIt": "经过它的",
         "relayIdle": "现在没有连接经过它。本机登录着它热备，主路断了马上能用。",
         "signalOf": "{{name}} 的 P2P 信令",
+        "fastestFirst": "按往返时间，最快的在前",
         "openRelay": "在中继设置里查看",
         "rules": "规则",
         "report": {

@@ -138,6 +138,7 @@ import {
   cleanCodexTitle,
   isReservedCodexTitle,
   normalizeSubagentTitle,
+  streamRetryEffect,
   subagentPathTitle,
   ThreadMapper,
 } from './mapper'
@@ -4136,12 +4137,16 @@ export class CodexConnection implements AgentConnection {
   }
 
   private turnError(params: Record<string, unknown>): void {
-    if (params.willRetry === true) return
     const threadId = typeof params.threadId === 'string' ? params.threadId : null
     const running = threadId ? this.threads.get(threadId)?.running : null
-    if (running && (!params.turnId || params.turnId === running.id)) {
-      running.error = params.error as TurnError
+    if (!threadId || !running || (params.turnId && params.turnId !== running.id)) return
+    const error = params.error as TurnError
+    if (params.willRetry !== true) {
+      running.error = error
+      return
     }
+    const target = this.targets.get(threadId)
+    target?.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
   }
 
   private turnCompleted(threadId: string, turn: Turn): void {

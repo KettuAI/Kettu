@@ -1929,6 +1929,7 @@
     "copyMarkdown": "复制为 Markdown",
     "downloadCsv": "下载 CSV",
     "expandTable": "放大查看表格",
+    "foldedColumns": "已折叠到每行下方",
     "tableDialogTitle": "表格",
     "filterTable": "筛选行内容…",
     "tableFilteredCount": "{{shown}} / {{total}}",
@@ -2773,7 +2774,7 @@
       "keys": "{{send}} 问 · Esc 回到对话",
       "runningQueue": "{{queue}} 排队 · Esc 回到对话",
       "runningSteer": "{{queue}} 排队 · {{steer}} 引导",
-      "close": "{{keys}} 收起"
+      "close": "{{keys}} 聚焦侧聊，已聚焦时收起"
     },
     "queue": {
       "label": "排队中的侧聊问题：{{count}} 条",
@@ -2789,6 +2790,7 @@
     "send": "问",
     "quoted": "引用的段落",
     "removeQuote": "去掉引用",
+    "quoteTooLong": "两段引用合起来超过 {{max}} 个字符，请先去掉草稿里的引用。",
     "images": {
       "add": "添加图片",
       "list": "已添加的图片",

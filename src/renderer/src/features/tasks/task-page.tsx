@@ -918,13 +918,14 @@ function StepActionComposer({
           }
           readyAttachments = prepared.attachments
         }
-        const next = await hostAt(targetHostId, 'tasks.retriggerStep', {
-          taskId: targetTaskId,
-          stepId: targetStepId,
-          ...(trimmed ? { text: trimmed } : {}),
-          ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
-        })
-        useTasksStore.getState().receive(next, targetHostId)
+        await useTasksStore.getState().request(targetHostId, () =>
+          hostAt(targetHostId, 'tasks.retriggerStep', {
+            taskId: targetTaskId,
+            stepId: targetStepId,
+            ...(trimmed ? { text: trimmed } : {}),
+            ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+          }),
+        )
         useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
           mode: 'all',
           onlyIfTextEquals: sentText,

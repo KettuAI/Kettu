@@ -395,6 +395,8 @@ export interface SessionToolsDeps {
    * is the first hop of its work and may start work in a granted project like the main chat.
    */
   botFolderWork?(sessionId: string): boolean
+  /** The level work in `botId`'s own folder was given; null for any other session. */
+  botFolderWorkLevel?(sessionId: string, botId: string): BotGrantLevel | null
   /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
    * grants and where the caller's work came from; null when no grant covers the project.
@@ -6863,7 +6865,13 @@ export class SessionTools {
       const targetRank = this.deps.starterRank(session.id)
       const wantedLevel = callerLevelOfRank(targetRank)
       botUserLevel = await this.guardBot(caller, botId, session, null, 'manage', wantedLevel)
-      effectiveBotGrant = botUserLevel ?? this.botLevelFor(caller, session, null) ?? 'commands'
+      // The Bot's own folder needs no grant, so its work keeps the level it was given.
+      const folderLevel =
+        session.origin === 'bot_work' && session.botId === botId
+          ? (this.deps.botFolderWorkLevel?.(session.id, botId) ?? null)
+          : null
+      effectiveBotGrant =
+        botUserLevel ?? folderLevel ?? this.botLevelFor(caller, session, null) ?? 'commands'
     }
 
     if (session.archived) {

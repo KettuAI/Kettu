@@ -12440,6 +12440,11 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     const initial = initialRead.delivery
     expect(initial.choice).toBeUndefined()
     expect(initial.held).toBeUndefined()
+    for (const caller of ['another-device', null]) {
+      await expect(
+        sessions.botWorkDelivery('remote-work-delivery', { op: 'read' }, caller),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
 
     // Home syncs `merge` choice before attempting sendToWorkSession.
     await sessions.botWorkDelivery(

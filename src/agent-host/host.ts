@@ -50,6 +50,7 @@ import {
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
 import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
+import type { PinnedMigrator } from '@shared/migration-contract'
 import {
   carryOf,
   servedInProject,
@@ -784,6 +785,8 @@ export interface HostOptions {
   homeDir?: string
   /** Optional override for `KettuAI/migrate` download base URL (for tests / offline mirrors). */
   migratorReleaseBaseUrl?: string
+  /** The `kettu-migrate.mjs` to run instead of the pinned one (for tests). */
+  migratorPinned?: PinnedMigrator
   /** Optional injectable fetch for `MigratorRunner` (for deterministic tests). */
   migratorFetch?: typeof globalThis.fetch
   /** Where harness packages are installed; `~/.kettu/harnesses` by default, which apps share. */
@@ -3070,6 +3073,7 @@ export class AgentHost {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
+        botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
@@ -4658,6 +4662,7 @@ export class AgentHost {
       homeDir: home,
       getEnv: () => this.env.agentEnv('claude-code'),
       ...(options.migratorReleaseBaseUrl ? { releaseBaseUrl: options.migratorReleaseBaseUrl } : {}),
+      ...(options.migratorPinned ? { pinned: options.migratorPinned } : {}),
       ...(options.migratorFetch ? { fetchImpl: options.migratorFetch } : {}),
       log: (level, message) => writeLog(level, 'migration', message),
     })

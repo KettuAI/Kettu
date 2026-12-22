@@ -1373,6 +1373,8 @@ async function start(): Promise<void> {
       agentHost.computerControl(sessionId, 'take-over')
     },
     onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
+    onPointerInput: (event, onPrimaryDisplay) =>
+      computerOverlay.remotePointerInput(event, onPrimaryDisplay),
     displaySleepBlocker: {
       start: () => powerSaveBlocker.start('prevent-display-sleep'),
       stop: (id) => powerSaveBlocker.stop(id),

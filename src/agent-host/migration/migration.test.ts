@@ -11,6 +11,7 @@ import type {
   MigratedSession,
   MigrationPlanV1,
   MigrationProgressEvent,
+  PinnedMigrator,
 } from '@shared/migration-contract'
 import type { ProjectScript } from '@shared/project-scripts'
 import type { RoutineDraft, RoutineView } from '@shared/routines'
@@ -32,6 +33,7 @@ import { BOT_ZIP_LIMITS, openZip } from './zip-reader'
 const cleanups: (() => Promise<void>)[] = []
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   while (cleanups.length > 0) {
     await cleanups.pop()!()
   }
@@ -67,6 +69,36 @@ function makeMockFetch(files: Record<string, string>): typeof globalThis.fetch {
   }) as typeof globalThis.fetch
 }
 
+function pinnedTo(script: string): PinnedMigrator {
+  return {
+    tag: 'v0.1.0',
+    version: '0.1.0',
+    sizeBytes: Buffer.byteLength(script, 'utf8'),
+    sha256: sha256(script),
+  }
+}
+
+function manifestFor(script: string): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    version: '0.1.0',
+    minNodeVersion: '22.5.0',
+    generatedAt: '2026-12-21T00:00:00.000Z',
+    sources: ['orca', 't3', 'paseo'],
+    bundle: {
+      filename: 'kettu-migrate.mjs',
+      sizeBytes: Buffer.byteLength(script, 'utf8'),
+      sha256: sha256(script),
+    },
+  })
+}
+
+/** A helper that leaves `sentinel` behind when it runs, and reports an empty plan. */
+function sentinelScript(sentinel: string): string {
+  return `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'ran');
+${EMPTY_PLAN_SCRIPT}`
+}
+
 function sampleMigratorScript(planFactoryCode: string): string {
   return `
 const args = process.argv.slice(2);
@@ -74,6 +106,156 @@ const plan = (${planFactoryCode})(args);
 process.stdout.write(JSON.stringify(plan));
 `
 }
+
+const EMPTY_PLAN_SCRIPT = sampleMigratorScript(`() => ({
+  schemaVersion: 1,
+  migratorVersion: '0.1.0',
+  generatedAt: '2026-12-21T00:00:00.000Z',
+  sources: [],
+  projects: [],
+  sessions: [],
+  bots: [],
+  repoInitScripts: [],
+  skipped: [],
+  warnings: [],
+})`)
+
+describe('pinned migration helper (#8700)', () => {
+  async function setup(options: {
+    served: string
+    pinned: PinnedMigrator
+    releaseBaseUrl?: string
+  }) {
+    const cacheDir = path.join(await makeTempDir(), 'cache')
+    const fetchImpl = vi.fn(
+      makeMockFetch({
+        'manifest.json': manifestFor(options.served),
+        'kettu-migrate.mjs': options.served,
+      }),
+    )
+    const runner = new MigratorRunner({
+      cacheDir,
+      nodeRuntime: { command: process.execPath, env: {} },
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      pinned: options.pinned,
+      ...(options.releaseBaseUrl ? { releaseBaseUrl: options.releaseBaseUrl } : {}),
+      fetchImpl,
+    })
+    return { cacheDir, fetchImpl, runner }
+  }
+
+  it('refuses to download or run a helper while Kettu carries no checksum for it', async () => {
+    const sentinel = path.join(await makeTempDir(), 'ran.txt')
+    const script = sentinelScript(sentinel)
+    const { runner, fetchImpl, cacheDir } = await setup({
+      served: script,
+      pinned: { ...pinnedTo(script), sizeBytes: null, sha256: null },
+    })
+    // A helper an earlier version left behind is no more trusted than a downloaded one.
+    await mkdir(cacheDir, { recursive: true })
+    await writeFile(path.join(cacheDir, 'kettu-migrate.mjs'), script, 'utf8')
+    await writeFile(path.join(cacheDir, 'manifest.json'), manifestFor(script), 'utf8')
+    const progress: MigrationProgressEvent[] = []
+
+    await expect(
+      runner.scan({ scanId: 's', source: 'orca', onProgress: (event) => progress.push(event) }),
+    ).rejects.toThrow(/no trusted checksum/)
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(progress).toEqual([])
+    await expect(stat(sentinel)).rejects.toThrow()
+    expect(await runner.getCacheStatus()).toMatchObject({ cached: true, verified: false })
+  })
+
+  it('refuses a helper that matches its own manifest but not the pinned checksum', async () => {
+    const sentinel = path.join(await makeTempDir(), 'ran.txt')
+    const { runner } = await setup({
+      served: sentinelScript(sentinel),
+      pinned: pinnedTo(EMPTY_PLAN_SCRIPT),
+    })
+    await expect(runner.scan({ scanId: 's', source: 'orca' })).rejects.toBeInstanceOf(
+      MigratorIntegrityError,
+    )
+    await expect(stat(sentinel)).rejects.toThrow()
+    expect((await runner.getCacheStatus()).cached).toBe(false)
+  })
+
+  it('never runs a replaced file in the cache, even with a manifest that matches it', async () => {
+    const sentinel = path.join(await makeTempDir(), 'ran.txt')
+    const replaced = sentinelScript(sentinel)
+    const replaceCache = async (cacheDir: string): Promise<void> => {
+      await mkdir(cacheDir, { recursive: true })
+      await writeFile(path.join(cacheDir, 'kettu-migrate.mjs'), replaced, 'utf8')
+      await writeFile(path.join(cacheDir, 'manifest.json'), manifestFor(replaced), 'utf8')
+    }
+
+    const refused = await setup({ served: replaced, pinned: pinnedTo(EMPTY_PLAN_SCRIPT) })
+    await replaceCache(refused.cacheDir)
+    expect((await refused.runner.getCacheStatus()).verified).toBe(false)
+    await expect(refused.runner.scan({ scanId: 's', source: 'orca' })).rejects.toBeInstanceOf(
+      MigratorIntegrityError,
+    )
+
+    const restored = await setup({
+      served: EMPTY_PLAN_SCRIPT,
+      pinned: pinnedTo(EMPTY_PLAN_SCRIPT),
+    })
+    await replaceCache(restored.cacheDir)
+    await expect(restored.runner.scan({ scanId: 's', source: 'orca' })).resolves.toMatchObject({
+      fromCache: false,
+    })
+    expect((await restored.runner.getCacheStatus()).verified).toBe(true)
+    await expect(stat(sentinel)).rejects.toThrow()
+  })
+
+  it('refuses an http address, also from KETTU_MIGRATE_BASE_URL, except on localhost', async () => {
+    const pinned = pinnedTo(EMPTY_PLAN_SCRIPT)
+    const scanFrom = async (releaseBaseUrl?: string) => {
+      const { runner, fetchImpl } = await setup({
+        served: EMPTY_PLAN_SCRIPT,
+        pinned,
+        ...(releaseBaseUrl ? { releaseBaseUrl } : {}),
+      })
+      return { fetchImpl, scan: runner.scan({ scanId: 's', source: 'orca' }) }
+    }
+
+    for (const address of [
+      'http://example.test/releases',
+      'http://localhost.example.test/releases',
+      'file:///tmp/releases',
+      'not an address',
+    ]) {
+      const option = await scanFrom(address)
+      await expect(option.scan).rejects.toThrow(/https address/)
+      expect(option.fetchImpl).not.toHaveBeenCalled()
+
+      vi.stubEnv('KETTU_MIGRATE_BASE_URL', address)
+      const override = await scanFrom()
+      await expect(override.scan).rejects.toThrow(/https address/)
+      expect(override.fetchImpl).not.toHaveBeenCalled()
+      vi.unstubAllEnvs()
+    }
+
+    vi.stubEnv('KETTU_MIGRATE_BASE_URL', 'http://localhost:8787/releases')
+    await expect((await scanFrom()).scan).resolves.toMatchObject({ fromCache: false })
+    await expect((await scanFrom('http://127.0.0.1:8787/releases')).scan).resolves.toMatchObject({
+      fromCache: false,
+    })
+  })
+
+  it('downloads from the pinned tag, not from the latest release', async () => {
+    vi.stubEnv('KETTU_MIGRATE_BASE_URL', '')
+    const { runner, fetchImpl } = await setup({
+      served: EMPTY_PLAN_SCRIPT,
+      pinned: { ...pinnedTo(EMPTY_PLAN_SCRIPT), tag: 'v9.8.7' },
+    })
+    await runner.scan({ scanId: 's', source: 'orca' })
+    const release = 'https://github.com/KettuAI/migrate/releases/download/v9.8.7'
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      `${release}/manifest.json`,
+      `${release}/kettu-migrate.mjs`,
+    ])
+  })
+})
 
 describe('external migration engine (#3451)', () => {
   it('detects external workbenches via millisecond directory checks only', async () => {
@@ -186,6 +368,7 @@ describe('external migration engine (#3451)', () => {
       nodeRuntime: { command: process.execPath, env: {} },
       platform: process.platform as 'darwin' | 'linux' | 'win32',
       releaseBaseUrl: 'https://example.test/releases',
+      pinned: { ...pinnedTo(evilScript), sha256: wrongHash },
       fetchImpl: makeMockFetch({
         'manifest.json': manifest,
         'kettu-migrate.mjs': evilScript,
@@ -245,6 +428,7 @@ describe('external migration engine (#3451)', () => {
       platform: process.platform as 'darwin' | 'linux' | 'win32',
       getEnv: () => ({ ...process.env, SECRET_TEST_LEAK: 'top-secret-value' }),
       releaseBaseUrl: 'https://example.test/releases',
+      pinned: pinnedTo(script),
       fetchImpl: makeMockFetch({
         'manifest.json': manifest,
         'kettu-migrate.mjs': script,
@@ -302,6 +486,7 @@ describe('external migration engine (#3451)', () => {
       nodeRuntime: { command: process.execPath, env: {} },
       platform: process.platform as 'darwin' | 'linux' | 'win32',
       releaseBaseUrl: 'https://example.test/releases',
+      pinned: pinnedTo(slowScript),
       fetchImpl: makeMockFetch({
         'manifest.json': manifest,
         'kettu-migrate.mjs': slowScript,

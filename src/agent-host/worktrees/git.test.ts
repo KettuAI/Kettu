@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { createExec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
@@ -241,6 +241,104 @@ describe('createWorktreeGit', () => {
     git(project, 'commit', '-q', '-m', 'squash merge including fix')
     expect(await isThere(path.join(project, 'fix.txt'))).toBe(true)
     expect((await worktrees.inspect(project, record)).merged).toBe(true)
+  })
+
+  describe('remembering merge checks', () => {
+    let calls: string[][]
+    let fail: string | null
+    let counted: WorktreeGit
+
+    beforeEach(() => {
+      calls = []
+      fail = null
+      counted = createWorktreeGit({
+        exec: async (file, args, options) => {
+          calls.push([...args])
+          if (args[0] === fail) {
+            return { code: null, stdout: '', stderr: '', failure: 'timeout', message: 'timed out' }
+          }
+          return exec(file, args, options)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+    })
+
+    const expensive = (): string[] =>
+      calls
+        .filter(([command]) => command === 'merge-tree' || command === 'cherry')
+        .map((args) => args.join(' '))
+
+    it('computes a pair of commits once, and again after a new commit', async () => {
+      const record = await create('checked once')
+      await commit(record.path, 'once.txt', 'once\n')
+      // Two inspections at the same time share the checks as well.
+      const [first, second] = await Promise.all([
+        counted.inspect(project, record),
+        counted.inspect(project, record),
+      ])
+      expect(first.merged).toBe(false)
+      expect(second.merged).toBe(false)
+      const pass = expensive()
+      expect(pass.some((call) => call.startsWith('merge-tree'))).toBe(true)
+      expect(pass.some((call) => call.startsWith('cherry'))).toBe(true)
+      expect(new Set(pass).size).toBe(pass.length)
+
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      expect(expensive()).toEqual(pass)
+
+      await commit(record.path, 'once.txt', 'twice\n')
+      const head = git(record.path, 'rev-parse', 'HEAD').trim()
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      const added = expensive().slice(pass.length)
+      expect(added.length).toBeGreaterThan(0)
+      expect(added.every((call) => call.endsWith(head))).toBe(true)
+    })
+
+    it('recognizes a squash merge after remembering the branch as unmerged', async () => {
+      const record = await create('squashed later')
+      await commit(record.path, 'later.txt', 'later\n')
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      git(project, 'merge', '--squash', '-q', record.branch)
+      git(project, 'commit', '-q', '-m', 'squash later')
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      const pass = expensive()
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      expect(expensive()).toEqual(pass)
+    })
+
+    it.each(['merge-tree', 'cherry'])('does not remember a %s that failed to run', async (name) => {
+      const record = await create(`failed ${name}`)
+      await commit(record.path, 'a.txt', `from ${name}\n`)
+      const picked = git(record.path, 'rev-parse', 'HEAD').trim()
+      // On the same parent the pick could be the very same commit, an ancestor.
+      await commit(project, `beside-${name}.txt`, 'beside\n')
+      git(project, 'cherry-pick', picked)
+      if (name === 'cherry') await commit(project, 'a.txt', 'changed after the pick\n')
+      fail = name
+      const ran = (): number => calls.filter(([command]) => command === name).length
+      await counted.inspect(project, record)
+      const failed = ran()
+      expect(failed).toBeGreaterThan(0)
+      fail = null
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      expect(ran()).toBeGreaterThan(failed)
+    })
+
+    it('asks every target for the ancestor before any expensive check', async () => {
+      const record = await create('ancestor first')
+      await commit(record.path, 'ancestor.txt', 'ancestor\n')
+      // Merged on the remote only: the local base, looked at first, is behind.
+      git(project, 'push', '-q', 'origin', `${record.branch}:refs/heads/ahead`)
+      const before = git(project, 'rev-parse', 'refs/remotes/origin/main').trim()
+      git(project, 'update-ref', 'refs/remotes/origin/main', record.branch)
+      try {
+        expect((await counted.inspect(project, record)).merged).toBe(true)
+        expect(expensive()).toEqual([])
+      } finally {
+        git(project, 'update-ref', 'refs/remotes/origin/main', before)
+      }
+    })
   })
 
   it('handles a folder deleted outside Kettu and a branch that is gone', async () => {

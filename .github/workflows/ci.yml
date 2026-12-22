@@ -25,8 +25,7 @@ jobs:
   # also classify changed files here once so docs-only or style-only PRs skip unneeded jobs.
   prepare:
     name: Prepare
-    # The short jobs (this one, lint and the final check) always run on GitHub-hosted runners, so
-    # only the tests wait for a self-hosted runner.
+    # Every job runs on GitHub-hosted runners, so none waits for a self-hosted one.
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -81,8 +80,8 @@ jobs:
     name: Typecheck
     needs: prepare
     if: ${{ !cancelled() && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
-    # On GitHub-hosted runners for every event, so it never waits for a self-hosted one, and the
-    # push to dev saves the caches in the form pull requests restore.
+    # The same runner for every event, so the push to dev saves the caches in the form pull requests
+    # restore.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -179,27 +178,32 @@ jobs:
         run: pnpm format:check --cache --cache-strategy content
 
   test:
-    name: Test
+    name: Test (${{ matrix.shard }}/2)
     needs: prepare
     # Tests save no cache, so a push to dev skips them.
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
-    # Trusted repository branches may use CI_LINUX_RUNNER (kept separate from release workflows'
-    # LINUX_RUNNER). Fork pull requests always stay on GitHub-hosted ubuntu-24.04.
-    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNNER || vars.LINUX_RUNNER) || 'ubuntu-24.04' }}
+    # On GitHub-hosted runners, where no other job takes the cores the tests' time limits count on.
+    # Two shards finish before the GUI smoke does; more would only hold runners other runs need.
+    runs-on: ubuntu-24.04
+    strategy:
+      # Every shard reports its failures, and a rerun of the failed jobs repeats only those.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          # The self-hosted runners keep pnpm's store on disk, and no push to dev saves it for them.
-          cache: ${{ (vars.CI_LINUX_RUNNER == '' || github.event.pull_request.head.repo.full_name != github.repository) && 'pnpm' || '' }}
+          cache: pnpm
       # Vitest runs purely in Node.js and needs neither Electron nor native rebuilds (node-pty is faked).
       - run: pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
+      - name: Test the plugin API
+        if: matrix.shard == 1
+        run: pnpm test:plugin-api
       - name: Run tests
-        run: >-
-          pnpm test:plugin-api && pnpm exec vitest run
-          ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '--maxWorkers=6' || '' }}
+        run: pnpm exec vitest run --shard=${{ matrix.shard }}/2
 
   bridge:
     name: Protocol bridge

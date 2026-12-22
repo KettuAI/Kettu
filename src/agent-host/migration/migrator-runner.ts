@@ -8,11 +8,12 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { NodeRuntime } from '@shared/host-control'
 import {
-  DEFAULT_MIGRATOR_RELEASE_BASE_URL,
   MIGRATOR_BUNDLE_FILENAME,
   MIGRATOR_MANIFEST_FILENAME,
   MIGRATOR_MAX_BUNDLE_BYTES,
   MIGRATOR_MAX_MANIFEST_BYTES,
+  MIGRATOR_RELEASES_URL,
+  PINNED_MIGRATOR,
   validateMigrationPlanV1,
   validateMigratorManifest,
   type MigrationCacheStatus,
@@ -20,10 +21,14 @@ import {
   type MigrationProgressEvent,
   type MigrationSourceId,
   type MigratorReleaseManifest,
+  type PinnedMigrator,
 } from '@shared/migration-contract'
 import type { Platform } from '@shared/platform'
+import { HostError, invalidParams } from '../errors'
 import type { Env } from '../find-command'
+import { t } from '../i18n'
 import { proxyFetch } from '../proxy-fetch'
+import { isLoopbackHost } from '../proxy-resolve'
 import { sanitizeMigrationPlanSecrets } from './secret-scan'
 
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30_000
@@ -84,6 +89,8 @@ export interface MigratorRunnerOptions {
   getEnv?: () => Env
   /** Base URL for `manifest.json` and `kettu-migrate.mjs` (overridable via `KETTU_MIGRATE_BASE_URL`). */
   releaseBaseUrl?: string
+  /** The helper to run, `PINNED_MIGRATOR` by default; tests pass their own. */
+  pinned?: PinnedMigrator
   /** Injectable fetch implementation for deterministic unit/integration tests. */
   fetchImpl?: typeof globalThis.fetch
   downloadTimeoutMs?: number
@@ -111,8 +118,18 @@ export interface RunMigratorScanResult {
   fromCache: boolean
 }
 
+/** A pinned helper whose size and SHA-256 are both known. */
+interface TrustedMigrator extends PinnedMigrator {
+  sizeBytes: number
+  sha256: string
+}
+
 function sha256Hex(buffer: Uint8Array): string {
   return createHash('sha256').update(buffer).digest('hex')
+}
+
+function isPinnedBundle(bytes: Uint8Array, pinned: PinnedMigrator): boolean {
+  return bytes.byteLength === pinned.sizeBytes && sha256Hex(bytes) === pinned.sha256
 }
 
 async function readResponseBounded(
@@ -192,6 +209,7 @@ export class MigratorRunner {
   private readonly cacheDir: string
   private readonly manifestPath: string
   private readonly bundlePath: string
+  private readonly pinned: PinnedMigrator
   private readonly downloadTimeoutMs: number
   private readonly scanTimeoutMs: number
   private readonly activeScans = new Map<string, AbortController>()
@@ -200,14 +218,31 @@ export class MigratorRunner {
     this.cacheDir = path.resolve(options.cacheDir)
     this.manifestPath = path.join(this.cacheDir, MIGRATOR_MANIFEST_FILENAME)
     this.bundlePath = path.join(this.cacheDir, MIGRATOR_BUNDLE_FILENAME)
+    this.pinned = options.pinned ?? PINNED_MIGRATOR
     this.downloadTimeoutMs = options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS
     this.scanTimeoutMs = options.scanTimeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS
   }
 
+  /** The helper this version of Kettu may run; throws when it carries no checksum for one. */
+  private trustedMigrator(): TrustedMigrator {
+    const { sizeBytes, sha256 } = this.pinned
+    if (sizeBytes === null || sha256 === null) {
+      throw new HostError('unavailable', t('migration.helperNotTrusted'))
+    }
+    return { ...this.pinned, sizeBytes, sha256 }
+  }
+
+  /** The folder the helper is downloaded from: https, or http from this computer for tests. */
   private releaseBaseUrl(): string {
     const envOverride = process.env.KETTU_MIGRATE_BASE_URL?.trim()
     const raw =
-      this.options.releaseBaseUrl?.trim() || envOverride || DEFAULT_MIGRATOR_RELEASE_BASE_URL
+      this.options.releaseBaseUrl?.trim() ||
+      envOverride ||
+      `${MIGRATOR_RELEASES_URL}/${this.pinned.tag}`
+    const url = URL.canParse(raw) ? new URL(raw) : null
+    const allowed =
+      url?.protocol === 'https:' || (url?.protocol === 'http:' && isLoopbackHost(url.hostname))
+    if (!allowed) throw invalidParams(t('migration.helperAddressNotHttps'))
     return raw.replace(/\/+$/, '')
   }
 
@@ -217,7 +252,7 @@ export class MigratorRunner {
     return proxyFetch(getEnv, this.options.platform)
   }
 
-  /** Inspects the cached `kettu-migrate.mjs` and re-verifies its SHA-256 digest on disk. */
+  /** Inspects the cached `kettu-migrate.mjs` and checks it against the pinned size and SHA-256. */
   async getCacheStatus(): Promise<MigrationCacheStatus> {
     try {
       const [manifestRaw, bundleBytes, bundleStat] = await Promise.all([
@@ -236,16 +271,12 @@ export class MigratorRunner {
           updatedAt: null,
         }
       }
-      const actualSha = sha256Hex(bundleBytes)
-      const verified =
-        actualSha === parsed.manifest.bundle.sha256 &&
-        bundleBytes.byteLength === parsed.manifest.bundle.sizeBytes
       return {
         cached: true,
         version: parsed.manifest.version,
         sizeBytes: bundleBytes.byteLength,
-        sha256: actualSha,
-        verified,
+        sha256: sha256Hex(bundleBytes),
+        verified: isPinnedBundle(bundleBytes, this.pinned),
         updatedAt: bundleStat.mtime.toISOString(),
       }
     } catch {
@@ -289,8 +320,9 @@ export class MigratorRunner {
   }
 
   /**
-   * Fetches `manifest.json` and `kettu-migrate.mjs` on demand, verifies SHA-256 strictly before
-   * trusting or caching the bundle, and deletes any corrupt/mismatched partial file immediately.
+   * Fetches `manifest.json` and `kettu-migrate.mjs` on demand, checks both against the pinned
+   * size and SHA-256 before trusting or caching the bundle, and deletes any corrupt/mismatched
+   * partial file immediately.
    */
   async ensureMigrator(options: {
     scanId: string
@@ -305,9 +337,11 @@ export class MigratorRunner {
 
     if (signal?.aborted) throw new MigratorCancelledError()
 
+    const trusted = this.trustedMigrator()
+    const baseUrl = this.releaseBaseUrl()
+
     emit({ stage: 'downloading', percent: 10 })
 
-    const baseUrl = this.releaseBaseUrl()
     const doFetch = this.fetcher()
 
     const fetchWithTimeout = async (
@@ -355,17 +389,22 @@ export class MigratorRunner {
       throw new Error(manifestCheck.error)
     }
     const manifest = manifestCheck.manifest
+    if (
+      manifest.version !== trusted.version ||
+      manifest.bundle.sizeBytes !== trusted.sizeBytes ||
+      manifest.bundle.sha256 !== trusted.sha256
+    ) {
+      throw new MigratorIntegrityError(
+        `The downloaded manifest does not describe kettu-migrate v${trusted.version} (sha256 ${trusted.sha256.slice(0, 12)}…), the only one this version of Kettu runs`,
+      )
+    }
 
     if (signal?.aborted) throw new MigratorCancelledError()
 
-    // Check whether an already-cached bundle strictly matches the manifest's SHA-256 & byte size.
+    // Check whether an already-cached bundle is the pinned one.
     try {
       const cachedBytes = await readFile(this.bundlePath)
-      const cachedSha = sha256Hex(cachedBytes)
-      if (
-        cachedBytes.byteLength === manifest.bundle.sizeBytes &&
-        cachedSha === manifest.bundle.sha256
-      ) {
+      if (isPinnedBundle(cachedBytes, trusted)) {
         await mkdir(this.cacheDir, { recursive: true })
         await writeFile(this.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
         emit({
@@ -417,14 +456,14 @@ export class MigratorRunner {
       const diskBytes = await readFile(partialPath)
       const actualSha = sha256Hex(diskBytes)
 
-      if (diskBytes.byteLength !== manifest.bundle.sizeBytes) {
+      if (diskBytes.byteLength !== trusted.sizeBytes) {
         throw new MigratorIntegrityError(
-          `Migrator size mismatch: expected ${manifest.bundle.sizeBytes} bytes, got ${diskBytes.byteLength} bytes`,
+          `Migrator size mismatch: expected ${trusted.sizeBytes} bytes, got ${diskBytes.byteLength} bytes`,
         )
       }
-      if (actualSha !== manifest.bundle.sha256) {
+      if (actualSha !== trusted.sha256) {
         throw new MigratorIntegrityError(
-          `SHA-256 verification failed for ${manifest.bundle.filename}: expected ${manifest.bundle.sha256.slice(0, 12)}…, got ${actualSha.slice(0, 12)}…`,
+          `SHA-256 verification failed for ${manifest.bundle.filename}: expected ${trusted.sha256.slice(0, 12)}…, got ${actualSha.slice(0, 12)}…`,
         )
       }
 
@@ -460,6 +499,9 @@ export class MigratorRunner {
    */
   async scan(scanOptions: RunMigratorScanOptions): Promise<RunMigratorScanResult> {
     const { scanId, source, sourceDir, onProgress } = scanOptions
+    // Before any progress, so that a refused scan never shows a download or a check as done.
+    const trusted = this.trustedMigrator()
+    this.releaseBaseUrl()
     const controller = new AbortController()
     this.activeScans.set(scanId, controller)
     const onExternalAbort = (): void => controller.abort()
@@ -477,11 +519,7 @@ export class MigratorRunner {
 
       // Re-verify cached file hash right before spawn (eliminates TOCTOU tampering between verify & exec).
       const preExecBytes = await readFile(ensured.bundlePath)
-      const preExecSha = sha256Hex(preExecBytes)
-      if (
-        preExecBytes.byteLength !== ensured.manifest.bundle.sizeBytes ||
-        preExecSha !== ensured.manifest.bundle.sha256
-      ) {
+      if (!isPinnedBundle(preExecBytes, trusted)) {
         await this.clearCache().catch(() => {})
         throw new MigratorIntegrityError(
           'Cached migrator failed pre-execution SHA-256 verification and was deleted',
