@@ -372,6 +372,7 @@ import { BotManager } from './bots/manager'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
+import { BotWorkUserSends } from './bots/user-send'
 import {
   SETTINGS_WAIT_MS,
   SettingsTools,
@@ -1249,6 +1250,8 @@ export class AgentHost {
   private readonly extensionTools: ExtensionTools
   /** Long-lived cross-computer Bot coordinator and MCP tool group. */
   readonly bots: BotManager
+  /** What the user sends to Bots' work sessions, which starts ended work again. */
+  private readonly userSends: BotWorkUserSends
   private readonly botTools: BotTools
   /** 统一跨会话与跨主机调度内核。 */
   readonly dispatcher: SessionDispatcher
@@ -1724,6 +1727,7 @@ export class AgentHost {
       staging: this.publishStaging,
       appVersion: options.appVersion,
       check: (folder, github) => this.marketTools.checkFolder(folder, null, github),
+      access: (repository) => this.marketTools.githubAccess(repository),
     })
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
@@ -4366,6 +4370,9 @@ export class AgentHost {
           this.attend({ type: 'host:attention', kind: 'routine-paused', agentId, title, body }),
       },
     })
+    this.userSends = new BotWorkUserSends(this.sessions, {
+      rearmForRework: (...args) => this.bots.rearmForRework(...args),
+    })
     this.bots = new BotManager({
       runsHeld: () => this.folderChange.held,
       userDataPath: options.userDataPath,
@@ -4585,7 +4592,8 @@ export class AgentHost {
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
-        removeBotWorktree: (sessionId, why) => this.sessions.removeBotWorktree(sessionId, why),
+        removeBotWorktree: (sessionId, why, options) =>
+          this.sessions.removeBotWorktree(sessionId, why, options),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
         updateHandoffEntry: (sessionId, entryId, changes) =>
           this.sessions.updateBotHandoffEntry(sessionId, entryId, changes),
@@ -4887,6 +4895,7 @@ export class AgentHost {
         const role = await this.roles.get(ref)
         return role ? { name: role.title, suggests: role.suggests } : null
       },
+      roles: () => this.roles.list(),
       optionsOf: (pick) => optionsOfPick(this.agentOptions.get(pick.agentId), pick),
       pickOf: (agentId, values) => pickOfOptions(this.agentOptions.get(agentId), agentId, values),
       sourceAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
@@ -5543,6 +5552,12 @@ export class AgentHost {
   private firstStart(): void {
     if (this.settings.initialSetupDone || this.env.info().source === 'fallback') return
     this.options.send({ type: 'host:first-start', harnesses: this.agents.userPrograms() })
+  }
+
+  /** The user started a session with this agent, or switched one to it. */
+  private noteAgentUsed(agentId: AgentId): void {
+    if (!this.agents.has(agentId) || this.agents.isDisabled(agentId)) return
+    this.options.send({ type: 'host:agent-used', agentId })
   }
 
   /** The Claude Code agents of this host and their configuration folders, for memory's import. */
@@ -10083,7 +10098,9 @@ export class AgentHost {
       // Read now rather than before the run: the switches may have changed meanwhile.
       if (!this.agents.status(agentId).followsTerminals) return { terminalId, notified: false }
       const text = replyRunNotice(terminalId, params.command)
-      await this.sessions.queue(sessionId, [{ type: 'text', text }], portId, fromDevice(device))
+      await this.userSends.run(sessionId, () =>
+        this.sessions.queue(sessionId, [{ type: 'text', text }], portId, fromDevice(device)),
+      )
       return { terminalId, notified: true }
     } catch (error) {
       writeLog('warn', 'host', `A reply's run could not be told: ${(error as Error).message}`)
@@ -11230,6 +11247,27 @@ export class AgentHost {
         await this.publishDrafts.ready
         return this.githubPublish.plan(request)
       },
+      'market.githubAccess': ({ repository }) => this.marketTools.githubAccess(repository, true),
+      'market.claimListing': ({ id }) => this.marketTools.claimListing(id),
+      'market.createSourceDraft': ({ id }) => this.marketTools.createSourceDraft(id),
+      'market.checkSourceDraft': async ({ id, draft: draftId }) => {
+        await this.publishDrafts.ready
+        const found = await this.marketTools.sourceDraft(id, draftId)
+        const { repository, folder, follow, draft } = found
+        const release = draft.tag ? `/releases/tag/${encodeURIComponent(draft.tag)}` : ''
+        return this.githubPublish.plan(
+          {
+            url: `https://github.com/${repository}${release}`,
+            subpath: folder,
+            follow: draft.tag ? 'release' : follow,
+            ...(draft.commit ? { commit: draft.commit } : {}),
+          },
+          { listing: id, id: draftId },
+        )
+      },
+      'market.dismissSourceDraft': ({ id, draft }) =>
+        this.marketTools.dismissSourceDraft(id, draft),
+      'market.unpinField': ({ id, path: field }) => this.marketTools.unpinField(id, field),
       'market.checkZipPublish': async ({ fileName, dataBase64 }) => {
         await this.publishDrafts.ready
         const stagedDir = await this.publishStaging.stageZipBuffer(
@@ -11480,10 +11518,21 @@ export class AgentHost {
           bot || from !== params.from
             ? { ...params, ...(bot ? { bot } : {}), ...(from ? { from } : {}) }
             : params
-        return sessions.create(
+        // Not a sub-session, nor one a Bot, a workflow or another session's agent asked for.
+        const own =
+          params.parentId === undefined &&
+          !params.bot &&
+          params.from === undefined &&
+          params.remoteStartedBy === undefined
+        // Noted before the agent answers, so the next New session has it while this one starts.
+        if (own) this.noteAgentUsed(params.agentId)
+        const summary = await sessions.create(
           device ? { ...withHome, device: fromDevice(device) } : withHome,
           portId,
         )
+        // A backup account may have taken it over from one at its limit.
+        if (own && summary.agentId !== params.agentId) this.noteAgentUsed(summary.agentId)
+        return summary
       },
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
@@ -11565,7 +11614,9 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
         sessions.dropUnreadMark(sessionId)
-        return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
+        return this.userSends.run(sessionId, () =>
+          sessions.prompt(sessionId, content, portId, fromDevice(device), language),
+        )
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
@@ -11588,14 +11639,7 @@ export class AgentHost {
       'sessions.retry': async ({ sessionId, switchAgent, startOver }, { portId }) => {
         if (sessions.isBotWork(sessionId)) {
           await sessions.assertUserRetryableBotWork(sessionId)
-          const rearm = await this.bots.rearmForRework(null, sessionId)
-          try {
-            const started = await sessions.retryBotWork(sessionId, portId)
-            if (!started) await rearm?.rollback()
-          } catch (error) {
-            await rearm?.rollback()
-            throw error
-          }
+          await this.userSends.run(sessionId, () => sessions.retryBotWork(sessionId, portId))
           return
         }
         sessions.assertUserWritable(sessionId)
@@ -11605,7 +11649,9 @@ export class AgentHost {
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.resumeInterrupted(sessionId, portId, fromDevice(device))
+        return this.userSends.run(sessionId, () =>
+          sessions.resumeInterrupted(sessionId, portId, fromDevice(device)),
+        )
       },
       'sessions.dismissInterrupted': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
@@ -11722,10 +11768,13 @@ export class AgentHost {
           return worktree
         })
       },
-      'sessions.switchAgent': (params, { portId, device }) => {
+      'sessions.switchAgent': async (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         this.shareSurfaces(params.sessionId, params.content)
-        return sessions.switchAgent(params, portId, fromDevice(device))
+        await this.userSends.run(params.sessionId, () =>
+          sessions.switchAgent(params, portId, fromDevice(device)),
+        )
+        if (sessions.isOwnSession(params.sessionId)) this.noteAgentUsed(params.agentId)
       },
       'sessions.delegateAgents': ({ sessionId }) =>
         sessions.delegateAgents(sessionId, this.agents.statuses(), (agentId, callerId) =>
@@ -11932,13 +11981,8 @@ export class AgentHost {
               }
             : undefined
         sessions.dropUnreadMark(sessionId)
-        return sessions.queue(
-          sessionId,
-          content,
-          portId,
-          fromDevice(device),
-          comments,
-          queueOptions,
+        return this.userSends.run(sessionId, () =>
+          sessions.queue(sessionId, content, portId, fromDevice(device), comments, queueOptions),
         )
       },
       'sessions.runCommand': (params, { portId, device }) => {
@@ -11955,7 +11999,7 @@ export class AgentHost {
       },
       'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.restoreUnqueued(sessionId, itemId)
+        return this.userSends.run(sessionId, () => sessions.restoreUnqueued(sessionId, itemId))
       },
       'sessions.discardUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
@@ -11963,15 +12007,15 @@ export class AgentHost {
       },
       'sessions.steer': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.steer(sessionId, itemId)
+        return this.userSends.run(sessionId, () => sessions.steer(sessionId, itemId))
       },
       'sessions.sendNow': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.sendNow(sessionId, itemId)
+        return this.userSends.run(sessionId, () => sessions.sendNow(sessionId, itemId))
       },
       'sessions.resumeQueue': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.resumeQueue(sessionId)
+        return this.userSends.run(sessionId, () => sessions.resumeQueue(sessionId))
       },
       'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
       'sessions.setConfigOption': ({ sessionId, optionId, value }) => {
@@ -12442,6 +12486,7 @@ export class AgentHost {
         )
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
+      'tasks.checkRoles': (params) => this.tasks.checkRoles(params),
       'tasks.start': ({ from, ...params }) => this.tasks.start(params, from),
       'tasks.review': ({ taskId, roundId, approve, note }) =>
         this.tasks.review(taskId, roundId, approve, note ?? null),

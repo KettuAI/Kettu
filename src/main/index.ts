@@ -1566,6 +1566,7 @@ async function start(): Promise<void> {
         (error: unknown) => (error as Error).message,
       ),
     onFirstStart: (harnesses) => settings.firstStart(harnesses),
+    onAgentUsed: (agentId) => settings.agentUsed(agentId),
     onPluginThemes: () =>
       void themes.refresh({ rescan: true }).catch((error: unknown) => {
         log.error('Could not read the themes plugins bring', error)

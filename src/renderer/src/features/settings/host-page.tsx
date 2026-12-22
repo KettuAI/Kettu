@@ -292,6 +292,10 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                       )}
                       <HostRoutePill host={host} showDual={false} />
                     </span>
+                  ) : host.connection.state === 'offline' && host.connection.disconnected ? (
+                    <SetButton onClick={() => void window.kettu.hosts.reconnect(host.id)}>
+                      {t('hosts.away.reconnect')}
+                    </SetButton>
                   ) : (
                     <Pill>{t('hosts.page.notConnected')}</Pill>
                   )}

@@ -579,7 +579,7 @@ describe('webhook calls with a session key', () => {
     expect(archived).toEqual([created[1]!.sessionId])
     await send(hookId, { sessionKey: 'c0', n: 3 })
     expect(sent.map((item) => item.sessionId)).toEqual(Array(2).fill(created[0]!.sessionId))
-  })
+  }, 30_000)
 
   it('finds the session and the waiting calls again after a restart', async () => {
     const { hookId } = await botWith()

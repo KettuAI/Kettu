@@ -4270,6 +4270,31 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates the roles chosen for one task on tasks.checkRoles and tasks.start (#8623)', () => {
+    const start = {
+      projectPath: '/repo',
+      workflowId: 'reviewed',
+      text: 'Ship feature',
+      agentId: 'codex',
+    }
+    const stepRoles = { plan: 'release:shipper', build: null }
+    expect(posix['tasks.start']({ ...start, stepRoles, rolesChecked: true })).toMatchObject({
+      stepRoles,
+      rolesChecked: true,
+    })
+    expect(posix['tasks.checkRoles']({ workflowId: 'reviewed', stepRoles })).toEqual({
+      workflowId: 'reviewed',
+      stepRoles,
+    })
+    expect(posix['tasks.checkRoles']({ text: 'format: 2' })).toEqual({ text: 'format: 2' })
+    rejects(() => posix['tasks.checkRoles']({}))
+    rejects(() => posix['tasks.checkRoles']({ workflowId: '../x' }))
+    for (const bad of [{ plan: 3 }, { plan: 'a b' }, { ['x'.repeat(65)]: null }, []]) {
+      rejects(() => posix['tasks.checkRoles']({ workflowId: 'reviewed', stepRoles: bad }))
+      rejects(() => posix['tasks.start']({ ...start, stepRoles: bad }))
+    }
+  })
+
   it('validates optional permissionMode on tasks.start and workflows.answerSuggestion (#3312)', () => {
     for (const permissionMode of ['inherit', 'ask', 'accept-edits', 'auto', 'full-access']) {
       expect(

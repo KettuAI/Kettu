@@ -198,6 +198,7 @@ import {
   LISTING_ABOUT_CHARS,
   LISTING_DESCRIPTION_CHARS,
   LISTING_ID,
+  PIN_PATH,
   DRAFT_ABOUT_CHARS,
   parseDraftEdits,
   LICENSE_ID,
@@ -269,6 +270,7 @@ import {
   PICK_REASON_CHARS,
   STEP_ALLOWED_PATH_CHARS,
   STEP_INPUT_CHOICE_CHARS,
+  TOOL_NAME,
   WORKFLOW_FILE_BYTES,
   WORKFLOW_ID_CHARS,
   TASK_NOTE_CHARS,
@@ -1295,6 +1297,32 @@ function stepPicks(value: unknown): Record<string, StepPick> {
   return out
 }
 
+function stepRoles(value: unknown): Record<string, string | null> {
+  const entries = Object.entries(fields(value))
+  if (entries.length > MAX_WORKFLOW_STEPS)
+    throw invalidParams(`stepRoles holds more than ${MAX_WORKFLOW_STEPS}`)
+  return Object.fromEntries(
+    entries.map(([key, role]) => {
+      if (key.length > 64) throw invalidParams('stepRoles names a step id that is too long')
+      if (role !== null && (typeof role !== 'string' || !TOOL_NAME.test(role)))
+        throw invalidParams('stepRoles must hold role references or null')
+      return [key, role]
+    }),
+  )
+}
+
+function checkRoles(value: unknown): HostParams<'tasks.checkRoles'> {
+  const o = fields(value)
+  return {
+    ...(o.workflowId === undefined
+      ? { text: string(o, 'text', WORKFLOW_FILE_BYTES) }
+      : { workflowId: workflowId(o) }),
+    ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(o.stepOverrides === undefined ? {} : { stepOverrides: stepPicks(o.stepOverrides) }),
+    ...(o.stepRoles === undefined ? {} : { stepRoles: stepRoles(o.stepRoles) }),
+  }
+}
+
 function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'inherit' | undefined {
   const value = o.permissionMode
   if (value === undefined) return undefined
@@ -1420,6 +1448,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
   const ignorePlanLimits = optionalFlag(o, 'ignorePlanLimits')
+  const rolesChecked = optionalFlag(o, 'rolesChecked')
   const maxRounds = optionalCircuitCap(o, 'maxRounds', MAX_WORKFLOW_ROUNDS)
   const maxDurationMinutes = optionalCircuitCap(
     o,
@@ -1443,6 +1472,8 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.stepOverrides === undefined ? {} : { stepOverrides: stepPicks(o.stepOverrides) }),
+    ...(o.stepRoles === undefined ? {} : { stepRoles: stepRoles(o.stepRoles) }),
+    ...(rolesChecked === undefined ? {} : { rolesChecked }),
     ...(o.worktree === undefined ? {} : { worktree: taskWorktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
     ...(language === undefined ? {} : { language }),
@@ -2989,6 +3020,13 @@ function listingId(o: Fields): string {
   const id = string(o, 'id', ID_CHARS)
   if (!LISTING_ID.test(id)) throw invalidParams('id is not a listing of the Kettu Marketplace')
   return id
+}
+
+function sourceDraft(params: unknown): { id: string; draft: string } {
+  const o = fields(params)
+  const draft = string(o, 'draft', 64)
+  if (!/^[A-Za-z0-9_-]+$/.test(draft)) throw invalidParams('draft is not a draft id')
+  return { id: listingId(o), draft }
 }
 
 /** Where a skill to add comes from: the catalog, a github.com URL or a folder on the host. */
@@ -4556,11 +4594,32 @@ export function createValidators(platform: Platform): Validators {
       if (commit !== undefined && !/^[0-9a-f]{40}$/.test(commit)) {
         throw invalidParams('commit must be a full commit id')
       }
+      if (o.follow !== undefined && o.follow !== 'release' && o.follow !== 'branch') {
+        throw invalidParams('follow must be release or branch')
+      }
       return {
         url,
+        ...(o.follow !== undefined ? { follow: o.follow } : {}),
         ...(subpath !== undefined ? { subpath } : {}),
         ...(commit !== undefined ? { commit } : {}),
       }
+    },
+    'market.githubAccess': (params) => {
+      const repository = string(fields(params), 'repository', 201)
+      if (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repository)) {
+        throw invalidParams('repository must be owner/repo')
+      }
+      return { repository }
+    },
+    'market.claimListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.createSourceDraft': (params) => ({ id: listingId(fields(params)) }),
+    'market.checkSourceDraft': sourceDraft,
+    'market.dismissSourceDraft': sourceDraft,
+    'market.unpinField': (params) => {
+      const o = fields(params)
+      const path = string(o, 'path', 64)
+      if (!PIN_PATH.test(path)) throw invalidParams('path must name a field of a listing')
+      return { id: listingId(o), path }
     },
     'market.checkZipPublish': (params) => {
       const o = fields(params)
@@ -6022,7 +6081,13 @@ export function createValidators(platform: Platform): Validators {
         if (o.why !== 'merged' && o.why !== 'discarded') {
           throw invalidParams('why must be merged or discarded')
         }
-        return { sessionId: id, op: 'clean' as const, why: o.why }
+        return {
+          sessionId: id,
+          op: 'clean' as const,
+          why: o.why,
+          ...(o.turnEndedAt === undefined ? {} : { turnEndedAt: count(o, 'turnEndedAt') }),
+          ...(o.explain === true ? { explain: true as const } : {}),
+        }
       }
       if (o.op === 'sync') {
         const delivery = parseBotDelivery(o.delivery)
@@ -7073,6 +7138,7 @@ export function createValidators(platform: Platform): Validators {
     'tasks.list': none,
     'tasks.get': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.sessions': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.checkRoles': checkRoles,
     'tasks.start': (params) => taskStart(params, platform),
     'tasks.review': (params) => {
       const o = fields(params)

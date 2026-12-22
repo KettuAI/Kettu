@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
 import { deviceId } from '@shared/remote/device'
-import type { ClientRelayNodes } from '@shared/remote/hosts'
+import type { ClientRelayNodes, HostStatus } from '@shared/remote/hosts'
 import { importKeyPair } from '@shared/remote/noise'
 import type { UtilityHostConfig } from './utility-host'
 
@@ -258,6 +258,60 @@ describe('RemoteHost liveActivity lifecycle', () => {
     expect(
       initAfterReEnable.type === 'remote-host:init' && initAfterReEnable.liveActivity,
     ).toBeUndefined()
+  })
+})
+
+describe('RemoteHost disconnects', () => {
+  interface Internal {
+    enabled: boolean
+    serving: boolean
+    identity: { privateKey: string; plainText: boolean } | null
+    host: { state: string; post(message: MainToRemoteHost): boolean } | null
+    initMessage(): MainToRemoteHost
+  }
+  const id = '0123456789abcdef0123456789abcdef'
+
+  it("passes the owner's disconnect of a device on only while it serves devices", () => {
+    const { host } = createRemoteHost()
+    const internal = host as unknown as Internal
+    const posted: MainToRemoteHost[] = []
+    internal.host = { state: 'ready', post: (message) => posted.push(message) > 0 }
+    expect(host.disconnectDevice(id)).toBe(false)
+    expect(posted).toEqual([])
+    internal.serving = true
+    expect(host.disconnectDevice(id)).toBe(true)
+    expect(posted).toEqual([{ type: 'remote-host:disconnect-device', id }])
+  })
+
+  it('keeps a computer disconnected over a restart of its process', async () => {
+    const { host } = createRemoteHost({ hostsKnown: async () => true })
+    await host.setEnabled(false)
+    await flushChanges(host)
+    const fake = fakeHosts.instances.at(-1)!
+    const known = {
+      id,
+      publicKey: Buffer.alloc(32, 3).toString('base64'),
+      name: 'Studio',
+      platform: 'darwin' as const,
+      version: '0.1.96',
+      addresses: [],
+      deviceName: 'Mac',
+      addedAt: 1,
+      lastOnlineAt: 1,
+      removed: false,
+    }
+    const report = (connection: HostStatus['connection']): void =>
+      fake.emit({ type: 'remote-host:hosts', hosts: [{ ...known, connection }] })
+    const restored = (): unknown => (host as unknown as Internal).initMessage()
+
+    expect(host.disconnectHost(id)).toBe(false)
+    report({ state: 'connecting' })
+    expect(host.disconnectHost(id)).toBe(true)
+    expect(fake.posted).toContainEqual({ type: 'remote-host:disconnect-host', id })
+    report({ state: 'offline', disconnected: true })
+    expect(restored()).toMatchObject({ disconnectedHosts: [id] })
+    report({ state: 'connecting' })
+    expect(restored()).not.toHaveProperty('disconnectedHosts')
   })
 })
 

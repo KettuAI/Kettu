@@ -243,6 +243,13 @@
     }
   },
   "notice": {
+    "worktreeKept": {
+      "title": "工作树已保留",
+      "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
+      "unpushed": "{{path}} 里有既没推送也没合并的提交，Kettu 没有清理它。",
+      "unknown": "Kettu 无法确认 {{path}} 里是否还有未保存的工作，没有清理它。",
+      "turn": "这项工作结束后会话又继续了，Kettu 没有清理 {{path}}。"
+    },
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
@@ -1878,6 +1885,9 @@
     "notFound": "没有这个需求",
     "noStep": "这个需求里没有这一步",
     "cannotStep": "{{agent}} 不能做 工作流 的步骤",
+    "missingRole": "{{role}}（{{steps}}）",
+    "missingRoleStepOn": "{{host}} 上的 {{step}}",
+    "missingRoles": "没有启动，缺少这些角色：{{roles}}。请先添加角色，或修改用到它们的步骤。",
     "notReviewing": "这一步没有在等你审阅",
     "notPerson": "这一步没有在等你回答",
     "notCollab": "这一步当前不支持手动完成推进",
@@ -1943,7 +1953,9 @@
       "check_failed": "没有通过 Kettu 市场的检查。",
       "conflict": "同时有别的改动，再试一次。",
       "script_not_allowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
-      "kind_closed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。"
+      "kind_closed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。",
+      "draftGone": "这个新版本已经不在等了，可能在别的电脑上发布或收起了。",
+      "privateDraft": "这台电脑读不到私有仓库，暂时不能在这里检查和发布它的新版本。"
     },
     "check": {
       "link": "这是一个链接，请换成文件本身，或者删掉它。",
@@ -2034,7 +2046,8 @@
         "nameWide": "名称（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。",
         "description": "一句话简介（{{language}}）超了 {{over}} 个字符，列表里一行放不下。请改短，Kettu 不会截断。",
         "descriptionWide": "一句话简介（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。"
-      }
+      },
+      "versionNotRelease": "这里写的版本是 {{version}}，release 却是 {{tag}}，两边要改成一样。"
     }
   },
   "marketCommunity": {

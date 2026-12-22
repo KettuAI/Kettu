@@ -28,6 +28,7 @@ import {
   validateSettingsPatch,
   withAddedAgent,
   withFirstStart,
+  withUsedAgent,
   withAgentBinary,
   withAgentColor,
   withAgentSharedConfig,
@@ -338,6 +339,11 @@ export class SettingsStore {
   /** The agent host's first start found the programs of these harnesses. */
   firstStart(found: unknown): SettingsFile {
     return this.replace(withFirstStart(this.current, found))
+  }
+
+  /** The user started a session with this agent, or switched one to it. */
+  agentUsed(agentId: unknown): SettingsFile {
+    return this.replace(withUsedAgent(this.current, agentId))
   }
 
   renameAgent(agentId: AgentId, name: string): SettingsFile {

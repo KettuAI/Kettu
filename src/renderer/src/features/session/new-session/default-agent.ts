@@ -1,22 +1,24 @@
+import { startingAgent } from '@shared/agent-availability'
 import type { AgentId } from '@shared/thread'
 import { agentsOn, usableAgents, type AgentsStore } from '@renderer/stores/agents'
 import { cachedHostSettingsStateOf } from '@renderer/stores/host-scope'
 import { canStart, menuAgents } from './start-options'
 
 export interface HostDefaultAgentSetting {
+  /** The chosen default agent, or the last used one, as `startingAgent` gives it. */
   defaultAgent: AgentId | null
   loaded: boolean
   disabled: boolean
 }
 
 /**
- * Resolves the initial agent for a target host using that host's own `general.defaultAgent`.
+ * Resolves the initial agent for a target host using that host's own default agent setting.
  *
  * - When `defaultAgent` is set and startable on `hostId`, picks it.
  * - When `defaultAgent` is set but unavailable on `hostId`, safely falls back to the host's first
  *   startable agent.
- * - When `defaultAgent` is null ("Ask each time"), picks the host's only startable agent if there
- *   is exactly one, otherwise returns null so the user chooses.
+ * - When `defaultAgent` is null ("Ask each time", or nothing used yet), picks the host's only
+ *   startable agent if there is exactly one, otherwise returns null so the user chooses.
  */
 export function resolveHostDefaultAgent(
   hostId: string | null,
@@ -55,7 +57,7 @@ export function readHostDefaultAgent(
   agentsState: Pick<AgentsStore, 'loaded' | 'order' | 'byId' | 'hosts'>,
 ): AgentId | null {
   const { settings, loaded } = cachedHostSettingsStateOf(hostId)
-  const defaultAgent = settings.general.defaultAgent
+  const defaultAgent = startingAgent(settings.general)
   return resolveHostDefaultAgent(hostId, agentsState, {
     defaultAgent,
     loaded,

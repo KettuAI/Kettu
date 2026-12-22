@@ -1542,3 +1542,43 @@
   width: 100%;
   margin-top: 14px;
 }
+
+/* What the listing of a repository follows, and what the account may do with it. */
+.pf-follow {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin-top: 14px;
+}
+.pf-follow > .pf-lbl {
+  margin-bottom: 0;
+}
+.pf-follow p {
+  font-size: var(--ui-size);
+  color: var(--muted);
+}
+.pf-access {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+  font-size: var(--ui-size);
+}
+.pf-access[data-tone='warn'] {
+  background: var(--warning-tint);
+}
+.pf-access > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+.pf-access > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.mx-box > .pf-source__act {
+  margin-top: 12px;
+}

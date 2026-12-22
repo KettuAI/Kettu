@@ -69,6 +69,29 @@ interface Entry {
   file: string
 }
 
+/** The role a reference names, the first when two share a name; the user's roles are listed first. */
+function matchRole<T>(
+  ref: string,
+  roles: readonly T[],
+  identify: (role: T) => { name: string; origin: CommandOrigin },
+): T | undefined {
+  const colon = ref.indexOf(':')
+  const qualifier = colon > 0 ? ref.slice(0, colon) : null
+  const name = colon > 0 ? ref.slice(colon + 1) : ref
+  return roles.find((role) => {
+    const item = identify(role)
+    return item.name === name && (qualifier === null || commandQualifier(item.origin) === qualifier)
+  })
+}
+
+/** The role a reference names among those a computer listed, matched as a session start does. */
+export function findListedRole(ref: string, roles: readonly KettuRole[]): KettuRole | undefined {
+  return matchRole(ref, roles, (role) => ({
+    name: role.ref.slice(role.ref.indexOf(':') + 1),
+    origin: role.origin,
+  }))
+}
+
 export class RolesService {
   constructor(private readonly deps: RolesDeps) {}
 
@@ -537,13 +560,7 @@ export class RolesService {
   /** The role a reference names, the user's first when two share a name. */
   private async lookup(ref: string): Promise<{ entry: Entry; all: Entry[] } | null> {
     const all = await this.entries()
-    const colon = ref.indexOf(':')
-    const qualifier = colon > 0 ? ref.slice(0, colon) : null
-    const name = colon > 0 ? ref.slice(colon + 1) : ref
-    const entry = all.find(
-      (item) =>
-        item.name === name && (qualifier === null || commandQualifier(item.origin) === qualifier),
-    )
+    const entry = matchRole(ref, all, (item) => item)
     return entry ? { entry, all } : null
   }
 

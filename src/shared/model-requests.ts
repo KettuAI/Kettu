@@ -206,7 +206,9 @@ export interface LastRequest {
 }
 
 /** The share of all input that was read from the cache. */
-export function cacheHitShare(tokens: RequestTokens): number | null {
+export function cacheHitShare(
+  tokens: Pick<RequestTokens, 'input' | 'cacheRead' | 'cacheWrite'>,
+): number | null {
   if (tokens.cacheRead === null) return null
   const all = (tokens.input ?? 0) + tokens.cacheRead + (tokens.cacheWrite ?? 0)
   return all > 0 ? tokens.cacheRead / all : null

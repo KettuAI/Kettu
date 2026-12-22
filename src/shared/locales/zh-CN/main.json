@@ -196,7 +196,17 @@
       "tooManyListings": "一个账号能发布的条目有上限，这个账号已经到了。",
       "conflict": "这个条目刚好被同时发布了，请再试一次。",
       "scriptNotAllowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
-      "kindClosed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。"
+      "kindClosed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。",
+      "githubUnavailable": "GitHub 没有回应，过一会儿再试。",
+      "githubApp": "Kettu 的 GitHub App 还读不到这个仓库，先在仓库里装上它。",
+      "githubNotLinked": "要把仓库里的内容发给别人，先把 GitHub 连到你的 Kettu 账号。",
+      "githubPermission": "只有能管理或维护这个仓库的人才能把它发给别人；你仍然可以只发给自己。",
+      "githubRevoked": "Kettu 的 GitHub App 已经读不到这个仓库了，重新授权后才能发新版本。",
+      "githubRef": "这个仓库里没有这个 release、分支或 commit。",
+      "sourceTaken": "仓库的这个目录已经发布成另一个条目了。",
+      "sourceChanged": "这个条目来自另一个仓库目录。从那个目录发布，或者给这个换个名字。",
+      "slugTaken": "你已经有一个同名的条目，没法认领这一个。",
+      "alreadyYours": "这个条目已经是你的了。"
     }
   },
   "agentHost": {
@@ -245,6 +255,7 @@
     "noReverseHost": "这台电脑没能把另一台加为主机",
     "pairHostOnly": "只能在主机电脑上配对新设备",
     "discoveryHostOnly": "只能在主机电脑或已配对的手机、桌面端上批准设备的连接请求",
+    "disconnectHostOnly": "只有主机电脑可以断开设备",
     "resetHostOnly": "只能在主机电脑上重置远程访问",
     "ownRelayHostOnly": "只能在主机电脑上配置自建中继",
     "removeOtherDeviceHostOnly": "已配对的设备只能移除自己；移除其他设备请在主机电脑上操作"

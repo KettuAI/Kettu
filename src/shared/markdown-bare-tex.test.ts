@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { preprocessMarkdown } from '../renderer/src/features/session/markdown/preprocess'
 import { validateDisplayTex } from '../renderer/src/features/session/markdown/tex-validate'
+import { MAX_HIGHLIGHT_CHARS, MAX_HIGHLIGHT_LINES } from './code-highlight-limit'
+import { fenceBareJson } from './markdown-bare-json'
 import { fenceBareMath, fenceBareMathIncremental, isBareMathParagraph } from './markdown-bare-tex'
 
 describe('bare TeX block formula detection (positive cases)', () => {
@@ -308,5 +310,64 @@ describe('streaming safety, fail-closed validation, and pipeline integration', (
       throw new Error('boom')
     }
     expect(fenceBareMath(input, false, throwingValidator)).toBe(input)
+  })
+})
+
+describe('bare JSON replies', () => {
+  const block = (json: string): string => `\`\`\`json\n${json}\n\`\`\``
+
+  it('fences an object or an array over several lines, exactly as it was sent', () => {
+    const cases = [
+      '{\n  "ok": true\n}',
+      '[\n  {\n    "refs": [["a", 1]]\n  }\n]',
+      // Numbers past what a double holds, a trailing zero, key order, a repeated key and escapes.
+      '{\n  "z": 12345678901234567890,\n  "a": 1.50,\n  "a": 1e2,\n  "u": "\\u4e2d"\n}',
+      '{\n  "md": "*a* _b_ ~~c~~ <tag> a|b [d](https://example.com) $x$ ```js"\n}',
+      '{\r\n  "ok": true\r\n}',
+      '{"a": 1,\n"b": 2}',
+    ]
+    for (const json of cases) expect(fenceBareJson(json)).toBe(block(json))
+    expect(fenceBareJson('\n \n  [\n    1\n  ]\n\n')).toBe(block('  [\n    1\n  ]'))
+  })
+
+  it('leaves the fenced JSON alone in the other steps', () => {
+    const fenced = fenceBareJson(
+      '{\n  "a": "<svg></svg>",\n  "b": "\\\\[ x \\\\]",\n  "c": "| $a|b$ | \\\\frac{a}{b} |"\n}',
+    )!
+    expect(preprocessMarkdown(fenced, false, undefined, false, validateDisplayTex).output).toBe(
+      fenced,
+    )
+  })
+
+  it('leaves everything else as it is', () => {
+    const cases = [
+      '',
+      'Plain text',
+      '[1]',
+      '{"ok": true}',
+      '\n{"ok": true}\n',
+      '"one\ntwo"',
+      '12\n',
+      'null\n',
+      'Here it is:\n{\n  "ok": true\n}',
+      '{\n  "ok": true\n}\nDone.',
+      '{\n  "ok": true,\n}',
+      '{\n  // note\n  "ok": true\n}',
+      '{\n  "ok": true\n',
+      '{"a": 1}\n{"a": 2}',
+      '```json\n{\n  "ok": true\n}\n```',
+      '[link]\n[other]',
+    ]
+    for (const text of cases) expect(fenceBareJson(text), text).toBeNull()
+  })
+
+  it('stops at the limit past which a code block is not highlighted', () => {
+    const lines = (count: number): string => `[\n${'1,\n'.repeat(count - 3)}1\n]`
+    expect(fenceBareJson(lines(MAX_HIGHLIGHT_LINES))).not.toBeNull()
+    expect(fenceBareJson(lines(MAX_HIGHLIGHT_LINES + 1))).toBeNull()
+    const chars = (count: number): string => `[\n"${'a'.repeat(count - 6)}"\n]`
+    expect(chars(MAX_HIGHLIGHT_CHARS)).toHaveLength(MAX_HIGHLIGHT_CHARS)
+    expect(fenceBareJson(chars(MAX_HIGHLIGHT_CHARS))).not.toBeNull()
+    expect(fenceBareJson(chars(MAX_HIGHLIGHT_CHARS + 1))).toBeNull()
   })
 })

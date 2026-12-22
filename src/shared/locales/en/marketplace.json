@@ -4768,7 +4768,8 @@
       "auto": "Read when a task needs it"
     },
     "toast": {
-      "sent": "{{name}} is on its way. Its card in the session shows how it went."
+      "sent": "{{name}} is on its way. Its card in the session shows how it went.",
+      "textKept": "{{name}} is published, but your changes to its text aren’t on it yet: {{reason}}"
     },
     "bar": {
       "first": "First publish",
@@ -4819,7 +4820,9 @@
       "auto": "Generated",
       "repositoryFile": "Repository · {{file}}",
       "repositoryInfo": "GitHub · repository info",
-      "release": "GitHub · release {{tag}}"
+      "release": "GitHub · release {{tag}}",
+      "pinned": "Edited in Kettu, no longer follows the repository",
+      "unpin": "Follow the repository again"
     },
     "readme": {
       "notAdopted": "Written from the files; not adopted yet",
@@ -4856,7 +4859,15 @@
       "textKept": "Kept as you edited it on the Marketplace; the package's text does not replace it",
       "reviewRow": "Review",
       "reviewPrivate": "Only you can see it, so it needs no review",
-      "reviewPublic": "Goes live once the automatic checks pass"
+      "reviewPublic": "Goes live once the automatic checks pass",
+      "sourceRow": "Source",
+      "sourceRelease": "GitHub release {{tag}} · {{commit}}",
+      "sourceCommit": "GitHub commit {{commit}}",
+      "permissionsRow": "Permissions",
+      "permissionsSame": "No change",
+      "permissionsAdded": "added {{list}}",
+      "permissionsRemoved": "removed {{list}}",
+      "textFollows": "Follows the repository, except what you edited in Kettu"
     },
     "panel": {
       "title": "Publish {{name}}",
@@ -4981,6 +4992,43 @@
         "goToBot": "Change in Bot settings",
         "changeInBot": "A Bot's avatar is changed in its settings, from its avatar picker."
       }
+    }
+  },
+  "githubSource": {
+    "title": "Source",
+    "install": "Install the GitHub App",
+    "connect": "Connect GitHub",
+    "onlyYou": "Publish for only you",
+    "openListing": "Open that listing",
+    "claim": "Claim it",
+    "claimed": "{{name}} is yours now, with its installs",
+    "reauthorize": "Authorize again",
+    "revokedTitle": "GitHub authorization revoked.",
+    "revokedText": "Published versions stay up, but no new versions come from the repository.",
+    "upToDate": "{{name}} is already at the branch’s newest commit",
+    "update": "Update from GitHub",
+    "waiting": "Waiting for you",
+    "fromRelease": "New release",
+    "fromBranch": "Update from GitHub",
+    "dismiss": "Not this one",
+    "privateDraft": "a private repository can’t be checked on this computer yet",
+    "privateRepository": "A private repository",
+    "follows": {
+      "release": "Follows releases: each one waits here for you to publish",
+      "branch": "Follows a branch: update when you want a new version"
+    },
+    "follow": {
+      "label": "New versions",
+      "release": "Follow releases",
+      "branch": "Follow the branch",
+      "releaseLine": "Each new release gets a version ready for you to publish. This one is {{tag}}.",
+      "branchLine": "New commits do nothing by themselves; Update from GitHub gets a version ready."
+    },
+    "access": {
+      "ok": "You can publish this repository to everyone.",
+      "install": "Kettu’s GitHub App can’t read this repository yet. Install it there, then fetch again.",
+      "connect": "Connect GitHub to your Kettu account to publish it to others. Without it, you can publish it for only you.",
+      "only-you": "You don’t administer or maintain this repository, so you can publish it for only you."
     }
   }
 }

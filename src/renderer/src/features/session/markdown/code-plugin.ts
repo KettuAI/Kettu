@@ -13,6 +13,7 @@ import {
   type ThemeRegistrationAny,
 } from 'shiki'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import { tooLargeForHighlight } from '@shared/code-highlight-limit'
 import { normalizeCodeLanguage } from '@shared/code-language'
 import type {
   CodeHighlighterPlugin,
@@ -27,7 +28,6 @@ import {
   shouldOffloadToWorker,
   SYNC_HIGHLIGHT_BUDGET_MS,
   themeName,
-  tooLargeForHighlight,
   type CodeHighlightJob,
   type CodeHighlightJobResult,
 } from './code-highlight-shared'

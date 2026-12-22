@@ -1,10 +1,12 @@
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type Ref,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
 import {
@@ -168,6 +170,11 @@ function EffortArcIcon({ level }: { level: string }) {
   )
 }
 
+export interface WorkflowBlueprintHandle {
+  /** Brings a step into view and opens its settings. */
+  showStep(stepId: string): void
+}
+
 /**
  * P1 精工竖版执行蓝图 + H1 墨黑细虚线人工拍板节点 + 复杂流程三层弹性：
  * 1. 每张 Agent 节点双段设计（上半区步骤语义，下半区执行槽直显 Harness · Agent · Model · 思考弧盘 · Pin/跨机标）；
@@ -176,6 +183,7 @@ function EffortArcIcon({ level }: { level: string }) {
  * 4. 顶栏支持一键切换 `[DAG | 清单]` 核对视图与 `⤢ Expand` 全屏大图审配弹窗。
  */
 export function WorkflowBlueprint({
+  ref,
   workflow,
   workflowId,
   workflowLabel,
@@ -185,6 +193,7 @@ export function WorkflowBlueprint({
   workflowPins,
   draftPins,
 }: {
+  ref?: Ref<WorkflowBlueprintHandle>
   workflow: Workflow
   workflowId: string | null
   workflowLabel: string
@@ -300,6 +309,24 @@ export function WorkflowBlueprint({
   )
   const isComplex = workflow.steps.length >= 6 || maxParallel >= 3 || layout.height > 460
 
+  const root = useRef<HTMLDivElement>(null)
+  useImperativeHandle(
+    ref,
+    () => ({
+      showStep: (stepId) => {
+        // A step of a large flow may be outside the canvas, while the list has a row for each.
+        if (isComplex) setViewMode('list')
+        requestAnimationFrame(() => {
+          root.current
+            ?.querySelector(`[data-step-id="${CSS.escape(stepId)}"]`)
+            ?.scrollIntoView({ block: 'nearest' })
+          setSelectedStepId(stepId)
+        })
+      },
+    }),
+    [isComplex, setSelectedStepId],
+  )
+
   // 按行分组步骤，供「执行核对清单 List 视图」展示清晰并行组。
   const groupedRows = useMemo(() => {
     const byRow = new Map<number, WorkflowStep[]>()
@@ -406,6 +433,7 @@ export function WorkflowBlueprint({
   return (
     <>
       <div
+        ref={root}
         className={cn(
           'kettu-wf-blueprint mt-3.5 flex w-full flex-col rounded-2xl',
           isComplex && 'kettu-wf-blueprint--wide',
@@ -777,6 +805,7 @@ export function WorkflowBlueprint({
                         <button
                           type="button"
                           data-step-row=""
+                          data-step-id={step.id}
                           className="grid min-h-9 w-full grid-cols-[24px_minmax(130px,1.1fr)_minmax(160px,1.5fr)_auto] items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-left"
                         />
                       }
@@ -1268,6 +1297,7 @@ function DagViewport({
           const nodeCard = (
             <button
               type="button"
+              data-step-id={step.id}
               onMouseEnter={() => onHoverStep(step.id)}
               onMouseLeave={() => onHoverStep(null)}
               onClick={inlinePopover ? undefined : () => onSelectStep(selected ? null : step.id)}

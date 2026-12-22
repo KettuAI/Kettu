@@ -335,7 +335,8 @@
     },
     "lastRequest": {
       "title": "上次请求",
-      "running": "进行中"
+      "running": "进行中",
+      "cacheHit": "上次请求缓存命中 {{percent}}"
     },
     "everyRequest": "每次请求",
     "mcp": {

@@ -232,6 +232,11 @@ export function botDeliveryPr(delivery: BotDelivery | null | undefined): number 
   return delivery?.steps.find((step) => step.kind === 'pr')?.pr ?? null
 }
 
+/** Whether a delivery is behind the work: its change was thrown away, or merged and cleaned up. */
+export function botDeliveryOver(delivery: BotDelivery): boolean {
+  return delivery.cleanedAt !== undefined || delivery.choice === 'discard'
+}
+
 /** Whether a delivery's change is merged, by its `merge` step. */
 export function botDeliveryMerged(delivery: BotDelivery | null | undefined): boolean {
   return delivery?.steps.some((step) => step.kind === 'merge' && step.state === 'done') === true

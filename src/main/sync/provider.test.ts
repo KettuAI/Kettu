@@ -225,6 +225,11 @@ describe('sync provider whitelist & sanitization', () => {
     // 严禁泄漏本机字段与随机添加 Agent ID
     expect(portable['updates.channel']).toBeUndefined()
     expect(portable['general.defaultAgent']).toBeUndefined()
+    expect(
+      extractPortableSettings({
+        general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: 'codex' },
+      }),
+    ).toEqual({ 'general.defaultAgent': null, 'general.defaultAgentUnset': 'last' })
     expect(portable['general.lightModel']).toBeUndefined()
     expect(portable['general.openAtLogin']).toBeUndefined()
     expect(portable['general.agentPasswords']).toBeUndefined()

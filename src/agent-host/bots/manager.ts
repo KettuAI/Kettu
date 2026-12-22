@@ -237,6 +237,7 @@ import {
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import {
   botDeliveryMerged,
+  botDeliveryOver,
   botDeliveryStuck,
   botDeliveryWaits,
   hasPendingBotDelivery,
@@ -979,6 +980,7 @@ export interface BotSessionBridge {
   removeBotWorktree?(
     sessionId: string,
     why: 'merged' | 'discarded',
+    options?: { stillWanted?: () => boolean; workEndedAt?: number; explain?: boolean },
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   /** Appends an @Bot handoff row inside a regular session or Bot main chat. */
   addHandoffEntry(
@@ -15400,6 +15402,8 @@ export class BotManager {
     await this.persistRequests()
     if (hadChildOutcomes) await this.persistHandoffs()
     if (request.worktree && !request.delivery) {
+      // The turn just stopped ended later than the last one seen from that computer.
+      if (request.targetHostId !== null) this.lastWorkTurnEndedAt.delete(request.id)
       void this.cleanUpUndelivered(request, 'request-cancelled')
     }
     if (bot) {
@@ -15772,7 +15776,7 @@ export class BotManager {
   /** 将任务原地重新武装为运行中状态，并返回用于发送失败时恢复的完整快照。 */
   private applyReworkRearm(
     request: BotRequest,
-    options: { clearArchived: boolean },
+    options: { clearArchived: boolean; byUser?: boolean },
   ): BotRequestReworkSnapshot {
     const token = Symbol('bot-rework-rearm')
     const hadFolderReported = this.folderReported.delete(request.id)
@@ -15851,6 +15855,8 @@ export class BotManager {
         delete nextDelivery.stoppedAt
       }
       request.delivery = nextDelivery
+      // The user goes on after the change was merged or thrown away: what comes is a new one.
+      if (options.byUser && botDeliveryOver(nextDelivery)) delete request.delivery
     }
     request.updatedAt = rearmedUpdatedAt
     snapshot.rearmedUpdatedAt = rearmedUpdatedAt
@@ -15938,6 +15944,7 @@ export class BotManager {
   async rearmForRework(
     targetHostId: string | null,
     sessionId: string,
+    options: { byUser?: boolean } = {},
   ): Promise<BotReworkRearmHandle | null> {
     await this.load()
     if (this.disposed) return null
@@ -15954,7 +15961,10 @@ export class BotManager {
       return null
     }
 
-    const snapshot = this.applyReworkRearm(request, { clearArchived: true })
+    const snapshot = this.applyReworkRearm(request, {
+      clearArchived: true,
+      ...(options.byUser ? { byUser: true } : {}),
+    })
     if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
     await this.persistRequests()
     if (request.delivery !== snapshot.delivery) {
@@ -16240,7 +16250,7 @@ export class BotManager {
   }
 
   /**
-   * 一站式停止并彻底清理 Bot 任务：撤销挂起审批、停止残余工作会话、强制清理未交付的临时工作树与分支，
+   * 一站式停止并彻底清理 Bot 任务：撤销挂起审批、停止残余工作会话、清理未交付且没有未保存工作的临时工作树与分支，
    * 并将其移出当前任务清单；已完成且非待决策的交付只移出清单，不误删已合并改动。
    */
   async cleanupRequests(requestIds: readonly string[]): Promise<{ requests: BotRequest[] }> {
@@ -16324,15 +16334,17 @@ export class BotManager {
           }
         }
 
-        // 强制清理未合并/未交付的临时工作树与临时分支，避免烂尾 worktree 残留占盘。
+        // 清理未交付的临时工作树与临时分支，避免残留占盘；仍有未提交改动或未推送提交的保留并在会话里说明。
         const shouldDiscardWorktree =
           this.requestHasWorktree(req) &&
           (!req.delivery ||
             (!botDeliveryMerged(req.delivery) && req.delivery.cleanedAt === undefined))
         let wtResult: 'removed' | 'gone' | 'kept' | 'merged_kept' = 'gone'
         if (shouldDiscardWorktree) {
-          wtResult = await this.removeWorkWorktree(req, 'discarded').catch((error) =>
-            isMissingWorktreeOrRepoError(error) ? ('gone' as const) : ('kept' as const),
+          if (wasActive) this.lastWorkTurnEndedAt.delete(req.id)
+          wtResult = await this.removeWorkWorktree(req, 'merged', { explain: true }).catch(
+            (error) =>
+              isMissingWorktreeOrRepoError(error) ? ('gone' as const) : ('kept' as const),
           )
         }
         if (req.delivery && botDeliveryWaits(req.delivery) && req.delivery.choice !== 'discard') {
@@ -19259,6 +19271,7 @@ export class BotManager {
         }
       }
       if (!request) return
+      await this.noteRemoteResume(request, event)
       // Read a newer delivery first, so the turn that reported it ends with its card.
       if (
         typeof event.deliveryAt === 'number' &&
@@ -19271,6 +19284,28 @@ export class BotManager {
       } else {
         await this.applySessionState(request, event)
       }
+    }
+  }
+
+  /**
+   * The user sent the work session on over there, which only that computer sees: ended work starts
+   * again here too, so the turn that follows is reported and nothing cleans up under it.
+   */
+  private async noteRemoteResume(
+    request: BotRequest,
+    event: Extract<BotRemoteEvent, { kind: 'session_update' }>,
+  ): Promise<void> {
+    const { resumedAt, lastTurnEndedAt } = event
+    if (resumedAt === undefined || resumedAt <= (request.remoteResumedAt ?? 0)) return
+    request.remoteResumedAt = resumedAt
+    if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
+      await this.persistRequests()
+      return
+    }
+    await this.rearmForRework(request.targetHostId, event.sessionId, { byUser: true })
+    // Its turn may have ended before this computer heard of it.
+    if (typeof lastTurnEndedAt === 'number' && lastTurnEndedAt >= resumedAt) {
+      this.pendingRework.delete(request.id)
     }
   }
 
@@ -20998,6 +21033,9 @@ export class BotManager {
         update.workPending !== true
       ) {
         // Retry undelivered worktree cleanup if an earlier attempt was skipped while held (running).
+        if (request.targetHostId !== null && update.lastTurnEndedAt != null) {
+          this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+        }
         void this.cleanUpUndelivered(
           request,
           request.status === 'failed' ? 'request-failed' : 'session-cancelled',
@@ -21713,17 +21751,31 @@ export class BotManager {
   private async removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
+    /** `explain`: the work is over, so its session says why a worktree stays. */
+    options: { explain?: boolean } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     if (!request.sessionId) return 'gone'
+    const { status, endedAt } = request
+    // Follow-ups to delivered work may merge it, so only work that stopped short is tied to its turn.
+    const stoppedShort = status === 'failed' || status === 'cancelled'
     if (request.targetHostId === null) {
-      return (await this.deps.sessions.removeBotWorktree?.(request.sessionId, why)) ?? 'kept'
+      return (
+        (await this.deps.sessions.removeBotWorktree?.(request.sessionId, why, {
+          stillWanted: () => this.requests.get(request.id) === request && request.status === status,
+          ...(stoppedShort && endedAt !== null ? { workEndedAt: endedAt } : {}),
+          ...(options.explain ? { explain: true } : {}),
+        })) ?? 'kept'
+      )
     }
+    const turnEndedAt = this.lastWorkTurnEndedAt.get(request.id)
     const answer = await this.callRemote({
       kind: 'work_delivery',
       hostId: request.targetHostId,
       sessionId: request.sessionId,
       op: 'clean',
       why,
+      ...(why === 'merged' && turnEndedAt !== undefined ? { turnEndedAt } : {}),
+      ...(options.explain ? { explain: true as const } : {}),
     })
     if (!answer.ok) {
       if (
@@ -22118,15 +22170,16 @@ export class BotManager {
     }
     this.deliveryCleaning.add(request.id)
     let cleaned = false
+    const { status } = request
     try {
-      const result = await this.removeWorkWorktree(request, 'merged')
+      const result = await this.removeWorkWorktree(request, 'merged', { explain: true })
       if (result === 'removed') {
         this.deps.log(
           'info',
           `Cleaned up undelivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason})`,
         )
       }
-      if (result === 'removed' || result === 'gone') {
+      if ((result === 'removed' || result === 'gone') && request.status === status) {
         cleaned = true
         this.cleanedUndeliveredWorktrees.add(request.id)
       }

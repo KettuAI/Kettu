@@ -1284,3 +1284,82 @@ describe('marketCallOf', () => {
     expect(anonSent).toHaveLength(6)
   })
 })
+
+describe('publishing from GitHub', () => {
+  const manifest = { slug: 'x', version: '1.0.0' } as PublishManifest
+  const source = { repository: 'ada/kit', ref: 'a'.repeat(40) }
+
+  it('takes only a full commit of a repository on GitHub', () => {
+    const call = (change: object) =>
+      marketCallOf({ kind: 'publish-github', manifest, source: { ...source, ...change } })
+    expect(call({ folder: 'skills/a', follow: 'release', branch: 'main' })).not.toBeNull()
+    expect(call({ repository: 'https://github.com/ada/kit/releases/tag/v1' })).not.toBeNull()
+    for (const bad of [
+      { ref: 'main' },
+      { repository: 'https://evil.example/ada/kit' },
+      { repository: 'ada' },
+      { follow: 'tags' },
+      { folder: 3 },
+    ]) {
+      expect(call(bad), JSON.stringify(bad)).toBeNull()
+    }
+    expect(marketCallOf({ kind: 'github-access', repository: '../../x/y' })).toBeNull()
+  })
+
+  it('says what stands in the way, asking with a version that can never go out', async () => {
+    const install = 'https://github.com/apps/kettu/installations/new'
+    for (const [status, body, state] of [
+      [503, { error: 'github_unavailable' }, { state: 'unsupported' }],
+      [404, {}, { state: 'unsupported' }],
+      [502, { error: 'github_unavailable' }, { state: 'unknown' }],
+      [409, { error: 'no_publisher' }, { state: 'unknown' }],
+      [422, { error: 'check_failed' }, { state: 'ok' }],
+      [403, { error: 'github_not_linked' }, { state: 'connect' }],
+      [403, { error: 'github_permission', role: 'read' }, { state: 'only-you' }],
+      [
+        409,
+        { error: 'github_app_not_installed', installUrl: install },
+        { state: 'install', installUrl: install },
+      ],
+      [
+        409,
+        { error: 'github_app_not_installed', installUrl: 'https://evil.example/apps/kettu' },
+        { state: 'install' },
+      ],
+    ] as const) {
+      const { fetch, sent } = fake(() => json(status, body))
+      expect(await api(fetch).githubAccess('ada/kit')).toEqual(state)
+      expect(JSON.parse(sent[0]!.init.body as string)).toEqual({
+        manifest: {},
+        source: { repository: 'ada/kit', ref: 'HEAD' },
+      })
+    }
+    const signedOut = fake(() => json(401, { error: 'unauthorized' }))
+    await expect(api(signedOut.fetch).githubAccess('ada/kit')).rejects.toThrow(MarketUnauthorized)
+  })
+
+  it('reads what a listing follows, its pins and the versions waiting', async () => {
+    const listing = {
+      ...LISTING,
+      source: {
+        url: 'https://github.com/ada/kit',
+        repository: 'https://github.com/ada/kit',
+        follow: 'release',
+        authorization: 'revoked',
+      },
+      pins: ['name', 7],
+      drafts: [
+        { id: 'd1', reason: 'release', tag: 'v2', commit: 'nope', createdAt: '2026-12-01' },
+        { id: '../x', reason: 'release' },
+      ],
+    }
+    const { fetch } = fake(() => json(200, { listing }))
+    expect(await api(fetch).claim(LISTING.id)).toMatchObject({
+      source: { follow: 'release', authorization: 'revoked' },
+      pins: ['name'],
+      drafts: [{ id: 'd1', reason: 'release', tag: 'v2', createdAt: '2026-12-01' }],
+    })
+    await expect(api(fetch).unpin(LISTING.id, 'visibility')).rejects.toThrow('Not a field')
+    await expect(api(fetch).dismissDraft(LISTING.id, '../x')).rejects.toThrow('Not a draft')
+  })
+})

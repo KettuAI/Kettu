@@ -638,6 +638,8 @@ export type HostToMain =
   // The harnesses whose user program the host's first start found, in the order to add them: the
   // settings' owner adds their default agents and records the first start as done.
   | { type: 'host:first-start'; harnesses: HarnessId[] }
+  // The user started a session with this agent, or switched one to it.
+  | { type: 'host:agent-used'; agentId: AgentId }
   | { type: 'host:agent-processes'; processes: AgentProcess[] }
   | { type: 'host:projects'; paths: string[] }
   /** An artifact was made, changed, deleted or restored. */
@@ -1108,6 +1110,8 @@ export type MainToRemoteHost =
        * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
        */
       reverseHosts?: boolean
+      /** The hosts the user disconnected, which stay so when the process restarts. */
+      disconnectedHosts?: string[]
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
       /** 启用桌面窗口直连事件 MessagePort（高频事件直接从 remote-host 发往窗口，不再经主进程中转）。 */
@@ -1174,6 +1178,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:add-device'; device: NewDevice; via?: Exclude<PairedVia, 'account'> }
   // Forgets the device and closes its sessions at once.
   | { type: 'remote-host:remove-device'; id: string }
+  /** Ends a device's connections; it stays paired and may connect again a little later. */
+  | { type: 'remote-host:disconnect-device'; id: string }
   // The direct connections' settings changed.
   | { type: 'remote-host:direct'; direct: DirectSettings }
   // Remote access turned on while the host runs for other hosts, with what `remote-host:init`
@@ -1277,6 +1283,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:host-relay-route'; id: string; route: HostRelayRoute }
   // Forgets a host here; nothing changes on it.
   | { type: 'remote-host:remove-host'; id: string }
+  /** Disconnects from a host until the user reconnects it, without forgetting it. */
+  | { type: 'remote-host:disconnect-host'; id: string }
   // An action of the page of a host added over SSH, run there over SSH; answered by
   // remote-host:ssh-managed under the same id.
   | { type: 'remote-host:manage-ssh'; requestId: number; id: string; action: SshManageAction }

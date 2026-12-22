@@ -1870,6 +1870,11 @@ span[data-slot='spinner'] {
   > .markdown-chunk[data-chunk-contain] {
   content-visibility: visible;
 }
+/* A reply shown as JSON takes its block's real height at once: Streamdown's estimate until the first
+   paint would change the height a second time. */
+.markdown[data-bare-json] [data-streamdown='code-block'] {
+  content-visibility: visible !important;
+}
 
 /* Thoughts, progress notes and summaries: the same structure, quieter. */
 .markdown-muted {

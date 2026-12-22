@@ -305,6 +305,8 @@ export interface RemoteServerOptions {
   helloTimeoutMs?: number
   /** When a quiet device is pinged and given up, HOST_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
+  /** How long a device the owner disconnected is turned away; 30 s when absent. */
+  disconnectHoldMs?: number
   /** How long a session waits for its device to resume it, RESUME_MS unless a test shortens it. */
   resumeMs?: number
   /** The same for a device in the background, BACKGROUND_RESUME_MS unless a test changes it. */
@@ -334,6 +336,12 @@ const PROBE_MS = 60_000
 
 /** A ping not answered in this long is given up for timing; the keepalive judges the connection. */
 const PROBE_TIMEOUT_MS = 15_000
+
+/**
+ * How long a device the owner disconnected is turned away. An open app tries again after a second,
+ * which would look as if nothing had happened.
+ */
+const DISCONNECT_HOLD_MS = 30_000
 
 /** Bytes a connection carried, which its session adds up over the connections it moves across. */
 interface ByteCounts {
@@ -399,6 +407,8 @@ export class RemoteServer {
   private readonly tokens = new Map<string, DeviceSession>()
   /** Most recent `sessions.show` ids per device, retained across backgrounding and disconnects. */
   private readonly focusedByDevice = new Map<string, string[]>()
+  /** Until when each device the owner disconnected is turned away. */
+  private readonly held = new Map<string, number>()
   private refusedCount = 0
   private refusedTimer: ReturnType<typeof setTimeout> | null = null
   private refusedUnreported = false
@@ -596,6 +606,7 @@ export class RemoteServer {
     const before = key.length === 32 ? this.options.devices.withKey(key) : null
     const added = await this.options.devices.add(device)
     if (added) {
+      this.held.delete(added.id)
       this.options.activity.record(
         added.id,
         via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
@@ -609,21 +620,51 @@ export class RemoteServer {
     return added
   }
 
+  /** Tells a device why and ends all it has open here: sessions, standbys and data lanes. */
+  private closeDevice(id: string, reason: ClosingReason): Promise<void>[] {
+    return [
+      ...[...this.connections]
+        .filter((connection) => connection.device?.id === id)
+        .map((connection) => connection.close(reason)),
+      ...[...this.sessions]
+        .filter((session) => session.device.id === id)
+        .map((session) => session.close(reason)),
+      ...[...this.dataLanes]
+        .filter((lane) => lane.device.id === id)
+        .map((lane) => lane.close(reason)),
+    ]
+  }
+
+  /**
+   * Ends all of a device's connections and turns it away for a moment. It stays paired, so it
+   * connects again after that. False when no such device is paired.
+   */
+  async disconnectDevice(id: string): Promise<boolean> {
+    if (!this.options.devices.get(id)) return false
+    this.held.set(id, this.now() + (this.options.disconnectHoldMs ?? DISCONNECT_HOLD_MS))
+    // Clients of every version take this reason as a host to try again.
+    const closing = this.closeDevice(id, 'unavailable')
+    // The owner sees it gone now, not once a slow connection took the closing message.
+    this.options.changed()
+    await Promise.all(closing)
+    return true
+  }
+
+  /** Whether the owner disconnected the device a moment ago. */
+  holds(id: string): boolean {
+    const until = this.held.get(id)
+    if (until === undefined) return false
+    if (this.now() < until) return true
+    this.held.delete(id)
+    return false
+  }
+
   /** Forgets a device and ends its sessions at once. */
   async removeDevice(id: string, by: 'owner' | 'unseen' | 'reset' = 'owner'): Promise<boolean> {
     // The store forgets the device before its write, so a handshake meanwhile finds it removed.
     const removing = this.options.devices.remove(id)
-    const closing = [
-      ...[...this.connections]
-        .filter((connection) => connection.device?.id === id)
-        .map((connection) => connection.close('removed')),
-      ...[...this.sessions]
-        .filter((session) => session.device.id === id)
-        .map((session) => session.close('removed')),
-      ...[...this.dataLanes]
-        .filter((lane) => lane.device.id === id)
-        .map((lane) => lane.close('removed')),
-    ]
+    this.held.delete(id)
+    const closing = this.closeDevice(id, 'removed')
     const removed = await removing
     await Promise.all(closing)
     if (removed) {
@@ -1256,6 +1297,7 @@ class DeviceConnection {
       this.server.options.log('info', `Told device ${known?.id} that it was removed`)
       return this.close('removed')
     }
+    if (!joining && this.server.holds(device.id)) return this.close('unavailable')
     this.device = device
     if (!joining) {
       this.server.options.devices.noteAccount(device.id, account)
