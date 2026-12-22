@@ -1778,6 +1778,13 @@
     "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
     "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
   },
+  "continueTurn": {
+    "continue": "继续",
+    "now": "立即继续",
+    "planned": "将在 {{time}} 自动继续",
+    "nowPlanned": "立即继续 · 将在 {{time}} 自动继续",
+    "message": "继续"
+  },
   "protocolConversion": {
     "useAnotherProvider": "换一个 API"
   },

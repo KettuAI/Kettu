@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { continueResends, stoppedTurn, type StoppedTurnInput } from './continue-turn'
 import {
   applyPatchInPlace,
   applyPatches,
@@ -1699,6 +1700,70 @@ describe('retryableTurn', () => {
       session: { ...singleCardState.session, origin: 'subagent' },
     }
     expect(failedTurnRetryContent({ state: subagentState, older: null }, 'e:32')).toBeNull()
+  })
+})
+
+describe('a turn that stopped early (#9357)', () => {
+  const input = (overrides: Partial<StoppedTurnInput> = {}): StoppedTurnInput => ({
+    status: 'ready',
+    origin: 'user',
+    lastTurn: { reason: 'cancelled', endedAt: 5 },
+    ...overrides,
+  })
+
+  it('is one that was stopped, failed, hit a limit or was cut by a restart', () => {
+    expect(stoppedTurn(input())?.reason).toBe('cancelled')
+    expect(stoppedTurn(input({ lastTurn: { reason: 'failed', endedAt: 5 } }))?.reason).toBe(
+      'failed',
+    )
+    expect(stoppedTurn(input({ lastTurn: { reason: 'limit', endedAt: 5 } }))).toEqual({
+      key: 'limit:5',
+      reason: 'limit',
+      continuesAt: null,
+    })
+    expect(
+      stoppedTurn(input({ lastTurn: null, interrupted: { at: 7, reason: 'update' } }))?.reason,
+    ).toBe('interrupted')
+  })
+
+  it('is none that ended normally, still runs or waits for the user', () => {
+    expect(stoppedTurn(input({ lastTurn: { reason: 'end_turn', endedAt: 5 } }))).toBeNull()
+    expect(stoppedTurn(input({ lastTurn: undefined }))).toBeNull()
+    for (const status of ['running', 'awaiting_permission', 'starting'] as const) {
+      expect(stoppedTurn(input({ status }))).toBeNull()
+    }
+  })
+
+  it('leaves the button to Send once the composer holds a message', () => {
+    expect(stoppedTurn(input({ holdsMessage: true }))).toBeNull()
+  })
+
+  it('names the planned time, unless another agent takes over', () => {
+    const lastTurn = { reason: 'limit', endedAt: 5, continuesAt: 900 } as const
+    expect(stoppedTurn(input({ lastTurn }))?.continuesAt).toBe(900)
+    expect(stoppedTurn(input({ lastTurn, hasPendingSwitch: true }))?.continuesAt).toBeNull()
+  })
+
+  it('needs a session that takes a message', () => {
+    expect(stoppedTurn(input({ origin: 'subagent' }))).toBeNull()
+    expect(stoppedTurn(input({ heldOutside: true }))).toBeNull()
+    expect(stoppedTurn(input({ mustSwitch: true }))).toBeNull()
+    expect(stoppedTurn(input({ mustSwitch: true, hasPendingSwitch: true }))).not.toBeNull()
+    expect(stoppedTurn(input({ status: 'auth_required' }))).toBeNull()
+    expect(stoppedTurn(input({ status: 'auth_required', hasPendingSwitch: true }))).not.toBeNull()
+  })
+
+  it('sends the message again only when the failed turn left no work', () => {
+    const failed: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:9',
+      severity: 'error',
+      title: 'The turn failed',
+      cause: 'turn_failed',
+    }
+    expect(continueResends(state([user, failed]))).toBe(true)
+    expect(continueResends(state([user, agent, failed]))).toBe(false)
+    expect(continueResends(state([user, agent]))).toBe(false)
   })
 })
 

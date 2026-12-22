@@ -1844,6 +1844,13 @@
     "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
     "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
   },
+  "continueTurn": {
+    "continue": "Continue",
+    "now": "Continue now",
+    "planned": "Continues automatically at {{time}}",
+    "nowPlanned": "Continue now · continues automatically at {{time}}",
+    "message": "Continue"
+  },
   "protocolConversion": {
     "useAnotherProvider": "Use another provider"
   },
