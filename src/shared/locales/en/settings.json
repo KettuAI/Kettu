@@ -652,6 +652,11 @@
       "always": "Always",
       "descriptionOther": "System follows your operating system. Always removes movement everywhere."
     },
+    "backgroundMotion": {
+      "name": "Keep animations in the background",
+      "description": "Off, animations pause while another app is in front, which saves power. They always pause while the window is out of sight.",
+      "keywords": "animation focus blur unfocused inactive window pause performance battery gpu"
+    },
     "alwaysOnTop": {
       "name": "Always on top",
       "description": "Keep the Kettu window above other apps. {{shortcut}} toggles it from anywhere.",

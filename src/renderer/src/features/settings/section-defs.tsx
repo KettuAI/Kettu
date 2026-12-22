@@ -172,6 +172,7 @@ import {
   AutoTranslateThoughts,
   AutoExpandDepthChoice,
   AutoExpandToolsChoice,
+  BackgroundMotion,
   AutoFixMaxFailures,
   AutoHideFloatingBoard,
   BackgroundFetch,
@@ -723,6 +724,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.reduce-motion',
         group: themeGroup,
         render: () => <ReduceMotion />,
+      },
+      {
+        id: 'background-motion',
+        setting: 'appearance.background-motion',
+        group: themeGroup,
+        render: () => <BackgroundMotion label={t('appearance.backgroundMotion.name')} />,
       },
       {
         id: 'zoom',

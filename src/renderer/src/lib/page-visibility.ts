@@ -60,7 +60,15 @@ export function followPageVisibility(onChange?: (hidden: boolean) => void): () =
 }
 
 const blurListeners = new Set<(blurred: boolean) => void>()
+let windowUnfocused = false
+let backgroundMotion = false
 
+/** Whether another app has the focus, whatever the animations do then. */
+export function isWindowUnfocused(): boolean {
+  return windowUnfocused
+}
+
+/** Whether animations rest because another app has the focus: never with `backgroundMotion` on. */
 export function isWindowBlurred(): boolean {
   return (
     typeof document !== 'undefined' &&
@@ -68,7 +76,7 @@ export function isWindowBlurred(): boolean {
   )
 }
 
-/** Subscribes to OS window blur state transitions mirrored onto `<html data-window-blurred="">`. */
+/** Subscribes to changes of the window's focus and of whether its animations rest without it. */
 export function subscribeWindowBlurred(listener: (blurred: boolean) => void): () => void {
   blurListeners.add(listener)
   return () => {
@@ -79,14 +87,26 @@ export function subscribeWindowBlurred(listener: (blurred: boolean) => void): ()
 /**
  * Mirrors the window's system focus onto `<html data-window-blurred="">`, which pauses the same
  * decorative loops but the small marks of a running task: while any CSS loop runs the compositor
- * draws every vsync, even at a lower rate.
+ * draws every vsync, even at a lower rate. With `backgroundMotion` on the attribute stays off.
  */
 export function setWindowBlurred(blurred: boolean): void {
+  syncWindowBlurred(blurred, backgroundMotion)
+}
+
+/** Follows the setting that keeps animations playing in a visible window without the focus. */
+export function setBackgroundMotion(on: boolean): void {
+  syncWindowBlurred(windowUnfocused, on)
+}
+
+function syncWindowBlurred(unfocused: boolean, keepMotion: boolean): void {
   if (typeof document === 'undefined' || !document.documentElement) return
-  const prev = document.documentElement.hasAttribute('data-window-blurred')
-  if (prev === blurred) return
-  document.documentElement.toggleAttribute('data-window-blurred', blurred)
-  for (const listener of blurListeners) listener(blurred)
+  const paused = unfocused && !keepMotion
+  const changed = unfocused !== windowUnfocused || paused !== isWindowBlurred()
+  windowUnfocused = unfocused
+  backgroundMotion = keepMotion
+  if (!changed) return
+  document.documentElement.toggleAttribute('data-window-blurred', paused)
+  for (const listener of blurListeners) listener(paused)
 }
 
 function isEmbeddedFrameFocused(): boolean {

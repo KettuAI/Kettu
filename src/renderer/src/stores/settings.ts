@@ -13,6 +13,7 @@ import {
 import { syncReduceMotionStyles } from '@renderer/lib/conditional-styles'
 import { showColorMode } from '@renderer/lib/color-mode'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { setBackgroundMotion } from '@renderer/lib/page-visibility'
 import { invalidateThemeNoMotion, themeNoMotion } from '@renderer/lib/theme-no-motion'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { applyUserFonts } from '@renderer/lib/user-fonts'
@@ -87,8 +88,17 @@ export function applyConversationWidth(root: HTMLElement, width: ConversationWid
 
 export function applyAppearance(settings: SettingsFile, fade = false): void {
   const root = document.documentElement
-  const { theme, textSize, codeSize, codeLigatures, conversationWidth, reduceMotion, zoom, fonts } =
-    settings.appearance
+  const {
+    theme,
+    textSize,
+    codeSize,
+    codeLigatures,
+    conversationWidth,
+    reduceMotion,
+    backgroundMotion,
+    zoom,
+    fonts,
+  } = settings.appearance
   const dark = theme === 'dark' || (theme === 'system' && (darkQuery?.matches ?? false))
   showColorMode(dark ? 'dark' : 'light', fade)
   applyTextSize(root, textSize)
@@ -98,6 +108,7 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
   root.dataset.reduceMotion = reduceMotion
   syncReduceMotionStyles(reduceMotion)
   invalidateThemeNoMotion()
+  setBackgroundMotion(backgroundMotion)
   root.style.setProperty('--zoom', String(zoom))
   applyUserFonts(root, fonts)
 }
@@ -114,6 +125,7 @@ function sameAppliedAppearance(
     a.codeLigatures === b.codeLigatures &&
     a.conversationWidth === b.conversationWidth &&
     a.reduceMotion === b.reduceMotion &&
+    a.backgroundMotion === b.backgroundMotion &&
     a.zoom === b.zoom &&
     mergeStructural(a.fonts, b.fonts) === a.fonts
   )

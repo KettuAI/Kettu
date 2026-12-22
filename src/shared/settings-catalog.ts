@@ -1456,6 +1456,17 @@ const ENTRIES = {
       choices(['system', 'always'], (mode) => `appearance.reduceMotion.${mode}`),
     ),
   },
+  'appearance.background-motion': {
+    section: 'appearance',
+    row: 'background-motion',
+    group: 'appearance.groups.theme',
+    name: 'appearance.backgroundMotion.name',
+    description: 'appearance.backgroundMotion.description',
+    keywords: 'appearance.backgroundMotion.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'backgroundMotion', (file) => file.appearance.backgroundMotion),
+  },
 
   // ---- Notifications
   'notifications.preview': {

@@ -651,6 +651,11 @@
       "always": "始终",
       "descriptionOther": "“跟随系统”遵循操作系统的设置；“始终”会去掉所有动态效果。"
     },
+    "backgroundMotion": {
+      "name": "窗口失焦时继续播放动效",
+      "description": "关闭时，切到别的应用后动效会暂停，更省电。窗口最小化或看不见时始终暂停。",
+      "keywords": "动画 动效 失焦 后台 暂停 性能 省电 显卡 animation focus blur background performance battery"
+    },
     "alwaysOnTop": {
       "name": "窗口置顶",
       "description": "让 Kettu 主窗口始终悬浮在其他应用之上。按 {{shortcut}} 可随时切换。",
