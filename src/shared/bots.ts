@@ -596,6 +596,8 @@ export interface BotWebhook {
   authHeader?: string
   /** The granted project a call's work runs in; absent: the Bot's own folder. */
   project?: BotChannelProject
+  /** Minutes a `sessionKey`'s session may be idle before its next call opens a new one; absent: never. */
+  sessionIdleMinutes?: number
   createdAt: number
   /** When the secret was last made, at creation or a rotation. */
   secretAt: number
@@ -613,6 +615,19 @@ export interface BotWebhookInput {
   authHeader?: string | null
   /** null clears it, so calls work in the Bot's own folder. */
   project?: BotChannelProject | null
+  /** One of `BOT_WEBHOOK_IDLE_MINUTES`; null keeps a key's session however long it is idle. */
+  sessionIdleMinutes?: number | null
+}
+
+/** The longest `sessionKey` a webhook call may carry. */
+export const BOT_WEBHOOK_SESSION_KEY_CHARS = 128
+/** How many keys each webhook keeps a session for; the one unused the longest goes first. */
+export const BOT_WEBHOOK_SESSIONS_MAX = 50
+/** The idle times after which a key may get a new session, in minutes. */
+export const BOT_WEBHOOK_IDLE_MINUTES: readonly number[] = [30, 60, 240, 1_440, 10_080]
+
+export function isBotWebhookIdleMinutes(value: unknown): value is number {
+  return typeof value === 'number' && BOT_WEBHOOK_IDLE_MINUTES.includes(value)
 }
 
 /** How the home computer answered a webhook call. */
@@ -635,6 +650,7 @@ export const BOT_WEBHOOK_CAUSES = [
   'grant_gone',
   'start_failed',
   'queue_full',
+  'bad_key',
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
 
@@ -770,6 +786,9 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
       authMode: isBotWebhookAuthMode(o.authMode) ? o.authMode : 'signature',
       ...(authHeader ? { authHeader } : {}),
       ...(project ? { project } : {}),
+      ...(isBotWebhookIdleMinutes(o.sessionIdleMinutes)
+        ? { sessionIdleMinutes: o.sessionIdleMinutes }
+        : {}),
       createdAt,
       secretAt:
         typeof o.secretAt === 'number' && Number.isFinite(o.secretAt) ? o.secretAt : createdAt,
@@ -2935,6 +2954,10 @@ export interface BotWorkSessionState {
   archivedAt?: number | null
   pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
+  /** The agent the session runs on now; absent from an older Kettu. */
+  agentId?: AgentId
+  /** A webhook's session whose permissions the owner never changed; absent otherwise. */
+  outsideOnly?: true
 }
 
 /** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */

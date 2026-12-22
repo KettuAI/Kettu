@@ -65,6 +65,7 @@ import {
   BOT_QUEUE_MAX,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
+  BOT_WEBHOOK_SESSION_KEY_CHARS,
   BOT_WORKING_STATUSES,
   BOT_CHANNEL_REPLY_CHARS,
   BOT_CHAT_TITLE_CHARS,
@@ -105,6 +106,7 @@ import {
   isBotAuthorizedHost,
   isBotAvatarPalette,
   isBotWebhookAuthMode,
+  isBotWebhookIdleMinutes,
   normalizeBotAvatar,
   isBotGrant,
   isBotHandle,
@@ -377,12 +379,16 @@ import {
   newWebhookId,
   newWebhookSecret,
   signWebhookBody,
+  relevelWebhookPrompt,
   webhookData,
+  webhookFollowUp,
   webhookPrompt,
+  webhookSessionOf,
   webhookWorkTitle,
   type WebhookAnswer,
   type WebhookCall,
 } from './webhooks'
+import { WebhookSessions } from './webhook-sessions'
 
 /** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
@@ -1691,25 +1697,48 @@ function webhookFields(input: Partial<BotWebhookInput>, current: BotWebhook | nu
     }
   }
   const enabled = input.enabled ?? current?.enabled ?? true
-  return { name, instruction, maxLevel, callbackUrl, enabled, authMode, authHeader, project }
+  const sessionIdleMinutes =
+    input.sessionIdleMinutes !== undefined
+      ? input.sessionIdleMinutes
+      : (current?.sessionIdleMinutes ?? null)
+  if (sessionIdleMinutes !== null && !isBotWebhookIdleMinutes(sessionIdleMinutes)) {
+    throw invalidParams('Webhook sessionIdleMinutes is not one of the offered times.')
+  }
+  return {
+    name,
+    instruction,
+    maxLevel,
+    callbackUrl,
+    enabled,
+    authMode,
+    authHeader,
+    project,
+    sessionIdleMinutes,
+  }
 }
 
 type WebhookFields = Pick<
   BotWebhook,
   'name' | 'instruction' | 'maxLevel' | 'callbackUrl' | 'enabled' | 'authMode'
-> & { project: BotWebhook['project'] | null; authHeader: string | null }
+> & {
+  project: BotWebhook['project'] | null
+  authHeader: string | null
+  sessionIdleMinutes: number | null
+}
 
 /** An entry with checked fields put over it; a null project goes back to the Bot's own folder. */
 function withWebhookFields(
   hook: Pick<BotWebhook, 'id' | 'createdAt' | 'secretAt'> & Partial<BotWebhook>,
   fields: WebhookFields,
 ): BotWebhook {
-  const { project, authHeader, ...rest } = fields
+  const { project, authHeader, sessionIdleMinutes, ...rest } = fields
   const next: BotWebhook = { ...hook, ...rest }
   if (project) next.project = project
   else delete next.project
   if (authHeader) next.authHeader = authHeader
   else delete next.authHeader
+  if (sessionIdleMinutes !== null) next.sessionIdleMinutes = sessionIdleMinutes
+  else delete next.sessionIdleMinutes
   return next
 }
 
@@ -1962,6 +1991,12 @@ export class BotManager {
   private readonly seenSignatures = new Map<string, number>()
   /** Webhook work being started, by entry and key, which a call with the same key waits for. */
   private readonly webhookStarts = new Map<string, Promise<void>>()
+  /** The sessions webhook calls with a `sessionKey` go on in. */
+  private readonly webhookSessions = new WebhookSessions(this.webhookSessionsHost())
+  /** Work whose session is being created, by request ID. */
+  private readonly launching = new Set<string>()
+  /** Work whose session's latest state is being recorded, by request ID, with how often at once. */
+  private readonly recordingState = new Map<string, number>()
   /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
   private readonly workPermissions = new Map<string, TrackedWorkPermission>()
   /** In-flight `onWorkPermissionRequested` calls keyed by workPermissionKey to prevent double entry across `await this.load()`. */
@@ -2348,6 +2383,7 @@ export class BotManager {
       const kept = deliveries.filter((delivery) => hooks.has(delivery.webhookId))
       if (kept.length > 0) this.webhookDeliveries.set(botId, kept)
     }
+    this.webhookSessions.restore(runtime.webhookSessions)
     this.pausedCalls.clear()
     for (const [botId, calls] of Object.entries(runtime.pausedCalls)) {
       if (this.bots.has(botId) && calls.length > 0) this.pausedCalls.set(botId, calls)
@@ -2381,6 +2417,7 @@ export class BotManager {
       mainTurnArmed: [...this.mainTurnArmed],
       memoryProposals: byBot(this.memoryProposals, (items) => [...items]),
       webhookDeliveries: byBot(this.webhookDeliveries, (items) => [...items]),
+      webhookSessions: this.webhookSessions.snapshot(),
       pausedCalls: byBot(this.pausedCalls, (items) => [...items]),
       temporarySshGrants: byBot(this.temporarySshGrants, (items) => [...items]),
       siblingBriefs: byBot(this.siblingBriefs, (value) => ({ ...value })),
@@ -2672,6 +2709,8 @@ export class BotManager {
     void next
       .finally(() => {
         if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
+        // A lower level, a lost grant or a switched agent holds for webhook sessions at once.
+        return this.webhookSessions.settingsChanged(botId)
       })
       .catch(() => {})
     return next
@@ -4884,7 +4923,7 @@ export class BotManager {
       if (req.botId !== botId || !sameLocalDay(req.createdAt, now)) continue
       if (countsTowardBotDailyLimit(req)) count++
     }
-    return count
+    return count + this.webhookSessions.todayCount(botId)
   }
 
   /** Builds a client-facing BotView with live counts and channel states. */
@@ -4897,7 +4936,7 @@ export class BotManager {
     let activeCount = 0
     let needsYouCount = 0
     let pendingHostCount = 0
-    let todayCount = 0
+    let todayCount = this.webhookSessions.todayCount(currentBot.id)
     let lastActivityAt: number | null =
       typeof currentBot.lastWorkAt === 'number' && currentBot.lastWorkAt > 0
         ? currentBot.lastWorkAt
@@ -6781,6 +6820,7 @@ export class BotManager {
     this.pendingReports.delete(botId)
     this.channelReplies.delete(botId)
     this.pausedCalls.delete(botId)
+    this.webhookSessions.removeBot(botId)
     this.clearTemporaryGrantsForBot(botId)
     for (const chat of botChats(bot)) {
       this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
@@ -13924,7 +13964,7 @@ export class BotManager {
     for (const r of this.requests.values()) {
       if (r.botId === botId && r.status === 'queued') count++
     }
-    return count
+    return count + this.webhookSessions.waitingCount(botId)
   }
 
   /** Refuses work that would wait in a Bot's line once the line is full. */
@@ -14090,6 +14130,7 @@ export class BotManager {
       if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
     }
     this.scheduleDrainForBots(botIds)
+    this.webhookSessions.wakeWaiting()
   }
 
   /** 检查父请求链中是否包含外部入口或外部群聊来源（不含用户当面发起的 handoff）。 */
@@ -14217,6 +14258,7 @@ export class BotManager {
       if (this.disposed) return
       const sessionId = request.sessionId
       if (!sessionId || !BOT_TERMINAL_STATUSES.has(request.status)) continue
+      if (this.webhookSessions.holds(request)) continue
       const delivery = request.delivery
       const worktreeLeft =
         request.worktree &&
@@ -14687,6 +14729,7 @@ export class BotManager {
     const workFrom = this.buildWorkFrom(bot, request, level)
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
+    this.launching.add(request.id)
     let postLaunchRemoteUpdate: {
       state: BotWorkSessionState
       deliveryAt?: number | null
@@ -14878,6 +14921,7 @@ export class BotManager {
       request.error = error instanceof Error ? error.message : String(error)
       request.endedAt = this.now()
     }
+    this.launching.delete(request.id)
     if (writer) {
       this.launchingWriters.delete(request.id)
       this.noteFolderKind(request)
@@ -14915,6 +14959,8 @@ export class BotManager {
     }
     // Work that waited while this one started goes now, unless it changes files in place.
     if (writer && !this.holdsFolder(request)) this.drainAfter(request, { waitersOnly: true })
+    // Its webhook may have been lowered while the session started.
+    this.webhookSessions.wake(request)
     return request
   }
 
@@ -17194,9 +17240,12 @@ export class BotManager {
     await this.load()
     const { hook } = this.webhookOf(botId, webhookId)
     const fields = webhookFields(changes, hook)
-    return this.changeWebhooks(botId, (hooks) =>
+    const view = await this.changeWebhooks(botId, (hooks) =>
       hooks.map((item) => (item.id === webhookId ? withWebhookFields(item, fields) : item)),
     )
+    // Lowered means lowered: nothing it opened earlier still goes further once this returns.
+    await this.webhookSessions.settingsChanged(botId)
+    return view
   }
 
   /** Makes a new secret for an entry, which the old one stops signing for at once. */
@@ -17224,6 +17273,7 @@ export class BotManager {
     const view = await this.changeWebhooks(botId, (hooks) =>
       hooks.filter((item) => item.id !== webhookId),
     )
+    await this.webhookSessions.settingsChanged(botId)
     this.forgetWebhookSecret(webhookId)
     this.deps.log('info', `Webhook entry ${webhookId} removed from bot ${botId}`)
     return view
@@ -17258,9 +17308,17 @@ export class BotManager {
   }
 
   /** Notes whether the result of the work a call started reached its callback address. */
-  private markDeliveryCallback(botId: string, requestId: string, sent: boolean): void {
+  private markDeliveryCallback(
+    botId: string,
+    call: { requestId: string | null; deliveryId: string | null },
+    sent: boolean,
+  ): void {
     const changed = this.changeDeliveries(botId, (list) => {
-      const at = list.findIndex((item) => item.requestId === requestId && item.outcome === 'opened')
+      const own = list.findIndex((item) => item.id === call.deliveryId)
+      const at =
+        own !== -1
+          ? own
+          : list.findIndex((item) => item.requestId === call.requestId && item.outcome === 'opened')
       if (at === -1) return list
       const next = [...list]
       next[at] = { ...next[at]!, callback: sent ? 'sent' : 'failed' }
@@ -17335,7 +17393,7 @@ export class BotManager {
     if (isBotPrivate(bot)) {
       return refuse('private', t('bot.channel.reply.privateOnly', { name: bot.name }))
     }
-    if (hook.project && !this.webhookProjectGranted(bot, hook.project)) {
+    if (hook.project && this.webhookProjectLevel(bot, hook.project) === null) {
       return refuse('grant_gone', `${bot.name} no longer has a grant for ${hook.project.name}.`)
     }
     let signature: string | null = null
@@ -17389,25 +17447,244 @@ export class BotManager {
     return answer
   }
 
-  /** Whether a webhook's project is still in the Bot's grants; one-time grants never count. */
-  private webhookProjectGranted(bot: Bot, project: NonNullable<BotWebhook['project']>): boolean {
+  /** The level of a webhook's project in the Bot's grants, or null; one-time grants never count. */
+  private webhookProjectLevel(
+    bot: Bot,
+    project: NonNullable<BotWebhook['project']>,
+  ): BotGrantLevel | null {
     const known =
       project.hostId === null
         ? this.deps.platform
         : this.remoteTargetsCache.find((item) => item.hostId === project.hostId)?.platform
     // A computer not seen yet is checked as each system would compare its paths.
     const platforms: Platform[] = known ? [known] : ['linux', 'darwin', 'win32']
-    return platforms.some((platform) =>
-      (['project', 'extra_folder'] as const).some(
-        (source) =>
-          grantLevelForTarget(
-            bot.grants,
-            [],
-            { hostId: project.hostId, path: project.path, source },
-            platform,
-          ) !== null,
-      ),
-    )
+    for (const platform of platforms) {
+      for (const source of ['project', 'extra_folder'] as const) {
+        const level = grantLevelForTarget(
+          bot.grants,
+          [],
+          { hostId: project.hostId, path: project.path, source },
+          platform,
+        )
+        if (level !== null) return level
+      }
+    }
+    return null
+  }
+
+  /** What the webhook sessions need of this manager's work. */
+  private webhookSessionsHost(): ConstructorParameters<typeof WebhookSessions>[0] {
+    return {
+      now: () => this.now(),
+      disposed: () => this.disposed,
+      log: (level, message) => this.deps.log(level, message),
+      bot: (botId) => this.bots.get(botId),
+      request: (requestId) => this.requests.get(requestId),
+      requestOfCall: (webhookId, deliveryId) =>
+        [...this.requests.values()].find(
+          (r) =>
+            r.source.kind === 'webhook' &&
+            r.source.webhookId === webhookId &&
+            r.source.deliveryId === deliveryId &&
+            !r.parentRequestId,
+        ),
+      allowedLevel: (bot, hook) => {
+        const ceiling = botWebhookCeiling(bot, hook)
+        if (!hook.project) return ceiling
+        const granted = this.webhookProjectLevel(bot, hook.project)
+        return granted && minGrantLevel(granted, ceiling)
+      },
+      settling: (request) =>
+        this.launching.has(request.id) ||
+        this.recordingState.has(request.id) ||
+        this.readingWorkReply.has(request.id) ||
+        this.finishingRequests.has(request.id),
+      worktreeGone: (request) =>
+        request.worktree &&
+        request.inPlace !== true &&
+        (request.delivery?.cleanedAt !== undefined ||
+          request.delivery?.choice === 'discard' ||
+          this.cleanedUndeliveredWorktrees.has(request.id) ||
+          (request.targetHostId === null &&
+            request.sessionId !== null &&
+            this.deps.sessions.worktreeState?.(request.sessionId) === 'removed')),
+      probe: (request) => this.readWorkStateProbe(request),
+      mustWait: (bot, request) =>
+        !this.hasConcurrencySlot(bot) || this.writerAhead(request) !== null,
+      assertQuota: (bot, request) =>
+        this.assertUnattendedPlanQuota(
+          bot,
+          request.agentId,
+          request.model,
+          request.source,
+          false,
+          undefined,
+        ),
+      open: async (bot, hook, call, repeatId) => {
+        const role = (await this.refreshRole(bot.id)).markdown.trim()
+        return this.dispatchWebhook(bot, hook, {
+          title: call.title,
+          prompt: webhookPrompt({
+            bot,
+            role,
+            hook: { ...hook, maxLevel: botWebhookCeiling(bot, hook) },
+            data: call.data,
+            joins: 'session',
+          }),
+          dedupKey: repeatId,
+          deliveryId: call.deliveryId,
+          key: null,
+        })
+      },
+      follow: async (bot, hook, request, call, repeatId) => {
+        const { source, dedupKey, archivedAt, workedMs, startedAt } = request
+        request.source = {
+          ...source,
+          deliveryId: call.deliveryId,
+          asked: hook.instruction.trim().slice(0, ASKED_CHARS),
+        }
+        request.dedupKey = repeatId
+        // Dismissing it from Tasks left its session as it was.
+        request.archivedAt = null
+        delete request.workedMs
+        request.startedAt = this.now()
+        // What the owner allowed "just this once" was for the call it was asked for.
+        if (request.sessionId) this.clearTemporaryGrantsForSession(request.sessionId)
+        try {
+          await this.sendToWorkSession(request.id, webhookFollowUp(hook, call.data), {
+            from: this.buildWorkFrom(bot, request, effectiveBotRequestLevel(request)),
+          })
+        } catch (error) {
+          request.source = source
+          request.dedupKey = dedupKey
+          request.startedAt = startedAt
+          if (request.archivedAt === null) request.archivedAt = archivedAt
+          if (workedMs !== undefined) request.workedMs = workedMs
+          throw error
+        }
+      },
+      lower: async (request, level) => {
+        request.level = level
+        request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
+        request.prompt = relevelWebhookPrompt(request.prompt, level)
+        request.updatedAt = this.now()
+        await this.persistRequests()
+        this.emitRequest(request)
+      },
+      stop: async (request) => {
+        const visited = new Set<string>()
+        const stop = async (one: BotRequest): Promise<void> => {
+          if (visited.has(one.id)) return
+          for (const child of [...this.requests.values()]) {
+            if (child.parentRequestId === one.id && !BOT_TERMINAL_STATUSES.has(child.status)) {
+              await stop(child)
+            }
+          }
+          await this.cancelRequestInternal(one.id, visited)
+        }
+        await stop(request)
+      },
+      retire: async (request) => {
+        // A change waiting for the owner's decision stays where they find it.
+        if (botDeliveryWaits(request.delivery)) return
+        if (request.worktree && !request.delivery) await this.cleanUpUndelivered(request)
+        await this.archiveRequest(request.id)
+      },
+      led: (bot, call, { outcome, requestId }) => {
+        const changed = this.changeDeliveries(bot.id, (list) => {
+          if (!list.some((item) => item.id === call.deliveryId)) return list
+          return list.map((item) =>
+            item.id === call.deliveryId
+              ? { ...item, ...(outcome ? { outcome } : {}), ...(requestId ? { requestId } : {}) }
+              : item,
+          )
+        })
+        if (changed) this.emitDeliveries(bot.id)
+      },
+      dropped: (bot, webhookId, call, status, reason) => {
+        this.deps.log('warn', `Webhook ${webhookId}: call ${call.deliveryId} was not worked on`)
+        void this.sendWebhookResult(bot, {
+          id: null,
+          source: { kind: 'webhook', webhookId, deliveryId: call.deliveryId },
+          status,
+          summary: null,
+          error: reason,
+          endedAt: this.now(),
+        })
+      },
+      sameDay: sameLocalDay,
+      changed: () => {
+        this.saveRuntimeSoon()
+        if (this.loaded) this.armWaitExpiry()
+      },
+      save: () => this.saveRuntimeNow(),
+    }
+  }
+
+  /** Resolves once no webhook session is being worked on; for tests. */
+  webhookSessionsSettled(): Promise<void> {
+    return this.webhookSessions.settled()
+  }
+
+  /** Opens the work of a webhook call in the webhook's project, or in the Bot's own folder. */
+  private dispatchWebhook(
+    bot: Bot,
+    hook: BotWebhook,
+    work: {
+      title: string
+      prompt: string
+      dedupKey: string | null
+      deliveryId: string
+      key: string | null
+    },
+  ): Promise<BotRequest> {
+    return this.dispatch({
+      botId: bot.id,
+      ...(hook.project
+        ? { targetHostId: hook.project.hostId, projectPath: hook.project.path }
+        : { targetHostId: null, projectPath: '', workspace: true }),
+      title: work.title,
+      prompt: work.prompt,
+      ...(work.dedupKey ? { dedupKey: work.dedupKey } : {}),
+      source: {
+        kind: 'webhook',
+        webhookId: hook.id,
+        webhookKey: work.key,
+        deliveryId: work.deliveryId,
+        channelTitle: hook.name,
+        senderLabel: hook.name,
+        asked: hook.instruction.trim().slice(0, ASKED_CHARS),
+      },
+    })
+  }
+
+  /** Hands a call to the session of its `sessionKey`, or puts it in line for it. */
+  private async routeKeyedCall(
+    bot: Bot,
+    hook: BotWebhook,
+    call: WebhookCall,
+    ask: { key: string; reset: boolean },
+    repeatId: string | null,
+    redactSecret: string | null,
+  ): Promise<RoutedWebhookCall> {
+    // Checked alike for every key, so the answer never tells whether one is in use.
+    this.assertQueueRoom(bot)
+    const { maxDaily } = bot.limits
+    if (maxDaily !== null && this.todayCount(bot.id, this.now()) >= maxDaily) {
+      return { answer: { status: 'rate_limited' } }
+    }
+    const { error, ...led } = await this.webhookSessions.accept(bot, hook, ask.key, {
+      deliveryId: call.deliveryId,
+      at: this.now(),
+      title: webhookWorkTitle(hook.name, call),
+      data: webhookData(call, null, { authHeader: hook.authHeader, redactSecret }),
+      reset: ask.reset,
+      repeatId,
+    })
+    if (error === undefined) return { answer: { status: 'accepted' }, ...led }
+    const failed = led.requestId ? this.requests.get(led.requestId) : undefined
+    if (failed) void this.sendWebhookResult(bot, failed)
+    return { answer: { status: 'rejected', reason: error }, ...led, cause: 'start_failed' }
   }
 
   /** The open work of an entry that a call with this key joins. */
@@ -17437,6 +17714,14 @@ export class BotManager {
     const deliveryKey =
       headerToken(call.headers['x-github-delivery']) ??
       headerToken(call.headers['x-kettu-delivery'])
+    const ask = webhookSessionOf(call)
+    if (ask.kind === 'bad') {
+      const reason = `sessionKey must be 1 to ${BOT_WEBHOOK_SESSION_KEY_CHARS} printable ASCII characters without spaces.`
+      return { answer: { status: 'rejected', reason }, cause: 'bad_key' }
+    }
+    if (ask.kind === 'key') {
+      return this.routeKeyedCall(bot, hook, call, ask, deliveryKey, redactSecret)
+    }
     // GitHub (and callers passing X-Kettu-Delivery) reuse the delivery id across retries.
     const dedupKey = deliveryKey ? `webhook:${hook.id}:${deliveryKey}` : null
     const findDelivered = () =>
@@ -17483,30 +17768,18 @@ export class BotManager {
     let request: BotRequest
     try {
       const role = (await this.refreshRole(bot.id)).markdown.trim()
-      request = await this.dispatch({
-        botId: bot.id,
-        ...(hook.project
-          ? { targetHostId: hook.project.hostId, projectPath: hook.project.path }
-          : { targetHostId: null, projectPath: '', workspace: true }),
+      request = await this.dispatchWebhook(bot, hook, {
         title: webhookWorkTitle(hook.name, call),
         prompt: webhookPrompt({
           bot,
           role,
           hook: { ...hook, maxLevel: botWebhookCeiling(bot, hook) },
-          call,
-          key,
-          redactSecret,
+          data: webhookData(call, key, { authHeader: hook.authHeader, redactSecret }),
+          joins: key ? 'open' : 'none',
         }),
-        ...(dedupKey ? { dedupKey } : {}),
-        source: {
-          kind: 'webhook',
-          webhookId: hook.id,
-          webhookKey: key,
-          deliveryId: call.deliveryId,
-          channelTitle: hook.name,
-          senderLabel: hook.name,
-          asked: hook.instruction.trim().slice(0, ASKED_CHARS),
-        },
+        dedupKey,
+        deliveryId: call.deliveryId,
+        key,
       })
     } finally {
       if (slot && settled && this.webhookStarts.get(slot) === settled) {
@@ -17551,8 +17824,14 @@ export class BotManager {
    * Posts how the work of a call ended to the entry's callback address, signed like a call with
    * the entry's secret; a few tries, then the failure is only logged.
    */
-  private async sendWebhookResult(bot: Bot, request: BotRequest): Promise<void> {
+  private async sendWebhookResult(
+    bot: Bot,
+    request: Pick<BotRequest, 'source' | 'summary' | 'status' | 'error' | 'endedAt'> & {
+      id: string | null
+    },
+  ): Promise<void> {
     const src = request.source
+    const call = { requestId: request.id, deliveryId: src.deliveryId ?? null }
     const store = this.deps.webhooks
     const hook = bot.webhooks?.find((item) => item.id === src.webhookId)
     if (!store || !hook?.callbackUrl) return
@@ -17589,7 +17868,7 @@ export class BotManager {
           signal: AbortSignal.timeout(10_000),
         })
         if (res.ok) {
-          this.markDeliveryCallback(bot.id, request.id, true)
+          this.markDeliveryCallback(bot.id, call, true)
           return
         }
         problem = `HTTP ${res.status}`
@@ -17604,7 +17883,7 @@ export class BotManager {
           'warn',
           `Webhook ${hook.id}: could not post the result to ${target}: ${problem}`,
         )
-        this.markDeliveryCallback(bot.id, request.id, false)
+        this.markDeliveryCallback(bot.id, call, false)
         return
       }
       if (!(await this.sleepUntilDisposed(waits[attempt]!))) return
@@ -17638,7 +17917,7 @@ export class BotManager {
     const now = this.now()
     let active = 0
     let waiting = 0
-    let today = 0
+    let today = this.webhookSessions.todayCount(botId)
     const escalatedChatSessions = new Set<string>()
     const escalatedComputerSessions = new Set<string>()
     for (const item of this.workComputerRequests.values()) {
@@ -18827,6 +19106,7 @@ export class BotManager {
       this.remoteTargetsCacheAt = 0
       await this.settleCutWork(event.hostId)
       await this.startWaitingFor(event.hostId)
+      this.webhookSessions.wakeWaiting()
       return
     }
     if (event.kind === 'host_offline') {
@@ -20242,6 +20522,8 @@ export class BotManager {
       const due = this.expiryDue(request)
       if (due !== null && (soonest === null || due < soonest)) soonest = due
     }
+    const callDue = this.webhookSessions.nextExpiry()
+    if (callDue !== null && (soonest === null || callDue < soonest)) soonest = callDue
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
     if (soonest === null) return
@@ -20351,6 +20633,9 @@ export class BotManager {
 
   /** Work that waited a day for its computer or in line expires, with one notification each. */
   private async expireWaiting(): Promise<void> {
+    if (this.disposed) return
+    this.webhookSessions.wakeWaiting()
+    await this.webhookSessions.settled()
     if (this.disposed) return
     const now = this.now()
     for (const request of [...this.requests.values()]) {
@@ -20532,6 +20817,21 @@ export class BotManager {
   }
 
   private async applySessionState(
+    request: BotRequest,
+    update: Parameters<BotManager['recordSessionState']>[1],
+  ): Promise<void> {
+    this.recordingState.set(request.id, (this.recordingState.get(request.id) ?? 0) + 1)
+    try {
+      await this.recordSessionState(request, update)
+    } finally {
+      const left = (this.recordingState.get(request.id) ?? 1) - 1
+      if (left > 0) this.recordingState.set(request.id, left)
+      else this.recordingState.delete(request.id)
+      if (left <= 0 && !this.disposed) this.webhookSessions.wake(request)
+    }
+  }
+
+  private async recordSessionState(
     request: BotRequest,
     update: {
       status: string
@@ -21050,6 +21350,7 @@ export class BotManager {
       }
     } finally {
       this.finishingRequests.delete(request.id)
+      if (!this.disposed) this.webhookSessions.wake(request)
     }
     if (!scheduled) {
       const latest = this.requests.get(request.id)
@@ -21719,7 +22020,9 @@ export class BotManager {
     if (
       !request.sessionId ||
       !this.requestHasWorktree(request) ||
-      this.deliveryCleaning.has(request.id)
+      this.deliveryCleaning.has(request.id) ||
+      // Its next call goes on in the same worktree; it is cleaned up once no key leads to it.
+      this.webhookSessions.holds(request)
     ) {
       return
     }
@@ -21805,6 +22108,7 @@ export class BotManager {
 
   private canAutoArchiveFinishedWork(request: BotRequest): boolean {
     if (this.disposed || this.requests.get(request.id) !== request) return false
+    if (this.webhookSessions.holds(request)) return false
     const hasWorktree = this.requestHasWorktree(request)
     const worktreeCleaned =
       !hasWorktree ||
@@ -22479,6 +22783,7 @@ export class BotManager {
         this.draining.delete(botId)
         this.drainAgain.delete(botId)
       }
+      if (!this.disposed) this.webhookSessions.wakeWaiting()
     })()
     this.draining.set(botId, pass)
     return pass

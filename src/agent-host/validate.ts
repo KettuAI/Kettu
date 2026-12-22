@@ -90,6 +90,7 @@ import {
   BOT_MAX_PRIVATE_EXCEPTIONS,
   BOT_WEBHOOK_AUTH_HEADER_CHARS,
   BOT_WEBHOOK_ID_RE,
+  BOT_WEBHOOK_IDLE_MINUTES,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WEBHOOK_URL_CHARS,
@@ -97,6 +98,7 @@ import {
   isBotGrant,
   isBotGrantLevel,
   isBotWebhookAuthMode,
+  isBotWebhookIdleMinutes,
   normalizeBotAvatar,
   isBotHandle,
   isBotHostProjectMode,
@@ -2066,6 +2068,14 @@ function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInpu
       if (!project) throw invalidParams('project must name a project with its path')
       out.project = project
     }
+  }
+  if (o.sessionIdleMinutes !== undefined) {
+    if (o.sessionIdleMinutes !== null && !isBotWebhookIdleMinutes(o.sessionIdleMinutes)) {
+      throw invalidParams(
+        `sessionIdleMinutes must be null or one of ${BOT_WEBHOOK_IDLE_MINUTES.join(', ')}`,
+      )
+    }
+    out.sessionIdleMinutes = o.sessionIdleMinutes
   }
   return out
 }

@@ -20419,6 +20419,56 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     db.close()
   })
 
+  it('keeps a webhook session for later calls until the owner widens it (#8004)', async () => {
+    const repo = path.join(dir, 'repo-webhook-session')
+    await mkdir(repo, { recursive: true })
+    const { sessions, optionsStore, db } = await createMultiHarnessFixture()
+    const open = async (sourceKind: 'webhook' | 'channel') => {
+      const { sessionId } = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'A call came in',
+        title: 'Webhook work',
+        level: 'commands',
+        worktree: false,
+        bot: { botId: 'bot-1', role: 'work', requestId: 'req-1', homeHostId: null, sourceKind },
+      })
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+      return sessionId
+    }
+    const kept = (id: string) => sessions.summary(id).botOutsideOnly === true
+
+    expect(kept(await open('channel'))).toBe(false)
+
+    const spokenTo = await open('webhook')
+    expect(kept(spokenTo)).toBe(true)
+    await sessions.prompt(spokenTo, [{ type: 'text', text: 'Thanks, looks good' }])
+    await vi.waitFor(() => expect(sessions.summary(spokenTo).status).toBe('ready'))
+    expect(kept(spokenTo)).toBe(true)
+    // What comes from outside after the owner spoke still counts as outside.
+    const from = {
+      sessionId: '',
+      title: 'Ops',
+      report: false as const,
+      outside: true as const,
+      bot: { id: 'bot-1', name: 'Ops', level: 'commands' as const },
+    }
+    await sessions.sendFromTool(spokenTo, 'Next call', from, false)
+    expect(sessions.turnOrigin(spokenTo)).toBe('outside')
+    await vi.waitFor(() => expect(sessions.summary(spokenTo).status).toBe('ready'))
+    await sessions.prompt(spokenTo, [{ type: 'text', text: '/permissions' }])
+    expect(kept(spokenTo)).toBe(false)
+
+    const widened = await open('webhook')
+    await sessions.setConfigOption(widened, 'mode', 'bypassPermissions')
+    expect(kept(widened)).toBe(false)
+
+    await sessions.flush()
+    await optionsStore.flush()
+    db.close()
+  })
+
   it('runs main-origin bot_work at a full grant (and its local child) while capping external channel bot_work below full', async () => {
     const repo = path.join(dir, 'repo-bot-perm')
     await mkdir(repo, { recursive: true })
