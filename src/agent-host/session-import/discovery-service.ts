@@ -76,6 +76,15 @@ export interface ImportedLookupMatch {
   projectPath: string
 }
 
+/** Where an external session comes from: with its native id, what tells two sessions apart. */
+export interface ImportSource {
+  configDir: string | null
+  /** Canonical key of `configDir`; empty for a harness that has no config directory. */
+  canonicalConfigDir: string
+  /** The registered agent whose own directory this is, or null for an unregistered one. */
+  agentId: AgentId | null
+}
+
 export interface DiscoveryServiceDeps {
   platform: Platform
   home: string
@@ -663,7 +672,7 @@ export class SessionImportDiscoveryService {
     const remoteSessionId = diskPreview?.remoteSessionId ?? cached?.session.remoteSessionId ?? null
     const importedMatch = this.deps.findImported({
       harnessId: params.harnessId,
-      agentId: effectiveAgentId,
+      agentId: matchedTarget ? matchedTarget.agentId : effectiveAgentId,
       canonicalConfigDir: effectiveCanonical,
       nativeSessionId: params.nativeSessionId,
       remoteSessionId,
@@ -740,6 +749,52 @@ export class SessionImportDiscoveryService {
     }
   }
 
+  /**
+   * Resolves the config directory a session lives in and the agent that owns it. Without a
+   * `configDir`, it is the directory of `agentId`, or the harness's default one.
+   */
+  async resolveSource(input: {
+    harnessId: HarnessId
+    agentId?: AgentId | null
+    configDir?: string | null
+  }): Promise<ImportSource> {
+    const { harnessId } = input
+    const { home, platform } = this.deps
+    const env = await this.deps.env()
+    const { agents, addedAgents } = this.deps.settings()
+    const onDisk = supportsDiskDiscovery(harnessId)
+    const dirOf = (agentId: AgentId): string | null => {
+      if (!onDisk) return this.deps.listAgents().find((a) => a.id === agentId)?.configDir ?? null
+      const chosen =
+        agentId === harnessId
+          ? agents[harnessId]?.configDir
+          : addedAgents.find((a) => a.id === agentId)?.configDir
+      return primaryConfigDirFor(harnessId, env, home, platform, chosen ?? null)
+    }
+    const ownAgentId =
+      input.agentId && harnessOf(input.agentId) === harnessId ? input.agentId : harnessId
+    const requested = input.configDir?.trim() || null
+    const p = platform === 'win32' ? path.win32 : path.posix
+    const configDir =
+      requested && harnessId === 'zcode' && p.basename(requested) === '.zcode'
+        ? p.dirname(requested)
+        : (requested ?? dirOf(ownAgentId))
+    if (!configDir) return { configDir: null, canonicalConfigDir: '', agentId: ownAgentId }
+
+    const canonicalConfigDir = await canonicalizeConfigDir(configDir, home, platform)
+    const registered: AgentId[] = [
+      harnessId,
+      ...addedAgents.filter((a) => harnessOf(a.id) === harnessId).map((a) => a.id),
+    ]
+    for (const agentId of registered) {
+      const dir = dirOf(agentId)
+      if (dir && (await canonicalizeConfigDir(dir, home, platform)) === canonicalConfigDir) {
+        return { configDir, canonicalConfigDir, agentId }
+      }
+    }
+    return { configDir, canonicalConfigDir, agentId: null }
+  }
+
   /** Resolves one candidate session on disk (cache first, then targeted disk scan; never re-paginates protocol). */
   async resolveCandidate(input: {
     harnessId: HarnessId
@@ -750,21 +805,7 @@ export class SessionImportDiscoveryService {
     const env = await this.deps.env()
     const settings = this.deps.settings()
     const allAgents = this.deps.listAgents()
-    const agentInfo = input.agentId ? (allAgents.find((a) => a.id === input.agentId) ?? null) : null
-
-    let configDir = input.configDir?.trim() || agentInfo?.configDir || null
-    if (!configDir && supportsDiskDiscovery(input.harnessId)) {
-      configDir = primaryConfigDirFor(
-        input.harnessId,
-        env,
-        this.deps.home,
-        this.deps.platform,
-        null,
-      )
-    }
-    const canonicalConfigDir = configDir
-      ? await canonicalizeConfigDir(configDir, this.deps.home, this.deps.platform)
-      : ''
+    const { configDir, canonicalConfigDir } = await this.resolveSource(input)
 
     const cached = this.getCached({
       harnessId: input.harnessId,

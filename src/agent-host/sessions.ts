@@ -53,6 +53,7 @@ import {
   DEFAULT_IMPORT_BATCH_CONCURRENCY,
   MAX_IMPORT_BATCH_CONCURRENCY,
   canonicalConfigDirKey,
+  sessionImportDedupeKey,
   type DiscoverImportableParams,
   type DiscoverImportableResult,
   type PreviewImportableParams,
@@ -67,7 +68,9 @@ import {
 } from '@shared/session-import'
 import { supportsDiskDiscovery } from './session-import/config-dirs'
 import type {
+  CachedDiscoveryEntry,
   ImportedLookupMatch,
+  ImportSource,
   SessionImportDiscoveryService,
 } from './session-import/discovery-service'
 import type { DiskReplicaTurn } from './session-import/reader-types'
@@ -3736,6 +3739,16 @@ class SessionEntryMap<V> {
   }
 }
 
+/** What an import settles before it waits its turn: where the session comes from and who runs it. */
+interface ResolvedImport {
+  targetAgentId: AgentId
+  sourceHarnessId: HarnessId
+  source: ImportSource
+  switchingAgent: boolean
+  candidate: CachedDiscoveryEntry | null
+  remoteResumeId: string
+}
+
 export class SessionManager {
   private readonly records = new Map<string, SessionRecord>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
@@ -3771,6 +3784,8 @@ export class SessionManager {
   // a limit raised later lets none through before the user writes. In memory: a restart lets a
   // few more through, which the limit tolerates.
   private readonly reportsSent = new Map<string, number>()
+  /** The last import under each source key, settled once it ends either way; see `inImportOrder`. */
+  private readonly importsInFlight = new Map<string, Promise<void>>()
   /** In-flight and recent completed `sessions.queue` calls keyed by `(sessionId, requestId)` for retry dedupe. */
   private readonly queueRequestsInFlight = new Map<string, Promise<{ itemId: string | null }>>()
   private readonly queueRequestsCompleted = new Map<
@@ -53208,8 +53223,10 @@ export class SessionManager {
   }
 
   /**
-   * Looks up whether an external session has already been imported into Kettu (Tier A native,
-   * Tier B resumable, or Tier C replica) using canonical `(harnessId, canonicalConfigDir, nativeSessionId)`.
+   * The Kettu session that already holds an external session, as its own native session, an earlier
+   * agent's, or the source it was imported from (Tier A, B or C). Two sessions are the same only
+   * with the same harness, config directory and native id: a profile copied to another directory
+   * keeps its ids. `agentId` is the agent that owns the source directory, null when none does.
    */
   findImportedSession(lookup: {
     harnessId: HarnessId
@@ -53217,50 +53234,39 @@ export class SessionManager {
     canonicalConfigDir: string
     nativeSessionId: string
     remoteSessionId?: string | null
-    requireTargetAgent?: boolean
+    /** Only a session this agent runs counts, for "Continue with another agent". */
+    targetAgentId?: AgentId
   }): ImportedLookupMatch | null {
-    const matchIds = new Set<string>([lookup.nativeSessionId])
-    if (lookup.remoteSessionId) matchIds.add(lookup.remoteSessionId)
-    const lookupDirKey = canonicalConfigDirKey(lookup.canonicalConfigDir, this.deps.platform)
+    const { harnessId, targetAgentId } = lookup
+    const { platform } = this.deps
+    const ids = new Set<string>([lookup.nativeSessionId])
+    if (lookup.remoteSessionId) ids.add(lookup.remoteSessionId)
+    const dirKey = canonicalConfigDirKey(lookup.canonicalConfigDir, platform)
+    // A source with no directory named is in the harness's default one, its default agent's.
+    const owner = lookup.agentId ?? (dirKey === '' ? harnessId : null)
+
+    const holds = (record: SessionRecord): boolean => {
+      const holders = [record, ...(record.earlier ?? [])].filter(
+        (item) =>
+          item.acpSessionId !== '' &&
+          ids.has(item.acpSessionId) &&
+          harnessOf(item.agentId) === harnessId,
+      )
+      if (holders.some((item) => item.agentId === owner)) return true
+      const info = record.importInfo
+      if (info?.sourceHarness !== harnessId || info.forked) return false
+      if (!info.sourceSessionId || !ids.has(info.sourceSessionId)) return false
+      const storedKey = canonicalConfigDirKey(info.sourceConfigDir, platform)
+      if (storedKey !== '' && dirKey !== '') return storedKey === dirKey
+      if (owner !== harnessId) return false
+      // One that another of the harness's agents holds is from that agent's directory instead.
+      if (storedKey === '') return holders.length === 0
+      return storedKey === canonicalConfigDirKey(this.deps.agents.configFolder(harnessId), platform)
+    }
 
     for (const record of this.allRecords()) {
-      // 1. Direct match by agentId + acpSessionId (Tier A & Tier B).
-      if (
-        lookup.agentId &&
-        record.agentId === lookup.agentId &&
-        record.acpSessionId !== '' &&
-        matchIds.has(record.acpSessionId)
-      ) {
-        return { sessionId: record.id, projectPath: record.projectPath }
-      }
-      // 2. Match via earlier agents list.
-      if (
-        lookup.agentId &&
-        record.earlier?.some(
-          (item) =>
-            item.agentId === lookup.agentId &&
-            item.acpSessionId !== '' &&
-            matchIds.has(item.acpSessionId),
-        )
-      ) {
-        return { sessionId: record.id, projectPath: record.projectPath }
-      }
-      // 3. Match via persisted Session Import 2.0 provenance (Tier B & Tier C replica/switch-agent).
-      if (
-        record.importInfo?.sourceHarness === lookup.harnessId &&
-        record.importInfo.sourceSessionId &&
-        matchIds.has(record.importInfo.sourceSessionId)
-      ) {
-        if (lookup.requireTargetAgent && lookup.agentId && record.agentId !== lookup.agentId) {
-          continue
-        }
-        const storedDirKey = record.importInfo.sourceConfigDir
-          ? canonicalConfigDirKey(record.importInfo.sourceConfigDir, this.deps.platform)
-          : ''
-        if (!storedDirKey || !lookupDirKey || storedDirKey === lookupDirKey) {
-          return { sessionId: record.id, projectPath: record.projectPath }
-        }
-      }
+      if (targetAgentId !== undefined && record.agentId !== targetAgentId) continue
+      if (holds(record)) return { sessionId: record.id, projectPath: record.projectPath }
     }
     return null
   }
@@ -53610,22 +53616,99 @@ export class SessionManager {
     }
 
     const sourceHarnessId: HarnessId = params.sourceHarnessId ?? harnessOf(params.agentId)
+    const source = await this.importSourceOf({
+      harnessId: sourceHarnessId,
+      agentId: params.agentId,
+      configDir: params.configDir ?? null,
+    })
     const switchingAgent =
       params.continueWithAgentId !== undefined &&
       (params.continueWithAgentId !== params.agentId ||
         harnessOf(params.continueWithAgentId) !== sourceHarnessId ||
-        params.configDir !== undefined)
-    const autoAddProject = params.autoAddProject !== false
+        source.canonicalConfigDir !==
+          (await this.importSourceOf({ harnessId: sourceHarnessId, agentId: targetAgentId }))
+            .canonicalConfigDir)
 
     // Resolve candidate from disk/cache first (no protocol re-pagination per item).
     const candidate = this.deps.importDiscovery
       ? await this.deps.importDiscovery.resolveCandidate({
           harnessId: sourceHarnessId,
-          agentId: this.deps.agents.has(params.agentId) ? params.agentId : null,
-          configDir: params.configDir ?? null,
+          agentId: params.agentId,
+          configDir: source.configDir,
           nativeSessionId: params.acpSessionId,
         })
       : null
+    const remoteResumeId =
+      params.remoteSessionId?.trim() ||
+      candidate?.session.remoteSessionId?.trim() ||
+      params.acpSessionId
+    const resolved: ResolvedImport = {
+      targetAgentId,
+      sourceHarnessId,
+      source: { ...source, agentId: source.agentId ?? candidate?.session.agentId ?? null },
+      switchingAgent,
+      candidate,
+      remoteResumeId,
+    }
+    // A fork makes a copy each time it is asked, so it neither waits for others nor reuses them.
+    if (params.fork) return this.importResolved(params, resolved)
+    const keys = [params.acpSessionId, remoteResumeId].flatMap((id) => [
+      sessionImportDedupeKey(sourceHarnessId, source.canonicalConfigDir, id, this.deps.platform),
+      // The agent's own native session, which one row of the list may name by another directory.
+      `${targetAgentId}\n${id}`,
+    ])
+    return this.inImportOrder(keys, () => this.importResolved(params, resolved))
+  }
+
+  /** The directory a session is imported from, by the rules discovery keys its results with. */
+  private async importSourceOf(input: {
+    harnessId: HarnessId
+    agentId: AgentId
+    configDir?: string | null
+  }): Promise<ImportSource> {
+    if (this.deps.importDiscovery) return this.deps.importDiscovery.resolveSource(input)
+    const configDir = input.configDir?.trim() || null
+    return {
+      configDir,
+      canonicalConfigDir: canonicalConfigDirKey(configDir, this.deps.platform),
+      agentId:
+        configDir !== null
+          ? null
+          : harnessOf(input.agentId) === input.harnessId
+            ? input.agentId
+            : input.harnessId,
+    }
+  }
+
+  /**
+   * Runs imports that share a key one after another, so a later one finds what an earlier one
+   * made, or imports the session itself after a failure.
+   */
+  private async inImportOrder<T>(keys: readonly string[], run: () => Promise<T>): Promise<T> {
+    // Every key is taken at once, before anything is awaited, so two imports never wait on each other.
+    const earlier = keys.map((key) => this.importsInFlight.get(key))
+    const current = Promise.all(earlier).then(run)
+    const settled = current.then(
+      () => undefined,
+      () => undefined,
+    )
+    for (const key of keys) this.importsInFlight.set(key, settled)
+    try {
+      return await current
+    } finally {
+      for (const key of keys) {
+        if (this.importsInFlight.get(key) === settled) this.importsInFlight.delete(key)
+      }
+    }
+  }
+
+  private async importResolved(
+    params: SessionImportParams,
+    resolved: ResolvedImport,
+  ): Promise<SessionSummary> {
+    const { targetAgentId, sourceHarnessId, source, switchingAgent, candidate, remoteResumeId } =
+      resolved
+    const autoAddProject = params.autoAddProject !== false
 
     // Guard unregistered isolated config directories unless continuing as a Tier C replica.
     if (
@@ -53751,29 +53834,24 @@ export class SessionManager {
     }
 
     const projectPath = attributedProjectPath
-    const remoteResumeId =
-      params.remoteSessionId?.trim() ||
-      candidate?.session.remoteSessionId?.trim() ||
-      params.acpSessionId
     const lookupSessionId = effectiveTier === 'resumable' ? remoteResumeId : params.acpSessionId
 
     // Deduplicate against already-imported sessions (unless forking a copy).
-    const existing =
-      this.findByAcp(targetAgentId, lookupSessionId) ??
-      (() => {
-        const foundImported = this.findImportedSession({
-          harnessId: sourceHarnessId,
-          agentId: targetAgentId,
-          canonicalConfigDir: candidate?.session.canonicalConfigDir ?? params.configDir ?? '',
-          nativeSessionId: params.acpSessionId,
-          remoteSessionId: remoteResumeId,
-          requireTargetAgent: switchingAgent,
-        })
-        return foundImported
-          ? (this.live.get(foundImported.sessionId)?.record ??
-              this.records.get(foundImported.sessionId))
-          : undefined
-      })()
+    // A replica has no native session, and the target agent's ids say nothing about its source.
+    const own =
+      effectiveTier === 'replica' ? undefined : this.findByAcp(targetAgentId, lookupSessionId)
+    const match =
+      own === undefined
+        ? this.findImportedSession({
+            harnessId: sourceHarnessId,
+            agentId: source.agentId,
+            canonicalConfigDir: source.canonicalConfigDir,
+            nativeSessionId: params.acpSessionId,
+            remoteSessionId: remoteResumeId,
+            targetAgentId: params.continueWithAgentId,
+          })
+        : null
+    const existing = own ?? (match ? this.recordOf(match.sessionId) : undefined)
 
     if (existing && !params.fork) {
       let changed = false
@@ -53851,9 +53929,7 @@ export class SessionManager {
       this.deps.agents.has(params.agentId) && typeof this.deps.agents.name === 'function'
         ? this.deps.agents.name(params.agentId)
         : sourceHarnessId
-    const sourceConfigDir =
-      candidate?.session.canonicalConfigDir ||
-      (params.configDir ? canonicalConfigDirKey(params.configDir, this.deps.platform) : undefined)
+    const sourceConfigDir = source.canonicalConfigDir || undefined
 
     // --- Tier C: Transcript Replica + Switch-Agent Continuation ---
     if (effectiveTier === 'replica') {
@@ -53862,13 +53938,11 @@ export class SessionManager {
         : this.deps.importDiscovery
           ? await this.deps.importDiscovery.extractTurns({
               harnessId: sourceHarnessId,
-              configDir: candidate?.session.configDir ?? params.configDir ?? null,
+              configDir: candidate?.session.configDir ?? source.configDir,
               nativeSessionId: params.acpSessionId,
               sourceFile: candidate?.sourceFile,
             })
           : []
-      if (autoAddProject) await this.deps.projects.add(projectPath)
-      const projectOwner = this.projectOwnerOf(projectPath)
       const rawTitle =
         params.replica?.title ??
         candidate?.session.title ??
@@ -53896,7 +53970,6 @@ export class SessionManager {
         agentId: targetAgentId,
         acpSessionId: '',
         projectPath,
-        ...(projectOwner ? { projectOwner } : {}),
         title: importedTitle,
         ...(importedTitle ? { titleSource: 'agent' as const } : {}),
         createdAt: Number.isFinite(createdAt) ? createdAt : now,
@@ -53917,24 +53990,17 @@ export class SessionManager {
         imported: true,
         importInfo,
       }
-      this.stampConfig(record)
-      this.records.set(record.id, record)
-      this.indexRecordLinks(record)
-      await this.seedImportedThread(record, turns, {
-        tier: 'replica',
-        sourceLabel,
-        ...(turns.length > 0 ? { takeoverEntryId: takeoverId } : {}),
-      })
-      this.saveIndex(record.id)
-      this.writeIndexNow()
-      this.touch(record.id)
-      return this.summary(record.id)
+      return this.addImported(record, autoAddProject, () =>
+        this.seedImportedThread(record, turns, {
+          tier: 'replica',
+          sourceLabel,
+          ...(turns.length > 0 ? { takeoverEntryId: takeoverId } : {}),
+        }),
+      )
     }
 
     // --- Tier B: Resumable Placeholder (e.g. ZCode via `--resume <zcodeSid>`) ---
     if (effectiveTier === 'resumable') {
-      if (autoAddProject) await this.deps.projects.add(projectPath)
-      const projectOwner = this.projectOwnerOf(projectPath)
       const listed = this.listed.get(`${targetAgentId}\n${params.acpSessionId}`)
       const rawTitle = candidate?.session.title ?? listed?.title ?? null
       const importedTitle =
@@ -53948,7 +54014,7 @@ export class SessionManager {
       const localTurns = this.deps.importDiscovery
         ? await this.deps.importDiscovery.extractTurns({
             harnessId: sourceHarnessId,
-            configDir: candidate?.session.configDir ?? params.configDir ?? null,
+            configDir: candidate?.session.configDir ?? source.configDir,
             nativeSessionId: remoteResumeId,
             sourceFile: candidate?.sourceFile,
           })
@@ -53968,7 +54034,6 @@ export class SessionManager {
         agentId: targetAgentId,
         acpSessionId: remoteResumeId,
         projectPath,
-        ...(projectOwner ? { projectOwner } : {}),
         title: importedTitle,
         ...(importedTitle ? { titleSource: 'agent' as const } : {}),
         createdAt: Number.isFinite(createdAt) ? createdAt : now,
@@ -53986,17 +54051,9 @@ export class SessionManager {
         imported: true,
         importInfo,
       }
-      this.stampConfig(record)
-      this.records.set(record.id, record)
-      this.indexRecordLinks(record)
-      await this.seedImportedThread(record, localTurns, {
-        tier: 'resumable',
-        sourceLabel,
-      })
-      this.saveIndex(record.id)
-      this.writeIndexNow()
-      this.touch(record.id)
-      return this.summary(record.id)
+      return this.addImported(record, autoAddProject, () =>
+        this.seedImportedThread(record, localTurns, { tier: 'resumable', sourceLabel }),
+      )
     }
 
     // --- Tier A: Native Hot Resume (with optional Fork Copy & Claude Prompt-Cache Preservation) ---
@@ -54031,8 +54088,6 @@ export class SessionManager {
           ?.lastRequest(targetAgentId, execCwd, params.acpSessionId, configDir)
           .catch(() => null)
       : null
-    if (autoAddProject) await this.deps.projects.add(projectPath)
-    const projectOwner = this.projectOwnerOf(projectPath)
     const listed = found ?? this.listed.get(`${targetAgentId}\n${params.acpSessionId}`)
     const rawTitle = listed?.title ?? candidate?.session.title ?? null
     const importedTitle =
@@ -54051,6 +54106,7 @@ export class SessionManager {
       tier: 'native',
       sourceHarness: sourceHarnessId,
       sourceSessionId: params.acpSessionId,
+      ...(params.fork ? { forked: true as const } : {}),
       ...(sourceConfigDir ? { sourceConfigDir } : {}),
       ...(externalWorktreeRecord ? { externalWorktree: true as const } : {}),
     }
@@ -54059,7 +54115,6 @@ export class SessionManager {
       agentId: targetAgentId,
       acpSessionId,
       projectPath,
-      ...(projectOwner ? { projectOwner } : {}),
       title: importedTitle,
       ...(importedTitle ? { titleSource: 'agent' as const } : {}),
       createdAt: Number.isFinite(createdAt) ? createdAt : now,
@@ -54080,7 +54135,28 @@ export class SessionManager {
       imported: true,
       importInfo,
     }
+    return this.addImported(record, autoAddProject)
+  }
+
+  /**
+   * Lists an imported session, only once its thread and project are saved: a session listed before
+   * a failed write would stay without a thread and count as already imported.
+   */
+  private async addImported(
+    record: SessionRecord,
+    autoAddProject: boolean,
+    seed?: () => Promise<void>,
+  ): Promise<SessionSummary> {
     this.stampConfig(record)
+    try {
+      await seed?.()
+      if (autoAddProject) await this.deps.projects.add(record.projectPath)
+    } catch (error) {
+      if (seed) this.removeThreads([record.id])
+      throw error
+    }
+    const projectOwner = this.projectOwnerOf(record.projectPath)
+    if (projectOwner) record.projectOwner = projectOwner
     this.records.set(record.id, record)
     this.indexRecordLinks(record)
     this.saveIndex(record.id)

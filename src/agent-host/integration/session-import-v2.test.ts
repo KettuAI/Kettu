@@ -1,4 +1,5 @@
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -653,5 +654,115 @@ describe('Session Import 2.0 host engine (#8559 + #8300)', () => {
     })
     expect(again.alreadyRegistered).toBe(true)
     expect(again.agentId).toBe(registered.agentId)
+  })
+
+  /** A host whose default and `~/.claude-work` profiles both hold `sessionId`, the latter registered. */
+  async function startWithTwoProfiles(sessionId: string) {
+    const testHost = await startTestHost({ fakeAs: ['claude-code'] })
+    hosts.push(testHost)
+    const port = testHost.connect()
+    const home = await realpath(testHost.dir)
+    const project = testHost.project
+    const main = path.join(home, '.claude')
+    const work = path.join(home, '.claude-work')
+    await seedClaudeSession(main, 'slug', sessionId, project, 'Main question', 'Main answer')
+    await seedClaudeSession(work, 'slug', sessionId, project, 'Work question', 'Work answer')
+    const { agentId: workAgent } = await port.request('sessions.registerImportConfigDir', {
+      harnessId: 'claude-code',
+      configDir: work,
+      name: 'Work',
+    })
+    return { testHost, port, home, project, main, work, workAgent }
+  }
+
+  it('tells apart sessions with one id in two config directories', async () => {
+    const { port, project, main, work, workAgent } = await startWithTwoProfiles('copied-1')
+    const fromMain = { agentId: 'claude-code' as const, acpSessionId: 'copied-1', configDir: main }
+    const fromWork = { agentId: workAgent, acpSessionId: 'copied-1', configDir: work }
+
+    const nativeMain = await port.request('sessions.import', { ...fromMain, projectPath: project })
+    const onlyMain = await port.request('sessions.discoverImportable', {
+      harnessIds: ['claude-code'],
+    })
+    expect(onlyMain.sessions.find((s) => s.configDir === main)?.imported).toBe(true)
+    expect(onlyMain.sessions.find((s) => s.configDir === work)?.imported).toBe(false)
+
+    const nativeWork = await port.request('sessions.import', { ...fromWork, projectPath: project })
+    expect(nativeWork.id).not.toBe(nativeMain.id)
+    expect(nativeWork.agentId).toBe(workAgent)
+
+    // The same holds for replicas another agent continues, whichever way the source is named.
+    const next = { projectPath: project, continueWithAgentId: 'fake-agent' as const }
+    const replicaMain = await port.request('sessions.import', { ...fromMain, ...next })
+    const replicaWork = await port.request('sessions.import', { ...fromWork, ...next })
+    expect(replicaWork.id).not.toBe(replicaMain.id)
+    const unnamed = { agentId: workAgent, acpSessionId: 'copied-1' }
+    expect((await port.request('sessions.import', { ...unnamed, ...next })).id).toBe(replicaWork.id)
+
+    // An agent asked to continue another directory's session has the target's own id beside it.
+    const crossed = await port.request('sessions.import', {
+      ...fromWork,
+      projectPath: project,
+      continueWithAgentId: 'claude-code',
+    })
+    expect(crossed.id).not.toBe(nativeMain.id)
+    expect(crossed.importInfo).toMatchObject({ tier: 'replica', sourceConfigDir: work })
+  })
+
+  it('imports natively when the agent to continue with is the one that owns the config directory', async () => {
+    const { port, project, main, work, workAgent } = await startWithTwoProfiles('own-1')
+    for (const [agentId, configDir] of [
+      ['claude-code', `${main}/`],
+      [workAgent, work],
+    ] as const) {
+      const imported = await port.request('sessions.import', {
+        agentId,
+        continueWithAgentId: agentId,
+        configDir,
+        acpSessionId: 'own-1',
+        projectPath: project,
+      })
+      expect(imported).toMatchObject({ agentId, acpSessionId: 'own-1' })
+      expect(imported.importInfo?.tier).toBe('native')
+    }
+  })
+
+  it('finds imports recorded without a config directory again in the default one only', async () => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'kettu-import-legacy-'))
+    const first = await startTestHost({ fakeAs: ['claude-code'], userDataPath })
+    hosts.push(first)
+    const project = first.project
+    const home = await realpath(first.dir)
+    const main = path.join(home, '.claude')
+    const work = path.join(home, '.claude-work')
+    await seedClaudeSession(main, 'slug', 'old-1', project, 'Main question', 'Main answer')
+    await seedClaudeSession(work, 'slug', 'old-1', project, 'Work question', 'Work answer')
+    const source = { agentId: 'claude-code' as const, acpSessionId: 'old-1', projectPath: project }
+    const next = { ...source, continueWithAgentId: 'fake-agent' as const }
+    const firstPort = first.connect()
+    const native = await firstPort.request('sessions.import', source)
+    const replica = await firstPort.request('sessions.import', next)
+    await first.stop()
+
+    const file = path.join(userDataPath, 'state', 'sessions.json')
+    const stored = JSON.parse(await readFile(file, 'utf8')) as {
+      sessions: { importInfo?: { sourceConfigDir?: string } }[]
+    }
+    expect(stored.sessions).toHaveLength(2)
+    for (const record of stored.sessions) delete record.importInfo?.sourceConfigDir
+    await writeFile(file, JSON.stringify(stored), 'utf8')
+
+    const second = await startTestHost({ fakeAs: ['claude-code'], userDataPath })
+    hosts.push(second)
+    const port = second.connect()
+    for (const configDir of [undefined, main]) {
+      const dir = configDir ? { configDir } : {}
+      expect((await port.request('sessions.import', { ...source, ...dir })).id).toBe(native.id)
+      expect((await port.request('sessions.import', { ...next, ...dir })).id).toBe(replica.id)
+    }
+    const other = await port.request('sessions.import', { ...next, configDir: work })
+    expect([native.id, replica.id]).not.toContain(other.id)
+    await second.stop()
+    await rm(userDataPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 })

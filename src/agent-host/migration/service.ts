@@ -292,10 +292,18 @@ export class MigrationService {
     const sourceHarness = resolveHarnessId(session.harnessId)
     if (!sourceHarness) return false
     const nativeId = session.nativeSessionId?.trim() || session.dedupeKey
-    const matchedAgent = this.resolveTargetAgentForSession(session).agentId
+    const dirKey = canonicalConfigDirKey(session.canonicalConfigDir, this.deps.platform)
+    const owner = this.deps
+      .listAgents()
+      .find(
+        (a) =>
+          a.harnessId === sourceHarness &&
+          dirKey !== '' &&
+          canonicalConfigDirKey(a.configDir, this.deps.platform) === dirKey,
+      )
     const found = this.deps.findImportedSession({
       harnessId: sourceHarness,
-      agentId: matchedAgent,
+      agentId: owner?.id ?? null,
       canonicalConfigDir: session.canonicalConfigDir ?? '',
       nativeSessionId: nativeId,
     })

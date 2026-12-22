@@ -523,6 +523,135 @@ describe('importing a session from a terminal', () => {
     ).rejects.toMatchObject({ code: 'agent_unavailable' })
   })
 
+  const replicaOf = (acpSessionId: string) => ({
+    agentId: 'claude-code' as const,
+    projectPath: '/repo',
+    acpSessionId,
+    tier: 'replica' as const,
+    replica: { title: 'Copied', turns: [{ role: 'user' as const, text: 'Hello' }] },
+  })
+
+  it.each(['replica', 'resumable'] as const)(
+    'lists no %s import whose thread could not be written, and imports it on the next try',
+    async (tier) => {
+      const removed: string[] = []
+      const write = vi
+        .fn<ThreadStore['write']>()
+        .mockRejectedValueOnce(new Error('disk full'))
+        .mockResolvedValue(undefined)
+      const { sessions, added } = manager(
+        {},
+        {
+          agents: lists(['cli-1']),
+          threads: {
+            write,
+            remove: async (ids) => {
+              removed.push(...ids)
+            },
+          },
+        },
+      )
+      await sessions.load()
+      const params = { ...replicaOf('cli-1'), tier }
+
+      await expect(sessions.importSession(params)).rejects.toThrow('disk full')
+      expect(sessions.list('/repo')).toEqual([])
+      expect(added).toEqual([])
+      expect(removed).toEqual([write.mock.calls[0]![0]])
+      expect(
+        sessions.findImportedSession({
+          harnessId: 'claude-code',
+          agentId: 'claude-code',
+          canonicalConfigDir: '',
+          nativeSessionId: 'cli-1',
+        }),
+      ).toBeNull()
+      await sessions.flush()
+      expect((await index())?.sessions ?? []).toEqual([])
+
+      const imported = await sessions.importSession(params)
+      expect(sessions.list('/repo').map((item) => item.id)).toEqual([imported.id])
+    },
+  )
+
+  it.each(['native', 'resumable', 'replica'] as const)(
+    'gives repeated %s imports in one batch the same session',
+    async (tier) => {
+      // Slow enough for every item to look for an earlier import before the first is listed.
+      const add = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        return undefined as never
+      }
+      const { sessions } = manager({ add }, { agents: lists(['cli-1', 'cli-2']) })
+      await sessions.load()
+      const item = { ...replicaOf('cli-1'), tier }
+      const batch = await sessions.importBatch({
+        autoAddProject: true,
+        items: [item, item, { ...item, acpSessionId: 'cli-2' }, item],
+      })
+      expect(batch.failedCount).toBe(0)
+      const ids = batch.results.map((result) => result.session?.id)
+      expect(ids[1]).toBe(ids[0])
+      expect(ids[3]).toBe(ids[0])
+      expect(ids[2]).not.toBe(ids[0])
+      expect(sessions.list('/repo')).toHaveLength(2)
+    },
+  )
+
+  it('lets an import that waited for a failed one go ahead', async () => {
+    let writes = 0
+    const write = async (): Promise<void> => {
+      const first = ++writes === 1
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      if (first) throw new Error('disk full')
+    }
+    const { sessions } = manager(
+      {},
+      { agents: lists(['cli-1']), threads: { write, remove: async () => {} } },
+    )
+    await sessions.load()
+    const [first, second, third] = await Promise.allSettled([
+      sessions.importSession(replicaOf('cli-1')),
+      sessions.importSession(replicaOf('cli-1')),
+      sessions.importSession(replicaOf('cli-1')),
+    ])
+    expect(first.status).toBe('rejected')
+    expect(second.status).toBe('fulfilled')
+    expect(third).toEqual(second)
+    // The second wrote its own thread rather than taking what the first left behind.
+    expect(writes).toBe(2)
+    expect(sessions.list('/repo')).toHaveLength(1)
+  })
+
+  it('makes a copy for every fork, and still imports the original after one', async () => {
+    let copies = 0
+    const listed = lists(['cli-1'])
+    const ensureReady = listed.ensureReady as () => Promise<{ connection: object }>
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ...listed,
+          ensureReady: async () => {
+            const runtime = await ensureReady()
+            const copySession = async (id: string) => `${id}-copy-${++copies}`
+            return { ...runtime, connection: { ...runtime.connection, copySession } }
+          },
+        },
+      },
+    )
+    await sessions.load()
+    const params = { agentId: 'claude-code' as const, projectPath: '/repo', acpSessionId: 'cli-1' }
+    const forks = await Promise.all([
+      sessions.importSession({ ...params, fork: true }),
+      sessions.importSession({ ...params, fork: true }),
+    ])
+    const original = await sessions.importSession(params)
+    expect(original.acpSessionId).toBe('cli-1')
+    expect(new Set([...forks, original].map((item) => item.id)).size).toBe(3)
+    expect((await sessions.importSession(params)).id).toBe(original.id)
+  })
+
   it('copies one a terminal has open when asked to fork, with the settings of the original', async () => {
     const asked: string[] = []
     const copied: string[] = []

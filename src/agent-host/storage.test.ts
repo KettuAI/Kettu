@@ -3216,6 +3216,7 @@ describe('the host files', () => {
             tier: 'native',
             sourceHarness: 'claude-code',
             sourceSessionId: 'claude-ext-1',
+            forked: true,
             sourceConfigDir: '/Users/dev/.claude',
             externalWorktree: true,
           },
@@ -3256,6 +3257,7 @@ describe('the host files', () => {
         tier: 'native',
         sourceHarness: 'claude-code',
         sourceSessionId: 'claude-ext-1',
+        forked: true,
         sourceConfigDir: '/Users/dev/.claude',
         externalWorktree: true,
       })
