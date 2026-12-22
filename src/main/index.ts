@@ -1,4 +1,4 @@
-import { mkdir, statfs } from 'node:fs/promises'
+import { access, mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -95,6 +95,7 @@ import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
 import { renderDecisionHtmlPng } from './genui/render-png'
+import { appPageUrl, appScheme, serveAppPage } from './app-page'
 import { AppStateStore } from './app-state'
 import { BetaVerificationService } from './beta-verification'
 import {
@@ -188,6 +189,7 @@ import {
   startMode,
   syncLoginItemOnStartup,
 } from './login-item'
+import { moveLocalState } from './local-state'
 import {
   configureThemeSoundResolver,
   notifyAttention,
@@ -256,7 +258,7 @@ import { computerModelForRun, readComputerModel as readSystemComputerModel } fro
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
 import { devicePlatformForRun, systemReleaseForRun } from './system-name'
-import { rendererPage } from './renderer'
+import { isBuiltRenderer, rendererPage, rendererRoot, switchToAppScheme } from './renderer'
 import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'
 import { answerThemeCall } from './theme-call'
@@ -373,6 +375,30 @@ if (devUserData) {
   log.info(`Development run: data in ${devUserData}`)
 }
 
+/**
+ * Has the main window's page load over the app's scheme, once what it kept under its file's address
+ * has moved there. When that fails, this run opens the page from its file, where all of it still is.
+ */
+async function openWindowOverAppScheme(appState: AppStateStore): Promise<void> {
+  if (!isBuiltRenderer) return
+  try {
+    if (!appState.get().localStateMoved) {
+      const keptBefore = await access(join(app.getPath('sessionData'), 'Local Storage')).then(
+        () => true,
+        () => false,
+      )
+      const moved = keptBefore
+        ? await moveLocalState(join(rendererRoot, 'storage.html'), appPageUrl('storage.html'))
+        : 0
+      if (moved > 0) log.info(`Moved ${moved} items the window keeps on this device`)
+      appState.update({ localStateMoved: true })
+    }
+    switchToAppScheme()
+  } catch (error) {
+    log.error('Could not move what the window keeps on this device', error)
+  }
+}
+
 async function start(): Promise<void> {
   const userDataPath = app.getPath('userData')
   const themesDir = join(userDataPath, 'themes')
@@ -454,6 +480,10 @@ async function start(): Promise<void> {
   allowCallStacks(session.defaultSession, (url) => rendererPage(url) !== null)
   const windowHangs = createWindowHangWatch(app.commandLine.hasSwitch('remote-debugging-port'))
   const [settings, windowState, appState, themeFolder, themeSources, pluginThemes] = await loading
+  if (isBuiltRenderer) {
+    serveAppPage(session.defaultSession, rendererRoot, (url) => rendererPage(url) === 'index')
+  }
+  const windowPageReady = openWindowOverAppScheme(appState)
   const themeTweaks = await readThemeTweaksFolder(
     themeTweaksDir,
     (id) =>
@@ -3766,6 +3796,7 @@ async function start(): Promise<void> {
   // After the paired devices are read, which an offer depends on.
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())
   watchPresence((present) => remoteHost.setPresent(present))
+  await windowPageReady
   const window = createMainWindow(start)
   let shortcutSyncScheduled = false
   let hiddenShortcutSyncTimer: ReturnType<typeof setTimeout> | null = null
@@ -3842,7 +3873,13 @@ if (!app.requestSingleInstanceLock(lockData())) {
   // misleading startup headers or race on log file rotation and pruning with the primary process.
   openAppLog(devUserData ?? (userDataSwitch.trim() ? app.getPath('userData') : null), isDebugRun())
   // Before the app is ready, and only once.
-  protocol.registerSchemesAsPrivileged([artifactScheme, mediaScheme, genUiScheme, themeScheme])
+  protocol.registerSchemesAsPrivileged([
+    appScheme,
+    artifactScheme,
+    mediaScheme,
+    genUiScheme,
+    themeScheme,
+  ])
   disableDnsPrefetching()
   startDebugMode(logsFolder())
   start().catch((error: unknown) => {

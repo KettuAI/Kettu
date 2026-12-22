@@ -149,6 +149,19 @@ describe('isTrustedBuiltinStylesheet', () => {
     ).toBe(true)
   })
 
+  it('allows linked sheets of the app scheme on its own page alone', () => {
+    const link = (href: string) => ({ tagName: 'LINK', rel: 'stylesheet', href })
+    const appPage = 'kettu-app://app/index.html'
+    expect(isTrustedBuiltinStylesheet(link('kettu-app://app/assets/index.css'), appPage)).toBe(true)
+    expect(isTrustedBuiltinStylesheet(link('kettu-app://other/index.css'), appPage)).toBe(false)
+    expect(isTrustedBuiltinStylesheet(link('kettu-app://app/assets/index.css'), devPage)).toBe(
+      false,
+    )
+    expect(isTrustedBuiltinStylesheet(link('kettu-theme://a/assets/theme.css'), appPage)).toBe(
+      false,
+    )
+  })
+
   it('rejects external, blob, data, theme-scheme, and out-of-tree file stylesheet links', () => {
     expect(
       isTrustedBuiltinStylesheet(
