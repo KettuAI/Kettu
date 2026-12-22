@@ -1774,6 +1774,8 @@ interface Turn {
   reportEntryIds?: string[]
   /** Set when `stop_session` cancels this turn so no redundant stop report wakes the caller. */
   suppressReport?: boolean
+  /** Set when Kettu ends a turn that had finished its reply and only waited on background work. */
+  endedFromWait?: boolean
   /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
   markReadOnEnd?: boolean
   /** The window or device that sent the message, which a failed turn gives it back to. */
@@ -39458,6 +39460,7 @@ export class SessionManager {
     // When `stop_session` cancelled this turn, preserve an explicit cancelled terminal state even
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
+    else if (turn.endedFromWait && stopReason === 'cancelled') stopReason = 'end_turn'
     if (stopReason !== 'cancelled') this.limitRelayChain.delete(live.id)
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
     const chosen = live.sendNext && (stopReason === 'cancelled' || stopReason === 'end_turn')
@@ -49292,6 +49295,31 @@ export class SessionManager {
     return 'injected'
   }
 
+  /**
+   * Whether OMP finished its reply and holds the prompt open only for background jobs. It refuses
+   * to steer then, and only a new prompt wakes it. Other agents refuse as their turn is ending.
+   */
+  private isIdleOmpWait(live: Live): boolean {
+    return (
+      harnessOf(live.record.agentId) === 'omp' &&
+      live.thread.session.status === 'running' &&
+      live.thread.session.waitingBackground === true &&
+      live.turn !== null &&
+      !live.turn.ended &&
+      !live.turn.cancelRequested &&
+      this.blockingWaitingCount(live) === 0
+    )
+  }
+
+  /** Ends OMP's held prompt, whose jobs run on, so the pending inter-session items go next. */
+  private async endOmpWaitForInterSession(live: Live, item: QueuedPrompt): Promise<ToolDelivery> {
+    const turn = live.turn
+    if (turn) turn.endedFromWait = true
+    const delivery = await this.interruptForInterSession(live, item, "a session's")
+    if (turn && delivery.delivered !== 'interrupted') turn.endedFromWait = false
+    return delivery
+  }
+
   /** Flushes pending inter-session reports/messages via idle turn start or live steering. */
   private async flushInterSession(live: Live): Promise<void> {
     if (live.interSessionTimer) {
@@ -49360,6 +49388,7 @@ export class SessionManager {
     if (live.pendingInterSession.length === 0) return
     if (outcome === 'promptRequired') {
       if (canSend(live.thread.session.status)) this.drainInterSessionSync(live)
+      else if (this.isIdleOmpWait(live)) await this.endOmpWaitForInterSession(live, batch[0]!)
       return
     }
     if (canSend(live.thread.session.status) || this.canSteerInterSession(live)) {
@@ -49461,6 +49490,13 @@ export class SessionManager {
       if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
         if (!stillPending) return { delivered: 'sent' }
+      }
+      if (
+        outcome === 'promptRequired' &&
+        this.isIdleOmpWait(live) &&
+        live.pendingInterSession.some((pending) => pending.id === item.id)
+      ) {
+        return this.endOmpWaitForInterSession(live, item)
       }
       if (!now) {
         return { delivered: 'queued' }
