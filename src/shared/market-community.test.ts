@@ -4,6 +4,7 @@ import {
   communityAbout,
   communityDescription,
   communityName,
+  hasCommunityLocaleText,
   mergeCommunityLocales,
   pluginContentsLocales,
   resolveCommunityAbout,
@@ -241,6 +242,19 @@ describe('mergeCommunityLocales & local package locale adapters', () => {
     expect(merged.locales?.en).toEqual({
       title: 'Local Plugin EN',
     })
+  })
+
+  it('fills a language that has only example requests, keeping them', () => {
+    const item = makeItem({ kind: 'workflow', locales: { 'zh-CN': { examples: ['Review it'] } } })
+    expect(hasCommunityLocaleText(item.locales)).toBe(false)
+    const merged = mergeCommunityLocales(
+      item,
+      workflowLocalesToMarket({ 'zh-CN': { name: 'Name', description: 'Line.' } }),
+    )
+    expect(merged.locales).toEqual({
+      'zh-CN': { title: 'Name', description: 'Line.', examples: ['Review it'] },
+    })
+    expect(hasCommunityLocaleText(merged.locales)).toBe(true)
   })
 
   it('工作流 locales 转换并合入后无变更时保持原对象引用', () => {
