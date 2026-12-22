@@ -193,6 +193,9 @@ export interface SessionProviderView {
   protocol?: ProviderProtocol
 }
 
+/** Where a restart of a session's agent the user asked for stands. */
+export type SessionRestartState = 'waiting' | 'running'
+
 /** 会话运行中预约在当前回合结束后生效的模型服务商切换目标（仅内存态，不持久化）。 */
 export interface PendingSessionProvider {
   provider: SessionProviderView | null
@@ -248,6 +251,13 @@ export interface SessionView {
    * reach the session once it attaches again; absent or empty when none.
    */
   mcpChanged?: string[]
+  /**
+   * Ephemeral: the agent runs with other servers or skills than it would start with now, and the
+   * user has not yet chosen to go on so; a restart takes them in.
+   */
+  restartHint?: boolean
+  /** Ephemeral: a restart of the agent waits for the turn to end, or is under way. */
+  restart?: SessionRestartState | null
   /**
    * Ephemeral: non-null when this session's project config (settings/skills, hooks, or MCP servers)
    * was previously skipped and is currently not loaded; absent or null for normal projects.
@@ -1435,6 +1445,8 @@ export type ThreadEntry =
       configWarning?: ConfigWarningDetail
       /** True when the user permanently dismissed a recovered `turn_failed` notice. */
       dismissed?: boolean
+      /** The user restarted the session here: a small line, its description how the tools differ. */
+      restarted?: true
     }
   | {
       kind: 'compaction'
@@ -4442,7 +4454,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
-        (value.dismissed === undefined || typeof value.dismissed === 'boolean')
+        (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
+        (value.restarted === undefined || value.restarted === true)
       )
     case 'compaction':
       return typeof value.status === 'string' && typeof value.summary === 'string'

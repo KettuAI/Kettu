@@ -189,6 +189,9 @@ const ArchiveConfirmDialog = lazy(() =>
     default: m.ArchiveConfirmDialog,
   })),
 )
+const RestartDialog = lazy(() =>
+  import('@renderer/features/sidebar/restart-dialog').then((m) => ({ default: m.RestartDialog })),
+)
 const CloseAllTerminalsDialog = lazy(() =>
   import('@renderer/features/terminal/close-all-terminals').then((m) => ({
     default: m.CloseAllTerminalsDialog,
@@ -488,6 +491,7 @@ export function App() {
         {archiveConfirmMounted && (
           <Suspense fallback={null}>
             <ArchiveConfirmDialog />
+            <RestartDialog />
           </Suspense>
         )}
         {closeTerminalsMounted && (

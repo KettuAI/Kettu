@@ -1028,6 +1028,9 @@ const STEP_SCOPE: PermissionScope = { level: 'commands', web: false }
 /** Debounce delay before sweeping unreferenced external prompt prefix files on disk. */
 const PROMPT_PREFIX_SWEEP_DELAY_MS = 15_000
 
+/** How often a restart that waits looks again whether it can start. */
+const RESTART_CHECK_MS = 1_000
+
 export interface SessionTimings {
   /** 结构、状态、权限等常规补丁的最大推送间隔（毫秒）。 */
   flushMs: number
@@ -1039,6 +1042,8 @@ export interface SessionTimings {
   steerSettleMs: number
   /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
   closeSessionTimeoutMs: number
+  /** How long a restart, or the next attach after one, waits for the agent's old process to exit. */
+  restartExitMs: number
   /** A changed thread is stored at most this long after its change; a turn's end stores it at once. */
   checkpointMs: number
   /** An idle session lets its agent go this long after it left the front... */
@@ -1152,6 +1157,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   cancelFallbackMs: 10_000,
   steerSettleMs: 5_000,
   closeSessionTimeoutMs: 5_000,
+  restartExitMs: 20_000,
   checkpointMs: 5_000,
   releaseHiddenMs: 60_000,
   releaseShownMs: 30 * 60_000,
@@ -1289,6 +1295,13 @@ export interface SessionMcp {
    * runs, to tell what changed since a session attached.
    */
   libraryPrint?(record: SessionRecord): Record<string, string>
+  /** A digest of every extension the record's agent is handed as it starts: servers and skills. */
+  extensionPrint?(record: SessionRecord): string
+  /**
+   * The names of the tools each library server gives the session, by server; null for one whose
+   * tools are not known. A server that left the library keeps the tools it last had here.
+   */
+  toolNames?(sessionId: string): ReadonlyMap<string, readonly string[] | null>
   /** The session left memory, closed, released or deleted: its token ends. */
   detached(sessionId: string): void
   /**
@@ -2044,6 +2057,20 @@ interface StartedModeHold {
   ceiling: ModeRank | null
 }
 
+interface PendingRestart {
+  /** Its agent is being ended and opened again; before that it waits for what runs to end. */
+  running: boolean
+  /** The user chose to stop what runs, so nothing the agent does on its own holds it back. */
+  now: boolean
+  /** The restart stopped the turn, which paused a queue that was not paused before. */
+  unpause: boolean
+  /** Send now chose the first queued prompt as the turn ended. */
+  sendNext: boolean
+  /** Checks again whether it can start, for an end that nothing else tells of. */
+  timer: ReturnType<typeof setInterval> | null
+  since: number
+}
+
 interface Live {
   id: string
   record: SessionRecord
@@ -2051,6 +2078,14 @@ interface Live {
   botChatId?: string
   /** The library as the agent last attached with it, from `SessionMcp.libraryPrint`. */
   libraryPrint?: Record<string, string>
+  /** The extensions as the agent last attached with them, from `SessionMcp.extensionPrint`. */
+  extensionPrint?: string
+  /** The extensions the user was told of and chose not to restart for. */
+  restartHintDismissed?: string
+  /** A restart the user asked for, from the request until the agent is back or it failed. */
+  restart: PendingRestart | null
+  /** The last restart's line, while the tools it is to count are not all known. */
+  restartLine?: { id: string; before: ToolNames } | null
   saved: boolean
   thread: ThreadState
   seq: number
@@ -4025,6 +4060,8 @@ export class SessionManager {
   private readonly loadingSubagents = new Map<string, Promise<SessionSnapshot | null>>()
   /** Idle sessions being let go, by id. */
   private readonly releasing = new Map<string, Promise<void>>()
+  /** The process a restart ended, by session, until it is gone; the next attach waits for it. */
+  private readonly exiting = new Map<string, Promise<void>>()
   /** Sessions currently running `closeAll`, by id, so revives wait until teardown finishes. */
   private readonly closing = new Map<string, Promise<void>>()
   /** Per-session serialization tail for config mutations so state and remembered values stay ordered. */
@@ -4892,6 +4929,7 @@ export class SessionManager {
           : null,
       lastTurn: record.lastTurn ?? null,
       stillRunning: live ? this.stillRunning(live) : null,
+      ...(session?.restart ? { restart: session.restart } : {}),
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
@@ -16145,6 +16183,7 @@ export class SessionManager {
       attachAbort: null,
       detaching: null,
       handoff: null,
+      restart: null,
       handoffGeneration: 0,
       historyGeneration: 0,
       closing: false,
@@ -18187,9 +18226,11 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) {
       live.libraryPrint = this.deps.mcp.libraryPrint?.(record)
+      live.extensionPrint = this.deps.mcp.extensionPrint?.(record)
       if (live.thread.session.mcpChanged?.length) this.update(live, { mcpChanged: [] })
+      this.clearRestartHint(live)
     }
-    return this.deps.mcp.library(
+    const servers = await this.deps.mcp.library(
       sessionId,
       record,
       runtime.connection,
@@ -18197,6 +18238,9 @@ export class SessionManager {
       own.map((server) => server.name),
       project,
     )
+    // Remembered while they are in the library, to count what a restart takes away.
+    this.deps.mcp.toolNames?.(sessionId)
+    return servers
   }
 
   /**
@@ -25824,6 +25868,7 @@ export class SessionManager {
    */
   private libraryNotices(): void {
     const mcp = this.deps.mcp
+    for (const live of this.live.values()) this.updateRestartHint(live)
     if (!mcp?.libraryPrint) return
     for (const live of this.live.values()) {
       if (live.prepared || !live.libraryPrint || !live.connection) continue
@@ -25833,6 +25878,325 @@ export class SessionManager {
       const shown = live.thread.session.mcpChanged ?? []
       if (changed.join('\0') !== shown.join('\0')) this.update(live, { mcpChanged: changed })
     }
+  }
+
+  /** Offers a restart while the agent runs with other extensions than it would start with now. */
+  private updateRestartHint(live: Live): void {
+    const attached = live.extensionPrint
+    if (live.prepared || live.record.origin === 'subagent' || !live.connection || !attached) return
+    const now = this.deps.mcp?.extensionPrint?.(live.record)
+    const shown =
+      now !== undefined &&
+      now !== attached &&
+      now !== live.restartHintDismissed &&
+      this.restartRefusal(live.record.agentId) === null
+    if (shown !== (live.thread.session.restartHint === true)) {
+      this.update(live, { restartHint: shown })
+    }
+  }
+
+  private clearRestartHint(live: Live): void {
+    if (live.thread.session.restartHint) this.update(live, { restartHint: false })
+  }
+
+  /** The user goes on with the old extensions: this change is not mentioned again. */
+  dismissRestartHint(sessionId: string): void {
+    const live = this.live.get(sessionId)
+    if (!live) return void this.recordOf(sessionId)
+    live.restartHintDismissed = this.deps.mcp?.extensionPrint?.(live.record)
+    this.clearRestartHint(live)
+  }
+
+  /** Why the agent's sessions cannot be restarted, as far as its running process tells. */
+  private restartRefusal(agentId: AgentId): string | null {
+    const caps = this.deps.agents.runtime(agentId)?.init.capabilities
+    if (!caps || (caps.closeSession && (caps.resumeSession || caps.loadSession))) return null
+    return t('session.restart.unsupported', { agent: this.deps.agents.name(agentId) })
+  }
+
+  /**
+   * Ends the session's agent and opens the same session again, so it starts with the extensions
+   * as they are now. Resolves once accepted; the view tells how it goes and a line in the thread
+   * how it went. While something runs, `now` stops it and `afterTurn` waits for the turn's end.
+   * From the turn's end until the agent is back, messages wait in the queue.
+   */
+  async restart(sessionId: string, when: 'now' | 'afterTurn'): Promise<void> {
+    const record = this.recordOf(sessionId)
+    if (record.origin === 'subagent') {
+      throw new HostError('restricted', t('session.restart.subagent'))
+    }
+    this.refuseIfCannotSend(sessionId)
+    this.refuseIfClosing(sessionId)
+    const { agentId } = record
+    if (!this.deps.agents.has(agentId)) throw invalidParams(t('agent.unknown', { agent: agentId }))
+    this.deps.agents.assertEnabled(agentId)
+    const refusal = this.restartRefusal(agentId)
+    if (refusal !== null) throw new HostError('restricted', refusal)
+    const live = await this.revive(sessionId)
+    this.refuseIfClosing(sessionId)
+    const { status, queuePaused } = live.thread.session
+    if (!this.isLiveCurrent(sessionId, live)) throw busyError(status)
+    let pending = live.restart
+    if (pending) {
+      if (pending.running || pending.now || when !== 'now') return
+    } else {
+      if (
+        status === 'starting' ||
+        !live.saved ||
+        live.prepared ||
+        live.opening ||
+        live.first ||
+        live.heldFirst ||
+        this.waitsForWorktree(live) ||
+        this.hasActiveTransition(live)
+      ) {
+        throw busyError(status)
+      }
+      pending = {
+        running: false,
+        now: false,
+        unpause: false,
+        sendNext: false,
+        timer: setInterval(() => this.startRestart(live), RESTART_CHECK_MS),
+        since: this.now(),
+      }
+      pending.timer?.unref?.()
+      live.restart = pending
+    }
+    this.showRestart(live)
+    if (when === 'now') {
+      pending.now = true
+      pending.since = this.now()
+      if (live.turn || live.agentTurn || this.blockingWaitingCount(live) > 0) {
+        pending.unpause = !queuePaused
+        try {
+          await this.cancel(sessionId)
+        } catch (error) {
+          this.dropRestart(live, pending)
+          throw error
+        }
+      }
+    }
+    this.restartSoon(live)
+  }
+
+  /** Takes back a restart that still waits; one under way goes on. */
+  cancelRestart(sessionId: string): void {
+    const live = this.live.get(sessionId)
+    if (!live) return void this.recordOf(sessionId)
+    if (live.restart && !live.restart.running) this.dropRestart(live, live.restart)
+  }
+
+  private showRestart(live: Live): void {
+    const { restart } = live
+    const state = restart ? (restart.running ? 'running' : 'waiting') : null
+    if ((live.thread.session.restart ?? null) === state) return
+    this.update(live, { restart: state })
+    this.touch(live.id)
+  }
+
+  /** The restart is over or taken back: what waited for it goes on. */
+  private dropRestart(live: Live, restart: PendingRestart): void {
+    if (restart.timer) clearInterval(restart.timer)
+    restart.timer = null
+    if (live.restart !== restart) return
+    live.restart = null
+    if (this.live.get(live.id) !== live) return
+    this.showRestart(live)
+    this.refreshRelease(live)
+    if (restart.sendNext && !live.turn) this.drainQueue(live, true)
+    this.resumeDeferredDispatch(live)
+  }
+
+  /** Whether the session's next turn waits for a restart; a running turn takes messages as ever. */
+  private restartHoldsTurns(live: Live): boolean {
+    return live.restart !== null && !live.turn
+  }
+
+  private restartSoon(live: Live): void {
+    if (live.restart && !live.restart.running) queueMicrotask(() => this.startRestart(live))
+  }
+
+  /** Starts a waiting restart once nothing runs that it would cut. */
+  private startRestart(live: Live): void {
+    const { restart } = live
+    if (!restart || restart.running) return
+    if (!this.isLiveCurrent(live.id, live)) return this.dropRestart(live, restart)
+    // Its turn was stopped, but the agent goes on by itself or asks again: it ends with the agent.
+    const overdue = restart.now && this.now() - restart.since > this.timings.cancelFallbackMs
+    if (
+      live.turn ||
+      live.applyingPendingSwitch ||
+      live.deliveringInterSession ||
+      this.hasActiveTransition(live) ||
+      this.isTeardownPending(live.id) ||
+      (!overdue && (live.agentTurn || this.blockingWaitingCount(live) > 0))
+    ) {
+      return
+    }
+    restart.running = true
+    if (restart.timer) clearInterval(restart.timer)
+    restart.timer = null
+    void this.runRestart(live, restart)
+  }
+
+  private async runRestart(live: Live, restart: PendingRestart): Promise<void> {
+    const { agentId } = live.record
+    const handoff = this.beginHandoff(live)
+    const owned = (): boolean => this.isHandoffOwned(live, handoff.token, handoff.generation)
+    this.showRestart(live)
+    try {
+      const before = this.deps.mcp?.toolNames?.(live.id) ?? null
+      await this.deps.agents.ensureReady(agentId)
+      const refusal = this.restartRefusal(agentId)
+      if (refusal !== null) throw new HostError('restricted', refusal)
+      if (!owned()) return
+      await this.endForRestart(live)
+      if (!owned()) return
+      // A session that has none of the agent's yet starts one with its next message.
+      if (live.record.acpSessionId !== '') {
+        await this.connect(live, undefined, { recoverMissingHistory: false })
+      }
+      if (!owned()) return
+      this.update(live, {
+        status: live.connection ? 'ready' : 'closed',
+        error: null,
+        ...(restart.unpause ? { queuePaused: false } : {}),
+      })
+      this.addRestartLine(live, before)
+      this.deps.diagnostics.event(agentId, 'session restarted', live.id)
+    } catch (error) {
+      if (!owned()) return
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not restart session ${live.id}: ${(error as Error).message}`,
+      )
+      // It stays closed, so the next message opens it as it does any other session.
+      this.update(live, { status: live.connection ? 'ready' : 'closed', error: null })
+      this.pauseQueue(live)
+      restart.sendNext = false
+      this.emit(live, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'notice',
+            id: this.nextId(live),
+            severity: 'warning',
+            title: t('notice.restartFailed.title'),
+            description: t('notice.restartFailed.description', {
+              reason: agentError(error).message,
+            }),
+            after: agentEntryBefore(live.thread),
+          },
+        },
+      ])
+    } finally {
+      if (live.handoff === handoff.token) live.handoff = null
+      if (this.live.get(live.id) === live && live.saved) this.persist(live)
+      this.dropRestart(live, restart)
+    }
+  }
+
+  /** Ends the session's agent and its subagents; throws while the old process may still write. */
+  private async endForRestart(live: Live): Promise<void> {
+    const prev = live.detaching
+    const tracked = (async () => {
+      if (prev) await prev.catch(() => {})
+      const children = this.descendants(live.id, 'subagent')
+      if (children.length > 0) await this.closeAll(children, true).catch(() => {})
+      await this.letGo(live, true)
+    })()
+    // An attach meanwhile waits for it.
+    live.detaching = tracked
+    try {
+      await tracked
+    } finally {
+      if (live.detaching === tracked) live.detaching = null
+    }
+  }
+
+  /** Closes the agent's session and waits until its process is gone, not only told to go. */
+  private async closeForRestart(
+    live: Live,
+    connection: AgentConnection,
+    acpSessionId: string,
+  ): Promise<void> {
+    const exit = connection
+      .closeSession(acpSessionId, { waitExit: true })
+      .catch((error: unknown) => {
+        // One the agent no longer has open is closed already.
+        if (connection.isClosed) return
+        if (error instanceof AgentRequestError && unknownSession(error)) return
+        throw error
+      })
+    this.exiting.set(live.id, exit)
+    const over = (): void => {
+      if (this.exiting.get(live.id) === exit) this.exiting.delete(live.id)
+    }
+    exit.then(over, over)
+    await this.waitForExit(live)
+  }
+
+  /**
+   * Waits for the process a restart ended, since two may not write one session. Throws after a
+   * while, and the next try waits again.
+   */
+  private async waitForExit(live: Live): Promise<void> {
+    const exit = this.exiting.get(live.id)
+    if (!exit) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new HostError(
+              'busy',
+              t('session.restart.stillExiting', {
+                agent: this.deps.agents.name(live.record.agentId),
+              }),
+            ),
+          ),
+        this.timings.restartExitMs,
+      )
+      timer.unref?.()
+    })
+    try {
+      await Promise.race([exit, late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** The line in the thread that says the session was restarted. */
+  private addRestartLine(live: Live, before: ToolNames | null): void {
+    const id = this.nextId(live)
+    const description = toolChange(before, this.deps.mcp?.toolNames?.(live.id) ?? null)
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id,
+          severity: 'info',
+          title: t('notice.restarted.title'),
+          ...(description ? { description } : {}),
+          restarted: true,
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+    live.restartLine = description === null && before ? { id, before } : null
+  }
+
+  /** A server the restart added lists its tools once the agent uses it: the line takes them then. */
+  private fillRestartLine(live: Live): void {
+    const line = live.restartLine
+    if (!line) return
+    const description = toolChange(line.before, this.deps.mcp?.toolNames?.(live.id) ?? null)
+    if (description === null) return
+    live.restartLine = null
+    if (description === '' || live.thread.byId[line.id]?.kind !== 'notice') return
+    this.emit(live, [{ op: 'entry.update', id: line.id, changes: { description } }])
   }
 
   /**
@@ -27587,6 +27951,7 @@ export class SessionManager {
     }
     if (live.opening || live.attaching) return 'attach'
     if (live.detaching) return 'detach'
+    if (live.restart) return 'restart'
     if (live.deliveringInterSession || live.interSessionTimer !== null) return 'inter-session'
     if (live.rewinding || this.historyEdits.has(live.id)) return 'rewind'
     if (live.handoff) return 'handoff'
@@ -28089,6 +28454,7 @@ export class SessionManager {
     this.deps.agents.sessionActivityChanged?.(from.record.agentId)
     const live = this.rootOf(from)
     if (!live) return
+    this.restartSoon(live)
     this.showStillRunning(live)
     if (live.releaseTimer) {
       clearTimeout(live.releaseTimer)
@@ -28886,6 +29252,7 @@ export class SessionManager {
       live.attachAbort = abort
       const run = (async () => {
         if (live.detaching) await live.detaching.catch(() => {})
+        await this.waitForExit(live)
         abort.signal.throwIfAborted()
         const conn = await this.attachStored(live, targetMode, { ...options, signal: abort.signal })
         if (
@@ -31124,6 +31491,10 @@ export class SessionManager {
     }
     try {
       this.refuseIfClosing(sessionId)
+      if (this.restartHoldsTurns(revived)) {
+        await this.queue(sessionId, content, portId, device, undefined, { language })
+        return
+      }
       if (this.hasActiveTransition(revived)) {
         throw busyError(revived.thread.session.status)
       }
@@ -31156,6 +31527,10 @@ export class SessionManager {
         live = await this.revive(sessionId)
         heldLive = live
         heldLive.promptSubmitHolds += 1
+      }
+      if (this.restartHoldsTurns(live)) {
+        await this.queue(sessionId, content, portId, device, undefined, { language })
+        return
       }
       if (
         !canSend(live.thread.session.status) ||
@@ -32021,6 +32396,7 @@ export class SessionManager {
         }
       } finally {
         if (live.applyingPendingSwitch === run) live.applyingPendingSwitch = null
+        this.restartSoon(live)
       }
       if (succeeded && !live.closing && this.live.get(live.id) === live && !live.turn) {
         afterApply?.()
@@ -32732,7 +33108,7 @@ export class SessionManager {
   }
 
   /** Closes the agent's own session of a live session that stays, as a release would. */
-  private async letGo(live: Live): Promise<void> {
+  private async letGo(live: Live, restarting = false): Promise<void> {
     const attachAbort = live.attachAbort
     if (attachAbort && !attachAbort.signal.aborted) {
       live.attachAbort = null
@@ -32756,6 +33132,7 @@ export class SessionManager {
     live.agentTurn = false
     live.agyPoisonedProcess = false
     live.agyCompletedSubagentIds.clear()
+    this.clearRestartHint(live)
     if (!connection) {
       live.connectionAgentId = null
       this.releaseLiveBridgeLease(live)
@@ -32769,7 +33146,9 @@ export class SessionManager {
     const runtime = this.deps.agents.runtime(agentId)
     try {
       if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
-        const timedOut = await this.closeSessionBounded(live, connection, acpSessionId)
+        const timedOut = restarting
+          ? await this.closeForRestart(live, connection, acpSessionId).then(() => false)
+          : await this.closeSessionBounded(live, connection, acpSessionId)
         if (timedOut) {
           void this.deps.agents
             .probeUnresponsive?.(agentId, `closeSession timed out for ${live.id}`)
@@ -33582,6 +33961,7 @@ export class SessionManager {
         (canSend(preState.status) ||
           preState.status === 'auth_required' ||
           preState.status === 'failed') &&
+        !this.restartHoldsTurns(revived) &&
         !this.hasActiveTransition(revived) &&
         this.teardownOver(sessionId) === null &&
         !this.waitsForWorktree(revived) &&
@@ -33632,6 +34012,7 @@ export class SessionManager {
       this.refuseIfClosing(sessionId)
       if (
         canSend(status) &&
+        !this.restartHoldsTurns(live) &&
         !this.hasActiveTransition(live) &&
         !this.waitsForWorktree(live) &&
         (isAutoReport
@@ -33653,7 +34034,12 @@ export class SessionManager {
         )
         return { itemId: null }
       }
-      if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
+      if (
+        !canSend(status) &&
+        status !== 'running' &&
+        status !== 'awaiting_permission' &&
+        !this.restartHoldsTurns(live)
+      ) {
         throw busyError(status, status === 'failed' ? live.thread.session.error?.message : null)
       }
       const item: QueuedPrompt = {
@@ -34576,6 +34962,10 @@ export class SessionManager {
    * when it is, for the prompt Send now chose.
    */
   private drainQueue(live: Live, chosen = false): void {
+    if (this.restartHoldsTurns(live)) {
+      if (chosen) live.restart!.sendNext = true
+      return
+    }
     if (
       this.stopped ||
       !this.isLiveCurrent(live.id, live) ||
@@ -38571,6 +38961,9 @@ export class SessionManager {
     this.disarmSilentStall(turn)
     this.disarmModelWait(turn)
     if (live.turn === turn) live.turn = null
+    // After the caller queued or paused what comes next.
+    this.restartSoon(live)
+    this.fillRestartLine(live)
     this.releaseUpdateAutoResumeSlot(live.id)
     live.sendNext = false
     live.sendNextInterSession = false
@@ -49821,6 +50214,7 @@ export class SessionManager {
   private drainInterSessionSync(live: Live): boolean {
     if (
       this.stopped ||
+      this.restartHoldsTurns(live) ||
       !this.isLiveCurrent(live.id, live) ||
       live.applyingPendingSwitch !== null ||
       this.hasActiveTransition(live) ||
@@ -50079,6 +50473,7 @@ export class SessionManager {
     }
     if (
       this.stopped ||
+      this.restartHoldsTurns(live) ||
       !this.isLiveCurrent(live.id, live) ||
       this.hasActiveTransition(live) ||
       this.isTeardownPending(live.id) ||
@@ -53152,6 +53547,7 @@ export class SessionManager {
       if (live.thread.session.status !== 'closed') {
         this.update(live, { status: 'closed', turnStartedAt: null, turnStartUsed: null })
       }
+      this.clearRestartHint(live)
       if (live.saved) this.persist(live)
       for (let attempt = 0; attempt < 2; attempt++) {
         this.checkpoint(live, { final: true })
@@ -56473,6 +56869,31 @@ function compacted(thread: Pick<ThreadState, 'byId'>, patch: Patch): boolean {
 }
 
 /** Whether a session in this status takes a prompt: an attached one that is free, or one to attach. */
+/** Each server's tools by its id; null for one whose tools are not known. */
+type ToolNames = ReadonlyMap<string, readonly string[] | null>
+
+/**
+ * How the tools differ after a restart, in words; '' when they do not, and null while any
+ * server's are unknown, since a count without them would be wrong.
+ */
+export function toolChange(before: ToolNames | null, after: ToolNames | null): string | null {
+  if (!before || !after) return null
+  let added = 0
+  let removed = 0
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    const was = before.has(id) ? before.get(id) : []
+    const is = after.has(id) ? after.get(id) : []
+    if (!was || !is) return null
+    added += is.filter((name) => !was.includes(name)).length
+    removed += was.filter((name) => !is.includes(name)).length
+  }
+  const fewer = removed > 0 ? t('notice.restarted.fewer', { count: removed }) : ''
+  if (added === 0) return fewer
+  return fewer
+    ? fewer + t('notice.restarted.andMore', { count: added })
+    : t('notice.restarted.more', { count: added })
+}
+
 function canSend(status: SessionStatus): boolean {
   return status === 'ready' || status === 'closed'
 }

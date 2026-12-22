@@ -493,6 +493,15 @@ export const NoticeEntry = memo(function NoticeEntry({
       />
     )
   }
+  if (entry.restarted) {
+    return (
+      <Marker variant="separator" className={cn('text-xs', animation)}>
+        <MarkerContent>
+          {[entry.title, entry.description].filter(Boolean).join(' \u00b7 ')}
+        </MarkerContent>
+      </Marker>
+    )
+  }
   if (entry.configWarning) {
     return (
       <ConfigWarningEntry

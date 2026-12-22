@@ -240,6 +240,11 @@
         "answered": "This request was already answered",
         "notRelayable": "This request can only be answered in Kettu"
       }
+    },
+    "restart": {
+      "unsupported": "{{agent}} cannot close a session and resume it, so it cannot be restarted",
+      "subagent": "A subagent restarts with the session that started it",
+      "stillExiting": "{{agent}}'s old process has not exited yet. Try again in a moment."
     }
   },
   "notice": {
@@ -410,6 +415,19 @@
     "workflowApproved": {
       "title": "Approved workflow “{{name}}” {{version}}",
       "description": "This session is in Full access, so the version this agent brought in was approved without asking."
+    },
+    "restarted": {
+      "title": "Session restarted",
+      "fewer_one": "{{count}} tool fewer",
+      "fewer_other": "{{count}} tools fewer",
+      "more_one": "{{count}} tool more",
+      "more_other": "{{count}} tools more",
+      "andMore_one": ", {{count}} new",
+      "andMore_other": ", {{count}} new"
+    },
+    "restartFailed": {
+      "title": "Could not restart the session",
+      "description": "{{reason}} Your conversation is safe: send a message to open the session again."
     }
   },
   "attention": {

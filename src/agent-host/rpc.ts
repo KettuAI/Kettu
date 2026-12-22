@@ -83,6 +83,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'host.load.unwatch',
   'sessions.cancel',
   'sessions.cancelContinue',
+  'sessions.cancelRestart',
   'permissions.respond',
   'sessions.toolRespondPermission',
   'settings.answerChange',

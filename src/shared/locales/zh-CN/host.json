@@ -240,6 +240,11 @@
         "answered": "这个授权请求已经回答过了",
         "notRelayable": "这个授权请求只能在 Kettu 里回答"
       }
+    },
+    "restart": {
+      "unsupported": "{{agent}} 不能关闭并恢复会话，因此无法重启",
+      "subagent": "子代理会随启动它的会话一起重启",
+      "stillExiting": "{{agent}} 的旧进程还没有退出，请稍后再试。"
     }
   },
   "notice": {
@@ -409,6 +414,16 @@
     "workflowApproved": {
       "title": "已批准工作流「{{name}}」{{version}}",
       "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
+    },
+    "restarted": {
+      "title": "会话已重启",
+      "fewer_other": "少了 {{count}} 个工具",
+      "more_other": "多了 {{count}} 个工具",
+      "andMore_other": "，多了 {{count}} 个"
+    },
+    "restartFailed": {
+      "title": "会话重启失败",
+      "description": "{{reason}} 对话内容不受影响，发送消息即可重新打开会话。"
     }
   },
   "attention": {

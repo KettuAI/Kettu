@@ -548,6 +548,7 @@ import type {
   SessionInterrupted,
   SessionProviderView,
   SessionSnapshot,
+  SessionRestartState,
   SessionStatus,
   SessionUsage,
   SlashCommand,
@@ -1809,6 +1810,8 @@ export interface SessionSummary {
   // Background work currently running for this session (between turns and during active turns);
   // null when nothing runs in the background; absent from older hosts
   stillRunning?: StillRunning | null
+  // A restart of its agent the user asked for that waits or is under way; absent otherwise
+  restart?: SessionRestartState
   // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
   // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
   workPending?: true
@@ -4150,6 +4153,16 @@ export interface HostContract {
    * library's MCP servers as they are.
    */
   'sessions.applyMcp': { params: { sessionId: string }; result: void }
+  /**
+   * Ends the session's agent and opens the same session again with the extensions as they are.
+   * While a turn runs, `now` stops it and `afterTurn` waits for its end. Answers once accepted;
+   * `SessionView.restart` tells how it goes.
+   */
+  'sessions.restart': { params: { sessionId: string; when: 'now' | 'afterTurn' }; result: void }
+  // Takes back a restart that still waits for the turn.
+  'sessions.cancelRestart': { params: { sessionId: string }; result: void }
+  // Hides `SessionView.restartHint` until the extensions change again.
+  'sessions.dismissRestartHint': { params: { sessionId: string }; result: void }
   // The library servers the session's agent was handed, with their state.
   'sessions.mcpServers': { params: { sessionId: string }; result: SessionMcpServer[] }
   // Reconnects one, or turns it off or on for this session alone.
@@ -5500,6 +5513,9 @@ export const HOST_METHODS = [
   'sessions.setConfigOption',
   'sessions.refreshModels',
   'sessions.applyMcp',
+  'sessions.restart',
+  'sessions.cancelRestart',
+  'sessions.dismissRestartHint',
   'sessions.mcpServers',
   'sessions.mcpServer',
   'sessions.rename',

@@ -2,7 +2,8 @@
 // (#2832): authenticate, logout, refreshAccount (identity change vs no-op, plus post-terminal
 // sign-in), profile isolation (antigravity vs antigravity~work), busy/waitingBackground/permission
 // deferred release, queued follow-up reconnection, auth_required retry reconnection, and prepared
-// session invalidation.
+// session invalidation. A restart the user asks for (#8365) ends and resumes the same way, so its
+// tests are here too.
 
 import path from 'node:path'
 import {
@@ -18,6 +19,7 @@ import type { AgentId } from '@shared/thread'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
 import type { AgentLauncher } from '../agents'
+import { toolChange, type SessionTimings } from '../sessions'
 import { startTestHost, type TestHost } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -66,6 +68,10 @@ interface ProfileFixture {
   quotaExceededAccount: string | null
   /** When set, any prompt on a session generation bound to this account fails with auth_required. */
   authRequiredAccount: string | null
+  /** When set, reopening a session fails with it. */
+  resumeError: string | null
+  /** When set, `session/close` answers only once it resolves, as while an old process exits. */
+  closeGate: Promise<void> | null
   /** Optional permission request emitted on the next prompt before settling. */
   askPermissionOnNextPrompt: boolean
   readonly prompts: PendingPrompt[]
@@ -93,6 +99,8 @@ function createProfileFixture(id: string, initialAccount: string): ProfileFixtur
     holdPrompts: false,
     quotaExceededAccount: null,
     authRequiredAccount: null,
+    resumeError: null,
+    closeGate: null,
     askPermissionOnNextPrompt: false,
     prompts: [],
     closedSessions: [],
@@ -107,7 +115,13 @@ function createProfileFixture(id: string, initialAccount: string): ProfileFixtur
   }
 }
 
-function buildAgentApp(fixture: ProfileFixture, options?: { authStatus?: boolean }) {
+interface AppOptions {
+  authStatus?: boolean
+  /** Whether the agent can open a session again; true unless given. */
+  resumes?: boolean
+}
+
+function buildAgentApp(fixture: ProfileFixture, options?: AppOptions) {
   let seq = 0
   const activePrompts = new Map<string, PendingPrompt>()
 
@@ -121,8 +135,9 @@ function buildAgentApp(fixture: ProfileFixture, options?: { authStatus?: boolean
     .onRequest(methods.agent.initialize, () => ({
       protocolVersion: 1,
       agentCapabilities: {
-        loadSession: true,
-        sessionCapabilities: { resume: {}, close: {} },
+        ...(options?.resumes === false
+          ? { loadSession: false, sessionCapabilities: { close: {} } }
+          : { loadSession: true, sessionCapabilities: { resume: {}, close: {} } }),
         auth: {
           logout: {},
           ...(options?.authStatus !== false ? { status: {} } : {}),
@@ -172,6 +187,7 @@ function buildAgentApp(fixture: ProfileFixture, options?: { authStatus?: boolean
     })
     .onRequest(methods.agent.session.resume, (ctx) => {
       const { sessionId } = ctx.params
+      if (fixture.resumeError !== null) throw new RequestError(-32603, fixture.resumeError)
       const generation = (fixture.sessionGeneration.get(sessionId) ?? 0) + 1
       fixture.sessionGeneration.set(sessionId, generation)
       // Resuming spawns a fresh per-session process that reads the current keyring account.
@@ -201,8 +217,9 @@ function buildAgentApp(fixture: ProfileFixture, options?: { authStatus?: boolean
         },
       }
     })
-    .onRequest(methods.agent.session.close, (ctx) => {
+    .onRequest(methods.agent.session.close, async (ctx) => {
       const { sessionId } = ctx.params
+      if (fixture.closeGate) await fixture.closeGate
       const generation = fixture.sessionGeneration.get(sessionId) ?? 0
       fixture.closedSessions.push({ sessionId, generation })
       fixture.sessionAccount.delete(sessionId)
@@ -275,7 +292,9 @@ function buildAgentApp(fixture: ProfileFixture, options?: { authStatus?: boolean
   return app
 }
 
-async function startMultiProfileHost(options?: { authStatus?: boolean }) {
+async function startMultiProfileHost(
+  options?: AppOptions & { sessionTimings?: Partial<SessionTimings> },
+) {
   const workDir = await tempFolder('kettu-agy-work-')
   const primary = createProfileFixture('primary', 'account-a@example.com')
   const secondary = createProfileFixture('secondary', 'work@example.com')
@@ -367,10 +386,11 @@ async function startMultiProfileHost(options?: { authStatus?: boolean }) {
       releaseHiddenMs: 600_000,
       releaseShownMs: 600_000,
       releaseUnusedMs: 600_000,
+      ...options?.sessionTimings,
     },
   })
   hosts.push(host)
-  return { host, primary, secondary, other }
+  return { host, primary, secondary, other, settings }
 }
 
 describe('releasing live sessions on account switch (#2832)', () => {
@@ -852,5 +872,270 @@ describe('releasing live sessions on account switch (#2832)', () => {
     expect(primary.resumedSessions).toEqual([
       { sessionId: session.acpSessionId, generation: 2, account: 'account-b@example.com' },
     ])
+  })
+})
+
+describe('restarting a session in place (#8365)', () => {
+  type Options = Parameters<typeof startMultiProfileHost>[0]
+
+  async function openSession(options?: Options) {
+    const started = await startMultiProfileHost(options)
+    const window = started.host.connect()
+    const session = await window.request('sessions.create', {
+      agentId: 'antigravity',
+      projectPath: started.host.project,
+    })
+    const { id } = session
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+    const send = (method: 'sessions.prompt' | 'sessions.queue', text: string) =>
+      window.request(method, { sessionId: id, content: [{ type: 'text', text }] })
+    const view = () => window.thread(id).session
+    const users = () =>
+      window.entries(id).flatMap((e) => {
+        if (e.kind !== 'user') return []
+        return e.content.flatMap((part) => (part.type === 'text' ? [part.text] : []))
+      })
+    const lines = () => window.entries(id).filter((e) => e.kind === 'notice' && e.restarted)
+    const { acpSessionId } = session
+    const closed = () => started.primary.closedSessions.filter((c) => c.sessionId === acpSessionId)
+    const resumed = () =>
+      started.primary.resumedSessions.filter((c) => c.sessionId === acpSessionId)
+    return { ...started, window, id, send, view, users, lines, closed, resumed }
+  }
+
+  it('ends an idle session and opens the same one again, its history and settings kept', async () => {
+    const { window, id, primary, send, view, users, lines, closed, resumed } = await openSession()
+    await send('sessions.prompt', 'before')
+    await window.until(() => window.entries(id).some((e) => e.kind === 'turn_end'))
+    await window.request('sessions.rename', { sessionId: id, title: 'Kept title' })
+
+    await window.request('sessions.restart', { sessionId: id, when: 'afterTurn' })
+    await window.until(() => lines().length === 1)
+
+    expect(closed()).toHaveLength(1)
+    expect(resumed()).toHaveLength(1)
+    expect(view()).toMatchObject({ status: 'ready', restart: null })
+    expect(window.summary(id)?.title).toBe('Kept title')
+    expect(users()).toEqual(['before'])
+    // Nothing was counted, so the line names no number.
+    expect(lines()[0]).not.toHaveProperty('description')
+
+    await send('sessions.prompt', 'after')
+    await window.until(() => users().length === 2 && view().status === 'ready')
+    expect(primary.sessionGeneration.get(resumed()[0]!.sessionId)).toBe(2)
+  })
+
+  it('waits for the running turn, and sends what was queued only after the restart', async () => {
+    const { window, id, primary, send, view, users, closed } = await openSession()
+    primary.holdPrompts = true
+    await send('sessions.prompt', 'first')
+    await window.until(() => primary.prompts.length === 1)
+
+    await window.request('sessions.restart', { sessionId: id, when: 'afterTurn' })
+    await window.until(() => view().restart === 'waiting')
+    expect(window.summary(id)?.restart).toBe('waiting')
+    await send('sessions.queue', 'second')
+    expect(closed()).toHaveLength(0)
+    expect(primary.cancelledSessions).toEqual([])
+
+    primary.prompts[0]!.resolve({ stopReason: 'end_turn' })
+    await window.until(() => primary.prompts.length === 2)
+    expect(primary.prompts[1]).toMatchObject({ text: 'second', generation: 2 })
+    expect(closed()).toHaveLength(1)
+    expect(view().restart).toBeNull()
+    expect(view().queue).toEqual([])
+    expect(users()).toEqual(['first', 'second'])
+    primary.prompts[1]!.resolve({ stopReason: 'end_turn' })
+    await window.untilStatus(id, 'ready')
+  })
+
+  it('stops the turn to restart now, and still sends what was queued', async () => {
+    const { window, id, primary, send, view, users, lines } = await openSession()
+    primary.holdPrompts = true
+    await send('sessions.prompt', 'first')
+    await window.until(() => primary.prompts.length === 1)
+    await send('sessions.queue', 'second')
+
+    await window.request('sessions.restart', { sessionId: id, when: 'now' })
+    await window.until(() => primary.prompts.length === 2)
+    expect(primary.cancelledSessions).toHaveLength(1)
+    expect(primary.prompts[1]).toMatchObject({ text: 'second', generation: 2 })
+    expect(view().queuePaused).toBe(false)
+    expect(users()).toEqual(['first', 'second'])
+    expect(lines()).toHaveLength(1)
+    primary.prompts[1]!.resolve({ stopReason: 'end_turn' })
+    await window.untilStatus(id, 'ready')
+  })
+
+  it('keeps a queue the user had paused as it was', async () => {
+    const { window, id, primary, send, view, lines } = await openSession()
+    primary.holdPrompts = true
+    await send('sessions.prompt', 'first')
+    await window.until(() => primary.prompts.length === 1)
+    await send('sessions.queue', 'second')
+    await window.request('sessions.cancel', { sessionId: id })
+    await window.until(() => view().status === 'ready' && view().queuePaused)
+
+    await window.request('sessions.restart', { sessionId: id, when: 'now' })
+    await window.until(() => lines().length === 1 && view().restart === null)
+    expect(view().queuePaused).toBe(true)
+    expect(view().queue).toHaveLength(1)
+    expect(primary.prompts).toHaveLength(1)
+  })
+
+  it('withdraws a waiting permission request when it restarts now', async () => {
+    const { window, id, primary, send, view, lines } = await openSession()
+    primary.askPermissionOnNextPrompt = true
+    await send('sessions.prompt', 'needs permission')
+    await window.untilStatus(id, 'awaiting_permission')
+
+    await window.request('sessions.restart', { sessionId: id, when: 'now' })
+    await window.until(() => lines().length === 1 && view().restart === null)
+    expect(view().status).toBe('ready')
+    expect(window.summary(id)?.permissionCount).toBe(0)
+  })
+
+  it('can be taken back while it waits', async () => {
+    const { window, id, primary, send, view, closed, lines } = await openSession()
+    primary.holdPrompts = true
+    await send('sessions.prompt', 'first')
+    await window.until(() => primary.prompts.length === 1)
+    await window.request('sessions.restart', { sessionId: id, when: 'afterTurn' })
+    await window.request('sessions.cancelRestart', { sessionId: id })
+    await window.until(() => view().restart === null)
+
+    primary.prompts[0]!.resolve({ stopReason: 'end_turn' })
+    await window.untilStatus(id, 'ready')
+    expect(closed()).toHaveLength(0)
+    expect(lines()).toHaveLength(0)
+  })
+
+  it('queues a message sent while the agent restarts, and never runs two agents at once', async () => {
+    const { window, id, primary, send, view, resumed } = await openSession()
+    let exit!: () => void
+    primary.closeGate = new Promise((resolve) => (exit = resolve))
+    await window.request('sessions.restart', { sessionId: id, when: 'now' })
+    await window.until(() => view().restart === 'running')
+
+    await send('sessions.prompt', 'meanwhile')
+    await window.until(() => view().queue.length === 1)
+    expect(resumed()).toHaveLength(0)
+
+    exit()
+    await window.until(() =>
+      window.entries(id).some((e) => e.kind === 'agent' && e.markdown.includes('meanwhile')),
+    )
+    expect(resumed()).toHaveLength(1)
+    expect(view().queue).toEqual([])
+  })
+
+  it('says why it failed while the old agent still runs, and opens the session once it is gone', async () => {
+    const { window, id, primary, send, view, resumed } = await openSession({
+      sessionTimings: { restartExitMs: 50 },
+    })
+    let exit!: () => void
+    primary.closeGate = new Promise((resolve) => (exit = resolve))
+    await window.request('sessions.restart', { sessionId: id, when: 'now' })
+    await window.until(() => view().status === 'closed' && view().restart === null)
+    expect(
+      window.entries(id).find((e) => e.kind === 'notice' && e.severity === 'warning'),
+    ).toMatchObject({ description: expect.stringContaining('has not exited') })
+    expect(resumed()).toHaveLength(0)
+
+    primary.closeGate = null
+    exit()
+    await window.until(() => primary.closedSessions.length === 1)
+    await send('sessions.prompt', 'again')
+    await window.until(() =>
+      window.entries(id).some((e) => e.kind === 'agent' && e.markdown.includes('again')),
+    )
+    expect(resumed()).toHaveLength(1)
+  })
+
+  it('leaves the session to be opened again, its queue kept, when the agent does not come back', async () => {
+    const { window, id, primary, send, view, users } = await openSession()
+    primary.holdPrompts = true
+    await send('sessions.prompt', 'first')
+    await window.until(() => primary.prompts.length === 1)
+    await send('sessions.queue', 'second')
+    primary.resumeError = 'The history is locked'
+
+    await window.request('sessions.restart', { sessionId: id, when: 'now' })
+    await window.until(() => view().status === 'closed' && view().restart === null)
+    expect(
+      window.entries(id).find((e) => e.kind === 'notice' && e.severity === 'warning'),
+    ).toMatchObject({ description: expect.stringContaining('The history is locked') })
+    expect(view()).toMatchObject({ queuePaused: true })
+    expect(view().queue).toHaveLength(1)
+
+    primary.resumeError = null
+    primary.holdPrompts = false
+    await window.request('sessions.resumeQueue', { sessionId: id })
+    await window.until(() => users().length === 2 && view().status === 'ready')
+    expect(users()).toEqual(['first', 'second'])
+  })
+
+  it('refuses an agent that cannot open a session again, and leaves it running', async () => {
+    const { window, id, view, closed } = await openSession({ resumes: false })
+    await expect(
+      window.request('sessions.restart', { sessionId: id, when: 'now' }),
+    ).rejects.toThrow(/cannot be restarted/)
+    expect(closed()).toHaveLength(0)
+    expect(view().status).toBe('ready')
+  })
+
+  it('counts the tools that came and went, and only when every list is known', () => {
+    const before = new Map([
+      ['old', ['a', 'b', 'c']],
+      ['kept', ['x']],
+    ])
+    expect(toolChange(before, new Map([['kept', ['x', 'y']]]))).toBe('3 tools fewer, 1 new')
+    expect(toolChange(before, new Map([['kept', ['x']]]))).toBe('3 tools fewer')
+    expect(toolChange(new Map(), new Map([['new', ['a']]]))).toBe('1 tool more')
+    expect(toolChange(before, before)).toBe('')
+    expect(toolChange(before, new Map([['new', null]]))).toBeNull()
+    expect(toolChange(null, before)).toBeNull()
+  })
+
+  it('offers a restart once for a change of the extensions, until dismissed or restarted', async () => {
+    const { host, window, id, view, settings, lines } = await openSession()
+    const withServers = (...names: string[]): HostSettings => ({
+      ...settings,
+      marketplace: {
+        ...settings.marketplace,
+        mcp: names.map((name) => ({
+          id: `manual:${name}`,
+          name,
+          title: name,
+          source: 'manual' as const,
+          version: null,
+          spec: {
+            type: 'http' as const,
+            transport: 'streamable-http' as const,
+            url: `https://${name}.invalid/mcp`,
+            headers: [],
+          },
+          agents: 'all' as const,
+          on: true,
+        })),
+      },
+    })
+    expect(view().restartHint ?? false).toBe(false)
+    await host.host.updateSettings(withServers('one'))
+    await window.until(() => view().restartHint === true)
+    expect(view().status).toBe('ready')
+
+    await window.request('sessions.dismissRestartHint', { sessionId: id })
+    await window.until(() => view().restartHint === false)
+    // The same extensions again, with another setting changed.
+    await host.host.updateSettings({ ...withServers('one'), promptSuggestions: false })
+    expect(view().restartHint).toBe(false)
+
+    await host.host.updateSettings(withServers('one', 'two'))
+    await window.until(() => view().restartHint === true)
+    await window.request('sessions.restart', { sessionId: id, when: 'now' })
+    await window.until(() => lines().length === 1)
+    expect(view().restartHint).toBe(false)
   })
 })

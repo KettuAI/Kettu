@@ -103,6 +103,7 @@
     },
     "action": {
       "newSession": "新建会话",
+      "restartSession": "重启会话",
       "newBot": "新建 Bot",
       "newWorkflow": "新建工作流",
       "manageRoles": "管理角色",
@@ -1107,5 +1108,36 @@
     "clearFilter": "清除筛选",
     "showMore": "再显示 {{count}} 个",
     "showLess": "收起"
+  },
+  "restart": {
+    "menu": "重启会话",
+    "action": "重启",
+    "cancel": "取消",
+    "cancelLong": "取消重启",
+    "dismiss": "不再提示",
+    "hint": "扩展设置已更改，重启会话后生效",
+    "waiting": "这一轮结束后会重启会话",
+    "running": "正在重启会话…",
+    "oldHost": "那台电脑上的 Kettu 需要更新到 0.1.97 或更高版本，才能重启会话。",
+    "unsupported": "{{agent}} 不支持恢复会话，因此无法重启。",
+    "continueInNew": "用新会话继续",
+    "refusedTitle": "无法重启“{{title}}”",
+    "refusedBody": "新会话会使用现在的扩展设置，并能读取这个会话的内容。",
+    "title": "重启“{{title}}”？",
+    "body": "智能体会停止，再重新打开这个会话，并加载现在的插件、技能和 MCP 工具。对话内容不变。",
+    "bodyTurn": "会话正在运行。要停下来立即重启，还是等这一轮结束后再重启？停下来时，等你回答的请求会一并取消。排队的消息会在重启后发送。",
+    "afterTurn": "这一轮结束后重启",
+    "stopNow": "停止并重启",
+    "now": "重启",
+    "stops": "重启会停止{{what}}。",
+    "unknown": "没能查到这个会话还在运行什么，重启会让它们停止。",
+    "terminals_other": "已打开的 {{count}} 个终端不受影响，会继续运行。",
+    "count": {
+      "command_other": " {{count}} 个后台命令",
+      "task_other": " {{count}} 个后台任务",
+      "subagent_other": " {{count}} 个子智能体",
+      "scheduled_other": " {{count}} 个定时唤醒",
+      "background": "其他后台任务"
+    }
   }
 }
