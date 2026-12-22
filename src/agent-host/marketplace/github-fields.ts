@@ -3,6 +3,7 @@
 // then from what GitHub says of it. Each field keeps where it came from.
 
 import path from 'node:path'
+import { markdownBlocks } from '@shared/artifact-document'
 import { guessLanguage, guessListingLanguage, listingTextIssues } from '@shared/listing-locale'
 import { LISTING_FILE, parseListingManifest, readmeLanguage } from '@shared/listing-manifest'
 import type { ListingManifest } from '@shared/listing-manifest'
@@ -408,21 +409,31 @@ export function githubNotes(
   }
 }
 
-/** The part of a changelog under the heading that names `version`; null when none does. */
+/**
+ * The part of a changelog under the heading that names `version`; null when none does. A heading
+ * inside a fenced code block is text.
+ */
 export function changelogOf(text: string, version: string): string | null {
-  const lines = text.split(/\r?\n/)
-  const heading = (line: string) => /^(#{1,4})\s+(.*)$/.exec(line)
-  const start = lines.findIndex((line) => {
-    const named = /(?<![\w.])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?)/.exec(
-      heading(line)?.[2] ?? '',
-    )
+  const source = text.replace(/\r\n/g, '\n')
+  // Fences are blanked in place, so what is found around them keeps its offsets.
+  let bare = ''
+  for (const { kind, from, to } of markdownBlocks(source)) {
+    if (kind === 'FencedCode') bare += source.slice(bare.length, from) + ' '.repeat(to - from)
+  }
+  bare += source.slice(bare.length)
+  const headings = [...bare.matchAll(/^(#{1,4})[^\S\n]+(.*)$/gm)].map(
+    ({ index, 0: line, 1: marks = '', 2: title = '' }) => {
+      return { from: index, to: index + line.length, level: marks.length, title }
+    },
+  )
+  const start = headings.findIndex(({ title }) => {
+    const named = /(?<![\w.])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?)/.exec(title)
     return named?.[1] === version
   })
-  if (start === -1) return null
-  const level = heading(lines[start]!)![1]!.length
-  const rest = lines.slice(start + 1)
-  const end = rest.findIndex((line) => (heading(line)?.[1]!.length ?? 9) <= level)
-  return (end === -1 ? rest : rest.slice(0, end)).join('\n').trim() || null
+  const own = headings[start]
+  if (!own) return null
+  const next = headings.slice(start + 1).find(({ level }) => level <= own.level)
+  return source.slice(own.to, next?.from).trim() || null
 }
 
 /** Words of repositories' topics and manifests' keywords by the category they speak for. */
@@ -499,10 +510,16 @@ export function readmeLead(markdown: string): string | null {
 const CODE = /(^|\n)[ \t]*(```|~~~)[\s\S]*?(?:\n[ \t]*\2[^\n]*|$)|`[^`\n]+`/g
 const LINK =
   /(!?)\[((?:[^[\]]|\[[^\]\n]{0,500}\])*)\]\(\s*(<[^>\n]*>|[^()\s]+(?:\([^()\s]*\)[^()\s]*)?)(\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
-const DEFINITION = /^( {0,3}\[[^\]\n]+\]:[ \t]*)(<[^>\n]*>|\S+)/gm
+const DEFINITION = /^( {0,3}\[([^\]\n]+)\]:[ \t]*)(<[^>\n]*>|\S+)/gm
+/** An image by reference: `![alt][label]`, `![label][]` or `![label]`. */
+const IMAGE_REFERENCE =
+  /(?<!\\)!\[((?:[^[\]]|\[[^\]\n]{0,500}\])*)\](?:\[([^[\]]{0,999})\]|(?!\())/g
 const TAG_SOURCE = /(<(?:img|source|video)\b[^>]{0,2000}?\bsrc=)(["'])([^"'\n]+)\2/gi
 const TAG_LINK = /(<a\b[^>]{0,2000}?\bhref=)(["'])([^"'\n]+)\2/gi
 const IMAGE = /\.(?:png|jpe?g|gif|webp|svg|avif)$/i
+
+const unwrapped = (target: string): string => target.replace(/^<(.*)>$/, '$1')
+const labelKey = (label: string): string => label.trim().replace(/\s+/g, ' ').toLowerCase()
 
 /**
  * A README with its relative links and images pointing at the commit it was read from, over https.
@@ -515,8 +532,8 @@ export function pinLinks(
   folder: string,
 ): string {
   if (markdown.includes('\0')) return markdown
-  const pin = (given: string, image: boolean): string => {
-    const target = given.replace(/^<(.*)>$/, '$1')
+  const pin = (given: string, image: boolean, query = !image): string => {
+    const target = unwrapped(given)
     if (/^(?:[a-z][a-z0-9+.-]*:|#|\?|\/\/)/i.test(target) || target.includes('\\')) return given
     const [, file = '', rest = ''] = /^([^?#]*)(.*)$/.exec(target)!
     let plain: string
@@ -531,9 +548,10 @@ export function pinLinks(
       .replace(/^\/+|\/+$/g, '')
     if (inside.split('/').includes('..') || inside === '' || inside === '.') return given
     const encoded = inside.split('/').map(encodeURIComponent).join('/')
-    return image
-      ? `https://raw.githubusercontent.com/${owner}/${repo}/${commit}/${encoded}`
-      : `https://github.com/${owner}/${repo}/blob/${commit}/${encoded}${rest}`
+    const base = image
+      ? `https://raw.githubusercontent.com/${owner}/${repo}/${commit}`
+      : `https://github.com/${owner}/${repo}/blob/${commit}`
+    return `${base}/${encoded}${query ? rest : ''}`
   }
   const links = (text: string): string =>
     text.replace(LINK, (_, bang: string, label: string, target: string, title = '') => {
@@ -541,8 +559,16 @@ export function pinLinks(
     })
   const code: string[] = []
   const masked = markdown.replace(CODE, (found) => `\0${code.push(found) - 1}\0`)
+  const shown = new Set(
+    [...masked.matchAll(IMAGE_REFERENCE)].map(([, alt = '', label]) => labelKey(label || alt)),
+  )
+  // A definition has one address, so one that an image and a link share is the image's.
+  const define = (_: string, head: string, label: string, to: string): string => {
+    const image = shown.has(labelKey(label)) || IMAGE.test(unwrapped(to).replace(/[?#].*$/, ''))
+    return head + pin(to, image, true)
+  }
   return links(masked)
-    .replace(DEFINITION, (_, head: string, to: string) => `${head}${pin(to, IMAGE.test(to))}`)
+    .replace(DEFINITION, define)
     .replace(TAG_SOURCE, (_, head: string, q: string, to: string) => head + q + pin(to, true) + q)
     .replace(TAG_LINK, (_, head: string, q: string, to: string) => head + q + pin(to, false) + q)
     .replace(/\0(\d+)\0/g, (_, index: string) => code[Number(index)]!)

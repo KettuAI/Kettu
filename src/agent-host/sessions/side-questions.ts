@@ -22,7 +22,7 @@ import {
 } from '@shared/thread'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import { modelImageType } from '../attachments'
-import { agentError } from '../agents'
+import { agentError } from '../agent-manager/errors'
 import type { AgentRuntime } from '../agent-manager/deps'
 import {
   SideQuestionUnsupported,

@@ -1047,6 +1047,12 @@ const SECTION_FIELDS = {
 type FieldSection = keyof typeof SECTION_FIELDS
 
 const FIELD_SECTIONS = Object.keys(SECTION_FIELDS) as FieldSection[]
+
+/** Every field a patch may set in a section, including those without a default. */
+export function settingFields(section: string): string[] {
+  return Object.keys((SECTION_FIELDS as Record<string, object>)[section] ?? {})
+}
+
 const MAX_PATH_LENGTH = 4096
 const MAX_URL_LENGTH = 2048
 const MAX_NO_PROXY_LENGTH = 4096
