@@ -4909,12 +4909,12 @@ export class AcpConnection implements AgentConnection {
         this.prompting.delete(sessionId)
         this.agyWait?.onPromptEnd(sessionId)
         this.agyStreamRetry?.onPromptEnd(sessionId)
-        this.ompWait?.onPromptEnd(sessionId)
+        const aborted = failed || answer?.response.stopReason === 'cancelled'
+        this.ompWait?.onPromptEnd(sessionId, aborted)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.gooseCalls.get(sessionId)?.tokens ?? null
         this.gooseCalls.delete(sessionId)
-        const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.carryCommands(sessionId, aborted)
         this.subagents?.turnEnded(sessionId)
         this.agySwarm?.onPromptEnd(sessionId)

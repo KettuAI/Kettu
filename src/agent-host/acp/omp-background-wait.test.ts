@@ -621,4 +621,85 @@ describe('OmpBackgroundWait', () => {
     tracker.onPromptStart('s3')
     expect(tracker.isWaiting('s3')).toBe(false)
   })
+
+  describe('jobs that outlive a stopped prompt (#8511)', () => {
+    function startJob(tracker: OmpBackgroundWait): void {
+      tracker.onPromptStart('s1')
+      tracker.onUpdate('s1', toolCall('tc-bg', { name: 'bash', title: '$ sleep 900' }), false)
+      tracker.onUpdate(
+        's1',
+        toolUpdate('tc-bg', { rawOutput: asyncOutput('running', { jobId: 'bg_5' }) }),
+        false,
+      )
+    }
+
+    function reply(tracker: OmpBackgroundWait): void {
+      tracker.onUpdate('s1', textChunk('Done.'), false)
+      tracker.onUpdate('s1', usageUpdate(5_000), false)
+      vi.advanceTimersByTime(100)
+    }
+
+    it('settles the next prompt into the wait and surfaces the job again', () => {
+      const { tracker, waitingEvents, taskEvents } = setup(100)
+      startJob(tracker)
+      tracker.onPromptEnd('s1', true)
+      // OMP sends nothing between prompts, so an idle session does not claim the job still runs.
+      expect(taskEvents.at(-1)).toEqual({ sessionId: 's1', tasks: [], running: false })
+      expect(tracker.runningOf('s1')).toBe(false)
+
+      for (let turn = 0; turn < 2; turn++) {
+        tracker.onPromptStart('s1')
+        expect(tracker.tasksOf('s1')).toEqual([])
+        // A progress frame carries no command, so the row keeps what the first turn learned.
+        if (turn === 1) {
+          tracker.onUpdate(
+            's1',
+            toolUpdate('tc-bg', { rawOutput: asyncOutput('running', { jobId: 'bg_5' }) }),
+            false,
+          )
+        }
+        reply(tracker)
+        expect(tracker.isWaiting('s1')).toBe(true)
+        expect(waitingEvents.at(-1)!.tasks).toMatchObject([
+          { id: 'tc-bg', command: 'sleep 900', status: 'running', startedAt: 1_000 },
+        ])
+        tracker.onPromptEnd('s1', true)
+      }
+    })
+
+    it('stops tracking a job once it ends, within or between prompts', () => {
+      const { tracker } = setup(100)
+      const ended = toolUpdate('tc-bg', { rawOutput: asyncOutput('failed', { jobId: 'bg_5' }) })
+      startJob(tracker)
+      tracker.onPromptEnd('s1', true)
+      tracker.onPromptStart('s1')
+      tracker.onUpdate('s1', ended, false)
+      reply(tracker)
+      expect(tracker.isWaiting('s1')).toBe(false)
+      tracker.onPromptEnd('s1', true)
+
+      startJob(tracker)
+      tracker.onPromptEnd('s1', true)
+      tracker.onUpdate('s1', ended, false)
+      tracker.onPromptStart('s1')
+      reply(tracker)
+      expect(tracker.isWaiting('s1')).toBe(false)
+    })
+
+    it('forgets the job when a prompt ends by itself or the session closes', () => {
+      const { tracker } = setup(100)
+      startJob(tracker)
+      tracker.onPromptEnd('s1')
+      tracker.onPromptStart('s1')
+      reply(tracker)
+      expect(tracker.isWaiting('s1')).toBe(false)
+
+      startJob(tracker)
+      tracker.onPromptEnd('s1', true)
+      tracker.forget('s1')
+      tracker.onPromptStart('s1')
+      reply(tracker)
+      expect(tracker.isWaiting('s1')).toBe(false)
+    })
+  })
 })
