@@ -22347,6 +22347,62 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     expect(sessions.accessTier('no-such-session')).toBe('ask')
   })
 
+  it('ranks a stored plan mode as planning before the live config loads (#8843)', async () => {
+    const stored = (id: string, over: Partial<SessionRecord>): SessionRecord => ({
+      id,
+      agentId: 'codex',
+      acpSessionId: `acp-${id}`,
+      projectPath: dir,
+      title: id,
+      createdAt: 100,
+      updatedAt: 200,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...over,
+    })
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        stored('codex-auto-plan', { config: { mode: 'agent', collaboration_mode: 'plan' } }),
+        stored('codex-full-plan', {
+          config: { mode: 'agent-full-access', collaboration_mode: 'plan' },
+        }),
+        stored('codex-policy-plan', {
+          config: { collaboration_mode: 'plan' },
+          permissionPolicy: { source: 'explicit', level: 'full-access' },
+        }),
+        stored('claude-policy-plan', {
+          agentId: 'claude-code',
+          config: { mode: 'plan' },
+          permissionPolicy: { source: 'explicit', level: 'full-access' },
+        }),
+        stored('codex-full', {
+          config: { mode: 'agent-full-access', collaboration_mode: 'default' },
+        }),
+      ],
+    })
+    await store.flush()
+    const { sessions } = manager({}, { agents: { has: () => true, name: () => 'Agent' } })
+    await sessions.load()
+
+    for (const id of [
+      'codex-auto-plan',
+      'codex-full-plan',
+      'codex-policy-plan',
+      'claude-policy-plan',
+    ]) {
+      expect(sessions.accessTier(id), id).toBe('ask')
+      expect(sessions.isSessionFullAccess(id), id).toBe(false)
+      expect(sessions.surfaceAccessOf(id), id).toEqual({ fullAccess: false, planning: true })
+      expect(sessions.sshSessionMode(id), id).toMatchObject({ mode: 'plan', tier: 'ask' })
+    }
+    expect(sessions.accessTier('codex-full')).toBe('full')
+  })
+
   it('enforces allowedPaths on paired-host sessions.create and persists them across reload and resume (#8064)', async () => {
     const repo = path.join(dir, 'repo-remote-allowed-paths')
     await mkdir(path.join(repo, 'docs', 'sub'), { recursive: true })
