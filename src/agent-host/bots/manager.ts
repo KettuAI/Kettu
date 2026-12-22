@@ -68,7 +68,13 @@ import {
   DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_GLOBAL_SETTINGS,
   botChannelChat,
+  activeBotGrants,
+  botChannelCeiling,
   botChatCeiling,
+  botGrantHold,
+  botWebhookCeiling,
+  sameBotGrantRef,
+  settleBotGrantHolds,
   botChatLevel,
   botChatOfSession,
   botChats,
@@ -146,6 +152,7 @@ import {
   type BotGrant,
   type BotGrantAsk,
   type BotGrantLevel,
+  type BotGrantRef,
   type BotHostProjectMode,
   type BotHostTarget,
   type BotList,
@@ -345,6 +352,7 @@ import {
   collectMoveFiles,
   hashRoleMarkdown,
   isSafeMovePath,
+  movedBot,
   parseMovedBot,
   parseMovedRequest,
   writeMoveFiles,
@@ -1363,11 +1371,22 @@ const LEVEL_TEXT: Record<BotGrantLevel, string> = {
   full: 'full access',
 }
 
+/** The Bot with one authorization no longer waiting for the user. */
+function withoutGrantHold(bot: Bot, ref: BotGrantRef): Bot {
+  const holds = bot.grantHolds?.filter((hold) => !sameBotGrantRef(hold, ref)) ?? []
+  const next: Bot = { ...bot, grantHolds: holds }
+  if (holds.length === 0) delete next.grantHolds
+  return next
+}
+
 /** One line per grant for the main conversation's context. */
-function describeGrants(grants: readonly BotGrant[]): string {
-  return grants
+function describeGrants(bot: Pick<Bot, 'grants' | 'grantHolds'>): string {
+  return bot.grants
     .map((grant) => {
       if (grant.kind === 'ssh') {
+        if (botGrantHold(bot, { kind: 'ssh', serverId: grant.serverId })) {
+          return `- SSH server ${grant.name ?? grant.serverId} [${grant.serverId}]: paused, not usable until the user confirms it in this Bot's settings`
+        }
         return `- SSH server ${grant.name ?? grant.serverId} [${grant.serverId}]: ${grant.level === 'exec' ? 'exec' : 'read-only'}`
       }
       if (grant.kind === 'mcp_tool') {
@@ -2084,15 +2103,18 @@ export class BotManager {
     )
     if (this.disposed) return
     // 将旧版强制设限的存量 Bot 一次性回写为 limitsVersion: 2（默认无限制），仅写 bot.json 不触碰 ROLE.md。
+    // Levels an update raised are written back the same way, with what waits for the user.
     for (const item of storedBots) {
-      if (!item.legacyLimits) continue
+      if (!item.legacyLimits && !item.legacyGrants) continue
       const current = this.bots.get(item.bot.id)
       if (!current) continue
+      if (item.legacyGrants) await this.lowerHeldChats(current)
+      if (this.disposed) return
       await this.writeBot(item.bot.id, () => this.storage.saveBotConfig(current)).catch(
         (error: unknown) => {
           this.deps.log(
             'warn',
-            `Could not persist migrated limits for Bot ${item.bot.id}: ${String(error)}`,
+            `Could not persist the migrated settings of Bot ${item.bot.id}: ${String(error)}`,
           )
         },
       )
@@ -3681,7 +3703,7 @@ export class BotManager {
     const proposerBotId = this.botIdOfChat(params.sessionId)
     const proposerBot = proposerBotId ? this.bots.get(proposerBotId) : undefined
     if (proposerBot) {
-      const wider = widerGrantIndices(grants, proposerBot.grants, platformOf)
+      const wider = widerGrantIndices(grants, activeBotGrants(proposerBot), platformOf)
       const createdBy: BotCreatedBy = {
         kind: 'bot',
         at: now,
@@ -6160,6 +6182,7 @@ export class BotManager {
           delete next.syncMode
         }
       }
+      if (next.grantHolds) next.grantHolds = settleBotGrantHolds(next).grantHolds
       next.updatedAt = this.now()
       writeOutcome.before = current
       writeOutcome.grantsChanged = nextGrants !== null
@@ -6993,7 +7016,12 @@ export class BotManager {
     const bundle: BotMoveBundle = {
       toHostId: hostId,
       // Chat sessions stay behind on this computer, so only the main chat goes along.
-      bot: { ...latestBot, mainSessionId: null, unread: false, chats: mainChatOnly(latestBot) },
+      bot: movedBot({
+        ...latestBot,
+        mainSessionId: null,
+        unread: false,
+        chats: mainChatOnly(latestBot),
+      }),
       roleMarkdown: roleSnapshot.markdown,
       avatar,
       memory: memoryDir ? await collectMoveFiles(memoryDir, budget) : [],
@@ -7031,7 +7059,7 @@ export class BotManager {
         ? grant
         : { ...grant, hostId: hostOf(grant.hostId) },
     )
-    const bot: Bot = {
+    let bot: Bot = {
       ...parsed,
       grants,
       mainSessionId: null,
@@ -7043,6 +7071,7 @@ export class BotManager {
     delete bot.relocatedTo
     // Their secrets stay in the old computer's key store, so entries are made again here.
     delete bot.webhooks
+    bot = settleBotGrantHolds(bot)
     const requests = bundle.requests
       .map((raw) => parseMovedRequest(raw))
       .filter((r): r is BotRequest => r !== null && r.botId === bot.id)
@@ -8336,11 +8365,49 @@ export class BotManager {
         channels: normalizeBotChannels(currentChannels),
         updatedAt: this.now(),
       }
-      await this.storage.saveBotConfig(next)
-      this.bots.set(bot.id, next)
-      saved = next
+      const settled = settleBotGrantHolds(next)
+      await this.storage.saveBotConfig(settled)
+      this.bots.set(bot.id, settled)
+      saved = settled
     })
     return saved!
+  }
+
+  /** Group chats of the entries on hold go back to reading, whatever mode they were left in. */
+  private async lowerHeldChats(bot: Bot): Promise<void> {
+    for (const hold of bot.grantHolds ?? []) {
+      if (hold.kind !== 'channel') continue
+      await this.recapChannelChats(bot, hold.channelKey).catch((error: unknown) => {
+        this.deps.log('warn', `Could not lower the chats of ${hold.channelKey}: ${String(error)}`)
+      })
+    }
+  }
+
+  /**
+   * The user confirms an authorization an update raised: it takes effect at its current level.
+   * Lowering or removing it through the usual changes settles the hold as well.
+   */
+  async confirmGrant(botId: string, ref: BotGrantRef): Promise<BotView> {
+    await this.load()
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    let saved: Bot | null = null
+    await this.writeBot(botId, async () => {
+      const current = this.bots.get(botId)
+      if (!current) throw notFound(`Bot ${botId} not found`)
+      if (!botGrantHold(current, ref)) return
+      const next = withoutGrantHold({ ...current, updatedAt: this.now() }, ref)
+      await this.storage.saveBotConfig(next)
+      this.bots.set(botId, next)
+      saved = next
+    })
+    const changed = saved as Bot | null
+    if (changed) {
+      if (ref.kind === 'channel') await this.recapChannelChats(changed, ref.channelKey)
+      for (const chatSession of this.openChatSessions(changed)) {
+        this.deps.sessions.markBotContextDirty?.(chatSession)
+      }
+    }
+    return this.emitBotChanged(this.bots.get(botId)!)
   }
 
   /**
@@ -8578,7 +8645,8 @@ export class BotManager {
       const current = this.bots.get(bot.id)
       if (!current) throw notFound(`Bot ${ref.botId} not found`)
       const next: Bot = {
-        ...current,
+        // Approving the server settles a hold on it.
+        ...withoutGrantHold(current, { kind: 'ssh', serverId: grant.serverId }),
         grants: [
           ...current.grants.filter(
             (item) => item.kind !== 'ssh' || item.serverId !== grant.serverId,
@@ -12106,7 +12174,7 @@ export class BotManager {
         return `${heading}\n${seeded.brief}`
       })(),
       `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
-      `\n## Grants\n${describeGrants(bot.grants) || '(none)'}`,
+      `\n## Grants\n${describeGrants(bot) || '(none)'}`,
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
       '</kettu-bot-context>',
     ]
@@ -12617,7 +12685,7 @@ export class BotManager {
     if (!bot) return { botName: ref.botName ?? ref.botId, servers: [], canExec: false }
     const level = this.sshSessionLevel(bot, ref, sessionId)
     const canExec = grantLevelRank(level) >= grantLevelRank('commands')
-    const servers = sshGrantsAt(bot.grants, level)
+    const servers = sshGrantsAt(activeBotGrants(bot), level)
     const once = sessionId
       ? (this.temporarySshGrants.get(this.temporaryGrantKey(bot.id, sessionId)) ?? [])
       : []
@@ -12852,8 +12920,7 @@ export class BotManager {
   private entryOf(bot: Bot, source: BotRequestSource | undefined, fromMain: boolean): BotEntry {
     const outside = this.outsideChatOf(bot, source?.sessionId)
     if (outside) {
-      const binding = bot.channels?.[outside.channel!.channelKey]
-      return { kind: 'external', ...(binding?.maxLevel ? { maxLevel: binding.maxLevel } : {}) }
+      return { kind: 'external', maxLevel: botChatCeiling(bot, outside) }
     }
     if (fromMain) {
       const slot = this.activeMainTurn(bot.id)
@@ -12874,10 +12941,12 @@ export class BotManager {
     }
     if (source.kind === 'webhook') {
       const hook = bot.webhooks?.find((item) => item.id === source.webhookId)
-      return { kind: 'external', maxLevel: hook?.maxLevel ?? 'read' }
+      return { kind: 'external', maxLevel: hook ? botWebhookCeiling(bot, hook) : 'read' }
     }
-    const binding = source.channelKey ? bot.channels?.[source.channelKey] : undefined
-    return { kind: 'external', ...(binding?.maxLevel ? { maxLevel: binding.maxLevel } : {}) }
+    return {
+      kind: 'external',
+      maxLevel: source.channelKey ? botChannelCeiling(bot, source.channelKey) : 'read',
+    }
   }
 
   /**
@@ -17061,9 +17130,10 @@ export class BotManager {
       const next: Bot = { ...current, updatedAt: this.now() }
       if (webhooks.length > 0) next.webhooks = webhooks
       else delete next.webhooks
-      await this.storage.saveBotConfig(next)
-      this.bots.set(botId, next)
-      saved = next
+      const settled = settleBotGrantHolds(next)
+      await this.storage.saveBotConfig(settled)
+      this.bots.set(botId, settled)
+      saved = settled
     })
     this.deps.webhooks?.changed()
     return this.emitBotChanged(this.bots.get(botId) ?? saved!)
@@ -17323,15 +17393,18 @@ export class BotManager {
   }
 
   /** The open work of an entry that a call with this key joins. */
-  private openWebhookWork(botId: string, webhookId: string, key: string): BotRequest | undefined {
+  private openWebhookWork(bot: Bot, hook: BotWebhook, key: string): BotRequest | undefined {
+    const ceiling = grantLevelRank(botWebhookCeiling(bot, hook))
     return [...this.requests.values()].find(
       (r) =>
-        r.botId === botId &&
+        r.botId === bot.id &&
         r.source.kind === 'webhook' &&
-        r.source.webhookId === webhookId &&
+        r.source.webhookId === hook.id &&
         r.source.webhookKey === key &&
         !r.parentRequestId &&
         r.archivedAt === null &&
+        // Work started before the entry was lowered or put on hold goes further than it may now.
+        grantLevelRank(effectiveBotRequestLevel(r)) <= ceiling &&
         !BOT_TERMINAL_STATUSES.has(r.status),
     )
   }
@@ -17374,7 +17447,7 @@ export class BotManager {
         }
       }
     }
-    const open = key ? this.openWebhookWork(bot.id, hook.id, key) : undefined
+    const open = key ? this.openWebhookWork(bot, hook, key) : undefined
     if (open) {
       await this.joinWebhookWork(bot, open, hook, call, key, redactSecret)
       return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
@@ -17401,7 +17474,7 @@ export class BotManager {
         prompt: webhookPrompt({
           bot,
           role,
-          hook,
+          hook: { ...hook, maxLevel: botWebhookCeiling(bot, hook) },
           call,
           key,
           redactSecret,
@@ -17833,6 +17906,7 @@ export class BotManager {
       (declared === 'review_first' || declared === 'kettu_only' ? declared : 'auto')
     const silentAck = send !== 'auto'
     const threadKey = message.threadId ?? `${message.channelKey}:${message.chatId}`
+    const ceiling = grantLevelRank(botChannelCeiling(bot, message.channelKey))
     const existing = [...this.requests.values()].find(
       (r) =>
         r.botId === bot.id &&
@@ -17842,7 +17916,9 @@ export class BotManager {
         r.archivedAt === null &&
         r.sessionId !== null &&
         r.status !== 'cancelled' &&
-        r.status !== 'expired',
+        r.status !== 'expired' &&
+        // Work started before the entry was lowered or put on hold goes further than it may now.
+        grantLevelRank(effectiveBotRequestLevel(r)) <= ceiling,
     )
     if (existing) {
       existing.source = {

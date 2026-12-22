@@ -33,6 +33,7 @@ import {
   type BotCheckFolderResult,
   type BotDraft,
   type BotGrant,
+  type BotGrantRef,
   type BotMemoryProposal,
   type BotSpaceList,
   type BotWorkspaceEntry,
@@ -433,6 +434,8 @@ interface BotsStore {
   detachSession(sessionId: string): Promise<boolean>
   copyAsMySession(sessionId: string, botId?: string | null): Promise<SessionSummary>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
+  /** Lets an authorization an update raised take effect, once the user confirmed it. */
+  confirmGrant(botId: string, grant: BotGrantRef): Promise<BotView>
   bindChannel(botId: string, channelKey: string, binding: BotChannelBindingPatch): Promise<BotView>
   /** Sends a group reply kept for the owner, with their own copy when given, or keeps it in Kettu. */
   answerChannelReply(
@@ -1644,6 +1647,13 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       home,
       await hostAt(home, 'bots.channelBind', { botId, channelKey, binding }),
     )
+    get().receiveBot(bot, home)
+    return bot
+  },
+
+  async confirmGrant(botId, grant) {
+    const home = get().homes[botId] ?? botHost(botId)
+    const bot = scopeBotView(home, await hostAt(home, 'bots.grantConfirm', { botId, grant }))
     get().receiveBot(bot, home)
     return bot
   },

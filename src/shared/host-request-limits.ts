@@ -371,6 +371,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.channelsList': HOST_MS,
   'bots.channelConfigure': HOST_MS,
   'bots.channelBind': HOST_MS,
+  'bots.grantConfirm': HOST_MS,
   'bots.channelTest': AGENT_MS,
   'bots.channelPairStart': HOST_MS,
   'bots.channelConnect': AGENT_MS,

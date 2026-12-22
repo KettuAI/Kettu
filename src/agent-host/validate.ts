@@ -111,6 +111,7 @@ import {
   BOT_CHAT_TITLE_CHARS,
   BOT_MAX_AUTHORIZED_ROOTS,
   normalizeBotChannels,
+  normalizeBotGrantHolds,
   parseBotChannelProject,
   normalizeBotCreatedBy,
   normalizeBotLimits,
@@ -6717,6 +6718,12 @@ export function createValidators(platform: Platform): Validators {
       }
       if (raw.maxLevel !== undefined) binding.maxLevel = externalMaxLevel(raw.maxLevel)
       return { botId, channelKey, binding }
+    },
+    'bots.grantConfirm': (params) => {
+      const o = fields(params)
+      const [grant] = normalizeBotGrantHolds([o.grant])
+      if (!grant) throw invalidParams('grant must name an SSH server, a channel or a webhook')
+      return { botId: string(o, 'botId', ID_CHARS), grant }
     },
     'bots.channelTest': (params) => {
       const o = fields(params)

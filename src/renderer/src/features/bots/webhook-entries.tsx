@@ -22,6 +22,8 @@ import {
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WEBHOOK_URL_CHARS,
   botAccessOfLevel,
+  botGrantHold,
+  botWebhookCeiling,
   isBotPrivate,
   type BotChannelProject,
   type BotView,
@@ -322,6 +324,7 @@ export function WebhookPage({
 }) {
   const { t } = useTranslation('bots')
   const updateWebhook = useBotsStore((s) => s.updateWebhook)
+  const confirmGrant = useBotsStore((s) => s.confirmGrant)
   const rotateWebhook = useBotsStore((s) => s.rotateWebhook)
   const removeWebhook = useBotsStore((s) => s.removeWebhook)
   const hook = (bot.webhooks ?? []).find((item) => item.id === hookId)
@@ -571,8 +574,12 @@ export function WebhookPage({
           <PlainRow name={t('manage.webhookCanChange')} line={t('manage.webhookCanChangeHint')}>
             <SettingSwitch
               label={t('manage.webhookCanChange')}
-              checked={botAccessOfLevel(hook.maxLevel) === 'write'}
-              onChange={(on) => void save({ maxLevel: on ? 'full' : 'read' })}
+              checked={botAccessOfLevel(botWebhookCeiling(bot, hook)) === 'write'}
+              onChange={(on) => {
+                const ref = { kind: 'webhook', webhookId: hook.id } as const
+                if (on && botGrantHold(bot, ref)) void confirmGrant(bot.id, ref).catch(warn)
+                else void save({ maxLevel: on ? 'full' : 'read' })
+              }}
             />
           </PlainRow>
           <PlainRow name={t('manage.webhookMerge')} line={t('manage.webhookMergeHint')}>
