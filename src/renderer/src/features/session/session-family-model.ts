@@ -578,25 +578,19 @@ export async function fetchFamilyUsages(
   return out
 }
 
-/** Navigates to a clicked family member (using `backTo` for the direct parent) and closes the popover. */
+/** Navigates to a clicked family member (going back to the direct parent) and closes the popover. */
 export function selectFamilyMember(
   member: SessionFamilyMember,
   actions: {
     onClose: () => void
-    backTo: (view: { kind: 'session'; sessionId: string }, open: () => void) => void
-    openSession: (sessionId: string, projectPath: string) => void
+    back: (session: SessionSummary) => void
+    open: (session: SessionSummary) => void
   },
 ): void {
   actions.onClose()
   if (member.isCurrent) return
-  const target = member.summary
-  if (member.isDirectParent) {
-    actions.backTo({ kind: 'session', sessionId: target.id }, () =>
-      actions.openSession(target.id, target.projectPath),
-    )
-    return
-  }
-  actions.openSession(target.id, target.projectPath)
+  if (member.isDirectParent) actions.back(member.summary)
+  else actions.open(member.summary)
 }
 
 export interface FamilyMemberPartition {

@@ -81,6 +81,7 @@ import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { isLocalProject } from '@renderer/features/files/operations'
 import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { PrIcon } from '@renderer/features/git/pr-icon'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { modelName } from '@renderer/features/session/conversation-markdown'
 import {
   evaluateSessionsForComposer,
@@ -817,7 +818,7 @@ export function SessionMenuItems({
               const parent = summary.parentId
                 ? useSessionsStore.getState().byId[summary.parentId]
                 : undefined
-              if (parent) openSession(parent.id, parent.projectPath)
+              if (parent) openSessionHome(parent)
             }}
           >
             <MenuGlyph icon={ArrowMoveDownRightIcon} />
