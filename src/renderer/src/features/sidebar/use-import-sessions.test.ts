@@ -1132,6 +1132,98 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
     }
   })
 
+  it('keeps loading and the selection of each scope apart (#9145)', async () => {
+    const page = (
+      sessions: DiscoveredImportSession[],
+      nextCursor: string | null,
+    ): DiscoverImportableResult => ({
+      sessions,
+      projects: [],
+      unregisteredConfigDirs: [],
+      warnings: [],
+      total: sessions.length,
+      nextCursor,
+    })
+    const mine = makeDiscovered('mine')
+    const other = makeDiscovered('other', {
+      cwd: '/projects/other',
+      attributedProjectPath: '/projects/other',
+    })
+    const older = makeDiscovered('older', { updatedAt: '2026-11-01T00:00:00.000Z' })
+    const firstProject = deferred<DiscoverImportableResult>()
+    const allMore = [
+      deferred<DiscoverImportableResult>(),
+      deferred<DiscoverImportableResult>(),
+    ] as const
+    let moreAsked = 0
+    let projectAsked = 0
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.previewImportable') return Promise.resolve(makePreview(mine))
+        if (method !== 'sessions.discoverImportable') throw new Error(`Unexpected RPC ${method}`)
+        if (params.projectPath) {
+          projectAsked += 1
+          return projectAsked === 1 ? firstProject.promise : Promise.resolve(page([mine], '1'))
+        }
+        if (params.cursor) return allMore[moreAsked++]!.promise
+        return Promise.resolve(page([other], '1'))
+      },
+    )
+
+    const hook = mountHook(() =>
+      useImportSessions({
+        open: true,
+        requestId: 1,
+        initialScope: 'project',
+        initialProjectPath: projectKettu.path,
+        onOpenChange: vi.fn(),
+      }),
+    )
+    const shown = () => hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)
+    await flushMicrotasks()
+    expect(hook.current.viewState).toBe('loading')
+
+    // The project's first load goes on in the background and is not asked for twice.
+    hook.current.changeScope('all')
+    await flushMicrotasks()
+    expect(hook.current.viewState).toBe('ready')
+    hook.current.handleRowClick(other)
+    firstProject.resolve(page([mine], '1'))
+    await flushMicrotasks()
+    expect([...hook.current.selectedKeys]).toEqual([other.dedupeKey])
+    hook.current.handleRowClick(other)
+
+    hook.current.showMore()
+    expect(hook.current.loadingMore).toBe(true)
+    hook.current.changeScope('project')
+    await flushMicrotasks()
+    expect(projectAsked).toBe(1)
+    expect(shown()).toEqual(['mine'])
+    expect(hook.current.loadingMore).toBe(false)
+    hook.current.handleRowClick(mine)
+
+    allMore[0].resolve(page([older], '2'))
+    await flushMicrotasks()
+    expect([...hook.current.selectedKeys]).toEqual([mine.dedupeKey])
+    hook.current.changeScope('all')
+    await flushMicrotasks()
+    expect(shown()).toEqual(['other', 'older'])
+    expect(hook.current.loadingMore).toBe(false)
+
+    // A rescan drops the other scope's running page, which belongs to the list it replaces.
+    hook.current.showMore()
+    hook.current.changeScope('project')
+    hook.current.rescan()
+    allMore[1].resolve(page([makeDiscovered('late')], null))
+    await flushMicrotasks()
+    hook.current.changeScope('all')
+    await flushMicrotasks()
+    expect(shown()).toEqual(['other'])
+    expect(hook.current.loadingMore).toBe(false)
+
+    hook.unmount()
+  })
+
   it('re-reads the remote host projects after batch import and retry add one (#8740)', async () => {
     const sessions = [makeDiscovered('s1'), makeDiscovered('s2')]
     const listed = [makeProject('/projects/kettu', 'kettu')]
