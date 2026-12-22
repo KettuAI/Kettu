@@ -113,7 +113,7 @@ export function SyncMasterStatusRow() {
           {state.plan === 'pro' && <Pill className="ks-badge-pro">{t('sync.badges.pro')}</Pill>}
         </b>
         <small>
-          <span className="ks-meta-line">
+          <span className="ks-meta-line ks-meta-line--status">
             <span data-kettu-slot="status-dot" className="ks-dot" data-tone={dotTone} aria-hidden />
             <span>{statusHeadline}</span>
           </span>
