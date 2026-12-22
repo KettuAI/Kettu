@@ -25,6 +25,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
@@ -2624,6 +2625,8 @@ export interface BotChannelReplyEntry {
   ask: { senderLabel: string | null; text: string } | null
   /** What goes, or went, back. */
   body: string
+  /** The files that go, or went, with it, and those that cannot. */
+  files?: BotReplyFile[]
   state: 'waiting' | 'sent' | 'kept' | 'failed'
   /** Set when a report of work the chat handed out woke the turn. */
   report?: true
@@ -4887,6 +4890,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
             typeof value.ask.text === 'string' &&
             (value.ask.senderLabel === null || typeof value.ask.senderLabel === 'string'))) &&
         typeof value.body === 'string' &&
+        (value.files === undefined ||
+          (Array.isArray(value.files) && value.files.every(isBotReplyFile))) &&
         (value.state === 'waiting' ||
           value.state === 'sent' ||
           value.state === 'kept' ||

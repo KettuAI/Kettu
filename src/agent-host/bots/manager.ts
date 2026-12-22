@@ -205,6 +205,7 @@ import {
   parseBotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
+import type { BotReplyFile } from '@shared/bot-reply-files'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 import {
   isRankedHarness,
@@ -261,7 +262,14 @@ import type {
   ChannelReplyTarget,
   ChannelSendResult,
 } from './channels/types'
-import { channelReplyText, replyQuoteId, type ChatTurnOrigin } from './channel-chats'
+import { channelReplyText, chatReplySend, replyQuoteId, type ChatTurnOrigin } from './channel-chats'
+import type { FilePlace, LocalFile } from './channels/local-files'
+import {
+  ReplyFiles,
+  type AttachedFiles,
+  type ReadFiles,
+  type SessionReplyRoute,
+} from './reply-files'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -429,6 +437,9 @@ import { BotMoves } from './bot-moves'
 export class BotManager {
   private readonly storage: BotStorage
   readonly channels: BotChannelManager
+  private readonly replyFiles: ReplyFiles
+  /** Kept replies being sent now, so a second press does not send one twice. */
+  private readonly sendingReplies = new Set<string>()
   private readonly bots = new Map<string, Bot>()
   private readonly roles = new Map<string, BotRoleSnapshot>()
   private readonly requests = new Map<string, BotRequest>()
@@ -833,6 +844,12 @@ export class BotManager {
       onChannelsChanged: (channels) => this.deps.emit({ type: 'bot.channelsChanged', channels }),
       log: deps.log,
       now: deps.now,
+    })
+    this.replyFiles = new ReplyFiles({
+      platform: this.deps.platform,
+      route: (sessionId) => this.replyRouteOf(sessionId),
+      place: (sessionId, botId) => this.filePlaceOf(sessionId, botId),
+      takesFiles: (channelKey) => this.channels.takesFiles(channelKey),
     })
     this.moves = new BotMoves({
       deps: this.deps,
@@ -2145,12 +2162,58 @@ export class BotManager {
     return true
   }
 
+  /** Whether a session's reply goes back to a channel, so files may be attached to it. */
+  answersChannel(sessionId: string): boolean {
+    const ref = this.deps.sessions.botRefOf?.(sessionId)
+    const opening = this.deps.sessions.botChatIdOf?.(sessionId)
+    const bot = ref && opening ? this.bots.get(ref.botId) : undefined
+    if (bot) return botChats(bot).find((chat) => chat.id === opening)?.kind === 'channel'
+    return this.replyRouteOf(sessionId) !== null
+  }
+
+  /** Attaches files to the reply of a session's running turn. */
+  async attachReplyFiles(sessionId: string, paths: readonly string[]): Promise<AttachedFiles> {
+    await this.load()
+    return this.replyFiles.attach(sessionId, paths)
+  }
+
+  /** The channel a session answers: a channel chat's, or the shared app's thread its work is for. */
+  private replyRouteOf(sessionId: string): SessionReplyRoute | null {
+    const found = this.findBotChatBySession(sessionId)
+    if (found) {
+      const { bot, chat } = found
+      if (chat.kind !== 'channel' || !chat.channel) return null
+      const { channelKey } = chat.channel
+      const typed = this.deps.sessions.chatTurn?.(sessionId)?.origin.kind === 'kettu'
+      return { botId: bot.id, channelKey, send: typed ? 'kettu_only' : chatReplySend(bot, chat) }
+    }
+    const request = this.workRequestOf(sessionId)
+    const bot = request && this.bots.get(request.botId)
+    if (!bot || request.targetHostId !== null || request.source.kind !== 'channel') return null
+    const { channelKey } = request.source
+    return channelKey
+      ? { botId: bot.id, channelKey, send: this.threadReplySend(bot, channelKey) }
+      : null
+  }
+
+  /** Where the files a session sends may come from. */
+  private filePlaceOf(sessionId: string, botId: string): FilePlace | null {
+    const chat = this.findBotChatBySession(sessionId)
+    const folder =
+      chat?.bot.id === botId
+        ? this.storage.workspaceDir(botId)
+        : (this.deps.sessions.folderOf?.(sessionId) ?? null)
+    return folder === null ? null : { folder, granted: this.readRoots(botId, sessionId) }
+  }
+
   /** Lists verified paired/allowlisted external channel targets for one Bot (no secrets or unapproved groups). */
   async listPairedChannelTargets(botId: string): Promise<ChannelPairedTarget[]> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.channels.listPairedTargets(bot.id, botChats(bot))
+    return this.channels
+      .listPairedTargets(bot.id, botChats(bot))
+      .map((target) => ({ ...target, outboundFiles: this.channels.takesFiles(target.channelKey) }))
   }
 
   /** Returns recent secret-free audit records for proactive outbound channel push attempts. */
@@ -2172,9 +2235,15 @@ export class BotManager {
     title?: string
     body: string
     meta?: string
+    /** Paths of the files to go with it. */
+    files?: readonly string[]
     recordInChannelChat?: boolean
   }): Promise<
-    ChannelSendResult & { recordedInChannelChat: boolean; channelChatSessionId: string | null }
+    ChannelSendResult & {
+      recordedInChannelChat: boolean
+      channelChatSessionId: string | null
+      files?: BotReplyFile[]
+    }
   > {
     await this.load()
     if (!this.canSendProactiveChannelMessage(params.callerSessionId)) {
@@ -2197,6 +2266,10 @@ export class BotManager {
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
 
+    const files = await this.replyFiles.readPaths(
+      { sessionId: params.callerSessionId, botId: bot.id, channelKey: params.channelKey },
+      params.files ?? [],
+    )
     const result = await this.channels.sendProactive({
       botId: bot.id,
       channelKey: params.channelKey,
@@ -2207,6 +2280,7 @@ export class BotManager {
         body: params.body,
         ...(params.meta !== undefined ? { meta: params.meta } : {}),
       },
+      ...(files ? { files: files.message } : {}),
       callerSessionId: params.callerSessionId,
       knownChats: botChats(bot),
     })
@@ -2235,6 +2309,7 @@ export class BotManager {
             sendAs: result.target.sendAs,
             ask: null,
             body: entryBody,
+            ...(files ? { files: files.shown } : {}),
             state: 'sent',
             by: 'owner',
             at: this.now(),
@@ -2256,6 +2331,7 @@ export class BotManager {
       ...result,
       recordedInChannelChat,
       channelChatSessionId,
+      ...(files ? { files: files.shown } : {}),
     }
   }
 
@@ -14340,19 +14416,16 @@ export class BotManager {
     }
     if (src.kind !== 'channel' || !src.channelKey || !src.chatId) return
 
-    const binding = bot.channels?.[src.channelKey]
-    const declared = this.channels.listChannels().find((item) => item.channelKey === src.channelKey)
-      ?.capabilities.replyModes?.[0]
-    // A shared app's thread replies at once unless its entry, or the channel, says otherwise.
-    const send: BotChannelReplySend =
-      binding?.replyMode ??
-      (declared === 'review_first' || declared === 'kettu_only' ? declared : 'auto')
+    const attached = request.sessionId ? this.replyFiles.take(request.sessionId) : []
+    const files = request.status === 'failed' ? [] : attached
+    const send = this.threadReplySend(bot, src.channelKey)
     if (send === 'kettu_only') return
-    const replyMode: BotChannelReplyLength = binding?.replyLength ?? 'summary'
+    const replyMode: BotChannelReplyLength =
+      bot.channels?.[src.channelKey]?.replyLength ?? 'summary'
     if (send === 'review_first') {
       // As in a group's chat: a failure has nothing to look over, a result waits for the owner.
-      if (request.status !== 'failed' && request.summary?.trim()) {
-        await this.holdThreadReply(bot, request, replyMode)
+      if (request.status !== 'failed' && (request.summary?.trim() || files.length > 0)) {
+        await this.holdThreadReply(bot, request, replyMode, files)
       }
       return
     }
@@ -14362,6 +14435,11 @@ export class BotManager {
         ? (workErrorCause(request) === 'host_outdated' && outsideWorkError(request)) ||
           `Task failed: ${outsideWorkError(request) ?? 'Unknown error'}`
         : formatExternalReply(request.summary, replyMode)
+    const workSessionId = request.sessionId ?? ''
+    const sending = await this.replyFiles.read(
+      { sessionId: workSessionId, botId: bot.id, channelKey: src.channelKey },
+      files,
+    )
 
     const sent = await this.channels.sendReply(
       {
@@ -14383,7 +14461,19 @@ export class BotManager {
               meta: `${request.targetHostName}${request.branch ? ` · ${request.branch}` : ''}`,
             }),
       },
+      sending?.message,
     )
+    if (sending && !this.disposed) {
+      // The thread has no chat of its own here, so the work's session keeps what went and what not.
+      await this.deps.sessions.addChannelReplyEntry?.(workSessionId, {
+        ...this.threadReplyDraft(bot, request, src.channelKey, body),
+        files: sending.shown,
+        state: sent ? 'sent' : 'failed',
+        by: 'auto',
+        at: this.now(),
+        ...(sent ? {} : { error: this.notSentText(src.channelKey, bot.id) }),
+      })
+    }
     if (sent && !this.disposed) {
       request.source = { ...request.source, repliedAt: this.now() }
       request.updatedAt = this.now()
@@ -14407,6 +14497,7 @@ export class BotManager {
     bot: Bot,
     request: BotRequest,
     length: BotChannelReplyLength,
+    files: readonly LocalFile[],
   ): Promise<void> {
     const src = request.source
     if (!src.channelKey || !src.chatId) return
@@ -14419,20 +14510,18 @@ export class BotManager {
     const latest = this.bots.get(bot.id) ?? bot
     if (!sessionId) return
     const chat = botChatOfSession(latest, sessionId) ?? botChats(latest)[0]
-    const body = channelReplyText(request.summary ?? '', length, t('bot.channel.reply.more'))
-    const chatTitle = src.senderLabel?.trim() || request.title
-    const draft: Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'> = {
-      botId: bot.id,
-      replyId: makeId('reply'),
-      channelKey: src.channelKey,
-      channelTitle: src.channelTitle ?? src.channelKey,
-      chatTitle,
-      sendAs: this.channels.connectionLabel(bot.id, src.channelKey),
-      ask: src.asked ? { senderLabel: src.senderLabel ?? null, text: src.asked } : null,
-      body,
-      state: 'waiting',
-      tookMs: Math.max(0, this.now() - request.createdAt),
-    }
+    const body = channelReplyText(
+      request.summary?.trim() || t('bot.channel.reply.done'),
+      length,
+      t('bot.channel.reply.more'),
+    )
+    const kept = await this.replyFiles.hold(
+      { sessionId: request.sessionId ?? '', botId: bot.id, channelKey: src.channelKey },
+      files,
+    )
+    const thread = this.threadReplyDraft(bot, request, src.channelKey, body)
+    const { chatTitle } = thread
+    const draft = { ...thread, ...(kept ? { files: kept.shown } : {}) }
     const entryId = await this.deps.sessions.addChannelReplyEntry?.(sessionId, draft)
     if (!entryId) return
     const stored: BotStoredChannelReply = {
@@ -14450,6 +14539,7 @@ export class BotManager {
       body,
       createdAt: this.now(),
       requestId: request.id,
+      ...(kept ? { files: kept.held } : {}),
     }
     this.channelReplies.set(bot.id, [...(this.channelReplies.get(bot.id) ?? []), stored])
     this.notifyBot(
@@ -14460,6 +14550,45 @@ export class BotManager {
       sessionId,
     )
     await this.emitBotChanged(this.bots.get(bot.id) ?? latest)
+  }
+
+  /** The card or line of a shared app thread's reply, as it stands before anything is sent. */
+  private threadReplyDraft(
+    bot: Bot,
+    request: BotRequest,
+    channelKey: string,
+    body: string,
+  ): Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind' | 'chatTitle'> & { chatTitle: string } {
+    const src = request.source
+    return {
+      botId: bot.id,
+      replyId: makeId('reply'),
+      channelKey,
+      channelTitle: src.channelTitle ?? channelKey,
+      chatTitle: src.senderLabel?.trim() || request.title,
+      sendAs: this.channels.connectionLabel(bot.id, channelKey),
+      ask: src.asked ? { senderLabel: src.senderLabel ?? null, text: src.asked } : null,
+      body,
+      state: 'waiting',
+      tookMs: Math.max(0, this.now() - request.createdAt),
+    }
+  }
+
+  /** How a shared app's thread is answered: at once, unless its entry or the channel says else. */
+  private threadReplySend(bot: Bot, channelKey: string): BotChannelReplySend {
+    const declared = this.channels.listChannels().find((item) => item.channelKey === channelKey)
+      ?.capabilities.replyModes?.[0]
+    return (
+      bot.channels?.[channelKey]?.replyMode ??
+      (declared === 'review_first' || declared === 'kettu_only' ? declared : 'auto')
+    )
+  }
+
+  /** Why the last reply on a channel did not go, in the user's words. */
+  private notSentText(channelKey: string, botId: string): string {
+    const detail = this.channels.lastReplyError(channelKey, botId)
+    const text = t('bot.channel.reply.notSent')
+    return detail ? `${text}: ${detail}` : text
   }
 
   /** Removes a Bot chat when its bound session is deleted or detached externally. */
@@ -14765,11 +14894,14 @@ export class BotManager {
     this.chatWaitNoticed.delete(sessionId)
     // Read before anything waits: a queued message may start the next turn right after this one.
     const turn = this.deps.sessions.chatTurn?.(sessionId) ?? null
+    const files = this.replyFiles.take(sessionId)
     if (!turn || turn.origin.kind === 'kettu' || update.lastTurnReason === 'cancelled') return
+    const text = turn.reply?.trim() ?? ''
     await this.replyToChannel(bot, chat, sessionId, turn.origin, {
       failed:
         update.status === 'failed' || update.lastTurnReason === 'failed' || Boolean(update.error),
-      text: turn.reply?.trim() ?? '',
+      text: text || (files.length > 0 ? t('bot.channel.reply.done') : ''),
+      files,
     })
   }
 
@@ -14808,12 +14940,12 @@ export class BotManager {
     chat: BotChat,
     sessionId: string,
     origin: Exclude<ChatTurnOrigin, { kind: 'kettu' }>,
-    result: { failed: boolean; text: string },
+    result: { failed: boolean; text: string; files: readonly LocalFile[] },
   ): Promise<void> {
     const channel = chat.channel!
     const binding = bot.channels?.[channel.channelKey]
     const outside = isBotOutsideChat(chat)
-    const send: BotChannelReplySend = outside ? (binding?.replyMode ?? 'review_first') : 'auto'
+    const send = chatReplySend(bot, chat)
     if (send === 'kettu_only') return
     const length: BotChannelReplyLength = outside ? (binding?.replyLength ?? 'summary') : 'full'
     const target = this.channelTarget(bot, chat, origin, length)
@@ -14851,8 +14983,10 @@ export class BotManager {
       ...(origin.kind === 'report' ? { report: true as const } : {}),
       ...(origin.at !== null ? { tookMs: Math.max(0, now - origin.at) } : {}),
     }
+    const route = { sessionId, botId: bot.id, channelKey: channel.channelKey }
     if (send === 'auto') {
-      const sent = await this.channels.sendReply(target, { body, status: 'done' })
+      const files = await this.replyFiles.read(route, result.files)
+      const sent = await this.channels.sendReply(target, { body, status: 'done' }, files?.message)
       const detail = sent ? null : this.channels.lastReplyError(channel.channelKey, bot.id)
       if (!sent) {
         this.deps.log(
@@ -14865,6 +14999,7 @@ export class BotManager {
         : t('bot.channel.reply.notSent')
       await this.deps.sessions.addChannelReplyEntry?.(sessionId, {
         ...draft,
+        ...(files ? { files: files.shown } : {}),
         state: sent ? 'sent' : 'failed',
         by: 'auto',
         at: this.now(),
@@ -14872,7 +15007,11 @@ export class BotManager {
       })
       return
     }
-    const entryId = await this.deps.sessions.addChannelReplyEntry?.(sessionId, draft)
+    const kept = await this.replyFiles.hold(route, result.files)
+    const entryId = await this.deps.sessions.addChannelReplyEntry?.(sessionId, {
+      ...draft,
+      ...(kept ? { files: kept.shown } : {}),
+    })
     if (!entryId) return
     const stored: BotStoredChannelReply = {
       id: draft.replyId,
@@ -14888,6 +15027,7 @@ export class BotManager {
       length,
       body,
       createdAt: now,
+      ...(kept ? { files: kept.held } : {}),
     }
     this.channelReplies.set(bot.id, [...(this.channelReplies.get(bot.id) ?? []), stored])
     const latest = this.bots.get(bot.id) ?? bot
@@ -14923,17 +15063,36 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     const stored = this.channelReplies.get(botId)?.find((item) => item.id === replyId)
-    if (!stored) throw new HostError('conflict', t('bot.channel.reply.answered'))
-    const now = this.now()
+    if (!stored || this.sendingReplies.has(replyId)) {
+      throw new HostError('conflict', t('bot.channel.reply.answered'))
+    }
     if (action === 'keep') {
       this.removeChannelReply(botId, replyId)
       await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
         state: 'kept',
         by: 'owner',
-        at: now,
+        at: this.now(),
       })
       return this.emitBotChanged(this.bots.get(botId) ?? bot)
     }
+    this.sendingReplies.add(replyId)
+    try {
+      return await this.sendKeptReply(bot, stored, text)
+    } finally {
+      this.sendingReplies.delete(replyId)
+    }
+  }
+
+  /** Sends a reply kept for the owner with its files, as written or as they changed it. */
+  private async sendKeptReply(
+    bot: Bot,
+    stored: BotStoredChannelReply,
+    text: string | undefined,
+  ): Promise<BotView> {
+    const { id: replyId, channelKey } = stored
+    const botId = bot.id
+    const now = this.now()
+    const files = await this.keptFiles(bot, stored)
     const written = text?.trim().slice(0, BOT_CHANNEL_REPLY_CHARS) ?? ''
     const edited = written !== '' && written !== stored.body
     const body = edited ? written : stored.body
@@ -14948,6 +15107,7 @@ export class BotManager {
         replyMode: stored.length,
       },
       { body, status: 'done' },
+      files?.message,
     )
     if (!sent) {
       const detail = this.channels.lastReplyError(stored.channelKey, botId)
@@ -14955,9 +15115,7 @@ export class BotManager {
         'warn',
         `Failed to deliver owner-approved reply ${replyId} (bot=${botId} channel=${stored.channelKey} chat=${stored.platformChatId})${detail ? `: ${detail}` : ''}`,
       )
-      const errorText = detail
-        ? `${t('bot.channel.reply.notSent')}: ${detail}`
-        : t('bot.channel.reply.notSent')
+      const errorText = this.notSentText(channelKey, botId)
       await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
         error: errorText,
       })
@@ -14969,6 +15127,7 @@ export class BotManager {
       by: 'owner',
       at: now,
       error: undefined,
+      ...(files ? { files: files.shown } : {}),
       ...(edited ? { body, edited: true } : {}),
     })
     const request = stored.requestId ? this.requests.get(stored.requestId) : undefined
@@ -14980,6 +15139,34 @@ export class BotManager {
       this.emitRequest(request)
     }
     return this.emitBotChanged(this.bots.get(botId) ?? bot)
+  }
+
+  /**
+   * The files to go with a kept reply. One that is gone or changed since its card was shown stops
+   * the first Send, which the card then says; the next one goes without it.
+   */
+  private async keptFiles(bot: Bot, stored: BotStoredChannelReply): Promise<ReadFiles | null> {
+    if (!stored.files) return null
+    const from = stored.requestId
+      ? (this.requests.get(stored.requestId)?.sessionId ?? '')
+      : stored.sessionId
+    const files = await this.replyFiles.release(
+      { sessionId: from, botId: bot.id, channelKey: stored.channelKey },
+      stored.files,
+    )
+    if (files.told) return files
+    const kept = { ...stored, files: files.held }
+    this.channelReplies.set(
+      bot.id,
+      (this.channelReplies.get(bot.id) ?? []).map((item) => (item.id === stored.id ? kept : item)),
+    )
+    const names = files.shown.flatMap((file) => (file.problem ? [file.name] : []))
+    const error = t('bot.channel.reply.filesChanged', { names: names.join(', ') })
+    await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
+      files: files.shown,
+      error,
+    })
+    throw new HostError('conflict', error)
   }
 
   private removeChannelReply(botId: string, replyId: string): void {

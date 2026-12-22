@@ -7,7 +7,8 @@ import {
   type FromChannel,
   type ThreadEntry,
 } from '@shared/thread'
-import type { BotChannelReplyLength } from '@shared/plugin-bot-channels'
+import { isBotOutsideChat, type Bot, type BotChat } from '@shared/bots'
+import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 
 /**
  * What started a chat's latest turn: a message from its channel, which the reply answers; a report
@@ -66,6 +67,16 @@ export function replyQuoteId(
   if (id === null || !chat.direct || answered?.quoted) return id
   if (chat.latestMessageId === undefined || chat.latestMessageId === id) return null
   return id
+}
+
+/**
+ * How a channel chat is answered: the owner's private chat at once, a group as its entry says,
+ * which is after the owner looked the reply over unless they chose otherwise.
+ */
+export function chatReplySend(bot: Bot, chat: BotChat): BotChannelReplySend {
+  if (!isBotOutsideChat(chat)) return 'auto'
+  const key = chat.channel?.channelKey
+  return (key ? bot.channels?.[key]?.replyMode : undefined) ?? 'review_first'
 }
 
 /** How many characters of a reply go back at each length. */

@@ -3401,6 +3401,13 @@
     "sentEdited": "已发到 <b>{{place}}</b> · 你 {{time}} 改过后发出",
     "kept": "回帖只留在 Kettu，没发到 <b>{{place}}</b>",
     "failed": "没发到 <b>{{place}}</b>",
+    "files_other": "带 {{count}} 个文件",
+    "filesNotSent_other": "{{count}} 个文件没发出去",
+    "fileProblem": {
+      "unsupported": "这个渠道还不能发文件",
+      "missing": "找不到了，不会发出",
+      "changed": "改过了，不会发出"
+    },
     "ask": "{{sender}}：{{text}}"
   },
   "channelSource": {

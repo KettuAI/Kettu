@@ -245,6 +245,7 @@
     "encoding.base64Encode": null,
     "network.download": "network",
     "network.fetch": "network",
+    "network.upload": "network",
     "network.ws.close": "network",
     "network.ws.open": "network",
     "network.ws.send": "network",

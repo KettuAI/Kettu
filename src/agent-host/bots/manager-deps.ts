@@ -200,12 +200,16 @@ export interface BotSessionBridge {
     sessionId: string,
     draft: Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>,
   ): Promise<string | null>
+  /** The Bot chat a session was opened for, known before the chat names the session. */
+  botChatIdOf?(sessionId: string): string | null
+  /** The folder a session works in; null once it is gone. */
+  folderOf?(sessionId: string): string | null
   /** Settles a channel chat's reply card. */
   updateChannelReplyEntry?(
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
     >,
   ): Promise<void>
   /** Archives a local session. */

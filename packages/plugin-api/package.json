@@ -19,6 +19,7 @@
   "files": [
     "index.d.ts",
     "capabilities.json",
+    "files.d.ts",
     "testing.mjs",
     "testing.d.ts",
     "README.md",

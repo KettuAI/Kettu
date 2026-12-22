@@ -2,7 +2,7 @@
 
 This reference documents Kettu's plugin architecture, package format, manifest contract, permission model, QuickJS sandbox quotas, declarative UI primitives, pluggable backends, and Tier 3 native plugin boundaries.
 
-- TypeScript definitions for plugin scripts and manifests live in [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) (MIT-licensed so plugin repositories may copy it directly).
+- TypeScript definitions for plugin scripts and manifests live in [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) and `files.d.ts` beside it (MIT-licensed so plugin repositories may copy them directly).
 - A minimal working example lives in [`packages/plugin-api/sample/`](../packages/plugin-api/sample/).
 - Theme tokens and DOM selectors for bundled themes are documented in [`docs/themes.md`](./themes.md).
 
@@ -142,7 +142,7 @@ The same table, with every call and event and the texts the user sees, is in [`p
 | Permission                          | Risk    | Grants                                                                                                                                                                                                             |
 | ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                   |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                 |
 | `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)            |
 | `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                 |
 | `sessions.content`                  | high    | `sessions.read`, user prompt text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                              |
@@ -177,26 +177,27 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 
 ### Runtime Limits
 
-| Resource / Limit                      | Value                                                                                                                                                                                                         |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| QuickJS runtime memory                | 64 MiB per plugin                                                                                                                                                                                             |
-| QuickJS call stack                    | 256 KiB per plugin                                                                                                                                                                                            |
-| Script bundle size                    | 8 MiB                                                                                                                                                                                                         |
-| Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                                                                                  |
-| Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download`, `100,000 ms` for `projects.add` with a 90 s user confirmation card, `115,000 ms` for `view.action`/`action.run`, `120,000 ms` for `remote.inbox.send`) |
-| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks and `syncBackend` plugins' `network.fetch` calls carrying 2 MiB ciphertext Base64)                                                                                          |
-| Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                                                                           |
-| Console log line length               | 8 KiB (truncated)                                                                                                                                                                                             |
-| Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker                                                        |
-| Plugin storage (`storage.*`)          | No total limit; 1 MiB of JSON per value, 128 characters per key                                                                                                                                               |
-| Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                   |
-| Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                             |
-| Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                                                                               |
-| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body (`2,560 KiB` for `syncBackend` plugins); 1 s..60 s timeout (default 20 s)                                                                                  |
-| `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                                                                          |
-| `network.ws.*`                        | Max 4 open WebSockets per plugin                                                                                                                                                                              |
-| `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                                                                         |
-| `remote.stream.send`                  | 256 KiB JSON payload per message                                                                                                                                                                              |
+| Resource / Limit                      | Value                                                                                                                                                                                                                              |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| QuickJS runtime memory                | 64 MiB per plugin                                                                                                                                                                                                                  |
+| QuickJS call stack                    | 256 KiB per plugin                                                                                                                                                                                                                 |
+| Script bundle size                    | 8 MiB                                                                                                                                                                                                                              |
+| Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                                                                                                       |
+| Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download` and `network.upload`, `100,000 ms` for `projects.add` with a 90 s user confirmation card, `115,000 ms` for `view.action`/`action.run`, `120,000 ms` for `remote.inbox.send`) |
+| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks and `syncBackend` plugins' `network.fetch` calls carrying 2 MiB ciphertext Base64)                                                                                                               |
+| Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                                                                                                |
+| Console log line length               | 8 KiB (truncated)                                                                                                                                                                                                                  |
+| Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker                                                                             |
+| Plugin storage (`storage.*`)          | No total limit; 1 MiB of JSON per value, 128 characters per key                                                                                                                                                                    |
+| Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                                        |
+| Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                                                  |
+| Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                                                                                                    |
+| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body (`2,560 KiB` for `syncBackend` plugins); 1 s..60 s timeout (default 20 s)                                                                                                       |
+| `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                                                                                               |
+| `network.upload`                      | One file of up to 10 MiB that came with a `botChannel.*` event; up to 50 `fields` of 256 KiB in all; 1 s..60 s timeout                                                                                                             |
+| `network.ws.*`                        | Max 4 open WebSockets per plugin, plus one for each of its Bot channel connections that is running; the plugin's page says so while it is at the limit                                                                             |
+| `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                                                                                              |
+| `remote.stream.send`                  | 256 KiB JSON payload per message                                                                                                                                                                                                   |
 
 ### Lifecycle and Lazy Activation
 
@@ -297,11 +298,14 @@ Handle seven hooks (activated via `memoryBackend:<id>`):
 
 ### Bidirectional Bot Channels (`botChannels`, requires `bots.bridge`)
 
-Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`, `proactiveSend`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
+Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`, `proactiveSend`, `outboundFiles`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
 
 - Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, `botChannel.send` (optional hook returning `{ ok, messageId?, error?, code? }` for host-initiated proactive outbound push to paired targets), and `botChannel.test`.
 - Call `bots.inbound` to deliver normalized external messages (including optional `network.download` file handles), `bots.list` to inspect routed Bots, `bots.channelStatus` to report connection status, and `bots.credentials` to fetch a Bot connection's keychain credentials.
 - A private message (`isDirect: true`) may carry `chatTitle`, such as the sender's name: Kettu cleans it and uses it as the title of the chat it opens, instead of the default one. It never renames an open chat, and changes neither pairing nor permissions.
+- With `outboundFiles`, a reply or proactive message the Bot sends files with carries `payload.files` on `botChannel.reply` and `botChannel.send`: at most 5 of `{ handle, name, size, mimeType, kind: 'image' | 'file' }`, each up to 10 MB. Send each on with `network.upload({ url, method?, headers?, timeoutMs?, file: { handle, field?, name?, contentType? }, fields? })`, which follows the address rules of `network.fetch` and returns what it returns: `file.field` makes it a `multipart/form-data` request with `fields` as text parts, and without it the file's bytes are the whole body. The bytes never enter the sandbox. A handle works only for the plugin it was given to, as often as needed, until the listener settles or runs out of its 115 seconds, so await every upload before returning.
+- Without `outboundFiles`, or in a plugin version that does not know files yet, the text arrives as before with one line added that says how many files could not be sent.
+- A plugin may hold one WebSocket for every connection it runs, plus 4 that let a dropped connection open its next socket before the old one is gone.
 - `bots.inbound` uses Kettu's Bot router and guardrails independently of `sessions.start`'s daily rate limit.
 
 ## 9. Tier 3 Native Plugins
@@ -347,6 +351,6 @@ A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota*
 ## 11. Local Development and Verification
 
 1. Create a folder with `plugin.json` (and `sh.kettu/main.js` for Tier 2).
-2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) into your project or reference it via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.
+2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) and [`files.d.ts`](../packages/plugin-api/files.d.ts) beside it into your project or reference them via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.
 3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**.
 4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker) and inspect plugin logs in Kettu's logs under `plugin:<pluginId>`.
