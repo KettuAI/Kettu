@@ -588,6 +588,7 @@ import { ThreadStore, type ThreadWorkerFactory } from './threads/store'
 import { UsageManager, type UsageTimings } from './usage/manager'
 import { recordHidden } from './usage/record'
 import type { LogReader } from './usage/model'
+import type { SessionStart } from './turn-origin'
 import { consumeUpdateResume } from './update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
 import { LOG_READERS } from './usage/readers'
@@ -3085,7 +3086,7 @@ export class AgentHost {
         agents: () => this.agents.statuses(),
         planLimits: (agentId) => agentLimitWindows(this.agents.cachedUsageLimits(agentId)),
         cameThroughChannel: (sessionId) =>
-          this.sessions.cameThroughChannel(sessionId, (id) => this.bots.sessionStart(id)),
+          this.sessions.cameThroughChannel(sessionId, (id) => this.sessionStart(id)),
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
@@ -8413,6 +8414,17 @@ export class AgentHost {
     if (values) next[connectionId] = { ...values }
     else delete next[connectionId]
     this.botChannelSecrets = next
+  }
+
+  /** What the Bots and the workflow tasks know of where a session was started. */
+  private sessionStart(sessionId: string): SessionStart {
+    const start = this.bots.sessionStart(sessionId)
+    const step = this.sessions.sessionTask(sessionId)
+    if (!step) return start
+    const starter = this.tasks.startedFrom(step.taskId)
+    // A step whose task is gone no longer tells which session started it.
+    if (starter === undefined) return { ...start, channel: true }
+    return starter === null ? start : { ...start, from: [...start.from, starter] }
   }
 
   /** `bot-channel-secret-result`: main's or the daemon's answer to a credentials change. */

@@ -13240,23 +13240,23 @@ export class SessionManager {
 
   /**
    * Whether the session came through a channel, itself or through the sessions that started it.
-   * `botStart` adds what the Bots know. One another computer started counts too, since only that
-   * computer knows where it began.
+   * `startOf` adds what the Bots and the workflow tasks know. One another computer started counts
+   * too, since only that computer knows where it began.
    */
-  cameThroughChannel(sessionId: string, botStart: (sessionId: string) => SessionStart): boolean {
+  cameThroughChannel(sessionId: string, startOf: (sessionId: string) => SessionStart): boolean {
     if (this.isChannelTurn(sessionId)) return true
     return cameThroughChannel(sessionId, (id) => {
       const record = this.live.get(id)?.record ?? this.records.get(id)
       if (!record) return null
-      const bot = botStart(id)
+      const start = startOf(id)
       return {
         channel:
-          bot.channel ||
+          start.channel ||
           holdsOutsideText(record) ||
           record.startedOutside === true ||
           record.remoteStartedBy !== undefined ||
           record.bot?.homeHostId != null,
-        from: [record.parentId, record.startedBy, ...bot.from].filter((from) => from != null),
+        from: [record.parentId, record.startedBy, ...start.from].filter((from) => from != null),
       }
     })
   }
