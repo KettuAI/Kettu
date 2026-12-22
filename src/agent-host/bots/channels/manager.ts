@@ -10,6 +10,7 @@ import { randomBytes, randomInt } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  BOT_CHAT_TITLE_CHARS,
   BOT_MAX_CHATS,
   DEFAULT_BOT_CHANNEL_CONFIG,
   isBotPrivate,
@@ -27,6 +28,7 @@ import {
   type BotPairingCode,
   type BotRequest,
 } from '@shared/bots'
+import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 import type { PluginHookReply } from '@shared/plugin-host'
 import {
   botChannelKey,
@@ -250,6 +252,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function shortString(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null
+}
+
+const PRIVATE_TITLE_SCAN_CHARS = 2_000
+const TITLE_BREAKS = /[\s\p{Cc}]+/gu
+// Direction marks and overrides, zero-width characters but the joiner emoji need, lone surrogates.
+const TITLE_HIDDEN = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\p{Cs}]/gu
+
+/**
+ * The title a plugin gives a private chat, as one line safe to show: whole characters only, up to
+ * the length a chat's title keeps; null when nothing readable is left.
+ */
+function privateChatTitle(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const line = stripPromptHeaders(value.slice(0, PRIVATE_TITLE_SCAN_CHARS))
+    .replace(TITLE_HIDDEN, '')
+    .replace(TITLE_BREAKS, ' ')
+    .trim()
+  if (startsWithPromptHeader(line)) return null
+  let title = ''
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(
+    line,
+  )) {
+    if (title.length + segment.length > BOT_CHAT_TITLE_CHARS) break
+    title += segment
+  }
+  title = title.trimEnd()
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(title) ? title : null
 }
 
 /** 安全提取任意抛出对象的可读错误文本，避免非 Error 异常打出 undefined。 */
@@ -2446,7 +2475,9 @@ export class BotChannelManager {
     const deliveryId = shortString(rawMessage.deliveryId, 200)
     const externalUrl = shortString(rawMessage.externalUrl, 500)
     const scope = shortString(rawMessage.scope, 200)
-    const chatTitle = isDirect ? null : shortString(rawMessage.chatTitle, 200)
+    const chatTitle = isDirect
+      ? privateChatTitle(rawMessage.chatTitle)
+      : shortString(rawMessage.chatTitle, 200)
     const quoted = parseQuotedMessage(rawMessage.quoted)
     const files = parseInboundFiles(rawMessage.files)
     const fields = {

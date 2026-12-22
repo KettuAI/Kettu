@@ -325,7 +325,7 @@ describe('Per-Bot channel connections', () => {
       ...message(lifeId, {}),
       dedupId: 'm-1',
       text: '@dev fix the build',
-      chatTitle: 'ignored for a private chat',
+      chatTitle: 'Telegram · Wang',
       quoted: { authorLabel: 'Li', text: 'staging is down' },
     })
     expect(res).toEqual({ accepted: true, action: 'routed', botId: 'bot-life' })
@@ -333,9 +333,10 @@ describe('Per-Bot channel connections', () => {
       botId: 'bot-life',
       connectionId: lifeId,
       text: '@dev fix the build',
+      isDirect: true,
+      chatTitle: 'Telegram · Wang',
       quoted: { authorLabel: 'Li', text: 'staging is down' },
     })
-    expect(inbound[0]?.chatTitle).toBeUndefined()
 
     // A message naming another plugin's or an unknown connection goes nowhere.
     const unknown = await manager.handlePluginInbound(TG, {
