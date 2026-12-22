@@ -40,6 +40,7 @@ import {
 import { relayBand, relayChipPool, type RelayChip } from '@shared/remote/topology-relays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
+import { isWindowBlurred, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
 import { directionText, pathColor, relayName, rttText, viaName, viaShort, type T } from './labels'
@@ -702,9 +703,15 @@ function Particles({
     const root = group.current
     if (!root || particles.length === 0 || typeof requestAnimationFrame === 'undefined') return
     const dots = Array.from(root.querySelectorAll<SVGCircleElement>('circle'))
-    const start = performance.now()
+    let start = performance.now()
     let frame = 0
+    let restedAt: number | null = null
     const step = (now: number): void => {
+      frame = 0
+      if (restedAt !== null) {
+        start += now - restedAt
+        restedAt = null
+      }
       const seconds = (now - start) / 1000
       particles.forEach((particle, index) => {
         const dot = dots[index * 2 + 1]
@@ -735,10 +742,18 @@ function Particles({
         dot.style.opacity = String(a)
         halo.style.opacity = String(a * 0.16)
       })
-      frame = requestAnimationFrame(step)
+      // The dots rest with the window's other decorative motion and go on from where they stopped.
+      if (isWindowBlurred()) restedAt = now
+      else frame = requestAnimationFrame(step)
     }
     frame = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(frame)
+    const unsubscribe = subscribeWindowBlurred(() => {
+      if (!isWindowBlurred() && frame === 0) frame = requestAnimationFrame(step)
+    })
+    return () => {
+      unsubscribe()
+      cancelAnimationFrame(frame)
+    }
   }, [particles])
   return (
     <g ref={group} className="topo-particles">
