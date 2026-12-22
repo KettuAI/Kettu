@@ -119,7 +119,7 @@ import {
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
-import { resolveSignInRecovery } from '@shared/sign-in-recovery'
+import { orderSignInMethods, resolveSignInRecovery } from '@shared/sign-in-recovery'
 import {
   addableHarnesses,
   cancelAgentSignIn,
@@ -136,6 +136,7 @@ import {
   useAgentProviderConfig,
   useHostModelProviders,
 } from '@renderer/stores/agent-providers'
+import { hostWslDistroById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ensureProtocolBridge } from '@renderer/stores/protocol-bridge'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -2135,7 +2136,10 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const modelProviderMode = status.modelProviders !== undefined
   // A DeepSeek account is billed by use like an API key, with no plan limits.
   const dshAccount = status.harnessId === 'deepseek' && status.account?.kind === 'account'
-  const terminalSignIn = status.authMethods.find((m) => m.type === 'terminal' && m.command)
+  const remote = isWeb || hostId !== null
+  const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId) !== null)
+  const signInMethods = orderSignInMethods(status.authMethods, { remote, wsl })
+  const terminalSignIn = signInMethods.find((m) => m.type === 'terminal' && m.command)
   // Only what the agent reported: the group goes when none of its rows has anything to show.
   const accountLabel = status.account?.kind === 'none' ? '' : (status.account?.label ?? '')
   const hasAccountRows =
@@ -2204,9 +2208,10 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
             <div>
               <SignInNotice
                 status={status}
+                methods={signInMethods}
                 busy={busy}
                 page={signInPage}
-                remote={isWeb || hostId !== null}
+                remote={remote}
                 credentialsCleared={credentialsClearedFor === status.id}
                 {...(hostId === null && {
                   onTerminal: (command: string) => signInTerminal(status, command),
@@ -2226,7 +2231,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                       const recovery = resolveSignInRecovery({
                         status,
                         methods: status.authMethods,
-                        remote: isWeb || hostId !== null,
+                        remote,
                         canRunTerminal: hostId === null,
                         keyOnly: signsInWithKeyOnly(status.id),
                         modelProviders: modelProviderMode,
