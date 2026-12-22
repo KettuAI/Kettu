@@ -2,7 +2,7 @@
 // reply going back by what started its turn, a group's chat held under its entry's ceiling and
 // never handed to another Bot, group replies kept for the owner first, and quoted text as data.
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,6 +18,7 @@ import { botChannelKey, PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot-cha
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotChannelReplyEntry, FromChannel, ThreadEntry, UserContent } from '@shared/thread'
 import type { PluginHookReply } from '@shared/plugin-host'
+import { OutboundFiles, type OutboundFile } from '../plugin-runtime/outbound-files'
 import type { InstalledBotChannel } from '../plugins/service'
 import {
   channelReplyText,
@@ -28,6 +29,7 @@ import {
 } from './channel-chats'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import { parseHeldReplyFiles } from './reply-files'
 
 const TG = 'p111111111111'
 const TG_KEY = botChannelKey(TG, 'telegram')
@@ -265,6 +267,9 @@ describe('channel chats of a Bot', () => {
   let latestReply: string | null
   let proactiveSendHandler: ((payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
   let proactiveSentPayloads: Record<string, unknown>[]
+  /** Whether the Telegram plugin declares that it sends files, and those it was given. */
+  let sendsFiles: boolean
+  let lent: OutboundFile[]
   let manager: BotManager
 
   function makeManager(over: Partial<BotManagerDeps> = {}): BotManager {
@@ -312,7 +317,18 @@ describe('channel chats of a Bot', () => {
       agents: () => [],
       sessions: bridge,
       channelPlugins: {
-        installedChannels: () => [telegram, github],
+        installedChannels: () => {
+          const { channel } = telegram
+          const capabilities = { ...channel.capabilities, outboundFiles: true }
+          return [
+            sendsFiles ? { ...telegram, channel: { ...channel, capabilities } } : telegram,
+            github,
+          ]
+        },
+        lendFiles: (pluginId, files, use) => {
+          lent.push(...files)
+          return new OutboundFiles().lend(pluginId, files, use)
+        },
         deliver: async (_pluginId, _trigger, event, payload) => {
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply) {
             delivered.push(payload as Record<string, unknown>)
@@ -332,6 +348,10 @@ describe('channel chats of a Bot', () => {
             const rec = payload as Record<string, unknown>
             proactiveSentPayloads.push(rec)
             if (proactiveSendHandler) return proactiveSendHandler(rec)
+            return { answers: [], errors: [] }
+          }
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply) {
+            delivered.push(payload as Record<string, unknown>)
             return { answers: [], errors: [] }
           }
           return {
@@ -362,6 +382,8 @@ describe('channel chats of a Bot', () => {
     latestReply = null
     proactiveSendHandler = null
     proactiveSentPayloads = []
+    sendsFiles = true
+    lent = []
     manager = makeManager()
     await manager.load()
   })
@@ -709,6 +731,171 @@ describe('channel chats of a Bot', () => {
     await turnEnds(sessionId)
     expect(delivered).toHaveLength(0)
     expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+  })
+
+  describe('files with a reply', () => {
+    let folder = ''
+    const write = (name: string, text: string) => writeFile(path.join(folder, name), text)
+    const bodyOf = (index: number) =>
+      delivered.at(index)?.payload as { body: string; files?: { name: string; handle: string }[] }
+    const answers = (sessionId: string, text: string, reply: string) => {
+      const channel = sent.find((item) => item.sessionId === sessionId)!.channel!
+      turns.set(sessionId, { origin: { kind: 'channel', channel, text, at: now }, reply })
+    }
+
+    async function privateChat() {
+      const { botId, say } = await botWithTelegram()
+      await say('send me the chart')
+      const chat = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
+      folder = path.join(tmpDir, 'bots', botId, 'workspace')
+      await mkdir(folder, { recursive: true })
+      answers(chat.sessionId!, 'send me the chart', 'Here it is.')
+      return { botId, sessionId: chat.sessionId! }
+    }
+
+    it("sends what a turn attached with that turn's reply, and nothing with the next", async () => {
+      const { sessionId } = await privateChat()
+      await write('chart.png', 'png')
+      await write('report.pdf', 'pdf')
+      await writeFile(path.join(tmpDir, 'secret.txt'), 'secret')
+      await expect(
+        manager.attachReplyFiles(sessionId, ['chart.png', path.join(tmpDir, 'secret.txt')]),
+      ).rejects.toThrow('outside')
+      await manager.attachReplyFiles(sessionId, ['chart.png'])
+      const attached = await manager.attachReplyFiles(sessionId, ['report.pdf'])
+      expect(attached.files.map((file) => file.name)).toEqual(['chart.png', 'report.pdf'])
+      delivered = []
+      await turnEnds(sessionId)
+      expect(delivered).toHaveLength(1)
+      expect(bodyOf(0).body).toBe('Here it is.')
+      expect(bodyOf(0).files).toEqual([
+        expect.objectContaining({ name: 'chart.png', size: 3, kind: 'image' }),
+        expect.objectContaining({ name: 'report.pdf', size: 3, kind: 'file' }),
+      ])
+      expect(lent.map((file) => Buffer.from(file.bytes).toString())).toEqual(['png', 'pdf'])
+      expect([...entries.values()].at(-1)?.files).toEqual([
+        { name: 'chart.png', size: 3, kind: 'image' },
+        { name: 'report.pdf', size: 3, kind: 'file' },
+      ])
+
+      answers(sessionId, 'thanks', 'Any time.')
+      await turnEnds(sessionId)
+      expect(bodyOf(-1)).toEqual({ body: 'Any time.', status: 'done' })
+    })
+
+    it('takes at most five files, and says so', async () => {
+      const { sessionId } = await privateChat()
+      const names = Array.from({ length: 6 }, (_, i) => `f${i}.txt`)
+      for (const name of names) await write(name, name)
+      await manager.attachReplyFiles(sessionId, names.slice(0, 5))
+      await expect(manager.attachReplyFiles(sessionId, names.slice(5))).rejects.toThrow('at most 5')
+    })
+
+    it('still sends the text to a plugin that sends no files, and says how many are missing', async () => {
+      sendsFiles = false
+      const { sessionId } = await privateChat()
+      await write('chart.png', 'png')
+      expect(await manager.attachReplyFiles(sessionId, ['chart.png'])).toMatchObject({
+        sends: false,
+      })
+      delivered = []
+      await turnEnds(sessionId)
+      expect(bodyOf(0)).toEqual({
+        body: 'Here it is.\n\n1 file could not be sent.',
+        status: 'done',
+      })
+      expect(lent).toEqual([])
+      expect([...entries.values()].at(-1)?.files).toEqual([
+        { name: 'chart.png', size: 3, kind: 'image', problem: 'unsupported' },
+      ])
+    })
+
+    it('holds the files with a group reply, and sends them only as the card listed them', async () => {
+      const { botId, chat } = await joinedGroup()
+      const sessionId = chat.sessionId!
+      folder = path.join(tmpDir, 'bots', botId, 'workspace')
+      await mkdir(folder, { recursive: true })
+      for (const name of ['a.txt', 'b.txt', 'c.txt']) await write(name, 'as shown')
+      answers(sessionId, 'look at staging', 'Logs attached.')
+      await manager.attachReplyFiles(sessionId, ['a.txt', 'b.txt', 'c.txt'])
+      delivered = []
+      await turnEnds(sessionId)
+      expect(delivered).toEqual([])
+      const [entryId, card] = [...entries.entries()].at(-1)!
+      expect(card).toMatchObject({ state: 'waiting' })
+      expect(card.files?.map((file) => file.name)).toEqual(['a.txt', 'b.txt', 'c.txt'])
+
+      await write('b.txt', 'swapped!')
+      await rm(path.join(folder, 'c.txt'))
+      // The first Send only says what became of them; the reply goes on waiting.
+      await expect(manager.answerChannelReply(botId, card.replyId, 'send')).rejects.toThrow(
+        'b.txt, c.txt',
+      )
+      expect(delivered).toEqual([])
+      expect(entries.get(entryId)).toMatchObject({
+        state: 'waiting',
+        files: [
+          { name: 'a.txt' },
+          { name: 'b.txt', problem: 'changed' },
+          { name: 'c.txt', problem: 'missing' },
+        ],
+      })
+
+      // What the owner was told outlives a restart.
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      await manager.answerChannelReply(botId, card.replyId, 'send')
+      expect(bodyOf(0).body).toBe('Logs attached.\n\n2 files could not be sent.')
+      expect(bodyOf(0).files?.map((file) => file.name)).toEqual(['a.txt'])
+      expect(lent.map((file) => Buffer.from(file.bytes).toString())).toEqual(['as shown'])
+      expect(entries.get(entryId)).toMatchObject({ state: 'sent', by: 'owner' })
+    })
+
+    it('sends files with a proactive message, from the folder of the session that asks', async () => {
+      const { botId } = await botWithTelegram()
+      const { sessionId } = await manager.sendMain({ botId, text: 'push the chart' })
+      folder = path.join(tmpDir, 'bots', botId, 'workspace')
+      await mkdir(folder, { recursive: true })
+      await write('chart.png', 'png')
+      proactiveSendHandler = async () => ({ answers: [{ ok: true }], errors: [] })
+      const push = (files: string[]) =>
+        manager.sendProactiveChannelMessage({
+          callerSessionId: sessionId,
+          botId,
+          channelKey: TG_KEY,
+          chatId: 'dm-1',
+          body: 'Chart of the day',
+          files,
+        })
+      await expect(push(['../ROLE.md'])).rejects.toThrow('outside')
+      expect(proactiveSentPayloads).toEqual([])
+      const result = await push(['chart.png'])
+      expect(result.files).toEqual([{ name: 'chart.png', size: 3, kind: 'image' }])
+      expect(proactiveSentPayloads[0]?.payload).toMatchObject({
+        body: 'Chart of the day',
+        files: [{ name: 'chart.png', size: 3 }],
+      })
+      expect(manager.recentChannelOutboundAudit(botId)[0]?.files).toEqual({
+        asked: 1,
+        sent: [{ name: 'chart.png', size: 3 }],
+      })
+    })
+
+    it('reads only whole files back from a kept reply', () => {
+      const file = {
+        path: '/w/a.txt',
+        name: 'a.txt',
+        size: 1,
+        mimeType: 'text/plain',
+        kind: 'file',
+        sha256: 'ab',
+      }
+      expect(
+        parseHeldReplyFiles([file, { ...file, path: 7 }, null, { ...file, problem: 'bogus' }]),
+      ).toEqual([file, file])
+      expect(parseHeldReplyFiles('x')).toEqual([])
+    })
   })
 
   it('tells a chat that the Bot is paused, keeps what came, and asks about no new group', async () => {

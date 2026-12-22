@@ -907,6 +907,7 @@ export function parseBotChannels(
         'scopes',
         'sharedApp',
         'proactiveSend',
+        'outboundFiles',
       ] as const) {
         if (raw.capabilities[flag] !== undefined) {
           if (typeof raw.capabilities[flag] !== 'boolean') {

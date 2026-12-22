@@ -15,6 +15,7 @@ import {
 } from '@shared/bots'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { REPORT_DELIVERY } from './delivery'
+import { ATTACH_REPLY_FILES } from './reply-file-tools'
 import {
   BOT_AUTO_ALLOW_TOOLS,
   BOT_TOOLS,
@@ -2263,6 +2264,21 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         isDerived: false,
         hasWorktree: false,
       }),
+    ).toBe(false)
+  })
+
+  it('offers attach_reply_files only to Bot sessions whose reply goes to a channel', () => {
+    const roles = ['user', 'bot_main', 'bot_work', 'routine', 'subagent', 'task', null] as const
+    const offered = (answersChannel: boolean) =>
+      roles.filter((origin) =>
+        botToolsForRole({ origin, isDerived: false, answersChannel }).some(
+          (tool) => tool.name === ATTACH_REPLY_FILES,
+        ),
+      )
+    expect(offered(true)).toEqual(['bot_main', 'bot_work'])
+    expect(offered(false)).toEqual([])
+    expect(
+      isBotToolAllowedForRole(ATTACH_REPLY_FILES, { origin: 'bot_main', isDerived: false }),
     ).toBe(false)
   })
 

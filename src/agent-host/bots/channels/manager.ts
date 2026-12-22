@@ -29,7 +29,7 @@ import {
   type BotRequest,
 } from '@shared/bots'
 import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
-import type { PluginHookReply } from '@shared/plugin-host'
+import type { PluginDeadline, PluginHookReply } from '@shared/plugin-host'
 import {
   botChannelKey,
   botChannelMode,
@@ -42,8 +42,15 @@ import {
 import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
 import { t } from '../../i18n'
 import { replyQuoteId } from '../channel-chats'
+import type { OutboundFiles } from '../../plugin-runtime/outbound-files'
 import type { InstalledBotChannel } from '../../plugins/service'
 import { writeFileAtomic, type LogFn } from '../../storage'
+import {
+  auditedFiles,
+  ChannelOutbox,
+  parseAuditedFiles,
+  type ChannelMessageFiles,
+} from './outbound'
 import {
   CHANNEL_INBOUND_FILE_MAX_BYTES,
   CHANNEL_INBOUND_MAX_FILES,
@@ -207,7 +214,10 @@ export interface BotChannelPluginTransport {
     trigger: string,
     event: string,
     payload: unknown,
+    deadline?: PluginDeadline,
   ): Promise<PluginHookReply>
+  /** Lends a plugin the files of a message while it sends it; without it, no channel takes files. */
+  lendFiles?: OutboundFiles['lend']
 }
 
 export interface BotChannelManagerDeps {
@@ -516,6 +526,7 @@ function parseOutboundAudit(raw: unknown): ChannelOutboundAuditEntry[] {
       ...(titlePreview ? { titlePreview } : {}),
       bodyPreview,
       bodyChars,
+      ...(isRecord(item.files) ? { files: parseAuditedFiles(item.files) } : {}),
       ok: item.ok === true,
       messageId: shortString(item.messageId, 200),
       ...(code ? { code } : {}),
@@ -628,6 +639,7 @@ export class BotChannelManager {
   /** Token of the latest connect() that wrote credentials for a connection id. */
   private readonly credentialWriteTokens = new Map<string, number>()
   private readonly now: () => number
+  private readonly outbox: ChannelOutbox
   private disposed = false
   private syncChain: Promise<void> = Promise.resolve()
   /** The one write loop, so writes never race on the temp file and dispose can wait for it. */
@@ -637,6 +649,7 @@ export class BotChannelManager {
 
   constructor(private readonly deps: BotChannelManagerDeps) {
     this.now = deps.now ?? (() => Date.now())
+    this.outbox = new ChannelOutbox(deps.plugins)
     this.metaFile = path.join(deps.userDataPath, 'state', 'bots-channels.json')
   }
 
@@ -1393,8 +1406,32 @@ export class BotChannelManager {
     this.deps.log('warn', `Outbound channel reply failed (${context}): ${clean}`)
   }
 
-  /** Delivers an outbound reply back to the originating channel plugin. */
-  async sendReply(target: ChannelReplyTarget, payload: ChannelReplyPayload): Promise<boolean> {
+  /** Whether a channel's plugin sends the files of a message. */
+  takesFiles(channelKey: string): boolean {
+    const installed = this.findInstalled(channelKey)
+    return installed !== undefined && this.outbox.takesFiles(installed)
+  }
+
+  /**
+   * How many of a plugin's channel connections run now, one whose credentials are being tested
+   * included. Each may hold a WebSocket.
+   */
+  runningConnectionCount(pluginId: string): number {
+    const prefix = botChannelKey(pluginId, '')
+    const keys = [
+      ...this.runningKeys,
+      ...[...this.runningConnections].map((id) => this.connections.get(id)?.channelKey ?? ''),
+      ...[...this.drafts.values()].map((draft) => draft.channelKey),
+    ]
+    return keys.filter((key) => key.startsWith(prefix)).length
+  }
+
+  /** Delivers an outbound reply, with its files, back to the originating channel plugin. */
+  async sendReply(
+    target: ChannelReplyTarget,
+    payload: ChannelReplyPayload,
+    files?: ChannelMessageFiles,
+  ): Promise<boolean> {
     const installed = this.findInstalled(target.channelKey)
     if (!installed) {
       this.recordReplyFailure(
@@ -1436,10 +1473,8 @@ export class BotChannelManager {
       defaultReplyMode(installed)
     const context = formatReplyContext(target, payload, connection, replyMode)
     try {
-      await this.deps.plugins.deliver(
-        installed.pluginId,
-        botChannelTrigger(installed.channel.id),
-        PLUGIN_BOT_CHANNEL_EVENTS.reply,
+      await this.outbox.reply(
+        installed,
         {
           channel: installed.channel.id,
           ...(connection ? { connection } : {}),
@@ -1453,6 +1488,7 @@ export class BotChannelManager {
           replyMode,
           payload,
         },
+        files,
       )
       this.lastReplyErrors.delete(runtimeKey)
       return true
@@ -1711,6 +1747,7 @@ export class BotChannelManager {
     chatId: string
     threadId?: string | null
     payload: ChannelOutboundPayload
+    files?: ChannelMessageFiles
     callerSessionId?: string | null
     knownChats?: readonly BotChat[]
   }): Promise<ChannelSendResult> {
@@ -1757,6 +1794,7 @@ export class BotChannelManager {
         callerSessionId,
         title: typeof rawTitle === 'string' ? rawTitle : undefined,
         body: rawBody,
+        files: params.files,
         ok: false,
         messageId: null,
         code,
@@ -1890,22 +1928,7 @@ export class BotChannelManager {
 
     let reply: PluginHookReply
     try {
-      reply = this.deps.plugins.hookReply
-        ? await this.deps.plugins.hookReply(
-            installed.pluginId,
-            botChannelTrigger(installed.channel.id),
-            PLUGIN_BOT_CHANNEL_EVENTS.send,
-            eventPayload,
-          )
-        : {
-            answers: await this.deps.plugins.hook(
-              installed.pluginId,
-              botChannelTrigger(installed.channel.id),
-              PLUGIN_BOT_CHANNEL_EVENTS.send,
-              eventPayload,
-            ),
-            errors: [],
-          }
+      reply = await this.outbox.send(installed, eventPayload, params.files)
     } catch (error) {
       const msg = errorMessage(error).slice(0, MAX_REPLY_ERROR_CHARS)
       this.lastReplyErrors.set(runtimeKey, msg)
@@ -1940,6 +1963,7 @@ export class BotChannelManager {
         callerSessionId,
         title: rawTitle,
         body: rawBody,
+        files: params.files,
         ok: true,
         messageId,
       })
@@ -2278,6 +2302,7 @@ export class BotChannelManager {
     callerSessionId: string | null
     title?: string
     body: string
+    files?: ChannelMessageFiles
     ok: boolean
     messageId: string | null
     code?: ChannelSendErrorCode
@@ -2300,6 +2325,7 @@ export class BotChannelManager {
       ...(titlePreview ? { titlePreview } : {}),
       bodyPreview,
       bodyChars: input.body.length,
+      ...(input.files ? { files: auditedFiles(input.files) } : {}),
       ok: input.ok,
       messageId: input.messageId,
       ...(input.code ? { code: input.code } : {}),
@@ -2320,6 +2346,7 @@ export class BotChannelManager {
       ...(entry.callerSessionId ? [`caller=${entry.callerSessionId}`] : []),
       ...(entry.messageId ? [`messageId=${entry.messageId}`] : []),
       `chars=${entry.bodyChars}`,
+      ...(entry.files ? [`files=${entry.files.sent.length}/${entry.files.asked}`] : []),
     ].join(' ')
     if (entry.ok) {
       this.deps.log('info', `Proactive bot channel message sent (${ctx})`)

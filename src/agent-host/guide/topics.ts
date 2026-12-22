@@ -959,10 +959,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '`send_bot_channel_message`): during a direct user-initiated turn in a personal Bot chat or ' +
       'top-level user session, call `list_bot_channel_targets` to discover verified paired owner ' +
       'DMs and allowlisted/joined group chats, then `send_bot_channel_message(channelKey, chatId, ' +
-      'body, title?)` to push proactively via the channel plugin’s `botChannel.send` hook. ' +
+      'body, title?, files?)` to push proactively via the channel plugin’s `botChannel.send` hook. ' +
       'Strictly blocked from external channel chats, webhooks, routines, `handoff_to_bot` chains, ' +
       'work sessions, derived sessions, and unverified chat IDs; subject to per-turn and ' +
       'sliding-window rate limits, audit logging, and optional channel-chat transcript recording.\n' +
+      '- Files in replies to a channel (`attach_reply_files`): in a channel chat, and in work ' +
+      'that answers one, call it with `paths` before finishing to send files and images with the ' +
+      'reply. `files` of `send_bot_channel_message` does the same for a proactive message. Paths ' +
+      'must really lie in the session’s folder or a folder the Bot is granted: at most 5 files a ' +
+      'message, 10 MB each. A channel whose plugin cannot send files gets the text with a line ' +
+      'saying how many are missing.\n' +
       '- Bot-scoped Routines (`list_routines`, `create_routine`, `update_routine`): Routines ' +
       'can be bound to a Bot (`bot` id or `@handle`, or `null` to unbind; calling `create_routine` ' +
       'from a personal Bot chat without `bot` defaults to the current Bot). Bot-bound Routines ' +

@@ -411,6 +411,7 @@ import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
+import { OutboundFiles } from './plugin-runtime/outbound-files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
@@ -1047,6 +1048,8 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  /** The files of the messages plugins are sending now, which `network.upload` reads. */
+  private readonly outboundFiles = new OutboundFiles()
   /** User-confirmed project additions requested by plugins via `projects.add`. */
   private readonly pluginProjectAdds = new PluginProjectAddService({
     platform: () => this.options.platform,
@@ -1113,6 +1116,7 @@ export class AgentHost {
       customTransport: (request) => this.pluginCustomTransport(request),
       isSyncBackend: (pluginId) => this.plugins.syncBackendOf(pluginId) !== null,
       files: this.pluginFiles,
+      outboundFiles: this.outboundFiles,
       binaryTransport: (request) => this.pluginBinaryTransport(request),
       customBinaryTransport: (request) => this.pluginCustomBinaryTransport(request),
       ws: new Proxy({} as PluginWebSockets, {
@@ -1395,6 +1399,8 @@ export class AgentHost {
     this.pluginWebSockets = new PluginWebSockets({
       deliver: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
+      connections: (pluginId) => this.bots.channels.runningConnectionCount(pluginId),
+      refusalChanged: () => this.hub.broadcast({ type: 'plugins.changed' }),
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
@@ -1910,6 +1916,8 @@ export class AgentHost {
         this.bots.canSendProactiveChannelMessage(sessionId),
       listBotChannelTargets: (botId) => this.bots.listPairedChannelTargets(botId),
       sendBotChannelMessage: (params) => this.bots.sendProactiveChannelMessage(params),
+      answersChannel: (sessionId) => this.bots.answersChannel(sessionId),
+      attachReplyFiles: (sessionId, paths) => this.bots.attachReplyFiles(sessionId, paths),
       createProposer: (sessionId, grants) =>
         this.bots.enrichCreateProposal({
           sessionId,
@@ -2448,6 +2456,7 @@ export class AgentHost {
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
       scriptState: (pluginId) =>
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
+      heldBack: (pluginId) => this.pluginWebSockets.refusal(pluginId),
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
       purged: (pluginId) => {
@@ -4199,6 +4208,8 @@ export class AgentHost {
           this.sessions.addBotChannelReplyEntry(sessionId, draft),
         updateChannelReplyEntry: (sessionId, entryId, changes) =>
           this.sessions.updateBotChannelReplyEntry(sessionId, entryId, changes),
+        botChatIdOf: (sessionId) => this.sessions.botChatIdOf(sessionId),
+        folderOf: (sessionId) => this.sessions.folderOf(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         resolveWorkAutoInbox: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, {
@@ -4358,10 +4369,11 @@ export class AgentHost {
           await this.readyPluginHost.activate(pluginId, trigger)
           return this.pluginHost.hook(pluginId, event, payload, 'call')
         },
-        hookReply: async (pluginId, trigger, event, payload) => {
+        hookReply: async (pluginId, trigger, event, payload, deadline = 'call') => {
           await this.readyPluginHost.activate(pluginId, trigger)
-          return this.pluginHost.hookReply(pluginId, event, payload, 'call')
+          return this.pluginHost.hookReply(pluginId, event, payload, deadline)
         },
+        lendFiles: (pluginId, files, use) => this.outboundFiles.lend(pluginId, files, use),
       },
       remote: (call) => this.botRemoteCall(call),
       onRemoteEventsNeeded: (needed) =>

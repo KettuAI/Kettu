@@ -73,12 +73,19 @@ export function chatTitleForAgent(chat: BotChat): string {
   return chat.channel?.direct && !chat.titleManuallySet ? '' : chat.title
 }
 
+/** Told where a reply goes back to the chat app, so the agent knows it can carry files. */
+const REPLY_FILES_LINE =
+  'To send files or images with such a reply, call `attach_reply_files` with their paths before you finish.'
+
 /** What a chat that holds a channel conversation tells its agent about where it talks. */
 export function channelChatLines(bot: Bot, chat: BotChat, level: BotGrantLevel): string {
   const channel = chat.channel
   if (!channel) return ''
   if (!isBotOutsideChat(chat)) {
-    return 'This chat holds your private chat with the user on a chat app. Messages that came from there are the user’s own; your reply to them is sent back there in full. Messages typed in Kettu, and the reply to them, stay in Kettu. Reports of work you hand out from here are answered back there too.'
+    return (
+      'This chat holds your private chat with the user on a chat app. Messages that came from there are the user’s own; your reply to them is sent back there in full. Messages typed in Kettu, and the reply to them, stay in Kettu. Reports of work you hand out from here are answered back there too. ' +
+      REPLY_FILES_LINE
+    )
   }
   const binding = bot.channels?.[channel.channelKey]
   const name = channel.chatTitle ?? chat.title
@@ -93,6 +100,7 @@ export function channelChatLines(bot: Bot, chat: BotChat, level: BotGrantLevel):
       : binding?.replyMode === 'auto'
         ? 'Your reply to a message from the group is posted back to the group as soon as you finish.'
         : 'Your reply to a message from the group waits for the user to look it over in Kettu before it is posted.',
+    ...(binding?.replyMode === 'kettu_only' ? [] : [REPLY_FILES_LINE]),
   ].join(' ')
 }
 

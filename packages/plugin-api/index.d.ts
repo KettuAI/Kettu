@@ -3,6 +3,16 @@
 // the plugin's manifest; without it the call fails with an error that names the permission.
 // Within version 1 calls are only added, never changed or removed.
 
+import type {
+  BotInboundFile,
+  BotOutboundFile,
+  DownloadInit,
+  DownloadResponse,
+  UploadInput,
+} from './files.d.ts'
+
+export type * from './files.d.ts'
+
 export type SessionState =
   'starting' | 'auth_required' | 'ready' | 'running' | 'awaiting_permission' | 'failed' | 'closed'
 
@@ -63,39 +73,6 @@ export interface FetchResponse {
   /** At most 256 KB of UTF-8 text (2,560 KB for `syncBackend` plugins). */
   body: string
 }
-
-export interface DownloadInit {
-  /** Kettu sets Host and the other connection headers itself. */
-  headers?: Record<string, string>
-  /** Request timeout in milliseconds (1,000 to 60,000; default 60,000). */
-  timeoutMs?: number
-}
-
-/**
- * A downloaded body that Kettu holds on the host for this plugin. Its handle works once, for this
- * plugin alone, for 5 minutes, or until the plugin's script is unloaded.
- */
-export interface DownloadedFile {
-  handle: string
-  /** In bytes. */
-  size: number
-}
-
-export interface DownloadResponse {
-  status: number
-  /** Lowercase names; a header sent more than once is joined with ", ". */
-  headers: Record<string, string>
-  /** The body, for a 2xx status with one; null otherwise. */
-  file: DownloadedFile | null
-  /** For a status that is not 2xx, the start of the body as text (at most 4 KB); else empty. */
-  body: string
-}
-
-/**
- * A file sent with a channel message: one `network.download` fetched, by its handle, or a small
- * one as base64, which counts against the 1 MB of JSON one call may carry.
- */
-export type BotInboundFile = { name: string; handle: string } | { name: string; base64: string }
 
 export type BotChannelConnectionState =
   'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'
@@ -208,6 +185,8 @@ export interface BotChannelReplyEvent {
     body: string
     status?: 'accepted' | 'running' | 'waiting_user' | 'done' | 'failed'
     meta?: string
+    /** Only when there are any and the channel declares `outboundFiles`; at most 5. */
+    files?: BotOutboundFile[]
   }
 }
 
@@ -230,6 +209,8 @@ export interface BotChannelSendEvent {
     title?: string
     body: string
     meta?: string
+    /** Only when there are any and the channel declares `outboundFiles`; at most 5. */
+    files?: BotOutboundFile[]
   }
 }
 
@@ -796,6 +777,12 @@ export interface KettuCalls {
    * 执行 GET 并将响应体暂存于主机供渠道消息附件使用，单文件上限 10 MB，不跟随重定向；单插件最多暂存 10 个文件、总计 64 MB，待 `bots.inbound` 消费或过期后释放。
    */
   'network.download': { args: [url: string, init?: DownloadInit]; result: DownloadResponse }
+  /**
+   * Needs what `network.fetch` needs for the same address. Sends a file that came with
+   * `botChannel.reply` or `botChannel.send`, as a form or as the whole body; the script never sees
+   * its bytes. The answer is what `network.fetch` gives.
+   */
+  'network.upload': { args: [input: UploadInput]; result: FetchResponse }
   /** Needs `sessions.summary`: the sessions the sidebar lists, newest first. */
   'sessions.list': {
     args: [options?: { project?: string; includeArchived?: boolean; limit?: number }]
@@ -838,7 +825,8 @@ export interface KettuCalls {
   /**
    * Needs `network:<domain>` (or `network.custom` for an origin that one of its URL settings or
    * a URL field of one of its Bot channel connections names). Opens a host-managed WebSocket
-   * connection (at most 4 sockets per plugin).
+   * connection. A plugin may have 4 open, and one more for each of its Bot channel connections that
+   * is running, so every Bot keeps its own and a dropped one can reconnect.
    */
   'network.ws.open': {
     args: [options: { url: string; headers?: Record<string, string>; protocols?: string[] }]
@@ -1776,6 +1764,8 @@ export interface PluginManifestBotChannelCapabilities {
   scopes?: boolean
   sharedApp?: boolean
   proactiveSend?: boolean
+  /** The plugin sends the `payload.files` of `botChannel.reply` and `botChannel.send`. */
+  outboundFiles?: boolean
 }
 
 /** 插件在清单 `botChannels` 中声明的双向 Bot 渠道（需 `bots.bridge` 权限）。 */
