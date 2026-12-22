@@ -45,6 +45,8 @@ export interface ScheduleEditorState {
   from: number | null
   /** Raw clock text while typing into the Every counted-from input. */
   fromText: string | null
+  /** The counted-from instant when typing into its input began; only read while `fromText` is set. */
+  fromBeforeTyping: number | null
   date: string
   time: string
   days: number[]
@@ -293,6 +295,7 @@ export function createScheduleEditorState(init: ScheduleEditorInit): ScheduleEdi
     minutes: copied.kind === 'every' ? copied.minutes : DEFAULT_EVERY_MINUTES,
     from: copied.kind === 'every' ? copied.from : null,
     fromText: null,
+    fromBeforeTyping: null,
     date:
       copied.kind === 'once' ? copied.at.slice(0, 10) : localDateString(effectiveNow, initialZone),
     time: timeOfSchedule(copied),
@@ -679,10 +682,12 @@ export function setScheduleEveryFromText(
   context: ScheduleEditorContext,
 ): ScheduleEditorTransition {
   const actionNow = resolveActionNow(state, context.liveNow)
+  const before = state.fromText === null ? state.from : state.fromBeforeTyping
   if (!isClockText(text)) {
     const nextState: ScheduleEditorState = {
       ...state,
       fromText: text,
+      fromBeforeTyping: before,
       overrideNow: actionNow > state.clockNow ? actionNow : state.overrideNow,
     }
     return {
@@ -696,12 +701,17 @@ export function setScheduleEveryFromText(
       emitSchedule: null,
     }
   }
-  const start = todayClockInstant(text, actionNow)
+  // Another day's start shifts the runs of an interval that does not divide a day, so typing the
+  // same time again keeps the start as it was.
+  const start =
+    before !== null && localClockOfInstant(before) === text
+      ? before
+      : todayClockInstant(text, actionNow)
   const nextDraft: Schedule = { kind: 'every', minutes: state.minutes, from: start }
   return commitDraft(
     state,
     nextDraft,
-    { segment: 'every', from: start, fromText: text },
+    { segment: 'every', from: start, fromText: text, fromBeforeTyping: before },
     { ...context, liveNow: actionNow },
   )
 }
