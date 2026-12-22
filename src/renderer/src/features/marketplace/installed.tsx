@@ -39,6 +39,7 @@ import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cl
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { isWeb } from '@renderer/lib/platform'
 import {
   avatarPackHostKey,
@@ -112,6 +113,8 @@ import {
   workflowName,
   workflowState,
 } from './workflow-model'
+
+const glideRows = pageGlide('.mk4-r, .mk4-card-more')
 
 interface AttentionMeta {
   tile: ReactNode
@@ -272,7 +275,7 @@ export function OnOtherComputersSection({
           </span>
         )}
       </div>
-      <div className="mk4-card">
+      <div ref={glideRows} className="mk4-card">
         {visible.map((item) => {
           const read = sourceRead(computers, reads, item.key) ?? refs.get(item.key) ?? null
           const busy = busyKeys.has(item.key)

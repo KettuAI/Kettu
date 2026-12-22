@@ -36,6 +36,7 @@ import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { basename, clockTime, limitShort, longAgo, shortDuration } from '@renderer/lib/format'
 import { artifactHost, botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -63,6 +64,11 @@ import {
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { matchesOverviewHostFilter, type LiveJobKind, type PanoramaLiveJob } from './use-overview'
+
+const glideLive = pageGlide('.k-ov-live-row')
+const glideDeliveries = pageGlide('.k-ov-pr-row')
+const glideBots = pageGlide('.k-ov-bot-row')
+const glideRoutines = pageGlide('.k-ov-routine-row')
 
 const DAY_MS = 24 * 60 * 60_000
 
@@ -768,7 +774,7 @@ export function PanoramaView({
             )}
           </div>
 
-          <div data-kettu-slot="overview-card" className="k-ov-surface-card">
+          <div ref={glideLive} data-kettu-slot="overview-card" className="k-ov-surface-card">
             {filteredLiveJobs.length === 0 ? (
               <div className="k-ov-empty-inline">
                 <span>
@@ -919,7 +925,11 @@ export function PanoramaView({
           ) : (
             <div className="k-ov-delivery-grid">
               {/* Left column: PRs + Completed Tasks/Bot Deliveries */}
-              <div data-kettu-slot="overview-card" className="k-ov-surface-card">
+              <div
+                ref={glideDeliveries}
+                data-kettu-slot="overview-card"
+                className="k-ov-surface-card"
+              >
                 {recentDeliveries.length === 0 ? (
                   <div className="k-ov-empty-inline">
                     <span>{t('workbench.panorama.delivery.emptyPr')}</span>
@@ -1093,7 +1103,7 @@ export function PanoramaView({
                     </span>
                   </div>
                 </div>
-                <div data-kettu-slot="overview-card" className="k-ov-surface-card">
+                <div ref={glideBots} data-kettu-slot="overview-card" className="k-ov-surface-card">
                   {enabledBots.map((bot) => {
                     const isBusy = bot.status === 'running' || bot.activeCount > 0
                     const isNeedsYou = bot.status === 'needs_you' || bot.needsYouCount > 0
@@ -1156,7 +1166,11 @@ export function PanoramaView({
                     <Icon icon={ArrowRight01Icon} size={13} />
                   </Button>
                 </div>
-                <div data-kettu-slot="overview-card" className="k-ov-surface-card">
+                <div
+                  ref={glideRoutines}
+                  data-kettu-slot="overview-card"
+                  className="k-ov-surface-card"
+                >
                   {upcomingRoutines.map((rt) => {
                     const nextAt = rt.nextRunAt!
                     const countdownText = planResetShort(nextAt, now)

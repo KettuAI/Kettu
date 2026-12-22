@@ -16,9 +16,12 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CATEGORIES } from './publish-categories'
 import { Editable, type PublishMode } from './publish-page'
+
+const glideOptions = pageGlide('.pp-pop__r:not(:disabled)', '[data-on], :focus-visible')
 
 /** A category's name, from the same list Skills groups by. */
 function useCategoryName(): (slug: string) => string {
@@ -76,6 +79,7 @@ export function CategoryPicker({
           {max > 1 ? t('publishPage.category.titleMany', { max }) : t('publishPage.category.title')}
         </div>
         <div
+          ref={glideOptions}
           role="listbox"
           aria-multiselectable={max > 1 || undefined}
           aria-label={t('publishPage.block.category')}
