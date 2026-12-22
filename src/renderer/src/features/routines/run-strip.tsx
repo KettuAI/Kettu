@@ -218,8 +218,11 @@ export function RunStrip({
           else hold()
         }}
         onPointerLeave={release}
-        onClick={() => {
-          if (typeof point === 'number') onOpen(point)
+        onClick={(event) => {
+          // A tap comes without a hover, and focus has put the point on the newest run by now.
+          // Only a click no pointer made, such as a screen reader's, opens the current point.
+          const target = event.detail === 0 ? point : nearest(event.clientX)
+          if (typeof target === 'number') onOpen(target)
         }}
         onKeyDown={onKeyDown}
         onFocus={(event) => {

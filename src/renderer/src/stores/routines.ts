@@ -7,6 +7,7 @@ import type { RoutineList } from '@shared/agent-host'
 import type { OverviewLoadResult } from '@shared/home-inbox'
 import {
   isActiveRun,
+  isOutdatedRoutine,
   type RoutineChanges,
   type RoutineDraft,
   type RoutineRun,
@@ -196,6 +197,8 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
   receive(routine, hostId = null) {
     if (!learnRoutineHost(routine.id, hostId)) return
     set((state) => {
+      // Answers and events may arrive out of order: an earlier change never replaces a later one.
+      if (isOutdatedRoutine(state.byId[routine.id], routine)) return state
       const known = state.order.includes(routine.id)
       const others =
         hostId === null || state.others[hostId]?.ids.includes(routine.id)
