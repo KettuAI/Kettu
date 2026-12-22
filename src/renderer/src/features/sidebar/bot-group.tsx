@@ -1299,7 +1299,7 @@ function BotSubChats({
             <BotSubChatRow
               key={chat.id}
               botId={bot.id}
-              agentId={bot.agentId}
+              agentId={summary?.agentId ?? bot.agentId}
               hostId={home}
               chat={chat}
               title={title}

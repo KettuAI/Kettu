@@ -51,7 +51,11 @@ import {
 } from '@shared/bot-delivery'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
-import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
+import {
+  resolveBotLiveSidebarState,
+  resolveBotPanelStatus,
+  resolveBotTasksEmptyState,
+} from '@shared/bot-sidebar-state'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
@@ -63,10 +67,12 @@ import {
   type BotChat,
   type BotHostTarget,
   type BotRequest,
+  type BotStatus,
   type BotView,
   type BotWorkspaceEntry,
 } from '@shared/bots'
 import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
+import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Badge } from '@renderer/components/ui/badge'
@@ -110,7 +116,7 @@ import {
 import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
@@ -227,6 +233,32 @@ function firstRoleSentence(role: string | null | undefined): string {
   return ''
 }
 
+/** The live status the sidebar's avatar of `bot` shows, so the profile's avatars match it. */
+function useBotAvatarStatus(
+  bot: BotView,
+  workflowTasks: readonly TaskSummary[],
+  away: boolean,
+): BotStatus {
+  const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
+  const hasPendingSend = useBotsStore(
+    (s) =>
+      Boolean(s.pendingMain?.[bot.id]) ||
+      openChats.some((chat) => Boolean(s.pendingChat?.[chat.id])),
+  )
+  return useSessionsStore(
+    (s) =>
+      resolveBotLiveSidebarState({
+        bot,
+        openChats,
+        chatSummaries: s.byId,
+        workSummaries: (botWorkTrees(s.byId).get(bot.id) ?? []).map((node) => node.summary),
+        workflowTasks,
+        hasPendingSend,
+        away,
+      }).effectiveStatus,
+  )
+}
+
 /**
  * The Bot's own profile column on the right side of the Bot page:
  * identity header (collapsing to a single line on scroll), Tasks / Memory / Files switcher,
@@ -315,6 +347,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const channels = useBotChannels(bot.id)
   const chatSummaries = useBotOpenChatSummaries(bot)
   const workflowTasks = useBotRunningWorkflowTasks(bot, requests)
+  const avatarStatus = useBotAvatarStatus(bot, workflowTasks, Boolean(offlineHost))
   const now = useNow()
   const extras = useBotTaskExtras(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
@@ -647,7 +680,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
               name={bot.name}
               botId={bot.id}
               size={22}
-              status={bot.paused ? 'paused' : undefined}
+              status={avatarStatus}
             />
             <span className="kbp-mini__name">{bot.name}</span>
             <span className="kbp-mini__st">{statusNode}</span>
@@ -661,7 +694,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   name={bot.name}
                   botId={bot.id}
                   size={64}
-                  status={bot.paused ? 'paused' : undefined}
+                  status={avatarStatus}
                 />
                 <div className="kbp-id__name">{bot.name}</div>
                 <div className="kbp-id__st">
