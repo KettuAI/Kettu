@@ -142,6 +142,7 @@ import { ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
 import type { AgentProcess, NodeRuntime } from '@shared/host-control'
+import { offersTerminalFollow } from '@shared/kettu-builtin'
 import type { Platform } from '@shared/platform'
 import {
   agentColor,
@@ -14062,6 +14063,12 @@ export class AgentManager {
           (slot.def.id === 'antigravity' &&
             forkAtMessage &&
             agyVersionSupportsForkAtMessage(resolvedVersion))
+    // Null until a start or a cached one says whether the agent takes MCP over HTTP.
+    const mcpHttp =
+      init?.capabilities.mcpHttp ??
+      (slot.def.id === 'zcode' && (resolvedVersion ?? slot.initRecord?.version ?? null) !== null
+        ? supportsZCodeMcp(resolvedVersion ?? slot.initRecord?.version ?? null)
+        : (capabilities?.mcpHttp ?? null))
     return {
       id: slot.id,
       name: slot.name,
@@ -14221,6 +14228,10 @@ export class AgentManager {
         active: this.running(slot) ? (slot.runtime?.kettu ?? null) : null,
       },
       skills: takesSkills(slot.id, this.kettuOn(slot.id)),
+      followsTerminals:
+        this.kettuOn(slot.id) &&
+        mcpHttp !== false &&
+        offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
         listSessions: capabilities?.listSessions ?? false,
@@ -14262,11 +14273,7 @@ export class AgentManager {
           slot.def.id === 'opencode' ||
           (slot.def.reportsAccount ?? false) ||
           (capabilities?.authStatus ?? false),
-        mcpHttp:
-          init?.capabilities.mcpHttp ??
-          (slot.def.id === 'zcode' && (resolvedVersion ?? slot.initRecord?.version ?? null) !== null
-            ? supportsZCodeMcp(resolvedVersion ?? slot.initRecord?.version ?? null)
-            : (capabilities?.mcpHttp ?? null)),
+        mcpHttp,
         prompt: capabilities?.prompt ?? null,
       },
     }

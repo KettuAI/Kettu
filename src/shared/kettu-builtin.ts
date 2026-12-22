@@ -119,6 +119,13 @@ export function isBuiltinToolDisabled(
   return false
 }
 
+/** Whether Kettu's server still offers the tools an agent follows a terminal's output with. */
+export function offersTerminalFollow(filter: BuiltinMcpFilter | undefined): boolean {
+  return !['terminal_wait', 'terminal_read'].some((tool) =>
+    isBuiltinToolDisabled(filter, 'terminal', tool),
+  )
+}
+
 /**
  * 切换单个能力组的开关状态：
  * - 关闭整组时加入 `disabledGroups`，并保留组内原有的单工具微调以便日后恢复；
