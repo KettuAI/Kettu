@@ -262,6 +262,11 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
       /not available over external Kettu MCP/,
     )
 
+    expect([...names].filter((name) => /merge/i.test(name))).toEqual([])
+    for (const name of ['git.mergePullRequest', 'merge_pull_request']) {
+      await expect(client.callTool({ name, arguments: {} })).rejects.toThrow(name)
+    }
+
     // 4. 正常调用工具（list_skills）
     const skillsRes = await client.callTool({ name: 'list_skills', arguments: {} })
     expect(skillsRes.isError).toBeFalsy()

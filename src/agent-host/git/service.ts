@@ -27,6 +27,7 @@ import {
   type GitTools,
   type IssueLookup,
   type LogCommit,
+  type MergeFailure,
   type PullRequest,
   type PullRequestStackLookup,
   type PullRequestState,
@@ -97,6 +98,13 @@ import {
 } from './pull-request-target'
 import type { GlabFailureReason } from './gitlab'
 import {
+  MERGE_RECHECK_MS,
+  mergePullRequest,
+  readMergeSnapshot,
+  type MergeRequest,
+  type MergeTarget,
+} from './merge'
+import {
   assertRenameOldPathsSafe,
   commitFiles,
   createdPullRequest,
@@ -132,6 +140,8 @@ export interface GitServiceOptions {
   debounceMs?: number
   editDebounceMs?: number
   now?: () => number
+  /** How long to wait before asking again whether a pull request can merge. */
+  mergeRecheckMs?: number
 }
 
 const PULL_REQUEST_MIN_INTERVAL_MS = 30_000
@@ -417,6 +427,7 @@ export function createGitService(
 ): GitServiceApi {
   let env = deps.env
   const now = options.now ?? Date.now
+  const recheckMs = options.mergeRecheckMs ?? MERGE_RECHECK_MS
   const editDebounceMs = options.editDebounceMs ?? EDIT_TOOL_REFRESH_DEBOUNCE_MS
   const runner = options.exec
     ? { exec: options.exec, killAll: () => Promise.resolve() }
@@ -2274,6 +2285,87 @@ export function createGitService(
     if (tools.gh.state === 'signed-out') throw new Error(t('git.ghSignedOut'))
   }
 
+  const merges = new Map<string, { request: MergeRequest; result: Promise<PullRequest> }>()
+
+  function sameMerge(a: MergeRequest, b: MergeRequest): boolean {
+    return a.headOid === b.headOid && a.base === b.base && a.method === b.method
+  }
+
+  /** The checked out branch's pull request, which must be the one at `url`. */
+  async function mergeTarget(
+    projectPath: string,
+    url: string,
+  ): Promise<{ branch: string; cwd: string; target: MergeTarget }> {
+    const pr = await api.currentPullRequest(projectPath)
+    const found = lookup(projectPath)
+    const status = found ? resolveState(found).status : null
+    const branch = status?.head.branch ?? null
+    const gitlab = pr?.provider === 'gitlab' ? (status?.remote?.gitlab ?? null) : null
+    if (
+      !pr ||
+      pr.url !== url ||
+      !status?.repo ||
+      branch === null ||
+      (pr.provider === 'gitlab' && !gitlab)
+    ) {
+      const data: MergeFailure = { reason: 'stale' }
+      throw new HostError('conflict', t('git.merge.stale'), data)
+    }
+    if (!gitlab) await requireGh()
+    return { branch, cwd: status.repo.root, target: { pr, gitlab, env: env ?? {} } }
+  }
+
+  /** Shows `pr` as `branch`'s, unless another branch or pull request took its place meanwhile. */
+  function showMergeState(projectPath: string, branch: string, pr: PullRequest): void {
+    const found = lookup(projectPath)
+    if (!found || disposed) return
+    const state = resolveState(found)
+    const shown = state.pullRequest
+    if (
+      state.status?.head.branch !== branch ||
+      shown?.branch !== branch ||
+      shown.value?.url !== pr.url
+    ) {
+      recordPullRequest(pr)
+      return
+    }
+    applyCurrentPullRequest(state, branch, pr)
+    syncWatchedPullRequestStates(pr)
+  }
+
+  /**
+   * Brings in the branch merged into, which tells a worktree's removal that its work is safe.
+   * Nothing is pruned: the merged branch keeps its upstream, which its card goes by.
+   */
+  async function fetchMergedBase(state: ProjectState, pr: PullRequest): Promise<void> {
+    const remote = state.status?.remote
+    const own = remote?.github ?? null
+    const same =
+      pr.provider === 'gitlab' ? !!remote?.gitlab : own !== null && sameGithubRepository(own, pr)
+    if (!remote || !same || state.operation || state.fetching) return
+    await exec('git', ['fetch', '--no-tags', remote.name, `refs/heads/${pr.base}`], {
+      cwd: state.projectPath,
+      timeoutMs: FETCH_TIMEOUT_MS,
+    })
+    bumpRefsEpoch(state)
+    await invalidateRefresh(state)
+  }
+
+  async function runMerge(projectPath: string, request: MergeRequest): Promise<PullRequest> {
+    const { branch, cwd, target } = await mergeTarget(projectPath, request.url)
+    const outcome = await mergePullRequest(exec, cwd, target, request, recheckMs)
+    if (outcome.pr) showMergeState(projectPath, branch, outcome.pr)
+    if (!outcome.ok) throw outcome.error
+    const found = lookup(projectPath)
+    if (found) {
+      const state = resolveState(found)
+      invalidateBranchListFor(state)
+      background(fetchMergedBase(state, outcome.pr))
+      if (isLive(state)) background(requestPoll(state, true))
+    }
+    return outcome.pr
+  }
+
   async function knownStatus(state: ProjectState): Promise<GitStatus> {
     const active = resolveState(state)
     return active.status ?? (await joinRefresh(active)).status
@@ -2761,6 +2853,27 @@ export function createGitService(
         showOpenedPullRequest(projectPath, value.branch, pr)
         return pr
       }
+    },
+
+    async mergeOptions(projectPath, url) {
+      const { branch, cwd, target } = await mergeTarget(projectPath, url)
+      const { pr, options } = await readMergeSnapshot(exec, cwd, target, recheckMs)
+      showMergeState(projectPath, branch, pr)
+      return options
+    },
+
+    mergePullRequest(projectPath, request) {
+      const running = merges.get(request.url)
+      if (running) {
+        return sameMerge(running.request, request)
+          ? running.result
+          : Promise.reject(new HostError('busy', t('git.merge.running')))
+      }
+      const result = track(runMerge(projectPath, request)).finally(() => {
+        merges.delete(request.url)
+      })
+      merges.set(request.url, { request, result })
+      return result
     },
 
     async commit(projectPath, oid) {

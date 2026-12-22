@@ -45,7 +45,9 @@ import {
   type RunningOperation,
 } from '@renderer/stores/git'
 import { handOffText } from './hand-off'
+import { MergeActions, MergeNote } from './merge-actions'
 import {
+  asksMergeOptions,
   compareUrl,
   continueCommand,
   journeyOf,
@@ -61,6 +63,7 @@ import {
 import type { OpenGitPane } from './pane/open-pane'
 import { OPERATION } from './results'
 import { pushFromPopover, runStep } from './steps'
+import { useMergeState } from './use-merge-state'
 import { commandOf, failureOf, lastLine, stepOf, type OperationKind } from './sync'
 
 const DOT: Record<JourneyTone, string> = {
@@ -209,7 +212,6 @@ const ACTION_ICON: Record<NextAction, IconSvgElement> = {
   openCompare: LinkSquare02Icon,
   handOffFix: MagicWand01Icon,
   openPr: LinkSquare02Icon,
-  mergeOnGitHub: LinkSquare02Icon,
   switchDefault: GitBranchIcon,
 }
 
@@ -421,11 +423,7 @@ function labelOf(
     case 'openPr':
       return step.kind === 'merged'
         ? t(mr ? 'next.action.viewMr' : 'next.action.viewPr')
-        : step.kind === 'merge'
-          ? t(mr ? 'next.action.openMr' : 'next.action.openPr')
-          : t(mr ? 'pr.openOnGitLab' : 'pr.openOnGitHub')
-    case 'mergeOnGitHub':
-      return t(mr ? 'next.action.mergeOnGitLab' : 'next.action.mergeOnGitHub')
+        : t(mr ? 'pr.openOnGitLab' : 'pr.openOnGitHub')
     case 'switchDefault':
       return t('next.action.switchTo', { base: v.base })
   }
@@ -469,10 +467,20 @@ export function NextStepCard({
   // A failure left from before the popover opened was reported then; only a new one shows here.
   const [seen] = useState(failed)
   const [copied, setCopied] = useState(false)
-  const { title, note } = wordsOf(step, status, pr, t)
+  const merge = useMergeState(projectPath, pr, asksMergeOptions(step))
+  const words = wordsOf(step, status, pr, t)
+  const { note } = words
+  const title =
+    step.kind === 'merge' && merge.blocker
+      ? t(pr && isMergeRequest(pr) ? 'next.waiting.blockedMr.title' : 'next.waiting.blocked.title')
+      : words.title
+  const mergeSays =
+    merge.blocker !== null ||
+    merge.problem !== null ||
+    (step.kind === 'merge' && merge.unreadable !== null)
   const recent = failed !== null && failed !== seen && !running ? failed : null
 
-  const words = {
+  const reasonWords = {
     upstream: status.upstream?.name ?? status.remote?.name ?? '',
     operation: t(`sync.step.${stepOf(status)}`),
   }
@@ -526,11 +534,7 @@ export function NextStepCard({
   }
 
   const hrefOf = (action: NextAction): string | null =>
-    action === 'openCompare'
-      ? compareUrl(status)
-      : action === 'openPr' || action === 'mergeOnGitHub'
-        ? (pr?.url ?? null)
-        : null
+    action === 'openCompare' ? compareUrl(status) : action === 'openPr' ? (pr?.url ?? null) : null
 
   const buttons = [step.primary, step.secondary].filter((b): b is NextButton => b !== null)
   return (
@@ -539,10 +543,13 @@ export function NextStepCard({
         <span
           className={cn(
             'grid size-7 shrink-0 place-items-center rounded-xl bg-surface shadow-outline',
-            TILE[step.tone],
+            TILE[step.kind === 'merge' && merge.blocker ? 'quiet' : step.tone],
           )}
         >
-          <Glyph icon={KIND_ICON[step.kind]} size={14} />
+          <Glyph
+            icon={KIND_ICON[step.kind === 'merge' && merge.blocker ? 'waiting' : step.kind]}
+            size={14}
+          />
         </span>
         <div className="min-w-0 flex-1">
           <h4 className="text-control leading-snug font-semibold [overflow-wrap:anywhere]">
@@ -571,6 +578,8 @@ export function NextStepCard({
                 </button>
               )}
             </p>
+          ) : mergeSays ? (
+            <MergeNote state={merge} className="mt-0.5" />
           ) : (
             <p className="mt-0.5 text-small leading-normal text-tertiary [overflow-wrap:anywhere]">
               {note}
@@ -578,6 +587,9 @@ export function NextStepCard({
           )}
         </div>
       </div>
+      {step.kind === 'merge' && pr && (
+        <MergeActions projectPath={projectPath} pr={pr} state={merge} popover onLeave={onClose} />
+      )}
       {buttons.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {buttons.map((button, i) => (
@@ -600,7 +612,7 @@ export function NextStepCard({
                 button.reason === 'pushFirst'
                   ? t('next.reason.pushFirst')
                   : button.reason
-                    ? t(`reason.${button.reason}`, words)
+                    ? t(`reason.${button.reason}`, reasonWords)
                     : null
               }
               command={commandText(button.action, status)}
