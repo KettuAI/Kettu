@@ -7,7 +7,13 @@ import {
   Exchange01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { PathKind, TopoEnd, Topology } from '@shared/remote/topology'
+import {
+  pathChange,
+  type PathChange,
+  type PathKind,
+  type TopoEnd,
+  type Topology,
+} from '@shared/remote/topology'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { isWeb } from '@renderer/lib/platform'
 import { scopeOfHost } from '@renderer/stores/host-scope'
@@ -220,8 +226,10 @@ function usePathToasts(topology: Topology, t: T, language: string): Toast | null
   const [toast, setToast] = useState<Toast | null>(null)
   if (seen !== topology) {
     setSeen(topology)
-    const next = pathChange(seen, topology, t, language)
-    if (next) setToast({ ...next, id: (toast?.id ?? 0) + 1 })
+    const change = pathChange(seen, topology)
+    if (change) {
+      setToast({ ...toastOf(change, topology, t, language), id: (toast?.id ?? 0) + 1 })
+    }
   }
   useEffect(() => {
     if (!toast) return
@@ -231,49 +239,33 @@ function usePathToasts(topology: Topology, t: T, language: string): Toast | null
   return toast
 }
 
-function pathChange(
-  previous: Topology,
+function toastOf(
+  change: PathChange,
   topology: Topology,
   t: T,
   language: string,
-): Omit<Toast, 'id'> | null {
-  const name = (id: string): string => topology.ends.find((e) => e.id === id)?.name ?? ''
-  let next: Omit<Toast, 'id'> | null = null
-  for (const relay of topology.relays) {
-    const was = previous.relays.find((r) => r.id === relay.id)
-    if (relay.state === 'down' && was && was.state !== 'down') {
-      next = {
-        kind: 'fail',
-        icon: Alert02Icon,
-        title: t('remote.topology.toast.failing', { relay: relayName(relay, language) }),
-      }
+): Omit<Toast, 'id'> {
+  if (change.kind === 'down') {
+    return {
+      kind: 'fail',
+      icon: Alert02Icon,
+      title: t('remote.topology.toast.failing', { relay: relayName(change.relay, language) }),
     }
   }
-  for (const link of topology.links) {
-    const was = previous.links.find((l) => l.id === link.id)
-    if (!was || (was.via === link.via && was.relay === link.relay)) continue
-    const from = was.relay
-      ? (topology.relays.find((r) => r.id === was.relay) ??
-        previous.relays.find((r) => r.id === was.relay))
-      : undefined
-    const to = link.relay ? topology.relays.find((r) => r.id === link.relay) : undefined
-    const target = to
-      ? `${viaName(t, link.via)} · ${relayName(to, language)}`
-      : viaName(t, link.via)
-    next =
-      from?.state === 'down'
-        ? {
-            kind: link.path,
-            icon: Exchange01Icon,
-            title: t('remote.topology.toast.failedOver', { name: name(link.from), path: target }),
-            text: t('remote.topology.toast.failBack', { relay: relayName(from, language) }),
-          }
-        : {
-            kind: link.path,
-            icon: Exchange01Icon,
-            title: t('remote.topology.toast.switched', { name: name(link.from), path: target }),
-            text: t('remote.topology.toast.makeBeforeBreak'),
-          }
-  }
-  return next
+  const { link, from, to } = change
+  const name = topology.ends.find((e) => e.id === link.from)?.name ?? ''
+  const path = to ? `${viaName(t, link.via)} · ${relayName(to, language)}` : viaName(t, link.via)
+  return from?.state === 'down'
+    ? {
+        kind: link.path,
+        icon: Exchange01Icon,
+        title: t('remote.topology.toast.failedOver', { name, path }),
+        text: t('remote.topology.toast.failBack', { relay: relayName(from, language) }),
+      }
+    : {
+        kind: link.path,
+        icon: Exchange01Icon,
+        title: t('remote.topology.toast.switched', { name, path }),
+        text: t('remote.topology.toast.makeBeforeBreak'),
+      }
 }

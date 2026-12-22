@@ -2,7 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- The page shrinks for the on-screen keyboard; src/web/keyboard-inset.ts covers browsers that
+         ignore interactive-widget. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
     <meta name="referrer" content="no-referrer" />
     <title>Kettu</title>
     <link rel="icon" href="../src/assets/kettu-favicon.ico" sizes="32x32" />

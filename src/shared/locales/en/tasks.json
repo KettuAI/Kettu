@@ -189,6 +189,7 @@
     "session_gone": "Its session was deleted.",
     "start_failed": "Its session couldn’t start.",
     "merge_failed": "Merging the branches at the join failed.",
+    "paths_outside": "It changed files outside the paths it may change:",
     "extendLimit": "Allow 1 more round",
     "reopenRound": "Reopen round",
     "switchModel": "Switch model…"

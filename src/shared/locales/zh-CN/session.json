@@ -2489,6 +2489,7 @@
           "document": "要交的文档是在这一步里写的",
           "deliverables": "交出的文件都在",
           "committed": "改动都已提交",
+          "allowed_paths": "改动都在允许的路径内",
           "merged": "合并已提交",
           "picks": "选择都成立"
         },

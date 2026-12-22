@@ -2383,6 +2383,7 @@
     "allowedPathsList": "must be a list of relative file or directory paths",
     "tooManyAllowedPaths": "lists more than {{max}} allowed paths",
     "allowedPathText": "must be a relative path without .. or absolute roots, up to {{max}} characters",
+    "allowedPathPattern": "uses a pattern that isn’t supported: only the wildcards *, ** and ? work, not a leading ! or a {a,b} list",
     "inputMapping": "must be a mapping with placeholder, allow_attachments, required or choices",
     "inputOnlyMode": "input is only allowed when mode is input",
     "inputNoDocument": "an input step cannot hand in a document",

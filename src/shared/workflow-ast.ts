@@ -27,6 +27,7 @@ import {
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   STEP_ALLOWED_PATH_CHARS,
+  hasUnsupportedPathPattern,
   STEP_HINT_CHARS,
   STEP_HOST_CHARS,
   STEP_INPUT_CHOICE_CHARS,
@@ -817,6 +818,11 @@ function validateView(
               entry.length > STEP_ALLOWED_PATH_CHARS
             ) {
               add(`${at}.options.allowed_paths[${pi}]`, 'invalid relative path')
+            } else if (hasUnsupportedPathPattern(entry.trim())) {
+              add(
+                `${at}.options.allowed_paths[${pi}]`,
+                'only the wildcards *, ** and ? are supported',
+              )
             }
           })
         }

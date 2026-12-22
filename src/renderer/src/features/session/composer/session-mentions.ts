@@ -33,9 +33,13 @@ import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { hostPlatform } from '@renderer/lib/platform'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import { hostSupportsArchivedLazy } from '@renderer/stores/archived-sessions'
+import {
+  hostSupportsArchivedLazy,
+  hydrateSessionSummaryResult,
+  useHostSupportsArchivedLazy,
+} from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
-import { isAway, useHostsStore } from '@renderer/stores/hosts'
+import { isAway, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -46,9 +50,11 @@ import { addStoredRefs } from './stored-refs'
 interface SessionMentionsStore {
   /** By draft: a Bot main session id or `bot:<botId>` draft key. */
   byDraft: Record<string, readonly SessionMentionRef[]>
+  /** Session ids whose host removed them or said it has no such session. */
+  deleted: Record<string, true>
 }
 
-const useSessionMentionsStore = create<SessionMentionsStore>()(() => ({ byDraft: {} }))
+const useSessionMentionsStore = create<SessionMentionsStore>()(() => ({ byDraft: {}, deleted: {} }))
 
 const NONE: readonly SessionMentionRef[] = []
 const MAX_STORED_SESSION_MENTIONS = 32
@@ -205,27 +211,65 @@ export function addDraftSessionMention(
   return sessionMentionToken(id)
 }
 
+/** Records that a session was deleted, so mentions of it read as such. */
+export function noteSessionMentionDeleted(sessionId: string): void {
+  useSessionMentionsStore.setState((s) =>
+    s.deleted[sessionId] ? s : { deleted: { ...s.deleted, [sessionId]: true } },
+  )
+}
+
+/** The mentioned session's host as this window knows it, null for this computer. */
+export function sessionMentionHost(ref: SessionMentionRef): string | null {
+  return ref.clientHostId !== undefined ? ref.clientHostId : ref.hostId
+}
+
 /**
- * True when a referenced session has been deleted from the sessions store (only after the store
- * has loaded sessions, so initial startup never falsely flags chips as deleted).
+ * Asks the host of a mentioned session missing from the loaded list whether it still exists:
+ * archived sessions are listed only on demand. No answer, such as from an offline host, leaves
+ * the mention as it was.
  */
-export function isSessionMentionDeleted(
-  sessionId: string,
-  sessionsById: Readonly<Record<string, SessionSummary>>,
-): boolean {
-  if (Object.keys(sessionsById).length === 0) return false
-  return !(sessionId in sessionsById)
+export async function resolveSessionMention(ref: SessionMentionRef): Promise<void> {
+  const { sessionId } = ref
+  const result = await hydrateSessionSummaryResult(sessionId, sessionMentionHost(ref))
+  if (result.status === 'not_found') noteSessionMentionDeleted(sessionId)
+  else if (result.status === 'found') {
+    useSessionMentionsStore.setState((s) => {
+      if (!s.deleted[sessionId]) return s
+      const deleted = { ...s.deleted }
+      delete deleted[sessionId]
+      return { deleted }
+    })
+  }
+}
+
+/**
+ * Whether a composer chip's session is known to be deleted, asking its host while the session is
+ * not in the loaded list. Pass null for a chip that names no session.
+ */
+export function useSessionMentionDeleted(ref: SessionMentionRef | null): boolean {
+  const sessionId = ref?.sessionId ?? null
+  const hostId = ref ? sessionMentionHost(ref) : null
+  const present = useSessionsStore((s) => sessionId !== null && sessionId in s.byId)
+  const unlisted = useSessionsStore((s) => s.loaded && sessionId !== null && !(sessionId in s.byId))
+  const deleted = useSessionMentionsStore((s) => sessionId !== null && !!s.deleted[sessionId])
+  // Asks again once the host can answer.
+  const connection = useOtherHost(hostId)?.connection?.state
+  const lazy = useHostSupportsArchivedLazy(hostId)
+  useEffect(() => {
+    if (ref && unlisted) void resolveSessionMention(ref)
+  }, [ref, unlisted, connection, lazy])
+  return deleted && !present
 }
 
 /**
  * Returns the set of deleted session ids referenced by `refs` so sending omits them cleanly.
  */
 export function deletedSessionMentionIds(refs: readonly SessionMentionRef[]): ReadonlySet<string> {
-  const byId = useSessionsStore.getState().byId
-  if (refs.length === 0 || Object.keys(byId).length === 0) return new Set()
+  const { byId } = useSessionsStore.getState()
+  const { deleted } = useSessionMentionsStore.getState()
   const out = new Set<string>()
-  for (const ref of refs) {
-    if (!(ref.sessionId in byId)) out.add(ref.sessionId)
+  for (const { sessionId } of refs) {
+    if (deleted[sessionId] && !(sessionId in byId)) out.add(sessionId)
   }
   return out
 }

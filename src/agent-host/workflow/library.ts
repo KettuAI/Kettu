@@ -5,6 +5,7 @@
 // A new version of an approved workflow, from its listing, plugin or GitHub file, waits beside it
 // until the user approves that version; until then tasks keep running the approved file.
 
+import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -377,7 +378,10 @@ export function githubRawUrl(value: string): string | null {
   return null
 }
 
-/** A file name stem for a workflow's name: lowercase ASCII words joined by dashes. */
+/**
+ * A file name stem for a workflow's name: lowercase ASCII words joined by dashes, or `workflow-` and
+ * a short code made from the name when no Latin letter is left of it.
+ */
 export function workflowSlug(name: string): string {
   const slug = name
     .normalize('NFKD')
@@ -386,7 +390,9 @@ export function workflowSlug(name: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 40)
     .replace(/-+$/g, '')
-  return slug || 'workflow'
+  if (/[a-z]/.test(slug)) return slug
+  const code = createHash('sha256').update(name.normalize('NFC').trim()).digest('hex')
+  return `workflow-${code.slice(0, 8)}`
 }
 
 /** Why a workflow with problems cannot be used, by the first of them. */

@@ -2,3 +2,78 @@
 @import '../styles/globals.css';
 @import '../styles/phone.css';
 @source '..';
+
+/* With the on-screen keyboard open (keyboard-inset.ts), a dialog takes its new height at once: the
+   field in it is scrolled to by that height. */
+:root:is([data-keyboard-inset], [data-keyboard-tight])
+  :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
+  transition: none;
+}
+
+/* The on-screen keyboard, in browsers that lay it over the page (keyboard-inset.ts): the app and
+   what opens over it keep to the part above it. */
+:root[data-keyboard-inset] {
+  & [data-kettu-region='app'] {
+    height: calc(100svh - var(--keyboard-inset));
+  }
+  & :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
+    top: calc(50% - var(--keyboard-inset) / 2);
+    max-height: min(600px, 100dvh - var(--keyboard-inset) - 2rem);
+  }
+}
+@media (min-width: 720px) {
+  :root:is([data-keyboard-inset], [data-keyboard-tight])
+    .kettu-settings.ui-as[data-settings-dialog] {
+    top: 4px;
+    height: calc(100% - var(--keyboard-inset, 0px) - 8px);
+  }
+}
+
+/* A phone on its side leaves about a line's height over the keyboard: the composer takes it, its
+   field and buttons in one row. */
+:root[data-keyboard-tight] {
+  & :is([data-kettu-region='topbar'], .kettu-frame .ui-as-corner, .ui-ccc__foot) {
+    display: none;
+  }
+  & .kettu-frame.ui-as-app > .ui-as-main {
+    padding-block: 0;
+  }
+  & .kettu-search-popup {
+    top: 4px;
+  }
+  & .kettu-settings .kettu-settings__title {
+    display: none;
+  }
+  & .kettu-settings .kettu-settings__nav {
+    padding-block: 6px;
+  }
+  & :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
+    max-height: calc(100dvh - var(--keyboard-inset, 0px) - 8px);
+    padding-block: 6px;
+  }
+  & .ks-composer-gutter__inner {
+    padding-bottom: 0;
+  }
+  & .ui-as-start.kettu-start > :not(.ui-as-start__composer),
+  & .kbw-empty__inner > :is(.kbw-hero, .kbw-starters) {
+    display: none;
+  }
+  & .ui-as-start.kettu-start,
+  & .kbw-empty {
+    padding-block: 0;
+  }
+  & .ui-as-start.kettu-start > .ui-as-start__composer {
+    margin-top: 0;
+  }
+  & .kettu-composer > .ui-ccc > .ui-ccc__body > .ui-ccc__write {
+    flex-direction: row;
+    align-items: center;
+    padding-block: 4px;
+    > .ui-ccc__field {
+      flex: 1;
+    }
+    > .ui-ccc__tools {
+      margin-top: 0;
+    }
+  }
+}
