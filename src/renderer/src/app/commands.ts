@@ -139,6 +139,7 @@ export function useAppCommands(): void {
           tasksError: tasks.error,
           localHostFailed: connection === 'failed' || connection === 'revoked',
           remoteHostsDisabled: isWeb,
+          selfHostId: hosts.status?.self.hostId ?? null,
           remoteHosts: hosts.status?.hosts ?? null,
           remoteHostsKeyFailed: hosts.status?.keyFailed === true,
           isRemoteHostListed: hostListed,
