@@ -1992,7 +1992,7 @@
       "loginDialog": {
         "title": "Connect Google account · {{name}}",
         "descriptionIsolated": "Credentials are written only to this account's isolated folder (0600) and never touch the system keyring.",
-        "descriptionDefault": "Signs in your computer's default Google Antigravity account.",
+        "descriptionDefault": "Signs in the Google account shared with this computer: the Antigravity app and agy in the terminal use it too, and switch with it.",
         "starting": "Starting local agy and generating an authorization link…",
         "startingHint": "Running with isolated HOME and file-backed token storage.",
         "startFailedTitle": "Could not start Google sign-in",

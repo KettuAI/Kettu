@@ -19,6 +19,7 @@ import {
   PlayIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
+import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
@@ -219,6 +220,8 @@ import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
 import { useBoxText, usePromptBox, type BoxText } from './composer/use-prompt-box'
 import { useStableCallback } from './composer/use-stable-callback'
+import { SharedAccountNotice } from './composer/cache-notice'
+import { useSharedAccount } from './composer/use-shared-account'
 import {
   buildBotTargetChange,
   buildHostTargetChange,
@@ -1406,6 +1409,7 @@ function DraftComposer({
     setSubmitting(true)
     box.setError(null)
     try {
+      if (!(await sharedAccount.ready())) return
       const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
       try {
         await settleOptions(
@@ -1728,6 +1732,13 @@ function DraftComposer({
       setSubmitting(false)
     }
   }
+
+  const sharedAccount = useSharedAccount({
+    hostId,
+    scope: draftKey,
+    agentId: inBotMode || providerArg ? null : agentId,
+    onContinue: () => void send(),
+  })
 
   const blocked = inBotMode
     ? selectedBotAway
@@ -2084,6 +2095,11 @@ function DraftComposer({
         data-variant="new"
       >
         <ThemeRegionBackground region="composer" />
+        <AnimatePresence initial={false}>
+          {sharedAccount.notice && (
+            <SharedAccountNotice key="shared-account" {...sharedAccount.notice} />
+          )}
+        </AnimatePresence>
         <ChatComposer
           top={
             (workflowMode && taskPath && selection) ||

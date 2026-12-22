@@ -841,6 +841,12 @@
     "restore": "恢复",
     "attachmentsSkipped_other": "有 {{count}} 个附件无法恢复"
   },
+  "sharedAccount": {
+    "title": "账号已换成 {{account}}",
+    "body": "Antigravity 应用或终端切换了账号，它们和这里共用一份登录。消息先留在输入框里。",
+    "continue": "继续",
+    "separate": "新建独立智能体"
+  },
   "geminiTrust": {
     "title": "Gemini CLI 未信任当前目录",
     "body": "「{{folder}}」还不在 Gemini CLI 的受信任目录列表中，无法切换到 {{mode}}。信任后会写入 Gemini CLI 的 trustedFolders.json 并重新连接。",

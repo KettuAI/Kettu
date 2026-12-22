@@ -889,6 +889,12 @@
     "attachmentsSkipped_one": "{{count}} attachment couldn’t be restored",
     "attachmentsSkipped_other": "{{count}} attachments couldn’t be restored"
   },
+  "sharedAccount": {
+    "title": "Account is now {{account}}",
+    "body": "It was switched in the Antigravity app or terminal, which share this sign-in. Your message waits here.",
+    "continue": "Continue",
+    "separate": "New separate agent"
+  },
   "geminiTrust": {
     "title": "Folder isn’t trusted by Gemini CLI",
     "body": "“{{folder}}” isn’t in Gemini CLI’s trusted folders list, so switching to {{mode}} is blocked. Trusting it adds this folder to Gemini CLI’s trustedFolders.json and reconnects.",

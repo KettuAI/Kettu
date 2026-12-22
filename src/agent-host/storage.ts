@@ -881,6 +881,7 @@ export interface AgentsFile {
   /**
    * `apiKey`: Kettu handed the agent's harness an API key, which only it keeps. `signIn`: the
    * sign-in method the agent's last answer showed, for one that names it only that way.
+   * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
    */
   agents: Partial<
     Record<
@@ -892,6 +893,7 @@ export interface AgentsFile {
         init?: RememberedInit
         apiKey?: true
         signIn?: string
+        acceptedEmail?: string
       }
     >
   >
@@ -2345,7 +2347,20 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       typeof entry.signIn === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(entry.signIn)
         ? entry.signIn
         : null
-    if (account || limits.length > 0 || balances.length > 0 || init || apiKey || signIn) {
+    const acceptedEmail =
+      typeof entry.acceptedEmail === 'string' &&
+      /^[^\s@]{1,256}@[^\s@]{1,256}$/.test(entry.acceptedEmail)
+        ? entry.acceptedEmail
+        : null
+    if (
+      account ||
+      limits.length > 0 ||
+      balances.length > 0 ||
+      init ||
+      apiKey ||
+      signIn ||
+      acceptedEmail
+    ) {
       agents[id] = {
         account,
         limits,
@@ -2353,6 +2368,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(init ? { init } : {}),
         ...(apiKey ? { apiKey } : {}),
         ...(signIn ? { signIn } : {}),
+        ...(acceptedEmail ? { acceptedEmail } : {}),
       }
     }
   }

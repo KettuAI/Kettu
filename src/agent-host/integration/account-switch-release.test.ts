@@ -557,6 +557,51 @@ describe('releasing live sessions on account switch (#2832)', () => {
     expect(primary.closedSessions).toHaveLength(3)
   })
 
+  it('asks about a shared account switched outside Kettu until it is accepted, and never for a separate agent', async () => {
+    const { host, primary, secondary } = await startMultiProfileHost()
+    const window = host.connect()
+    const switchTo = (fixture: ProfileFixture, email: string) => {
+      fixture.account = email
+      fixture.authStatus = {
+        state: 'authenticated',
+        accounts: [{ label: 'Google AI Pro', email, active: true }],
+      }
+    }
+    const check = (agentId: AgentId, accept?: string) =>
+      window.request('agents.checkSharedAccount', { agentId, ...(accept ? { accept } : {}) })
+    for (const agentId of ['antigravity', SECOND_PROFILE] as const) {
+      await window.request('sessions.create', { agentId, projectPath: host.project })
+    }
+    expect(await check('antigravity')).toEqual({ account: null })
+
+    switchTo(primary, 'account-b@example.com')
+    switchTo(secondary, 'work-b@example.com')
+    expect(await check('antigravity')).toEqual({ account: 'account-b@example.com' })
+    // Setting up a separate agent accepts nothing, so the next message asks again.
+    expect(await check('antigravity')).toEqual({ account: 'account-b@example.com' })
+    expect(await check(SECOND_PROFILE)).toEqual({ account: null })
+
+    // Changed once more after the user was shown account-b: account-c still needs an answer.
+    await window.request('sessions.create', {
+      agentId: 'antigravity',
+      projectPath: host.project,
+    })
+    switchTo(primary, 'account-c@example.com')
+    expect(await check('antigravity', 'account-b@example.com')).toEqual({
+      account: 'account-c@example.com',
+    })
+    expect(await check('antigravity', 'account-c@example.com')).toEqual({ account: null })
+    expect(await check('antigravity')).toEqual({ account: null })
+
+    // A switch made through Kettu is the user's own.
+    switchTo(primary, 'account-d@example.com')
+    await window.request('agents.authenticate', {
+      agentId: 'antigravity',
+      methodId: 'oauth-personal',
+    })
+    expect(await check('antigravity')).toEqual({ account: null })
+  })
+
   it('releases idle sessions after terminal sign-in completes even when no email is reported', async () => {
     const { host, primary } = await startMultiProfileHost({ authStatus: false })
     const window = host.connect()

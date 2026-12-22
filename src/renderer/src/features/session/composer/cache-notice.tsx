@@ -4,6 +4,7 @@ import {
   Database02Icon,
   RefreshIcon,
   Timer02Icon,
+  UserSwitchIcon,
 } from '@hugeicons/core-free-icons'
 import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -270,6 +271,50 @@ export function ProviderDownNotice({
       >
         <Glyph icon={Cancel01Icon} />
       </Button>
+    </motion.div>
+  )
+}
+
+/**
+ * Over the composer while a message waits: the account its agent shares with the Antigravity app
+ * and terminal was switched outside Kettu.
+ */
+export function SharedAccountNotice({
+  account,
+  busy,
+  onContinue,
+  onSeparate,
+}: {
+  account: string
+  busy: boolean
+  /** Goes on with the account and sends the message. */
+  onContinue: () => void
+  onSeparate: () => void
+}) {
+  const { t } = useTranslation('composer')
+  return (
+    <motion.div
+      role="alert"
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={fadeExit}
+      transition={glide}
+      className="kettu-cache-notice kmp-switch"
+      data-tone="warn"
+    >
+      <Glyph icon={UserSwitchIcon} className="mt-0.5 size-4 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <b className="wrap-anywhere">{t('sharedAccount.title', { account })}</b>
+        <p>{t('sharedAccount.body')}</p>
+        <div className="kmp-actions">
+          <Button variant="ghost" size="xs" disabled={busy} onClick={onContinue}>
+            {t('sharedAccount.continue')}
+          </Button>
+          <Button variant="ghost" size="xs" disabled={busy} onClick={onSeparate}>
+            {t('sharedAccount.separate')}
+          </Button>
+        </div>
+      </div>
     </motion.div>
   )
 }

@@ -1982,7 +1982,7 @@
       "loginDialog": {
         "title": "连接 Google 账号 · {{name}}",
         "descriptionIsolated": "凭据独立写入当前目录（0600），绝不触碰系统钥匙串或其他账号。",
-        "descriptionDefault": "登录本机默认的 Google Antigravity 账号。",
+        "descriptionDefault": "登录与本机系统共享的 Google 账号：Antigravity 应用和终端里的 agy 也用它，会一起切换。",
         "starting": "正在启动本地 agy 并生成授权链接…",
         "startingHint": "已注入独立 HOME 与本地文件凭据模式。",
         "startFailedTitle": "启动 Google 登录失败",
