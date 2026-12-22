@@ -585,6 +585,37 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(await matched({}, ['magpie-2'])).toBe('magpie-2')
   })
 
+  it('still matches a key written as a reference by address alone (#9139)', async () => {
+    const root = await makeTempDir()
+    const file = path.join(root, '.config', 'opencode', 'opencode.json')
+    await mkdir(path.dirname(file), { recursive: true })
+    const matched = async (apiKey: string) => {
+      await writeFile(
+        file,
+        JSON.stringify({
+          provider: { relay: { options: { baseURL: 'https://relay.example.com/v1', apiKey } } },
+        }),
+      )
+      const found = await scanDiscoveredProvidersWithSecrets({
+        agentId: 'opencode',
+        harnessId: 'opencode',
+        env: {},
+        platform: 'darwin',
+        home: root,
+        presets: [],
+        existingProviders: [
+          makeProvider({ id: 'relay', endpoints: { chat: 'https://relay.example.com/v1' } }),
+        ],
+        readProviderKey: async () => 'fake-key-a',
+      })
+      expect(found).toHaveLength(1)
+      return found[0].discovered.matchedProviderId
+    }
+    expect(await matched('fake-key-a')).toBe('relay')
+    expect(await matched('fake-key-b')).toBeUndefined()
+    expect(await matched('{env:RELAY_API_KEY}')).toBe('relay')
+  })
+
   it('终端直写按 authKind 写入、自动加密备份并可干净清理且保留用户其它设置', async () => {
     const root = await makeTempDir()
     const claudeDir = path.join(root, '.claude')

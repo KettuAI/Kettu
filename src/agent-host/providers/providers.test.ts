@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { resolveProviderRoute } from '@shared/agent-providers'
 import { redactLogText } from '@shared/log/process-log'
 import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
+import { matchExistingProvider } from './backup'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
@@ -4544,6 +4545,65 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       chat: 'https://legacy.example.com/v1',
       responses: 'https://legacy.example.com/v1',
     })
+  })
+
+  it('tells a single provider at an address apart by its key (#9139)', async () => {
+    const only = { id: 'relay', endpoints: { chat: 'https://relay.example.com/v1' } }
+    const match = async (key: string | null, saved: string | null) =>
+      (
+        await matchExistingProvider(
+          'https://relay.example.com/v1',
+          key,
+          [only],
+          async () => saved,
+          ['relay'],
+        )
+      )?.id
+    expect(await match('fake-key-b', 'fake-key-a')).toBeUndefined()
+    expect(await match('fake-key-a', 'fake-key-a')).toBe('relay')
+    // Without a key on either side there is nothing to compare, so the address decides.
+    expect(await match('fake-key-b', null)).toBe('relay')
+    expect(await match(null, 'fake-key-a')).toBe('relay')
+  })
+
+  it('records a pick made while adding a provider or by a model sync (#9142)', async () => {
+    const dir = await makeTempDir()
+    const deps = { userDataPath: dir, saveSecretKey: async () => {} }
+    const library = new ProviderLibrary(deps)
+    await library.load()
+    const model = (id: string, enabled: boolean): ProviderModel => ({
+      id,
+      contextWindow: null,
+      price: null,
+      enabled,
+      source: 'custom',
+    })
+    const endpoints = { chat: 'http://127.0.0.1:4000/v1' }
+    const create = (name: string, models: ProviderModel[], modelsPicked?: boolean) =>
+      library.create(validateProviderCreate({ name, endpoints, models, modelsPicked }))
+
+    const cleared = await create('Cleared', [model('a', false), model('b', false)], true)
+    const untouched = await create('Untouched', [model('a', false), model('b', false)])
+    expect(untouched.modelsPicked).toBeUndefined()
+    expect(() => validateProviderCreate({ name: 'Bad', endpoints, modelsPicked: 'yes' })).toThrow()
+
+    const synced = await create('Synced', [model('a', true), model('b', true), model('c', false)])
+    const oneLeft = await library.applyModelSync({ providerId: synced.id, remove: ['a'] })
+    expect(oneLeft.modelsPicked).toBeUndefined()
+    const noneLeft = await library.applyModelSync({ providerId: synced.id, remove: ['b'] })
+    expect(noneLeft.modelsPicked).toBe(true)
+    // Nothing was ticked before, so the sync takes no choice away.
+    const stillUntouched = await library.applyModelSync({
+      providerId: untouched.id,
+      remove: ['a'],
+    })
+    expect(stillUntouched.modelsPicked).toBeUndefined()
+
+    const reloaded = new ProviderLibrary(deps)
+    await reloaded.load()
+    expect(reloaded.get(cleared.id)?.modelsPicked).toBe(true)
+    expect(reloaded.get(synced.id)?.modelsPicked).toBe(true)
+    expect(reloaded.get(untouched.id)?.modelsPicked).toBeUndefined()
   })
 
   it('remembers across restarts that the user ticked or unticked models (#6990)', async () => {

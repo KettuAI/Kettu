@@ -1725,6 +1725,16 @@ function isOfficialAnthropicUrl(rawUrl: string): boolean {
   }
 }
 
+/**
+ * The key to tell providers apart by, or null when OpenCode's or Pi's file names a variable, file or
+ * command instead of holding the key itself.
+ */
+function comparableKey(key: string | null): string | null {
+  if (key === null) return null
+  const reference = /\{(?:env|file):|^[!$]|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
+  return reference.test(key) ? null : key
+}
+
 async function enrichMatch(
   baseUrl: string,
   key: string | null,
@@ -1960,7 +1970,7 @@ export async function scanDiscoveredProvidersWithSecrets(
               model: models[0] ?? null,
               modelField: models[0] ? `provider.${key}.models` : null,
               configKey: key,
-              ...(await enrichMatch(baseUrl, rawKey, ctx)),
+              ...(await enrichMatch(baseUrl, comparableKey(rawKey), ctx)),
             },
             key: rawKey,
           })
@@ -2026,7 +2036,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             model: firstModel,
             modelField: firstModel ? `providers.${key}.models` : null,
             configKey: key,
-            ...(await enrichMatch(baseUrl, rawKey, ctx)),
+            ...(await enrichMatch(baseUrl, comparableKey(rawKey), ctx)),
           },
           key: rawKey,
         })
