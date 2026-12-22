@@ -120,6 +120,10 @@ function InspectRow({
   if (item.subpath) summaryBits.push(item.subpath)
   else if (item.localPath) summaryBits.push(homeShort(item.localPath))
 
+  if (item.valid && item.installName) {
+    summaryBits.push(t('skills.localPreview.installsAs', { name: item.installName }))
+  }
+
   const problem = item.valid ? null : item.problem
   if (problem) {
     // Shown in full under the row instead.

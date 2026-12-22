@@ -830,6 +830,7 @@
     "howItWorks": "智能体只在任务需要时才读取技能，在那之前几乎不占用上下文。",
     "side": {
       "path": "文件夹",
+      "knownAs": "智能体看到的标识是 {{name}}",
       "folder": "复制自",
       "license": "许可证"
     },
@@ -2130,6 +2131,12 @@
     "localPreview": {
       "title": "从文件夹添加技能",
       "checking": "正在预检目录与 SKILL.md…",
+      "installsAs": "将以 {{name}} 安装",
+      "nameLabel": "安装时使用的标识",
+      "nameEmpty": "从文件夹名和 SKILL.md 都得不出可用的标识，请填写一个：只用小写字母、数字和连字符。",
+      "nameLength": "标识最多 64 个字符。",
+      "nameCharacters": "只能用小写字母、数字和连字符，且不能以连字符开头或结尾。",
+      "nameReserved": "这是 Windows 的保留名，请换一个。",
       "files": "待复制文件（{{count}}）",
       "batchTitle": "从文件夹批量添加 {{count}} 个技能",
       "batchSubtitle": "复制到 Kettu 托管库前，请先确认以下所选本地技能。",

@@ -1205,6 +1205,18 @@ describe("a plugin's items in a patch", () => {
     })
   })
 
+  it('keeps the name a skill shows, and refuses one that is empty, long or has line breaks', () => {
+    const shown = { ...skill, displayName: 'Review \u8bc4\u5ba1' }
+    expect(validateSettingsPatch({ marketplace: { skills: [shown] } })).toEqual({
+      marketplace: { skills: [shown] },
+    })
+    for (const displayName of ['', 'x'.repeat(241), 'a\nb', 1]) {
+      expect(() =>
+        validateSettingsPatch({ marketplace: { skills: [{ ...skill, displayName }] } }),
+      ).toThrow()
+    }
+  })
+
   it('refuses an id that names no plugin, and an origin that is no plugin name', () => {
     for (const id of ['plugin:review', 'plugin:p01:review', 'plugin:p0123456789ab:../x', 'x']) {
       expect(() => validateSettingsPatch({ marketplace: { skills: [{ ...skill, id }] } })).toThrow()

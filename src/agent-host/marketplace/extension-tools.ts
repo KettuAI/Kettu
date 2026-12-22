@@ -1655,6 +1655,14 @@ export class ExtensionTools {
         }
       } else {
         const localPreview = await this.deps.previewLocalSkill(source!)
+        if (localPreview.needsName) {
+          throw new Refusal(
+            `Nothing was done: neither the name "${localPreview.displayName ?? ''}" in the skill's ` +
+              'SKILL.md nor its folder name can be made into a skill name of lowercase letters, ' +
+              'digits and hyphens. Ask the user to add the folder in the Marketplace, which lets ' +
+              'them type one.',
+          )
+        }
         if (localPreview.conflict) {
           throw new Refusal(
             `Nothing was done: a skill named "${localPreview.name}" is already installed ` +
@@ -1668,7 +1676,7 @@ export class ExtensionTools {
           installedId: null,
           listingId: null,
           name: localPreview.name,
-          title: localPreview.name,
+          title: localPreview.displayName ?? localPreview.name,
           publisher: null,
           trust: 'external',
           sourceKind: 'local',
@@ -1699,7 +1707,10 @@ export class ExtensionTools {
           ...preview,
           installedId: finalSkill.id,
           name: finalSkill.name,
-          title: preview.sourceKind === 'kettu' ? preview.title : finalSkill.name,
+          title:
+            preview.sourceKind === 'kettu'
+              ? preview.title
+              : (finalSkill.displayName ?? finalSkill.name),
         }
         const text = asked
           ? `Installed skill "${finalSkill.name}" (id ${finalSkill.id}) for ${this.formatAgents(finalSkill.agents)}.`

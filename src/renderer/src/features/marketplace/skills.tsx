@@ -30,7 +30,7 @@ import {
   isAgentCardPicked,
   toggleAgentCardChoice,
 } from '@shared/marketplace-item'
-import { displayTitle } from '@shared/marketplace'
+import { displayTitle, skillTitle } from '@shared/marketplace'
 import { thingKey } from '@shared/marketplace-computers'
 import { guessLanguage } from '@shared/listing-locale'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -517,7 +517,7 @@ function ManagedSkillListing({
   }
 
   const name = kept?.name ?? entry!.name
-  const title = displayTitle(name)
+  const title = kept ? skillTitle(kept) : displayTitle(name)
   const description = entry?.description ?? kept?.description ?? null
   const publisher = entry?.publisher ?? null
   const official = entry?.official ?? false
@@ -688,6 +688,11 @@ function ManagedSkillListing({
               <p className="mx-mono" data-selectable="" style={{ margin: 0 }}>
                 {kept.origin}
               </p>
+              {kept.displayName && (
+                <p className="mx-prose" data-selectable="" style={{ margin: 0 }}>
+                  {t('skill.side.knownAs', { name: kept.name })}
+                </p>
+              )}
             </div>
           </section>
         )}
@@ -775,7 +780,7 @@ export function KeptSkillControls({
       await checkInstalledSkillUpdate({
         scope,
         skill,
-        name: displayTitle(skill.name),
+        name: skillTitle(skill),
         cloudOff: catalogOff,
       })
     } finally {
@@ -787,7 +792,7 @@ export function KeptSkillControls({
       {!compact && <InstalledStatePill label={stateLabel} tone={skill.on ? 'ok' : 'off'} />}
       {fromPlugin && <FromPlugin itemId={skill.id} />}
       <SettingSwitch
-        label={t('listing.switch', { name: skill.name })}
+        label={t('listing.switch', { name: skill.displayName ?? skill.name })}
         checked={skill.on}
         disabled={pluginOff}
         onChange={(on) => void setSkillOn(scope, skill.id, on)}
@@ -836,7 +841,7 @@ export function KeptSkillControls({
           <button
             type="button"
             className="k-mkt-icon-btn"
-            aria-label={t('listing.more', { name: skill.name })}
+            aria-label={t('listing.more', { name: skill.displayName ?? skill.name })}
             aria-haspopup="menu"
             aria-expanded={open}
             onClick={toggle}
@@ -853,7 +858,7 @@ export function KeptSkillControls({
       <ConfirmDialog
         open={dialog === 'remove'}
         onOpenChange={(open) => !open && setDialog(null)}
-        title={t('get.uninstall.title', { name: displayTitle(skill.name) })}
+        title={t('get.uninstall.title', { name: skillTitle(skill) })}
         body={t('get.uninstall.byline', {
           kind: t('kind.skill'),
           host: resolveHostLabel(scope.hostId),

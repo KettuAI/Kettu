@@ -2246,6 +2246,7 @@
   "marketSkills": {
     "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove that one first: an agent keeps only one of two skills with the same name.",
     "badName": "\"{{name}}\" is not a skill name: lowercase letters, digits and hyphens",
+    "needsName": "No skill name can be made from \"{{name}}\" or its folder. Add it in the Marketplace, where you can type one.",
     "noDescription": "The skill {{name}} has no description",
     "sameName": "{{path}} has its name, {{name}}",
     "notInCatalog": "{{id}} is not in the skills catalog",

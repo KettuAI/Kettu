@@ -865,6 +865,7 @@
     "howItWorks": "An agent reads a skill when a task calls for it, so it costs little until then.",
     "side": {
       "path": "Folder",
+      "knownAs": "Agents know it as {{name}}",
       "folder": "Copied from",
       "license": "License"
     },
@@ -2192,6 +2193,12 @@
     "localPreview": {
       "title": "Add skill from folder",
       "checking": "Checking folder and SKILL.md…",
+      "installsAs": "Installs as {{name}}",
+      "nameLabel": "Name to install it under",
+      "nameEmpty": "No name could be made from its folder or its SKILL.md. Give it one of lowercase letters, digits and hyphens.",
+      "nameLength": "A name can have at most 64 characters.",
+      "nameCharacters": "Use only lowercase letters, digits and hyphens, with no hyphen at the start or end.",
+      "nameReserved": "Windows reserves this name. Choose another.",
       "files": "Files to copy ({{count}})",
       "batchTitle": "Add {{count}} skills from folders",
       "batchSubtitle": "Review the selected local skills before copying them into Kettu.",

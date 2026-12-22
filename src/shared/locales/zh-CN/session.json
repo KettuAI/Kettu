@@ -3105,6 +3105,7 @@
     "undoLabel": "撤销对 {{name}} 的修改"
   },
   "extensionChange": {
+    "installsAs": "安装标识",
     "title_install_plugin": "安装插件",
     "title_install_skill": "安装 Skill",
     "title_install_theme": "安装主题",

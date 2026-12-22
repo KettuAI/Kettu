@@ -33,10 +33,11 @@ import {
 } from '@shared/themes'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { HostError } from '../errors'
+import { t } from '../i18n'
 import { MANIFEST_FILE, readPackage, safePackagePath, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
-import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from './skill-catalog'
+import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
 import { isIgnoredSkillEntry } from './skills'
 import {
   DEFAULT_GITHUB_REF,
@@ -456,12 +457,13 @@ function inspectSkillFiles(
   }
   const text = skillFile.data.subarray(0, SKILL_MD_BYTES).toString('utf8')
   try {
-    const fields = skillFields(text, fallbackName)
+    const fields = importedSkillFields(text, fallbackName)
     return {
       key: itemKey('skill', subpath),
       kind: 'skill',
-      name: fields.name,
-      slug: toHandle(fields.name),
+      name: fields.displayName ?? fields.declared,
+      slug: toHandle(fields.declared),
+      ...(fields.displayName === null ? {} : { installName: fields.name }),
       version: null,
       description: fields.description,
       subpath,
@@ -730,6 +732,11 @@ export function discoverTarballItems(
       const files = filesUnderDir(tarball, dir)
       const item = inspectSkillFiles(files, dir, fallbackName, linkFound)
       item.githubUrl = githubOriginUrl(source, dir)
+      // An install from GitHub has no step that asks for a name.
+      if (item.valid && item.installName === null) {
+        item.valid = false
+        item.problem = t('marketSkills.badName', { name: item.name })
+      }
       items.push(item)
       continue
     }

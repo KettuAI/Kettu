@@ -29,7 +29,9 @@ import {
 import {
   MARKET_KEPT_MS,
   SKILL_NAME,
+  MAX_SKILL_DISPLAY_NAME,
   catalogSkillId,
+  skillNameProblem,
   skillRepositoryId,
   type AgentOwnSkill,
   type BuiltinSkillInfo,
@@ -78,6 +80,7 @@ import {
   SKILL_MD_BYTES,
   SKILL_REPOSITORIES,
   allowedTools,
+  importedSkillFields,
   inferSkillCategory,
   repositoryId,
   repositorySkills,
@@ -85,6 +88,7 @@ import {
   skillFields,
   skillLicense,
   type CatalogEntry,
+  type ImportedSkillFields,
   type SkillRepositorySpec,
 } from './skill-catalog'
 import {
@@ -367,9 +371,12 @@ function parseStoredSkill(raw: unknown): MarketSkill | null {
         ? (raw.agents as AgentId[])
         : null
   if (!agents) return null
+  const { displayName } = raw
+  const shown = isText(displayName, MAX_SKILL_DISPLAY_NAME * 2) && displayName !== ''
   return {
     id: raw.id,
     name: raw.name,
+    ...(shown ? { displayName } : {}),
     description: raw.description,
     source: raw.source as MarketSkill['source'],
     origin: raw.origin,
@@ -468,6 +475,28 @@ export function skillInfo(text: string, fallback: string): { name: string; descr
   } catch (error) {
     throw new HostError('invalid_params', (error as Error).message)
   }
+}
+
+/** The fields of a skill the user adds, whose own name need not be a valid one. */
+function importedInfo(text: string, folder: string): ImportedSkillFields {
+  try {
+    return importedSkillFields(text, folder)
+  } catch (error) {
+    throw new HostError('invalid_params', (error as Error).message)
+  }
+}
+
+/** The entry's name to show, left out when the SKILL.md's own name is the skill's name. */
+function shownName(info: ImportedSkillFields): Pick<MarketSkill, 'displayName'> {
+  return info.displayName === null ? {} : { displayName: info.displayName }
+}
+
+/**
+ * The files to keep under `name`. Some agents know a skill by its folder, others by its SKILL.md,
+ * and some refuse one whose two names differ, so the copy says the name its folder has.
+ */
+function filesNamed(files: SkillFiles, info: ImportedSkillFields, name: string): SkillFiles {
+  return info.declared === name ? files : rewriteSkillName(files, name)
 }
 
 /** The skill Kettu keeps under another id with this name, which an agent would take for it. */
@@ -998,7 +1027,7 @@ export class MarketSkillsService {
       )
     }
     const text = skillText(files)
-    const info = skillInfo(text, path.basename(folder))
+    const info = importedInfo(text, path.basename(folder))
     const license = skillLicense(text, files, null)
     const tools = allowedTools(text)
     const existing = this.deps.settings().find((skill) => skill.name === info.name) ?? null
@@ -1018,7 +1047,9 @@ export class MarketSkillsService {
     }
     return {
       path: folder,
-      name: info.name,
+      name: info.name ?? '',
+      ...shownName(info),
+      ...(info.name === null ? { needsName: true } : {}),
       description: info.description,
       license,
       allowedTools: tools,
@@ -1040,39 +1071,42 @@ export class MarketSkillsService {
     if (!current) {
       throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
     }
-    let files: SkillFiles
-    let fallbackName = current.name
-    if (current.source === 'local') {
-      const originInfo = await stat(current.origin).catch(() => null)
-      if (originInfo?.isDirectory()) {
-        await ensureSkillRoot(current.origin)
-        files = await readFolder(current.origin)
-        fallbackName = path.basename(current.origin)
-      } else {
-        const storedDir = path.join(this.store, skillFolder(current.id), current.name)
-        await ensureSkillRoot(storedDir)
-        files = await readFolder(storedDir)
-      }
-    } else {
-      const storedDir = path.join(this.store, skillFolder(current.id), current.name)
-      await ensureSkillRoot(storedDir)
-      files = await readFolder(storedDir)
-    }
+    const storedDir = path.join(this.store, skillFolder(current.id), current.name)
+    const fromOrigin =
+      current.source === 'local' &&
+      (await stat(current.origin).catch(() => null))?.isDirectory() === true
+    const folder = fromOrigin ? current.origin : storedDir
+    await ensureSkillRoot(folder)
+    const files = await readFolder(folder)
     if (!files.some((file) => file.path === SKILL_FILE)) {
       throw new HostError('invalid_params', t('marketSkills.noFile', { file: SKILL_FILE }))
     }
-    const info = skillInfo(skillText(files), fallbackName)
-    // Preserve the managed alias chosen when a local skill was imported (e.g. conflict rename).
-    const managedName = current.source === 'local' ? current.name : info.name
-    const finalFiles = managedName === info.name ? files : rewriteSkillName(files, managedName)
-    const reloaded = { ...current, name: managedName, description: info.description }
-    await this.keep(current.id, managedName, finalFiles, { save: () => save?.(reloaded) })
+    let reloaded: MarketSkill
+    let finalFiles = files
+    if (current.source === 'local') {
+      const info = importedInfo(skillText(files), path.basename(folder))
+      // Preserve the managed name chosen when a local skill was imported (e.g. conflict rename).
+      finalFiles = filesNamed(files, info, current.name)
+      const { displayName, ...rest } = current
+      // Kettu's own copy no longer says the name it was added with.
+      const kept = path.resolve(folder) === path.resolve(storedDir) && displayName !== undefined
+      reloaded = {
+        ...rest,
+        ...(kept ? { displayName } : shownName(info)),
+        description: info.description,
+      }
+    } else {
+      const info = skillInfo(skillText(files), current.name)
+      reloaded = { ...current, name: info.name, description: info.description }
+    }
+    await this.keep(current.id, reloaded.name, finalFiles, { save: () => save?.(reloaded) })
     return reloaded
   }
 
   /**
    * 将外部 Agent 目录中发现的技能（如 `~/.claude/skills`、`~/.agents/skills`）一键复制到 Kettu 托管库。
    * 支持冲突预检（check）、覆盖已有（replace）与改名导入（rename）。
+   * `newName` names a skill no name could be made for, and the copy a rename leaves.
    */
   async importExternalSkill(
     params: {
@@ -1093,7 +1127,12 @@ export class MarketSkillsService {
       )
     }
     const rawMd = skillText(files)
-    const incoming = skillInfo(rawMd, path.basename(folder))
+    const info = importedInfo(rawMd, path.basename(folder))
+    const { newName } = params
+    if (newName !== undefined && skillNameProblem(newName) !== null) {
+      throw new HostError('invalid_params', t('marketSkills.badName', { name: newName }))
+    }
+    const incoming = { ...info, name: info.name ?? newName ?? needsName(info) }
     const strategy: ExternalSkillConflictStrategy = params.conflict ?? 'check'
     const kept = this.deps.settings()
     const existing = kept.find((skill) => skill.name === incoming.name) ?? null
@@ -1123,8 +1162,9 @@ export class MarketSkillsService {
 
     if (existing && strategy === 'replace') {
       const skill: MarketSkill = {
-        ...existing,
+        id: existing.id,
         name: incoming.name,
+        ...shownName(info),
         description: incoming.description,
         source: 'local',
         origin: folder,
@@ -1132,19 +1172,24 @@ export class MarketSkillsService {
         agents: params.agents ?? existing.agents,
         on: true,
       }
-      await this.keep(existing.id, incoming.name, files, { save: () => save?.(skill) })
+      await this.keep(existing.id, incoming.name, filesNamed(files, info, incoming.name), {
+        save: () => save?.(skill),
+      })
       return { status: 'imported', replacedId: existing.id, skill }
     }
 
     // 无冲突或采用 rename 策略：生成最终技能名，并同步改写 SKILL.md 的 name 字段。
     let targetName = incoming.name
     if (strategy === 'rename') {
-      targetName = params.newName ?? uniqueSkillName(incoming.name, kept)
+      // A name given because the skill had none may be the very one that is taken.
+      targetName =
+        info.name !== null && newName !== undefined ? newName : uniqueSkillName(incoming.name, kept)
     }
-    const finalFiles = targetName === incoming.name ? files : rewriteSkillName(files, targetName)
+    const finalFiles = filesNamed(files, info, targetName)
     const skill: MarketSkill = {
       id: `local:${randomUUID()}`,
       name: targetName,
+      ...shownName(info),
       description: incoming.description,
       source: 'local',
       origin: folder,
@@ -1856,13 +1901,18 @@ export class MarketSkillsService {
     }
     const folder = dirs[0]!
     const files = await this.within(() => folderFiles(tarball, folder, SKILL_LIMITS))
-    const info = skillInfo(skillText(files), folder.split('/').pop() || source.repo)
+    const info = importedInfo(skillText(files), folder.split('/').pop() || source.repo)
+    const { name } = info
+    if (name === null) {
+      throw new HostError('invalid_params', t('marketSkills.badName', { name: info.declared }))
+    }
     const id = `github:${source.owner}/${source.repo}${folder ? `/${folder}` : ''}`
     const nextVersion =
       tarball.commit ?? (source.ref && source.ref !== DEFAULT_GITHUB_REF ? source.ref : null)
     const skill: MarketSkill = {
       id,
-      name: info.name,
+      name,
+      ...shownName(info),
       description: info.description,
       source: 'github',
       origin: githubOriginUrl(source, folder),
@@ -1870,7 +1920,7 @@ export class MarketSkillsService {
       agents: 'all',
       on: true,
     }
-    await this.keepAdded(skill, files, save)
+    await this.keepAdded(skill, filesNamed(files, info, name), save)
     return skill
   }
 
@@ -1907,12 +1957,14 @@ export class MarketSkillsService {
         t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
       )
     }
-    const skill = skillInfo(skillText(files), path.basename(folder))
+    const skill = importedInfo(skillText(files), path.basename(folder))
+    const name = skill.name ?? needsName(skill)
     const id = `local:${randomUUID()}`
-    await this.keep(id, skill.name, files)
+    await this.keep(id, name, filesNamed(files, skill, name))
     return {
       id,
-      name: skill.name,
+      name,
+      ...shownName(skill),
       description: skill.description,
       source: 'local',
       origin: folder,
@@ -2385,6 +2437,10 @@ async function readSkillTree(folder: string): Promise<SkillFilesResult> {
   }
 }
 
+function needsName(info: ImportedSkillFields): never {
+  throw new HostError('invalid_params', t('marketSkills.needsName', { name: info.declared }))
+}
+
 /** 生成不与托管库冲突的新技能名称，遵循 Agent Skills 命名规范。 */
 function uniqueSkillName(base: string, kept: readonly MarketSkill[]): string {
   const taken = new Set(kept.map((skill) => skill.name))
@@ -2412,7 +2468,8 @@ function rewriteSkillName(files: SkillFiles, nextName: string): SkillFiles {
     const trailing = match[3]!
     const hasName = /^name\s*:/m.test(header)
     const nextHeader = hasName
-      ? header.replace(/^name\s*:.*$/m, `name: ${nextName}`)
+      ? // With the indented lines a folded or literal name goes on in.
+        header.replace(/^name\s*:.*(?:(?:\r?\n[ \t]*)*\r?\n[ \t]+\S.*)*$/m, `name: ${nextName}`)
       : `name: ${nextName}\n${header}`
     const updated = `---\n${nextHeader}\n${close}${trailing}${text.slice(match[0].length)}`
     return { ...file, data: Buffer.from(updated, 'utf8') }
