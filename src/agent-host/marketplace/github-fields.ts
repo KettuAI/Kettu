@@ -11,9 +11,16 @@ import type { ListingOrigin, ListingOrigins } from '@shared/market-inspect'
 import {
   LICENSE_ID,
   LISTING_ABOUT_CHARS,
+  LISTING_LINE_CHARS,
+  LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
   LISTING_SCREENSHOTS,
   VERSION,
+  lineProblem,
+  type ListingChange,
+  type ListingTextWrite,
+  type PublishManifest,
+  type SourceFollow,
 } from '@shared/market-publish'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { frontmatter } from './frontmatter'
@@ -46,6 +53,16 @@ export interface GithubItem {
   changelog: TextFile | null
   info: RepositoryInfo | null
   release: RepositoryRelease | null
+  /**
+   * The item's folder and how many files it has, for the service to read the same ones; null for
+   * a single file and for a converted plugin, which only the staged copy holds.
+   */
+  folder: { path: string; files: number } | null
+  /** What the listing will follow; null when the service did not say it can. */
+  follow: SourceFollow | null
+  branch: string | null
+  /** The waiting version of a listing this is, when it is one. */
+  draft: { listing: string; id: string } | null
 }
 
 const MANIFESTS = [
@@ -71,6 +88,9 @@ export function githubItem(
     only: boolean
     info: RepositoryInfo | null
     release: RepositoryRelease | null
+    follow?: SourceFollow | null
+    branch?: string | null
+    draft?: GithubItem['draft']
   },
 ): GithubItem {
   const { repository, subpath } = source
@@ -129,6 +149,16 @@ export function githubItem(
     changelog: first(/^CHANGELOG(?:\.md)?$/i, source.only),
     info: source.info,
     release: source.release,
+    folder: isFile
+      ? null
+      : {
+          path: folder,
+          files: [...files.keys()].filter((at) => folder === '' || at.startsWith(`${folder}/`))
+            .length,
+        },
+    follow: source.follow ?? null,
+    branch: source.branch ?? null,
+    draft: source.draft ?? null,
   }
 }
 
@@ -286,6 +316,74 @@ export function applyGithubFields(check: FolderCheck, item: GithubItem): Listing
     locales: check.locales,
   })
   return origins
+}
+
+/**
+ * Splits a first publish of a listing that follows its repository into what the repository gave
+ * and what its publisher changed of it. The service only stops a field from following when it is
+ * changed on the listing, so those changes are made there once the version is out; sent with the
+ * version, the next one would take them back.
+ */
+export function splitEdits(
+  given: Partial<PublishManifest>,
+  wanted: PublishManifest,
+): {
+  manifest: PublishManifest
+  change: ListingChange
+  texts: Record<string, ListingTextWrite>
+} {
+  const manifest = { ...wanted }
+  const change: ListingChange = {}
+  const fits = (text: string | undefined, max: number): text is string =>
+    text !== undefined && lineProblem(text, null, max) === null
+  if (fits(given.name, LISTING_NAME_CHARS) && given.name !== wanted.name) {
+    manifest.name = given.name
+    change.name = wanted.name
+  }
+  if (fits(given.description, LISTING_LINE_CHARS) && given.description !== wanted.description) {
+    manifest.description = given.description
+    change.description = wanted.description
+  }
+  if (given.about && given.about !== wanted.about) {
+    manifest.about = given.about
+    change.about = wanted.about ?? ''
+  }
+  for (const key of ['homepage', 'license'] as const) {
+    if (!given[key] || given[key] === wanted[key]) continue
+    manifest[key] = given[key]
+    change[key] = wanted[key] ?? null
+  }
+  const categories = wanted.categories ?? (wanted.category ? [wanted.category] : [])
+  if (given.category && categories.join() !== given.category) {
+    manifest.category = given.category
+    delete manifest.categories
+    change.categories = categories
+  }
+  const original = wanted.language ?? given.language ?? 'en'
+  const examples = given.examples?.[original]
+  const wantedExamples = wanted.examples?.[original] ?? []
+  if (examples && JSON.stringify(examples) !== JSON.stringify(wantedExamples)) {
+    manifest.examples = given.examples
+    change.examples = wantedExamples
+  }
+  const texts: Record<string, ListingTextWrite> = {}
+  for (const [language, own] of Object.entries(given.locales ?? {})) {
+    const now = wanted.locales?.[language]
+    const text: ListingTextWrite = {}
+    for (const [key, max] of [
+      ['name', LISTING_NAME_CHARS],
+      ['description', LISTING_LINE_CHARS],
+    ] as const) {
+      if (!fits(own[key], max) || !now?.[key] || now[key] === own[key]) continue
+      text[key] = now[key]
+      manifest.locales = {
+        ...manifest.locales,
+        [language]: { ...manifest.locales?.[language], [key]: own[key] },
+      }
+    }
+    if (Object.keys(text).length > 0) texts[language] = text
+  }
+  return { manifest, change, texts }
 }
 
 /** The version a release's tag names, without its `v`; null for a tag that is none. */

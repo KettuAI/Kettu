@@ -1692,6 +1692,7 @@ export class AgentHost {
       staging: this.publishStaging,
       appVersion: options.appVersion,
       check: (folder, github) => this.marketTools.checkFolder(folder, null, github),
+      access: (repository) => this.marketTools.githubAccess(repository),
     })
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
@@ -11075,6 +11076,27 @@ export class AgentHost {
         await this.publishDrafts.ready
         return this.githubPublish.plan(request)
       },
+      'market.githubAccess': ({ repository }) => this.marketTools.githubAccess(repository, true),
+      'market.claimListing': ({ id }) => this.marketTools.claimListing(id),
+      'market.createSourceDraft': ({ id }) => this.marketTools.createSourceDraft(id),
+      'market.checkSourceDraft': async ({ id, draft: draftId }) => {
+        await this.publishDrafts.ready
+        const found = await this.marketTools.sourceDraft(id, draftId)
+        const { repository, folder, follow, draft } = found
+        const release = draft.tag ? `/releases/tag/${encodeURIComponent(draft.tag)}` : ''
+        return this.githubPublish.plan(
+          {
+            url: `https://github.com/${repository}${release}`,
+            subpath: folder,
+            follow: draft.tag ? 'release' : follow,
+            ...(draft.commit ? { commit: draft.commit } : {}),
+          },
+          { listing: id, id: draftId },
+        )
+      },
+      'market.dismissSourceDraft': ({ id, draft }) =>
+        this.marketTools.dismissSourceDraft(id, draft),
+      'market.unpinField': ({ id, path: field }) => this.marketTools.unpinField(id, field),
       'market.checkZipPublish': async ({ fileName, dataBase64 }) => {
         await this.publishDrafts.ready
         const stagedDir = await this.publishStaging.stageZipBuffer(

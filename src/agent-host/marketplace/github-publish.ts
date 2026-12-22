@@ -4,9 +4,11 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { PublishPlan } from '@shared/agent-host'
+import type { GithubAccess, SourceFollow } from '@shared/market-publish'
 import { HostError } from '../errors'
 import { githubItem, type GithubItem } from './github-fields'
 import {
+  latestRelease,
   releaseAt,
   repositoryInfo,
   type RepositoryInfo,
@@ -35,8 +37,20 @@ export interface GithubPublishDeps {
   staging: PublishStaging
   appVersion: string
   check(folder: string, github: GithubItem): Promise<PublishPlan>
+  /** What stands between the account and publishing a repository; without it, every one is a copy. */
+  access?(repository: string): Promise<GithubAccess>
   fetcher?: typeof fetch
 }
+
+interface PlanRequest {
+  url: string
+  subpath?: string
+  commit?: string
+  follow?: SourceFollow
+}
+
+/** What a staged item is published as, beside its files. */
+type Following = Pick<GithubItem, 'follow' | 'branch' | 'draft'>
 
 export class GithubPublish {
   /** The last repository with several items, kept on disk until one of them is picked. */
@@ -46,12 +60,29 @@ export class GithubPublish {
 
   /**
    * Checks the item at an address, or lists those of a repository with several. `subpath` picks
-   * one of them, and `commit` is the one they were listed at.
+   * one of them, and `commit` is the one they were listed at. Where the service can bring new
+   * versions, the latest release is read unless the address or `follow` says otherwise.
    */
-  async plan(request: { url: string; subpath?: string; commit?: string }): Promise<PublishPlan> {
-    const source = parseGithubInput(request.url)
-    if (!source) {
+  async plan(request: PlanRequest, draft: GithubItem['draft'] = null): Promise<PublishPlan> {
+    const parsed = parseGithubInput(request.url)
+    if (!parsed) {
       throw new HostError('invalid_params', 'Enter a valid GitHub repository URL or owner/repo.')
+    }
+    let source = parsed
+    let access: GithubAccess | null = null
+    if (request.subpath === undefined && this.deps.access) {
+      const found = await this.deps.access(`${parsed.owner}/${parsed.repo}`)
+      if (found.state !== 'unsupported' && found.state !== 'unknown') access = found
+      if (access && !parsed.ref && request.follow !== 'branch') {
+        const latest = await latestRelease(parsed, this.deps.fetcher).catch(() => null)
+        if (latest) source = { ...parsed, ref: latest.tag, tag: latest.tag }
+      }
+    }
+    const follow = request.follow ?? (access ? (source.tag ? 'release' : 'branch') : null)
+    const following: Following = {
+      follow,
+      branch: follow === 'branch' && !/^[0-9a-f]{40}$/.test(source.ref ?? '') ? source.ref : null,
+      draft,
     }
     const { gz, ...snapshot } = await this.snapshot(source, request.commit ?? null)
     const { tarball } = snapshot
@@ -67,14 +98,21 @@ export class GithubPublish {
         canonicalUrl: source.canonicalUrl,
         subpath,
         ...(source.tag ? { tag: source.tag } : {}),
+        ...(access ? { access } : {}),
+        ...(follow ? { follow } : {}),
       },
     })
     if (request.subpath !== undefined) {
       const subpath = request.subpath.replace(/^\/+|\/+$/g, '')
-      return { ...(await this.staged(source, snapshot, subpath, false)), ...from(subpath) }
+      const only =
+        source.path === '' &&
+        (await discoverPublishItems(tarball, source, this.deps.appVersion)).length === 1
+      const plan = await this.staged(source, snapshot, subpath, only, following)
+      return { ...plan, ...from(subpath) }
     }
     const items = await discoverPublishItems(tarball, source, this.deps.appVersion)
-    if (items.length > 1) {
+    // With something to choose about the listing, a single item waits in the list too.
+    if (items.length > 1 || (access && items.length === 1)) {
       if (gz && tarball.commit) await this.hold(keyOf(source, tarball.commit), gz, snapshot)
       return {
         ask: null,
@@ -93,7 +131,7 @@ export class GithubPublish {
     const subpath = items[0]?.subpath ?? source.path
     // A folder's address says nothing of what else the repository holds.
     const only = source.path === ''
-    return { ...(await this.staged(source, snapshot, subpath, only)), ...from(subpath) }
+    return { ...(await this.staged(source, snapshot, subpath, only, following)), ...from(subpath) }
   }
 
   /** The repository at `commit`, from the download it was listed from while that is kept. */
@@ -105,8 +143,13 @@ export class GithubPublish {
     if (commit && held?.key === keyOf(source, commit)) {
       const gz = await readFile(path.join(held.dir, ARCHIVE)).catch(() => null)
       if (gz) {
-        const { info, release } = held
-        return { tarball: await readTarball(gz, INSPECT_TAR_LIMITS), info, release, gz: null }
+        // The same commit may have been listed from the branch, or from another release.
+        const release =
+          held.release && held.release.tag === source.tag
+            ? held.release
+            : await this.release(source)
+        const tarball = await readTarball(gz, INSPECT_TAR_LIMITS)
+        return { tarball, info: held.info, release, gz: null }
       }
     }
     const url = archiveUrl(commit ? { ...source, ref: commit, tag: null } : source)
@@ -115,13 +158,18 @@ export class GithubPublish {
       downloadTarball(url, INSPECT_TAR_LIMITS, fetcher),
       // Both only fill what the files leave out, and GitHub limits how often it is asked.
       repositoryInfo(source, fetcher).catch(() => null),
-      source.tag ? releaseAt(source, source.tag, fetcher).catch(() => null) : null,
+      this.release(source),
     ])
     const tarball = await readTarball(gz, INSPECT_TAR_LIMITS)
     if (commit && tarball.commit !== commit) {
       throw new HostError('conflict', 'GitHub sent another commit than the one asked for.')
     }
     return { tarball, info, release, gz }
+  }
+
+  private async release(source: ParsedGithubInput): Promise<RepositoryRelease | null> {
+    if (!source.tag) return null
+    return releaseAt(source, source.tag, this.deps.fetcher).catch(() => null)
   }
 
   private async hold(key: string, gz: Buffer, { info, release }: Snapshot): Promise<void> {
@@ -137,6 +185,7 @@ export class GithubPublish {
     { tarball, info, release }: Snapshot,
     subpath: string,
     only: boolean,
+    following: Following,
   ): Promise<PublishPlan> {
     const { staging } = this.deps
     const { dir, target } = await this.stage(tarball, subpath)
@@ -149,6 +198,7 @@ export class GithubPublish {
         only,
         info,
         release,
+        ...following,
       })
       staging.keepGithub(dir, item)
       const plan = await this.deps.check(target, item)
