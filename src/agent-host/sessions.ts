@@ -52820,18 +52820,28 @@ export class SessionManager {
       this.dropBranchName(worktree.path)
       const finishLeftover = this.partlyRemovedWorktrees.has(key)
       if (settled) this.partlyRemovedWorktrees.add(key)
+      let wentOn = false
       try {
         result = await manager.remove(record.projectPath, worktree, {
           branch,
           expected,
           ...(settled ? { onlySettled: true as const } : {}),
           ...(settled && finishLeftover ? { finishLeftover: true as const } : {}),
+          ...(settled
+            ? {
+                stillWanted: () => {
+                  wentOn = !settled()
+                  return !wentOn
+                },
+              }
+            : {}),
         })
         this.partlyRemovedWorktrees.delete(key)
       } catch (error) {
         if (isHostError(error) && error.code === 'conflict' && !finishLeftover) {
           this.partlyRemovedWorktrees.delete(key)
         }
+        if (wentOn) throw new WorktreeWentOnError()
         throw error
       }
       this.settleRemovedWorktree(worktree, result)

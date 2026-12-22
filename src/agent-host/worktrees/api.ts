@@ -59,6 +59,8 @@ export interface RemoveWorktreeOptions {
   onlySettled?: true
   /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
+  /** Asked once the removal's turn has come, after its checks and right before it deletes. */
+  stillWanted?: () => boolean
 }
 
 /** Why a worktree still holds work that removing it could lose. */
