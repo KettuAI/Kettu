@@ -91,6 +91,7 @@ import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
 import { badgeInUse } from './row-badges'
+import { RowToolTooltip } from './row-tool-tooltip'
 import { hasSessionIndicator, rowStatus, type RowStatus } from './row-status'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
@@ -1254,36 +1255,37 @@ export const SessionRow = memo(function SessionRow({
             )}
             {/* The row's hover tools: More, which is the right-click menu, then Archive. */}
             <span className="ui-as-chat-row__tools">
-              <button
-                ref={moreButtonRef}
-                type="button"
-                tabIndex={-1}
-                aria-label={t('row.moreFor', { title })}
-                aria-haspopup="menu"
-                aria-expanded={moreOpen}
-                data-popup-open={moreOpen ? '' : undefined}
-                title={t('row.more')}
-                className="ui-as-chat-row__tool"
-                onPointerDown={() => {
-                  moreOpenOnDownRef.current = moreOpen
-                }}
-                onClick={() => {
-                  if (moreOpenOnDownRef.current) {
-                    moreOpenOnDownRef.current = false
-                    return
-                  }
-                  outputsPrefetch.cancel()
-                  cancelCardTimers()
-                  setCardOpen(false)
-                  setMoreOpen(true)
-                }}
-              >
-                {archivePending && !archiveTool ? (
-                  <RingSpinner aria-hidden />
-                ) : (
-                  <Glyph icon={MoreHorizontalIcon} size={15} />
-                )}
-              </button>
+              <RowToolTooltip label={t('row.more')}>
+                <button
+                  ref={moreButtonRef}
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('row.moreFor', { title })}
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  data-popup-open={moreOpen ? '' : undefined}
+                  className="ui-as-chat-row__tool"
+                  onPointerDown={() => {
+                    moreOpenOnDownRef.current = moreOpen
+                  }}
+                  onClick={() => {
+                    if (moreOpenOnDownRef.current) {
+                      moreOpenOnDownRef.current = false
+                      return
+                    }
+                    outputsPrefetch.cancel()
+                    cancelCardTimers()
+                    setCardOpen(false)
+                    setMoreOpen(true)
+                  }}
+                >
+                  {archivePending && !archiveTool ? (
+                    <RingSpinner aria-hidden />
+                  ) : (
+                    <Glyph icon={MoreHorizontalIcon} size={15} />
+                  )}
+                </button>
+              </RowToolTooltip>
               {moreMounted && (
                 <DropdownMenu
                   open={moreOpen}
@@ -1307,26 +1309,27 @@ export const SessionRow = memo(function SessionRow({
                 </DropdownMenu>
               )}
               {archiveTool && (
-                <button
-                  type="button"
-                  // One stop per row for the keyboard: archiving is also in the More menu.
-                  tabIndex={-1}
-                  aria-label={t('row.archive')}
-                  title={t('row.archive')}
-                  onClick={() => {
-                    outputsPrefetch.cancel()
-                    cancelCardTimers()
-                    setCardOpen(false)
-                    quickArchiveSession(summary)
-                  }}
-                  className="ui-as-chat-row__tool ui-as-chat-row__archive"
-                >
-                  {archivePending ? (
-                    <RingSpinner aria-hidden />
-                  ) : (
-                    <Glyph icon={Archive01Icon} size={14} />
-                  )}
-                </button>
+                <RowToolTooltip label={t('row.archive')}>
+                  <button
+                    type="button"
+                    // One stop per row for the keyboard: archiving is also in the More menu.
+                    tabIndex={-1}
+                    aria-label={t('row.archive')}
+                    onClick={() => {
+                      outputsPrefetch.cancel()
+                      cancelCardTimers()
+                      setCardOpen(false)
+                      quickArchiveSession(summary)
+                    }}
+                    className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                  >
+                    {archivePending ? (
+                      <RingSpinner aria-hidden />
+                    ) : (
+                      <Glyph icon={Archive01Icon} size={14} />
+                    )}
+                  </button>
+                </RowToolTooltip>
               )}
             </span>
           </>

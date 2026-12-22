@@ -53,6 +53,7 @@ import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
+import { RowToolTooltip } from './row-tool-tooltip'
 import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
 import { archiveTask } from '@renderer/features/tasks/actions'
 import {
@@ -521,19 +522,20 @@ export const TaskRow = memo(function TaskRow({
                   rename.menu.onOpenChangeComplete(open)
                 }}
               >
-                <DropdownMenuTrigger
-                  render={
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={t('sidebar:row.moreFor', { title: task.title })}
-                      title={t('sidebar:row.more')}
-                      className="ui-as-chat-row__tool"
-                    />
-                  }
-                >
-                  <Glyph icon={MoreHorizontalIcon} size={15} />
-                </DropdownMenuTrigger>
+                <RowToolTooltip label={t('sidebar:row.more')}>
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-label={t('sidebar:row.moreFor', { title: task.title })}
+                        className="ui-as-chat-row__tool"
+                      />
+                    }
+                  >
+                    <Glyph icon={MoreHorizontalIcon} size={15} />
+                  </DropdownMenuTrigger>
+                </RowToolTooltip>
                 {moreMounted && (
                   <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
                     {menuItems}
@@ -541,19 +543,20 @@ export const TaskRow = memo(function TaskRow({
                 )}
               </DropdownMenu>
               {archiveTool && (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={t('sidebar:row.archive')}
-                  title={t('sidebar:row.archive')}
-                  onClick={() => {
-                    setCardOpen(false)
-                    archiveTask(task)
-                  }}
-                  className="ui-as-chat-row__tool ui-as-chat-row__archive"
-                >
-                  <Glyph icon={Archive01Icon} size={14} />
-                </button>
+                <RowToolTooltip label={t('sidebar:row.archive')}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={t('sidebar:row.archive')}
+                    onClick={() => {
+                      setCardOpen(false)
+                      archiveTask(task)
+                    }}
+                    className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                  >
+                    <Glyph icon={Archive01Icon} size={14} />
+                  </button>
+                </RowToolTooltip>
               )}
             </span>
           </>
@@ -1049,19 +1052,20 @@ function NestedSessionRow({
               if (!open) setMoreMounted(false)
             }}
           >
-            <DropdownMenuTrigger
-              render={
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={t('row.moreFor', { title: label })}
-                  title={t('row.more')}
-                  className="ui-as-chat-row__tool"
-                />
-              }
-            >
-              <Glyph icon={MoreHorizontalIcon} size={15} />
-            </DropdownMenuTrigger>
+            <RowToolTooltip label={t('row.more')}>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={t('row.moreFor', { title: label })}
+                    className="ui-as-chat-row__tool"
+                  />
+                }
+              >
+                <Glyph icon={MoreHorizontalIcon} size={15} />
+              </DropdownMenuTrigger>
+            </RowToolTooltip>
             {moreMounted && (
               <DropdownMenuContent align="start" onKeyDown={onMenuKeyDown}>
                 {menuItems}

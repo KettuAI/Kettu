@@ -309,12 +309,22 @@ function BotStrongestState({ state }: { state: BotFoldState }) {
   return <SessionIndicator status={status} expiring={null} />
 }
 
+function useHostFoldEntries(hostId: string | null, away: boolean): readonly FoldEntry[] {
+  const bots = useHostBots(hostId, away)
+  return useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
+}
+
+/** A folded computer heading's Bots: 16 px avatars that open their Bot. */
+export function HostFoldAvatars({ hostId, away }: { hostId: string | null; away: boolean }) {
+  const entries = useHostFoldEntries(hostId, away)
+  return <BotFoldAvatars entries={entries} size={16} max={HOST_FOLD_MAX} interactive />
+}
+
 /**
- * What a folded computer heading shows of its Bots: 16 px avatars that open their Bot, then one
- * state for the whole computer, its sessions' `indicator` or its Bots' strongest, whichever is
- * stronger.
+ * One state for a whole folded computer: its sessions' `indicator` or its Bots' strongest,
+ * whichever is stronger.
  */
-export function HostFoldBots({
+export function HostFoldState({
   hostId,
   away,
   indicator = null,
@@ -327,19 +337,11 @@ export function HostFoldBots({
   /** Where `indicator` stands by `foldStateRank`. */
   indicatorRank?: number
 }) {
-  const bots = useHostBots(hostId, away)
-  const entries = useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
+  const entries = useHostFoldEntries(hostId, away)
   const states = useBotFoldStates(entries)
   const strongest = BOT_FOLD_ORDER.find((state) => states.includes(state)) ?? null
-  if (entries.length === 0) return <>{indicator}</>
-  return (
-    <>
-      <BotFoldAvatars entries={entries} size={16} max={HOST_FOLD_MAX} interactive />
-      {strongest && foldStateRank(strongest) < indicatorRank ? (
-        <BotStrongestState state={strongest} />
-      ) : (
-        indicator
-      )}
-    </>
-  )
+  if (strongest && foldStateRank(strongest) < indicatorRank) {
+    return <BotStrongestState state={strongest} />
+  }
+  return <>{indicator}</>
 }
