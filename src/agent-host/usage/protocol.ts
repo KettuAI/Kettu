@@ -17,6 +17,8 @@ export interface ScanRequest {
   excludePaths?: Partial<Record<AgentId, readonly string[]>>
   /** Log folders of the harness that shares an agent's log format (Pi and Oh My Pi). */
   peerPaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Every log folder of the harnesses that share a log format, which decide who owns a file. */
+  peerFolders?: { pi: readonly string[]; omp: readonly string[] }
   /** Agents whose saved file cursors should be ignored on this scan (e.g. after ownership transfer). */
   ignoreCursors?: readonly AgentId[]
   home: string

@@ -330,6 +330,10 @@ export function createPiReader(agentId: AgentId = AGENT_ID): LogReader {
 
     forAgent: (id) => createPiReader(id),
 
+    async rowKeys(file, signal) {
+      return (await readLog(file, null, signal, agentId)).rows.map((row) => row.key)
+    },
+
     async scan(context) {
       const primary = await piSessionsDir(context.env, context.home, context.platform)
       const roots = [primary]
