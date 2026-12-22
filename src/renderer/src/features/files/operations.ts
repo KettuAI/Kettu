@@ -323,7 +323,12 @@ export async function deleteEntries(
   return 'done'
 }
 
-export { openFileInDefaultApp, showFileInManager, type LocalFileAccessScope } from './shell-open'
+export {
+  locateOutsideFile,
+  openFileInDefaultApp,
+  showFileInManager,
+  type LocalFileAccessScope,
+} from './shell-open'
 
 /** Copies formatted path text to the clipboard and tells once copied. */
 export function copyFilePathText(text: string, count = 1): void {

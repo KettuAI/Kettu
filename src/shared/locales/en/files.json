@@ -193,7 +193,8 @@
     }
   },
   "link": {
-    "open": "Open {{target}}"
+    "open": "Open {{target}}",
+    "outside": "Outside the project"
   },
   "hoverPreview": {
     "openInFiles": "Open in Files",
