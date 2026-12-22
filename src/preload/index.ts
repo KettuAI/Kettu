@@ -810,6 +810,7 @@ const api: KettuApi = {
     restartWhenIdle: () => invoke('update:restart-when-idle'),
     cancelRestartWhenIdle: () => invoke('update:cancel-restart-when-idle'),
     dismiss: () => invoke('update:dismiss'),
+    skip: (version) => invoke('update:skip', version),
     releaseNotes: (version, options) => invoke('update:release-notes', version, options),
     releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
     releaseNotesHighlight: (version, options) =>

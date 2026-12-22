@@ -9,7 +9,7 @@ import {
 } from './browser-extension-updates'
 import { FLEET_UPDATE_ROW, fleetHarnessRowId } from './fleet-harness-updates'
 import type { AgentId, HarnessId } from './thread'
-import type { UpdateStatus } from './updates'
+import { isUpdateSilenced, type UpdateStatus } from './updates'
 
 export type LocalAgentTaskErrors = Partial<
   Record<AgentId, { kind: AgentTask['kind']; message: string }>
@@ -27,7 +27,7 @@ export interface CollectLocalPendingUpdatesInput {
 
 /** Snapshot of actionable local updates used to pick a Settings fallback when no list card is mounted. */
 export interface LocalPendingUpdates {
-  /** Actionable Kettu update (available/ready/downloading/moving) not dismissed for its version. */
+  /** Actionable Kettu update (available/ready/downloading/moving) neither dismissed nor skipped. */
   activeAppUpdate: boolean
   /** Any actionable Kettu update, even if previously dismissed in the sidebar. */
   hasAppUpdate: boolean
@@ -53,7 +53,7 @@ function isActionableAppState(status: UpdateStatus | null): {
   if (state.kind === 'downloading' || state.kind === 'available' || state.kind === 'ready') {
     return {
       actionable: true,
-      active: status.dismissed !== state.version,
+      active: !isUpdateSilenced(status, state.version),
     }
   }
   return { actionable: false, active: false }

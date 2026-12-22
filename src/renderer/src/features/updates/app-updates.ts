@@ -1,4 +1,4 @@
-import type { UpdateStatus } from '@shared/updates'
+import { isUpdateSilenced, isUpdateSkipped, type UpdateStatus } from '@shared/updates'
 import { i18n } from '@renderer/lib/i18n'
 
 /** The app's update notice, shown only when there is something to do. */
@@ -33,8 +33,8 @@ export function appUpdateNotice(
   // A newer release replacing a ready update keeps its notice up as the download.
   if (
     state.kind === 'downloading' &&
-    (state.manual || state.replaces) &&
-    status.dismissed !== state.version
+    (state.manual || (state.replaces && !isUpdateSkipped(status, state.replaces))) &&
+    !isUpdateSilenced(status, state.version)
   )
     return {
       kind: 'downloading',
@@ -42,7 +42,7 @@ export function appUpdateNotice(
       percent: state.percent,
       ...(beta ? { beta: true } : {}),
     }
-  if (state.kind === 'ready' && status.dismissed !== state.version)
+  if (state.kind === 'ready' && !isUpdateSilenced(status, state.version))
     return {
       kind: 'ready',
       version: state.version,
@@ -51,7 +51,7 @@ export function appUpdateNotice(
         : null,
       ...(beta ? { beta: true } : {}),
     }
-  if (state.kind === 'available' && status.dismissed !== state.version) {
+  if (state.kind === 'available' && !isUpdateSilenced(status, state.version)) {
     return state.mode === 'install'
       ? {
           kind: 'available',
