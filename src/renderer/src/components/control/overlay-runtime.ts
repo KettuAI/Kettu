@@ -214,7 +214,7 @@ function applyOverlayThemes(state: ThemesState): void {
   if (key === shownThemeKey) return
   shownThemeKey = key
   shownTheme = next
-  applyThemeStyle(state.chosen, next)
+  applyThemeStyle(state.chosen, next, state.installed.find(({ id }) => id === state.chosen)?.hasCss)
 }
 
 /**
