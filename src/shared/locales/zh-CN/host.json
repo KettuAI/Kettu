@@ -2664,6 +2664,7 @@
     "helperNotTrusted": "当前版本的 Kettu 没有内置可信的迁移脚本（kettu-migrate.mjs）校验值，因此不会下载或运行它。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。",
     "helperAddressNotHttps": "迁移脚本只能从 https 地址下载。请检查 KETTU_MIGRATE_BASE_URL。",
     "packageGone": "Kettu 已无法读取所选的包。请重新选择文件或文件夹，再导入。",
+    "severalBots": "这个包里不止一个 Bot，分别在这些文件夹中：{{folders}}。请逐个文件夹导入。",
     "isolatedHistoryMissing": "无法从 {{path}} 读取历史记录，Kettu 中没有智能体使用这个目录。请先把该目录添加为智能体，再重新迁移。",
     "folderMissing": "它的文件夹已不存在：{{path}}",
     "noAgent": "Kettu 中没有启用的智能体。请先启用一个，再重新导入。",

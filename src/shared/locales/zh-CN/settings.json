@@ -6403,8 +6403,9 @@
       "emptyDescription": "所选目录中没有检测到项目、历史会话、Bot 或仓库初始化脚本。",
       "willMigrateHeading": "将迁移（开关决定要带来的内容）",
       "autoDeduplicated": "已自动去重",
-      "projectsCount": "{{count}} 个项目",
+      "projectsCount_other": "{{count}} 个项目",
       "projectsAlreadyAdded": "（{{count}} 个已在侧边栏，将跳过）",
+      "projectsRepeated_other": "（{{count}} 个重复，将跳过）",
       "projectsDescWithWorktrees": "{{names}}（自动识别并保留 {{worktrees}} 个外部 worktree）",
       "projectsToggleLabel": "迁移项目",
       "sessionsCount": "{{count}} 条历史会话",
@@ -6442,6 +6443,7 @@
       "receiptCount": "{{count}} 个",
       "receiptNotImported": "{{count}} 个未导入",
       "receiptExisting": "{{count}} 个已在 Kettu 中",
+      "receiptRepeated_other": "{{count}} 个在这次迁移中重复",
       "skipReasons": {
         "credential": "包含或指向登录凭据，未导入。",
         "secret": "可能含有密码或密钥，未导入。",
