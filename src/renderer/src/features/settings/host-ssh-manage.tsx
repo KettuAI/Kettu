@@ -54,6 +54,7 @@ import { MachineList, SshAddressFields } from './host-add-ssh'
 import { openFleetUpdatesSettings } from './host-sections'
 import { useHostWork } from './host-work'
 import { Notice, RowFrame, RowText } from './rows'
+import { UninstallWork } from './uninstall-work'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -152,18 +153,6 @@ function failureText(
 
 const outputOf = (failed: Failed): string[] | null =>
   failed.detail && WITH_OUTPUT.has(failed.reason) ? failed.detail.split('\n') : null
-
-export function WorkList({ items }: { items: string[] }) {
-  return (
-    <ul className="flex flex-col gap-1 rounded-code bg-subtle px-3 py-2.5 text-ui text-primary">
-      {items.map((item, i) => (
-        <li key={i} className="truncate" title={item}>
-          {item}
-        </li>
-      ))}
-    </ul>
-  )
-}
 
 /**
  * The Connection group's Kettu row: status-only version display with a light link to
@@ -601,7 +590,7 @@ export function RemoveSshHost({
   const [busy, setBusy] = useState<'remove' | 'uninstall' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [failed, setFailed] = useState<Failed | null>(null)
-  const work = useHostWork(host, open && uninstall)
+  const work = useHostWork(host.id, open && uninstall)
   const name = hostDisplayName(host)
   const reset = (): void => {
     setUninstall(false)
@@ -710,27 +699,7 @@ export function RemoveSshHost({
               />
             )}
           </DialogOptionGroup>
-          {uninstall &&
-            work &&
-            work.turns.length + work.terminals.length + work.backgroundProcesses.length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <p className="text-xs text-secondary">
-                  {work.terminals.length === 0 && work.backgroundProcesses.length === 0
-                    ? work.turns.length === 1
-                      ? t('hosts.page.uninstall.turnsSingle', { name })
-                      : t('hosts.page.uninstall.turns', { name, count: work.turns.length })
-                    : t('hosts.page.uninstall.activeWork', { name })}
-                </p>
-                <WorkList items={[...work.turns, ...work.terminals, ...work.backgroundProcesses]} />
-                {(work.backgroundProcesses.length > 0 || work.systemdCgroupKill) && (
-                  <DialogNote tone="warn">
-                    {work.systemdCgroupKill
-                      ? t('hosts.page.kettu.confirmCgroupWarning')
-                      : t('hosts.page.kettu.confirmBackgroundWarning')}
-                  </DialogNote>
-                )}
-              </div>
-            )}
+          {uninstall && <UninstallWork check={work} name={name} disabled={busy !== null} />}
           {failed && (
             <div className="flex flex-col gap-1.5">
               <DialogNote tone="danger">
@@ -767,7 +736,7 @@ export function RemoveSshHost({
             </AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={busy !== null}
+              disabled={busy !== null || (uninstall && work.state === 'checking')}
               onClick={() => void (uninstall ? uninstallThere() : removeHere())}
             >
               {busy === 'uninstall'

@@ -1,14 +1,17 @@
-// Shared active-work query for SSH and WSL host updates/uninstalls.
+// Names what uninstalling Kettu on an SSH or WSL host would stop.
 
 import { useEffect, useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { BusyTerminal } from '@shared/host-control'
-import type { RunningWork } from '@shared/ipc'
-import type { HostStatus } from '@shared/remote/hosts'
-import { hostAt, terminalsAt } from '@renderer/lib/host'
+import {
+  checkRunningWork,
+  readRunningWork,
+  type HostRunningWork,
+} from '@renderer/stores/host-running-work'
+import { useHostsStore } from '@renderer/stores/hosts'
 
-/** What restarting or uninstalling Kettu on a host would stop. */
+/** What uninstalling Kettu on a host would stop. */
 export interface HostWork {
   turns: string[]
   terminals: string[]
@@ -47,75 +50,48 @@ function formatBusyTerminalLabel(
     : t('hosts.page.ssh.terminalGlobal', { command: terminal.title })
 }
 
-/**
- * Queries `updates.runningWork` on a remote host for active turns, foreground terminals, and
- * background processes, falling back to `sessions.list` + `terminals.list` on older hosts.
- */
+/** Names what runs on a host, or null when that could not be checked, even after trying again. */
 export async function readHostWork(
   t: TFunction<['settings', 'common']>,
   id: string,
-): Promise<HostWork> {
-  try {
-    const running = (await window.kettu.hosts.request(
-      id,
-      'updates.runningWork',
-      undefined,
-    )) as RunningWork
-    if (running && Array.isArray(running.sessions) && Array.isArray(running.terminals)) {
-      const foreground = running.terminals.filter((terminal) => !terminal.background)
-      const background = running.terminals.filter((terminal) => terminal.background)
-      return {
-        turns: running.sessions.map((session) => session.title ?? t('common:untitledSession')),
-        terminals: foreground.map((terminal) => formatBusyTerminalLabel(t, terminal)),
-        backgroundProcesses: background.map((terminal) => formatBusyTerminalLabel(t, terminal)),
-        systemdCgroupKill: running.systemdCgroupKill === true,
-      }
-    }
-  } catch {
-    // Older remote host without updates.runningWork; fall back to sessions + terminals list.
-  }
-  const [sessions, terminals] = await Promise.all([
-    hostAt(id, 'sessions.list', {}).catch(() => []),
-    terminalsAt(id, 'terminals.list', {}).catch(() => []),
-  ])
+): Promise<HostWork | null> {
+  const work = await checkRunningWork(async (): Promise<HostRunningWork> => {
+    // Looked up for each try, since the connection may be back by then.
+    const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === id)
+    return host ? readRunningWork(host) : { ok: false }
+  })
+  if (!work.ok) return null
+  const label = (terminal: BusyTerminal): string => formatBusyTerminalLabel(t, terminal)
   return {
-    turns: sessions
-      .filter(
-        (session) =>
-          session.origin !== 'subagent' &&
-          session.archivedAt === null &&
-          (session.status === 'running' || session.status === 'awaiting_permission'),
-      )
-      .map((session) => session.title ?? t('common:untitledSession')),
-    terminals: terminals
-      .filter((terminal) => terminal.busy && terminal.exitCode === null)
-      .map((terminal) =>
-        t('hosts.page.ssh.terminal', {
-          command: terminal.title,
-          project: terminal.projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? '/',
-        }),
-      ),
-    backgroundProcesses: [],
-    systemdCgroupKill: false,
+    turns: work.sessions.map((session) => session.title ?? t('common:untitledSession')),
+    terminals: work.terminals.filter((terminal) => !terminal.background).map(label),
+    backgroundProcesses: work.terminals.filter((terminal) => terminal.background).map(label),
+    systemdCgroupKill: work.systemdCgroupKill,
   }
 }
 
-/** What runs on `host`, read while `asking` holds and the host is online; null while loading. */
-export function useHostWork(host: HostStatus, asking: boolean): HostWork | null {
+export type HostWorkCheck =
+  | { state: 'checking' }
+  | { state: 'failed'; retry: () => void }
+  | { state: 'known'; work: HostWork }
+
+/** What runs on the host, checked once each time `asking` starts to hold and on a retry. */
+export function useHostWork(hostId: string, asking: boolean): HostWorkCheck {
   const { t } = useTranslation(['settings', 'common'])
-  const online = host.connection.state === 'online'
-  const [work, setWork] = useState<{ id: string; work: HostWork } | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const [read, setRead] = useState<{ work: HostWork | null } | null>(null)
   useEffect(() => {
-    if (!asking || !online) return
+    if (!asking) return
     let live = true
-    void readHostWork(t, host.id).then((read) => {
-      if (live) setWork({ id: host.id, work: read })
+    void readHostWork(t, hostId).then((work) => {
+      if (live) setRead({ work })
     })
     return () => {
       live = false
+      setRead(null)
     }
-  }, [asking, online, host.id, t])
-  if (!online)
-    return { turns: [], terminals: [], backgroundProcesses: [], systemdCgroupKill: false }
-  return asking && work?.id === host.id ? work.work : null
+  }, [asking, attempt, hostId, t])
+  if (!read) return { state: 'checking' }
+  if (!read.work) return { state: 'failed', retry: () => setAttempt((n) => n + 1) }
+  return { state: 'known', work: read.work }
 }
