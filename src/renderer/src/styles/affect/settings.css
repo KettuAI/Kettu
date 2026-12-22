@@ -708,13 +708,13 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
   color: var(--muted);
 }
 :is(.kettu-settings, .kettu-sd) .k-mark > :is(svg, img) {
-  max-width: 24px;
-  max-height: 24px;
+  max-width: calc(24px * var(--ui-scale));
+  max-height: calc(24px * var(--ui-scale));
 }
 :is(.kettu-settings, .kettu-sd) .k-thing .ui-sg-label b {
   font-weight: var(--weight-medium);

@@ -61,6 +61,7 @@ function cornerInsetEnvKey(bar: Element): string {
   const sidebarStyle = bar.closest('.ui-as-app')?.getAttribute('data-sidebar-style') ?? ''
   return [
     root.style.getPropertyValue('--zoom'),
+    root.style.getPropertyValue('--ui-px'),
     root.hasAttribute('data-installed-theme') ? '1' : '0',
     root.getAttribute('data-theme') ?? '',
     root.getAttribute('data-platform') ?? '',

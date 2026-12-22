@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
+import { barTipOffset } from '@renderer/lib/ui-scale'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 
 /** One-click lock button in the sidebar footer when browser password lock is enabled on Web. */
@@ -36,7 +37,7 @@ export function LockButton({
         >
           <Icon icon={SquareLock02Icon} size={20} stroke={1.65} />
         </TooltipTrigger>
-        <TooltipContent side="right" sideOffset={8}>
+        <TooltipContent side="right" sideOffset={barTipOffset}>
           <span>{t('account.lockWeb')}</span>
           <span className="opacity-60">{shortcut}</span>
         </TooltipContent>
