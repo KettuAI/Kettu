@@ -6838,6 +6838,7 @@ export class AgentHost {
     this.settingsCall({
       kind: 'change',
       patch: { marketplace: { skillsEdit: { put: [skill] } } },
+      copies: true,
     })
 
   /**
@@ -8162,7 +8163,9 @@ export class AgentHost {
     this.hub.broadcast({ type: 'market.skillTerminalChanged' })
     const now = this.settings.marketplace.skills
     const of = (skills: typeof now, agentId: AgentId): string =>
-      JSON.stringify(skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name]))
+      JSON.stringify(
+        skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name, s.copy]),
+      )
     this.sessions.libraryChanged((agentId) => of(before, agentId) !== of(now, agentId))
     await this.agents.openCodeSkillsChanged()
   }
@@ -10993,6 +10996,10 @@ export class AgentHost {
       'market.addSkill': ({ source }) => this.marketSkills.add(source, this.saveSkill),
       'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
       'market.reloadSkill': ({ id }) => this.marketSkills.reloadSkill(id, this.saveSkill),
+      'market.localSkillSources': ({ ids }) => this.marketSkills.localSources(ids),
+      'market.syncLocalSkills': async ({ items }) => ({
+        results: await this.marketSkills.syncLocalSkills(items, this.saveSkill),
+      }),
       'market.previewLocalSkill': ({ path: folder }) => this.marketSkills.previewLocalSkill(folder),
       'market.importExternalSkill': (params) =>
         this.marketSkills.importExternalSkill(params, this.saveSkill),

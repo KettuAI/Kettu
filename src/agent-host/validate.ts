@@ -415,6 +415,8 @@ import {
 } from './providers/agent-validate'
 
 const ID_CHARS = 256
+/** As many skills as the settings keep. */
+const MAX_SKILL_ITEMS = 500
 const ACP_ID_CHARS = 1_024
 
 function harnessIdField(o: Record<string, unknown>, key: string): HarnessId {
@@ -4068,6 +4070,34 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'market.reloadSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.localSkillSources': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      if (o.ids === undefined) return {}
+      if (!Array.isArray(o.ids) || o.ids.length > MAX_SKILL_ITEMS) {
+        throw invalidParams(`ids must be a list of at most ${MAX_SKILL_ITEMS} skill ids`)
+      }
+      return { ids: o.ids.map((id) => string({ id }, 'id', ID_CHARS)) }
+    },
+    'market.syncLocalSkills': (params) => {
+      const { items } = fields(params)
+      if (!Array.isArray(items) || items.length === 0 || items.length > MAX_SKILL_ITEMS) {
+        throw invalidParams(`items must be a list of 1 to ${MAX_SKILL_ITEMS} skills`)
+      }
+      const seen = new Set<string>()
+      return {
+        items: items.map((raw: unknown) => {
+          const o = fields(raw)
+          const id = string(o, 'id', ID_CHARS)
+          if (seen.has(id)) throw invalidParams('items must name each skill once')
+          seen.add(id)
+          const confirmed = optionalString(o, 'confirmed', 64)
+          if (confirmed !== undefined && !/^[0-9a-f]{64}$/.test(confirmed)) {
+            throw invalidParams('confirmed must be a digest')
+          }
+          return { id, ...(confirmed !== undefined ? { confirmed } : {}) }
+        }),
+      }
+    },
     'market.previewLocalSkill': (params) => ({
       path: absolutePath(fields(params), 'path', platform),
     }),

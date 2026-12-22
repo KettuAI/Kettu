@@ -2293,6 +2293,8 @@
     "copyGone": "The unpacked copy of this .zip is gone. Choose the .zip again.",
     "notFolder": "{{folder}} is not a folder",
     "folderNoSkillFile": "{{folder}} has no {{file}}",
+    "sourceMissing": "The folder this skill was added from can’t be found: {{folder}}",
+    "sourceMoving": "The files in {{folder}} changed while they were being checked. Sync again once they are saved.",
     "folderChildSkills_one": "{{folder}} has no {{file}}, but contains 1 skill subfolder; choose a subfolder containing {{file}}",
     "folderChildSkills_other": "{{folder}} has no {{file}}, but contains {{count}} skill subfolders; choose a subfolder containing {{file}}",
     "noFile": "The skill has no {{file}}",

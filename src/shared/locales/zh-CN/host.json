@@ -2277,6 +2277,8 @@
     "copyGone": "这个 .zip 解开的那一份已经删掉了，请重新选择这个 .zip。",
     "notFolder": "{{folder}} 不是文件夹",
     "folderNoSkillFile": "{{folder}} 里没有 {{file}}",
+    "sourceMissing": "找不到添加这个技能时用的文件夹：{{folder}}",
+    "sourceMoving": "检查期间 {{folder}} 里的文件又变了。等文件保存好后再同步。",
     "folderChildSkills_other": "{{folder}} 里没有 {{file}}，但包含 {{count}} 个技能子目录，请选择包含 {{file}} 的具体子目录",
     "noFile": "这个技能没有 {{file}}",
     "outside": "技能引用了它自己文件夹之外的文件：{{path}}",

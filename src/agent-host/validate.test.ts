@@ -655,6 +655,21 @@ describe('createValidators', () => {
     rejects(() => detect({ url, headers: many }))
   })
 
+  it('checks which local skills are compared and synced', () => {
+    const digest = 'a'.repeat(64)
+    expect(posix['market.localSkillSources'](undefined)).toEqual({})
+    expect(posix['market.localSkillSources']({ ids: ['local:a'] })).toEqual({ ids: ['local:a'] })
+    rejects(() => posix['market.localSkillSources']({ ids: 'local:a' }))
+    rejects(() => posix['market.localSkillSources']({ ids: [1] }))
+    const items = [{ id: 'local:a' }, { id: 'local:b', confirmed: digest }]
+    const sync = posix['market.syncLocalSkills']
+    expect(sync({ items: items.map((item) => ({ ...item, path: '/etc' })) })).toEqual({ items })
+    rejects(() => sync({ items: [] }))
+    rejects(() => sync({ items: [{ id: 'local:a' }, { id: 'local:a' }] }))
+    rejects(() => sync({ items: [{ id: 'local:a', confirmed: 'yes' }] }))
+    rejects(() => sync({ items: Array.from({ length: 501 }, (_, n) => ({ id: `local:${n}` })) }))
+  })
+
   it("checks the Marketplace's catalog refresh and search query", () => {
     expect(posix['market.catalog'](undefined)).toEqual({})
     expect(posix['market.catalog']({})).toEqual({})

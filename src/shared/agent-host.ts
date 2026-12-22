@@ -323,6 +323,9 @@ import type {
   MarketConnections,
   MarketKeyState,
   MarketSearch,
+  LocalSkillSourcesResult,
+  LocalSkillSyncItem,
+  LocalSkillSyncResult,
   MarketSkill,
   MarketSkillRepository,
   MarketSkills,
@@ -2610,6 +2613,13 @@ export interface HostContract {
   }
   // 从原始本地目录或托管目录重新读取 SKILL.md 元数据并写回更新。
   'market.reloadSkill': { params: { id: string }; result: MarketSkill }
+  // Compares skills added from local folders with those folders, all of them without `ids`.
+  'market.localSkillSources': { params: { ids?: string[] }; result: LocalSkillSourcesResult }
+  // Brings skills in line with their local folders, each on its own; one result per item.
+  'market.syncLocalSkills': {
+    params: { items: LocalSkillSyncItem[] }
+    result: { results: LocalSkillSyncResult[] }
+  }
   // 预检本地技能文件夹（解析 SKILL.md、文件清单与同名冲突），不落盘。
   'market.previewLocalSkill': { params: { path: string }; result: LocalSkillPreview }
   // 从外部 Agent 目录一键导入技能到 Kettu 托管库，支持同名冲突检查、覆盖或重命名。
@@ -5355,6 +5365,8 @@ export const HOST_METHODS = [
   'market.addSkill',
   'market.skillFiles',
   'market.reloadSkill',
+  'market.localSkillSources',
+  'market.syncLocalSkills',
   'market.previewLocalSkill',
   'market.importExternalSkill',
   'market.checkSkillUpdates',
