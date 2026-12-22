@@ -110,6 +110,7 @@ import {
   usePromptStash,
 } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
+import { dropUngrantedDraftMentions } from '@renderer/features/session/composer/session-mentions'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
@@ -2413,6 +2414,12 @@ export function BotEmptyComposer({
 
   const submitFirstPrompt = async () => {
     if (!canSend || sendingRef.current) return
+    const left = dropUngrantedDraftMentions(
+      draft,
+      editor.current?.text() ?? box.source.text,
+      bot.id,
+    )
+    if (left !== null) box.update(left)
     const taken = box.take()
     const { text, content } = buildBotFirstPromptContent(taken)
     if (content.length === 0) return

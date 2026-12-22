@@ -18,7 +18,7 @@ import { draftBrowserAnnotations } from '../composer/browser-annotations'
 import { draftQuotes } from '../composer/draft-quotes'
 import { draftModelMentions } from '../composer/model-mentions'
 import { draftMentions } from '../composer/plugin-mentions'
-import { draftSessionMentions } from '../composer/session-mentions'
+import { draftSessionMentions, dropUngrantedDraftMentions } from '../composer/session-mentions'
 import { readDraft } from '../composer/drafts'
 import {
   clearNewSessionDraft,
@@ -34,6 +34,8 @@ export interface StartNewSessionBotChatParams {
   attachments?: readonly DraftAttachment[]
   artifacts?: readonly AttachedArtifact[]
   displaced?: DisplacedTargetDraft | null
+  /** Told the text left when references the Bot is not granted were removed from the draft. */
+  onMentionsRemoved?: (text: string) => void
   /** Optional callback invoked right after the draft moves out of New session. */
   onDraftMoved?: () => void
 }
@@ -55,22 +57,31 @@ export interface StartNewSessionBotChatResult {
 export async function startNewSessionBotChat(
   params: StartNewSessionBotChatParams,
 ): Promise<StartNewSessionBotChatResult | null> {
-  const { botId, draftKey, paneId, displaced = null, onDraftMoved } = params
-  const liveText = params.liveText !== undefined ? params.liveText : readDraft(draftKey)
+  const { botId, draftKey, paneId, displaced = null, onMentionsRemoved, onDraftMoved } = params
+  let liveText = params.liveText !== undefined ? params.liveText : readDraft(draftKey)
   const attachments = [
     ...(params.attachments ?? useAttachmentsStore.getState().byDraft[draftKey] ?? []),
   ]
   const artifacts = params.artifacts ?? draftArtifactAttachments(draftKey)
-  const payload = buildBotFirstPromptContent({
-    prompt: liveText,
-    held: attachments,
-    mentions: draftMentions(draftKey),
-    quotes: draftQuotes(draftKey),
-    sessionMentions: draftSessionMentions(draftKey),
-    modelMentions: draftModelMentions(draftKey),
-    artifacts,
-    browserAnnotations: draftBrowserAnnotations(draftKey),
-  })
+  // The Bot's grants may have changed since the draft moved to it.
+  const checkedPayload = () => {
+    const left = dropUngrantedDraftMentions(draftKey, liveText, botId)
+    if (left !== null) {
+      liveText = left
+      onMentionsRemoved?.(left)
+    }
+    return buildBotFirstPromptContent({
+      prompt: liveText,
+      held: attachments,
+      mentions: draftMentions(draftKey),
+      quotes: draftQuotes(draftKey),
+      sessionMentions: draftSessionMentions(draftKey),
+      modelMentions: draftModelMentions(draftKey),
+      artifacts,
+      browserAnnotations: draftBrowserAnnotations(draftKey),
+    })
+  }
+  let payload = checkedPayload()
   if (payload.content.length === 0) return null
 
   const botsState = useBotsStore.getState()
@@ -78,6 +89,8 @@ export async function startNewSessionBotChat(
 
   // Step 1: create (or reuse empty) Bot chat on the Bot's home host.
   const chatId = await botsState.newChat(botId)
+  payload = checkedPayload()
+  if (payload.content.length === 0) return null
 
   const afterNewChat = useBotsStore.getState().byId[botId]
   const createdChat = afterNewChat
@@ -97,6 +110,7 @@ export async function startNewSessionBotChat(
     fromHostId: hostId,
     toDraftKey: botChatDraftKey,
     toHostId: hostId,
+    toBotId: botId,
     liveText,
     displaced,
   })

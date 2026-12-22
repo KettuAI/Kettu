@@ -213,7 +213,7 @@ import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { draftModelMentions } from './composer/model-mentions'
-import { draftSessionMentions } from './composer/session-mentions'
+import { draftSessionMentions, toastRemovedMentions } from './composer/session-mentions'
 import { PromptStashTray } from './composer/prompt-stash-tray'
 import { PromptStashTrigger } from './composer/prompt-stash-trigger'
 import { usePromptStash } from './composer/use-prompt-stash'
@@ -1403,6 +1403,7 @@ function DraftComposer({
           attachments,
           artifacts,
           displaced,
+          onMentionsRemoved: (text) => box.update(text),
           onDraftMoved: () => {
             displacedRef.current = null
             editor.current?.setText('')
@@ -1821,6 +1822,7 @@ function DraftComposer({
         fromHostId: hostId,
         toDraftKey: nextTarget.draftKey,
         toHostId: nextTarget.hostId,
+        toBotId: change.botId ?? null,
         liveText: editor.current?.text() ?? box.source.text,
         displaced: displacedRef.current,
       })
@@ -1866,6 +1868,9 @@ function DraftComposer({
         }
       } else if (skippedLine) {
         toast(skippedLine, undefined, { tone: 'warning' })
+      }
+      if (result.withheldMentions && change.botId) {
+        toastRemovedMentions(result.withheldMentions, change.botId)
       }
     }
     requestAnimationFrame(() => editor.current?.focus())

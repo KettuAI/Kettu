@@ -12,11 +12,13 @@ import {
   rebaseSessionMentions,
   referencedSessionMentions,
   restoreSessionMentionTokens,
+  restoreWithheldSessionMentions,
   serializeSessionMentionsPrompt,
   sessionMentionToken,
   splitSessionMentionsPrompt,
   toClientHostId,
   toComposerHostId,
+  withholdSessionMentions,
   type BotSessionMentionCandidate,
   type SessionMentionRef,
 } from './bot-session-mentions'
@@ -779,5 +781,51 @@ describe('filterMentionableSessions (regular chats)', () => {
         botHomeHostId: null,
       }),
     ).toBeNull()
+  })
+})
+
+describe('withheld session references', () => {
+  const ref = (id: string): SessionMentionRef => ({
+    kind: 'session',
+    id,
+    sessionId: `sess_${id}`,
+    hostId: null,
+    projectPath: '/Users/dev/kettu',
+    projectName: 'kettu',
+    title: `Title ${id}`,
+  })
+  const refs = [ref('a'), ref('b')]
+  const text = 'Compare [[session:a]] with [[session:b]] today'
+  const withholdB = () => withholdSessionMentions(text, refs, (item) => item.id === 'b')
+
+  it('removes only the withheld tokens and puts them back exactly', () => {
+    const out = withholdB()
+    expect(out.text).toBe('Compare [[session:a]] with  today')
+    expect(out.refs).toEqual([refs[0]])
+    expect(restoreWithheldSessionMentions(out.text, out.refs, out.withheld!)).toEqual({
+      text,
+      refs,
+    })
+    expect(withholdSessionMentions(text, refs, () => false)).toEqual({ text, refs, withheld: null })
+  })
+
+  it('keeps edits made around the withheld places', () => {
+    const { refs: kept, withheld } = withholdB()
+    const restore = (edited: string) => restoreWithheldSessionMentions(edited, kept, withheld!).text
+    expect(restore('Please compare [[session:a]] with  today')).toBe(
+      'Please compare [[session:a]] with [[session:b]] today',
+    )
+    expect(restore('Compare [[session:a]] with  today and tomorrow')).toBe(
+      'Compare [[session:a]] with [[session:b]] today and tomorrow',
+    )
+    expect(restore('')).toBe('')
+  })
+
+  it('restores a draft that held nothing but references', () => {
+    const out = withholdSessionMentions('[[session:a]] [[session:b]]', refs, () => true)
+    expect(out.text).toBe(' ')
+    expect(restoreWithheldSessionMentions('', [], out.withheld!).text).toBe(
+      '[[session:a]][[session:b]]',
+    )
   })
 })
