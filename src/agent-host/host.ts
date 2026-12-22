@@ -5910,6 +5910,10 @@ export class AgentHost {
   async updateSettings(next: HostSettings): Promise<void> {
     const previous = this.settings
     const previousHostName = this.localHostName()
+    if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
+      // What a server gave can no longer be read once it leaves the library.
+      for (const sessionId of this.sessionMcp.keys()) this.toolNamesOf(sessionId)
+    }
     this.settings = next
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()

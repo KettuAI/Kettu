@@ -1137,7 +1137,8 @@
       "task_other": " {{count}} 个后台任务",
       "subagent_other": " {{count}} 个子智能体",
       "scheduled_other": " {{count}} 个定时唤醒",
-      "background": "其他后台任务"
+      "background": "其他后台任务",
+      "backgroundOnly": "后台任务"
     }
   }
 }

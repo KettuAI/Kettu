@@ -425,6 +425,49 @@ describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => 
     expect((await h.request(work.botId, work.id)).status).toBe('cancelled')
   })
 
+  it('goes on through a restart that stops it with a message waiting', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await startWork(h, repo)
+    await h.say(work.sessionId)
+    const folder = h.folder(work.sessionId)
+    await h.sessions.restart(work.sessionId, 'now')
+    await h.running()
+    await settle()
+    expect((await h.request(work.botId, work.id)).status).toBe('running')
+    expect(existsSync(folder)).toBe(true)
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    expect((await h.request(work.botId, work.id)).status).toBe('delivered')
+  })
+
+  it('stays cancelled through a restart until the user sends', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await cancelledWork(h, repo)
+    await h.sessions.restart(work.sessionId, 'now')
+    await vi.waitFor(
+      () => expect(h.sessions.summary(work.sessionId).restart).toBeUndefined(),
+      10_000,
+    )
+    expect((await h.request(work.botId, work.id)).status).toBe('cancelled')
+    await h.say(work.sessionId)
+    await h.running()
+    expect((await h.request(work.botId, work.id)).status).toBe('running')
+    expect(existsSync(h.folder(work.sessionId))).toBe(true)
+  })
+
+  it('starts again with a message sent while it restarts', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await cancelledWork(h, repo)
+    await h.sessions.restart(work.sessionId, 'now')
+    await h.say(work.sessionId)
+    await h.running()
+    await settle()
+    expect((await h.request(work.botId, work.id)).status).toBe('running')
+  })
+
   it('starts again work on a paired computer that was sent on over there', async () => {
     const { dir, repo } = await makeRepo()
     const h = await startHost(dir, repo)

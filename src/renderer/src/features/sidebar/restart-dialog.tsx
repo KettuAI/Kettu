@@ -32,7 +32,9 @@ function useCounts(items: readonly WorkItem[]): string {
     const count = own.reduce((sum, item) => sum + Math.max(1, item.count), 0)
     return count > 0 ? [t(`restart.count.${kind}`, { count })] : []
   })
-  if (items.some((item) => item.kind === 'background')) parts.push(t('restart.count.background'))
+  if (items.some((item) => item.kind === 'background')) {
+    parts.push(t(parts.length > 0 ? 'restart.count.background' : 'restart.count.backgroundOnly'))
+  }
   return new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(parts)
 }
 

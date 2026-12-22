@@ -1268,7 +1268,8 @@
       "subagent_other": "{{count}} sub-agents",
       "scheduled_one": "{{count}} scheduled job",
       "scheduled_other": "{{count}} scheduled jobs",
-      "background": "other background work"
+      "background": "other background work",
+      "backgroundOnly": "background work"
     }
   }
 }

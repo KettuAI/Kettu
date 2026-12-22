@@ -6183,6 +6183,7 @@ export class SessionManager {
     if (!record.bot || record.origin === 'subagent') return false
     if (status !== 'ready' && status !== 'closed') return false
     const live = this.live.get(record.id)
+    if (live && this.goesOnAfterRestart(live)) return true
     if (this.hasPausedTurnFailure(record, live)) return false
     return this.familyBusy(record.id, false)
   }
@@ -11914,6 +11915,7 @@ export class SessionManager {
       live.turn !== null ||
       live.heldFirst !== null ||
       isWorkingSessionStatus(status) ||
+      this.goesOnAfterRestart(live) ||
       (queue.length > 0 && !queuePaused)
     )
   }
@@ -26089,7 +26091,7 @@ export class SessionManager {
     if (record.origin === 'subagent') {
       throw new HostError('restricted', t('session.restart.subagent'))
     }
-    this.refuseIfCannotSend(sessionId)
+    this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.refuseIfClosing(sessionId)
     const { agentId } = record
     if (!this.deps.agents.has(agentId)) throw invalidParams(t('agent.unknown', { agent: agentId }))
@@ -26166,10 +26168,19 @@ export class SessionManager {
     if (live.restart !== restart) return
     live.restart = null
     if (this.live.get(live.id) !== live) return
-    this.showRestart(live)
-    this.refreshRelease(live)
+    // What waited starts first: seen idle in between, a Bot's work would count as over.
     if (restart.sendNext && !live.turn) this.drainQueue(live, true)
     this.resumeDeferredDispatch(live)
+    this.showRestart(live)
+    this.refreshRelease(live)
+  }
+
+  /** Whether a restart due sends waiting messages, so what the session does is not over. */
+  private goesOnAfterRestart(live: Live): boolean {
+    const { restart } = live
+    const { queue, queuePaused } = live.thread.session
+    if (!restart || queue.length === 0) return false
+    return !queuePaused || restart.unpause || restart.sendNext
   }
 
   /** Whether the session's next turn waits for a restart; a running turn takes messages as ever. */
@@ -26217,8 +26228,9 @@ export class SessionManager {
       if (!owned()) return
       await this.endForRestart(live)
       if (!owned()) return
-      // A session that has none of the agent's yet starts one with its next message.
-      if (live.record.acpSessionId !== '') {
+      // A session that has none of the agent's yet, or whose worktree is gone, gets it with its
+      // next message.
+      if (live.record.acpSessionId !== '' && live.record.worktree?.removed !== 'branch') {
         await this.connect(live, undefined, { recoverMissingHistory: false })
       }
       if (!owned()) return
@@ -39162,9 +39174,7 @@ export class SessionManager {
     if (live.turn === turn) live.turn = null
     // After the caller queued or paused what comes next.
     this.restartSoon(live)
-    // A server lists its tools once the agent uses it: kept for when it leaves the library.
-    if (live.restartLine) this.fillRestartLine(live)
-    else this.deps.mcp?.toolNames?.(live.id)
+    this.fillRestartLine(live)
     this.releaseUpdateAutoResumeSlot(live.id)
     live.sendNext = false
     live.sendNextInterSession = false
