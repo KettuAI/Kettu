@@ -1267,6 +1267,46 @@ button.k-run:focus-visible {
 .k-run[data-tone='quiet'] .k-run__mark {
   color: var(--faint);
 }
+.k-run__chev {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 20px;
+  color: var(--faint);
+  transition: transform calc(var(--duration-sm) * var(--motion-scale)) ease;
+}
+.k-run__chev[data-open] {
+  transform: rotate(180deg);
+}
+.k-run-failure {
+  display: grid;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 6px 16px 14px 40px;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--muted);
+}
+.k-run-failure__error {
+  max-height: 240px;
+  overflow: auto;
+  color: var(--tone-red);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.k-run-failure dl {
+  display: grid;
+  gap: calc(6px * var(--spacing-scale));
+}
+.k-run-failure dt {
+  color: var(--faint);
+}
+.k-run-failure dd {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.k-run-failure__act {
+  justify-self: start;
+}
 .k-run__skip {
   width: 8px;
   height: 8px;

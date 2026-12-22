@@ -6,6 +6,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } fro
 import {
   Add01Icon,
   Alert02Icon,
+  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowUpRight01Icon,
   Clock01Icon,
@@ -62,9 +63,11 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
+import { FailedRunDetails } from '@renderer/features/routines/failed-run'
 import { Notice, SettingsStyles as RoutineSettingsStyles } from '@renderer/features/routines/kit'
 import {
   cloneSchedule,
+  isFailedWithoutSession,
   minutesLabel,
   pauseNotice,
   routineState,
@@ -75,6 +78,7 @@ import {
   runTime,
   runTone,
   runTrigger,
+  runWord,
   scheduleWords,
   stateText,
   type RunEntry,
@@ -1242,7 +1246,13 @@ function BotRoutineBody({
           ) : (
             <>
               {entries.map((entry) => (
-                <BotRoutineRunRow key={entry.run.id} entry={entry} home={home} now={now} />
+                <BotRoutineRunRow
+                  key={entry.run.id}
+                  routine={routine}
+                  entry={entry}
+                  home={home}
+                  now={now}
+                />
               ))}
               {runsState?.older !== null && runsState?.older !== undefined && (
                 <div className="k-row kbr-runs-more">
@@ -1323,10 +1333,12 @@ function BotRoutineBody({
 }
 
 function BotRoutineRunRow({
+  routine,
   entry,
   home,
   now,
 }: {
+  routine: RoutineView
   entry: RunEntry
   home: string | null
   now: number
@@ -1336,6 +1348,8 @@ function BotRoutineRunRow({
   const { run, skipped } = entry
   const live = useSessionsStore((s) => (run.sessionId ? s.byId[run.sessionId] : undefined))
   const session = run.session ?? live ?? null
+  const [expanded, setExpanded] = useState(false)
+  const detailsId = useId()
   const when = runTime(run, now)
   const took = runDuration(run, now)
   const trigger = skipped > 1 ? tr('run.skippedTimes', { count: skipped }) : runTrigger(run)
@@ -1368,6 +1382,36 @@ function BotRoutineRunRow({
         >
           <ItemLine>{line}</ItemLine>
         </ItemRow>
+      </div>
+    )
+  }
+
+  if (isFailedWithoutSession(run, session)) {
+    return (
+      <div className="k-row">
+        <div className="ui-sg-row k-item kbg-row">
+          <button
+            type="button"
+            className="k-hit"
+            aria-label={`${summary} · ${line}`}
+            aria-expanded={expanded}
+            aria-controls={expanded ? detailsId : undefined}
+            onClick={() => setExpanded(!expanded)}
+          />
+          <span className="kbg-row__lead" aria-hidden>
+            {mark}
+          </span>
+          <span className="ui-sg-label">
+            <b>
+              <span className="kbg-row__name">{expanded ? runWord(run) : summary}</span>
+            </b>
+            <small>{line}</small>
+          </span>
+          <span className="k-run__chev" data-open={expanded || undefined} aria-hidden>
+            <Icon icon={ArrowDown01Icon} size={14} />
+          </span>
+        </div>
+        {expanded && <FailedRunDetails id={detailsId} routine={routine} run={run} now={now} />}
       </div>
     )
   }
