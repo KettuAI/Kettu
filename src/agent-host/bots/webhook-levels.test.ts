@@ -1,16 +1,21 @@
-// The level a webhook call runs at, with real sessions and Bots together: a call with a key joins
-// the open work only while that work's session is as the webhook opened it, and work that waited
-// its turn starts at the level the webhook has then.
+// The level that what comes from outside runs at, with real sessions and Bots together: a webhook
+// call with a key joins the open work only while that work's session is as the webhook opened it,
+// and work of a webhook or a channel that waited, was cut off or goes on runs at the level its
+// entry has then.
 
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import {
   BOT_WEBHOOK_HTTP_STATUS,
+  botChats,
   type BotGrant,
+  type BotGrantLevel,
   type BotRemoteCall,
+  type BotRequest,
   type BotWebhookInput,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
@@ -25,6 +30,7 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
+import type { ChannelInboundMessage } from './channels/types'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { signWebhookBody, webhookAckFrame } from './webhooks'
 
@@ -32,7 +38,14 @@ const PLATFORM = process.platform as Platform
 const MODES: Partial<Record<AgentId, string[]>> = {
   codex: ['read-only', 'agent', 'agent-full-access'],
   opencode: ['plan', 'build', 'yolo'],
+  cursor: ['ask', 'agent', 'yolo'],
+  antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
 }
+const CHANNEL = 'plugin:chat:main'
+const OUTDATED = 'Nothing was sent. Update Kettu on Far to 0.1.43 or later.'
+const TOLD_OUTDATED = 'Kettu on the other computer is too old, so the message was not delivered.'
+/** What only Kettu shows: the computer's name, its version and its folders. */
+const PRIVATE = /\bFar\b|0\.1\.\d+|\/srv/
 const KEY = { 'x-kettu-key': 'deploy-7' }
 
 let dir: string
@@ -58,7 +71,7 @@ interface FakeTurn {
 }
 
 /** One run of the host on `dir`; a second one on the same folder is a restart. */
-async function startHost(agentId: AgentId = 'codex') {
+async function startHost(agentId: AgentId = 'codex', steering = false) {
   const modes = [...MODES[agentId]!]
   const modeOf = new Map<string, string>()
   const targets = new Map<string, SessionTarget>()
@@ -103,6 +116,11 @@ async function startHost(agentId: AgentId = 'codex') {
         }
         turns.push(turn)
       }),
+    steer: async (session, blocks) => {
+      const text = blocks.map((block) => ('text' in block ? block.text : '')).join('')
+      seen.push({ text, mode: modeOf.get(session) ?? modes[1]! })
+      return 'injected'
+    },
     cancel: async (session) => {
       for (const turn of turns.filter((item) => item.session === session)) turn.end()
     },
@@ -160,7 +178,7 @@ async function startHost(agentId: AgentId = 'codex') {
       sessionsChanged: () => {},
       restoreConfig: (_id: string, value: unknown[]) => value,
       offersFullAccess: () => true,
-      status: () => ({ capabilities: {}, signIn: 'signed-in' }),
+      status: () => ({ capabilities: { steering }, signIn: 'signed-in' }),
       whileOpening: (_id: string, start: Promise<unknown>) => start,
       runtime: () => runtime,
       ensureReady: async () => runtime,
@@ -181,6 +199,9 @@ async function startHost(agentId: AgentId = 'codex') {
     }) as unknown as SessionEvents,
     settings: () => ({ startModes: {} }) as never,
     botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
+    botChatLevel: (botId, sessionId) => bots.chatLevel(botId, sessionId),
+    botChatCeiling: (botId, sessionId) => bots.chatCeiling(botId, sessionId),
+    botWorkCeiling: (sessionId, options) => bots.workCeiling(sessionId, options),
   } as ConstructorParameters<typeof SessionManager>[0])
 
   const secrets = new Map<string, string>()
@@ -190,29 +211,41 @@ async function startHost(agentId: AgentId = 'codex') {
     outsideOnly: true,
     dispatched: 0,
     offline: false,
+    /** Its Kettu cannot take who a message comes from. */
+    outdated: false,
+    /** Its session has nothing left to do. */
+    idle: false,
     /** Runs while a session's state is being asked for. */
     onProbe: null as (() => Promise<unknown>) | null,
   }
   /** What reached the callback address. */
   const posts: { deliveryId: string; key: string | null; status: string; error: string }[] = []
+  /** Kettu's own lines in the chats. */
+  const notices: { sessionId: string; description?: string }[] = []
   const bridge = {
-    createMainSession: async () => ({ sessionId: 'main-1' }),
+    createMainSession: (params) => sessions.createBotMainSession(params),
+    setBotChatLevel: (id, level) => sessions.setBotChatLevel(id, level),
+    capBotChat: (id) => sessions.capBotChat(id),
+    restoreBotChat: (id) => sessions.restoreBotChat(id),
+    lowerBotWork: (id, level) => sessions.lowerBotWork(id, level),
     createWorkSession: (params) => sessions.createBotWorkSession({ ...params, worktree: false }),
     sendMessage: async (id, content, options) => {
       if (sessions.has(id)) {
-        await sessions.queue(id, content, undefined, undefined, undefined, { from: options?.from })
+        const { portId, device, ...rest } = options ?? {}
+        await sessions.queue(id, content, portId, device, undefined, rest)
       }
     },
-    addNotice: () => {},
+    addNotice: (sessionId, notice) => void notices.push({ sessionId, ...notice }),
     readLatestReply: async () => 'Done.',
     archiveSession: (id) => sessions.archive(id),
     stopSession: (id) => sessions.cancel(id),
     deleteSession: async () => {},
     countBotWorkSessions: () => 0,
-    isBotMainNonEmpty: () => false,
+    isBotMainNonEmpty: () => true,
     hasActiveMainSession: () => true,
     isSessionRunning: (id) => sessions.isSessionWorking(id),
     botRefOf: (id) => sessions.botRefOf(id),
+    starterRank: (id) => (sessions.has(id) ? sessions.starterRank(id) : null),
     workState: (id) => (sessions.has(id) ? stateOf(sessions.summary(id)) : null),
     upsertReceiptJob: () => {},
     addHandoffEntry: () => null,
@@ -256,12 +289,21 @@ async function startHost(agentId: AgentId = 'codex') {
       if (call.kind === 'session_state') {
         await far.onProbe?.()
         if (far.offline) return { ok: false, code: 'offline', message: 'Far is offline.' }
-        const state = { status: 'running', permissionCount: 0, error: null, lastTurnEndedAt: null }
+        const status = far.idle ? 'ready' : 'running'
+        const state = { status, permissionCount: 0, error: null, lastTurnEndedAt: null }
         const own = far.outsideOnly || call.sessionId !== 'far-1'
         return {
           ok: true,
-          data: { ...state, workPending: true, agentId, ...(own ? { outsideOnly: true } : {}) },
+          data: {
+            ...state,
+            workPending: !far.idle,
+            agentId,
+            ...(own ? { outsideOnly: true } : {}),
+          },
         }
+      }
+      if (call.kind === 'send_session' && far.outdated) {
+        return { ok: false, code: 'outdated', message: OUTDATED }
       }
       return { ok: true, data: null }
     },
@@ -273,7 +315,7 @@ async function startHost(agentId: AgentId = 'codex') {
   const stop = async (): Promise<void> => {
     if (stopped) return
     stopped = true
-    bots.dispose()
+    await bots.dispose()
     sessions.shutdown()
     await sessions.flush()
   }
@@ -305,10 +347,41 @@ async function startHost(agentId: AgentId = 'codex') {
   const endTurn = (text: string) => turns.find((turn) => turn.text.includes(text))!.end()
   const work = async (botId: string) =>
     (await bots.workOf(botId)).sort((a, b) => a.createdAt - b.createdAt)
+  let messages = 0
+  /** A message from someone in a channel: a group of the Bot's own, or a thread of a shared app. */
+  const say = (botId: string, text: string, place: 'group' | 'thread') => {
+    const n = `${Date.now()}-${++messages}`
+    const message: ChannelInboundMessage = {
+      botId,
+      channelKey: CHANNEL,
+      connectionId: place === 'group' ? 'conn-1' : null,
+      channelTitle: 'Chat',
+      channelShortLabel: 'CH',
+      capabilities: { direct: true, group: true },
+      dedupId: n,
+      chatId: 'room-1',
+      threadId: place === 'group' ? null : 'topic-1',
+      messageId: n,
+      deliveryId: n,
+      senderId: 'someone',
+      senderLabel: 'Someone',
+      isDirect: false,
+      text,
+      ...(place === 'thread' ? { scope: 'team/app' } : {}),
+    }
+    return (
+      bots as unknown as {
+        handleExternalInbound(
+          m: ChannelInboundMessage,
+        ): Promise<{ accepted: boolean; reply?: string; reason?: string }>
+      }
+    ).handleExternalInbound(message)
+  }
   return {
     sessions,
     bots,
     call,
+    say,
     modesFor,
     reached,
     endTurn,
@@ -318,6 +391,7 @@ async function startHost(agentId: AgentId = 'codex') {
     calls: async (botId: string) => (await bots.get(botId)).webhookDeliveries ?? [],
     modes,
     posts,
+    notices,
     remoteCalls,
     far,
     stop,
@@ -368,7 +442,7 @@ async function widen(h: Host, sessionId: string, mode = 'agent-full-access') {
 }
 
 /** A command the agent asks about in the running turn `text` started. */
-function ask(h: Host, text: string) {
+function ask(h: Host, text: string, plan?: string) {
   const turn = h.turns.find((item) => item.text.includes(text))!
   const entry = {
     kind: 'tool',
@@ -386,6 +460,7 @@ function ask(h: Host, text: string) {
     {
       toolCallId: 'call-1',
       toolEntryId: 'tool-1',
+      ...(plan ? { plan } : {}),
       options: [
         { id: 'once', name: 'Allow', kind: 'allow_once' },
         { id: 'always', name: 'Always', kind: 'allow_always' },
@@ -905,7 +980,891 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
       }),
     )
     expect(h.posts).toEqual([
-      expect.objectContaining({ status: 'failed', error: 'Far is offline.' }),
+      expect.objectContaining({ status: 'failed', error: 'The other computer is offline.' }),
     ])
+  })
+})
+
+/** A Bot whose channel takes messages up to `maxLevel`. */
+async function botOnChannel(
+  h: Host,
+  maxLevel: BotGrantLevel,
+  more: { grants?: BotGrant[]; agentId?: AgentId; maxConcurrent?: number } = {},
+) {
+  const bot = await h.bots.create({
+    name: 'Ops',
+    handle: 'ops',
+    agentId: more.agentId ?? 'codex',
+    grants: more.grants ?? [grant('full')],
+  })
+  if (more.maxConcurrent !== undefined) {
+    await h.bots.update(bot.id, { limits: { ...bot.limits, maxConcurrent: more.maxConcurrent } })
+  }
+  await h.bots.bindChannel(bot.id, CHANNEL, { enabled: true, maxLevel })
+  if ((await h.bots.get(bot.id))?.grantHolds?.length) {
+    await h.bots.confirmGrant(bot.id, { kind: 'channel', channelKey: CHANNEL })
+  }
+  return bot.id
+}
+
+interface LiveThread {
+  session: { waitingBackground?: boolean }
+}
+
+/** The manager's own steps for work that was cut off. */
+interface Resumes {
+  requests: Map<string, BotRequest>
+  persistRequests(): Promise<void>
+  resumeCutRequest(bot: unknown, request: unknown, options: object): Promise<void>
+  resumeReleased(bot: unknown, request: unknown): Promise<void>
+}
+
+const LOWER = {
+  'on the channel': (h: Host, botId: string) =>
+    h.bots.bindChannel(botId, CHANNEL, { maxLevel: 'read' }),
+  'with the Bot': (h: Host, botId: string) =>
+    h.bots.update(botId, { channels: { [CHANNEL]: { enabled: true, maxLevel: 'read' } } }),
+  'on the project': (h: Host, botId: string) => h.bots.update(botId, { grants: [grant('read')] }),
+}
+const LOWERED = Object.entries(LOWER)
+const CODEX_FULL = 'agent-full-access'
+
+describe('a later message in a group', { timeout: 30_000 }, () => {
+  const AGY_FULL = ANTIGRAVITY_FULL_ACCESS
+  async function chatting(h: Host, agentId: AgentId, full: string) {
+    const botId = await botOnChannel(h, 'full', { agentId })
+    expect(await h.say(botId, 'first', 'group')).toMatchObject({ accepted: true })
+    await h.reached('first')
+    expect(h.modesFor('first')).toEqual([full])
+    return botId
+  }
+
+  const chatSession = async (h: Host, botId: string) =>
+    (await h.bots.get(botId))!.chats!.find((item) => item.kind === 'channel')!.sessionId!
+
+  /** The agent waits for the owner to approve its plan, when its mode cannot be changed. */
+  const asks = async (h: Host, botId: string) => {
+    const sessionId = await chatSession(h, botId)
+    ask(h, 'first', 'Ship it.')
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('awaiting_permission'))
+  }
+
+  for (const [agentId, full, narrow] of [
+    ['codex', CODEX_FULL, 'read-only'],
+    ['antigravity', AGY_FULL, 'default'],
+  ] as const) {
+    for (const [where, lower] of LOWERED.slice(0, 2)) {
+      it(`runs at the level lowered ${where} while ${agentId} worked`, async () => {
+        const h = await startHost(agentId)
+        const botId = await chatting(h, agentId, full)
+        await lower(h, botId)
+        h.endTurn('first')
+        await h.say(botId, 'second', 'group')
+        await h.reached('second')
+        expect(h.modesFor('second')).toEqual([narrow])
+      })
+
+      it(`runs at the level lowered ${where} while it waited for ${agentId}`, async () => {
+        const h = await startHost(agentId)
+        const botId = await chatting(h, agentId, full)
+        await h.say(botId, 'second', 'group')
+        await lower(h, botId)
+        h.endTurn('first')
+        await h.reached('second')
+        expect(h.modesFor('second')).toEqual([narrow])
+      })
+    }
+  }
+
+  it('runs at the level lowered while the agent waited for an answer', async () => {
+    const h = await startHost('antigravity')
+    const botId = await chatting(h, 'antigravity', AGY_FULL)
+    await asks(h, botId)
+    await LOWER['on the channel'](h, botId)
+    h.endTurn('first')
+    await h.say(botId, 'second', 'group')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['default'])
+  })
+
+  it('runs at the lowered level when it came before the agent had its answer', async () => {
+    const h = await startHost('antigravity')
+    const botId = await chatting(h, 'antigravity', AGY_FULL)
+    await asks(h, botId)
+    await h.say(botId, 'second', 'group')
+    await LOWER['on the channel'](h, botId)
+    h.endTurn('first')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['default'])
+  })
+
+  it('holds what another session sent it to the lowered level too', async () => {
+    const h = await startHost('antigravity')
+    const botId = await chatting(h, 'antigravity', AGY_FULL)
+    const from = { sessionId: 'other', title: 'Other', report: false as const }
+    await asks(h, botId)
+    await h.sessions.sendFromTool(await chatSession(h, botId), 'second', from, false)
+    await LOWER['on the channel'](h, botId)
+    h.endTurn('first')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['default'])
+  })
+
+  it.each(['channel', 'session'])(
+    'never joins a turn above the lowered level, from a %s',
+    async (sender) => {
+      const h = await startHost('antigravity', true)
+      const botId = await chatting(h, 'antigravity', AGY_FULL)
+      const sessionId = await chatSession(h, botId)
+      const from = { sessionId: 'other', title: 'Other', report: false as const }
+      await asks(h, botId)
+      await vi.waitFor(() =>
+        expect(h.sessions.summary(sessionId).status).toBe('awaiting_permission'),
+      )
+      await LOWER['on the channel'](h, botId)
+      const entry = (await h.sessions.snapshot(sessionId)).entries.find((e) => e.id === 'tool-1')
+      const { permission } = entry as { permission: { requestId: string } }
+      await h.sessions.respond(sessionId, permission.requestId, { optionId: 'once' })
+      await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('running'))
+      if (sender === 'channel') {
+        // Its agent waits on background work, when a message would go straight into the turn.
+        const { live } = h.sessions as unknown as { live: Map<string, { thread: LiveThread }> }
+        live.get(sessionId)!.thread.session.waitingBackground = true
+        await h.say(botId, 'second', 'group')
+      } else await h.sessions.sendFromTool(sessionId, 'second', from, false)
+      h.endTurn('first')
+      await h.reached('second')
+      expect(h.modesFor('second')).toEqual(['default'])
+    },
+  )
+
+  it.each(LOWERED.slice(0, 2))('lowers its chat at once %s', async (_where, lower) => {
+    const h = await startHost()
+    const botId = await chatting(h, 'codex', CODEX_FULL)
+    await lower(h, botId)
+    const mode = await h.sessions.toolMode(await chatSession(h, botId))
+    expect(mode).toMatchObject({ id: 'read-only' })
+  })
+
+  it.each(['channel', 'session'])(
+    'runs at the level lowered while its chat was archived, from a %s',
+    async (sender) => {
+      const h = await startHost()
+      const botId = await chatting(h, 'codex', CODEX_FULL)
+      const sessionId = await chatSession(h, botId)
+      h.endTurn('first')
+      await vi.waitFor(() => expect(h.sessions.isSessionWorking(sessionId)).toBe(false))
+      const chat = (await h.bots.get(botId))!.chats!.find((item) => item.sessionId === sessionId)!
+      await h.bots.archiveChat(botId, chat.id)
+      await LOWER['on the channel'](h, botId)
+      await h.bots.restoreChat(botId, chat.id)
+      const from = { sessionId: 'other', title: 'Other', report: false as const }
+      if (sender === 'channel') await h.say(botId, 'second', 'group')
+      else await h.sessions.sendFromTool(sessionId, 'second', from, false)
+      await h.reached('second')
+      expect(h.modesFor('second')).toEqual(['read-only'])
+    },
+  )
+
+  it('runs at the lowered level after a restart', async () => {
+    const before = await startHost('antigravity')
+    const botId = await chatting(before, 'antigravity', AGY_FULL)
+    await LOWER['on the channel'](before, botId)
+    await before.stop()
+    const h = await startHost('antigravity')
+    await h.say(botId, 'second', 'group')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['default'])
+  })
+
+  it('keeps the level the channel still has', async () => {
+    const h = await startHost()
+    const botId = await chatting(h, 'codex', CODEX_FULL)
+    h.endTurn('first')
+    await h.say(botId, 'second', 'group')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual([CODEX_FULL])
+  })
+})
+
+describe('a later message in a thread', { timeout: 30_000 }, () => {
+  it.each(LOWERED)('runs at the level lowered %s', async (_where, lower) => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    expect(await h.say(botId, 'first', 'thread')).toMatchObject({ accepted: true })
+    await h.reached('first')
+    expect(h.modesFor('first')).toEqual([CODEX_FULL])
+    await lower(h, botId)
+    h.endTurn('first')
+    await h.say(botId, 'second', 'thread')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['read-only'])
+    expect(new Set((await h.work(botId)).map((item) => item.sessionId)).size).toBe(2)
+  })
+
+  it.each(LOWERED)('runs at the level lowered %s while it waited', async (_where, lower) => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    await h.say(botId, 'second', 'thread')
+    await lower(h, botId)
+    h.endTurn('first')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['read-only'])
+  })
+
+  it('goes on in its session at the level it still has', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    h.endTurn('first')
+    await h.say(botId, 'second', 'thread')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual([CODEX_FULL])
+    expect(await h.work(botId)).toHaveLength(1)
+  })
+})
+
+describe('a later message in a thread whose session the owner changed', { timeout: 30_000 }, () => {
+  /** A thread at read-only whose work the owner then gave another mode. */
+  async function widened(
+    h: Host,
+    { hidden = false, idle = false, mode = CODEX_FULL, agentId = 'codex' as AgentId } = {},
+  ) {
+    const botId = await botOnChannel(h, 'read', { agentId })
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    if (idle) {
+      h.endTurn('first')
+      await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    }
+    await widen(h, sessionId, mode)
+    if (hidden) h.sessions.setBotWorkVisibility(sessionId, 'bot_private')
+    return { botId, sessionId }
+  }
+  const mine = async (h: Host, sessionId: string, text = 'my own message') => {
+    h.sessions.setBotWorkVisibility(sessionId, 'project')
+    await h.sessions.queue(sessionId, [{ type: 'text', text }], 'port')
+    await h.reached(text)
+    return h.modesFor(text)
+  }
+  const modeNow = async (h: Host, sessionId: string) => (await h.sessions.toolMode(sessionId))?.id
+  const shown = [
+    ['shown in its project', false],
+    ['hidden again', true],
+  ] as const
+
+  for (const [where, hidden] of shown) {
+    for (const idle of [false, true]) {
+      it(`keeps its own level, ${where}, ${idle ? 'idle' : 'working'}`, async () => {
+        const h = await startHost()
+        const { botId, sessionId } = await widened(h, { hidden, idle })
+        await h.say(botId, 'second', 'thread')
+        if (!idle) h.endTurn('first')
+        await h.reached('second')
+        expect(h.modesFor('second')).toEqual(['read-only'])
+        expect(await h.work(botId)).toHaveLength(1)
+        h.endTurn('second')
+        await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
+        expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
+      })
+    }
+
+    it(`keeps its own level when a paired computer sends it, ${where}`, async () => {
+      const h = await startHost()
+      const { botId, sessionId } = await widened(h, { hidden })
+      const bot = { id: botId, name: 'Ops', level: 'read' as const }
+      const from = { sessionId: '', title: 'Ops', report: false as const, outside: true as const }
+      await h.sessions.sendFromTool(sessionId, 'second', { ...from, bot }, false)
+      h.endTurn('first')
+      await h.reached('second')
+      expect(h.modesFor('second')).toEqual(['read-only'])
+    })
+  }
+
+  it('never joins the turn of the owner', async () => {
+    const h = await startHost('codex', true)
+    const { botId, sessionId } = await widened(h, { idle: true })
+    expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
+    await h.say(botId, 'second', 'thread')
+    const { live } = h.sessions as unknown as { live: Map<string, { thread: LiveThread }> }
+    live.get(sessionId)!.thread.session.waitingBackground = true
+    await h.say(botId, 'third', 'thread')
+    await (
+      h.sessions as unknown as { drainWaitingQueue(live: unknown): Promise<void> }
+    ).drainWaitingQueue(live.get(sessionId))
+    expect(h.modesFor('second')).toEqual([])
+    h.endTurn('my own message')
+    await h.reached('second')
+    h.endTurn('second')
+    await h.reached('third')
+    expect([h.modesFor('second'), h.modesFor('third')]).toEqual([['read-only'], ['read-only']])
+  })
+
+  it('gives the owner their mode back when its turn is stopped', async () => {
+    const h = await startHost()
+    const { botId, sessionId } = await widened(h, { idle: true })
+    await h.say(botId, 'second', 'thread')
+    await h.reached('second')
+    await h.sessions.cancel(sessionId)
+    await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
+    expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
+  })
+
+  it.each(['goes on', 'was stopped'])(
+    'keeps its level and the mode of the owner over a restart, when its work %s',
+    async (how) => {
+      const before = await startHost()
+      const { botId, sessionId } = await widened(before, { idle: true })
+      await before.say(botId, 'second', 'thread')
+      await before.reached('second')
+      if (how === 'was stopped') {
+        const manager = before.bots as unknown as Resumes
+        const { id } = (await before.work(botId))[0]!
+        manager.requests.get(id)!.status = 'delivered'
+        await manager.persistRequests()
+      }
+      await before.stop()
+      const h = await startHost()
+      if (how === 'goes on') {
+        await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+        expect(h.turns[0]!.mode).toBe('read-only')
+        h.turns[0]!.end()
+        await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
+      }
+      expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
+      await h.say(botId, 'third', 'thread')
+      h.endTurn('my own message')
+      await h.reached('third')
+      expect(h.modesFor('third')).toEqual(['read-only'])
+    },
+  )
+
+  it('goes on at its level after a restart, once the owner changed its running turn', async () => {
+    const before = await startHost()
+    const { sessionId } = await widened(before, { hidden: true })
+    await before.stop()
+    const h = await startHost()
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+    expect(h.turns[0]!.mode).toBe('read-only')
+    h.turns[0]!.end()
+    await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
+  })
+
+  it('goes on as the owner left it after a restart in their own turn', async () => {
+    const before = await startHost()
+    const { botId, sessionId } = await widened(before, { idle: true })
+    expect(await mine(before, sessionId)).toEqual([CODEX_FULL])
+    const manager = before.bots as unknown as Resumes
+    const { id } = (await before.work(botId))[0]!
+    manager.requests.get(id)!.status = 'running'
+    await manager.persistRequests()
+    await before.stop()
+    const h = await startHost()
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+    expect(h.turns[0]!.mode).toBe(CODEX_FULL)
+  })
+
+  it('runs in the usual mode of an agent that has none for its level', async () => {
+    const h = await startHost('cursor')
+    const botId = await botOnChannel(h, 'read', { agentId: 'cursor' })
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const usual = h.modesFor('first')
+    h.endTurn('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    expect(await h.say(botId, 'second', 'thread')).toEqual({ accepted: true })
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(usual)
+    h.endTurn('second')
+    // Full access the owner gave it is never what someone else's message runs with.
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    await widen(h, sessionId, 'yolo')
+    expect(await h.say(botId, 'third', 'thread')).toMatchObject({ accepted: false })
+    expect(h.modesFor('third')).toEqual([])
+  })
+
+  it('stays in a narrower mode the owner chose', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    await widen(h, sessionId, 'read-only')
+    await h.say(botId, 'second', 'thread')
+    h.endTurn('first')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['read-only'])
+  })
+})
+
+describe('lowering work that goes on in its session', { timeout: 30_000 }, () => {
+  interface Held {
+    routineScope: { level: string } | null
+    record: { botModeChosen?: true }
+  }
+  async function working(h: Host, mode?: string) {
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    h.endTurn('first')
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    if (mode) await widen(h, sessionId, mode)
+    const { live } = h.sessions as unknown as { live: Map<string, Held> }
+    return { sessionId, held: live.get(sessionId)! }
+  }
+  const modeOf = async (h: Host, id: string) => (await h.sessions.toolMode(id))?.id
+
+  it('keeps a narrower mode the owner chose, which still asks them', async () => {
+    const h = await startHost()
+    const { sessionId, held } = await working(h, 'read-only')
+    expect(await h.sessions.lowerBotWork(sessionId, 'commands')).toBe(true)
+    expect(await modeOf(h, sessionId)).toBe('read-only')
+    expect(held.routineScope).toBeNull()
+    expect(held.record.botModeChosen).toBe(true)
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'more' }], 'port')
+    await h.reached('more')
+    ask(h, 'more')
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('awaiting_permission'))
+  })
+
+  it('lowers a wider mode the owner chose', async () => {
+    const h = await startHost()
+    const { sessionId, held } = await working(h, 'agent')
+    expect(await h.sessions.lowerBotWork(sessionId, 'read')).toBe(true)
+    expect(await modeOf(h, sessionId)).toBe('read-only')
+    expect(held.routineScope).toMatchObject({ level: 'read' })
+    expect(held.record.botModeChosen).toBeUndefined()
+  })
+
+  it('keeps a scope that is narrower already', async () => {
+    const h = await startHost()
+    const { sessionId, held } = await working(h)
+    await h.sessions.lowerBotWork(sessionId, 'read')
+    expect(await h.sessions.lowerBotWork(sessionId, 'commands')).toBe(true)
+    expect(held.routineScope).toMatchObject({ level: 'read' })
+  })
+})
+
+describe('channel work waiting for its turn', { timeout: 30_000 }, () => {
+  /** Work of a channel at Full access behind the owner's other work. */
+  async function waiting(h: Host, grants: BotGrant[]) {
+    const botId = await botOnChannel(h, 'full', { grants, maxConcurrent: 1 })
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const [first] = await h.work(botId)
+    const dispatch = { targetHostId: null, projectPath: grants.length ? repo : '' }
+    await h.bots.dispatch({
+      botId,
+      ...dispatch,
+      ...(grants.length ? {} : { workspace: true as const }),
+      title: 'second',
+      prompt: 'second',
+      source: { ...first!.source, threadId: 'topic-2' },
+    } as never)
+    expect((await h.work(botId)).map((item) => item.status)).toEqual(['running', 'queued'])
+    return botId
+  }
+
+  describe.each([
+    ['in a project', [grant('full', null)]],
+    ['in the Bot folder', []],
+  ])('%s', (_place, grants) => {
+    const set = () => grants.map((item) => ({ ...item, path: repo }) as BotGrant)
+    it('starts at the lowered level', async () => {
+      const h = await startHost()
+      const botId = await waiting(h, set())
+      await LOWER['on the channel'](h, botId)
+      h.endTurn('first')
+      await h.reached('second')
+      expect(h.modesFor('second')).toEqual(['read-only'])
+    })
+
+    it('starts at the lowered level after a restart', async () => {
+      const before = await startHost()
+      const botId = await waiting(before, set())
+      await LOWER['on the channel'](before, botId)
+      await before.stop()
+      const h = await startHost()
+      await h.bots.cancelRequest((await h.work(botId))[0]!.id)
+      await h.reached('second')
+      expect(h.modesFor('second')).toEqual(['read-only'])
+    })
+
+    it('starts at the lowered level when it is run again', async () => {
+      const h = await startHost()
+      const botId = await botOnChannel(h, 'full', { grants: set() })
+      await h.say(botId, 'first', 'thread')
+      await h.reached('first')
+      const { id } = (await h.work(botId))[0]!
+      await h.bots.cancelRequest(id)
+      await LOWER['on the channel'](h, botId)
+      await h.bots.retryPending(id)
+      await vi.waitFor(() => expect(h.modesFor('first')).toEqual([CODEX_FULL, 'read-only']))
+    })
+
+    it('starts at the level the channel still has', async () => {
+      const h = await startHost()
+      await waiting(h, set())
+      h.endTurn('first')
+      await h.reached('second')
+      expect(h.modesFor('second')).toEqual([CODEX_FULL])
+    })
+  })
+})
+
+describe('work a restart cut off', { timeout: 30_000 }, () => {
+  /** What the work goes on in once a restart that followed `change` is over. */
+  async function carriedOn(
+    start: (h: Host) => Promise<string>,
+    change?: (h: Host, botId: string) => Promise<unknown>,
+  ) {
+    const before = await startHost()
+    const botId = await start(before)
+    await before.reached('first')
+    expect(before.modesFor('first')).toEqual([CODEX_FULL])
+    await change?.(before, botId)
+    await before.stop()
+    const h = await startHost()
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+    return { h, botId, modes: h.turns.map((turn) => turn.mode) }
+  }
+  const fromThread = async (h: Host) => {
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread')
+    return botId
+  }
+  const fromOwner = async (h: Host) => {
+    const { id: botId } = await h.bots.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'codex',
+      grants: [grant('full')],
+    })
+    await h.bots.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: repo,
+      title: 'first',
+      prompt: 'first',
+      source: { kind: 'main', sessionId: null },
+    } as never)
+    return botId
+  }
+
+  /** Work the owner's chat at Full access asked for, in a project granted for reading only. */
+  const fromOwnerChat = (handedOff: boolean) => async (h: Host) => {
+    const { id: botId } = await h.bots.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'codex',
+      grants: [grant('read')],
+      chatLevel: 'full',
+    })
+    const chat = botChats((await h.bots.get(botId))!)[0]!
+    const { sessionId } = await h.bots.sendChat({ botId, chatId: chat.id, text: 'hello' })
+    await h.reached('hello')
+    const work = await h.bots.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: repo,
+      title: 'first',
+      prompt: 'first',
+      source: { kind: 'main', sessionId },
+    } as never)
+    if (handedOff) {
+      const manager = h.bots as unknown as Resumes
+      manager.requests.get(work.id)!.handedOff = true
+      await manager.persistRequests()
+    }
+    await h.reached('first')
+    h.endTurn('hello')
+    return botId
+  }
+
+  it.each(LOWERED)('goes on at the level lowered %s', async (_where, lower) => {
+    expect((await carriedOn(fromThread, lower)).modes).toEqual(['read-only'])
+  })
+
+  it('goes on at the level its project was lowered to, for the owner too', async () => {
+    const { modes } = await carriedOn(fromOwner, LOWER['on the project'])
+    expect(modes).toEqual(['read-only'])
+  })
+
+  it.each([
+    [
+      'once the user runs it again',
+      async (h: Host, request: BotRequest) => {
+        request.status = 'waiting_user'
+        await h.bots.retryPending(request.id)
+      },
+    ],
+    [
+      'once its place is free again',
+      async (h: Host, request: BotRequest) => {
+        const manager = h.bots as unknown as Resumes
+        await manager.resumeReleased(await h.bots.get(request.botId), request)
+      },
+    ],
+  ])('goes on at the lowered level %s', async (_when, resume) => {
+    const h = await startHost()
+    const botId = await fromThread(h)
+    await h.reached('first')
+    const [work] = await h.work(botId)
+    h.endTurn('first')
+    await vi.waitFor(() => expect(h.sessions.isSessionWorking(work!.sessionId!)).toBe(false))
+    await LOWER['on the channel'](h, botId)
+    await resume(h, (h.bots as unknown as Resumes).requests.get(work!.id)!)
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1))
+    expect(h.turns[0]!.mode).toBe('read-only')
+    expect((await h.work(botId)).map((item) => item.sessionId)).toEqual([work!.sessionId])
+  })
+
+  it('does not go on where its session cannot be lowered', async () => {
+    const before = await startHost()
+    const botId = await botOnChannel(before, 'full', { grants: [grant('full', 'far')] })
+    await before.bots.dispatch({
+      botId,
+      targetHostId: 'far',
+      projectPath: '/srv/api',
+      title: 'first',
+      prompt: 'first',
+      source: { kind: 'channel', channelKey: CHANNEL, threadId: 'topic-1' },
+    } as never)
+    const [work] = await before.work(botId)
+    expect(work).toMatchObject({ status: 'running', level: 'full' })
+    await LOWER['on the channel'](before, botId)
+    await (before.bots as unknown as Resumes).resumeCutRequest(
+      await before.bots.get(botId),
+      (before.bots as unknown as Resumes).requests.get(work!.id),
+      { waitingBackground: false, trackStartupSlot: false },
+    )
+    expect(before.remoteCalls.some((call) => call.kind === 'send_session')).toBe(false)
+    expect((await before.work(botId))[0]!.status).toBe('failed')
+    await before.bots.retryPending(work!.id)
+    expect(before.far.dispatched).toBe(2)
+    expect((await before.work(botId))[0]).toMatchObject({ status: 'running', level: 'read' })
+  })
+
+  it.each([
+    ['a channel', fromThread],
+    ['the owner', fromOwner],
+    ["the owner's chat, beyond the grant", fromOwnerChat(false)],
+    ["the owner's chat, handed over", fromOwnerChat(true)],
+  ])('goes on as it was for %s when nothing was lowered', async (_from, start) => {
+    const { h, botId, modes } = await carriedOn(start)
+    expect(modes).toEqual([CODEX_FULL])
+    expect(await h.work(botId)).toHaveLength(1)
+    expect(h.turns[0]!.text).not.toContain('first')
+  })
+})
+
+describe('a message to a computer whose Kettu is too old for it', { timeout: 30_000 }, () => {
+  type Source = BotRequest['source']
+  const OWNER_SOURCE = { kind: 'main' } as Source
+  const CHANNEL_SOURCE = { kind: 'channel', channelKey: CHANNEL, threadId: 'topic-1' } as Source
+
+  /** Work that runs on that computer. */
+  async function onFar(
+    source: Source,
+    replyMode?: 'kettu_only' | 'review_first',
+    agentId: AgentId = 'codex',
+  ) {
+    const h = await startHost(agentId)
+    const botId = await botOnChannel(h, 'full', { grants: [grant('full', 'far')], agentId })
+    if (replyMode) await h.bots.bindChannel(botId, CHANNEL, { replyMode })
+    const work = await h.bots.dispatch({
+      botId,
+      targetHostId: 'far',
+      projectPath: '/srv/api',
+      title: 'first',
+      prompt: 'first',
+      source,
+    } as never)
+    expect(work).toMatchObject({ status: 'running', sessionId: 'far-1' })
+    h.far.outdated = true
+    const manager = h.bots as unknown as Resumes
+    return { h, botId, manager, request: manager.requests.get(work.id)! }
+  }
+  const sent = (h: Host) => h.remoteCalls.filter((call) => call.kind === 'send_session')
+
+  it('is turned down for a follow-up to the work', async () => {
+    const { h, request } = await onFar(OWNER_SOURCE)
+    await expect(h.bots.sendToWorkSession(request.id, 'more')).rejects.toThrow(OUTDATED)
+    expect(request.status).toBe('running')
+    expect(h.far.dispatched).toBe(1)
+  })
+
+  it.each([undefined, 'kettu_only', 'review_first'] as const)(
+    'is answered in the thread it came from, with replies %s',
+    async (replyMode) => {
+      // An agent with a mode for the Bot's chat, which opens to hold the notice.
+      const { h, botId } = await onFar(CHANNEL_SOURCE, replyMode, 'opencode')
+      expect(await h.say(botId, 'second', 'thread')).toEqual({
+        accepted: false,
+        reply: TOLD_OUTDATED,
+        reason: 'host_outdated',
+      })
+      await vi.waitFor(() =>
+        expect(h.notices).toEqual([expect.objectContaining({ description: OUTDATED })]),
+      )
+      const { mainSessionId } = (await h.bots.get(botId))!
+      expect(h.notices[0]!.sessionId).toBe(mainSessionId)
+      expect(sent(h)).toHaveLength(1)
+      expect(h.far.dispatched).toBe(1)
+    },
+  )
+
+  it.each([
+    ['open work', {}, KEY],
+    ['the session of its key', { sessionKey: 'k1' }, {}],
+  ])('tells the caller of a webhook that joins %s', async (_what, key, headers) => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(
+      h,
+      { project: { hostId: 'far', path: '/srv/api', name: 'api' } },
+      { grants: [grant('full', 'far')] },
+    )
+    expect(await h.call(webhookId, { step: 'one', ...key }, headers)).toEqual({
+      status: 'accepted',
+    })
+    if ('sessionKey' in key) {
+      const { id } = (await h.work(botId))[0]!
+      const request = (h.bots as unknown as Resumes).requests.get(id)!
+      request.status = 'delivered'
+      request.endedAt = Date.now()
+      h.far.idle = true
+    }
+    h.far.outdated = true
+    const answer = await h.call(webhookId, { step: 'two', ...key }, headers)
+    expect(answer).toEqual({ status: 'rejected', reason: TOLD_OUTDATED })
+    expect(webhookAckFrame('wh_1', answer)).not.toMatch(PRIVATE)
+    await vi.waitFor(async () =>
+      expect((await h.calls(botId))[0]).toMatchObject({
+        status: 'rejected',
+        cause: 'host_outdated',
+        reason: OUTDATED,
+      }),
+    )
+    expect(sent(h)).toHaveLength(1)
+    expect(h.far.dispatched).toBe(1)
+  })
+
+  describe.each([
+    ['the owner', OWNER_SOURCE],
+    ['a channel', CHANNEL_SOURCE],
+    ['a webhook', { kind: 'webhook', webhookId: 'gone' } as Source],
+    ['a Routine', { kind: 'routine', routineId: 'daily' } as Source],
+  ])('shows on work of %s', (_who, source) => {
+    it.each([
+      [
+        'that a restart cut off',
+        async (h: Host, manager: Resumes, request: BotRequest) =>
+          manager.resumeCutRequest(await h.bots.get(request.botId), request, {
+            waitingBackground: false,
+            trackStartupSlot: false,
+          }),
+      ],
+      [
+        'whose place is free again',
+        async (h: Host, manager: Resumes, request: BotRequest) =>
+          manager.resumeReleased(await h.bots.get(request.botId), request),
+      ],
+      [
+        'that the user runs again',
+        async (h: Host, _manager: Resumes, request: BotRequest) => {
+          request.status = 'waiting_user'
+          await h.bots.retryPending(request.id)
+        },
+      ],
+    ])('%s', async (_when, resume) => {
+      const { h, botId, manager, request } = await onFar(source)
+      await resume(h, manager, request)
+      expect(await h.work(botId)).toEqual([
+        expect.objectContaining({ status: 'failed', error: OUTDATED, sessionId: 'far-1' }),
+      ])
+      expect(sent(h)).toHaveLength(1)
+      expect(h.far.dispatched).toBe(1)
+    })
+  })
+
+  /** Every answer that leaves for a channel. */
+  const leaving = (h: Host) => {
+    const { channels } = h.bots as unknown as {
+      channels: { sendReply(target: object, reply: object): Promise<boolean> }
+    }
+    return vi.spyOn(channels, 'sendReply').mockResolvedValue(true)
+  }
+
+  it.each([
+    ['auto', 1],
+    ['kettu_only', 0],
+    ['review_first', 0],
+  ] as const)('names no computer to a channel whose work fails, %s', async (mode, count) => {
+    const source = { ...CHANNEL_SOURCE, chatId: 'room-1' } as Source
+    const { h, botId, manager, request } = await onFar(source, mode === 'auto' ? undefined : mode)
+    const replies = leaving(h)
+    await manager.resumeReleased(await h.bots.get(botId), request)
+    expect((await h.work(botId))[0]).toMatchObject({ status: 'failed', error: OUTDATED })
+    await vi.waitFor(() => expect(replies).toHaveBeenCalledTimes(count))
+    for (const [, reply] of replies.mock.calls) {
+      expect(reply).toMatchObject({ body: TOLD_OUTDATED, status: 'failed' })
+      expect(JSON.stringify(reply)).not.toMatch(PRIVATE)
+    }
+  })
+
+  /** A webhook with a callback address whose work runs on that computer. */
+  async function hooked(h: Host) {
+    const callbackUrl = 'https://ci.example.test/done'
+    const project = { hostId: 'far', path: '/srv/api', name: 'api' }
+    const grants = [grant('full', 'far')]
+    return botWithHook(h, { project, callbackUrl }, { grants })
+  }
+
+  it('names no computer at the callback address when the work fails', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await hooked(h)
+    await h.call(webhookId, { step: 'one' })
+    h.far.outdated = true
+    const manager = h.bots as unknown as Resumes
+    const { id } = (await h.work(botId))[0]!
+    await manager.resumeReleased(await h.bots.get(botId), manager.requests.get(id)!)
+    await vi.waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(h.posts[0]).toMatchObject({ status: 'failed', error: TOLD_OUTDATED })
+    expect(JSON.stringify(h.posts)).not.toMatch(PRIVATE)
+    expect((await h.work(botId))[0]!.error).toBe(OUTDATED)
+  })
+
+  it('names no computer at the callback address of a call that waited', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await hooked(h)
+    await h.call(webhookId, { step: 'one', sessionKey: 'k1' })
+    expect(await h.call(webhookId, { step: 'two', sessionKey: 'k1' })).toEqual({
+      status: 'accepted',
+    })
+    await h.stop()
+    const after = await startHost()
+    after.far.outdated = true
+    after.far.idle = true
+    const manager = after.bots as unknown as Resumes
+    const { id } = (await after.work(botId))[0]!
+    const request = manager.requests.get(id)!
+    request.status = 'delivered'
+    request.endedAt = Date.now()
+    ;(
+      after.bots as unknown as { webhookSessions: { wake(request: BotRequest): void } }
+    ).webhookSessions.wake(request)
+    await vi.waitFor(() => expect(after.posts.some((post) => post.status === 'failed')).toBe(true))
+    expect(after.posts.find((post) => post.status === 'failed')!.error).toBe(TOLD_OUTDATED)
+    expect(JSON.stringify(after.posts)).not.toMatch(PRIVATE)
+    expect((await after.calls(botId))[0]).toMatchObject({
+      cause: 'host_outdated',
+      reason: OUTDATED,
+    })
   })
 })

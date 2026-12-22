@@ -59,7 +59,7 @@ import type {
 import type { Caller } from '../artifacts/tools'
 import { pickedValues, type StartPick } from '../started-options'
 import { modelOption } from '../workflow/host-agents'
-import { routineName } from './manager'
+import { routineName, type RoutineCaller } from './manager'
 
 export const LIST_ROUTINES = 'list_routines'
 export const CREATE_ROUTINE = 'create_routine'
@@ -349,10 +349,12 @@ export interface RoutineBotInfo {
 
 export interface RoutineToolsDeps {
   list(): Promise<RoutineList>
-  create(draft: RoutineDraft): Promise<RoutineView>
-  update(routineId: string, changes: RoutineChanges): Promise<RoutineView>
+  create(draft: RoutineDraft, by: RoutineCaller): Promise<RoutineView>
+  update(routineId: string, changes: RoutineChanges, by: RoutineCaller): Promise<RoutineView>
   delete(routineId: string): Promise<void>
-  runNow(routineId: string): Promise<RoutineRun>
+  runNow(routineId: string, by: RoutineCaller): Promise<RoutineRun>
+  /** Whether the session came through a channel, itself or through the sessions that started it. */
+  cameThroughChannel?(sessionId: string): boolean
   /** The agents of this host. */
   agents(): readonly AgentStatus[]
   /** The agent's effective options (including bound Model API providers); null before a read. */
@@ -714,7 +716,7 @@ export class RoutineTools {
             ? await this.planUpdate(caller, input)
             : name === DELETE_ROUTINE
               ? await this.planDelete(input)
-              : await this.planRun(input)
+              : await this.planRun(caller, input)
       if ('result' in plan) return plan.result
       const gate = this.deps.gate?.(caller.sessionId, 'routine.change') ?? 'default'
       if (
@@ -1220,6 +1222,7 @@ export class RoutineTools {
     caller: Caller,
     input: unknown,
   ): Promise<Plan | { result: CallToolResult }> {
+    const by = this.callerOf(caller)
     const o = fields(input, Object.keys(SETTINGS))
     const now = this.now()
     const prompt = promptOf(o.prompt)
@@ -1308,7 +1311,7 @@ export class RoutineTools {
     return {
       ask: { action: 'create', routineId: null, routine, before: null, sessions: null },
       apply: async () => {
-        const view = await this.deps.create(draft)
+        const view = await this.deps.create(draft, by)
         const next =
           view.nextRunAt === null ? '' : ` Its first run is at ${localTime(view.nextRunAt)}.`
         const botNote = targetBot
@@ -1336,6 +1339,7 @@ export class RoutineTools {
     caller: Caller,
     input: unknown,
   ): Promise<Plan | { result: CallToolResult }> {
+    const by = this.callerOf(caller)
     const o = fields(input, ['routine', ...Object.keys(SETTINGS), 'enabled'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
     const now = this.now()
@@ -1502,7 +1506,7 @@ export class RoutineTools {
     return {
       ask: { action: 'update', routineId: view.id, routine: after, before, sessions: null },
       apply: async () => {
-        const next = await this.deps.update(view.id, changes)
+        const next = await this.deps.update(view.id, changes, by)
         const changed = Object.keys(changes).map((key) =>
           key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key,
         )
@@ -1524,6 +1528,11 @@ export class RoutineTools {
         }
       },
     }
+  }
+
+  /** Read when it asks: its turn may be another one by the time the user answers the card. */
+  private callerOf(caller: Caller): RoutineCaller {
+    return { outside: this.deps.cameThroughChannel?.(caller.sessionId) === true }
   }
 
   private async planDelete(input: unknown): Promise<Plan> {
@@ -1550,7 +1559,8 @@ export class RoutineTools {
     }
   }
 
-  private async planRun(input: unknown): Promise<Plan> {
+  private async planRun(caller: Caller, input: unknown): Promise<Plan> {
+    const by = this.callerOf(caller)
     const o = fields(input, ['routine'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
     if (view.activeRun) {
@@ -1568,7 +1578,7 @@ export class RoutineTools {
         sessions: null,
       },
       apply: async () => {
-        const run = await this.deps.runNow(view.id)
+        const run = await this.deps.runNow(view.id, by)
         const queued =
           run.status === 'queued'
             ? ` It waits for a free slot, since at most ${WORKING_RUNS} runs work at once.`

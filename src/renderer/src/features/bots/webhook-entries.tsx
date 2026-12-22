@@ -766,8 +766,12 @@ function DeliveryRow({ delivery, when }: { delivery: BotWebhookDelivery; when: s
     delivery.requestId ? s.requestsById[delivery.requestId] : undefined,
   )
   const code = BOT_WEBHOOK_HTTP_STATUS[delivery.status]
-  // Calls logged before the cause was kept carry only the caller's text.
-  const reason = delivery.cause ? t(`manage.webhookCauses.${delivery.cause}`) : delivery.reason
+  // Calls logged before the cause was kept carry only the caller's text. An outdated computer's
+  // text names it and the version it needs, which its caller is not told.
+  const reason =
+    delivery.cause && !(delivery.cause === 'host_outdated' && delivery.reason)
+      ? t(`manage.webhookCauses.${delivery.cause}`)
+      : delivery.reason
   let what: string
   if (delivery.status === 'invalid_signature') what = t('manage.webhookCallBadSignature')
   else if (delivery.status === 'rate_limited' && !delivery.cause) {

@@ -1142,6 +1142,9 @@ export function registerIpcHandlers({
     if (!allowedThemeIds().has(id)) return null
     return themes.readPackageCss(id)
   })
+  handle('themes:read-components', 1, async (_, id) =>
+    typeof id === 'string' ? themes.readComponents(id) : [],
+  )
   handle('themes:read-tweak-css', 1, async (_, id) => {
     if (typeof id !== 'string' || !THEME_ID.test(id)) return ''
     return themes.readTweakCss(id)

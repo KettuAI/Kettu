@@ -1014,6 +1014,7 @@ import { removedWhileStarting, routineStartCancelled } from './sessions/start-ca
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { SideQuestions } from './sessions/side-questions'
+import { BotLevels } from './sessions/bot-levels'
 import { SessionImports } from './sessions/imports'
 import { DecisionCards } from './sessions/decision-cards'
 import { SessionTitles } from './sessions/session-titles'
@@ -1422,6 +1423,7 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  private readonly botLevels: BotLevels
   private readonly imports: SessionImports
   private readonly decisions: DecisionCards
   private readonly titles: SessionTitles
@@ -1727,6 +1729,23 @@ export class SessionManager {
       removeThreads: (sessionIds) => this.removeThreads(sessionIds),
       refuseHeld: (agentId, acpSessionId, configDir) =>
         this.refuseHeld(agentId, acpSessionId, configDir),
+    })
+    this.botLevels = new BotLevels({
+      deps: this.deps,
+      live: this.live,
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      revive: (sessionId) => this.revive(sessionId),
+      botChatLevelPlan: (agentId, level) => this.botChatLevelPlan(agentId, level),
+      workflowPermissionOfBotLevel: (level) => this.workflowPermissionOfBotLevel(level),
+      setBotChatLevel: (sessionId, level) => this.setBotChatLevel(sessionId, level),
+      setConfigOptionInternal: (sessionId, optionId, value, opts) =>
+        this.setConfigOptionInternal(sessionId, optionId, value, opts),
+      save: (live) => this.save(live),
+      persist: (live) => this.persist(live),
+      touch: (sessionId) => this.touch(sessionId),
+      pauseQueue: (live) => this.pauseQueue(live),
+      drainQueue: (live, chosen) => this.drainQueue(live, chosen),
+      drainInterSessionSync: (live) => this.drainInterSessionSync(live),
     })
     this.sideQuestions = new SideQuestions({
       deps: this.deps,
@@ -7177,6 +7196,16 @@ export class SessionManager {
     })
   }
 
+  /** Lowers a group's chat that goes further than its channel lets it now; fails when it cannot be. */
+  capBotChat(sessionId: string): Promise<void> {
+    return this.botLevels.capChat(sessionId)
+  }
+
+  /** Lowers a Bot's work session before its work goes on; false when its agent cannot be. */
+  lowerBotWork(sessionId: string, level: BotGrantLevel): Promise<boolean> {
+    return this.botLevels.lowerWork(sessionId, level)
+  }
+
   /** 将 Bot 权限级别映射为通用工作流权限档位，供具备原生模式分级的 Agent 使用。 */
   private workflowPermissionOfBotLevel(level: BotGrantLevel): WorkflowPermissionMode {
     return workflowPermissionOfGrantLevel(level)
@@ -7755,6 +7784,7 @@ export class SessionManager {
       branch: own?.branch ?? null,
       ...(own ? { worktree: own } : {}),
     }
+    this.keepStart(record, source.id)
     if (own) delete record.folders
     else delete record.worktree
     for (const key of [
@@ -7882,6 +7912,7 @@ export class SessionManager {
       branch: own?.branch ?? null,
       ...(own ? { worktree: own } : {}),
     }
+    this.keepStart(record, source.id)
     if (own) delete record.folders
     else delete record.worktree
     for (const key of [
@@ -8115,6 +8146,7 @@ export class SessionManager {
     const record = this.records.get(sessionId)
     if (!record || record.origin !== 'bot_work') return false
     const wasSearchExcluded = this.threadPages.isSearchIndexExcluded(record)
+    this.keepStart(record, sessionId)
     record.origin = 'user'
     delete record.bot
     delete record.botDelivery
@@ -8125,6 +8157,7 @@ export class SessionManager {
     const live = this.live.get(record.id)
     if (live) {
       if (live.record !== record) {
+        if (record.startedOutside) live.record.startedOutside = true
         live.record.origin = 'user'
         delete live.record.bot
         delete live.record.botDelivery
@@ -8195,31 +8228,19 @@ export class SessionManager {
     if (level !== 'full') live.routineScope = scopeOfLevel(level)
   }
 
-  private promptFrom(content: UserContent[], from: FromSession): QueuedPrompt {
-    return { id: randomUUID(), content, at: this.now(), from }
-  }
-
-  /** Whether `from` is a webhook's call reaching a session the owner has changed since it opened. */
-  private isCallInChangedSession(live: Live, from: FromSession | undefined): boolean {
-    const { record } = live
-    return (
-      from?.outside === true &&
-      from.bot?.level !== undefined &&
-      record.origin === 'bot_work' &&
-      record.bot?.sourceKind === 'webhook' &&
-      record.botOutsideOnly !== true
-    )
+  private promptFrom(content: UserContent[], from: FromSession, kettu?: true): QueuedPrompt {
+    return { id: randomUUID(), content, at: this.now(), from, ...(kettu ? { kettu } : {}) }
   }
 
   /**
-   * Starts a webhook's call in a session the owner has changed since: the turn runs at the call's
-   * own level and the owner's mode comes back after it. False when it may start like any prompt.
+   * Starts a call from outside in a session that goes further than it may: the turn runs at the
+   * call's level and the session's mode comes back after it. False when it may start like any prompt.
    * With no mode narrow enough it never runs: `fresh`, straight from its sender, it is turned
    * down, and one that waited in the queue is noted as dropped.
    */
   private startCallAtItsLevel(live: Live, item: QueuedPrompt, fresh = false): boolean {
-    const level = item.from?.bot?.level
-    if (!level || !this.isCallInChangedSession(live, item.from)) return false
+    const level = this.botLevels.callLevel(live, item.from)
+    if (level === null) return false
     const plan = this.botTurnPlan(live, level)
     if (plan?.mode === null) return false
     if (plan === null) {
@@ -8232,7 +8253,7 @@ export class SessionManager {
       }
       this.deps.diagnostics.log(
         'warn',
-        `Dropped a webhook's call to session ${live.id}: its agent has no mode narrow enough.`,
+        `Dropped a call from outside to session ${live.id}: its agent has no mode narrow enough.`,
       )
       this.noteDroppedCall(live, item)
       this.drainQueue(live)
@@ -8289,15 +8310,15 @@ export class SessionManager {
 
   /**
    * Whether the session came through a channel, itself or through the sessions that started it.
-   * `startOf` adds what the Bots and the workflow tasks know. One another computer started counts
-   * too, since only that computer knows where it began.
+   * `deps.sessionStart` adds what the Bots and the workflow tasks know. One another computer started
+   * counts too, since only that computer knows where it began.
    */
-  cameThroughChannel(sessionId: string, startOf: (sessionId: string) => SessionStart): boolean {
+  cameThroughChannel(sessionId: string): boolean {
     if (this.isChannelTurn(sessionId)) return true
     return cameThroughChannel(sessionId, (id) => {
       const record = this.live.get(id)?.record ?? this.records.get(id)
       if (!record) return null
-      const start = startOf(id)
+      const start: SessionStart = this.deps.sessionStart?.(id) ?? { channel: false, from: [] }
       return {
         channel:
           start.channel ||
@@ -8308,6 +8329,11 @@ export class SessionManager {
         from: [record.parentId, record.startedBy, ...start.from].filter((from) => from != null),
       }
     })
+  }
+
+  /** Marks a record made from `sourceId`, or let go by its Bot, when that came through a channel. */
+  private keepStart(record: SessionRecord, sourceId: string): void {
+    if (this.cameThroughChannel(sourceId)) record.startedOutside = true
   }
 
   /** Returns the owning Bot ID for either a Bot main session or a Bot work session. */
@@ -13737,6 +13763,8 @@ export class SessionManager {
        * ceiling of a detached top-level session without persisting `startedBy`.
        */
       modeStarterId?: string
+      /** Internal: the session that starts it came through a channel, read when it asked. */
+      startedOutside?: boolean
       /** The client's id of this start: a retry with it gets the same session. */
       requestId?: string
     },
@@ -13788,6 +13816,13 @@ export class SessionManager {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     const stepAllowedPaths = validateStepAllowedPaths(params.allowedPaths)
+    // Read before anything is awaited, since the starter may be in another turn by then.
+    const starterId = params.startedBy ?? params.modeStarterId ?? params.parentId
+    const startedOutside =
+      params.startedOutside ??
+      // Another computer's session that keeps no link to its starter counts as one that does.
+      ((params.from?.hostId !== undefined && !params.bot) ||
+        (starterId !== undefined && this.cameThroughChannel(starterId)))
     const preSendSwitch = this.resolveCreatePreSendSwitch(params)
     if (preSendSwitch) {
       params = {
@@ -14104,6 +14139,7 @@ export class SessionManager {
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
       ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
+    if (startedOutside) record.startedOutside = true
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
     if (stepAllowedPaths) {
@@ -14754,6 +14790,7 @@ export class SessionManager {
       parentId: null,
       origin: 'routine',
       routine: params.routine,
+      ...(params.startedOutside ? { startedOutside: true as const } : {}),
       ...(params.bot ? { bot: params.bot } : {}),
       ...(params.allowSubsessions ? { routineAllowSubsessions: true } : {}),
       description: null,
@@ -27522,6 +27559,8 @@ export class SessionManager {
         heldLive = live
         heldLive.promptSubmitHolds += 1
       }
+      if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
+      if (!from && !kettu && live.record.botTurnRestore) await this.restoreBotMode(live)
       if (live.applyingPendingSwitch) {
         await live.applyingPendingSwitch.catch(() => {})
       }
@@ -27550,7 +27589,8 @@ export class SessionManager {
           ? live.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(live)
           : queue.length === 0 || queuePaused)
       ) {
-        if (from && this.startCallAtItsLevel(live, this.promptFrom(content, from), true)) {
+        const call = from && this.promptFrom(content, from, kettu)
+        if (call && this.startCallAtItsLevel(live, call, true)) {
           return { itemId: null }
         }
         // At once: another prompt waiting on the same revive must see this turn running.
@@ -27600,7 +27640,7 @@ export class SessionManager {
         queue.length === 0 &&
         !queuePaused &&
         this.canAutoSteer(live) &&
-        !this.isCallInChangedSession(live, from)
+        !this.botLevels.isCallHeldLower(live, from)
       ) {
         return await this.tryAutoSteer(live, item, portId, language)
       }
@@ -28190,7 +28230,8 @@ export class SessionManager {
       live.turn.promptDispatched === false ||
       live.turn.autoCompact !== undefined ||
       this.hasActiveCompaction(live) ||
-      this.hasUnsteerableBlockingWait(live)
+      this.hasUnsteerableBlockingWait(live) ||
+      this.botLevels.isCallHeldLower(live, item.from)
     ) {
       const { queue } = live.thread.session
       this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
@@ -28482,6 +28523,7 @@ export class SessionManager {
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
+    if (live.record.botTurnRestore) await this.restoreBotMode(live)
     this.update(live, { queuePaused: false })
     this.drainNextAfterTurn(live)
     if (
@@ -28537,6 +28579,10 @@ export class SessionManager {
       return
     }
     if (this.deps.agents.isDisabled?.(live.record.agentId) === true || !canSend(status)) {
+      return
+    }
+    if (this.botLevels.isChatAboveCeiling(live)) {
+      void this.botLevels.capChatThenDrain(live, chosen)
       return
     }
     // Kettu's own messages that are no longer due, such as a reminder for a step that reported
@@ -29304,6 +29350,7 @@ export class SessionManager {
           branch: null,
           ...(own ? { worktree: own } : {}),
         }
+        this.keepStart(record, sessionId)
         if (own) delete record.folders
         // A queued prompt, the attachments it holds, and the source's pin or archive stay with it.
         delete record.bot
@@ -29622,6 +29669,7 @@ export class SessionManager {
       branch: null,
       ...(own ? { worktree: own } : {}),
     }
+    this.keepStart(record, source.id)
     if (own) delete record.folders
     for (const key of [
       'bot',
@@ -29757,6 +29805,7 @@ export class SessionManager {
         branch: null,
         ...(own ? { worktree: own } : {}),
       }
+      this.keepStart(record, source.id)
       if (own) delete record.folders
       for (const key of [
         'bot',
@@ -31010,6 +31059,7 @@ export class SessionManager {
       !this.hasActiveCompaction(live) &&
       live.connection !== null &&
       this.blockingWaitingCount(live) === 0 &&
+      !this.botLevels.isChatAboveCeiling(live) &&
       this.deps.agents.status(live.record.agentId).capabilities.steering
     )
   }
@@ -41781,6 +41831,7 @@ export class SessionManager {
       return summary.id
     }
     const caller = this.recordOf(callerId)
+    const startedOutside = this.cameThroughChannel(callerId)
     const detached = params.detach === true
     const agentId = params.agentId ?? caller.agentId
     const targetHostId = params.targetHostId ?? this.hostId
@@ -41824,6 +41875,7 @@ export class SessionManager {
       options,
       prompt: [{ type: 'text', text: params.prompt }],
       ...(detached ? { modeStarterId: callerId } : { startedBy: callerId }),
+      startedOutside,
       startedMode: { starter: this.starterRank(callerId), wanted: params.mode ?? null },
       parentHostId: this.hostId,
       targetHostId,
@@ -42256,6 +42308,7 @@ export class SessionManager {
       live.connection !== null &&
       this.blockingWaitingCount(live) === 0 &&
       !this.hasActiveCompaction(live) &&
+      !this.botLevels.isChatAboveCeiling(live) &&
       this.deps.agents.has(live.record.agentId) &&
       !this.deps.agents.isDisabled(live.record.agentId) &&
       this.deps.agents.status(live.record.agentId).capabilities.steering
@@ -42384,6 +42437,10 @@ export class SessionManager {
       clearTimeout(live.interSessionTimer)
       live.interSessionTimer = null
     }
+    if (this.botLevels.isChatAboveCeiling(live)) {
+      void this.botLevels.capChatThenDeliver(live)
+      return false
+    }
     const batch = this.takeInterSessionBatch(live)
     if (batch.length === 0) return false
     if (isContextWindowFull(live.thread.session.usage) && this.canAutoCompact(live)) {
@@ -42396,13 +42453,14 @@ export class SessionManager {
     // carrying `from.bot` for attribution must not trigger user-session mode clamping.
     const needsBotClamp =
       bot !== undefined &&
-      (this.isCallInChangedSession(live, batch[0]!.from) ||
+      (this.botLevels.isCallHeldLower(live, batch[0]!.from) ||
         !(
           live.record.origin === 'bot_work' &&
           live.record.bot?.botId === bot.id &&
           this.isBotWorkReadOnly(live.id)
         ))
-    const plan = needsBotClamp ? this.botTurnPlan(live, bot.level) : null
+    const level = this.botLevels.callLevel(live, batch[0]!.from) ?? bot?.level
+    const plan = needsBotClamp && level ? this.botTurnPlan(live, level) : null
     if (needsBotClamp && plan === null) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
@@ -42652,7 +42710,7 @@ export class SessionManager {
     const firstBot = batch[0]?.from?.bot
     const waitsForOwnBotTurn =
       firstBot !== undefined &&
-      (this.isCallInChangedSession(live, batch[0]!.from) ||
+      (this.botLevels.isCallHeldLower(live, batch[0]!.from) ||
         !(
           live.record.origin === 'bot_work' &&
           live.record.bot?.botId === firstBot.id &&
@@ -42730,6 +42788,7 @@ export class SessionManager {
       (live.record.origin === 'bot_work' && live.record.bot
         ? this.botWorkFromSession(live.record.bot)
         : undefined)
+    if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
     const { status } = live.thread.session
     const working = status === 'running' || status === 'awaiting_permission'
     if (!canSend(status) && !working) {
@@ -42776,7 +42835,7 @@ export class SessionManager {
       return { delivered: 'queued' }
     }
     // Working session: try direct steering on the independent inter-session channel first.
-    if (this.canSteerInterSession(live) && !this.isCallInChangedSession(live, effectiveFrom)) {
+    if (this.canSteerInterSession(live) && !this.botLevels.isCallHeldLower(live, effectiveFrom)) {
       this.enqueueInterSession(live, item, now)
       live.deliveringInterSession = true
       let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
@@ -43050,7 +43109,7 @@ export class SessionManager {
       // Something else took the session first; the message waits for its next idle moment.
       this.enqueueInterSession(live, item, true)
       if (!ok) {
-        this.restoreBotMode(live)
+        void this.restoreBotMode(live)
         // The user's own queue is not held up by a Bot's message that could not start.
         if (canSend(live.thread.session.status)) this.drainQueue(live)
       }
@@ -43089,13 +43148,16 @@ export class SessionManager {
     // After the caller marks the session idle; a closing session keeps it for its next turn's end.
     if (live.record.botTurnRestore && !live.closing && !live.removing) {
       queueMicrotask(() => {
-        if (this.live.get(live.id) === live && !live.closing) this.restoreBotMode(live)
+        if (this.live.get(live.id) === live && !live.closing) void this.restoreBotMode(live)
       })
     }
   }
 
-  /** Puts back the user's mode a Bot's turn lowered, unless the user changed it since. */
-  private restoreBotMode(live: Live): void {
+  /**
+   * Puts back the user's mode a Bot's turn lowered, unless the user changed it since: at that
+   * turn's end, or before the user's next prompt when a restart cut the turn off.
+   */
+  private async restoreBotMode(live: Live): Promise<void> {
     const restore = live.record.botTurnRestore
     // Another Bot turn is being set up or runs: its own end puts the mode back.
     if (!restore || live.botTurn || live.deliveringInterSession) return
@@ -43109,7 +43171,9 @@ export class SessionManager {
       forget()
       return
     }
-    void this.setConfigOptionInternal(live.id, restore.optionId, restore.value, { remember: false })
+    await this.setConfigOptionInternal(live.id, restore.optionId, restore.value, {
+      remember: false,
+    })
       .then(forget)
       .catch((error: unknown) => {
         // Kept for the next turn's end; until then the session stays in the narrower mode.

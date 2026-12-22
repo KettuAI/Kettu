@@ -413,7 +413,10 @@ import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
-import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
+import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
+import type { PLUGIN_EVENTS } from '@shared/plugin-events'
+import { PluginActivity } from './plugin-runtime/activity'
+import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import {
   createBinaryHttpsTransport,
   createCustomBinaryTransport,
@@ -428,6 +431,7 @@ import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
 import { ExternalQuotaRegistry } from './external-quotas'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
+import { watchSyncedChanges } from './sync-changes'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
@@ -1066,8 +1070,12 @@ export class AgentHost {
   private readonly webPreviews: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
+  /** What each plugin did, as its calls report it. */
+  private readonly pluginActivity = new PluginActivity()
+  /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
+  private readonly pluginDomains = createPluginDomains(() => this.pluginParts())
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
-  private readonly pluginHost = new PluginHostClient({
+  private readonly pluginHost: PluginHostClient = new PluginHostClient({
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       locale: () => this.settings.locale,
@@ -1154,7 +1162,9 @@ export class AgentHost {
         onInvalidate: (pluginId) => this.externalQuotas.invalidatePlugin(pluginId),
       },
       projects: this.pluginProjectAdds,
+      domains: this.pluginDomains.calls,
     }),
+    activity: { record: (pluginId, fact) => this.pluginActivity.record(pluginId, fact) },
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
       for (const st of statuses) {
@@ -1164,6 +1174,7 @@ export class AgentHost {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
+          this.pluginDomains.stopped(st.id)
         }
       }
       for (const id of dropped) {
@@ -1171,6 +1182,7 @@ export class AgentHost {
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
+        this.pluginDomains.stopped(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -1404,16 +1416,7 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'host', message),
     })
     this.pluginWebSockets = new PluginWebSockets({
-      deliver: (pluginId, event, payload) => {
-        if (this.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active') return
-        this.pluginHost.deliverEvent(pluginId, event, payload).catch((error: unknown) => {
-          writeLog(
-            'warn',
-            'plugins',
-            `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
-          )
-        })
-      },
+      deliver: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
@@ -1684,10 +1687,11 @@ export class AgentHost {
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
-      create: (draft) => this.routines.create(draft),
-      update: (routineId, changes) => this.routines.update(routineId, changes),
+      create: (draft, by) => this.routines.create(draft, by),
+      update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
-      runNow: (routineId) => this.routines.runNow(routineId),
+      runNow: (routineId, by) => this.routines.runNow(routineId, by),
+      cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
       hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
@@ -2879,8 +2883,7 @@ export class AgentHost {
         agentLabel: (agentId) => this.agents.name(agentId),
         agents: () => this.agents.statuses(),
         planLimits: (agentId) => agentLimitWindows(this.agents.cachedUsageLimits(agentId)),
-        cameThroughChannel: (sessionId) =>
-          this.sessions.cameThroughChannel(sessionId, (id) => this.sessionStart(id)),
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
@@ -3267,6 +3270,7 @@ export class AgentHost {
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
       agents: this.agents,
+      sessionStart: (sessionId) => this.sessionStart(sessionId),
       importDiscovery: this.importDiscovery,
       computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
@@ -3782,6 +3786,7 @@ export class AgentHost {
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
+      botWorkCeiling: (sessionId, options) => this.bots?.workCeiling(sessionId, options) ?? null,
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
       botChatAutoTitleEligible: (sessionId, botId) =>
         this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,
@@ -4184,6 +4189,8 @@ export class AgentHost {
         chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
+        capBotChat: (sessionId) => this.sessions.capBotChat(sessionId),
+        lowerBotWork: (sessionId, level) => this.sessions.lowerBotWork(sessionId, level),
         sessionTitle: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
         renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
@@ -4275,6 +4282,7 @@ export class AgentHost {
         },
         botChatTurns: (botId) => this.sessions.botChatTurns(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
           this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
@@ -4834,6 +4842,7 @@ export class AgentHost {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.sessions.sessionProject(sessionId),
         fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         optionsOf: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.sessions.sendCardAnswer(sessionId, text),
       },
@@ -4878,6 +4887,7 @@ export class AgentHost {
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      broadcasted: watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' })),
       log,
     })
     this.projects.setActivityLookup(() => {
@@ -8077,6 +8087,52 @@ export class AgentHost {
     }
   }
 
+  /** What the parts of the plugin API reach of the host. */
+  private pluginParts(): PluginHostParts {
+    return {
+      platform: this.options.platform,
+      userDataPath: this.options.userDataPath,
+      settings: this.settings,
+      updateSettings: (next) => this.updateSettings(next),
+      agents: this.agents,
+      artifacts: this.artifacts,
+      artifactService: this.artifactService,
+      bots: this.bots,
+      files: this.files,
+      git: this.git,
+      hostFs: this.hostFs,
+      hub: this.hub,
+      memory: this.memory,
+      pluginHost: this.pluginHost,
+      plugins: this.plugins,
+      projects: this.projects,
+      providers: this.providerLibrary,
+      routines: this.routines,
+      sessions: this.sessions,
+      tasks: this.tasks,
+      usage: this.usage,
+      workflows: this.workflowLibrary,
+      activity: this.pluginActivity,
+      trash: (paths) => this.trash(paths),
+      tell: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
+      send: (message) => this.options.send(message),
+      agentEnv: () => this.env.agentEnv(),
+      log: (level, message) => writeLog(level, 'plugins', message),
+    }
+  }
+
+  /** Delivers an event to a plugin whose script is loaded, and drops it for one that is not. */
+  private tellPlugin(pluginId: string, event: string, payload: unknown): void {
+    if (this.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active') return
+    this.pluginHost.deliverEvent(pluginId, event, payload).catch((error: unknown) => {
+      writeLog(
+        'warn',
+        'plugins',
+        `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
+      )
+    })
+  }
+
   /** A secret a plugin's script reads; null while it is not set. */
   private pluginSecret(pluginId: string, key: string): string | null {
     if (!this.plugins.declaresSecret(pluginId, key)) {
@@ -8288,10 +8344,10 @@ export class AgentHost {
     const start = this.bots.sessionStart(sessionId)
     const step = this.sessions.sessionTask(sessionId)
     if (!step) return start
-    const starter = this.tasks.startedFrom(step.taskId)
+    const task = this.tasks.startOf(step.taskId)
     // A step whose task is gone no longer tells which session started it.
-    if (starter === undefined) return { ...start, channel: true }
-    return starter === null ? start : { ...start, from: [...start.from, starter] }
+    if (!task) return { ...start, channel: true }
+    return { channel: start.channel || task.channel, from: [...start.from, ...task.from] }
   }
 
   /** `bot-channel-secret-result`: main's or the daemon's answer to a credentials change. */
@@ -10319,6 +10375,7 @@ export class AgentHost {
       this.idleRelease.stop()
       this.plugins.stop()
       this.pluginHost.stop()
+      this.pluginDomains.dispose()
       this.load.stop()
       this.usage.stop()
       this.artifacts.stop()

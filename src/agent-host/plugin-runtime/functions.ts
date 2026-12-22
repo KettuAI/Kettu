@@ -31,9 +31,6 @@ import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
 import { usageCalls, type PluginUsageDeps } from './usage-api'
 import { wsCalls, type PluginWebSockets } from './ws'
 
-/** The events delivered to the plugins that are loaded, each as its call's value changes. */
-export const PLUGIN_EVENTS = ['app.locale', 'app.colorMode', 'settings.changed'] as const
-
 export type ColorMode = 'light' | 'dark'
 
 /** The most bytes one `random.bytes` call gives. */
@@ -98,6 +95,8 @@ export interface PluginApiDeps {
   quota?: PluginQuotaInvalidateDeps
   /** User-confirmed local folder project registration (`projects.add`). */
   projects?: PluginProjectsDeps
+  /** The calls of the parts in `domains/`, by name. */
+  domains?: Readonly<Record<string, PluginApiCall>>
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
@@ -178,5 +177,6 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...providersCalls(deps.providers),
     ...quotaCalls(deps.quota),
     ...projectCalls(deps.projects),
+    ...deps.domains,
   })
 }

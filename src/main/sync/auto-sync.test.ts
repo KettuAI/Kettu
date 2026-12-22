@@ -1,0 +1,428 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AccountStatus } from '@shared/account'
+import { CONFIG_SYNC_CORE_DOMAINS } from '@shared/config-sync'
+import { EXIT_FLUSH_MS, hasNetwork, PULL_INTERVAL_MS, SETTLE_MS } from './auto-sync'
+import { SyncBackendError } from './cloud-backend'
+import { InMemorySyncKeyStore } from './crypto'
+import { ConfigSyncManager } from './manager'
+import { ConfigSyncService } from './service'
+import { FakeVault, SettingsAdapter } from './testing/fakes'
+
+const MINUTE = 60_000
+const DAY = 24 * 60 * MINUTE
+const TITLES = 'general.sessionTitleConstraints'
+
+/** Counts what reaches the cloud and fails on request. */
+class CountingVault extends FakeVault {
+  pulls = 0
+  writes = 0
+  failure: Error | null = null
+  hang = false
+
+  override async status() {
+    this.pulls += 1
+    if (this.hang) await new Promise(() => {})
+    if (this.failure) throw this.failure
+    return super.status()
+  }
+
+  override async put(params: Parameters<FakeVault['put']>[0]) {
+    this.writes += 1
+    return super.put(params)
+  }
+}
+
+const SIGNED_IN = {
+  state: 'signed-in',
+  account: { id: 'acc-auto' },
+  plan: null,
+  subscription: 'none',
+  manageUrl: '',
+} as unknown as AccountStatus
+
+const dirs: string[] = []
+const services: ConfigSyncService[] = []
+let lookups: Array<Promise<unknown>> = []
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'Date'],
+  })
+  lookups = []
+  const { pendingLocalChanges } = ConfigSyncManager.prototype
+  vi.spyOn(ConfigSyncManager.prototype, 'pendingLocalChanges').mockImplementation(function (
+    this: ConfigSyncManager,
+  ) {
+    const lookup = pendingLocalChanges.call(this)
+    lookups.push(lookup)
+    return lookup
+  })
+})
+
+afterEach(async () => {
+  for (const service of services.splice(0)) service.stop()
+  await settle()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+})
+
+/** Waits for the file system, which the fake clock does not drive, until nothing runs. */
+async function settle(running: readonly ConfigSyncService[] = services): Promise<void> {
+  for (let quiet = 0; quiet < 3;) {
+    const seen = lookups.length
+    await Promise.allSettled(lookups)
+    const syncs = running.map(
+      (service) => (service as unknown as { automaticSync: Promise<void> | null }).automaticSync,
+    )
+    await Promise.allSettled(syncs)
+    await new Promise((resolve) => setImmediate(resolve))
+    quiet = seen === lookups.length && syncs.every((sync) => sync === null) ? quiet + 1 : 0
+  }
+}
+
+/** Lets time pass in steps, with what each one starts finished before the next. */
+async function pass(ms: number, step = 15_000): Promise<void> {
+  for (let left = ms; left > 0; left -= step) {
+    await vi.advanceTimersByTimeAsync(Math.min(step, left))
+    await settle()
+  }
+}
+
+function setup() {
+  const vault = new CountingVault()
+  let recoveryCode: string | null = null
+  const device = async (
+    id: string,
+    settings: Record<string, Record<string, unknown>> = { general: {} },
+    clockOffset = 0,
+  ) => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-auto-sync-'))
+    dirs.push(dir)
+    const adapter = new SettingsAdapter(settings)
+    const computer = { online: true, hostReady: true, account: SIGNED_IN }
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => id,
+      getDeviceName: () => id,
+      getAccountStatus: () => computer.account,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter,
+      createBackend: () => vault,
+      now: () => Date.now() + clockOffset,
+    })
+    services.push(service)
+    // As the stores do for whoever writes to them, a sync included.
+    const { applyRemoteChanges } = adapter
+    adapter.applyRemoteChanges = async (batch) => {
+      await applyRemoteChanges.call(adapter, batch)
+      service.localChanged()
+    }
+    await service.start()
+    // The domains the workspace in memory has.
+    for (const domain of CONFIG_SYNC_CORE_DOMAINS) {
+      await service.setDomainEnabled(domain, domain === 'settings' || domain === 'commands-roles')
+    }
+    return {
+      adapter,
+      computer,
+      service,
+      get: (key: string) => {
+        const [section, field] = key.split('.') as [string, string]
+        return (adapter.settings as Record<string, Record<string, unknown>>)[section]?.[field]
+      },
+      set: (key: string, value: unknown) => {
+        const [section, field] = key.split('.') as [string, string]
+        const all = adapter.settings as Record<string, Record<string, unknown>>
+        adapter.settings = { ...all, [section]: { ...all[section], [field]: value } }
+        service.localChanged()
+      },
+      /** Turns sync on, by hand as in the settings. */
+      join: async () => {
+        if (recoveryCode === null) {
+          recoveryCode = (await service.enableFresh()).recovery.recoveryCode
+        } else await service.restoreWithRecoveryCode(recoveryCode)
+      },
+      automatic: () =>
+        service.startAutomatic({
+          hostReady: () => computer.hostReady,
+          online: () => computer.online,
+        }),
+    }
+  }
+  /** Two computers that are in sync, with automatic sync past its first pull. */
+  const pair = async (clockOffset = 0) => {
+    const a = await device('a', { general: { [TITLES.split('.')[1]!]: 'short' } })
+    const b = await device('b', { general: {} }, clockOffset)
+    await a.join()
+    await b.join()
+    a.automatic()
+    b.automatic()
+    await pass(MINUTE)
+    vault.pulls = 0
+    vault.writes = 0
+    return [a, b] as const
+  }
+  return { vault, device, pair }
+}
+
+describe('when cloud sync runs by itself (#8680)', () => {
+  it('asks for nothing while sync is off', async () => {
+    const { vault, device } = setup()
+    const a = await device('a')
+    a.automatic()
+    a.set(TITLES, 'short')
+    a.service.resumed()
+    a.computer.online = false
+    await pass(MINUTE)
+    a.computer.online = true
+    await pass(2 * PULL_INTERVAL_MS, MINUTE)
+    await a.service.flushAutomatic()
+    expect(vault.pulls).toBe(0)
+    expect(lookups).toHaveLength(0)
+  })
+
+  it('pulls once for a start, a wake-up and the network that come together', async () => {
+    const { vault, device } = setup()
+    const a = await device('a')
+    await a.join()
+    vault.pulls = 0
+    a.computer.hostReady = false
+    a.automatic()
+    a.service.resumed()
+    await pass(10_000)
+    expect(vault.pulls).toBe(0)
+    a.computer.hostReady = true
+    await pass(MINUTE)
+    expect(vault.pulls).toBe(1)
+
+    a.computer.online = false
+    await pass(MINUTE)
+    a.computer.online = true
+    await vi.advanceTimersByTimeAsync(15_000)
+    a.service.resumed()
+    await pass(MINUTE)
+    expect(vault.pulls).toBe(2)
+  })
+
+  it('looks every half hour and writes nothing when nothing changed', async () => {
+    const { vault, pair } = setup()
+    await pair()
+    await pass(3 * PULL_INTERVAL_MS + MINUTE, MINUTE)
+    expect(vault.pulls).toBe(2 * 3)
+    expect(vault.writes).toBe(0)
+  })
+
+  it('uploads changes once, after they have been quiet for 30 seconds', async () => {
+    const { vault, pair } = setup()
+    const [a] = await pair()
+    for (const text of ['one', 'two', 'three', 'four']) {
+      a.set(TITLES, text)
+      await pass(20_000, 5_000)
+    }
+    expect(vault.writes).toBe(0)
+    await pass(SETTLE_MS, 5_000)
+    expect(vault.writes).toBe(1)
+    await pass(10 * MINUTE)
+    expect(vault.writes).toBe(1)
+  })
+
+  it('does not wait for signals that change nothing', async () => {
+    const { vault, pair } = setup()
+    const [a] = await pair()
+    a.set(TITLES, 'changed')
+    for (let i = 0; i < 18; i += 1) {
+      await pass(5_000, 5_000)
+      a.service.localChanged()
+    }
+    expect(vault.writes).toBe(1)
+  })
+
+  it('does not send back what a sync wrote, however long two computers run', async () => {
+    const { vault, pair } = setup()
+    const [a, b] = await pair()
+    for (let turn = 0; turn < 4; turn += 1) {
+      const [from, to] = turn % 2 === 0 ? [a, b] : [b, a]
+      from.set(TITLES, `turn ${turn}`)
+      await pass(PULL_INTERVAL_MS + 2 * MINUTE, MINUTE)
+      expect(to.get(TITLES)).toBe(`turn ${turn}`)
+      expect(vault.writes).toBe(turn + 1)
+    }
+    await pass(4 * PULL_INTERVAL_MS, MINUTE)
+    expect(vault.writes).toBe(4)
+  }, 30_000)
+
+  it('uploads what was changed while a sync ran', async () => {
+    const { vault, pair } = setup()
+    const [a] = await pair()
+    a.set(TITLES, 'first')
+    vault.beforePut = async () => {
+      a.set(TITLES, 'second')
+    }
+    await pass(2 * MINUTE)
+    expect(vault.writes).toBe(2)
+    expect((await a.service.getState()).conflicts).toHaveLength(0)
+  })
+})
+
+describe('when an automatic sync fails (#8680)', () => {
+  it('waits longer each time, says why, and catches up when the network is back', async () => {
+    const { vault, pair } = setup()
+    const [a, b] = await pair()
+    b.service.stop()
+    vault.failure = new Error('getaddrinfo ENOTFOUND')
+    a.set(TITLES, 'offline')
+    await pass(MINUTE)
+    expect(vault.pulls).toBe(1)
+    const state = await a.service.getState()
+    expect(state.error).toBe('getaddrinfo ENOTFOUND')
+    expect(state.lastSyncAt).not.toBeNull()
+    // Then 1, 2, 5, 10 and 30 minutes apart, whatever changes meanwhile.
+    a.set(TITLES, 'still offline')
+    await pass(10 * MINUTE, MINUTE)
+    expect(vault.pulls).toBe(4)
+    await pass(80 * MINUTE, MINUTE)
+    expect(vault.pulls).toBe(7)
+
+    a.computer.online = false
+    await pass(PULL_INTERVAL_MS + MINUTE, MINUTE)
+    expect(vault.pulls).toBe(7)
+    vault.failure = null
+    a.computer.online = true
+    await pass(MINUTE)
+    expect(vault.pulls).toBe(8)
+    expect(vault.writes).toBe(1)
+    expect((await a.service.getState()).error).toBeNull()
+  })
+
+  it('brings together what two computers changed while one was offline', async () => {
+    const { pair } = setup()
+    const [a, b] = await pair()
+    a.computer.online = false
+    a.set('workflow.customModels', { codex: [{ value: 'from-a', name: 'A' }] })
+    b.set('workflow.customModels', { codex: [{ value: 'from-b', name: 'B' }] })
+    await pass(5 * MINUTE)
+    a.computer.online = true
+    await pass(PULL_INTERVAL_MS + 2 * MINUTE, MINUTE)
+    for (const { get } of [a, b]) {
+      const models = get('workflow.customModels') as { codex: Array<{ value: string }> }
+      expect(models.codex.map(({ value }) => value).sort()).toEqual(['from-a', 'from-b'])
+    }
+  })
+
+  it('leaves a refused sign-in to the user until something changes', async () => {
+    const { vault, pair } = setup()
+    const [a, b] = await pair()
+    b.service.stop()
+    vault.failure = new SyncBackendError('unauthorized', 'Unauthorized', { status: 401 })
+    a.set(TITLES, 'changed')
+    await pass(3 * PULL_INTERVAL_MS, MINUTE)
+    expect(vault.pulls).toBe(1)
+    vault.failure = null
+    await a.service.onAccountChanged()
+    await pass(MINUTE)
+    expect(vault.writes).toBe(1)
+  })
+
+  it('asks for nothing while signed out or without the key', async () => {
+    const { vault, device } = setup()
+    const a = await device('a')
+    await a.join()
+    vault.pulls = 0
+    a.computer.account = { state: 'signed-out', reason: null, failure: null } as AccountStatus
+    a.automatic()
+    a.set(TITLES, 'changed')
+    await pass(2 * PULL_INTERVAL_MS, MINUTE)
+    expect(vault.pulls).toBe(0)
+    a.computer.account = SIGNED_IN
+    await a.service.onAccountChanged()
+    await pass(MINUTE)
+    expect(vault.pulls).toBe(1)
+
+    const b = await device('b')
+    await b.service.setEnabled(true)
+    b.automatic()
+    b.set(TITLES, 'changed')
+    await pass(20 * MINUTE, MINUTE)
+    expect(vault.pulls).toBe(1)
+  })
+})
+
+describe('what automatic syncs leave alone (#8680)', () => {
+  it('neither uploads nor reports a conflict again while the user has not settled it', async () => {
+    const { vault, pair } = setup()
+    const [a, b] = await pair()
+    b.computer.online = false
+    a.set(TITLES, 'from a')
+    b.set(TITLES, 'from b')
+    await pass(2 * MINUTE)
+    b.computer.online = true
+    await pass(2 * MINUTE)
+    const before = (await b.service.getState()).conflicts
+    expect(before).toHaveLength(1)
+    const { writes } = vault
+    b.service.localChanged()
+    await pass(3 * PULL_INTERVAL_MS, MINUTE)
+    expect((await b.service.getState()).conflicts).toEqual(before)
+    expect(vault.writes).toBe(writes)
+
+    await b.service.resolveConflict({ id: before[0]!.id, strategy: 'local' })
+    await pass(PULL_INTERVAL_MS + 2 * MINUTE, MINUTE)
+    expect(a.get(TITLES)).toBe('from b')
+  }, 30_000)
+
+  it.each([-DAY, DAY])('orders edits the same with a clock %i ms off', async (offset) => {
+    const { pair } = setup()
+    const [a, b] = await pair(offset)
+    a.set('appearance.theme', 'dark')
+    await pass(PULL_INTERVAL_MS + 2 * MINUTE, MINUTE)
+    b.set('appearance.theme', 'light')
+    await pass(PULL_INTERVAL_MS + 2 * MINUTE, MINUTE)
+    a.set('appearance.theme', 'dark')
+    await pass(PULL_INTERVAL_MS + 2 * MINUTE, MINUTE)
+    expect([a.get('appearance.theme'), b.get('appearance.theme')]).toEqual(['dark', 'dark'])
+  })
+})
+
+describe('quitting (#8680)', () => {
+  it('uploads what still waits, and asks for nothing when nothing does', async () => {
+    const { vault, pair } = setup()
+    const [a, b] = await pair()
+    a.set(TITLES, 'just before quitting')
+    await a.service.flushAutomatic()
+    expect(vault.writes).toBe(1)
+    const { pulls } = vault
+    await b.service.flushAutomatic()
+    expect(vault.pulls).toBe(pulls)
+  })
+
+  it('goes on after a few seconds when the cloud does not answer', async () => {
+    const { vault, pair } = setup()
+    const [a] = await pair()
+    vault.hang = true
+    a.set(TITLES, 'lost for now')
+    let done = false
+    const flushed = a.service.flushAutomatic().then(() => (done = true))
+    await vi.advanceTimersByTimeAsync(EXIT_FLUSH_MS - 1)
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushed
+    // The hung sync never ends, so there is nothing for the cleanup to wait for.
+    services.splice(services.indexOf(a.service), 1)
+  })
+})
+
+describe('hasNetwork', () => {
+  const address = (internal: boolean) =>
+    ({ address: '10.0.0.2', internal }) as unknown as import('node:os').NetworkInterfaceInfo
+
+  it('does not count the computer itself', () => {
+    expect(hasNetwork({ lo: [address(true)] })).toBe(false)
+    expect(hasNetwork({ lo: [address(true)], en0: [address(false)] })).toBe(true)
+  })
+})

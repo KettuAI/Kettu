@@ -5609,6 +5609,7 @@ describe('model menu count removed (#5311)', () => {
       code: 'theme',
       appIcon: true,
       trayIcon: false,
+      components: {},
     })
 
     // Updating themeMix replaces the whole map so clearing a part removes its key.

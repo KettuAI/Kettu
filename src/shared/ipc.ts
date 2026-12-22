@@ -1,3 +1,4 @@
+import type { ThemeComponentSource } from './theme-components/files'
 import type { AccountStatus } from './account'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
@@ -472,6 +473,7 @@ export interface IpcInvokeContract {
     result: ThemeMarketplaceInstallResult
   }
   'themes:read-css': { args: [id: string]; result: string | null }
+  'themes:read-components': { args: [id: string]; result: ThemeComponentSource[] }
   'themes:read-tweak-css': { args: [id: string]; result: string }
   'themes:read-code-theme': { args: [id: string, asset: string]; result: string | null }
   'themes:set-tweak': {
@@ -1852,6 +1854,8 @@ export interface KettuApi {
     ): Promise<ThemeMarketplaceInstallResult>
     /** Validated `theme.css` text (merged base + tweak) for an active theme, or null when absent. */
     readCss(id: string): Promise<string | null>
+    /** The templates of the parts an installed theme draws itself. */
+    readComponents(id: string): Promise<ThemeComponentSource[]>
     /** User's custom CSS tweak layer for `id`, or empty string when absent. */
     readTweakCss(id: string): Promise<string>
     /** Validated package or tweak TextMate code theme JSON text for an active theme, or null. */

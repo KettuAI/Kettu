@@ -95,6 +95,7 @@ import type { ResolveAgentInboxOptions } from '../inbox/store'
 import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
+import type { SessionStart } from '../turn-origin'
 import type { MergeResult, TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -1381,10 +1382,11 @@ export class TaskEngine implements TaskSessionHooks {
     return this.tasks.get(taskId)?.outside === true
   }
 
-  /** The session whose card started the task, null when none did; undefined for an unknown task. */
-  startedFrom(taskId: string): string | null | undefined {
+  /** Where the task was started: a channel, or the session whose card did; null if unknown here. */
+  startOf(taskId: string): SessionStart | null {
     const task = this.tasks.get(taskId)
-    return task && (task.from?.sessionId ?? null)
+    if (!task) return null
+    return { channel: task.channel === true, from: task.from ? [task.from.sessionId] : [] }
   }
 
   /** Human-readable fallback title for a workflow step session from task/workflow and step name. */
@@ -1504,7 +1506,7 @@ export class TaskEngine implements TaskSessionHooks {
    */
   async start(
     params: TaskStart,
-    from?: { sessionId: string; outside?: boolean },
+    from?: { sessionId: string; outside?: boolean; channel?: boolean },
     given?: ResolvedWorkflow,
   ): Promise<TaskView> {
     const approved = given ?? (await this.deps.library.resolve(params.workflowId))
@@ -1879,6 +1881,7 @@ export class TaskEngine implements TaskSessionHooks {
       needing: false,
       from: from ? { sessionId: from.sessionId } : null,
       outside: from?.outside === true,
+      ...(from?.channel ? { channel: true as const } : {}),
       pinnedAt: null,
       archivedAt: null,
       unread: false,

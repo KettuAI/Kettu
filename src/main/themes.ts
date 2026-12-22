@@ -37,6 +37,7 @@ import {
   validateThemePackage,
   type ThemePackageFile,
   type ThemePackageResult,
+  type CheckedThemePackage,
 } from '@shared/theme-package'
 import {
   isThemePreviewAsset,
@@ -60,6 +61,13 @@ import {
   type ThemeTweakSaveInput,
   type ThemeTweakSaveResult,
 } from '@shared/theme-tweaks'
+import type { ComponentId } from '@shared/theme-components/catalog'
+import {
+  COMPONENTS_DIR,
+  THEME_COMPONENT_MAX_BYTES,
+  type ThemeComponentProblem,
+  type ThemeComponentSource,
+} from '@shared/theme-components/files'
 import {
   BUILTIN_THEME_ID,
   gradientFallbackColor,
@@ -98,6 +106,14 @@ const log = createLogger('themes')
 
 // Fatal, so a file that is not UTF-8 is refused rather than read with replacement characters.
 const UTF8 = new TextDecoder('utf-8', { fatal: true })
+
+let appVersion: string | undefined
+
+/** Tells which Kettu this is, so a theme that asks for a newer one is refused. */
+export function setThemeAppVersion(version: string): void {
+  appVersion = version
+}
+
 const UTF8_ENCODER = new TextEncoder()
 
 // Zip entry Unix mode type bits; anything other than a plain file or directory is refused.
@@ -128,6 +144,8 @@ export type ThemeReadResult =
       ignored: string[]
       hasCss: boolean
       assets: string[]
+      components: ComponentId[]
+      componentProblems: ThemeComponentProblem[]
       payload: ThemePayload
     }
   | { ok: false; error: ThemeFileError | { code: 'unreadable' } }
@@ -418,6 +436,19 @@ function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer>
   })
 }
 
+function readOf(pkg: CheckedThemePackage): Exclude<ThemeReadResult, { ok: false }> {
+  return {
+    ok: true,
+    theme: pkg.theme,
+    ignored: pkg.ignored,
+    hasCss: pkg.cssText !== null,
+    assets: [...pkg.assets.keys()].sort(),
+    components: pkg.components.map((component) => component.id),
+    componentProblems: pkg.componentProblems,
+    payload: { kind: 'package', files: pkg.files },
+  }
+}
+
 /** Checks a single JSON theme file's bytes, from disk, a device, or the catalog. */
 function checkThemeJsonBytes(
   data: Buffer,
@@ -440,6 +471,8 @@ function checkThemeJsonBytes(
     ignored: result.ignored,
     hasCss: false,
     assets: [],
+    components: [],
+    componentProblems: [],
     payload: { kind: 'file', text },
   }
 }
@@ -539,16 +572,9 @@ export async function checkThemeZipBytes(
     files.push({ path: relPath, data: bytes })
   }
 
-  const checked = validateThemePackage(files)
+  const checked = validateThemePackage(files, { appVersion })
   if (!checked.ok) return checked
-  return {
-    ok: true,
-    theme: checked.pkg.theme,
-    ignored: checked.pkg.ignored,
-    hasCss: checked.pkg.cssText !== null,
-    assets: [...checked.pkg.assets.keys()].sort(),
-    payload: { kind: 'package', files: checked.pkg.files },
-  }
+  return readOf(checked.pkg)
 }
 
 interface ThemeReadCounters {
@@ -796,17 +822,10 @@ async function readThemePackageFolderDetailed(
     return { result: { ok: false, error: { code: 'unreadable' } } }
   }
 
-  const checked = validateThemePackage(files)
+  const checked = validateThemePackage(files, { appVersion })
   if (!checked.ok) return { result: checked }
   return {
-    result: {
-      ok: true,
-      theme: checked.pkg.theme,
-      ignored: checked.pkg.ignored,
-      hasCss: checked.pkg.cssText !== null,
-      assets: [...checked.pkg.assets.keys()].sort(),
-      payload: { kind: 'package', files: checked.pkg.files },
-    },
+    result: readOf(checked.pkg),
     ...(fingerprintStable ? { fingerprint: `p:${hash.digest('hex')}` } : {}),
   }
 }
@@ -915,16 +934,9 @@ async function checkMarketplaceThemeFiles(
     return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
   }
   if (files.some((file) => file.path === 'theme.json')) {
-    const checked = validateThemePackage(files)
+    const checked = validateThemePackage(files, { appVersion })
     if (!checked.ok) return checked
-    return {
-      ok: true,
-      theme: checked.pkg.theme,
-      ignored: checked.pkg.ignored,
-      hasCss: checked.pkg.cssText !== null,
-      assets: [...checked.pkg.assets.keys()].sort(),
-      payload: { kind: 'package', files: checked.pkg.files },
-    }
+    return readOf(checked.pkg)
   }
   if (files.length === 1) {
     const only = files[0]!
@@ -993,6 +1005,8 @@ function toInstalled(id: string, result: Exclude<ThemeReadResult, { ok: false }>
     ignored: result.ignored,
     ...(result.hasCss ? { hasCss: true } : {}),
     ...(result.assets.length > 0 ? { assets: result.assets } : {}),
+    ...(result.components.length > 0 ? { components: result.components } : {}),
+    ...(result.componentProblems.length > 0 ? { componentProblems: result.componentProblems } : {}),
   }
 }
 
@@ -2067,6 +2081,35 @@ export class ThemeStore {
     )
   }
 
+  /** The templates and styles of the parts a theme draws itself, as its package holds them. */
+  async readComponents(id: string): Promise<ThemeComponentSource[]> {
+    if (!THEME_ID.test(id)) return []
+    return this.withStableDiskRead(
+      async () => {
+        const root = this.packageRootOf(id)
+        const own = this.shown(id)?.components ?? []
+        if (!root || own.length === 0) return []
+        const read = async (path: string): Promise<string> => {
+          const file = await resolveSafeFileInRoot(root, path)
+          const data = file ? await readCapped(file, THEME_COMPONENT_MAX_BYTES) : null
+          return data ? UTF8.decode(data) : ''
+        }
+        try {
+          return await Promise.all(
+            own.map(async (component) => ({
+              id: component,
+              html: await read(`${COMPONENTS_DIR}${component}.html`),
+              css: await read(`${COMPONENTS_DIR}${component}.css`),
+            })),
+          )
+        } catch {
+          return []
+        }
+      },
+      (value) => value.length === 0,
+    )
+  }
+
   /** Reads merged, re-validated base + tweak `theme.css` for `id`, or returns null when absent. */
   async readPackageCss(id: string): Promise<string | null> {
     if (!THEME_ID.test(id)) return null
@@ -3048,6 +3091,7 @@ export class ThemeStore {
     }
 
     const baseAssets = new Map<string, Uint8Array>()
+    const baseComponents = new Map<string, Uint8Array>()
     let baseCss: string | null = null
     if (baseInstalled) {
       const root = this.packageRootOf(id)
@@ -3059,6 +3103,8 @@ export class ThemeStore {
               baseCss = UTF8.decode(file.data)
             } else if (file.path.startsWith('assets/')) {
               baseAssets.set(file.path, file.data)
+            } else if (file.path.startsWith(COMPONENTS_DIR)) {
+              baseComponents.set(file.path, file.data)
             }
           }
         }
@@ -3083,6 +3129,7 @@ export class ThemeStore {
       baseTheme: baseInstalled?.theme ?? null,
       baseCss,
       baseAssets,
+      baseComponents,
       tweak: tweakEntry?.tweak ?? null,
       tweakCss,
       tweakAssets,
@@ -3330,7 +3377,7 @@ export class ThemeStore {
         }
         files.push({ path: file.path, data: buf })
       }
-      const checked = validateThemePackage(files)
+      const checked = validateThemePackage(files, { appVersion })
       if (!checked.ok) return { applied: false, reason: checked.error.code }
       await this.write(
         item.id,

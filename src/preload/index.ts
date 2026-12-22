@@ -579,6 +579,7 @@ const api: KettuApi = {
     installMarketplace: (listingId, options) =>
       invoke('themes:install-marketplace', listingId, options ?? {}),
     readCss: (id) => invoke('themes:read-css', id),
+    readComponents: (id) => invoke('themes:read-components', id),
     readTweakCss: (id) => invoke('themes:read-tweak-css', id),
     readCodeTheme: (id, asset) => invoke('themes:read-code-theme', id, asset),
     setTweak: (id, input) => invoke('themes:set-tweak', id, input),

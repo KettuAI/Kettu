@@ -14,20 +14,9 @@ import {
   type AgentToPluginHost,
   type PluginHostToAgent,
 } from '@shared/plugin-host'
-import { PLUGIN_HOOK_EVENTS, PLUGIN_PERMISSIONS } from '@shared/plugins'
-import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-channels'
-import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
-import {
-  PLUGIN_SYNC_EVENTS,
-  PLUGIN_SYNC_LIMITS,
-  pluginSyncBackendId,
-  syncBackendTrigger,
-} from '@shared/plugin-sync'
-import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
-import { PLUGIN_QUOTA_EVENTS } from '@shared/external-quotas'
-import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
-import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
-import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
+import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
+import { PLUGIN_PERMISSIONS } from '@shared/plugins'
+import { PLUGIN_SYNC_LIMITS, pluginSyncBackendId, syncBackendTrigger } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
 import { readPackage, readPackageFolder } from '../plugins/package'
@@ -35,7 +24,7 @@ import { createPluginService, type PluginService } from '../../plugin-host/start
 import type { PluginApiCall } from './call'
 import { PluginHostClient } from './client'
 import { PluginFiles } from './files'
-import { PLUGIN_EVENTS, RANDOM_BYTES_MAX, createPluginApi, type PluginApiDeps } from './functions'
+import { RANDOM_BYTES_MAX, createPluginApi, type PluginApiDeps } from './functions'
 import { InstalledScripts } from './installed'
 import {
   FETCH_REQUEST_BYTES,
@@ -982,21 +971,7 @@ describe('the sample plugin and the published types', () => {
       return [...body.matchAll(/^ {2}'([A-Za-z0-9.]+)': /gm)].map((match) => match[1]!)
     }
     expect(names('KettuCalls').sort()).toEqual(Object.keys(createPluginApi(apiDeps().deps)).sort())
-    expect(names('KettuEvents').sort()).toEqual(
-      [
-        ...PLUGIN_EVENTS,
-        ...PLUGIN_VIEW_EVENTS,
-        ...PLUGIN_REF_EVENTS,
-        PLUGIN_CHANNEL_EVENT,
-        ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),
-        ...Object.values(PLUGIN_WS_EVENTS),
-        PLUGIN_REMOTE_MESSAGE_EVENT,
-        ...Object.values(PLUGIN_SYNC_EVENTS),
-        ...Object.values(PLUGIN_MEMORY_EVENTS),
-        ...Object.values(PLUGIN_QUOTA_EVENTS),
-        ...Object.keys(PLUGIN_HOOK_EVENTS),
-      ].sort(),
-    )
+    expect(names('KettuEvents').sort()).toEqual(Object.keys(PLUGIN_EVENT_PERMISSIONS).sort())
   })
 })
 

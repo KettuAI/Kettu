@@ -706,7 +706,11 @@ function readTheme(check: FolderCheck): void {
     check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
     return
   }
-  const { theme, format, cssText, assets } = checked.pkg
+  const { theme, format, cssText, assets, componentProblems } = checked.pkg
+  for (const { file, line, code, detail } of componentProblems) {
+    const reason = `${[code, detail].filter(Boolean).join(' ')}, line ${line}`
+    check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
+  }
   check.slug = toHandle(theme.name)
   check.name = theme.name
   const modes: ThemeMode[] = [

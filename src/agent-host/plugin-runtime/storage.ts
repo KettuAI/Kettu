@@ -3,7 +3,7 @@
 
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { PLUGIN_STORAGE_LIMITS } from '@shared/plugins'
+import { PLUGIN_STORAGE_KEY_CHARS } from '@shared/plugins'
 import { notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
 
 type Entries = Record<string, unknown>
@@ -35,17 +35,10 @@ export class PluginStorage {
 
   set(pluginId: string, key: string, value: unknown): Promise<null> {
     return this.write(pluginId, (entries) => {
-      if (key.length === 0 || key.length > PLUGIN_STORAGE_LIMITS.keyChars) {
-        throw new Error(`A storage key takes 1 to ${PLUGIN_STORAGE_LIMITS.keyChars} characters`)
+      if (key.length === 0 || key.length > PLUGIN_STORAGE_KEY_CHARS) {
+        throw new Error(`A storage key takes 1 to ${PLUGIN_STORAGE_KEY_CHARS} characters`)
       }
-      const next = { ...entries, [key]: value ?? null }
-      if (Object.keys(next).length > PLUGIN_STORAGE_LIMITS.keys) {
-        throw new Error(`Storage holds at most ${PLUGIN_STORAGE_LIMITS.keys} keys`)
-      }
-      if (Buffer.byteLength(JSON.stringify(next)) > PLUGIN_STORAGE_LIMITS.bytes) {
-        throw new Error(`Storage is full: it holds at most ${PLUGIN_STORAGE_LIMITS.bytes} bytes`)
-      }
-      return next
+      return { ...entries, [key]: value ?? null }
     })
   }
 
