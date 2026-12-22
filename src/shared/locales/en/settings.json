@@ -2680,7 +2680,8 @@
       "name": "Bugs and suggestions",
       "description": "Open an issue on GitHub, in any language.",
       "keywords": "feedback contact bug feature request suggestion issue",
-      "open": "New issue"
+      "reportBug": "Report a bug",
+      "suggestFeature": "Suggest a feature"
     },
     "email": {
       "name": "Email",

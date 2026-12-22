@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
+import { bugIssueUrl, FEATURE_ISSUE_URL } from '@shared/report'
 import type { SettingsFile } from '@shared/settings'
 import { isSameReleaseVersion, type UpdateStatus } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -54,7 +55,6 @@ import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 
 const SOURCE_URL = 'https://github.com/KettuAI/Kettu'
-const NEW_ISSUE_URL = `${SOURCE_URL}/issues/new/choose`
 const CONTACT_EMAIL = 'hello@kettu.sh'
 const X_URL = 'https://x.com/KettuAI'
 // The group's QR code expires weekly, so it lives on the website, replaced there without a release.
@@ -563,12 +563,20 @@ export function AutoUpdateSafeExtensions() {
   )
 }
 
-export function NewIssue() {
+export function NewIssue({ info }: { info: AppInfo | null }) {
   const { t } = useTranslation('settings')
   return (
-    <LinkButton href={NEW_ISSUE_URL} icon={<Icon icon={GithubIcon} size={14} />}>
-      {t('about.issues.open')}
-    </LinkButton>
+    <span className="flex flex-wrap gap-2">
+      <LinkButton
+        href={bugIssueUrl(info, isWeb ? webVersion : undefined)}
+        icon={<Icon icon={GithubIcon} size={14} />}
+      >
+        {t('about.issues.reportBug')}
+      </LinkButton>
+      <LinkButton href={FEATURE_ISSUE_URL} icon={<Icon icon={GithubIcon} size={14} />}>
+        {t('about.issues.suggestFeature')}
+      </LinkButton>
+    </span>
   )
 }
 
