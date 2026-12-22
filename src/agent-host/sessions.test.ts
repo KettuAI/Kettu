@@ -46437,6 +46437,8 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
         point?: { messageId: string; text: string; occurrence: number },
       ) => Promise<{ sessionId: string; config: ConfigOption[] }>
       closeSessionImpl?: (acpId: string) => Promise<void>
+      deleteSessionImpl?: (acpId: string) => Promise<void>
+      archiveSessionImpl?: (acpId: string) => Promise<void>
       onPrompt?: (acpId: string, text: string, target: SessionTarget | null, seq: number) => void
     } = {},
   ) {
@@ -46473,7 +46475,11 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       },
       deleteSession: async (acpId: string) => {
         deletedSessions.push(acpId)
+        await options.deleteSessionImpl?.(acpId)
       },
+      ...(options.archiveSessionImpl
+        ? { archiveSession: options.archiveSessionImpl, unarchiveSession: async () => {} }
+        : {}),
       listSessions: async () => ({ sessions: [], nextCursor: null }),
       prompt: async (acpId: string, blocks: readonly PromptBlock[]) => {
         const text = promptText(blocks)
@@ -46598,6 +46604,7 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       resumeSession: true,
       closeSession: true,
       deleteSession: true,
+      ...(options.archiveSessionImpl ? { archiveSession: true } : {}),
       forkSession: options.forkSession ?? true,
       forkAtMessage: options.forkAtMessage ?? true,
       branches: options.branches ?? false,
@@ -47902,6 +47909,50 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
 
     await sessions.shutdown()
   })
+
+  it.each(['delete', 'archive'] as const)(
+    'refuses a queued prompt during %s and leaves nothing behind (#9066)',
+    async (action) => {
+      const gate = deferred()
+      let entered = false
+      const hold = async (): Promise<void> => {
+        entered = true
+        await gate.promise
+      }
+      const harness = makeFakeLifecycleHarness(
+        action === 'delete' ? { deleteSessionImpl: hold } : { archiveSessionImpl: hold },
+      )
+      const db = ThreadDb.open(path.join(dir, `threads-9066-${action}.db`), log)
+      try {
+        const { sessions } = manager({}, { agents: harness.agents, threads: makeThreadStore(db) })
+        await sessions.load()
+        const { live } = sessions as unknown as { live: Map<string, unknown> }
+        const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+        await sessions.queue(id, [{ type: 'text', text: 'First' }])
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+
+        const teardown = sessions[action](id)
+        await vi.waitFor(() => expect(entered).toBe(true))
+        await expect(sessions.queue(id, [{ type: 'text', text: 'Late' }])).rejects.toMatchObject({
+          code: 'busy',
+        })
+        gate.resolve()
+        await teardown
+
+        expect(harness.prompts).toEqual(['First'])
+        if (action === 'delete') {
+          expect(sessions.has(id)).toBe(false)
+          expect(live.has(id)).toBe(false)
+        } else {
+          expect((await sessions.snapshot(id)).session.queue).toEqual([])
+        }
+        await sessions.shutdown()
+      } finally {
+        gate.resolve()
+        db.close()
+      }
+    },
+  )
 
   it('serializes archive/delete with undoTurn via settled and skips post-teardown checkpoint on obsolete live (#6333)', async () => {
     const repo = path.join(dir, 'repo-undo-teardown')
