@@ -408,6 +408,18 @@ const isThemeMix: Check = (value, path) => {
   return null
 }
 
+const isThemeComponents: Check = (value, path) => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return `"${path}" must be an object`
+  }
+  // A part this version does not know stays, for the versions that do.
+  for (const [part, choice] of Object.entries(value)) {
+    const problem = isThemeId(choice, `${path}.${part}`)
+    if (problem) return problem
+  }
+  return null
+}
+
 const isAppIconChoice: Check = (value, path) =>
   normalizeAppIcon(value) !== null
     ? null
@@ -920,6 +932,7 @@ const SECTION_FIELDS = {
     theme: oneOf('system', 'light', 'dark'),
     colorTheme: isThemeId,
     themeMix: isThemeMix,
+    themeComponents: isThemeComponents,
     appIcon: isAppIconChoice,
     macSyncAppBundleIcon: isBoolean,
     trayIconStyle: isTrayIconStyleChoice,

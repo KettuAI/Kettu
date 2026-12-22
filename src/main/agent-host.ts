@@ -184,6 +184,8 @@ export interface AgentHostDeps {
   onSshAudit?(record: SshAuditRecord): void
   /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
   onSshProbeResults?(results: SshTestResult[]): void
+  /** Something cloud sync covers may have changed in the agent host's stores. */
+  onSyncedDataChanged?(): void
   /** The host asks to keep or clear a server's OAuth sign-in; main checks it against the settings. */
   onMarketOAuth?(serverId: unknown, state: unknown): void
   /** The Kettu account the Marketplace tools publish with, which follows init at each start. */
@@ -1759,6 +1761,9 @@ export class AgentHost {
               : [],
           )
         }
+        break
+      case 'host:sync-local-changed':
+        this.deps.onSyncedDataChanged?.()
         break
       case 'host:projects':
         if (isStringList(message.paths)) this.deps.onProjects(message.paths)

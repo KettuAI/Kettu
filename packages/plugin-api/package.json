@@ -13,10 +13,12 @@
       "types": "./testing.d.ts",
       "import": "./testing.mjs"
     },
+    "./capabilities.json": "./capabilities.json",
     "./package.json": "./package.json"
   },
   "files": [
     "index.d.ts",
+    "capabilities.json",
     "testing.mjs",
     "testing.d.ts",
     "README.md",

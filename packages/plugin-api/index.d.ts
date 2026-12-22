@@ -778,8 +778,8 @@ export interface KettuCalls {
   'status.set': { args: [text: string | null]; result: null }
   /**
    * The plugin's own storage, kept on the host and removed with the plugin: a value is any JSON,
-   * null for a key not set. All of it holds at most 256 KB of JSON and 1,000 keys of at most 128
-   * characters, past which `storage.set` fails.
+   * null for a key not set. A key has at most 128 characters, and one value is at most the 1 MB of
+   * JSON a call carries.
    */
   'storage.get': { args: [key: string]; result: unknown }
   'storage.set': { args: [key: string, value: unknown]; result: null }
@@ -983,6 +983,34 @@ export interface KettuCalls {
     args: [options: ProjectAddInput]
     result: ProjectAddResult
   }
+
+  // Steering sessions
+
+  // Reading sessions
+
+  // What Kettu holds
+
+  // Files
+
+  // Programs
+
+  // Git
+
+  // Receiving requests
+
+  // Models, providers and agents
+
+  // Kettu's own tools
+
+  // Adding extensions
+
+  // Running in the background
+
+  // The system
+
+  // Calls between plugins
+
+  // The interface
 }
 
 export type NoticeKind = 'permission' | 'turnEnded' | 'error' | 'routines' | 'planLimits'
@@ -1567,6 +1595,34 @@ export interface KettuEvents {
   'memory.delete': MemoryBackendDeleteRequest
   /** `quotaSource` hook: read external quota cards (10,000 ms hard deadline). */
   'quota.read': QuotaSourceReadRequest
+
+  // Steering sessions
+
+  // Reading sessions
+
+  // What Kettu holds
+
+  // Files
+
+  // Programs
+
+  // Git
+
+  // Receiving requests
+
+  // Models, providers and agents
+
+  // Kettu's own tools
+
+  // Adding extensions
+
+  // Running in the background
+
+  // The system
+
+  // Calls between plugins
+
+  // The interface
 }
 
 export interface Attachment {
@@ -1980,6 +2036,34 @@ export interface PluginManifest {
     [namespace: string]: unknown
   }
 }
+
+// Steering sessions
+
+// Reading sessions
+
+// What Kettu holds
+
+// Files
+
+// Programs
+
+// Git
+
+// Receiving requests
+
+// Models, providers and agents
+
+// Kettu's own tools
+
+// Adding extensions
+
+// Running in the background
+
+// The system
+
+// Calls between plugins
+
+// The interface
 
 declare global {
   /** The plugin's own log; each line goes to Kettu's log under the plugin's name. */

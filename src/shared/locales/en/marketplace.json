@@ -560,6 +560,142 @@
         "name": "Ask to add projects",
         "description": "Ask you in a confirmation card to add a local folder as a Kettu project. Nothing is added without your confirmation."
       },
+      "sessionsControl": {
+        "name": "Control any session",
+        "description": "Send messages to any of your sessions, stop, archive or rename them, and change their agent, model and permission mode. What it sends says it came from this plugin."
+      },
+      "promptRewrite": {
+        "name": "Change messages before they are sent",
+        "description": "Rewrite a message you send, or hold it back. The message shows what changed, and you can put your own words back."
+      },
+      "routingChoose": {
+        "name": "Choose the account and model",
+        "description": "Suggest or choose which of your accounts and models answers a message. What you pick yourself always wins."
+      },
+      "requestsDecide": {
+        "name": "Approve for you by rule",
+        "description": "Approve or deny an agent’s requests by rules you set in the plugin. Off until you turn it on on the plugin’s page; each answer names the plugin."
+      },
+      "filesRead": {
+        "name": "Read project files",
+        "description": "Read, search and watch every file in your projects."
+      },
+      "filesWrite": {
+        "name": "Change project files",
+        "description": "Create, change, move and delete files in your projects. Deleted files go to the trash."
+      },
+      "filesAnywhere": {
+        "name": "Files anywhere on this computer",
+        "description": "Lets it reach files outside your projects too, wherever your account can."
+      },
+      "processRun": {
+        "name": "Run programs",
+        "description": "Run any program or command on this computer. It can then do anything you can, including reading files that hold your sign-ins, and Kettu sees only what it started."
+      },
+      "terminal": {
+        "name": "Use terminals",
+        "description": "Open terminals in Kettu, type into them and read what they show."
+      },
+      "gitRead": {
+        "name": "See Git",
+        "description": "See branches, changes, history and pull requests of your projects."
+      },
+      "gitWrite": {
+        "name": "Change Git",
+        "description": "Commit, push, pull, switch branches, and open or merge pull requests as you."
+      },
+      "systemNotify": {
+        "name": "Send notifications",
+        "description": "Show system notifications under its name."
+      },
+      "systemOpen": {
+        "name": "Open links and files",
+        "description": "Open web pages in your browser and files in the apps you use for them."
+      },
+      "systemClipboard": {
+        "name": "Use the clipboard",
+        "description": "Read what you copied and put things on the clipboard."
+      },
+      "systemShortcuts": {
+        "name": "Global shortcuts",
+        "description": "Answer keyboard shortcuts while another app is in front."
+      },
+      "background": {
+        "name": "Run in the background",
+        "description": "Start with Kettu, or wake up on a schedule."
+      },
+      "networkAny": {
+        "name": "Connect to any website",
+        "description": "Connect to any address on the internet, not only ones it lists."
+      },
+      "networkListen": {
+        "name": "Receive requests",
+        "description": "Open an address on this computer that other programs can send requests to. Your local network can reach it only if you allow that on the plugin’s page."
+      },
+      "modelsAsk": {
+        "name": "Ask models",
+        "description": "Ask your models questions, which uses your allowance. The usage page shows how much."
+      },
+      "providersRegister": {
+        "name": "Add model providers",
+        "description": "Add and change model providers that your agents can use. What your agents send goes to them once you pick one."
+      },
+      "agentsRegister": {
+        "name": "Add agents",
+        "description": "Add an agent that Kettu starts on this computer and that you can pick for a session."
+      },
+      "extensionsRegister": {
+        "name": "Add extensions",
+        "description": "Add MCP servers, skills and slash commands for your agents. They go when the plugin goes."
+      },
+      "pluginsCall": {
+        "name": "Use other plugins",
+        "description": "Call the functions other plugins offer."
+      },
+      "workspaceRead": {
+        "name": "See what is in Kettu",
+        "description": "See the lists of your projects, tasks, Workflows, Routines, artifacts, agents and extensions, but not what is in them."
+      },
+      "projectsPaths": {
+        "name": "See project folders",
+        "description": "See where your projects are on this computer."
+      },
+      "artifacts": {
+        "name": "Use artifacts",
+        "description": "Read, create and change artifacts and the data they keep."
+      },
+      "memory": {
+        "name": "Use Kettu’s memory",
+        "description": "Read and change what Kettu remembers for your agents."
+      },
+      "automation": {
+        "name": "Automate with Routines and Workflows",
+        "description": "Create, change and run Routines, Workflows and tasks."
+      },
+      "botsManage": {
+        "name": "Manage Bots",
+        "description": "Create, change and message your Bots."
+      },
+      "settingsWrite": {
+        "name": "Change Kettu’s settings",
+        "description": "Read and change Kettu’s settings, agents and projects."
+      },
+      "browserControl": {
+        "name": "Use Kettu’s browser",
+        "description": "Open pages, read them, click and type, with the sites you are signed in to."
+      },
+      "devicesControl": {
+        "name": "Use simulators and phones",
+        "description": "See and control the simulators, emulators and phones connected to this computer."
+      },
+      "computerControl": {
+        "name": "Use your desktop",
+        "description": "See the screen, click and type in the apps on this computer."
+      },
+      "ssh": {
+        "name": "Use your SSH servers",
+        "description": "Run commands and read files on the servers you added."
+      },
       "network": {
         "name": "Network",
         "description": "Connect to {{domain}} over https."

@@ -203,7 +203,10 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  for (const mgr of managers.splice(0)) mgr.shutdown()
+  // Stopping leaves the last writes to `flush`, as the host's own shutdown does.
+  const created = managers.splice(0)
+  for (const mgr of created) mgr.shutdown()
+  await Promise.all(created.map((mgr) => mgr.flush()))
   await rm(dir, { recursive: true, force: true })
 })
 

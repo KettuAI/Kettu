@@ -1298,6 +1298,9 @@ describe('archiving a session without its sub-sessions', () => {
     const firstPinAt = sessions.summary('proj').pinnedAt
     expect(firstPinAt).toEqual(expect.any(Number))
     expect(sessions.summary('proj').pinScope).toBe('project')
+    expect(sessions.sessionInfo('proj')?.pinned).toBe(true)
+    expect(sessions.sessionInfo('legacy')?.pinned).toBe(true)
+    expect(sessions.sessionInfo('scratch')?.pinned).toBe(false)
 
     // Re-pinning in the same scope is a no-op.
     sessions.pin('proj', true, 'project')
@@ -1350,6 +1353,7 @@ describe('archiving a session without its sub-sessions', () => {
     reloaded.pin('proj', true, 'project')
     await reloaded.archive('proj')
     expect(reloaded.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
     expect(reloaded.summary('proj').pinScope).toBeUndefined()
     await reloaded.flush()
     const archivedProj = (await index())?.sessions.find((item) => item.id === 'proj')

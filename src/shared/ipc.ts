@@ -1,3 +1,4 @@
+import type { ThemeComponentSource } from './theme-components/files'
 import type { AccountStatus } from './account'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
@@ -441,6 +442,8 @@ export type AppIconBundleStatus =
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
+  /** Whether the user is at the computer and the calling window is the one they look at. */
+  'app:user-at-window': { args: []; result: boolean }
   'app:default-browser': { args: []; result: DefaultBrowser }
   'app:dock-icon-status': { args: []; result: AppIconDockStatus }
   'app:bundle-icon-status': { args: []; result: AppIconBundleStatus }
@@ -470,6 +473,7 @@ export interface IpcInvokeContract {
     result: ThemeMarketplaceInstallResult
   }
   'themes:read-css': { args: [id: string]; result: string | null }
+  'themes:read-components': { args: [id: string]; result: ThemeComponentSource[] }
   'themes:read-tweak-css': { args: [id: string]; result: string }
   'themes:read-code-theme': { args: [id: string, asset: string]; result: string | null }
   'themes:set-tweak': {
@@ -1411,6 +1415,8 @@ export interface KettuApi {
   systemLocale: Locale
   app: {
     getInfo(): Promise<AppInfo>
+    /** Whether the user is at the computer and this window is the one they look at. */
+    userAtWindow(): Promise<boolean>
     /** The browser links open in outside Kettu, read once per run. */
     defaultBrowser(): Promise<DefaultBrowser>
     /** Read-only check of whether Kettu's macOS Dock pin has `dock-extra` enabled. */
@@ -1846,6 +1852,8 @@ export interface KettuApi {
     ): Promise<ThemeMarketplaceInstallResult>
     /** Validated `theme.css` text (merged base + tweak) for an active theme, or null when absent. */
     readCss(id: string): Promise<string | null>
+    /** The templates of the parts an installed theme draws itself. */
+    readComponents(id: string): Promise<ThemeComponentSource[]>
     /** User's custom CSS tweak layer for `id`, or empty string when absent. */
     readTweakCss(id: string): Promise<string>
     /** Validated package or tweak TextMate code theme JSON text for an active theme, or null. */

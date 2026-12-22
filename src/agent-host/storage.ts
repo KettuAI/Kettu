@@ -665,7 +665,10 @@ export interface SessionRecord {
   stepPathBase?: PathBase[]
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
-  /** Another session started it in an `outside` turn, which its later turns no longer tell. */
+  /**
+   * It began in an `outside` turn or came through a channel, kept once nothing else tells: its later
+   * turns do not, and neither do links to its starter that are dropped or were never kept.
+   */
   startedOutside?: true
   /** The user or another session wrote in a one-off session again after the message it began with. */
   continued?: true
@@ -1109,6 +1112,7 @@ function routineOf(value: unknown): Routine | null {
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
     enabled: value.enabled,
+    ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     checkedThrough: value.checkedThrough,
@@ -2892,6 +2896,8 @@ export interface AgentProvidersFile {
   version: 1
   legacyMigrated: boolean
   agents: Partial<Record<AgentId, AgentProvidersConfig>>
+  /** The providers each agent was given by default; absent in a file from an earlier version. */
+  decided?: Partial<Record<AgentId, readonly string[]>>
 }
 
 const AGENT_PROVIDERS_VERSION = 1
@@ -2929,6 +2935,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
         : {}),
       ...(terminal ? { terminal } : {}),
       ...(typeof item.convert === 'boolean' ? { convert: item.convert } : {}),
+      ...(item.auto === true ? { auto: true } : {}),
     })
   }
   let defaultSelection: AgentDefaultProviderChoice | null | undefined
@@ -2971,10 +2978,18 @@ function parseAgentProvidersFile(data: Record<string, unknown>): AgentProvidersF
     const parsed = parseAgentProvidersConfig(raw)
     if (parsed) agents[id] = parsed
   }
+  let decided: AgentProvidersFile['decided']
+  if (isRecord(data.decided)) {
+    decided = {}
+    for (const [id, ids] of Object.entries(data.decided)) {
+      if (isAgentId(id) && Array.isArray(ids)) decided[id] = ids.filter(isString)
+    }
+  }
   return {
     version: 1,
     legacyMigrated: data.legacyMigrated === true,
     agents,
+    ...(decided ? { decided } : {}),
   }
 }
 
