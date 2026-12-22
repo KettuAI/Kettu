@@ -509,6 +509,8 @@ export interface SkillFilesResult {
 /** 本地目录添加技能前的预检结果，绝不提前落盘。 */
 export interface LocalSkillPreview {
   path: string
+  /** For a skill in a `.zip`: where it is in the archive, `path` being its unpacked copy. */
+  unpackedFrom?: string
   /** The name it installs under; empty with `needsName`. */
   name: string
   /** The name its SKILL.md gives when that cannot be `name`. */

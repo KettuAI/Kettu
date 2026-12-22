@@ -10,6 +10,7 @@ import { isReadmeFile, LISTING_FILE } from '@shared/listing-manifest'
 import { THEME_PACKAGE_MAX_BYTES, THEME_PACKAGE_MAX_FILES } from '@shared/themes'
 import { HostError } from '../errors'
 import { safePackagePath } from '../plugins/package'
+import type { GithubItem } from './github-fields'
 import { readSafeZipFiles } from './inspect'
 import { folderFiles, type FolderLimits, type Tarball } from './tarball'
 
@@ -21,6 +22,8 @@ const DEFAULT_LIMITS: FolderLimits = {
 
 interface StagedEntry {
   dir: string
+  /** What the repository its files came from says of them. */
+  github?: GithubItem
   createdAt: number
   expiresAt: number
 }
@@ -60,6 +63,17 @@ export class PublishStaging {
   /** Whether `targetPath` lies inside a currently tracked managed staging directory. */
   isStagedPath(targetPath: string): boolean {
     return this.findEntry(targetPath) !== null
+  }
+
+  /** What the repository a staged folder came from says of it; null for any other. */
+  githubOf(targetPath: string): GithubItem | null {
+    return this.findEntry(targetPath)?.github ?? null
+  }
+
+  /** Keeps what a repository says of a staged folder for as long as the folder is. */
+  keepGithub(targetPath: string, item: GithubItem): void {
+    const entry = this.findEntry(targetPath)
+    if (entry) entry.github = item
   }
 
   private findEntry(targetPath: string): StagedEntry | null {

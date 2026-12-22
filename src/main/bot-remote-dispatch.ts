@@ -784,6 +784,8 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
+    agentId: summary.agentId,
+    ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
   }

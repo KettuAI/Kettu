@@ -333,6 +333,7 @@ import type {
   SkillUpdatesResult,
 } from './marketplace'
 import type {
+  ListingOrigins,
   LocalThemePublishCandidate,
   MarketInspectGithubResult,
   MarketInspectItem,
@@ -1467,7 +1468,11 @@ export interface PublishPlan {
     commit: string | null
     canonicalUrl: string
     subpath: string
+    /** The release's tag, when the address was one's page. */
+    tag?: string
   }
+  /** Where the repository gave each field. */
+  origins?: ListingOrigins
 }
 
 /** For Marketplace › Installed: Kettu's own server, and where each agent keeps its own servers. */
@@ -1744,6 +1749,8 @@ export interface SessionSummary {
   routine: RoutineRef | null // a routine's run, listed under its routine rather than its project
   task?: SessionTaskRef | null // a workflow step's session, listed under its task; absent from older hosts
   bot?: BotSessionRef | null // Owning Bot metadata for bot_main and bot_work sessions
+  /** A webhook's work session whose permissions the owner never changed, so its calls may go on in it. */
+  botOutsideOnly?: true
   description: string | null // a subagent's purpose, as its parent described it
   missing: boolean // a subagent the parent's replay did not mention
   branch: string | null // the branch checked out when its last turn ended
@@ -2710,6 +2717,8 @@ export interface HostContract {
   'market.inspectGithub': { params: { url: string }; result: MarketInspectGithubResult }
   // Inspects a local folder or file (.zip/.json/.yaml/.mcpb) to identify its asset kind(s).
   'market.inspectLocal': { params: { path: string }; result: MarketInspectLocalResult }
+  // Removes the unpacked copy of a .zip whose skill, at `path`, is not being installed after all.
+  'market.releaseLocal': { params: { path: string }; result: void }
   // Installs a validated theme package or single JSON theme directly from a GitHub URL.
   'market.installGithubTheme': {
     params: { url: string; use?: boolean }
@@ -2723,8 +2732,9 @@ export interface HostContract {
   // Lists local user-installed themes on this host with their publishable paths.
   'market.localThemes': { params: void; result: { themes: LocalThemePublishCandidate[] } }
   // Downloads a public GitHub repo/ref/subpath snapshot into managed temp staging and checks it for publish.
+  // `commit`, from the answer that listed several items, has the picked one read from the same commit.
   'market.checkGithubPublish': {
-    params: { url: string; subpath?: string }
+    params: { url: string; subpath?: string; commit?: string }
     result: PublishPlan
   }
   // Safely unpacks an uploaded .zip archive into managed temp staging and checks it for publish.
@@ -5320,6 +5330,7 @@ export const HOST_METHODS = [
   'market.checkFolder',
   'market.inspectGithub',
   'market.inspectLocal',
+  'market.releaseLocal',
   'market.installGithubTheme',
   'market.installLocalTheme',
   'market.localThemes',

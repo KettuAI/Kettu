@@ -15587,6 +15587,11 @@ button.kettu-ctx__part-row:focus-visible {
 .ui-crsc.ui-crsc {
   font-family: var(--font-sans);
 }
+/* The second line of an item that is off says why: it wraps in full, and the row grows with it. */
+.ui-as .ui-as-menu__item:disabled .ui-as-menu__label small {
+  overflow: visible;
+  white-space: normal;
+}
 .ui-as.ui-as,
 .ui-as.ui-as .ui-as-side__item,
 .ui-as.ui-as .ui-as-menu__item,

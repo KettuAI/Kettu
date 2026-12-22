@@ -105,6 +105,7 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import {
+  skipTarget,
   isReleaseHighlightLang,
   isReleaseHighlightTheme,
   isUpdateConfirmationAction,
@@ -354,6 +355,8 @@ export interface AdminUpdates {
   ): UpdateStatus
   revokeRemoteDevice?(deviceId: string): void
   dismiss(): void
+  /** Skips a version on this computer, or with null stops skipping. */
+  skip?(version: string | null): UpdateStatus
   releaseNotes?(version: unknown, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
   releaseNotesRange?(
     version: unknown,
@@ -1243,6 +1246,16 @@ export class HostAdmin {
       case 'updates.dismiss':
         this.updates().dismiss()
         return null
+      case 'updates.skip': {
+        const { version } = fields(params)
+        const updates = this.requireUpdatePermission(deviceId)
+        const target = version === null ? null : skipTarget(version, updates.getStatus().current)
+        if (version !== null && !target) {
+          throw invalid('"version" must be null or a release version newer than the running one')
+        }
+        if (!updates.skip) throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+        return updates.skip(target)
+      }
       case 'updates.releaseNotes': {
         const record = fields(params)
         const version = normalizeReleaseVersion(record.version)

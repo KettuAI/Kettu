@@ -3,7 +3,7 @@
 
 import type { HostInfo } from './remote/host-admin'
 import type { HostStatus } from './remote/hosts'
-import type { UpdateChannel, UpdatePhase, UpdateStatus } from './updates'
+import { isUpdateSkipped, type UpdateChannel, type UpdatePhase, type UpdateStatus } from './updates'
 
 export interface ParsedSemver {
   major: number
@@ -30,6 +30,7 @@ export type SshAutoUpdateSkipReason =
   | 'unsupported_remote'
   | 'channel_mismatch'
   | 'already_attempted'
+  | 'version_skipped'
 
 export type SshAutoUpdateDecision =
   | { action: 'skip'; reason: SshAutoUpdateSkipReason }
@@ -241,6 +242,9 @@ export function evaluateSshAutoUpdate(input: SshAutoUpdateCandidateInput): SshAu
     if (!input.remoteStatus) return { action: 'wait_for_info' }
     if (input.remoteStatus.state.kind === 'off') {
       return { action: 'skip', reason: 'unsupported_remote' }
+    }
+    if (isUpdateSkipped(input.remoteStatus, desktopParsed.normalized)) {
+      return { action: 'skip', reason: 'version_skipped' }
     }
     const remoteChannel: UpdateChannel = input.remoteStatus.channel === 'beta' ? 'beta' : 'stable'
     if (desktopIsBeta && remoteChannel !== 'beta') {

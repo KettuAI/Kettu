@@ -4,7 +4,7 @@ import { needsAgentSignInPrompt } from '@shared/agent-availability'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
 import { deriveFleetCombinedView } from '@shared/fleet-harness-updates'
-import { isBetaVotingOpen } from '@shared/updates'
+import { isBetaVotingOpen, isUpdateSkipped } from '@shared/updates'
 import { harnessUpdates } from '@renderer/features/updates/agent-updates'
 import { clockTime, subscribeClock } from '@renderer/lib/use-now'
 import {
@@ -66,7 +66,8 @@ function readSettingsAttention(): boolean {
   const state = status?.state
   if (
     (state?.kind === 'ready' || state?.kind === 'available') &&
-    status?.dismissed === state.version
+    status?.dismissed === state.version &&
+    !isUpdateSkipped(status, state.version)
   ) {
     return true
   }

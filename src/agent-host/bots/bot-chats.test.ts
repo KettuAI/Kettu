@@ -553,6 +553,33 @@ describe('BotManager chats', () => {
     ])
   })
 
+  it('keeps a one-time SSH answer to the turns it was given for, across a restart', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      chatLevel: 'commands',
+      grants: [{ kind: 'ssh', serverId: 'srv-0', name: 'dev-0', level: 'exec' }],
+    })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Restart the relay' })
+    const ref = { botId: bot.id, botName: 'Dev', role: 'main' as const }
+    const once = { level: 'exec' as const, name: 'prod', permanent: false }
+    await manager.grantSsh(ref, main.sessionId, { ...once, serverId: 'srv-1' })
+    await manager.grantSsh(ref, main.sessionId, { ...once, serverId: 'srv-2', outside: true })
+    const usable = (of: BotManager, outside: boolean) =>
+      of.sshGrantsFor(ref, main.sessionId, outside).servers.map((server) => server.serverId)
+    expect(usable(manager, false)).toEqual(['srv-0', 'srv-1', 'srv-2'])
+    expect(usable(manager, true)).toEqual(['srv-0', 'srv-2'])
+    expect(usable(manager, false)).toEqual(['srv-0', 'srv-1', 'srv-2'])
+    await manager.dispose()
+
+    const again = h.makeManager()
+    await again.load()
+    expect(usable(again, false)).toEqual(['srv-0', 'srv-1', 'srv-2'])
+    expect(usable(again, true)).toEqual(['srv-0', 'srv-2'])
+  })
+
   it('reports, asks and shows work in the chat that handed it out', async () => {
     const manager = h.makeManager()
     const bot = await manager.create({

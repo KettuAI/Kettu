@@ -152,6 +152,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.checkFolder': AGENT_MS,
   'market.inspectGithub': NONE,
   'market.inspectLocal': AGENT_MS,
+  'market.releaseLocal': HOST_MS,
   'market.installGithubTheme': NONE,
   'market.installLocalTheme': AGENT_MS,
   'market.localThemes': HOST_MS,
