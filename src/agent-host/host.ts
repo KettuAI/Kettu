@@ -3070,6 +3070,7 @@ export class AgentHost {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
+        botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
