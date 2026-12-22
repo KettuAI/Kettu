@@ -18,12 +18,14 @@ import { ghStateOf, glabStateOf, useGitStore } from '@renderer/stores/git'
 import { BranchTree } from './branch-tree'
 import { handOffText } from './hand-off'
 import { Journey, NextStepCard } from './next-step-card'
+import { asksMergeOptions } from './next-step'
 import type { OpenGitPane } from './pane/open-pane'
 import { FetchButton } from './fetch-button'
 import { branchName, fetchedText, isLinkedWorktree } from './popover-keys'
 import { PullRequestPart } from './pr-part'
 import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } from './rows'
 import { useChanges } from './use-git-data'
+import { useMergeState } from './use-merge-state'
 
 export { CopyButton } from './copy-button'
 
@@ -67,6 +69,7 @@ export function BranchPopover({
   const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
   const count = changedFileCount(status.changes)
   const changes = useChanges(status.projectPath, count > 0)
+  const merge = useMergeState(status.projectPath, pr, pr !== null && asksMergeOptions(pr))
   const fixChecks = (): void => {
     const text = handOffText('handOffFix', status, pr, changes.data, t)
     if (text) onHandOff(text)
@@ -82,11 +85,12 @@ export function BranchPopover({
             onOpenPane({ tab: 'changes' })
           }}
         />
-        <Journey status={status} pr={pr} gh={gh} glab={glab} />
+        <Journey status={status} pr={pr} gh={gh} glab={glab} merge={merge} />
         <NextStepCard
           status={status}
           pr={pr}
           gh={gh}
+          merge={merge}
           files={changes.data}
           onClose={onClose}
           onHandOff={onHandOff}

@@ -3925,6 +3925,7 @@ export class AgentHost {
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             lastTurnReason: summary.lastTurn?.reason ?? null,
             interrupted: summary.interrupted ?? null,
+            ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
           })
           this.syncBotWorking()
         },
@@ -4312,6 +4313,7 @@ export class AgentHost {
             workPending: summary.workPending === true,
             agentId: summary.agentId,
             ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
+            ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),

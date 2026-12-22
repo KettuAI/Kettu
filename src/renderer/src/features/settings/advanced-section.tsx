@@ -14,13 +14,13 @@ import {
   DataFolderText,
   DetailedRecords,
   LogsFolderActions,
-  Proxy,
   RecordSteps,
-  RemoveAll,
   ReportProblem,
   ScratchRootLocation,
   ScratchSessionSubdirs,
-} from './sections'
+} from './data-controls'
+import { Proxy } from './proxy-control'
+import { RemoveAll } from './browser-controls'
 
 function group(id: string, label: string): GroupDef {
   return { id, label }

@@ -1788,6 +1788,8 @@ export interface SessionSummary {
   bot?: BotSessionRef | null // Owning Bot metadata for bot_main and bot_work sessions
   /** A webhook's work session whose permissions the owner never changed, so its calls may go on in it. */
   botOutsideOnly?: true
+  /** Webhook calls the session took but never ran, by delivery id, the latest last. */
+  botDroppedCalls?: string[]
   description: string | null // a subagent's purpose, as its parent described it
   missing: boolean // a subagent the parent's replay did not mention
   branch: string | null // the branch checked out when its last turn ended

@@ -47,7 +47,6 @@ import {
 import { handOffText } from './hand-off'
 import { MergeActions, MergeNote } from './merge-actions'
 import {
-  asksMergeOptions,
   compareUrl,
   continueCommand,
   journeyOf,
@@ -59,11 +58,13 @@ import {
   type NextKind,
   type NextStep,
   type NextTone,
+  type WaitingVariant,
 } from './next-step'
 import type { OpenGitPane } from './pane/open-pane'
 import { OPERATION } from './results'
+import { waitingWords } from './pr-text'
 import { pushFromPopover, runStep } from './steps'
-import { useMergeState } from './use-merge-state'
+import type { MergeState } from './use-merge-state'
 import { commandOf, failureOf, lastLine, stepOf, type OperationKind } from './sync'
 
 const DOT: Record<JourneyTone, string> = {
@@ -96,15 +97,17 @@ export function Journey({
   pr,
   gh,
   glab = null,
+  merge,
 }: {
   status: GitStatus
   pr: PullRequest | null
   gh: GitTools['gh']['state'] | null
   glab?: GitTools['gh']['state'] | null
+  merge: MergeState
 }) {
   const { t } = useTranslation('git')
   const now = useNow()
-  const steps = journeyOf(status, pr, gh, glab)
+  const steps = journeyOf(status, pr, gh, glab, merge.blocker)
   return (
     <ol aria-label={t('journey.title')} className="mt-3.5 -mx-0.5 grid auto-cols-fr grid-flow-col">
       {steps.map((step, i) => {
@@ -234,16 +237,6 @@ const SYNC_KIND: Partial<Record<NextAction, OperationKind>> = {
 type BlockedVariant = 'unknownRemote' | 'localUpstream' | 'otherName'
 type PushVariant = 'plain' | 'pr' | 'updatesPr' | 'updatesMr'
 type CreatePrVariant = 'ready' | 'noGh' | 'signedOut'
-type WaitingVariant =
-  | 'draft'
-  | 'draftMr'
-  | 'conflicts'
-  | 'checks'
-  | 'review'
-  | 'changes'
-  | 'blocked'
-  | 'blockedMr'
-  | 'openMr'
 
 /** The words for a card: its title, and the line under it. */
 function wordsOf(
@@ -343,13 +336,10 @@ function wordsOf(
       }
     }
     case 'waiting':
-      return {
-        title: t(`next.waiting.${variant as WaitingVariant}.title`, {
-          base: v.base,
-          number: v.number,
-        }),
-        note: t(`next.waiting.${variant as WaitingVariant}.note`),
-      }
+      return waitingWords(
+        { base: v.base as string, number: v.number as number },
+        variant as WaitingVariant,
+      )
     case 'merge': {
       const parts = [
         (v.count as number) > 0 && t('next.merge.checks', { count: v.count as number }),
@@ -436,12 +426,14 @@ function Elapsed({ since }: { since: number }) {
 
 /**
  * The branch popover's lead: what to do next, in one sentence with a main button and at most one
- * more. It reads the same table the progress line does, so the two never disagree.
+ * more. It reads the same table and the same `merge` the progress line does, so the two never
+ * disagree.
  */
 export function NextStepCard({
   status,
   pr,
   gh,
+  merge,
   files,
   onClose,
   onHandOff,
@@ -450,6 +442,7 @@ export function NextStepCard({
   status: GitStatus
   pr: PullRequest | null
   gh: GitTools['gh']['state'] | null
+  merge: MergeState
   /** The working tree's files, for the names a conflict hand-off lists. */
   files: readonly ChangedFile[] | null
   onClose: () => void
@@ -460,22 +453,17 @@ export function NextStepCard({
 }) {
   const { t } = useTranslation('git')
   const { projectPath } = status
-  const step = nextStepOf(status, pr, gh)
+  const step = nextStepOf(status, pr, gh, merge.blocker)
   const running = useGitStore((s) => s.running[projectPath] ?? null)
   const checkingPush = useGitStore((s) => !!s.checkingPush?.[projectPath])
   const failed = useGitStore((s) => s.failed[projectPath] ?? null)
   // A failure left from before the popover opened was reported then; only a new one shows here.
   const [seen] = useState(failed)
   const [copied, setCopied] = useState(false)
-  const merge = useMergeState(projectPath, pr, asksMergeOptions(step))
-  const words = wordsOf(step, status, pr, t)
-  const { note } = words
-  const title =
-    step.kind === 'merge' && merge.blocker
-      ? t(pr && isMergeRequest(pr) ? 'next.waiting.blockedMr.title' : 'next.waiting.blocked.title')
-      : words.title
+  const { title, note } = wordsOf(step, status, pr, t)
+  // What the branch itself needs first keeps its own words.
   const mergeSays =
-    merge.blocker !== null ||
+    (step.kind === 'waiting' && merge.blocker !== null) ||
     merge.problem !== null ||
     (step.kind === 'merge' && merge.unreadable !== null)
   const recent = failed !== null && failed !== seen && !running ? failed : null
@@ -543,13 +531,10 @@ export function NextStepCard({
         <span
           className={cn(
             'grid size-7 shrink-0 place-items-center rounded-xl bg-surface shadow-outline',
-            TILE[step.kind === 'merge' && merge.blocker ? 'quiet' : step.tone],
+            TILE[step.tone],
           )}
         >
-          <Glyph
-            icon={KIND_ICON[step.kind === 'merge' && merge.blocker ? 'waiting' : step.kind]}
-            size={14}
-          />
+          <Glyph icon={KIND_ICON[step.kind]} size={14} />
         </span>
         <div className="min-w-0 flex-1">
           <h4 className="text-control leading-snug font-semibold [overflow-wrap:anywhere]">

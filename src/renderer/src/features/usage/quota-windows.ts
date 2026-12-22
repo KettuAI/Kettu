@@ -11,6 +11,7 @@ import { limitLength, limitShortScope } from '@renderer/lib/format'
 import {
   awaitUsageWindow,
   forgetAwaitedWindow,
+  moveUsageAccount,
   setUsageFilters,
   useUsageStore,
   type UsageAccountChip,
@@ -30,6 +31,11 @@ export interface QuotaRange {
 export interface QuotaAccount {
   card: UsageCard
   ranges: QuotaRange[]
+  /**
+   * The other accounts one of its places is used with, as an OpenCode with several providers has.
+   * Usage is recorded by agent, so theirs cannot be told from its own.
+   */
+  sharedWith: string[]
 }
 
 /** The card's limit as a range; null unless its window is under way. */
@@ -70,6 +76,20 @@ function accountCard(
   return elsewhere ? null : model
 }
 
+/** The names of the other cards that count an agent on a computer the card counts too. */
+function sharedWith(cards: readonly QuotaCardModel[], { card }: QuotaCardModel): string[] {
+  const names = cards
+    .filter(
+      (other) =>
+        other.key !== card.key &&
+        other.card.places.some((place) =>
+          card.places.some((own) => own.hostId === place.hostId && own.agentId === place.agentId),
+        ),
+    )
+    .map((other) => other.name)
+  return [...new Set(names)]
+}
+
 /** The account the statistics are narrowed to, with its windows, each pool's shortest first. */
 export function useQuotaAccount(
   quota: PlanQuotaState,
@@ -88,8 +108,16 @@ export function useQuotaAccount(
         .sort((a, b) => length(a) - length(b))
         .flatMap((limit) => quotaRange(model.key, limit, now) ?? []),
     )
-    return { card: model.card, ranges }
+    return { card: model.card, ranges, sharedWith: sharedWith(cards, model) }
   }, [cards, agent, chip, used, now])
+}
+
+/** Keeps the account opened from a card counted wherever the card says it is signed in. */
+export function useFollowAccountPlaces(account: QuotaAccount | null): void {
+  const chipCard = useUsageStore((s) => s.accountChip?.card)
+  useLayoutEffect(() => {
+    if (account && account.card.key === chipCard) moveUsageAccount(account.card.places)
+  }, [account, chipCard])
 }
 
 /** Two readings of one window may differ by the vendor's rounding. */

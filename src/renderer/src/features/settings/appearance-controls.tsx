@@ -1,0 +1,144 @@
+// The controls of Appearance: color mode, motion, window and sidebar.
+
+import { useTranslation } from 'react-i18next'
+import type { SettingsFile } from '@shared/settings'
+import { ControlError, Segmented, SettingSwitch } from './controls'
+import { useApply } from './use-apply'
+import { useSettings } from './use-settings'
+
+export type ColorMode = SettingsFile['appearance']['theme']
+
+const COLOR_MODES: readonly ColorMode[] = ['system', 'light', 'dark']
+
+/** The color mode selector in Settings > Appearance. */
+export function ColorMode() {
+  const { t } = useTranslation('settings')
+  const value = useSettings().appearance.theme
+  const [apply, error] = useApply()
+  return (
+    <span className="k-end">
+      <ControlError error={error} />
+      <Segmented
+        label={t('appearance.colorMode.name')}
+        value={value}
+        options={COLOR_MODES.map((mode) => ({
+          value: mode,
+          label: t(`appearance.colorMode.${mode}`),
+        }))}
+        onChange={(v) => apply({ appearance: { theme: v } })}
+      />
+    </span>
+  )
+}
+
+export function ReduceMotion() {
+  const { t } = useTranslation('settings')
+  const value = useSettings().appearance.reduceMotion
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={t('appearance.reduceMotion.name')}
+        value={value}
+        options={[
+          { value: 'system', label: t('appearance.reduceMotion.system') },
+          { value: 'always', label: t('appearance.reduceMotion.always') },
+        ]}
+        onChange={(v) => apply({ appearance: { reduceMotion: v } })}
+      />
+    </>
+  )
+}
+
+export function BackgroundMotion({ label }: { label: string }) {
+  const { backgroundMotion, reduceMotion } = useSettings().appearance
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={backgroundMotion}
+        // Nothing moves then, in front or not.
+        disabled={reduceMotion === 'always'}
+        onChange={(v) => apply({ appearance: { backgroundMotion: v } })}
+      />
+    </>
+  )
+}
+
+export function AlwaysOnTop({ label }: { label: string }) {
+  const checked = useSettings().appearance.alwaysOnTop
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { alwaysOnTop: v } })}
+      />
+    </>
+  )
+}
+
+export function SidebarHover({ label }: { label: string }) {
+  const checked = useSettings().appearance.sidebarHover
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { sidebarHover: v } })}
+      />
+    </>
+  )
+}
+
+export function SidebarAutoFollow({ label }: { label: string }) {
+  const checked = useSettings().appearance.sidebarAutoFollow
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { sidebarAutoFollow: v } })}
+      />
+    </>
+  )
+}
+
+export function SidebarActivityTime({ label }: { label: string }) {
+  const checked = useSettings().appearance.sidebarActivityTime
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { sidebarActivityTime: v } })}
+      />
+    </>
+  )
+}
+
+export function CloseSidePanelWithLastTab({ label }: { label: string }) {
+  const checked = useSettings().appearance.closeSidePanelWithLastTab
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { closeSidePanelWithLastTab: v } })}
+      />
+    </>
+  )
+}

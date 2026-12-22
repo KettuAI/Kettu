@@ -1174,8 +1174,8 @@ function QuotaAccountCard({
         tier: card.tier,
         agentId: card.agentId,
         hostId: card.hostId,
+        places: card.places,
       },
-      card.places.map((p) => p.agentId),
       window,
     )
   }
