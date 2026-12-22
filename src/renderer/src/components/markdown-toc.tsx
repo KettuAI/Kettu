@@ -1,7 +1,15 @@
 // Unified collapsible Table of Contents (TOC) entry button and hierarchical H1-H6 tree panel,
 // composed into both the right-side Markdown file preview and the document artifact viewer.
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from 'react'
 import {
   ArrowRight01Icon,
   Cancel01Icon,
@@ -17,9 +25,16 @@ import {
   type MarkdownTocNode,
 } from '@shared/markdown-toc'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { cardIn, cardOut } from '@renderer/lib/motion'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import './markdown-toc.css'
+
+const TOC_GLIDE: GlideFillOptions = {
+  // Rows touch, so whatever is no row is the space around the list, where the fill fades out.
+  resolve: (target) => target.closest('.k-toc__row'),
+  ownsFill: (row) => row.matches('[data-active]'),
+}
 
 export interface MarkdownTocTriggerProps {
   open: boolean
@@ -132,7 +147,16 @@ export function MarkdownTocPanel({
   const { t } = useTranslation('common')
   const reduce = useReducedMotionConfig()
   const panelRef = useRef<HTMLElement>(null)
-  const treeRef = useRef<HTMLDivElement>(null)
+  const treeRef = useRef<HTMLElement>(null)
+  // A ref rather than an effect: the tree mounts and unmounts with the panel's own animation.
+  const attachTree = useCallback((tree: HTMLElement) => {
+    treeRef.current = tree
+    const detach = supportsFineHover() ? attachGlideFill(tree, TOC_GLIDE) : undefined
+    return () => {
+      treeRef.current = null
+      detach?.()
+    }
+  }, [])
   const linkRefs = useRef(new Map<string, HTMLButtonElement>())
   const hoveringRef = useRef(false)
   const [searching, setSearching] = useState(false)
@@ -395,7 +419,7 @@ export function MarkdownTocPanel({
               />
             </div>
           )}
-          <nav ref={treeRef} aria-label={t('toc.title')} className="k-toc-panel__tree">
+          <nav ref={attachTree} aria-label={t('toc.title')} className="k-toc-panel__tree">
             {filtering && visibleTree.length === 0 ? (
               <div className="k-toc-panel__empty">
                 <span>{t('toc.noMatch', { query: query.trim() })}</span>

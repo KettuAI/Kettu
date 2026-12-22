@@ -626,6 +626,9 @@
 }
 .k-pages__tree {
   flex: 1;
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   min-height: 0;
   overflow-y: auto;
   padding: 0 6px 30px;
@@ -656,6 +659,10 @@
 }
 .k-pages__foot-sp {
   flex: 1;
+}
+/* The gliding fill is the rows' hover background. */
+.k-pages .k-pages__tree .ui-tvc {
+  --ui-tvc-wash: transparent;
 }
 .k-pages__tree .ui-tvc {
   --ui-tvc-h: 30px;

@@ -116,8 +116,10 @@ import {
 } from '@renderer/features/settings/controls'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { EmptyRow, GroupLabel, GroupNote, Notice, RowGroup } from '@renderer/features/settings/rows'
+import { SETTINGS_NAV_GLIDE } from '@renderer/features/settings/settings-glide'
 import { ensureBotHostRoute, formatBotHostError } from '@renderer/lib/bot-ui-state'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
+import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import { botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -196,6 +198,11 @@ function entryParent(view: EntryView): BotSettingsPageId | null {
   if (view.kind === 'hook' || view.kind === 'new-hook') return 'webhooks'
   if (view.kind === 'routine' || view.kind === 'new-routine') return 'routines'
   return null
+}
+
+/** The page list's hover fill. A ref, as the list unmounts while a channel, webhook or routine shows. */
+function attachNavGlide(nav: HTMLElement | null): (() => void) | undefined {
+  return nav && supportsFineHover() ? attachGlideFill(nav, SETTINGS_NAV_GLIDE) : undefined
 }
 
 function isEditable(target: EventTarget | null): boolean {
@@ -414,7 +421,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                 </span>
               </div>
             </div>
-            <nav className="kbs-toc__nav" aria-label={t('manage.tocLabel')}>
+            <nav ref={attachNavGlide} className="kbs-toc__nav" aria-label={t('manage.tocLabel')}>
               <div className="kettu-settings__groups">
                 {BOT_SETTINGS_PAGE_GROUPS.map((group, i) => (
                   <div key={i} className="kettu-settings__group">

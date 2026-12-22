@@ -7,6 +7,7 @@ import { buildMarkdownTocTree, type MarkdownTocNode } from '@shared/markdown-toc
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { TreeView, type TreeNode } from '@renderer/components/affect/tree-view'
 import { setViewerState, useViewerState, type PagesFilter } from '@renderer/stores/artifact-viewer'
+import { useTreeGlide } from './tree-glide'
 import { ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import { NoneHere } from './viewer-states'
@@ -49,7 +50,7 @@ export function OutlineCard({
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
   const [folded, setFolded] = useState<string[]>([])
-  const treeRef = useRef<HTMLDivElement>(null)
+  const [treeRef, attachTree] = useTreeGlide()
   const hoveringRef = useRef(false)
   const needle = query.trim().toLocaleLowerCase()
   const narrowed = needle !== '' || filter !== 'all'
@@ -134,7 +135,7 @@ export function OutlineCard({
       '[role="treeitem"][aria-selected="true"] > .ui-tvc__row',
     )
     selectedEl?.scrollIntoView({ block: 'nearest' })
-  }, [current, narrowed])
+  }, [current, narrowed, treeRef])
 
   return (
     <>
@@ -196,7 +197,7 @@ export function OutlineCard({
             />
           </div>
           <div
-            ref={treeRef}
+            ref={attachTree}
             className="k-pages__tree"
             onPointerEnter={() => {
               hoveringRef.current = true

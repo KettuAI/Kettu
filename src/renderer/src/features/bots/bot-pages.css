@@ -775,9 +775,15 @@
   color: var(--text-tertiary);
 }
 .kbs-toc__nav {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+/* The gliding fill is the rows' hover background. */
+.kbs .kbs-toc__nav .ui-as-side__item:hover:not([aria-current='page']) {
+  background: none;
 }
 .kbs-content {
   min-width: 0;
