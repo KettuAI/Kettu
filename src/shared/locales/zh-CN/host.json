@@ -1452,7 +1452,7 @@
       "max": "最高"
     },
     "noModel": "DeepSeek Harness 没有可用的模型",
-    "didNotStart": "DeepSeek Harness 没有启动",
+    "initializeTimeout": "DeepSeek Harness 已启动，但没有在 {{seconds}} 秒内完成初始化",
     "emptyReply": "DeepSeek Harness 结束了这一轮，但没有返回内容。",
     "emptyReplyAfterReasoning": "DeepSeek Harness 完成思考后没有返回回复内容。",
     "emptyReplyWithDetail": "DeepSeek Harness 结束了这一轮，但没有返回内容：{{detail}}",

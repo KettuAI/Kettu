@@ -1842,6 +1842,41 @@ describe('a turn', () => {
     await expect(expired).rejects.toMatchObject({ kind: 'auth_required' })
   })
 
+  it('reports a lost stream Codex retries, with its count and a cleaned error', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thread-1', t.target)
+    const prompted = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', {
+      threadId: 'thread-1',
+      turn: turn('turn-1', 'inProgress'),
+    })
+    const retry = (turnId: string, message: string, additionalDetails: string | null) =>
+      server.notify('error', {
+        threadId: 'thread-1',
+        turnId,
+        willRetry: true,
+        error: { message, codexErrorInfo: null, additionalDetails },
+      })
+    retry('turn-1', 'Reconnecting... 2/5', 'stream disconnected: api_key=hunter2')
+    retry('turn-1', 'Reconnecting... waiting for network', null)
+    retry('turn-0', 'Reconnecting... 3/5', 'late')
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await expect(prompted).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(t.effects.filter((effect) => effect.kind === 'modelRetry')).toEqual([
+      {
+        kind: 'modelRetry',
+        attempt: 2,
+        maxAttempts: 5,
+        error: 'stream disconnected',
+        observedAt: 5_000,
+      },
+      { kind: 'modelRetry', error: 'Reconnecting... waiting for network', observedAt: 5_000 },
+    ])
+  })
+
   it('interrupts the running turn, even one stopped before its id came', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')

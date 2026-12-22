@@ -1462,7 +1462,7 @@
       "max": "Max"
     },
     "noModel": "DeepSeek Harness has no model to run on",
-    "didNotStart": "DeepSeek Harness did not start",
+    "initializeTimeout": "DeepSeek Harness started but did not finish initializing within {{seconds}} seconds",
     "emptyReply": "DeepSeek Harness ended the turn without a response.",
     "emptyReplyAfterReasoning": "DeepSeek Harness finished reasoning without returning a response.",
     "emptyReplyWithDetail": "DeepSeek Harness ended the turn without a response: {{detail}}",

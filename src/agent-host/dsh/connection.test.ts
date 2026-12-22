@@ -2428,6 +2428,94 @@ describe('dsh process lifecycle races (#6336)', () => {
     }
   }
 
+  describe('a slow start (#6095)', () => {
+    afterEach(() => vi.useRealTimers())
+
+    // Real I/O still runs between turns of the event loop; only the timers are fake.
+    async function until(check: () => boolean): Promise<void> {
+      const deadline = performance.now() + 2_000
+      while (!check()) {
+        if (performance.now() > deadline) throw new Error('timed out')
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+    }
+
+    async function start(initialized: (startupTimeouts: (number | undefined)[]) => Promise<void>) {
+      const root = await makeTempDir('kettu-dsh-slow-')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      let proc: ReturnType<typeof fakeControllableDsh> | undefined
+      let initializing = false
+      const connection = new DshConnection({
+        def: DEEPSEEK,
+        spec: {
+          command: 'dsh',
+          args: [],
+          env: {},
+          shell: false,
+          display: { command: 'dsh', args: [], env: {} },
+        },
+        env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+        spawn: (req) => {
+          const file = req.args[req.args.indexOf('--patch') + 1]!
+          const gate = readFile(file, 'utf8').then((yaml) => {
+            const timeouts = [...yaml.matchAll(/serverName: .*\n(?: +startupTimeoutMs: (\d+))?/g)]
+            const ready = initialized(timeouts.map(([, ms]) => (ms ? Number(ms) : undefined)))
+            initializing = true
+            return ready
+          })
+          proc = fakeControllableDsh({ holdMethod: { method: 'initialize', gate } })
+          return proc.child
+        },
+        hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+      })
+      const slow = (name: string) => ({
+        type: 'http' as const,
+        name,
+        url: 'http://127.0.0.1:1/mcp',
+        headers: [],
+      })
+      const opened = await connection.newSession(root, {
+        providerLaunch: makeProviderLaunch(),
+        mcpServers: [slow('one'), slow('two'), slow('three')],
+      })
+      const outcome = connection
+        .prompt(opened.sessionId, [{ type: 'text', text: 'go' }])
+        .then(() => null)
+        .catch((error: unknown) => error as Error)
+      const sent = (method: string): boolean =>
+        proc?.received.some((message) => message.method === method) === true
+      await until(() => initializing && sent('initialize'))
+      return { connection, outcome, sent, proc: proc! }
+    }
+
+    it('opens without several MCP servers that never answer', async () => {
+      // As dsh does: servers start side by side, and one without a timeout holds `initialize`.
+      const { outcome, sent, proc } = await start(async (timeouts) => {
+        await Promise.all(
+          timeouts.map(
+            (ms) =>
+              new Promise<void>((resolve) => {
+                if (ms !== undefined) setTimeout(resolve, ms)
+              }),
+          ),
+        )
+      })
+      await vi.advanceTimersByTimeAsync(20_000)
+      await until(() => sent('session/prompt'))
+      proc.finishClose()
+      expect(await outcome).toBeInstanceOf(Error)
+    })
+
+    it('says a start that never finished timed out, not that dsh did not start', async () => {
+      const { outcome, proc } = await start(() => new Promise(() => {}))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect((await outcome)?.message).toBe(
+        'DeepSeek Harness started but did not finish initializing within 60 seconds',
+      )
+      proc.finishClose()
+    })
+  })
+
   it('keeps replacement turn, questions, and completedQueries intact when a stale process exits while still cleaning its temp patch dir', async () => {
     const root = await makeTempDir('kettu-dsh-stale-')
     const procs: ReturnType<typeof fakeControllableDsh>[] = []
