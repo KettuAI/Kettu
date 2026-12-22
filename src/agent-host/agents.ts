@@ -933,6 +933,8 @@ class Slot {
   /** The account, limits and capabilities as last remembered, so only a change is written. */
   remembered = ''
   limitsRun: Promise<void> | null = null
+  /** The `agy usage` read in flight; `done` settles once its token copies are gone. */
+  agyUsageRead: { abort: AbortController; done: Promise<void> } | null = null
   /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */
   limitsRunProbesPlan = false
   limitsReadAt = 0
@@ -2306,7 +2308,7 @@ export class AgentManager {
       removed.map(async (agentId) => {
         this.agyLogin.cancel(agentId)
         const slot = previousSlots.get(agentId)
-        if (slot) await this.stopProcess(slot)
+        if (slot) await Promise.all([this.stopProcess(slot), this.cancelAntigravityUsage(slot)])
       }),
     )
     for (const agentId of removed) this.deps.removed?.(agentId)
@@ -2335,7 +2337,7 @@ export class AgentManager {
     await Promise.all(
       turnedOff.map(async (agentId) => {
         const slot = this.slots.get(agentId)
-        if (slot) await this.stopProcess(slot)
+        if (slot) await Promise.all([this.stopProcess(slot), this.cancelAntigravityUsage(slot)])
       }),
     )
     // Recycle idle processes (and defer busy ones) whose effective proxy changed so the next start
@@ -6212,6 +6214,7 @@ export class AgentManager {
       ...harnesses.map((h) => this.stopAutoUpdate(h, QUIT_REASON)),
       ...harnesses.map((h) => h.taskRun?.catch(() => {})),
       ...slots.map((slot) => this.stop(slot.id)),
+      ...slots.map((slot) => this.cancelAntigravityUsage(slot, QUIT_REASON)),
       ...[...this.givenUp].map(([launched, slot]) => this.reapTree(slot, launched)),
     ]).then(() => true)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -7153,10 +7156,13 @@ export class AgentManager {
       return
     }
     if (slot.limitsRun) {
+      // A read cancelled by an account switch brings nothing, so it is waited out, not shared.
+      const cancelled = slot.agyUsageRead?.abort.signal.aborted === true
       if (
-        (slot.def.id !== 'antigravity' && slot.def.id !== 'codex') ||
-        !probePlan ||
-        slot.limitsRunProbesPlan
+        !cancelled &&
+        ((slot.def.id !== 'antigravity' && slot.def.id !== 'codex') ||
+          !probePlan ||
+          slot.limitsRunProbesPlan)
       ) {
         return slot.limitsRun
       }
@@ -7319,6 +7325,7 @@ export class AgentManager {
     let timer: ReturnType<typeof setTimeout> | null = null
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        void this.cancelAntigravityUsage(slot)
         reject(
           new HostError(
             'agent_error',
@@ -8230,10 +8237,14 @@ export class AgentManager {
       this.deferAntigravityLimits(slot, triedAcp)
       return
     }
+    // A read that ran out of time may still be removing its copies from the same probe home.
+    while (slot.agyUsageRead) await slot.agyUsageRead.done
+    if (this.stopped || !this.has(slot.id) || this.isDisabled(slot.id)) return
     const now = Date.now()
+    const abort = new AbortController()
     let usage: AntigravityUsageResult
     try {
-      usage = await readAntigravityUsage(
+      const reading = readAntigravityUsage(
         {
           name: slot.name,
           program,
@@ -8245,13 +8256,28 @@ export class AgentManager {
           version,
           isolatedTokenHome,
           retryDelaysMs: this.timings.antigravityUsageRetryDelaysMs,
+          signal: abort.signal,
           ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
         },
         now,
       )
+      const read = {
+        abort,
+        done: reading.then(
+          () => {},
+          () => {},
+        ),
+      }
+      slot.agyUsageRead = read
+      void read.done.then(() => {
+        if (slot.agyUsageRead === read) slot.agyUsageRead = null
+      })
+      usage = await reading
     } catch (error) {
+      if (abort.signal.aborted) return
       throw await this.antigravityLimitsError(slot, error, { force, ownHome })
     }
+    if (abort.signal.aborted) return
     // `agy -p "/usage"` authenticates with the active keyring/file token and writes the observed
     // email into a fresh CLI log; sync identity before merging limits so an external account switch
     // clears stale limits and plan labels immediately.
@@ -8357,6 +8383,17 @@ export class AgentManager {
       throw new HostError('auth_required', t('agent.antigravitySignedOut', { agent: slot.name }))
     }
     return slot.signInMethod
+  }
+
+  /**
+   * Cancels the `agy usage` read in flight, whose answer would be for an account no longer used.
+   * Resolves once its process has ended and its temporary token copies are removed.
+   */
+  private async cancelAntigravityUsage(slot: Slot, reason?: Error): Promise<void> {
+    const read = slot.agyUsageRead
+    if (!read) return
+    read.abort.abort(reason)
+    await read.done
   }
 
   /**
@@ -8679,6 +8716,7 @@ export class AgentManager {
    * switch so the next plan probe spawns a fresh process with the new credentials.
    */
   private async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
+    void this.cancelAntigravityUsage(slot)
     await this.hooks.accountChanged(slot.id)
     if (slot.runtime && this.hooks.liveSessions(slot.id) === 0) {
       await this.stopProcess(slot)
@@ -12370,6 +12408,7 @@ export class AgentManager {
     const prevAgyEmail = slot.agyEmail
     const prevClearedKey = slot.agyClearedIdentityKey
     if (isAntigravity) {
+      void this.cancelAntigravityUsage(slot)
       slot.agyStateEpoch++
       if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
         slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
@@ -12478,6 +12517,7 @@ export class AgentManager {
 
   async logout(agentId: AgentId): Promise<void> {
     const slot = this.registeredSlot(agentId)
+    await this.cancelAntigravityUsage(slot)
     const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
     if (ownHome) {
       this.agyLogin.cancel(agentId)

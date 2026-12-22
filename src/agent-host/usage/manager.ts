@@ -56,6 +56,9 @@ const TIMINGS: UsageTimings = {
   enableWatcher: true,
 }
 
+/** Harnesses that write the same log format and may share a folder. */
+const LOG_FORMAT_PEERS: Partial<Record<HarnessId, HarnessId>> = { pi: 'omp', omp: 'pi' }
+
 const unusable = (status: UsageDbStatus) => status === 'unavailable' || status === 'newer'
 
 export interface UsageManagerDeps {
@@ -331,6 +334,25 @@ export class UsageManager {
       )
     }
     return excluded.length > 0 ? excluded : undefined
+  }
+
+  /**
+   * The folders of the harness that reads the same log format, so a folder both read is split by
+   * file owner. Instances with log scanning off count too: their files are not the other's.
+   */
+  private peerPathsFor(agentId: AgentId): string[] {
+    const peer = LOG_FORMAT_PEERS[harnessOf(agentId)]
+    if (!peer) return []
+    return this.activeReaders
+      .filter((reader) => harnessOf(reader.agentId) === peer)
+      .flatMap((reader) =>
+        reader.locations(
+          this.envs[reader.agentId] ?? {},
+          this.deps.home,
+          this.deps.platform,
+          this.customLogPaths[reader.agentId],
+        ),
+      )
   }
 
   private scheduleTurnSync(agentIds: readonly AgentId[]): void {
@@ -640,12 +662,15 @@ export class UsageManager {
         const envs: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
         const extraPaths: Partial<Record<AgentId, readonly string[]>> = {}
         const excludePaths: Partial<Record<AgentId, readonly string[]>> = {}
+        const peerPaths: Partial<Record<AgentId, readonly string[]>> = {}
         for (const id of scanned) {
           envs[id] = this.envs[id] ?? {}
           const custom = this.customLogPaths[id]
           if (custom && custom.length > 0) extraPaths[id] = custom
           const excluded = this.excludePathsFor(id)
           if (excluded && excluded.length > 0) excludePaths[id] = excluded
+          const peers = this.peerPathsFor(id)
+          if (peers.length > 0) peerPaths[id] = peers
         }
         const ignoreCursors = scanned.filter((id) => this.pendingFullScan.has(id))
         const scanDedupeGen = this.dedupeGen
@@ -654,6 +679,7 @@ export class UsageManager {
           envs,
           extraPaths,
           ...(Object.keys(excludePaths).length > 0 ? { excludePaths } : {}),
+          ...(Object.keys(peerPaths).length > 0 ? { peerPaths } : {}),
           ...(ignoreCursors.length > 0 ? { ignoreCursors } : {}),
           home: this.deps.home,
           platform: this.deps.platform,
@@ -682,13 +708,16 @@ export class UsageManager {
   }
 
   private async readEnvs(agents: AgentId[]): Promise<DedupeDiff> {
-    // Include unread siblings of the same harness so deduplication compares resolved folders.
+    // Include unread siblings of the same harness, and of one sharing its log format, so
+    // deduplication compares resolved folders.
     const toFetch = new Set<AgentId>()
     const harnesses = new Set<HarnessId>()
     for (const id of agents) {
       if (!this.readerById.has(id)) continue
       toFetch.add(id)
       harnesses.add(harnessOf(id))
+      const peer = LOG_FORMAT_PEERS[harnessOf(id)]
+      if (peer) harnesses.add(peer)
     }
     for (const reader of this.activeReaders) {
       if (harnesses.has(harnessOf(reader.agentId)) && !(reader.agentId in this.envs)) {

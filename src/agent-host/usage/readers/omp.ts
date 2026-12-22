@@ -10,6 +10,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { getEnv } from '../../find-command'
+import { pathKey } from '../../paths'
 import { piSessionsLocation } from '../../pi/session-files'
 import {
   parsePiSessionHeader,
@@ -19,6 +20,7 @@ import {
   sessionIdFromPiFile,
 } from '../../pi/usage'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
+import { canonicalLocationKey } from '../locations'
 import {
   normalizeModel,
   type FileCursor,
@@ -29,6 +31,7 @@ import {
 
 const AGENT_ID: AgentId = 'omp'
 const STATE_VERSION = 1
+/** Maximum folder depth both Pi and Oh My Pi logs are listed to. */
 const MAX_DEPTH = 3
 const TITLE_PROBE_BYTES = 4096
 
@@ -107,6 +110,36 @@ export function opensWithOmpTitleSlot(file: string): boolean {
       }
     }
   }
+}
+
+/** Compares log paths without case on Windows and macOS, whose file systems ignore it by default. */
+export function logPathKey(file: string, platform: Platform): string {
+  const key = pathKey(file, platform)
+  return platform === 'darwin' ? key.toLowerCase() : key
+}
+
+/**
+ * Tells whether the other harness lists a file too, being within the depth it reads of one of its
+ * folders. Such a file belongs to Oh My Pi when it opens with a title slot, and to Pi otherwise.
+ */
+export async function peerListing(
+  context: Pick<ScanContext, 'home' | 'platform' | 'peerPaths'>,
+  primary: string,
+): Promise<(key: string) => boolean> {
+  const { home, platform } = context
+  const p = pathApi(platform)
+  const roots = await Promise.all(
+    [primary, ...(context.peerPaths ?? [])].map(async (root) =>
+      logPathKey(await canonicalLocationKey(root, home, platform), platform),
+    ),
+  )
+  return (key) =>
+    roots.some((root) => {
+      const relative = p.relative(root, key)
+      if (relative === '' || p.isAbsolute(relative)) return false
+      const segments = relative.split(p.sep)
+      return segments[0] !== '..' && segments.length - 1 <= MAX_DEPTH
+    })
 }
 
 export function ompSessionsFolder(
@@ -359,26 +392,23 @@ export function createOmpReader(agentId: AgentId = AGENT_ID): LogReader {
     async scan(context) {
       const roots = ompRoots(context.env, context.home, context.platform, context.extraPaths)
       const piPrimary = piSessionsLocation(context.env, context.home, context.platform)
-      const piKey = await realpath(piPrimary)
-        .catch(() => path.resolve(piPrimary))
-        .then((val) => (context.platform === 'win32' ? val.toLowerCase() : val))
+      const listedByPi = await peerListing(context, piPrimary)
 
       let foundAny = false
       const seenFiles = new Set<string>()
       const files: string[] = []
-      const keyOf = (file: string): string =>
-        context.platform === 'win32' ? file.toLowerCase() : file
+      const keyOf = (file: string): string => logPathKey(file, context.platform)
 
       for (const root of roots) {
         const listed = await listLogs(root, context.log)
         if (!listed) continue
         foundAny = true
         const rootReal = await realpath(root).catch(() => path.resolve(root))
-        const sharedWithPi = keyOf(rootReal) === piKey
         for (const file of listed) {
-          if (sharedWithPi && !opensWithOmpTitleSlot(file)) continue
           const real = await realpath(file).catch(() => path.resolve(file))
           const key = keyOf(real)
+          const listedKey = keyOf(path.join(rootReal, path.relative(root, file)))
+          if ((listedByPi(key) || listedByPi(listedKey)) && !opensWithOmpTitleSlot(file)) continue
           if (seenFiles.has(key)) continue
           seenFiles.add(key)
           files.push(file)
