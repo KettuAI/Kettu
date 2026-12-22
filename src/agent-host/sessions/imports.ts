@@ -29,7 +29,7 @@ import {
   type SessionView,
   type ThreadEntry,
 } from '@shared/thread'
-import { agentError } from '../agents'
+import { agentError } from '../agent-manager/errors'
 import type { ListedSession } from '../connection'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'

@@ -12,7 +12,8 @@ import { skippedAgentVersion } from '@shared/agent-update-offer'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
-import { agentError, AgentManager } from './agents'
+import { AgentManager } from './agents'
+import { agentError } from './agent-manager/errors'
 import { processLauncher, type AgentLauncher } from './agent-manager/deps'
 import type { ExitInfo, SpawnedAgent, SpawnImpl } from './agent-process'
 import { sleepWithAbort } from './spawn-retry'
@@ -6047,10 +6048,10 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     const start = Date.now()
     const inner = agents as unknown as {
       slots: Map<string, unknown>
-      applyVendorUsage(slot: unknown, usage: VendorUsage, now: number): void
+      usageLimits: { applyVendorUsage(slot: unknown, usage: VendorUsage, now: number): void }
     }
     const read = (at: number, spendLimitUsage?: object, apiPercentUsed = 100) =>
-      inner.applyVendorUsage(
+      inner.usageLimits.applyVendorUsage(
         inner.slots.get('cursor'),
         parseCursorUsage(
           {
@@ -7257,17 +7258,19 @@ describe('ZCode MCP capability resolution (#8132)', () => {
     const resetsAt = Date.UTC(2026, 11, 22, 0, 0, 0)
     const internal = agents as unknown as {
       slots: Map<string, unknown>
-      applyVendorUsage: (
-        slot: unknown,
-        usage: { tier?: string; limits: PlanLimit[]; balances: ProviderBalance[] },
-        at: number,
-      ) => void
+      usageLimits: {
+        applyVendorUsage: (
+          slot: unknown,
+          usage: { tier?: string; limits: PlanLimit[]; balances: ProviderBalance[] },
+          at: number,
+        ) => void
+      }
     }
     const slot = internal.slots.get('qoder-cn')!
 
     try {
       // 1. Initial read: monthly exhausted with active add-on fallback + dedicated balance.
-      internal.applyVendorUsage(
+      internal.usageLimits.applyVendorUsage(
         slot,
         {
           tier: 'Personal Professional',
@@ -7326,7 +7329,7 @@ describe('ZCode MCP capability resolution (#8132)', () => {
       }
 
       // 2. Subsequent read after resource pack runs out: stale extraUsage must be cleared immediately.
-      internal.applyVendorUsage(
+      internal.usageLimits.applyVendorUsage(
         slot,
         {
           tier: 'Personal Professional',

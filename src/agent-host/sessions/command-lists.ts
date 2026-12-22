@@ -9,7 +9,7 @@ import {
   type SessionProviderView,
 } from '@shared/thread'
 import { startModeIn, stripKettuToolSkills } from '../agent-options'
-import { agentError } from '../agents'
+import { agentError } from '../agent-manager/errors'
 import type { AgentRuntime } from '../agent-manager/deps'
 import type { SessionOptions, SessionTarget } from '../connection'
 import { invalidParams } from '../errors'
