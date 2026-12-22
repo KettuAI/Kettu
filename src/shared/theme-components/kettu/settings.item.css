@@ -1,0 +1,26 @@
+.item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: calc(60px * var(--ui-scale));
+  padding: 10px 12px 10px 16px;
+}
+.mark,
+.end,
+.more {
+  flex: none;
+}
+.text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.name {
+  color: var(--strong);
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(20px * var(--ui-scale));
+}
+.more {
+  color: var(--faint);
+}

@@ -1,0 +1,47 @@
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 16px -4px;
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.back:hover {
+  color: var(--ink);
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.mark {
+  flex: none;
+}
+.text {
+  flex: 1;
+  min-width: 0;
+}
+.title {
+  color: var(--strong);
+  font-size: calc(24px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(32px * var(--ui-scale));
+  letter-spacing: -0.24px;
+}
+.description,
+.state {
+  display: block;
+  margin-top: 4px;
+  color: var(--text);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+}
+.actions {
+  flex: none;
+  gap: 8px;
+}

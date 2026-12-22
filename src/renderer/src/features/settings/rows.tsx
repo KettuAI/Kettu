@@ -1,4 +1,5 @@
 import {
+  isValidElement,
   useCallback,
   useContext,
   type ComponentProps,
@@ -16,9 +17,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { cn } from '@renderer/lib/utils'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Skel } from './loading'
 import { attachCardGlide } from './settings-glide'
 import { FlashContext, rowText, type GroupDef, type RowDef, type SectionDef } from './model'
+import { ThemedGroup, ThemedHeader, ThemedItem, ThemedRow } from './themed-rows'
+import { InGroupContext } from './themed-group-context'
 
 /** A section's title and its one line under it, as the settings screens draw a page's head. */
 export function PageHeader({
@@ -30,7 +34,8 @@ export function PageHeader({
   title: ReactNode
   children?: ReactNode
 }) {
-  return (
+  const themed = useThemeComponent('settings.header')
+  const own = (
     <header className="k-page-head">
       <h1 id={id} className="ui-as-page-title">
         {title}
@@ -38,6 +43,8 @@ export function PageHeader({
       {children && <p className="ui-as-page-sub k-page-sub">{children}</p>}
     </header>
   )
+  if (!themed) return own
+  return <ThemedHeader of={themed} id={id} title={title} description={children} fallback={own} />
 }
 
 /** One group's rows on a card, a hairline between rows. */
@@ -63,18 +70,23 @@ export function RowGroup({
     },
     [ref],
   )
-  return (
+  const themed = useThemeComponent('settings.group')
+  const inGroup = useContext(InGroupContext)
+  const card = (bare: boolean) => (
     <div
       ref={attach}
       data-kettu-slot="card"
       data-setting-row={rowId}
-      className="ui-sg-card"
+      className={bare ? 'ui-sg-card k-card-bare' : 'ui-sg-card'}
       role={label ? 'group' : undefined}
       aria-label={label}
     >
       {children}
     </div>
   )
+  // A theme's group draws the card around the rows itself.
+  if (!themed || inGroup) return card(inGroup)
+  return <ThemedGroup of={themed} card rows={card(true)} fallback={card(false)} />
 }
 
 /** A section's rows, each run of rows that share a group under its heading. */
@@ -89,8 +101,15 @@ export function SectionBody({ section }: { section: SectionDef }) {
   return (
     <div className="k-groups">
       {groups.map(({ group, rows }, i) => (
-        <section key={group?.id ?? i} aria-label={group?.label} className="k-group">
-          {group && !group.unlabeled && <GroupLabel group={group} />}
+        <GroupSection
+          key={group?.id ?? i}
+          label={group?.label}
+          group={group && !group.unlabeled ? group : undefined}
+          card={!group?.card && !group?.plain}
+          note={
+            group && (!group.noteFor || rows.some((row) => row.id === group.noteFor)) && group.note
+          }
+        >
           {group?.card ? (
             group.card(rows)
           ) : group?.plain ? (
@@ -121,10 +140,51 @@ export function SectionBody({ section }: { section: SectionDef }) {
               )}
             </RowGroup>
           )}
-          {group && (!group.noteFor || rows.some((row) => row.id === group.noteFor)) && group.note}
-        </section>
+        </GroupSection>
       ))}
     </div>
+  )
+}
+
+/** One group of a page: its heading, its rows and its note, which a theme may draw as one. */
+function GroupSection({
+  label,
+  group,
+  card,
+  note,
+  children,
+}: {
+  label: string | undefined
+  /** The heading, when it has one. */
+  group: GroupDef | undefined
+  /** Whether its rows are a `RowGroup`, whose card is then the theme's. */
+  card: boolean
+  note: ReactNode
+  children: ReactNode
+}) {
+  const themed = useThemeComponent('settings.group')
+  const own = (
+    <>
+      {group && <GroupLabel group={group} />}
+      {children}
+      {note}
+    </>
+  )
+  return (
+    <section aria-label={label} className="k-group">
+      {themed ? (
+        <ThemedGroup
+          of={themed}
+          group={group}
+          card={card}
+          rows={children}
+          note={note}
+          fallback={own}
+        />
+      ) : (
+        own
+      )}
+    </section>
   )
 }
 
@@ -177,11 +237,14 @@ export function Group({
   children: ReactNode
 }) {
   return (
-    <section aria-label={label} className="k-group">
-      {label && <GroupLabel group={{ id: label, label, count, actions }} />}
+    <GroupSection
+      label={label}
+      group={label ? { id: label, label, count, actions } : undefined}
+      card
+      note={note}
+    >
       <RowGroup>{children}</RowGroup>
-      {note}
-    </section>
+    </GroupSection>
   )
 }
 
@@ -234,22 +297,37 @@ export function RowText({ name, description }: { name: ReactNode; description?: 
 
 /** A row's line: its text on the left, its control on the right. */
 export function RowLine({ text, children }: { text: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="ui-sg-row">
+  return useRowLine(text, children, false)
+}
+
+/** A line as a theme draws it when it draws rows, or things' rows for a line about a thing. */
+function useRowLine(text: ReactNode, control: ReactNode, block: boolean): ReactNode {
+  const row = useThemeComponent('settings.row')
+  const item = useThemeComponent('settings.item')
+  const own = (
+    <div className={block ? 'k-line' : 'ui-sg-row'}>
       {text}
-      {children && <span className="ui-sg-control">{children}</span>}
+      {control && <span className="ui-sg-control">{control}</span>}
     </div>
   )
+  if (!row && !item) return own
+  if (item && !block && isValidElement<ComponentProps<typeof Thing>>(text) && text.type === Thing) {
+    const { lead, mark, name, children } = text.props
+    return (
+      <ThemedItem of={item} lead={lead} mark={mark} name={name} end={control} fallback={own}>
+        {children}
+      </ThemedItem>
+    )
+  }
+  if (row && isValidElement<ComponentProps<typeof RowText>>(text) && text.type === RowText) {
+    return <ThemedRow of={row} {...text.props} control={control} block={block} fallback={own} />
+  }
+  return own
 }
 
 /** A block row's first line, for a row that puts more under it. */
 export function BlockLine({ text, children }: { text: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="k-line">
-      {text}
-      {children && <span className="ui-sg-control">{children}</span>}
-    </div>
-  )
+  return useRowLine(text, children, true)
 }
 
 /** A group with nothing in it yet: one row with a title and a line, and at most one action. */
@@ -397,7 +475,8 @@ export function ItemRow({
   onOpen: () => void
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>
 }) {
-  return (
+  const themed = useThemeComponent('settings.item')
+  const own = (
     <div className={cn('ui-sg-row k-item', className)} onKeyDown={onKeyDown}>
       {/* Buttons cannot nest, so the row opens through a button laid under its content. */}
       <button
@@ -417,6 +496,22 @@ export function ItemRow({
         </span>
       </span>
     </div>
+  )
+  if (!themed) return own
+  return (
+    <ThemedItem
+      of={themed}
+      lead={lead}
+      mark={tile}
+      name={name}
+      end={right}
+      open={{ item, label, run: onOpen }}
+      className={className}
+      onKeyDown={onKeyDown}
+      fallback={own}
+    >
+      {children}
+    </ThemedItem>
   )
 }
 
@@ -464,7 +559,8 @@ export function ItemPageHeader({
   /** Kept for callers: the mark always leads the title. */
   iconFirst?: boolean
 }) {
-  return (
+  const themed = useThemeComponent('settings.header')
+  const own = (
     <>
       <button type="button" onClick={onBack} className="k-back">
         <Icon icon={ArrowLeft01Icon} size={14} />
@@ -483,6 +579,18 @@ export function ItemPageHeader({
         {actions && <div className="k-item-head__actions">{actions}</div>}
       </header>
     </>
+  )
+  if (!themed) return own
+  return (
+    <ThemedHeader
+      of={themed}
+      title={title}
+      description={subtitle}
+      thing={{ item, icon, back, onBack }}
+      state={children}
+      actions={actions}
+      fallback={own}
+    />
   )
 }
 

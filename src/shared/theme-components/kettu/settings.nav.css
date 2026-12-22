@@ -1,0 +1,109 @@
+:scope {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: calc(236px * var(--ui-scale));
+  padding: 16px 10px 12px 12px;
+  background: var(--frame);
+  box-shadow: inset -0.5px 0 0 var(--line);
+}
+:scope[data-phone-view='page'] {
+  display: none;
+}
+.head {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 6px 12px;
+  color: var(--ink);
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(20px * var(--ui-scale));
+}
+.close {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+.search,
+.scope {
+  display: block;
+}
+.list {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 0 4px;
+  overflow-y: auto;
+}
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.group + .group {
+  margin-top: 6px;
+  padding-top: 6px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.entry {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: calc(30px * var(--ui-scale));
+  padding: 0 6px;
+  border: 0;
+  border-radius: calc(var(--radius) * 1.5);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.entry:hover {
+  background: var(--hover);
+}
+.entry[aria-current='page'] {
+  background: var(--select);
+  color: var(--ink);
+  font-weight: 500;
+}
+.entry[data-dim='true'] {
+  opacity: 0.42;
+}
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(18px * var(--ui-scale));
+  text-align: center;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+}
+.dot[data-tone='info'] {
+  background: var(--control-on);
+}
+.badge[data-tone='attention'] {
+  background: color-mix(in srgb, var(--attention-dot) 16%, transparent);
+  color: var(--attention);
+}
+.count {
+  color: var(--muted);
+  font-size: var(--text-small);
+}

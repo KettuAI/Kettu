@@ -1,0 +1,32 @@
+.row {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  min-height: calc(60px * var(--ui-scale));
+  padding: 10px 12px 10px 16px;
+}
+.row[data-block='true'] {
+  min-height: 40px;
+  padding: 0;
+}
+.text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.name {
+  color: var(--strong);
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(20px * var(--ui-scale));
+}
+.description {
+  display: block;
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+}
+.control {
+  flex: none;
+}

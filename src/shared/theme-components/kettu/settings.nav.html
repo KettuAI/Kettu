@@ -1,0 +1,28 @@
+<div class="head">
+  <k-part name="title" />
+  <button class="close" k-if="phone" k-action="close"><k-icon name="Cancel01" size="18" /></button>
+</div>
+<k-part class="search" name="search" />
+<div class="list">
+  <k-each of="groups" as="group">
+    <div class="group">
+      <k-part class="scope" k-if="group.scope" name="scope" />
+      <k-each of="group.sections" as="section">
+        <button class="entry" k-action="{section.id}" data-dim="{section.dim}">
+          <k-part name="{section.id}" size="15" />
+          <span class="title">{section.title}</span>
+          <span class="badge" k-if="section.badge" data-tone="{section.tone}" title="{section.mark}"
+            >{section.badge}</span
+          >
+          <span
+            class="dot"
+            k-if="section.mark && !section.badge"
+            data-tone="{section.tone}"
+            title="{section.mark}"
+          ></span>
+          <span class="count" k-if="section.count">{section.count}</span>
+        </button>
+      </k-each>
+    </div>
+  </k-each>
+</div>

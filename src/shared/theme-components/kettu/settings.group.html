@@ -1,0 +1,9 @@
+<div class="head" k-if="titled">
+  <div class="text">
+    <k-part class="title" name="title" />
+    <k-part class="description" name="description" />
+  </div>
+  <k-part name="actions" />
+</div>
+<div class="{card ? 'card' : 'plain'}"><k-part class="rows" name="rows" /></div>
+<k-part class="note" name="note" />
