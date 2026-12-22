@@ -77,6 +77,7 @@ import {
   type PortableCommandRoleItem,
   type PortableRoutineItem,
   type PortableSecretItem,
+  type PortableTasksBoardItem,
   type PortableThemeItem,
   type PortableWorkflowItem,
   type SyncProviderOptions,
@@ -835,6 +836,19 @@ function isNeverSynced(entry: PersistedItemState | undefined): boolean {
     !entry.gated &&
     !entry.pendingApply &&
     !entry.conflictHold
+  )
+}
+
+/** Whether a project was only opened here: named after its folder, with nothing else set. */
+function isPlainProject(value: unknown): boolean {
+  const project = value as PortableTasksBoardItem | undefined
+  return (
+    project !== undefined &&
+    project.name === project.folderName &&
+    project.icon === null &&
+    project.scripts?.length === 0 &&
+    (project.pinnedAt ?? null) === null &&
+    project.groupName === null
   )
 }
 
@@ -2381,9 +2395,13 @@ export class ConfigSyncManager {
             pulledCount += 1
             continue
           }
-          const existingState =
-            draftState.items[key] ??
-            this.untrackedLocalState(meta.domain, logicalItemId, exportedLocal, now)
+          const existingState = this.localItemState(
+            meta.domain,
+            logicalItemId,
+            draftState,
+            exportedLocal,
+            now,
+          )
           const remoteDeleteRevision = fetched.revision || meta.revision
           const remoteTomb = createTombstoneRecord({
             domain: meta.domain,
@@ -2575,9 +2593,13 @@ export class ConfigSyncManager {
           pulledCount += 1
           continue
         }
-        const existingState =
-          draftState.items[key] ??
-          this.untrackedLocalState(meta.domain, logicalItemId, exportedLocal, now)
+        const existingState = this.localItemState(
+          meta.domain,
+          logicalItemId,
+          draftState,
+          exportedLocal,
+          now,
+        )
 
         // 远端资产反序列化安全校验与跨机降级
         const sanitizedRemoteValue = this.sanitizeIncomingItem(
@@ -3569,14 +3591,23 @@ export class ConfigSyncManager {
     if (merged.conflict) state.conflicts.push(merged.conflict)
   }
 
-  /** The state of an item this device has but does not track yet, such as before its first sync. */
-  private untrackedLocalState(
+  /**
+   * The state of an item this device has, tracked or not yet, such as before its first sync.
+   * One that holds nothing of the user's counts as missing, so the cloud's is taken.
+   */
+  private localItemState(
     domain: Exclude<ConfigSyncDomain, 'settings'>,
     itemId: string,
+    state: PersistedSyncState,
     exported: ExportedSyncItems,
     now: number,
   ): PersistedItemState | undefined {
     const items = exported[domain] as Record<string, unknown>
+    const tracked = state.items[itemKey(domain, itemId)]
+    if (domain === 'tasks-board' && isNeverSynced(tracked) && isPlainProject(items[itemId])) {
+      return undefined
+    }
+    if (tracked) return tracked
     if (!Object.hasOwn(items, itemId) || PREFERENCE_ITEM_IDS.has(itemId)) return undefined
     return {
       etag: null,
