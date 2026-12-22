@@ -153,7 +153,8 @@ export async function startHosted(base: HostedBase): Promise<void> {
   if (status.state !== 'signed-in') return
   // A sign-in the service ends while the page is open starts it over, at the sign-in page.
   account.onChanged((next) => {
-    if (next.state !== 'signed-out') return
+    // Signing out here goes on once it is done, since leaving now would cut the revocation off.
+    if (next.state !== 'signed-out' || account.leaving) return
     try {
       if (next.reason) sessionStorage.setItem(SIGNED_OUT_KEY, next.reason)
     } catch {

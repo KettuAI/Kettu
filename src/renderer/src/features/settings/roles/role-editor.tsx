@@ -1,10 +1,10 @@
-// In-place editor for Settings › Roles (create, starter template, edit custom role, or copy plugin role).
+// In-place editor for Settings › Roles (create, starter template, edit custom role, or copy any role).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
+import type { EditableKettuRole } from '@shared/agent-host'
 import { resolveModelDisambiguators } from '@shared/provider-model-display'
 import {
   ROLE_DESCRIPTION_CHARS,
@@ -17,7 +17,10 @@ import {
   isRoleDraftDirty,
   normalizeRoleOneLine,
   parseRoleListInput,
+  roleCopyDraft,
+  roleDraftFields,
   roleMarkdownBytes,
+  roleSaveParams,
   slugifyRoleTitle,
   validRoleSlug,
   validateRoleDraft,
@@ -100,20 +103,12 @@ function toRoleDraftFields(draft: {
   }
 }
 
-interface InitialDraft {
+interface InitialDraft extends RoleDraftFields {
   mode: 'create' | 'edit' | 'copy'
   previousSlug: string | null
-  title: string
-  slug: string
   slugTouched: boolean
-  description: string
-  agent: string
-  model: string
-  effort: string
-  skills: string
-  mcp: string
-  instructions: string
-  sourcePluginTitle?: string
+  /** What a copy was made from: a plugin, or one of the user's own roles. */
+  source?: { kind: 'plugin' | 'user'; title: string }
 }
 
 export function RoleEditorPage({
@@ -147,16 +142,8 @@ export function RoleEditorPage({
         return {
           mode: 'edit',
           previousSlug: found.slug,
-          title: found.title,
-          slug: found.slug,
           slugTouched: true,
-          description: found.description,
-          agent: found.suggests.agent ?? '',
-          model: found.suggests.model ?? '',
-          effort: found.suggests.effort ?? '',
-          skills: found.needs.skills.join(', '),
-          mcp: found.needs.mcp.join(', '),
-          instructions: found.body,
+          ...roleDraftFields(found),
         }
       }
     }
@@ -167,17 +154,16 @@ export function RoleEditorPage({
         return {
           mode: 'copy',
           previousSlug: null,
-          title: found.title,
-          slug: pickUniqueCopySlug(found.slug, existingUserSlugs),
           slugTouched: true,
-          description: found.description,
-          agent: found.suggests.agent ?? '',
-          model: found.suggests.model ?? '',
-          effort: found.suggests.effort ?? '',
-          skills: found.needs.skills.join(', '),
-          mcp: found.needs.mcp.join(', '),
-          instructions: found.body,
-          ...(found.origin.kind === 'plugin' ? { sourcePluginTitle: found.origin.title } : {}),
+          ...roleCopyDraft(found, roles, existingUserSlugs, (name, n) =>
+            n === 1
+              ? t('roles.editor.copyName', { name })
+              : t('roles.editor.copyNameNumbered', { name, n }),
+          ),
+          source:
+            found.origin.kind === 'plugin'
+              ? { kind: 'plugin', title: found.origin.title }
+              : { kind: 'user', title: found.title },
         }
       }
     }
@@ -412,31 +398,7 @@ export function RoleEditorPage({
       const savedSnapshot = currentDraft
       const savedSlug = trimmedSlug
       const wasExisting = initial.mode === 'edit' || persistedSlug !== null
-      const cleanAgent = normalizeRoleOneLine(agent)
-      const cleanModel = normalizeRoleOneLine(model)
-      const cleanEffort = normalizeRoleOneLine(effort)
-      const suggests = {
-        ...(cleanAgent ? { agent: cleanAgent } : {}),
-        ...(cleanModel ? { model: cleanModel } : {}),
-        ...(cleanEffort ? { effort: cleanEffort } : {}),
-      }
-      const needs = {
-        ...(parsedSkills.length > 0 ? { skills: parsedSkills } : {}),
-        ...(parsedMcp.length > 0 ? { mcp: parsedMcp } : {}),
-      }
-      const cleanTitle = normalizeRoleOneLine(title)
-      const cleanDescription = normalizeRoleOneLine(description)
-      const params: SaveKettuRoleParams = {
-        slug: savedSlug,
-        ...(effectivePreviousSlug ? { previousSlug: effectivePreviousSlug } : {}),
-        title: cleanTitle,
-        ...(cleanDescription ? { description: cleanDescription } : {}),
-        ...(Object.keys(suggests).length > 0 ? { suggests } : {}),
-        ...(parsedSkills.length > 0 || parsedMcp.length > 0
-          ? { needs: { skills: needs.skills ?? [], mcp: needs.mcp ?? [] } }
-          : {}),
-        body: instructions.replace(/\r\n?/g, '\n').trim(),
-      }
+      const params = roleSaveParams(currentDraft, effectivePreviousSlug)
       try {
         await request('roles.save', params)
         if (mountedRef.current) {
@@ -471,22 +433,14 @@ export function RoleEditorPage({
       }
     },
     [
-      agent,
       canSubmit,
       currentDraft,
-      description,
       effectivePreviousSlug,
-      effort,
       initial.mode,
-      instructions,
-      model,
-      parsedMcp,
-      parsedSkills,
       persistedSlug,
       refreshHostRoles,
       request,
       t,
-      title,
       trimmedSlug,
     ],
   )
@@ -517,13 +471,17 @@ export function RoleEditorPage({
     initial.mode === 'edit'
       ? t('roles.editor.editTitle')
       : initial.mode === 'copy'
-        ? t('roles.editor.copyTitle')
+        ? initial.source?.kind === 'user'
+          ? t('roles.editor.duplicateTitle')
+          : t('roles.editor.copyTitle')
         : t('roles.editor.newTitle')
 
   const pageSubtitle =
-    initial.mode === 'copy' && initial.sourcePluginTitle
-      ? t('roles.editor.copySubtitle', { plugin: initial.sourcePluginTitle })
-      : t('roles.editor.subtitle')
+    initial.mode !== 'copy' || !initial.source
+      ? t('roles.editor.subtitle')
+      : initial.source.kind === 'plugin'
+        ? t('roles.editor.copySubtitle', { plugin: initial.source.title })
+        : t('roles.editor.duplicateSubtitle', { title: initial.source.title })
 
   const promptName = title.trim() || baseline.title.trim() || pageTitle
 

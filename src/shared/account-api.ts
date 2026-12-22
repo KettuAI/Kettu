@@ -850,6 +850,11 @@ export function isRevokedRefreshError(error: unknown): error is AccountServiceEr
   return error.code === 'invalid_grant' || error.code === 'account_disabled'
 }
 
+/** Why the service ended the sign-in, from the refusal `isRevokedRefreshError` tells. */
+export function revokedReason(error: AccountServiceError): SignedOutReason {
+  return error.code === 'account_disabled' ? 'disabled' : signedOutReason(error.reason)
+}
+
 export interface RefreshRetryOptions {
   delaysMs?: readonly number[]
   windowMs?: number

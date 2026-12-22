@@ -25,6 +25,7 @@ import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
 import {
   bytesText,
+  directionText,
   LEGEND_ORDER,
   pathColor,
   relayName,
@@ -230,8 +231,6 @@ function EndInspector({
   const now = useNow()
   const links = topology.links.filter((l) => l.from === end.id || l.to === end.id)
   const link = links[0]
-  const both =
-    links.length > 1 && links.some((l) => l.from === end.id) && links.some((l) => l.to === end.id)
   const name = (id: string): string => {
     const node = topology.ends.find((e) => e.id === id)
     if (!node) return ''
@@ -359,14 +358,8 @@ function EndInspector({
       <Section
         title={t('remote.topology.inspector.how')}
         action={
-          <span className="topo-sec__aside">
-            {t(
-              both
-                ? 'remote.topology.tip.both'
-                : link.to === end.id
-                  ? 'remote.topology.tip.out'
-                  : 'remote.topology.tip.in',
-            )}
+          <span className="topo-sec__aside" title={directionText(t, topology, link)}>
+            {directionText(t, topology, link)}
           </span>
         }
       >

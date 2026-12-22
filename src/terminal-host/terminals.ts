@@ -31,7 +31,7 @@ import { DeviceFlow, FlowControl } from './flow'
 import { OutputScanner } from './output-scanner'
 import { looksLikePasswordPrompt, readsPassword, type TtyModes } from './password'
 import { plainTail } from '@shared/terminal-text'
-import type { ProjectRegistry } from './projects'
+import type { ProjectMatch, ProjectRegistry } from './projects'
 import { ReplayBuffer } from './replay'
 import { SensitiveOutputGuard } from './sensitive-output'
 import {
@@ -171,6 +171,9 @@ const PASSWORD_CHECK_MS = 300
 // keep an active password prompt intact while those redraw chunks settle.
 const WINDOWS_RESIZE_REDRAW_MS = 1000
 const WAIT_POLL_MS = 200
+// A home folder sign-in no client shows has no tab to come back to. The wait lets a device whose
+// connection dropped return to it.
+const SIGN_IN_ORPHAN_MS = 2 * 60 * 1000
 // A wait that saw no command start in this long finds the terminal idle at its prompt.
 const IDLE_AFTER_MS = 1500
 // The output kept to read the line the cursor waits on; large enough to survive ConPTY padding.
@@ -227,6 +230,8 @@ interface Terminal {
   autoRun: boolean
   /** 是否为 Kettu 发起的 Agent 登录命令终端（用于代理透传与 Windows 登录结束追踪）。 */
   authCommand: boolean
+  /** Ends a home folder sign-in that no port shows any more. */
+  orphanTimer: NodeJS.Timeout | null
   /** Windows 下是否正在通过进程表追踪登录命令子进程何时结束。 */
   watchWindowsBusy: boolean
   /** 开始追踪 Windows 登录子进程的时间戳。 */
@@ -395,6 +400,22 @@ export class TerminalManager {
     return this.open(params, port, null)
   }
 
+  /** Runs one of the agent host's own sign-in commands in the home folder, with no project. */
+  async signIn(port: string, params: TerminalParams<'terminals.signIn'>): Promise<TerminalInfo> {
+    if (!this.authCommands.has(params.command)) {
+      throw new TerminalError('restricted', t('terminal.notSignIn'))
+    }
+    const home = await this.options.projects.home()
+    if (!home) throw new TerminalError('internal', t('terminal.noHome'))
+    const { command, cols, rows } = params
+    return this.open(
+      { projectPath: home.projectPath, cols, rows, command: { text: command, run: true } },
+      port,
+      null,
+      { home },
+    )
+  }
+
   /**
    * Starts a terminal for a window's or device's port, or for an agent when `owner` is set, with
    * the name the agent gave it and the command it runs as its first title.
@@ -408,6 +429,8 @@ export class TerminalManager {
       namedBy?: 'user' | 'agent' | null
       title?: string
       autoRun?: boolean
+      /** The home folder a sign-in runs in, in place of a project. */
+      home?: ProjectMatch
     } = {},
   ): Promise<TerminalInfo> {
     let pending: PendingCreate | null = null
@@ -427,7 +450,7 @@ export class TerminalManager {
       }
     }
     try {
-      const project = await this.options.projects.match(params.projectPath)
+      const project = naming.home ?? (await this.options.projects.match(params.projectPath))
       if (!project) {
         throw new TerminalError('restricted', t('terminal.unknownProject'))
       }
@@ -461,6 +484,7 @@ export class TerminalManager {
           waiting: null,
           waitingSource: null,
           localUrl: null,
+          ...(naming.home ? { signIn: true as const } : {}),
         },
         cwd,
         shell,
@@ -488,6 +512,7 @@ export class TerminalManager {
         commandSource: owner !== null && !owner.fromReply ? 'agent' : 'user',
         autoRun: (owner !== null || naming.autoRun === true) && params.command !== undefined,
         authCommand,
+        orphanTimer: null,
         watchWindowsBusy: false,
         windowsBusyStartedAt: 0,
         windowsCommand: null,
@@ -521,6 +546,7 @@ export class TerminalManager {
       }
       this.opening.delete(terminal)
       this.terminals.set(terminal.info.id, terminal)
+      this.watchOrphan(terminal)
       this.options.sink.info(this.view(terminal))
       return this.view(terminal)
     } finally {
@@ -539,7 +565,9 @@ export class TerminalManager {
     const all = [...this.terminals.values()].map((terminal) => this.view(terminal))
     if (projectPath === undefined) return all
     const project = await this.options.projects.match(projectPath)
-    return project ? all.filter((info) => info.projectPath === project.projectPath) : []
+    return project
+      ? all.filter((info) => !info.signIn && info.projectPath === project.projectPath)
+      : []
   }
 
   /** Hands the project's terminals that belong to no session yet to `sessionId`. */
@@ -547,7 +575,11 @@ export class TerminalManager {
     const project = await this.options.projects.match(projectPath)
     if (!project) return
     for (const terminal of this.terminals.values()) {
-      if (terminal.info.projectPath !== project.projectPath || terminal.info.sessionId !== null) {
+      if (
+        terminal.info.signIn ||
+        terminal.info.projectPath !== project.projectPath ||
+        terminal.info.sessionId !== null
+      ) {
         continue
       }
       terminal.info.sessionId = sessionId
@@ -575,6 +607,7 @@ export class TerminalManager {
     if (!this.options.isPortOpen || this.options.isPortOpen(port)) {
       terminal.ports.add(port)
       if (this.isDevice(port)) terminal.devices.reset(port)
+      this.watchOrphan(terminal)
     }
     return {
       replay: terminal.replay.snapshot(),
@@ -587,6 +620,7 @@ export class TerminalManager {
   detachTerminal(port: string, id: string): void {
     const terminal = this.terminals.get(id)
     if (!terminal || !terminal.ports.delete(port)) return
+    this.watchOrphan(terminal)
     terminal.devices.removePort(port)
     this.applyFlow(terminal, terminal.flow.removePort(port))
   }
@@ -1431,6 +1465,7 @@ export class TerminalManager {
   kill(id: string): void {
     const terminal = this.get(id)
     terminal.closed = true
+    if (terminal.orphanTimer) clearTimeout(terminal.orphanTimer)
     terminal.command = null
     this.stopWindowsBusyWatch(terminal)
     this.stopPty(terminal)
@@ -1618,8 +1653,20 @@ export class TerminalManager {
 
   private removePortFromTerminal(terminal: Terminal, port: string): void {
     if (!terminal.ports.delete(port)) return
+    this.watchOrphan(terminal)
     terminal.devices.removePort(port)
     this.applyFlow(terminal, terminal.flow.removePort(port))
+  }
+
+  /** Counts down to ending a home folder sign-in while no port shows it. */
+  private watchOrphan(terminal: Terminal): void {
+    if (terminal.orphanTimer) clearTimeout(terminal.orphanTimer)
+    terminal.orphanTimer = null
+    if (!terminal.info.signIn || terminal.closed || terminal.ports.size > 0) return
+    terminal.orphanTimer = setTimeout(() => {
+      if (this.terminals.get(terminal.info.id) === terminal) this.kill(terminal.info.id)
+    }, SIGN_IN_ORPHAN_MS)
+    terminal.orphanTimer.unref?.()
   }
 
   private isDevice(port: string): boolean {

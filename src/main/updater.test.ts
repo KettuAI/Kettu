@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CancellationToken } from 'electron-updater'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
-import type { AppStateStore } from './app-state'
+import type { AppState, AppStateStore } from './app-state'
 import { GITHUB_SOURCE, SourceRun, type UpdateSource } from './update-sources'
 
 const requireFromUpdater = createRequire(createRequire(import.meta.url).resolve('electron-updater'))
@@ -502,6 +502,92 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(removeCalled).toBe(0)
     expect(dispatchDownloadedCalled).toBe(1)
     expect(dispatchErrorCalled).toBe(0)
+  })
+})
+
+describe('how often updates are checked by themselves', () => {
+  const HOUR = 60 * 60_000
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 22, 9, 0))
+    mockState.appEmitter?.removeAllListeners()
+    mockState.squirrel?.removeAllListeners()
+    mockState.autoUpdater = new FakeAutoUpdater()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function launch(
+    channel: 'stable' | 'beta',
+    stableCheck: AppState['stableCheck'] = null,
+    automatic: SettingsFile['updates']['automatic'] = 'notify',
+  ) {
+    const settings = makeSettings()
+    let state = { ...makeAppState().get(), stableCheck }
+    const appState = {
+      get: () => state,
+      update: (changes: Partial<AppState>) => {
+        state = { ...state, ...changes }
+      },
+    } as unknown as AppStateStore
+    const updater = new Updater({
+      appState,
+      settings: () => ({ ...settings, updates: { ...settings.updates, channel, automatic } }),
+      platform: 'win32',
+      requestRestart: () => true,
+      waitableSessions: async () => 0,
+      requestMove: () => false,
+    })
+    updater.start()
+    await vi.advanceTimersByTimeAsync(30_000)
+    return { updater, checks: () => mockState.autoUpdater!.checkForUpdates.mock.calls.length }
+  }
+
+  it('checks once a day on Stable, and whenever the user asks', async () => {
+    const { updater, checks } = await launch('stable')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(14 * HOUR)
+    expect(checks()).toBe(1)
+    await updater.check()
+    expect(checks()).toBe(2)
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(checks()).toBe(3)
+  })
+
+  it('tries again within the day when a check on Stable failed', async () => {
+    mockState.autoUpdater!.checkForUpdates.mockRejectedValueOnce(new Error('offline'))
+    const { checks } = await launch('stable')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(3 * HOUR)
+    expect(checks()).toBe(2)
+  })
+
+  it('tries again within the day when the download by itself failed', async () => {
+    mockState.autoUpdater!.downloadUpdate.mockRejectedValue(new Error('offline'))
+    const { updater, checks } = await launch('stable', null, 'download')
+    expect(updater.getStatus().state.kind).toBe('available')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(checks()).toBe(2)
+  })
+
+  it('does not check again at a launch that day, unless the update found is not installed', async () => {
+    const at = new Date(2026, 11, 22, 8, 0).getTime()
+    const installed = await launch('stable', { at, latest: '0.1.81' })
+    expect(installed.checks()).toBe(0)
+    expect(installed.updater.getStatus().state).toEqual({ kind: 'idle', checkedAt: at })
+
+    const waiting = await launch('stable', { at, latest: '0.1.82' })
+    expect(waiting.checks()).toBe(1)
+  })
+
+  it('checks every ten minutes on Early access', async () => {
+    const { checks } = await launch('beta')
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(checks()).toBe(7)
   })
 })
 

@@ -131,16 +131,22 @@ export function PlanChip({
   )
 }
 
-/** Standalone plan step list wired to the live session stores, shared with the header overflow popover. */
+/**
+ * The plan's steps wired to the live session stores, for the chip's popover and the header overflow.
+ * Only this follows the thread, which changes on every streamed frame, so mount it only while open.
+ */
 export function PlanChipPopoverContent({
   sessionId,
   state,
   open,
+  flat = false,
   onClose,
 }: {
   sessionId: string
-  state: SessionPlanState
+  state: Pick<SessionPlanState, 'plan' | 'items' | 'tone'>
   open: boolean
+  /** Drops the trail's own card when another panel already frames it. */
+  flat?: boolean
   onClose: () => void
 }) {
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
@@ -225,7 +231,7 @@ export function PlanChipPopoverContent({
       parentAgentId={parentAgentId}
       tone={tone}
       open={open}
-      flat
+      flat={flat}
       onOpenSubagent={(child) => {
         onClose()
         openSession(child.id, child.projectPath)
@@ -252,80 +258,6 @@ function Chip({
   // Desktop keeps hover previews (plus instant click-to-open); touch devices and web phone use click-only Popover.
   const tapToOpen = noHover || (isWeb && phone)
   const [open, setOpen] = useState(false)
-
-  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
-  const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-
-  const hasExplicitLinks = useMemo(
-    () => items.some((item) => (item.sessionIds?.length ?? 0) > 0),
-    [items],
-  )
-  const referencedIds = useMemo(() => {
-    const ids = new Set<string>()
-    if (hasExplicitLinks) {
-      for (const item of items) {
-        for (const id of item.sessionIds ?? []) ids.add(id)
-      }
-    } else {
-      for (const id of collectPlanTurnChildIds(plan, threadState)) ids.add(id)
-    }
-    return [...ids]
-  }, [hasExplicitLinks, items, plan, threadState])
-
-  // Select only sessions relevant to this plan so unrelated session updates do not re-render the header.
-  const relevantSummaries = useSessionsStore(
-    useShallow((s): readonly SessionSummary[] => {
-      if (hasExplicitLinks) {
-        const out: SessionSummary[] = []
-        for (const id of referencedIds) {
-          const summary = s.byId[id]
-          if (summary) out.push(summary)
-        }
-        return out.length > 0 ? out : EMPTY_SUMMARIES
-      }
-      const seen = new Set<string>()
-      const out: SessionSummary[] = []
-      for (const id of referencedIds) {
-        const summary = s.byId[id]
-        if (summary) {
-          seen.add(id)
-          out.push(summary)
-        }
-      }
-      if (out.length === 0) {
-        for (const summary of childSummaries(s.byId, sessionId)) {
-          if (!summary.prepared && !seen.has(summary.id)) {
-            seen.add(summary.id)
-            out.push(summary)
-          }
-        }
-      }
-      return out.length > 0 ? out : EMPTY_SUMMARIES
-    }),
-  )
-
-  const sessionsById = useMemo(() => {
-    const out: Record<string, SessionSummary> = {}
-    for (const summary of relevantSummaries) out[summary.id] = summary
-    return out
-  }, [relevantSummaries])
-
-  const stepTimes = useMemo(
-    () => items.map((item, i) => stepTime(sessionId, item, i)),
-    [sessionId, items],
-  )
-
-  const stepSessions = useMemo(
-    () =>
-      resolvePlanStepSessions({
-        plan,
-        threadState,
-        sessionsById,
-        parentSessionId: sessionId,
-        stepTimes,
-      }),
-    [plan, threadState, sessionsById, sessionId, stepTimes],
-  )
 
   const total = items.length
   const doing = items.findIndex((item) => item.status === 'in_progress')
@@ -366,20 +298,12 @@ function Chip({
     </>
   )
 
-  const handleOpenSubagent = (child: SessionSummary) => {
-    setOpen(false)
-    openSession(child.id, child.projectPath)
-  }
-
   const content = (
-    <PlanPopoverBody
-      items={items}
-      stepTimes={stepTimes}
-      stepSessions={stepSessions}
-      parentAgentId={parentAgentId}
-      tone={tone}
+    <PlanChipPopoverContent
+      sessionId={sessionId}
+      state={{ plan, items, tone }}
       open={open}
-      onOpenSubagent={handleOpenSubagent}
+      onClose={() => setOpen(false)}
     />
   )
 

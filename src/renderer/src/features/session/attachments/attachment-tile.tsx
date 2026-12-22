@@ -39,6 +39,7 @@ export function AttachmentTile({
   picture = 'small',
   onRemove,
   removeLabel,
+  selected = false,
   className,
   ...props
 }: {
@@ -47,6 +48,8 @@ export function AttachmentTile({
   picture?: AttachmentPictureSize
   onRemove?: () => void
   removeLabel?: string
+  /** Selected to be removed, as Backspace in the empty composer does first. */
+  selected?: boolean
 } & ComponentProps<'div'>) {
   const { t } = useTranslation('composer')
   const failed = view.status === 'failed'
@@ -152,9 +155,11 @@ export function AttachmentTile({
           aria-hidden
           className={cn(
             'pointer-events-none absolute inset-0 rounded-[inherit] transition-shadow duration-(--duration-fast)',
-            failed
-              ? 'shadow-[inset_0_0_0_var(--hairline)_var(--danger-border)]'
-              : 'shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] group-hover/tile:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)]',
+            selected
+              ? 'bg-control-on/20 shadow-[inset_0_0_0_2px_var(--control-on)]'
+              : failed
+                ? 'shadow-[inset_0_0_0_var(--hairline)_var(--danger-border)]'
+                : 'shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] group-hover/tile:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)]',
           )}
         />
         {view.warn && (

@@ -440,35 +440,78 @@ export function attachSideImages(
     }
   })
   setSideDraft(sessionId, { images: [...current, ...added] })
-  added.forEach((item, index) => {
-    const file = taken[index]!
-    void prepareImage(file, { preserveAnimated: false }).then(
-      (prepared) => {
-        if (!hasSideDraftImage(sessionId, item.key)) {
-          revokeObjectUrlIfBlob(prepared.thumb)
-          return
-        }
-        patchSideDraftImage(sessionId, item.key, {
-          status: 'ready',
-          mimeType: prepared.mimeType,
-          size: prepared.bytes.byteLength,
-          thumb: prepared.thumb,
-          pixels: { width: prepared.width, height: prepared.height },
-          scaled: prepared.scaled,
-          data: bytesToBase64(prepared.bytes),
-          error: null,
-        })
-      },
-      (reason: unknown) => {
-        if (!hasSideDraftImage(sessionId, item.key)) return
-        patchSideDraftImage(sessionId, item.key, {
-          status: 'failed',
-          error: errorMessage(reason),
-        })
-      },
-    )
-  })
+  added.forEach((item, index) => prepareSideImage(sessionId, item.key, taken[index]!))
   return { added: added.length, skippedNonImages, overflow }
+}
+
+function prepareSideImage(sessionId: string, key: string, file: File): void {
+  void prepareImage(file, { preserveAnimated: false }).then(
+    (prepared) => {
+      if (!hasSideDraftImage(sessionId, key)) {
+        revokeObjectUrlIfBlob(prepared.thumb)
+        return
+      }
+      patchSideDraftImage(sessionId, key, {
+        status: 'ready',
+        mimeType: prepared.mimeType,
+        size: prepared.bytes.byteLength,
+        thumb: prepared.thumb,
+        pixels: { width: prepared.width, height: prepared.height },
+        scaled: prepared.scaled,
+        data: bytesToBase64(prepared.bytes),
+        error: null,
+      })
+    },
+    (reason: unknown) => {
+      if (!hasSideDraftImage(sessionId, key)) return
+      patchSideDraftImage(sessionId, key, {
+        status: 'failed',
+        error: errorMessage(reason),
+      })
+    },
+  )
+}
+
+/**
+ * Adds a picture of a message to a session's side-chat draft; its slot is held while `read` brings
+ * the file. Returns false when the draft is full. Throws when it cannot be read, leaving none.
+ */
+export async function attachSidePicture(
+  sessionId: string,
+  picture: { name: string | null; thumb?: string | null },
+  read: () => Promise<File>,
+): Promise<boolean> {
+  if (sideImageRoom(sessionId) <= 0) return false
+  const current = sideDraft(sessionId).images
+  const key = `si${nextSideImageKey++}`
+  const name =
+    picture.name ??
+    i18n.t('composer:attachments.imageName', { number: nextSideImageNumber(current) })
+  const item: SideDraftImage = {
+    key,
+    name,
+    status: 'adding',
+    mimeType: null,
+    size: null,
+    thumb: picture.thumb ?? null,
+    pixels: null,
+    scaled: null,
+    data: null,
+    blob: null,
+    error: null,
+  }
+  setSideDraft(sessionId, { images: [...current, item] })
+  try {
+    const file = await read()
+    if (file.type === 'image/svg+xml') {
+      throw new Error(i18n.t('session:media.unsupportedShort'))
+    }
+    prepareSideImage(sessionId, key, file)
+    return true
+  } catch (error) {
+    removeSideImage(sessionId, key)
+    throw error
+  }
 }
 
 /** Removes one staged image from a session's side-chat draft. */

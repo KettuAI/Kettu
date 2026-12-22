@@ -782,9 +782,12 @@ import {
 } from './started-mode'
 import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
 import {
+  cameThroughChannel,
+  holdsOutsideText,
   joinedOrigin,
   originOfPrompt,
   turnOriginOf,
+  type SessionStart,
   type TurnOrigin,
   type TurnPrompt,
 } from './turn-origin'
@@ -4103,6 +4106,9 @@ export class SessionManager {
   private readonly botTargetWaitIds = new Set<string>()
   /** Set once the host shuts down: the last checkpoints are written and no more follow. */
   private stopped = false
+  /** New sessions whose `session/new` and first options are not settled yet. */
+  private readonly starts = new Set<Promise<void>>()
+  private startsEnded = false
   /** The sessions in the index at launch: the only ones `removeEmpty` may remove. */
   private readonly atLaunch = new Set<string>()
   /** When `removeEmpty` ran, kept in the index; null before that. */
@@ -13025,6 +13031,15 @@ export class SessionManager {
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
+    if (
+      added === 'outside' &&
+      record.turnOrigin === undefined &&
+      (record.parentId !== null ||
+        record.startedBy !== undefined ||
+        record.remoteStartedBy !== undefined)
+    ) {
+      record.startedOutside = true
+    }
     record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
   }
 
@@ -13053,6 +13068,29 @@ export class SessionManager {
   isExternalBotSession(sessionId: string): boolean {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     return isExternalBotSource(record?.bot?.sourceKind)
+  }
+
+  /**
+   * Whether the session came through a channel, itself or through the sessions that started it.
+   * `botStart` adds what the Bots know. One another computer started counts too, since only that
+   * computer knows where it began.
+   */
+  cameThroughChannel(sessionId: string, botStart: (sessionId: string) => SessionStart): boolean {
+    if (this.isChannelTurn(sessionId)) return true
+    return cameThroughChannel(sessionId, (id) => {
+      const record = this.live.get(id)?.record ?? this.records.get(id)
+      if (!record) return null
+      const bot = botStart(id)
+      return {
+        channel:
+          bot.channel ||
+          holdsOutsideText(record) ||
+          record.startedOutside === true ||
+          record.remoteStartedBy !== undefined ||
+          record.bot?.homeHostId != null,
+        from: [record.parentId, record.startedBy, ...bot.from].filter((from) => from != null),
+      }
+    })
   }
 
   /** Returns the owning Bot ID for either a Bot main session or a Bot work session. */
@@ -23104,7 +23142,24 @@ export class SessionManager {
    * start fails with `not_found`.
    */
   private startNew(live: Live): Promise<void> {
-    return this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    const start = this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    this.starts.add(start)
+    const settled = (): void => void this.starts.delete(start)
+    start.then(settled, settled)
+    return start
+  }
+
+  /**
+   * Waits for the new sessions still starting when the host quits, whose first message is stored
+   * once their agent answers. Its caller limits the wait and calls `endStarts` after it.
+   */
+  async startsSettled(): Promise<void> {
+    await Promise.allSettled([...this.starts])
+  }
+
+  /** The thread store closes now: a session that starts later is dropped, not listed empty. */
+  endStarts(): void {
+    this.startsEnded = true
   }
 
   private async openNew(live: Live): Promise<void> {
@@ -23269,6 +23324,7 @@ export class SessionManager {
     }
     if (this.stopped) {
       attach.providerLaunch?.bridgeLease?.release()
+      if (this.startsEnded) return
       // The quit ran while `session/new` was pending: the message waits in its queue and the
       // session goes into the index and the thread store as the quit closes them.
       live.record.acpSessionId = setup.sessionId

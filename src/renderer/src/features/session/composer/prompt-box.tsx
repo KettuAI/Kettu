@@ -23,7 +23,7 @@ import {
   type SessionBrowseScope,
 } from '@shared/bot-session-mentions'
 import {
-  resolveEmptyBackspaceAttachment,
+  backspaceAttachmentStep,
   resolveVisibleAttachmentHiddenKeys,
 } from '@shared/composer-attachments'
 import {
@@ -86,7 +86,7 @@ import { attachArtifactToDraft, toAttachedArtifact } from './artifact-attachment
 import { useArtifactDrop } from './artifact-drop'
 import { ArtifactsNote } from './artifacts-note'
 import { AttachmentTray } from './attachment-tray'
-import { attachHostFiles, attachHostFolder, attachMention, removeAttachment } from './attachments'
+import { attachHostFiles, attachHostFolder, attachMention } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
 import { HostFilePickerDialog } from './host-file-picker-dialog'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
@@ -172,6 +172,7 @@ import {
   useBotGrantedSessions,
   useRegularMentionableSessions,
 } from './session-mentions'
+import { useAttachmentRemoval } from './use-attachment-removal'
 import { useGitHubRefPicker, type GitHubRefPickerState } from './use-github-ref-picker'
 import { useMentionList, type MentionList } from './use-mention-list'
 import {
@@ -465,6 +466,7 @@ export const PromptBox = memo(function PromptBox({
   const [highlight, setHighlight] = useState({ list: '', index: 0 })
   const group = useRef<HTMLDivElement>(null)
   useArtifactDrop(group, draft, hostId, disabled)
+  const removal = useAttachmentRemoval(draft, editor, box.setError)
   const popup = useRef<HTMLDivElement>(null)
   const listId = useId()
   const projects = useProjectsStore((s) => s.projects)
@@ -1639,6 +1641,13 @@ export const PromptBox = memo(function PromptBox({
   }
 
   const keyDown = (event: KeyboardEvent): boolean => {
+    if (removal.selected !== null && event.key !== 'Backspace') {
+      removal.clear()
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        return true
+      }
+    }
     const modified = event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
     const composing = event.isComposing || event.keyCode === 229
     const handling = popoverKey(event.key, {
@@ -1804,8 +1813,9 @@ export const PromptBox = memo(function PromptBox({
       box.moveHistory(event.key === 'ArrowDown')
     )
       return true
-    const backspaceAttachment = resolveEmptyBackspaceAttachment({
+    const step = backspaceAttachmentStep({
       event,
+      selected: removal.selectedNow(),
       text: source.text.length > 0 ? source.text : (editor.current?.text() ?? source.text),
       selection: editor.current?.selection() ?? null,
       disabled,
@@ -1822,12 +1832,13 @@ export const PromptBox = memo(function PromptBox({
       attachments: draftAttachments(draft),
       hidden: trayHidden,
     })
-    if (backspaceAttachment) {
+    if (step.kind !== 'clear') {
       event.preventDefault()
-      removeAttachment(draft, backspaceAttachment.key)
-      box.focus()
+      if (step.kind === 'select') removal.select(step.attachment)
+      else if (step.kind === 'remove') removal.remove(step.attachment)
       return true
     }
+    removal.clear()
     onKeyDown(event, { popoverOpen: open })
     return event.defaultPrevented
   }
@@ -1954,7 +1965,11 @@ export const PromptBox = memo(function PromptBox({
           onError={box.setError}
           onLeave={box.focus}
           hidden={trayHidden}
+          selected={removal.selected}
         />
+        <span className="sr-only" aria-live="polite">
+          {removal.notice}
+        </span>
         <div className="kettu-prompt__editor flex min-h-0 min-w-0 shrink flex-col">
           <ComposerEditor
             ref={editor}
@@ -1966,9 +1981,13 @@ export const PromptBox = memo(function PromptBox({
             chipContext={chips.chipContext}
             size={size}
             popover={open ? { listId, activeId: active >= 0 ? optionId(active) : undefined } : null}
-            onChange={box.changed}
+            onChange={(next, caret) => {
+              removal.clear()
+              box.changed(next, caret)
+            }}
             onCaret={setCaret}
             onKeyDown={keyDown}
+            onUndo={removal.undo}
             onPaste={box.onPaste}
             onFocus={() => {
               setFocused(true)

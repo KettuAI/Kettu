@@ -25,6 +25,7 @@ import {
   DEFAULT_BROWSER_PROXY,
   DEFAULT_SETTINGS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
+  SESSION_TITLE_DATE_PLACEHOLDERS,
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
   normalizeNewSessionWorkspace,
@@ -663,6 +664,11 @@ export function SessionTitleConstraintsField({ text, label }: { text: ReactNode;
         className="k-input--full"
         {...inputProps}
       />
+      <p className="k-block-note">
+        {t('general.sessionTitleConstraints.dateHint', {
+          formats: SESSION_TITLE_DATE_PLACEHOLDERS.join(t('harnesses.listSeparator')),
+        })}
+      </p>
     </>
   )
 }
@@ -1263,6 +1269,23 @@ export function ReduceMotion() {
           { value: 'always', label: t('appearance.reduceMotion.always') },
         ]}
         onChange={(v) => apply({ appearance: { reduceMotion: v } })}
+      />
+    </>
+  )
+}
+
+export function BackgroundMotion({ label }: { label: string }) {
+  const { backgroundMotion, reduceMotion } = useSettings().appearance
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={backgroundMotion}
+        // Nothing moves then, in front or not.
+        disabled={reduceMotion === 'always'}
+        onChange={(v) => apply({ appearance: { backgroundMotion: v } })}
       />
     </>
   )

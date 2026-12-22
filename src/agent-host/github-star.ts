@@ -125,6 +125,10 @@ export class GitHubStar {
   private loaded: Promise<void> | null = null
   private check: StarCheck | null = null
   private checking: Promise<void> | null = null
+  /** Bumps on each check and each star, so an answer that is out of date is dropped. */
+  private checkTurn = 0
+  /** The star under way, which every window that asks meanwhile shares. */
+  private starring: Promise<boolean> | null = null
 
   constructor(private readonly deps: GitHubStarDeps) {}
 
@@ -160,11 +164,18 @@ export class GitHubStar {
     }
   }
 
+  private starFound(): boolean {
+    return this.check === 'starred'
+  }
+
   /** Reads whether gh can star and whether the user already did, once until `recheck`. */
   private ensureChecked(): Promise<void> {
     this.checking ??= (async () => {
+      const turn = ++this.checkTurn
       const git = this.deps.git()
       const check = git ? await git.starred().catch(() => 'unavailable' as const) : 'unavailable'
+      // A star made or a check started since then knows better than this answer.
+      if (turn !== this.checkTurn) return
       this.check = check
       if (check === 'starred' && !this.data.starred) {
         this.save({ ...this.data, starred: true, cardDue: false })
@@ -202,25 +213,42 @@ export class GitHubStar {
   }
 
   /** Stars through gh; false when gh could not, and the caller opens the page instead. */
-  async star(): Promise<boolean> {
+  star(): Promise<boolean> {
+    this.starring ??= this.addStar().finally(() => {
+      this.starring = null
+    })
+    return this.starring
+  }
+
+  private async addStar(): Promise<boolean> {
     await this.load()
+    // A window may ask before it hears that another one starred.
+    if (this.starFound()) return true
     const git = this.deps.git()
     const ok = git ? await git.star().catch(() => false) : false
     if (ok) {
+      // Leaves a check under way behind, since it may have read GitHub before the star.
+      this.checkTurn++
       this.check = 'starred'
       this.save({ ...this.data, starred: true, cardDue: false })
-    } else {
-      this.check = 'unavailable'
-      this.deps.changed(this.view())
+      return true
     }
-    return ok
+    // A check that found the star meanwhile outweighs the failure.
+    if (this.starFound()) return true
+    this.check = 'unavailable'
+    this.deps.changed(this.view())
+    return false
   }
 
-  /** The user closed the card or New session's line, which both put away. */
+  /**
+   * The user closed the card or New session's line, which both put away. Closing them again, as
+   * from another window, counts no second time.
+   */
   async dismiss(): Promise<void> {
     await this.load()
     const f = this.data
-    if (ended(f)) return
+    const { card, line } = this.view()
+    if (!card && !line) return
     this.save({
       ...f,
       dismissals: Math.min(f.dismissals + 1, MAX_DISMISSALS),

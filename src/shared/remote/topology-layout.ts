@@ -86,11 +86,23 @@ function routeKeys(topology: Topology): Map<string, string> {
   return new Map([...routes].map(([end, set]) => [end, [...set].sort().join(' ')]))
 }
 
+/** Which of the full views' columns list every end, rather than fold the last ones into a chip. */
+export interface Unfolded {
+  left: boolean
+  right: boolean
+}
+
+const FOLDED: Unfolded = { left: false, right: false }
+
 /**
  * Which ends the view shows, by name where there is no room for all, and where: by what they
  * connect through.
  */
-export function columnsOf(topology: Topology, layout: GraphLayout): Columns {
+export function columnsOf(
+  topology: Topology,
+  layout: GraphLayout,
+  unfolded: Unfolded = FOLDED,
+): Columns {
   const routes = routeKeys(topology)
   const linked = (end: TopoEnd): boolean => routes.has(end.id)
   const byName = (a: TopoEnd, b: TopoEnd): number =>
@@ -104,16 +116,17 @@ export function columnsOf(topology: Topology, layout: GraphLayout): Columns {
   const live = devices.filter((end) => end.online || linked(end)).sort(byName)
   const offline = devices.filter((end) => !end.online && !linked(end)).sort(byName)
   const ids = (ends: TopoEnd[]): string[] => ends.map((end) => end.id)
+  const shownOffline = unfolded.left ? offline : offline.slice(0, FULL_OFFLINE)
+  const more = Math.max(0, offline.length - FULL_OFFLINE)
   if (layout === 'fleet') {
     const tiles = topology.ends.filter((end) => end.kind === 'computer')
     tiles.sort((a, b) => Number(Boolean(b.self)) - Number(Boolean(a.self)) || byRoute(a, b))
-    const shownOffline = offline.slice(0, FULL_OFFLINE)
     return {
       center: null,
       left: ids([...live.sort(byRoute), ...shownOffline]),
       right: [],
       tiles: ids(tiles),
-      more: offline.length - shownOffline.length,
+      more,
       moreRight: 0,
     }
   }
@@ -135,16 +148,15 @@ export function columnsOf(topology: Topology, layout: GraphLayout): Columns {
   const rank = (end: TopoEnd): number => (linked(end) ? 0 : end.online ? 1 : 2)
   const right = others
     .toSorted((a, b) => rank(a) - rank(b))
-    .slice(0, FULL_COMPUTERS)
+    .slice(0, unfolded.right ? others.length : FULL_COMPUTERS)
     .sort((a, b) => rank(a) - rank(b) || byRoute(a, b))
-  const left = [...live.sort(byRoute), ...offline.slice(0, FULL_OFFLINE)]
   return {
     center: topology.center,
-    left: ids(left),
+    left: ids([...live.sort(byRoute), ...shownOffline]),
     right: ids(right),
     tiles: [],
-    more: live.length + offline.length - left.length,
-    moreRight: others.length - right.length,
+    more,
+    moreRight: Math.max(0, others.length - FULL_COMPUTERS),
   }
 }
 
@@ -1026,7 +1038,9 @@ export interface Columns {
   left: string[]
   right: string[]
   tiles: string[]
+  /** How many the left column folds into its chip, or would when it is unfolded. */
   more: number
+  /** The same for the right column. */
   moreRight: number
 }
 
@@ -1051,9 +1065,24 @@ export const GRID: Omit<RelayGrid, 'cell'> = {
 
 /** The least the center's and the tiles' sides keep clear of the columns, for the lines there. */
 const CLEAR = { compact: 20, full: 28, fleet: 28 }
+/** What the full views keep free beside the columns. */
+const FULL_PAD = 34
 const TILE = { w: 132, h: 112, gap: 14 }
 /** About the width of a column's "N more" chip, which the lines beside it keep clear of. */
 const MORE_W = 96
+
+/** The center card's greatest width, and the least a column's cards are narrowed to beside it. */
+const CENTER_W = 260
+const CARD_LEAST = 190
+
+/**
+ * The widest the full view's column cards may be for the center to stand between them, or null in
+ * a stage too narrow for that. One long name would else put the center below a long column.
+ */
+export function cardRoom(width: number): number | null {
+  const room = Math.floor((width - CENTER_W) / 2) - FULL_PAD - CLEAR.full
+  return room >= CARD_LEAST ? room : null
+}
 
 /** What the chips' own rows or the groups add to the band, which moves the rest down. */
 const extraOf = (relays: RelayBand, row: { y: number; h: number; bottom: number }): number =>
@@ -1074,7 +1103,7 @@ export function place(
   const anchors: Placement['anchors'] = new Map()
   const compact = layout === 'compact'
   const clear = CLEAR[layout]
-  const pad = compact ? 14 : 34
+  const pad = compact ? 14 : FULL_PAD
   const { top: bandTop, side, pad: bandPad, row } = BAND[compact ? 'compact' : 'full']
   const cloud = { x: side, y: bandTop, w: width - side * 2, h: relays.height }
   for (const slot of relays.slots) {

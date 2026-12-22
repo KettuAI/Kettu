@@ -200,6 +200,16 @@ export const LIGHT_MODEL_CHARS = 200
 /** Max characters for optional custom session title naming constraints. */
 export const MAX_SESSION_TITLE_CONSTRAINTS_CHARS = 500
 
+/** Date placeholders the naming constraints' hint shows; any combination of the parts works. */
+export const SESSION_TITLE_DATE_PLACEHOLDERS = [
+  '{{YYYY}}',
+  '{{MM}}',
+  '{{DD}}',
+  '{{YYYY-MM-DD}}',
+  '{{YYYYMMDD}}',
+  '{{MMDD}}',
+] as const
+
 /**
  * Normalizes custom session title naming constraints for storage and prompt building: converts
  * line breaks and tabs to spaces, strips control characters, collapses repeated whitespace, trims,
@@ -337,6 +347,7 @@ export interface SettingsFile {
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
     reduceMotion: ReduceMotion
+    backgroundMotion: boolean // keep animations playing in a visible window without the focus
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
@@ -456,6 +467,8 @@ export interface SettingsFile {
     channel: UpdateChannel
     /** Automatically update low-risk Marketplace extensions (content plugins, unchanged-permission sandbox plugins, skills, themes) with rollback preserved. */
     autoUpdateSafeExtensions: boolean
+    /** Look for the agents' newer versions and offer them; off leaves only a check by hand. */
+    checkAgents: boolean
   }
   privacy: { hideAccount: boolean } // kept so older files still parse; loading turns it off
   // Detailed records are on until this time (ms since the epoch); null when off.
@@ -1279,6 +1292,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     codeBlockWrap: false,
     codeBlockExpand: false,
     reduceMotion: 'system',
+    backgroundMotion: false,
     // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
     zoom: 1,
     alwaysOnTop: false,
@@ -1345,6 +1359,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     source: 'auto',
     channel: 'stable',
     autoUpdateSafeExtensions: true,
+    checkAgents: true,
   },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
@@ -1617,6 +1632,8 @@ export interface HostSettings {
   marketplaceCatalog?: boolean
   /** Automatically apply low-risk Marketplace extension updates; defaults to true when omitted. */
   autoUpdateSafeExtensions?: boolean
+  /** Look for the agents' newer versions by itself; defaults to true when omitted. */
+  checkAgentUpdates?: boolean
 }
 
 /**

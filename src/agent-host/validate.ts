@@ -237,6 +237,7 @@ import {
   isValidTagName,
   MAX_PUSH_TAGS,
   MAX_STASH_MESSAGE_LENGTH,
+  DEFAULT_WORKTREE_SETTINGS,
   type ChangeSelection,
   type CheckRun,
   type ProjectWorktreeSettings,
@@ -1699,6 +1700,20 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
     ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
     ...(botsOnCurrentBranch === undefined ? {} : { botsOnCurrentBranch }),
   }
+}
+
+/** The worktree settings a client changes, checked as `worktreeSettings` does; at least one. */
+function worktreeSettingsChanges(
+  value: unknown,
+  platform: Platform,
+): Partial<ProjectWorktreeSettings> {
+  const o = fields(value)
+  const checked = worktreeSettings({ ...DEFAULT_WORKTREE_SETTINGS, ...o }, platform)
+  const changes = Object.fromEntries(
+    Object.entries(checked).filter(([key]) => o[key] !== undefined),
+  ) as Partial<ProjectWorktreeSettings>
+  if (Object.keys(changes).length === 0) throw invalidParams('changes must name a setting')
+  return changes
 }
 
 function position(o: Fields, key: string): number {
@@ -4902,6 +4917,13 @@ export function createValidators(platform: Platform): Validators {
         settings: worktreeSettings(o.settings, platform),
       }
     },
+    'projects.updateWorktreeSettings': (params) => {
+      const o = fields(params)
+      return {
+        path: absolutePath(o, 'path', platform),
+        changes: worktreeSettingsChanges(o.changes, platform),
+      }
+    },
     'projects.mcp': folder,
     'paths.complete': (params) => {
       const value = string(fields(params), 'path', PATH_CHARS)
@@ -5851,7 +5873,10 @@ export function createValidators(platform: Platform): Validators {
     'sessions.toolCatalog': (params) => {
       if (params === undefined || params === null) return {}
       const o = fields(params)
-      return o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }
+      return {
+        ...(o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }),
+        ...(o.limits === true ? { limits: true as const } : {}),
+      }
     },
     'sessions.toolInspect': session,
     'sessions.recordStepPaths': session,
@@ -6990,6 +7015,12 @@ export function createValidators(platform: Platform): Validators {
       if (!WORKFLOW_HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
       return { workflowId: workflowId(o), hash }
     },
+    'workflows.keepMine': (params) => {
+      const o = fields(params)
+      const hash = string(o, 'hash', 64)
+      if (!WORKFLOW_HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
+      return { workflowId: workflowId(o), hash }
+    },
     'workflows.undoApprove': (params) => {
       const o = fields(params)
       return { workflowId: workflowId(o), copyId: string(o, 'copyId', 64) }
@@ -7591,7 +7622,14 @@ export function createValidators(platform: Platform): Validators {
         }),
       }
     },
-    'files.list': project,
+    'files.list': (params) => {
+      const o = fields(params)
+      const known = optionalString(o, 'known', ID_CHARS)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(known === undefined ? {} : { known }),
+      }
+    },
     'files.watch': project,
     'files.unwatch': project,
     'files.listFolder': (params) => {

@@ -15,6 +15,7 @@ import type {
 } from '@shared/usage'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
+import { foldWal, foldWalToClose } from '../wal'
 import {
   canonicalModel,
   normalizeModel,
@@ -1377,6 +1378,11 @@ export class UsageDb {
     }, undefined)
   }
 
+  /** Folds the WAL into the file once it is over `minBytes`; false when a reader is in the way. */
+  foldWal(minBytes?: number): boolean {
+    return this.guard((_sql, db) => foldWal(db, this.file, minBytes), true)
+  }
+
   /** Reads SQLite page and auto_vacuum metrics for diagnostics and tests. */
   pragmas(): { autoVacuum: number; pageCount: number; freelistCount: number } {
     return this.guard(
@@ -1409,7 +1415,7 @@ export class UsageDb {
     try {
       if (checkpoint) {
         this.reclaimDb(db)
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        foldWalToClose(db)
       }
     } finally {
       db.close()

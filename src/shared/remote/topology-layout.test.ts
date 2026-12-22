@@ -17,6 +17,7 @@ import {
   type GraphLayout,
   type NodeBox,
   type Point,
+  type Unfolded,
 } from './topology-layout'
 import { relayBand } from './topology-relays'
 
@@ -97,10 +98,16 @@ function nodeSize(end: TopoEnd | undefined, layout: GraphLayout): { w: number; h
   return { w: Math.min(200, room + name.length * 7), h: layout === 'compact' ? 38 : 50 }
 }
 
-function scene(topology: Topology, layout: GraphLayout, width: number, near: string[] = []) {
+function scene(
+  topology: Topology,
+  layout: GraphLayout,
+  width: number,
+  near: string[] = [],
+  unfolded?: Unfolded,
+) {
   const compact = layout === 'compact'
   const metrics = BAND[compact ? 'compact' : 'full']
-  const columns = columnsOf(topology, layout)
+  const columns = columnsOf(topology, layout, unfolded)
   const band = relayBand({
     topology,
     wanted: new Set(),
@@ -300,6 +307,50 @@ describe('the topology layout', () => {
       .right.map(relayOf)
       .filter((relay, i, all) => relay !== all[i - 1])
     expect(runs).toEqual([...new Set(runs)])
+  })
+
+  it('shows the folded ends of the column asked for, with room for every one', () => {
+    const topology = network(40, 4)
+    topology.ends.push(
+      ...Array.from({ length: 30 }, (_, i): TopoEnd => ({
+        id: `device:off${i}`,
+        kind: 'device',
+        name: `Phone ${i}`,
+        type: 'ios',
+        online: false,
+      })),
+    )
+    const folded = columnsOf(topology, 'full')
+    expect([folded.left.length, folded.right.length]).toEqual([6, 10])
+    expect([folded.more, folded.moreRight]).toEqual([27, 30])
+
+    const left = columnsOf(topology, 'full', { left: true, right: false })
+    expect(left.left).toHaveLength(33)
+    expect(left.right).toEqual(folded.right)
+    const right = columnsOf(topology, 'full', { left: false, right: true })
+    expect(right.right).toHaveLength(40)
+    expect(right.left).toEqual(folded.left)
+    // The chips stay, to fold them again.
+    expect([left.more, right.moreRight]).toEqual([27, 30])
+
+    const few = columnsOf(network(3, 1), 'full', { left: true, right: true })
+    expect([few.more, few.moreRight]).toEqual([0, 0])
+
+    for (const layout of ['full', 'fleet'] as const) {
+      for (const width of [372, 902]) {
+        const { boxes, edges } = scene(topology, layout, width, [], { left: true, right: true })
+        expect(boxes.has('device:off29')).toBe(true)
+        expect(behind(edges, boxes), `${layout} at ${width}`).toEqual([])
+        const cards = [...boxes.values()].filter((box) => box.slot !== 'relay')
+        const over = cards.flatMap((a, i) =>
+          cards
+            .slice(i + 1)
+            .filter((b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h)
+            .map((b) => `${a.id} over ${b.id}`),
+        )
+        expect(over, `${layout} at ${width}`).toEqual([])
+      }
+    }
   })
 
   it('draws the idle paths of a relay only when asked, and moves nothing for them', () => {

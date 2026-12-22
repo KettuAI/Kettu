@@ -160,7 +160,8 @@
       "name": "Session title naming constraints (optional)",
       "description": "Leave empty to keep the default prompt. When set, appended to the lightweight model’s title prompt for new sessions, upstream title localization, and manual AI title regeneration.",
       "placeholder": "Always use English, max 6 words, keep technical terms",
-      "keywords": "title session naming prompt constraint style language format custom light model"
+      "dateHint": "Dates filled in when the title is generated: {{formats}}. Other placeholders stay as typed.",
+      "keywords": "title session naming prompt constraint style language format custom date placeholder light model"
     },
     "thinkingTranslationModel": {
       "name": "Thinking translation model",
@@ -651,6 +652,11 @@
       "system": "System",
       "always": "Always",
       "descriptionOther": "System follows your operating system. Always removes movement everywhere."
+    },
+    "backgroundMotion": {
+      "name": "Keep animations in the background",
+      "description": "Off, animations pause while another app is in front, which saves power. They always pause while the window is out of sight.",
+      "keywords": "animation focus blur unfocused inactive window pause performance battery gpu"
     },
     "alwaysOnTop": {
       "name": "Always on top",
@@ -2185,9 +2191,6 @@
       "again": "Sign in again",
       "logOut": "Log out",
       "setKey": "Add key…",
-      "copyCommand": "Copy command",
-      "copied": "Sign-in command copied",
-      "copyFailed": "Couldn’t copy the command",
       "command": "Copy sign-in command",
       "unavailable": "No sign-in method",
       "methods": {
@@ -2220,8 +2223,21 @@
         "balancesStaleNoTime": "Showing the last balances; a refresh failed."
       }
     },
-    "signInCopied": "No project is open, so the sign-in command was copied.",
-    "signInCopyFailed": "No project is open and the sign-in command could not be copied.",
+    "signInTerminal": {
+      "title": "Sign in to {{name}}",
+      "here": "The sign-in command runs in your home folder on this computer.",
+      "onHost": "The sign-in command runs in the home folder on {{host}}.",
+      "opening": "Opening a terminal…",
+      "running": "The status updates when the command ends.",
+      "checking": "Checking the sign-in…",
+      "signedIn": "{{name}} is signed in.",
+      "notSignedIn": "The command ended, but {{name}} is not signed in.",
+      "unknown": "The command ended. {{name}} does not report whether it is signed in.",
+      "stopped": "The terminal stopped before the sign-in ended.",
+      "copied": "Couldn’t open a terminal, so the sign-in command was copied. {{reason}}",
+      "copyFailed": "Couldn’t open a terminal or copy the sign-in command. {{reason}}",
+      "hostTooOld": "Update Kettu on that computer to sign in from here."
+    },
     "idle": {
       "group": "Idle sessions",
       "keywords": "idle release memory process prompt cache Claude Code",
@@ -2645,16 +2661,16 @@
       "restarting": "Restarting to install the update…"
     },
     "channel": {
-      "name": "Release channel",
-      "description": "Try new features early and help verify stability. Applies to this computer only and does not sync across devices.",
-      "keywords": "release channel stable beta preview prerelease updates testing points",
+      "name": "Update mode",
+      "description": "Stable checks for updates once a day. Early access brings every version as soon as it is out, betas included. Applies to this computer only.",
+      "keywords": "update mode release channel frequency daily stable early access beta preview prerelease updates testing points",
       "stable": "Stable",
-      "beta": "Beta",
+      "beta": "Early access",
       "pointsTag": "Earn points testing",
       "calloutLead": "Earn points for beta testing (settled after release finalization):",
-      "calloutBody": "Switch to Beta and use a build for at least {{minutes}} minutes, then submit your feedback from the sidebar card or here. Accurate feedback earns {{points}} points once the release finalizes, and you can update your vote until then. Accepted bug reports earn additional tiered points.",
+      "calloutBody": "Switch to Early access and use a beta build for at least {{minutes}} minutes, then submit your feedback from the sidebar card or here. Accurate feedback earns {{points}} points once the release finalizes, and you can update your vote until then. Accepted bug reports earn additional tiered points.",
       "nonDowngradeNote": "Switched to Stable: keeping current version {{version}} without downgrading until a newer Stable release arrives.",
-      "switchedToBetaToast": "Switched to Beta. Checking for the latest beta build in the background.",
+      "switchedToBetaToast": "Switched to Early access. Checking for the latest version in the background.",
       "switchedToStableToast": "Switched to Stable. Keeping {{version}} without downgrading."
     },
     "automatic": {
@@ -4470,6 +4486,7 @@
       "zoneDevices": "Devices",
       "more_one": "{{count}} more",
       "more_other": "{{count}} more",
+      "fold": "Show less",
       "relayChip_one": "{{pool}} · {{count}} more",
       "relayChip_other": "{{pool}} · {{count}} more",
       "relayChipAll_one": "{{pool}} · {{count}}",
@@ -4588,7 +4605,7 @@
       },
       "tip": {
         "in": "Connects to this computer",
-        "out": "This computer connects to it",
+        "to": "Connects to {{name}}",
         "both": "Connected both ways",
         "e2e": "End-to-end encrypted",
         "relayLinks_one": "{{count}} connection through it",
@@ -4846,7 +4863,13 @@
       "keepsAll": "Your own program, sign-ins, and config folders"
     },
     "updateAvailable": "Update available {{version}}",
-    "updateAvailableGeneric": "Update available"
+    "updateAvailableGeneric": "Update available",
+    "checkUpdates": {
+      "group": "Updates",
+      "name": "Check for agent updates",
+      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check here yourself.",
+      "keywords": "update version check notify badge reminder harness agent"
+    }
   },
   "memory": {
     "keywords": "memory remember forget notes facts preferences global project",
@@ -6521,8 +6544,11 @@
       "emptyDescription": "No projects, sessions, Bots, or init scripts were found in the selected directory.",
       "willMigrateHeading": "Will migrate (switches choose what to bring)",
       "autoDeduplicated": "Auto-deduplicated",
-      "projectsCount": "{{count}} projects",
+      "projectsCount_one": "{{count}} project",
+      "projectsCount_other": "{{count}} projects",
       "projectsAlreadyAdded": "({{count}} already in sidebar, will skip)",
+      "projectsRepeated_one": "({{count}} duplicate, will skip)",
+      "projectsRepeated_other": "({{count}} duplicates, will skip)",
       "projectsDescWithWorktrees": "{{names}} (auto-detected & preserved {{worktrees}} external worktrees)",
       "projectsToggleLabel": "Migrate projects",
       "sessionsCount": "{{count}} sessions",
@@ -6560,6 +6586,8 @@
       "receiptCount": "{{count}}",
       "receiptNotImported": "{{count}} not imported",
       "receiptExisting": "{{count}} already in Kettu",
+      "receiptRepeated_one": "{{count}} duplicate in this migration",
+      "receiptRepeated_other": "{{count}} duplicates in this migration",
       "skipReasons": {
         "credential": "Left out because it holds or points to sign-in details.",
         "secret": "Left out because it may contain a password or key.",
@@ -6600,12 +6628,18 @@
       "new": "New role",
       "edit": "Edit",
       "copyAsCustom": "Copy as custom",
-      "deleteAria": "Delete role {{title}}"
+      "duplicate": "Duplicate",
+      "delete": "Delete",
+      "moreAria": "More actions for {{title}}"
     },
     "editor": {
       "newTitle": "New role",
       "editTitle": "Edit role",
       "copyTitle": "Copy role as custom",
+      "duplicateTitle": "Duplicate role",
+      "duplicateSubtitle": "Prefilled from “{{title}}”. Nothing is created until you save, and the original stays as it is.",
+      "copyName": "{{name}} (Copy)",
+      "copyNameNumbered": "{{name}} (Copy {{n}})",
       "subtitle": "Saved as a Markdown file with YAML frontmatter in marketplace/roles/.",
       "copySubtitle": "Prefilled from plugin “{{plugin}}”. Saving creates an editable custom copy.",
       "titleLabel": "Name",

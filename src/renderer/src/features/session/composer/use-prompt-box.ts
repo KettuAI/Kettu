@@ -61,6 +61,8 @@ import {
   attachImages,
   attachPastedFiles,
   attachPastedText,
+  attachPicture,
+  commitRemovals,
   pastedImages,
   pastedText,
   pasteAsText,
@@ -102,6 +104,7 @@ import {
   setDraftSessionMentions,
   type AddSessionMentionInput,
 } from './session-mentions'
+import { pictureError, takePictures, type MessagePictureRef } from '../media/picture-source'
 import { useInputHistory } from './use-input-history'
 import { useStableCallback } from './use-stable-callback'
 
@@ -462,6 +465,22 @@ export function usePromptBox({
     }
   })
 
+  const addPicture = useStableCallback((picture: MessagePictureRef) => {
+    if (attachmentsDisabled) {
+      notifyAttachmentsDisabled()
+      return
+    }
+    onActivity?.()
+    attachPicture(draft, picture, hostId).then(limitError, (e: unknown) =>
+      setError(pictureError(e)),
+    )
+    editor.current?.focus()
+  })
+  useEffect(
+    () => (disabled ? undefined : takePictures(draft, addPicture)),
+    [draft, disabled, addPicture],
+  )
+
   /** Adds `added` after what the box holds, on lines of its own. */
   const addText = useCallback(
     (added: string) => {
@@ -715,6 +734,7 @@ export function usePromptBox({
     // Clear auxiliary draft stores before `clearDraft` so their persistence hooks do not schedule
     // a trailing write after the draft entry and timer have been removed.
     setDraftAttachments(draft, [])
+    commitRemovals(draft)
     setDraftMentions(draft, [])
     setDraftQuotes(draft, [])
     setDraftSessionMentions(draft, [])
