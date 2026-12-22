@@ -10,6 +10,7 @@ import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from '
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
+import type { IdleArchiveDays } from './idle-archive'
 import type { IdleSessionsSettings } from './idle-release'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { LanguageSetting, Locale } from './locale'
@@ -21,6 +22,7 @@ import {
   type NotificationSoundMap,
   type NotificationSoundTiming,
 } from './notification-sounds'
+import type { DirectListen } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
 import {
   isOwnRelayId,
@@ -303,6 +305,10 @@ export interface SettingsFile {
     autoArchiveFinishedSessions: boolean
     /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
     autoArchiveFinishedBotWork: boolean
+    /** Archive sessions without activity for this many days; null leaves them in the list. */
+    archiveInactiveDays: IdleArchiveDays | null
+    /** The shortest such time the user agreed to on this computer, which archives nothing before. */
+    archiveInactiveConfirmedDays: IdleArchiveDays | null
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
@@ -547,8 +553,15 @@ export interface SettingsFile {
   computerUse: ComputerUseSettings
   // Local host settings for optional remote desktop access (enabling is restricted to the local host).
   remoteDesktop: RemoteDesktopSettings
-  // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
-  shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
+  // Local/client customizable shortcut overrides and the desktop's own shortcuts, empty for off.
+  shortcuts: {
+    overrides: CustomShortcutOverrides
+    toggleWindow: string
+    // Captures an area of the screen into the composer; macOS only.
+    captureArea: string
+    // Whether it works while Kettu is in the background too.
+    captureAreaGlobal: boolean
+  }
   // Client-local saved multi-host workspaces for sidebar switching (not synced across devices).
   hostWorkspaces: HostWorkspace[]
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
@@ -697,6 +710,27 @@ export function orderedEnabledOwnRelays(
   return ordered
 }
 
+/** A relay switched on for devices to reach the host through: a cloud pool, or one of the owner's. */
+export type RelayTurnedOn = 'official' | 'community' | { name: string | null; url: string }
+
+/**
+ * The relays whose switches are on, in the order they stand. Local mode uses no cloud relay
+ * whatever its switches say. None left means devices only connect directly.
+ */
+export function relaysTurnedOn(
+  remote: Pick<
+    SettingsFile['remote'],
+    'officialRelay' | 'communityRelay' | 'ownRelays' | 'relayOrder' | 'ownRelayEnabled' | 'ownRelay'
+  >,
+  cloud: boolean,
+): RelayTurnedOn[] {
+  return [
+    ...(cloud && remote.officialRelay ? (['official'] as const) : []),
+    ...(cloud && remote.communityRelay ? (['community'] as const) : []),
+    ...orderedEnabledOwnRelays(remote).map(({ name, url }) => ({ name, url })),
+  ]
+}
+
 /** Keeps legacy single-relay fields (`relay`, `ownRelayEnabled`, `ownRelay`) synchronized with multi-relay fields. */
 export function syncLegacyRelayFields(remote: SettingsFile['remote']): void {
   if (!isRelayRoutingMode(remote.relayMode)) remote.relayMode = 'priority'
@@ -723,6 +757,8 @@ export interface DirectSettings {
   // forwarded ports stay valid.
   port: number | null
   addresses: DirectAddress[] // the owner's own, such as a forwarded port, listed before the found
+  // The interfaces and addresses to listen on; null, or absent in an older file, for every one.
+  listen?: DirectListen
 }
 
 /** Where a link opens: the system's default browser, or the session's page in Kettu's browser. */
@@ -1255,6 +1291,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     autoSwitchAccountOnLimit: false,
     autoArchiveFinishedSessions: true,
     autoArchiveFinishedBotWork: false,
+    archiveInactiveDays: null,
+    archiveInactiveConfirmedDays: null,
     agentPasswords: false,
     strictPermissions: false,
     documentProjectFiles: false,
@@ -1388,7 +1426,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   remote: {
     enabled: false,
     name: null,
-    direct: { enabled: true, web: false, port: null, addresses: [] },
+    direct: { enabled: true, web: false, port: null, addresses: [], listen: null },
     terminal: true,
     relay: true,
     relayMode: 'priority',
@@ -1417,7 +1455,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     stopShortcut: '',
   },
   remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
-  shortcuts: { overrides: {}, toggleWindow: '' },
+  shortcuts: { overrides: {}, toggleWindow: '', captureArea: '', captureAreaGlobal: false },
   hostWorkspaces: [],
   cloud: { enabled: true, marketplaceCatalog: false },
   onboarding: { done: false, step: 'welcome' },
@@ -1537,7 +1575,13 @@ export interface SettingsPatch {
     enabled?: boolean
     name?: string | null
     // `port` from 1024: below it a port may need privileges; the list is replaced whole.
-    direct?: { enabled?: boolean; web?: boolean; port?: number; addresses?: DirectAddress[] }
+    direct?: {
+      enabled?: boolean
+      web?: boolean
+      port?: number
+      addresses?: DirectAddress[]
+      listen?: DirectListen
+    }
     terminal?: boolean
     // Boolean switches cloud relay pools; legacy choice strings remain accepted.
     relay?: RelayChoice | boolean
@@ -1619,6 +1663,10 @@ export interface HostSettings {
   autoArchiveFinishedSessions?: boolean
   /** 允许自动归档已完成的 Bot 工作会话；缺省或 false 表示关闭。 */
   autoArchiveFinishedBotWork?: boolean
+  /** Archive sessions without activity for this many days; omitted or null means never. */
+  archiveInactiveDays?: IdleArchiveDays | null
+  /** The shortest such time the user agreed to on this computer. */
+  archiveInactiveConfirmedDays?: IdleArchiveDays | null
   /** Notify when a Bot's background work session (`bot_work`) finishes a turn or fails; off by default. */
   botWorkNotifications?: boolean
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too

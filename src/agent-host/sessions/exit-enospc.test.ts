@@ -4,7 +4,8 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, PatchBatch, ThreadEntry } from '@shared/thread'
 import type { ExitInfo } from '../agent-process'
-import type { AgentManager, AgentSessionHooks } from '../agents'
+import type { AgentManager } from '../agents'
+import type { AgentSessionHooks } from '../agent-manager/deps'
 import { AgentTrees } from '../agent-trees'
 import { AgentRequestError, type AgentConnection } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -12,12 +13,8 @@ import { isDiskFullError } from '../disk-full'
 import { setLocale } from '../i18n'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import {
-  SessionManager,
-  type SessionEvents,
-  type SessionManagerDeps,
-  type SessionTimings,
-} from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents, SessionManagerDeps, SessionTimings } from './deps'
 import {
   JsonFile,
   observeStorageWrites,

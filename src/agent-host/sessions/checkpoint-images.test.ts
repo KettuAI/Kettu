@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
-import { prepareEntryImagesForWrite } from '../sessions'
+import { prepareEntryImagesForWrite } from './stored-entries'
 import { INLINE_MEDIA_LIMIT, type PositionedEntry, type StoredBlob } from '../threads/model'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>

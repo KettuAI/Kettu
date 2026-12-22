@@ -22,6 +22,7 @@ import { useShallow } from 'zustand/react/shallow'
 import {
   isRepositoryName,
   MAX_STASH_MESSAGE_LENGTH,
+  pullRequestNumberPrefix,
   type GitRemote,
   type GitStatus,
   type PushTag,
@@ -87,7 +88,8 @@ import {
 } from '@renderer/stores/git'
 import { CopyButton } from './copy-button'
 import { dialogReturn } from './dialog-focus'
-import { runStep } from './steps'
+import { mergeMethodText } from './merge-method'
+import { runMerge, runStep } from './steps'
 import { failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
 import { isBranchName } from './switcher-model'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -127,6 +129,7 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
       />
       <DiscardDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <DropStashDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <MergeDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <Dialog open={shown('dirtyConflict')} onOpenChange={onOpenChange}>
         <DialogContent finalFocus={returnFocus} showCloseButton={false}>
           {dialog?.kind === 'dirtyConflict' && (
@@ -383,6 +386,57 @@ function DropStashDialog({
             }}
           >
             {t('dialog.dropStash.action')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function MergeDialog({
+  status,
+  dialog,
+  returnFocus,
+  onClose,
+}: {
+  status: GitStatus
+  dialog: GitDialog | null
+  returnFocus: ReturnFocus
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const merge = dialog?.kind === 'merge' ? dialog : null
+  const number = merge ? `${pullRequestNumberPrefix(merge.pr)}${merge.pr.number}` : ''
+  return (
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={!!merge}
+      onOpenChange={(open) => !open && onClose()}
+    >
+      <AlertDialogContent finalFocus={returnFocus}>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="[overflow-wrap:anywhere]">
+            {t('merge.confirm.title', { number, base: merge?.request.base ?? '' })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {merge &&
+              t('merge.confirm.description', {
+                method: mergeMethodText(merge.pr, merge.request.method),
+                oid: merge.request.headOid.slice(0, 7),
+              })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              if (!merge) return
+              onClose()
+              void runMerge(status.projectPath, merge.pr, merge.request)
+            }}
+          >
+            {t('merge.action')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

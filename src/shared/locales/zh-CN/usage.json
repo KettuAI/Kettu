@@ -411,6 +411,28 @@
     "clearAgent": "清除智能体筛选",
     "clearAll": "清除筛选"
   },
+  "window": {
+    "label": "额度窗口",
+    "names": {
+      "five_hour": "本 5 小时",
+      "daily": "本日",
+      "seven_day": "本周",
+      "monthly": "本月",
+      "annual": "本年",
+      "minutes": "本 {{count}} 分钟",
+      "hours": "本 {{count}} 小时",
+      "days": "本 {{count}} 天",
+      "other": "本期{{window}}"
+    },
+    "span": "{{from}} – {{to}} 重置",
+    "spanEstimated": "约 {{from}} – {{to}} 重置，开始时间没有报告，按日历推算",
+    "counted_other": "用量按 15 分钟一格保存，从 {{time}} 算起，可能多算窗口开始前最多 {{count}} 分钟",
+    "wholeAccount": "统计用到的所有模型，不只是 {{pool}}",
+    "read": "额度{{ago}}读取",
+    "notStarted": "{{window}}：新窗口还没开始，先显示{{range}}的用量，开始后自动切换",
+    "over": "{{window}}：已在 {{time}} 重置，还没读到新窗口，先显示{{range}}的用量，读到后自动切换",
+    "open": "看这个窗口的用量"
+  },
   "export": {
     "button": "导出",
     "csv": "导出 CSV（明细表）",

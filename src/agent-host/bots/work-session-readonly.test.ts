@@ -50,13 +50,16 @@ import { Diagnostics } from '../diagnostics'
 import { HostError } from '../errors'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type BotWorkPermissionSnapshot, type SessionEvents } from '../sessions'
-import { SessionTools, type SessionToolsDeps } from '../session-tools'
+import { SessionManager } from '../sessions'
+import type { BotWorkPermissionSnapshot, SessionEvents } from '../sessions/deps'
+import { SessionTools } from '../session-tools'
+import type { SessionToolsDeps } from '../session-tools/types'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
 import { createValidators } from '../validate'
-import type { BotManager, BotSessionBridge } from './manager'
+import type { BotManager } from './manager'
+import type { BotSessionBridge } from './manager-deps'
 import {
   ANSWER_WORK_REQUEST,
   BotTools,
@@ -4018,7 +4021,9 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
 
       // Default visibility is bot_private: read-only to user & hidden from full-text search.
       const isSearchable = (id: string) =>
-        (sessions as unknown as { searchable(sessionId: string): boolean }).searchable(id)
+        (
+          sessions as unknown as { threadPages: { searchable(sessionId: string): boolean } }
+        ).threadPages.searchable(id)
       expect(sessions.botWorkVisibilityOf(sessions.summary(workId))).toBe('bot_private')
       expect(sessions.isBotWorkReadOnly(workId)).toBe(true)
       expect(() => sessions.assertUserWritable(workId)).toThrowError(HostError)

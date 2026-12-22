@@ -39,6 +39,7 @@ import {
   type QuotaWindowGroup,
 } from '@shared/plan-quota'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { GlideList } from '@renderer/components/glide-list'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
@@ -77,7 +78,9 @@ import {
 } from '@renderer/features/settings/host-sections'
 import { openMarketplace, openProviderSettings, openSettings } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
+import type { WindowChoice } from './model'
 import type { UsageCard } from './plan-cards'
+import { quotaRange } from './quota-windows'
 import { SpendResetDialog } from './spend-reset'
 import type {
   ExternalQuotaSectionModel,
@@ -1163,15 +1166,17 @@ function QuotaAccountCard({
     !failed && card.readAt !== null && now - card.readAt > STALE ? shortAgo(card.readAt, now) : null
   const canJumpUsage = !reading && !away && !card.externalSource && card.places.length > 0
 
-  const handleOpenUsage = () => {
+  const openUsage = (window?: WindowChoice) => {
     openUsageAccount(
       {
+        card: card.key,
         name: card.name,
         tier: card.tier,
         agentId: card.agentId,
         hostId: card.hostId,
       },
       card.places.map((p) => p.agentId),
+      window,
     )
   }
 
@@ -1280,7 +1285,7 @@ function QuotaAccountCard({
               </span>
             )}
             {canJumpUsage && (
-              <button type="button" className="k-u-qcard__go" onClick={handleOpenUsage}>
+              <button type="button" className="k-u-qcard__go" onClick={() => openUsage()}>
                 <span>{t('quota.viewAccountUsage')}</span>
                 <Icon icon={ArrowRight01Icon} size={13} />
               </button>
@@ -1306,7 +1311,11 @@ function QuotaAccountCard({
           balances.length === 0 ? (
           <p className="k-u-qnotyet">{t('quota.notYetLong')}</p>
         ) : windows.length > 0 || unmeasured.length > 0 ? (
-          <div className="k-u-qtbl" data-faded={failed || undefined}>
+          <GlideList
+            rows=".k-u-qrow[role='button']"
+            className="k-u-qtbl"
+            data-faded={failed || undefined}
+          >
             {groups.map((group) => (
               <div key={group.key} className="contents">
                 {model.showGroupHeadings && (
@@ -1320,6 +1329,7 @@ function QuotaAccountCard({
                     groupName={model.showGroupHeadings ? groupHeadingText(group, t) : null}
                     now={now}
                     dragging={dragging}
+                    onOpen={canJumpUsage ? openUsage : undefined}
                   />
                 ))}
               </div>
@@ -1327,7 +1337,7 @@ function QuotaAccountCard({
             {unmeasured.map((limit) => (
               <RemainingOnlyRow key={limit.window} limit={limit} />
             ))}
-          </div>
+          </GlideList>
         ) : null}
 
         {hasFooter && (
@@ -1350,19 +1360,24 @@ function QuotaAccountCard({
   )
 }
 
-/** One window row: 4-column bar layout, time gone always drawn; hover or focus opens the tooltip. */
+/**
+ * One window row: 4-column bar layout, time gone always drawn; hover or focus opens the tooltip,
+ * and a window under way opens the account's usage over it.
+ */
 function QuotaBarRow({
   card,
   item,
   groupName,
   now,
   dragging,
+  onOpen,
 }: {
   card: UsageCard
   item: QuotaWindowItem
   groupName: string | null
   now: number
   dragging: boolean
+  onOpen: ((window: WindowChoice) => void) | undefined
 }) {
   const { t } = useTranslation('usage')
   const locale = currentLocale()
@@ -1370,6 +1385,9 @@ function QuotaBarRow({
   const [active, setActive] = useState(false)
   const left = view === 'left'
   const { ring, analysis } = item
+
+  const range = onOpen ? quotaRange(card.key, ring.limit, now) : null
+  const open = range && onOpen ? () => onOpen(range.choice) : undefined
 
   const winName = analysis.isOverage ? t('quota.thisMonth') : limitLength(ring.limit)
   const usedShare = Math.min(100, Math.max(0, item.percent)) / 100
@@ -1419,6 +1437,7 @@ function QuotaBarRow({
     tipTitle,
     t(left ? 'limits.percentLeft' : 'limits.percentUsed', { percent: shownPct }),
     status.text,
+    open ? t('window.open') : null,
   ]
     .filter(Boolean)
     .join(', ')
@@ -1429,8 +1448,9 @@ function QuotaBarRow({
         delay={40}
         closeDelay={40}
         render={
+          // Not a button element, which a card could not be dragged by.
           <div
-            role="group"
+            role={open ? 'button' : 'group'}
             tabIndex={0}
             aria-label={srText}
             className="k-u-qrow"
@@ -1439,6 +1459,12 @@ function QuotaBarRow({
             onPointerLeave={() => setActive(false)}
             onFocus={() => setActive(true)}
             onBlur={() => setActive(false)}
+            onClick={open}
+            onKeyDown={(event) => {
+              if (!open || (event.key !== 'Enter' && event.key !== ' ')) return
+              event.preventDefault()
+              open()
+            }}
           />
         }
       >
@@ -1507,6 +1533,7 @@ function QuotaBarRow({
               <b className="k-num">{resetExact}</b>
             </div>
           )}
+          {open && <div className="k-u-qtip__empty">{t('window.open')}</div>}
         </div>
       </HoverCardContent>
     </HoverCard>

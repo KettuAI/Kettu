@@ -8,7 +8,7 @@
 import { MAX_MESSAGE, type Channel, type ChannelMessage } from '@shared/remote/channel'
 import { MAX_PACE_MS, type Resync } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
-import { coalescePatches, type Patch } from '@shared/thread'
+import { coalescePatches, sameEpoch, type Patch } from '@shared/thread'
 
 export interface OutboxLimits {
   /** Messages written and not acknowledged, past which the next ones wait. */
@@ -100,6 +100,7 @@ interface Batch {
   sessionId: string
   from: number
   seq: number
+  epoch?: string
   patches: Patch[]
 }
 
@@ -387,7 +388,7 @@ export class Outbox {
       const waiting = this.queued[i]!
       if (!waiting.batch) return false
       if (waiting.batch.sessionId !== batch.sessionId) continue
-      if (waiting.batch.seq + 1 !== batch.from) return false
+      if (waiting.batch.seq + 1 !== batch.from || !sameEpoch(waiting.batch, batch)) return false
       if (waiting.size + size > this.limits.mergedBytes) return false
       waiting.batch.seq = batch.seq
       for (const patch of batch.patches) waiting.batch.patches.push(patch)
@@ -696,8 +697,14 @@ function eventSessionId(value: unknown): string | null {
 function finished(entry: Entry): ChannelMessage {
   const { batch } = entry
   if (!batch || batch.from === batch.seq) return entry.message
-  const { sessionId, from, seq } = batch
-  const merged = { sessionId, seq, from, patches: coalescePatches(batch.patches) }
+  const { sessionId, from, seq, epoch } = batch
+  const merged = {
+    sessionId,
+    seq,
+    from,
+    ...(epoch === undefined ? {} : { epoch }),
+    patches: coalescePatches(batch.patches),
+  }
   return {
     kind: 'json',
     value: { type: 'event', event: { type: 'session.patches', batch: merged } },
@@ -711,12 +718,18 @@ function batchOf(value: unknown): Batch | null {
   if (type !== 'event' || typeof event !== 'object' || event === null) return null
   const { type: kind, batch } = event as { type?: unknown; batch?: unknown }
   if (kind !== 'session.patches' || typeof batch !== 'object' || batch === null) return null
-  const { sessionId, seq, from, patches } = batch as Record<string, unknown>
+  const { sessionId, seq, from, epoch, patches } = batch as Record<string, unknown>
   if (typeof sessionId !== 'string' || !Number.isSafeInteger(seq) || from !== undefined) {
     return null
   }
   if (!Array.isArray(patches)) return null
-  return { sessionId, from: seq as number, seq: seq as number, patches: [...(patches as Patch[])] }
+  return {
+    sessionId,
+    from: seq as number,
+    seq: seq as number,
+    ...(typeof epoch === 'string' ? { epoch } : {}),
+    patches: [...(patches as Patch[])],
+  }
 }
 
 /** Events whose newest one says all their kind does, of the agent host's and the host's own. */

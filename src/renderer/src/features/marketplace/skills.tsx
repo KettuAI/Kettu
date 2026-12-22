@@ -64,6 +64,8 @@ import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
 import { RemovesList } from './uninstall-parts'
 import { checkInstalledSkillUpdate } from './detail-update-check'
 import { ComputerRail } from './computer-rail'
+import { syncLocalSkills } from './local-skill-sync'
+import { LocalSkillSyncDialog } from './local-skill-sync-dialog'
 import { DiscoverEntryItem } from './discover-views'
 import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
 import { backLabelForTab, skillExamplePrompts, type NeedItem } from './item-page-model'
@@ -502,6 +504,7 @@ function ManagedSkillListing({
   const loading = useMarketplaceStore((s) => s.skillsLoading)
   const kept = useSettingsStore((s) => s.settings.marketplace.skills.find((x) => x.id === id))
   const updateInfo = useMarketplaceStore((s) => s.skillUpdates[id])
+  const source = useMarketplaceStore((s) => s.localSkillSources[id])
   const entry = loaded ? catalogSkill(scope, id) : null
   const showComputerRail = hasMultipleComputers && Boolean(entry)
   const multi = useMultiHostSkillStatus(id, entry?.name, showComputerRail)
@@ -513,6 +516,11 @@ function ManagedSkillListing({
   useEffect(() => {
     if (unread) scope.request('market.skillFiles', { id }).catch(() => {})
   }, [scope, id, unread])
+
+  const local = kept?.source === 'local'
+  useEffect(() => {
+    if (local && !offline) void useMarketplaceStore.getState().loadLocalSkillSources([id])
+  }, [useMarketplaceStore, id, local, offline])
 
   if (!entry && !kept) {
     return (
@@ -628,13 +636,15 @@ function ManagedSkillListing({
             {kept?.source === 'local' && (
               <Button
                 size="md"
-                variant="secondary"
+                variant={source?.state === 'changed' ? 'primary' : 'secondary'}
                 disabled={offline}
                 loading={busy}
                 icon={<Icon icon={RefreshIcon} size={14} />}
-                onClick={() => void reloadKeptSkill(scope, kept)}
+                onClick={() =>
+                  void (source ? syncLocalSkills(scope, [kept]) : reloadKeptSkill(scope, kept))
+                }
               >
-                {t('skills.reload')}
+                {t(source ? 'skills.source.sync' : 'skills.reload')}
               </Button>
             )}
             {kept ? (
@@ -694,6 +704,18 @@ function ManagedSkillListing({
               <p className="mx-mono" data-selectable="" style={{ margin: 0 }}>
                 {kept.origin}
               </p>
+              {source && source.state !== 'same' && (
+                <p className="mx-prose" role="status" data-selectable="" style={{ margin: 0 }}>
+                  {t(
+                    source.state === 'changed'
+                      ? source.problem
+                        ? 'skills.source.blockedNote'
+                        : 'skills.source.changedNote'
+                      : `skills.source.${source.state}Note`,
+                    { reason: source.problem },
+                  )}
+                </p>
+              )}
               {kept.displayName && (
                 <p className="mx-prose" data-selectable="" style={{ margin: 0 }}>
                   {t('skill.side.knownAs', { name: kept.name })}
@@ -726,6 +748,7 @@ function ManagedSkillListing({
             }}
           />
         )}
+        {local && <LocalSkillSyncDialog />}
 
         {!kept && related.length > 0 && (
           <SingleColumnMoreSection heading={t('itemPage.moreSkills')}>

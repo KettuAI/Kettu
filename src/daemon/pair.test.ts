@@ -5,7 +5,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PAIRING_VERSION, pairingLink, type PairingDevice } from '@shared/remote/pairing'
+import {
+  PAIRING_VERSION,
+  pairingLink,
+  parsePairingLink,
+  type PairingDevice,
+} from '@shared/remote/pairing'
 import { HELP, parseCommand } from './args'
 import {
   connectControl,
@@ -13,8 +18,8 @@ import {
   type ControlConnection,
   type ControlHandlers,
 } from './control'
-import { changePort } from './direct'
-import { pairDevice, terminalQr } from './pair'
+import { changePort, directReport } from './direct'
+import { browserText, forwardHost, pairDevice, terminalQr } from './pair'
 import { terminalQuestions } from './questions'
 import { runRequestCommand } from './requests'
 
@@ -70,6 +75,7 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'pair.answer': stub,
     'direct.get': stub,
     'direct.port': stub,
+    'direct.listen': stub,
     'direct.add': stub,
     'direct.remove': stub,
     'direct.web': stub,
@@ -126,13 +132,29 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
 
 describe('kettu pair 与 direct port 的 -y/--yes 参数解析', () => {
   it('正确解析 pair 默认、-y/--yes 及与 --link/--no-qr 的组合', () => {
-    expect(parseCommand(['pair'])).toEqual({ kind: 'pair', noQr: false, yes: false })
-    expect(parseCommand(['pair', '-y'])).toEqual({ kind: 'pair', noQr: false, yes: true })
-    expect(parseCommand(['pair', '--yes'])).toEqual({ kind: 'pair', noQr: false, yes: true })
-    expect(parseCommand(['pair', '--link', '-y'])).toEqual({ kind: 'pair', noQr: true, yes: true })
+    expect(parseCommand(['pair'])).toEqual({ kind: 'pair', noQr: false, code: false, yes: false })
+    expect(parseCommand(['pair', '-y'])).toEqual({
+      kind: 'pair',
+      noQr: false,
+      code: false,
+      yes: true,
+    })
+    expect(parseCommand(['pair', '--yes'])).toEqual({
+      kind: 'pair',
+      noQr: false,
+      code: false,
+      yes: true,
+    })
+    expect(parseCommand(['pair', '--link', '-y'])).toEqual({
+      kind: 'pair',
+      noQr: true,
+      code: false,
+      yes: true,
+    })
     expect(parseCommand(['pair', '--no-qr', '--yes'])).toEqual({
       kind: 'pair',
       noQr: true,
+      code: false,
       yes: true,
     })
   })
@@ -171,10 +193,17 @@ describe('kettu pair 与 direct port 的 -y/--yes 参数解析', () => {
       message:
         "'--yes' is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset",
     })
+    expect(parseCommand(['pair', '--code'])).toEqual({
+      kind: 'pair',
+      noQr: false,
+      code: true,
+      yes: false,
+    })
+    expect(parseCommand(['status', '--code']).kind).toBe('usage')
     expect(parseCommand(['pair', '--yes=true']).kind).toBe('usage')
     expect(parseCommand(['pair', '-y', '--yes']).kind).toBe('usage')
 
-    expect(HELP).toContain('pair [--link] [--yes]')
+    expect(HELP).toContain('pair [--link] [--code] [--yes]')
     expect(HELP).toContain('kettu pair:')
     expect(HELP).toContain('kettu direct port:')
   })
@@ -731,5 +760,106 @@ describe('runRequestCommand (#4978)', () => {
       { requestId: 19, add: true, name: 'WrongName' },
       { requestId: 19, add: true, name: 'CorrectName' },
     ])
+  })
+})
+
+describe('kettu pair and the 8-character code', () => {
+  const running = async (options: Parameters<typeof pairDevice>[3]) => {
+    const link = samplePairingLink()
+    const socketPath = await startControl({
+      'pair.open': async (_, conn) => {
+        queueMicrotask(() => {
+          for (let i = 0; i < 2; i++) {
+            conn.notify({
+              type: 'pairing',
+              codeId: 7,
+              pairing: { state: 'waiting', link, expiresAt: 300_000 },
+            })
+          }
+        })
+        return { codeId: 7 }
+      },
+    })
+    const written: string[] = []
+    const stop = new AbortController()
+    const done = pairDevice(
+      await connectControl(socketPath),
+      { ...AT_TERMINAL, write: (text) => written.push(text), ask: async () => null },
+      stop.signal,
+      { now: () => 0, ...options },
+    )
+    await vi.waitFor(() => expect(written.join('')).toContain('Waiting for a device'))
+    stop.abort()
+    expect(await done).toBe(130)
+    return { link, output: written.join('') }
+  }
+
+  it('makes none without --code, and says how to get one', async () => {
+    const { link, output } = await running({ shortCodeOffered: true })
+    expect(output).toContain(link)
+    expect(output).toContain('kettu pair --code')
+    expect(output).toContain('never sent to the website')
+    expect(output).not.toContain('Short pairing code')
+  })
+
+  it('asks once with --code and revokes the unused code', async () => {
+    const createShortCode = vi.fn(async () => 'ABCD-EFGH')
+    const revokeShortCode = vi.fn(async () => {})
+    await running({ createShortCode, revokeShortCode })
+    expect(createShortCode).toHaveBeenCalledTimes(1)
+    expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
+  })
+})
+
+describe('where direct connections listen, on the command line', () => {
+  it('reads kettu direct listen', () => {
+    expect(parseCommand(['direct', 'listen', 'all'])).toEqual({
+      kind: 'direct-listen',
+      listen: null,
+    })
+    expect(parseCommand(['direct', 'listen', 'tailscale0', 'eth0/ipv4', '100.64.0.1'])).toEqual({
+      kind: 'direct-listen',
+      listen: [
+        { interface: 'tailscale0' },
+        { interface: 'eth0', family: 'ipv4' },
+        { address: '100.64.0.1' },
+      ],
+    })
+    for (const words of [[], ['0.0.0.0'], ['::'], ['all', 'eth0'], ['eth0', 'eth0']]) {
+      expect(parseCommand(['direct', 'listen', ...words]).kind).toBe('usage')
+    }
+  })
+
+  it('forwards SSH to an address that is listened on', () => {
+    const at = (on?: string[]) =>
+      forwardHost({ state: 'listening', port: 4567, addresses: [], ...(on ? { on } : {}) })
+    expect(at()).toBe('localhost')
+    expect(at(['100.64.0.1', '127.0.0.1'])).toBe('127.0.0.1')
+    expect(at(['fd7a::1', '100.64.0.1'])).toBe('100.64.0.1')
+    expect(at(['fd7a::1'])).toBe('[fd7a::1]')
+    const text = browserText(
+      parsePairingLink(samplePairingLink())!,
+      { port: 4567, host: at(['100.64.0.1']), target: 'lin@box' },
+      null,
+      true,
+    )
+    expect(text).toContain('ssh -L 4567:100.64.0.1:4567 lin@box')
+  })
+
+  it('reports a pick that is not there without offering every address instead', () => {
+    const text = directReport({
+      port: 4567,
+      own: [],
+      listen: [{ interface: 'tailscale0' }],
+      status: {
+        state: 'failed',
+        port: 4567,
+        reason: 'address_missing',
+        unavailable: [{ target: 'tailscale0', reason: 'address_missing' }],
+      },
+    })
+    expect(text).toContain('do not listen')
+    expect(text).toContain('Listens only on: tailscale0.')
+    expect(text).toContain('tailscale0: not there now')
   })
 })

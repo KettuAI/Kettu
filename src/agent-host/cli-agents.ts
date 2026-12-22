@@ -45,16 +45,10 @@ import {
   normalizeModeAlias,
   STARTED_MAX,
 } from './started-mode'
-import {
-  HISTORY_LIMIT,
-  LIST_DEFAULT,
-  LIST_LIMIT,
-  SessionTools,
-  toolStatus,
-  type ToolChoices,
-  type ToolMode,
-  type ToolSession,
-} from './session-tools'
+import { SessionTools } from './session-tools'
+import { HISTORY_LIMIT, LIST_DEFAULT, LIST_LIMIT } from './session-tools/limits'
+import { toolStatus } from './session-tools/status'
+import type { ToolChoices, ToolMode, ToolSession } from './session-tools/types'
 
 const HISTORY_DEFAULT = 5
 const HISTORY_TURN_BYTES = 24 * 1024

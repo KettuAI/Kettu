@@ -332,7 +332,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
 
   async function setup(
     initialWindow: FakeBrowserWindow | null = null,
-    options?: { idleReleaseMs?: number },
+    options?: { idleReleaseMs?: number; linkControl?: boolean },
   ) {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-views-reattach-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
@@ -347,6 +347,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
     const originAnswers: { id: number; sessionId: string; decision: BrowserOriginAnswer }[] = []
 
+    const toolsRef: { current: InstanceType<typeof BrowserTools> | null } = { current: null }
     const views = new BrowserViews({
       window: () => activeWindow as unknown as BrowserWindow | null,
       ensureWindow: () => {
@@ -366,7 +367,9 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       dialogOpened: (tabId, type, accepted) => {
         dialogsOpened.push({ tabId, type, accepted })
       },
-      control: () => currentControl,
+      control: (sessionId) =>
+        options?.linkControl ? toolsRef.current!.control(sessionId) : currentControl,
+      created: (tabId, contents) => toolsRef.current!.watch(tabId, contents),
       isInjecting: (tabId) => injectingTabs.has(tabId),
       send: (state) => {
         states.push(state)
@@ -412,10 +415,13 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const tools = new BrowserTools({
       views,
       external,
-      controlChanged: () => {},
+      controlChanged: (sessionId) => {
+        if (options?.linkControl) views.controlChanged(sessionId)
+      },
       opened: () => {},
       log: () => {},
     })
+    toolsRef.current = tools
 
     cleanups.push(() => {
       external.disconnect()
@@ -2290,5 +2296,197 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(after.tabs.map((tab) => tab.url)).toEqual(
       Array.from({ length: MAX_SESSION_TABS }, (_, i) => `https://user.example.com/${i}`),
     )
+  })
+
+  /** A page with one button at (630, 415) that zooms by a pinch as Chromium does. */
+  function pinchPage(contents: FakeWebContents) {
+    const page = {
+      scale: 1,
+      max: 1,
+      offset: { x: 0, y: 0 },
+      /** Where each mouse event landed in the page's own pixels. */
+      landed: [] as { type: unknown; x: number; y: number }[],
+      onMouse: null as ((type: unknown) => void) | null,
+      pinch(scale: number) {
+        contents.emit('input-event', {}, { type: 'gesturePinchUpdate' })
+        page.zoom(Math.min(page.max, Math.max(1, scale)))
+      },
+      zoom(scale: number) {
+        page.scale = scale
+        page.offset = scale === 1 ? { x: 0, y: 0 } : { x: 250, y: 150 }
+      },
+    }
+    contents.setVisualZoomLevelLimits = vi.fn(async (...[, max]: number[]) => {
+      await Promise.resolve()
+      page.max = max!
+      if (page.scale > page.max) page.zoom(page.max)
+    }) as unknown as typeof contents.setVisualZoomLevelLimits
+    contents.debugger.sendCommandHandler = async (method, params = {}) => {
+      switch (method) {
+        case 'Accessibility.getFullAXTree':
+          return {
+            nodes: [
+              { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2'] },
+              {
+                nodeId: '2',
+                parentId: '1',
+                role: { value: 'button' },
+                name: { value: 'Save' },
+                backendDOMNodeId: 7,
+              },
+            ],
+          }
+        case 'DOM.resolveNode':
+          return { object: { objectId: 'button' } }
+        case 'Runtime.callFunctionOn':
+          return { result: { value: { x: 630, y: 415, covered: null, inside: true } } }
+        case 'Page.getLayoutMetrics':
+          return {
+            cssVisualViewport: {
+              clientWidth: 1280 / page.scale,
+              clientHeight: 800 / page.scale,
+            },
+          }
+        case 'Page.captureScreenshot':
+          return { data: `${1280 / page.scale}x${800 / page.scale}@${page.offset.x}` }
+        case 'Emulation.resetPageScaleFactor':
+          page.zoom(1)
+          return {}
+        case 'Input.dispatchMouseEvent':
+          page.landed.push({
+            type: params.type,
+            x: Number(params.x) / page.scale + page.offset.x,
+            y: Number(params.y) / page.scale + page.offset.y,
+          })
+          page.onMouse?.(params.type)
+          return {}
+        default:
+          return {}
+      }
+    }
+    return page
+  }
+
+  const commit = (contents: FakeWebContents, url: string) => {
+    contents.url = url
+    contents.emit('did-navigate', {}, url, 200)
+    contents.emit('dom-ready')
+    contents.emit('did-stop-loading')
+  }
+
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it('brings a pinched page back to 1 for the agent, so its points and screenshots hold (#8570)', async () => {
+    const { views, tools } = await setup(new FakeBrowserWindow(), { linkControl: true })
+    const sessionId = 'sess-pinch-agent-8570'
+    const url = 'http://127.0.0.1:3000/'
+    views.show(sessionId)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1280, height: 800, radius: 0 })
+    const tabId = views.agentNewTab(sessionId)!
+    views.navigate(sessionId, url)
+    const contents = createdViews[0]!.webContents
+    const page = pinchPage(contents)
+    commit(contents, url)
+    await settled()
+
+    let callId = 1
+    const call = async (tool: string, args: Record<string, unknown> = {}) => {
+      const answer = await tools.call(callId++, sessionId, tool, args)
+      if ('error' in answer) throw new Error(JSON.stringify(answer.error))
+      return answer.result
+    }
+    const at1 = {
+      image: (await call('browser_take_screenshot')).image,
+      snapshot: (await call('browser_snapshot')).value.snapshot,
+    }
+    expect(at1.image).toBe('1280x800@0')
+    const ref = /\[?(e\d+)\]?/.exec(String(at1.snapshot))![1]!
+
+    // Between two turns the page is the user's.
+    tools.turnEnded(sessionId)
+    await settled()
+    page.pinch(2)
+    expect(page.scale).toBe(2)
+
+    expect((await call('browser_take_screenshot')).image).toBe(at1.image)
+    expect((await call('browser_snapshot')).value.snapshot).toBe(at1.snapshot)
+    tools.turnEnded(sessionId)
+    await settled()
+    page.pinch(2)
+    expect(page.scale).toBe(2)
+
+    // A pinch during the click changes nothing, nor does one while the user takes over in it.
+    let moves = 0
+    page.onMouse = (type) => {
+      if (type !== 'mouseMoved' || moves++ > 0) return
+      page.pinch(2)
+      expect(page.scale).toBe(1)
+      expect(tools.takeOver(sessionId, tabId)).toBe(true)
+      setTimeout(() => {
+        page.pinch(2)
+        expect(page.scale).toBe(2)
+        tools.handBack(sessionId, tabId)
+      }, 5)
+    }
+    await call('browser_click', { ref })
+    expect(moves).toBe(1)
+    expect(page.landed).toEqual([
+      { type: 'mouseMoved', x: 630, y: 415 },
+      { type: 'mousePressed', x: 630, y: 415 },
+      { type: 'mouseReleased', x: 630, y: 415 },
+    ])
+
+    // A phone's page takes no limits, so it is brought back by its own scale.
+    page.onMouse = null
+    await call('browser_resize', { size: 'phone' })
+    page.landed.length = 0
+    page.max = 5
+    page.pinch(2)
+    expect(page.scale).toBe(2)
+    await call('browser_click', {
+      ref: /\[?(e\d+)\]?/.exec(String((await call('browser_snapshot')).value.snapshot))![1]!,
+    })
+    expect(page.scale).toBe(1)
+    expect(page.landed.every(({ x, y }) => x > 0 && x <= 630 && y > 0 && y <= 415)).toBe(true)
+  }, 20_000)
+
+  it('zooms each tab by a pinch of its own, up to 3, until a double tap or a new page (#8570)', async () => {
+    const { views } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-pinch-user-8570'
+    views.show(sessionId)
+    views.newTab(sessionId, 'http://127.0.0.1:3000/a')
+    views.newTab(sessionId, 'http://127.0.0.1:3000/b')
+    const [a, b] = createdViews.map((view) => view.webContents)
+    const pages = [pinchPage(a!), pinchPage(b!)] as const
+    commit(a!, 'http://127.0.0.1:3000/a')
+    commit(b!, 'http://127.0.0.1:3000/b')
+    await settled()
+
+    pages[0].pinch(9)
+    expect(pages.map((page) => page.scale)).toEqual([3, 1])
+
+    a!.emit('input-event', {}, { type: 'gestureDoubleTap' })
+    await settled()
+    expect(pages[0].scale).toBe(1)
+    await vi.waitFor(() => expect(pages[0].max).toBe(3))
+
+    pages[0].pinch(2)
+    a!.emit('did-navigate', {}, 'http://127.0.0.1:3000/c', 200)
+    await settled()
+    expect(pages[0].scale).toBe(1)
+    // Going back or reloading, Chromium restores the zoom the page had, here before the end of its
+    // load; one restored just after it finds the limit still at 1.
+    a!.emit('dom-ready')
+    await settled()
+    pages[0].zoom(2)
+    a!.emit('did-stop-loading')
+    await settled()
+    expect(pages[0].scale).toBe(1)
+    expect(pages[0].max).toBe(1)
+    await vi.waitFor(() => expect(pages[0].max).toBe(3))
+    expect(pages.map((page) => [page.scale, page.max])).toEqual([
+      [1, 3],
+      [1, 3],
+    ])
   })
 })

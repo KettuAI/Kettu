@@ -12,8 +12,10 @@ import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import type { SessionDispatcher } from '../session-dispatcher'
-import { SessionTools, type SessionToolsDeps } from '../session-tools'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionTools } from '../session-tools'
+import type { SessionToolsDeps } from '../session-tools/types'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 const CLAUDE_MODES: ConfigOption = {

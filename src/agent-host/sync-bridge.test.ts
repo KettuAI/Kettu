@@ -26,7 +26,8 @@ import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import { BotManager, type BotSessionBridge } from './bots/manager'
+import { BotManager } from './bots/manager'
+import type { BotSessionBridge } from './bots/manager-deps'
 import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from './marketplace/skills'
 import { MemoryService } from './memory/service'
@@ -1999,6 +2000,7 @@ describe('AgentHostSyncBridge', () => {
     } finally {
       devA.projects.dispose()
       devB.projects.dispose()
+      await Promise.all([devA.file.flush(), devB.file.flush()])
     }
   }, 15_000)
 

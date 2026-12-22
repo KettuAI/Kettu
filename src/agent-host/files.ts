@@ -50,6 +50,7 @@ import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
 import { canonicalizePath, isAbsolutePath, pathKey } from './paths'
+import { decodeText, type EncodingChoice } from './text-encoding/decode'
 
 export interface FilesLimits {
   list: number
@@ -394,6 +395,9 @@ const versionOf = (bytes: Uint8Array): string => createHash('sha256').update(byt
 // Prefix distinguishes stat+sample tokens for >limit files from raw SHA-256 content hashes.
 const OVERSIZE_VERSION_PREFIX = 'stat:'
 const OVERSIZE_SAMPLE_BYTES = 8 * 1024
+
+/** The encoding the user chose for a file, by its absolute path. */
+export type EncodingChoiceOf = (file: string) => Promise<EncodingChoice>
 
 /** `FileContent` with a version token on `binary` and `too-large` results for conflict checks. */
 export type VersionedFileContent =
@@ -1461,7 +1465,9 @@ export class FilesService {
    * A file's text, or its grant when it is media or a document, or why there is none.
    * `relativePath` uses `/` between segments. A file named as media is one only if its first
    * bytes say so; `asText` reads
-   * it as any other file. A paired `device` gets media described instead of granted.
+   * it as any other file. A paired `device` gets media described instead of granted. With
+   * `choiceOf` the text is for showing: in the encoding chosen or recognized. Without it, as for
+   * agents, it is always read as UTF-8.
    */
   read(root: string, relativePath: string, asText?: boolean): Promise<VersionedFileContent>
   read(
@@ -1469,12 +1475,14 @@ export class FilesService {
     relativePath: string,
     asText: boolean | undefined,
     device: boolean,
+    choiceOf?: EncodingChoiceOf,
   ): Promise<VersionedFileContent | DeviceFileContent>
   async read(
     root: string,
     relativePath: string,
     asText = false,
     device = false,
+    choiceOf?: EncodingChoiceOf,
   ): Promise<VersionedFileContent | DeviceFileContent> {
     const relative = this.normalize(relativePath)
     const real = await this.resolveInside(root, relative)
@@ -1486,7 +1494,7 @@ export class FilesService {
       const grant = await this.deps.media(real, info)
       if (grant) return { kind: 'media', path: relative, grant }
     }
-    return this.content(real, relative)
+    return this.content(real, relative, await choiceOf?.(this.paths.join(root, relative)))
   }
 
   /**
@@ -1502,7 +1510,11 @@ export class FilesService {
     return fileReadLimit(shown, this.limits.read, this.limits.htmlRead)
   }
 
-  private async content(real: string, shown: string): Promise<VersionedFileContent> {
+  private async content(
+    real: string,
+    shown: string,
+    choice?: EncodingChoice,
+  ): Promise<VersionedFileContent> {
     const limit = this.readLimit(shown)
     let handle: FileHandle
     try {
@@ -1536,6 +1548,19 @@ export class FilesService {
         }
         const rest = await readBytesAt(handle, bytes.byteLength, grownSize - bytes.byteLength)
         bytes = Buffer.concat([bytes, rest])
+      }
+      if (choice) {
+        const read = decodeText(bytes, choice)
+        const file = { path: shown, size: bytes.byteLength, version: versionOf(bytes) }
+        if (!read) return { kind: 'binary', ...file, encoding: { used: null, chosen: choice.file } }
+        return {
+          kind: 'text',
+          ...file,
+          text: read.text,
+          // Saving writes UTF-8, which would convert a file shown in any other encoding.
+          editable: read.encoding === 'utf-8' && read.exact,
+          encoding: { used: read.encoding, chosen: read.chosen },
+        }
       }
       if (isBinary(bytes)) {
         return { kind: 'binary', path: shown, size: bytes.byteLength, version: versionOf(bytes) }

@@ -501,6 +501,18 @@
     "btw": "Side chat: ask without interrupting the turn or adding to the conversation",
     "sideNoAttachments": "A side question takes no attachments"
   },
+  "areaCapture": {
+    "attached": "Screenshot attached to the composer",
+    "attach": "Attach",
+    "discard": "Discard",
+    "kept": "Kept here until you attach or discard it.",
+    "noComposer": "No composer is open for the screenshot",
+    "unavailable": "The composer can’t take attachments right now",
+    "failed": "Could not take the screenshot",
+    "permissionTitle": "Allow Screen Recording",
+    "permissionBody": "In Privacy & Security › Screen & System Audio Recording, turn on Kettu and reopen it.",
+    "openSettings": "Open Settings"
+  },
   "history": {
     "label": "History"
   },
@@ -877,6 +889,8 @@
     "balanceShort": "Balance {{amount}}",
     "keyQuotaShort": "Key quota {{amount}}",
     "balanceUnlimited": "No key limit",
+    "balanceReadAt": "{{ago}}",
+    "balanceStale": "{{ago}}, refresh failed",
     "authErrorShort": "Invalid key",
     "authErrorCaption": "{{name}}’s API key was rejected. Update the key in Model providers.",
     "downCaptionLocal": "{{name}} is not running on {{host}}. Start it first, or pick another model.",

@@ -1,0 +1,1122 @@
+import {
+  none,
+  fields,
+  absolutePath,
+  PATH_CHARS,
+  relativePath,
+  optionalString,
+  ID_CHARS,
+  flag,
+  string,
+  sessionId,
+  count,
+  URL_CHARS,
+  optionalFlag,
+  bytes,
+  TEXT_CHARS,
+  hostFsPath,
+  relativePaths,
+  relativeFolder,
+  hostFsPaths,
+} from '../fields'
+import { invalidParams } from '../../errors'
+import { PROJECT_NAME_MAX, MAX_PROJECT_FOLDERS } from '../../projects'
+import { t } from '../../i18n'
+import { isAbsolutePath } from '../../paths'
+import { type ProjectIcon, validateProjectIcon } from '@shared/project-icon'
+import { MAX_IGNORED_REPOSITORIES, normalizeRepositoryPath } from '../../project-repositories'
+import { type ProjectScript, validateProjectScripts } from '@shared/project-scripts'
+import {
+  isValidProjectGroupId,
+  validateProjectGroupName,
+  MAX_PROJECT_GROUP_NAME,
+  MAX_PROJECT_GROUPS,
+} from '@shared/project-groups'
+import { type ProjectFolderLink, fileReadLimit, FILE_READ_LIMIT } from '@shared/files'
+import {
+  MAX_PINNED_PROJECT_ORDER,
+  PINNED_NO_PROJECT_KEY,
+  type PinnedSessionSortMode,
+  isPinnedSessionSortMode,
+  isSessionSortMode,
+  MAX_SESSION_ORDER,
+} from '@shared/agent-host'
+import {
+  worktreeSettings,
+  worktreeSettingsChanges,
+  inspection,
+  baseRef,
+  optionalTagNames,
+  refName,
+  objectId,
+  fullObjectId,
+  mergeMethod,
+  mergeUrl,
+  gitPaths,
+  gitPath,
+  gitChangeEntries,
+  optionalStashOid,
+  stashRef,
+  WATCHED_REFERENCES,
+} from '../git'
+import { isTextEncoding } from '@shared/text-encoding'
+import { isCompletablePath } from '../../path-completion'
+import {
+  FOLDER_NAME_MAX_CHARS,
+  validateFolderName,
+  folderNameErrorMessage,
+} from '@shared/folder-name'
+import {
+  isRepositoryName,
+  GIT_GRAPH_MAX_LIMIT,
+  GIT_GRAPH_MAX_SKIP,
+  MAX_STASH_MESSAGE_LENGTH,
+  GITHUB_PULL_REQUEST_URL,
+  githubReferenceOf,
+  GITHUB_LOGIN,
+} from '@shared/git'
+import { ATTACHMENT_BYTES } from '@shared/attachments'
+import { thumbnail } from '../sessions'
+import type { ValidatorsOf } from './types'
+import { requestShapes } from './shapes'
+import type { Platform } from '@shared/platform'
+
+// Attachments the drafts name, checked once at launch.
+const HELD_ATTACHMENTS = 100_000
+
+/** Checks the parameters of the `projects.*`, `paths.*`, `worktrees.*`, `links.*`, `git.*`, `media.*`, `attachments.*`, `files.*`, `fs.*`, `projectConfig.*`, `fileAccess.*` methods. */
+export function projectsValidators(
+  platform: Platform,
+): ValidatorsOf<
+  | 'projects'
+  | 'paths'
+  | 'worktrees'
+  | 'links'
+  | 'git'
+  | 'media'
+  | 'attachments'
+  | 'files'
+  | 'fs'
+  | 'projectConfig'
+  | 'fileAccess'
+> {
+  const { project, watching, folder, session, mediaFile } = requestShapes(platform)
+  return {
+    'projects.list': none,
+    'projects.add': folder,
+    'projects.update': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      let name: string | null | undefined
+      if (o.name !== undefined) {
+        if (o.name === null) {
+          name = null
+        } else if (typeof o.name === 'string') {
+          if (o.name.includes('\0')) throw invalidParams('name contains a NUL character')
+          if (o.name.trim().length > PROJECT_NAME_MAX) {
+            throw invalidParams(t('project.nameTooLong', { max: PROJECT_NAME_MAX }))
+          }
+          name = o.name
+        } else {
+          throw invalidParams('name must be a string or null')
+        }
+      }
+      let folders: string[] | undefined
+      if (o.folders !== undefined) {
+        if (!Array.isArray(o.folders)) throw invalidParams('folders must be a list')
+        if (o.folders.length === 0) throw invalidParams(t('project.atLeastOneFolder'))
+        if (o.folders.length > MAX_PROJECT_FOLDERS) {
+          throw invalidParams(`folders holds more than ${MAX_PROJECT_FOLDERS}`)
+        }
+        folders = o.folders.map((item, index) => {
+          if (typeof item !== 'string' || item.length === 0) {
+            throw invalidParams(`folders[${index}] must be a non-empty string`)
+          }
+          if (item.length > PATH_CHARS) {
+            throw invalidParams(
+              t('validate.tooLong', { key: `folders[${index}]`, max: PATH_CHARS }),
+            )
+          }
+          if (item.includes('\0')) throw invalidParams(`folders[${index}] contains a NUL character`)
+          if (!isAbsolutePath(item, platform)) {
+            throw invalidParams(`folders[${index}] must be an absolute path`)
+          }
+          return item
+        })
+      }
+      let icon: ProjectIcon | null | undefined
+      if (o.icon !== undefined) {
+        if (o.icon === null) {
+          icon = null
+        } else {
+          const checked = validateProjectIcon(o.icon)
+          if (!checked.ok) throw invalidParams(checked.reason)
+          icon = checked.icon
+        }
+      }
+      let ignoreRepositories: string[] | undefined
+      if (o.ignoreRepositories !== undefined) {
+        if (!Array.isArray(o.ignoreRepositories)) {
+          throw invalidParams('ignoreRepositories must be a list')
+        }
+        if (o.ignoreRepositories.length > MAX_IGNORED_REPOSITORIES) {
+          throw invalidParams(`ignoreRepositories holds more than ${MAX_IGNORED_REPOSITORIES}`)
+        }
+        ignoreRepositories = o.ignoreRepositories.map((item, index) => {
+          if (typeof item !== 'string' || item.length === 0) {
+            throw invalidParams(`ignoreRepositories[${index}] must be a non-empty string`)
+          }
+          if (item.length > PATH_CHARS) {
+            throw invalidParams(
+              t('validate.tooLong', { key: `ignoreRepositories[${index}]`, max: PATH_CHARS }),
+            )
+          }
+          const normalized = normalizeRepositoryPath(item)
+          if (normalized === null) {
+            throw invalidParams(
+              `ignoreRepositories[${index}] must be a relative path inside the project`,
+            )
+          }
+          return normalized
+        })
+      }
+      let scripts: ProjectScript[] | undefined
+      if (o.scripts !== undefined) {
+        const checked = validateProjectScripts(o.scripts)
+        if (!checked.ok) throw invalidParams(checked.reason)
+        scripts = checked.scripts
+      }
+      let groupId: string | null | undefined
+      if (o.groupId !== undefined) {
+        if (o.groupId === null) {
+          groupId = null
+        } else if (isValidProjectGroupId(o.groupId)) {
+          groupId = o.groupId
+        } else {
+          throw invalidParams('groupId must be a valid project group id or null')
+        }
+      }
+      let folderLink: ProjectFolderLink | undefined
+      if (o.folderLink !== undefined) {
+        const link = fields(o.folderLink)
+        folderLink = {
+          projectPath: absolutePath(link, 'projectPath', platform),
+          path: relativePath(link, 'path', platform),
+          target: absolutePath(link, 'target', platform),
+        }
+      }
+      return {
+        path,
+        ...(name !== undefined ? { name } : {}),
+        ...(folders !== undefined ? { folders } : {}),
+        ...(icon !== undefined ? { icon } : {}),
+        ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
+        ...(scripts !== undefined ? { scripts } : {}),
+        ...(groupId !== undefined ? { groupId } : {}),
+        ...(folderLink !== undefined ? { folderLink } : {}),
+      }
+    },
+    'projects.rescan': folder,
+    'projects.detectIcons': folder,
+    'projects.deepScan': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      const scanId = optionalString(o, 'scanId', ID_CHARS)
+      return {
+        path,
+        ...(scanId !== undefined ? { scanId } : {}),
+      }
+    },
+    'projects.cancelDeepScan': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      const scanId = optionalString(o, 'scanId', ID_CHARS)
+      return {
+        path,
+        ...(scanId !== undefined ? { scanId } : {}),
+      }
+    },
+    'projects.addRepository': (params) => {
+      const o = fields(params)
+      return {
+        path: absolutePath(o, 'path', platform),
+        repositoryPath: absolutePath(o, 'repositoryPath', platform),
+      }
+    },
+    'projects.remove': folder,
+    'projects.archive': folder,
+    'projects.unarchive': folder,
+    'projects.touch': folder,
+    'projects.pin': (params) => {
+      const o = fields(params)
+      return {
+        path: o.path === null ? null : absolutePath(o, 'path', platform),
+        pinned: flag(o, 'pinned'),
+      }
+    },
+    'projects.move': (params) => {
+      const o = fields(params)
+      let groupId: string | null | undefined
+      if (o.groupId !== undefined) {
+        if (o.groupId === null) {
+          groupId = null
+        } else if (isValidProjectGroupId(o.groupId)) {
+          groupId = o.groupId
+        } else {
+          throw invalidParams('groupId must be a valid project group id or null')
+        }
+      }
+      return {
+        path: absolutePath(o, 'path', platform),
+        before: o.before === null ? null : absolutePath(o, 'before', platform),
+        ...(groupId !== undefined ? { groupId } : {}),
+      }
+    },
+    'projects.groups': none,
+    'projects.createGroup': (params) => {
+      const o = fields(params)
+      const checked = validateProjectGroupName(o.name)
+      if (!checked.ok) {
+        if (checked.reason === 'too_long') {
+          throw invalidParams(t('project.groupNameTooLong', { max: MAX_PROJECT_GROUP_NAME }))
+        }
+        throw invalidParams(t('project.groupNameEmpty'))
+      }
+      return { name: checked.name }
+    },
+    'projects.renameGroup': (params) => {
+      const o = fields(params)
+      if (!isValidProjectGroupId(o.id)) {
+        throw invalidParams('id must be a valid project group id')
+      }
+      const checked = validateProjectGroupName(o.name)
+      if (!checked.ok) {
+        if (checked.reason === 'too_long') {
+          throw invalidParams(t('project.groupNameTooLong', { max: MAX_PROJECT_GROUP_NAME }))
+        }
+        throw invalidParams(t('project.groupNameEmpty'))
+      }
+      return { id: o.id, name: checked.name }
+    },
+    'projects.deleteGroup': (params) => {
+      const o = fields(params)
+      if (!isValidProjectGroupId(o.id)) {
+        throw invalidParams('id must be a valid project group id')
+      }
+      return { id: o.id }
+    },
+    'projects.reorderGroups': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.ids) || o.ids.length > MAX_PROJECT_GROUPS) {
+        throw invalidParams(`ids must be an array of at most ${MAX_PROJECT_GROUPS} group ids`)
+      }
+      const seen = new Set<string>()
+      const ids: string[] = []
+      for (const entry of o.ids) {
+        if (!isValidProjectGroupId(entry)) {
+          throw invalidParams('each ids entry must be a valid project group id')
+        }
+        if (!seen.has(entry)) {
+          seen.add(entry)
+          ids.push(entry)
+        }
+      }
+      return { ids }
+    },
+    'projects.setPinnedOrder': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.order) || o.order.length > MAX_PINNED_PROJECT_ORDER) {
+        throw invalidParams(`order must be an array of at most ${MAX_PINNED_PROJECT_ORDER} entries`)
+      }
+      const seen = new Set<string>()
+      const order: string[] = []
+      for (const entry of o.order) {
+        if (
+          typeof entry !== 'string' ||
+          entry.length === 0 ||
+          entry.length > PATH_CHARS ||
+          entry.includes('\0')
+        ) {
+          throw invalidParams('each order entry must be a valid pinned project key')
+        }
+        const valid =
+          entry === PINNED_NO_PROJECT_KEY ||
+          /^no-project:[0-9a-f]{32}$/.test(entry) ||
+          /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(entry) ||
+          isAbsolutePath(entry, platform)
+        if (!valid) {
+          throw invalidParams('each order entry must be an absolute path or pinned folder key')
+        }
+        if (!seen.has(entry)) {
+          seen.add(entry)
+          order.push(entry)
+        }
+      }
+      return { order }
+    },
+    'projects.setSessionSort': (params) => {
+      const o = fields(params)
+      const pinned = o.pinned === undefined ? undefined : flag(o, 'pinned')
+      const rawSort = o.sort
+      let sort: PinnedSessionSortMode
+      let path: string | null | undefined
+      if (pinned === true) {
+        if (o.path !== undefined) throw invalidParams('path must be omitted when pinned is true')
+        if (!isPinnedSessionSortMode(rawSort)) {
+          throw invalidParams('sort must be one of pin, activity, created, name, custom')
+        }
+        sort = rawSort
+      } else {
+        if (!isSessionSortMode(rawSort)) {
+          throw invalidParams('sort must be one of activity, created, name, custom')
+        }
+        sort = rawSort
+        path = o.path === null ? null : absolutePath(o, 'path', platform)
+      }
+      let order: string[] | undefined
+      if (o.order !== undefined) {
+        if (!Array.isArray(o.order) || o.order.length > MAX_SESSION_ORDER) {
+          throw invalidParams(`order must be an array of at most ${MAX_SESSION_ORDER} ids`)
+        }
+        const seen = new Set<string>()
+        order = []
+        for (const entry of o.order) {
+          if (typeof entry !== 'string' || entry.length === 0 || entry.length > 200) {
+            throw invalidParams('each order entry must be a non-empty string up to 200 chars')
+          }
+          if (!seen.has(entry)) {
+            seen.add(entry)
+            order.push(entry)
+          }
+        }
+      }
+      return {
+        ...(path !== undefined ? { path } : {}),
+        ...(pinned !== undefined ? { pinned } : {}),
+        sort,
+        ...(order !== undefined ? { order } : {}),
+      }
+    },
+    'projects.noProject': none,
+    'projects.worktreeSettings': folder,
+    'projects.setWorktreeSettings': (params) => {
+      const o = fields(params)
+      return {
+        path: absolutePath(o, 'path', platform),
+        settings: worktreeSettings(o.settings, platform),
+      }
+    },
+    'projects.updateWorktreeSettings': (params) => {
+      const o = fields(params)
+      return {
+        path: absolutePath(o, 'path', platform),
+        changes: worktreeSettingsChanges(o.changes, platform),
+      }
+    },
+    'projects.mcp': folder,
+    'paths.complete': (params) => {
+      const value = string(fields(params), 'path', PATH_CHARS)
+      if (value.includes('\0')) throw invalidParams('path contains a NUL character')
+      if (!isCompletablePath(value, platform)) {
+        throw invalidParams('path must be an absolute path or start with ~')
+      }
+      return { path: value }
+    },
+    'paths.drives': none,
+    'paths.places': none,
+    'paths.mkdir': (params) => {
+      const o = fields(params)
+      const parent = string(o, 'parent', PATH_CHARS)
+      if (parent.includes('\0')) throw invalidParams('parent contains a NUL character')
+      if (!isCompletablePath(parent, platform)) {
+        throw invalidParams('parent must be an absolute path or start with ~')
+      }
+      const name = string(o, 'name', FOLDER_NAME_MAX_CHARS)
+      const problem = validateFolderName(name, platform)
+      if (problem !== null) throw invalidParams(folderNameErrorMessage(problem))
+      return { parent, name }
+    },
+    'worktrees.inspect': session,
+    'worktrees.remove': (params) => {
+      const o = fields(params)
+      if (o.branch !== 'keep' && o.branch !== 'delete') {
+        throw invalidParams('branch must be "keep" or "delete"')
+      }
+      return {
+        sessionId: sessionId(o),
+        branch: o.branch,
+        expected: inspection(o.expected, platform),
+      }
+    },
+    'worktrees.retrySetup': session,
+    'worktrees.skipSetup': session,
+    'worktrees.setupLog': (params) => {
+      const o = fields(params)
+      return {
+        sessionId: sessionId(o),
+        ...(o.from === undefined ? {} : { from: count(o, 'from') }),
+      }
+    },
+    'worktrees.addRepository': (params) => {
+      const o = fields(params)
+      const base = o.base === undefined ? undefined : baseRef(o, 'base')
+      return {
+        sessionId: sessionId(o),
+        repositoryPath: absolutePath(o, 'repositoryPath', platform),
+        ...(base === undefined ? {} : { base }),
+      }
+    },
+    'links.preview': (params) => ({
+      url: string(fields(params), 'url', URL_CHARS),
+    }),
+    'git.status': watching,
+    'git.repositories': project,
+    'git.unwatch': watching,
+    'git.fetch': project,
+    'git.pull': project,
+    'git.push': (params) => {
+      const o = fields(params)
+      const tags = optionalTagNames(o, 'tags')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        remote: refName(o, 'remote'),
+        branch: refName(o, 'branch'),
+        ...(tags === undefined ? {} : { tags }),
+      }
+    },
+    'git.pushTags': (params) => {
+      const o = fields(params)
+      const branch = o.branch === undefined ? undefined : refName(o, 'branch')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        remote: refName(o, 'remote'),
+        ...(branch === undefined ? {} : { branch }),
+      }
+    },
+    'git.publish': (params) => {
+      const o = fields(params)
+      const name = string(o, 'name', 100)
+      if (!isRepositoryName(name)) {
+        throw invalidParams('name is not a repository name')
+      }
+      if (o.visibility !== 'private' && o.visibility !== 'public') {
+        throw invalidParams('visibility must be private or public')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        name,
+        visibility: o.visibility,
+      }
+    },
+    'git.createPullRequest': (params) => {
+      const o = fields(params)
+      const title = string(o, 'title', 256)
+      if (title.trim() === '') throw invalidParams('title must not be blank')
+      const body = o.body === '' ? '' : string(o, 'body', 65_536)
+      const base = refName(o, 'base')
+      if (typeof o.draft !== 'boolean') throw invalidParams('draft must be a boolean')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        title,
+        body,
+        base,
+        draft: o.draft,
+      }
+    },
+    'git.mergeOptions': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.mergePullRequest': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        headOid: fullObjectId(o, 'headOid'),
+        base: refName(o, 'base'),
+        method: mergeMethod(o, 'method'),
+      }
+    },
+    'git.commit': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), oid: objectId(o, 'oid') }
+    },
+    'git.changes': project,
+    'git.commitMessage': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), paths: gitPaths(o, 'paths') }
+    },
+    'git.pullRequestDraft': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), base: refName(o, 'base') }
+    },
+    'git.incoming': (params) => {
+      const o = fields(params)
+      if (o.from !== 'upstream' && o.from !== 'base')
+        throw invalidParams('from must be upstream or base')
+      return { projectPath: absolutePath(o, 'projectPath', platform), from: o.from }
+    },
+    'git.fileDiff': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
+        ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
+      }
+    },
+    'git.branches': project,
+    'git.graph': (params) => {
+      const o = fields(params)
+      const projectPath = absolutePath(o, 'projectPath', platform)
+      let limit: number | undefined
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isSafeInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > GIT_GRAPH_MAX_LIMIT
+        ) {
+          throw invalidParams(`limit must be an integer between 1 and ${GIT_GRAPH_MAX_LIMIT}`)
+        }
+        limit = o.limit
+      }
+      let skip: number | undefined
+      if (o.skip !== undefined) {
+        if (
+          typeof o.skip !== 'number' ||
+          !Number.isSafeInteger(o.skip) ||
+          o.skip < 0 ||
+          o.skip > GIT_GRAPH_MAX_SKIP
+        ) {
+          throw invalidParams(`skip must be an integer between 0 and ${GIT_GRAPH_MAX_SKIP}`)
+        }
+        skip = o.skip
+      }
+      return {
+        projectPath,
+        ...(limit === undefined ? {} : { limit }),
+        ...(skip === undefined ? {} : { skip }),
+      }
+    },
+    'git.switchBranch': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        branch: refName(o, 'branch'),
+        create: flag(o, 'create'),
+      }
+    },
+    'git.publishBranch': (params) => {
+      const o = fields(params)
+      const tags = optionalTagNames(o, 'tags')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        remote: refName(o, 'remote'),
+        ...(tags === undefined ? {} : { tags }),
+      }
+    },
+    'git.commitChanges': (params) => {
+      const o = fields(params)
+      const message = string(o, 'message', 65_536)
+      if (message.trim() === '') throw invalidParams('message must not be blank')
+      if (message.includes('\0')) throw invalidParams('message contains a NUL character')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        message,
+        paths: gitPaths(o, 'paths'),
+      }
+    },
+    'git.discardChanges': (params) => {
+      const o = fields(params)
+      const projectPath = absolutePath(o, 'projectPath', platform)
+      const entries = o.entries !== undefined ? gitChangeEntries(o, 'entries') : undefined
+      if (entries !== undefined) {
+        const paths = o.paths !== undefined ? gitPaths(o, 'paths') : undefined
+        if (paths !== undefined) {
+          const entryPaths = new Set(entries.map((entry) => entry.path))
+          if (paths.length !== entryPaths.size || paths.some((p) => !entryPaths.has(p))) {
+            throw invalidParams('paths must match the unique paths in entries')
+          }
+        }
+        return {
+          projectPath,
+          ...(paths !== undefined ? { paths } : {}),
+          entries,
+        }
+      }
+      return { projectPath, paths: gitPaths(o, 'paths') }
+    },
+    'git.stashes': project,
+    'git.stashPush': (params) => {
+      const o = fields(params)
+      let message: string | undefined
+      if (o.message !== undefined) {
+        const raw = o.message === '' ? '' : string(o, 'message', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('message must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') message = trimmed
+      }
+      const includeUntracked = optionalFlag(o, 'includeUntracked')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(message === undefined ? {} : { message }),
+        ...(includeUntracked === undefined ? {} : { includeUntracked }),
+      }
+    },
+    'git.stashApply': (params) => {
+      const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
+      }
+    },
+    'git.stashPop': (params) => {
+      const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
+      }
+    },
+    'git.stashDrop': (params) => {
+      const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
+      }
+    },
+    'git.pullRequest': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (!GITHUB_PULL_REQUEST_URL.test(url))
+        throw invalidParams('url is not a GitHub pull request')
+      if (o.fresh !== undefined && typeof o.fresh !== 'boolean') {
+        throw invalidParams('fresh must be a boolean')
+      }
+      return o.fresh === undefined ? { url } : { url, fresh: o.fresh }
+    },
+    'git.issue': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (githubReferenceOf(url)?.kind !== 'issue') throw invalidParams('url is not a GitHub issue')
+      if (o.fresh !== undefined && typeof o.fresh !== 'boolean') {
+        throw invalidParams('fresh must be a boolean')
+      }
+      return o.fresh === undefined ? { url } : { url, fresh: o.fresh }
+    },
+    'git.stack': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (githubReferenceOf(url)?.kind !== 'stack') {
+        throw invalidParams('url is not a GitHub pull request stack')
+      }
+      if (o.fresh !== undefined && typeof o.fresh !== 'boolean') {
+        throw invalidParams('fresh must be a boolean')
+      }
+      return o.fresh === undefined ? { url } : { url, fresh: o.fresh }
+    },
+    'git.searchReferences': (params) => {
+      const o = fields(params)
+      const owner = string(o, 'owner', 128)
+      if (!GITHUB_LOGIN.test(owner)) throw invalidParams('owner is not a GitHub login')
+      const repo = string(o, 'repo', 128)
+      if (!isRepositoryName(repo)) throw invalidParams('repo is not a GitHub repository name')
+      const query = o.query
+      if (typeof query !== 'string') throw invalidParams('query must be a string')
+      if (query.length > 120) throw invalidParams(t('validate.tooLong', { key: 'query', max: 120 }))
+      if (query.includes('\0')) throw invalidParams('query contains a NUL character')
+      return { owner, repo, query }
+    },
+    'git.watchReferences': (params) => {
+      const o = fields(params)
+      const parseUrlList = (raw: unknown, fieldName: string): string[] => {
+        if (!Array.isArray(raw) || raw.length > WATCHED_REFERENCES) {
+          throw invalidParams(
+            `${fieldName} must be an array of at most ${WATCHED_REFERENCES} addresses`,
+          )
+        }
+        return raw.map((url: unknown, index) => {
+          const at = `${fieldName}[${index}]`
+          const checked = string({ [at]: url }, at, URL_CHARS)
+          if (!githubReferenceOf(checked)) throw invalidParams(`${at} is not a GitHub reference`)
+          return checked
+        })
+      }
+      const urls = parseUrlList(o.urls, 'urls')
+      if (o.refresh !== undefined && typeof o.refresh !== 'boolean') {
+        throw invalidParams('refresh must be a boolean')
+      }
+      return {
+        urls,
+        ...(o.boardUrls === undefined ? {} : { boardUrls: parseUrlList(o.boardUrls, 'boardUrls') }),
+        ...(o.refresh === undefined ? {} : { refresh: o.refresh }),
+      }
+    },
+    'git.avatarUrl': (params) => {
+      const login = string(fields(params), 'login', 128)
+      if (!GITHUB_LOGIN.test(login)) throw invalidParams('login is not a GitHub login')
+      return { login }
+    },
+    'git.currentPullRequest': project,
+    'git.tools': none,
+    'media.open': (params) => {
+      const o = fields(params)
+      return { ...mediaFile(o), sessionId: sessionId(o) }
+    },
+    'media.authorize': (params) => {
+      const o = fields(params)
+      const grantSessionId = optionalString(o, 'grantSessionId', ID_CHARS)
+      return {
+        ...mediaFile(o),
+        ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }),
+        ...(grantSessionId === undefined ? {} : { grantSessionId }),
+      }
+    },
+    'attachments.add': (params) => {
+      const o = fields(params)
+      const source = fields(o.source)
+      return {
+        source:
+          source.grantId !== undefined
+            ? { grantId: string(source, 'grantId', ID_CHARS) }
+            : source.projectPath !== undefined
+              ? {
+                  projectPath: absolutePath(source, 'projectPath', platform),
+                  path: relativePath(source, 'path', platform),
+                }
+              : source.folderPath !== undefined
+                ? { folderPath: absolutePath(source, 'folderPath', platform) }
+                : source.filePath !== undefined
+                  ? { filePath: absolutePath(source, 'filePath', platform) }
+                  : {
+                      bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
+                      mimeType: string(source, 'mimeType', ID_CHARS),
+                      name: string(source, 'name', TEXT_CHARS),
+                    },
+        thumb: thumbnail(o),
+      }
+    },
+    'attachments.read': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'attachments.update': (params) => {
+      const o = fields(params)
+      let scaled = null
+      if (o.scaled !== null) {
+        const image = fields(o.scaled)
+        scaled = {
+          bytes: bytes(image, 'bytes', ATTACHMENT_BYTES),
+          mimeType: string(image, 'mimeType', ID_CHARS),
+        }
+      }
+      return { id: string(o, 'id', ID_CHARS), thumb: thumbnail(o), scaled }
+    },
+    'attachments.remove': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'attachments.held': (params) => {
+      const ids = fields(params).ids
+      if (!Array.isArray(ids) || ids.length > HELD_ATTACHMENTS) {
+        throw invalidParams(`ids must be an array of at most ${HELD_ATTACHMENTS} attachment ids`)
+      }
+      return {
+        ids: ids.map((id: unknown, index) => {
+          if (typeof id !== 'string' || id.length === 0 || id.length > ID_CHARS) {
+            throw invalidParams(`ids[${index}] must be an attachment id`)
+          }
+          return id
+        }),
+      }
+    },
+    'files.list': (params) => {
+      const o = fields(params)
+      const known = optionalString(o, 'known', ID_CHARS)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(known === undefined ? {} : { known }),
+      }
+    },
+    'files.watch': project,
+    'files.unwatch': project,
+    'files.listFolder': (params) => {
+      const o = fields(params)
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        ...(sid === undefined ? {} : { sessionId: sid }),
+      }
+    },
+    'files.stat': (params) => {
+      const o = fields(params)
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        ...(sid === undefined ? {} : { sessionId: sid }),
+      }
+    },
+    'files.statOutside': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: hostFsPath(o, 'path', platform),
+      }
+    },
+    'files.linkTarget': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+      }
+    },
+    'files.read': (params) => {
+      const o = fields(params)
+      const asText = optionalFlag(o, 'asText')
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        ...(asText === undefined ? {} : { asText }),
+        ...(sid === undefined ? {} : { sessionId: sid }),
+      }
+    },
+    'files.setEncoding': (params) => {
+      const o = fields(params)
+      const repository = optionalFlag(o, 'repository')
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
+      if (o.encoding !== null && !isTextEncoding(o.encoding)) {
+        throw invalidParams('encoding must be a known text encoding or null')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        encoding: o.encoding,
+        ...(repository === undefined ? {} : { repository }),
+        ...(sid === undefined ? {} : { sessionId: sid }),
+      }
+    },
+    'files.search': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        query: string(o, 'query', TEXT_CHARS),
+      }
+    },
+    'files.agentFolder': session,
+    'files.readAgentFile': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), path: absolutePath(o, 'path', platform) }
+    },
+    'files.write': (params) => {
+      const o = fields(params)
+      // An empty file is text too, so `string` does not fit; the host checks the size in bytes.
+      if (typeof o.text !== 'string') throw invalidParams('text must be a string')
+      const path = relativePath(o, 'path', platform)
+      const writeLimit = fileReadLimit(path)
+      if (o.text.length > writeLimit) {
+        throw invalidParams(
+          writeLimit === FILE_READ_LIMIT
+            ? t('validate.textTooLarge')
+            : t('files.textTooLarge', { bytes: writeLimit }),
+        )
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path,
+        text: o.text,
+        version: o.version === null ? null : string(o, 'version', ID_CHARS),
+      }
+    },
+    'files.create': (params) => {
+      const o = fields(params)
+      if (o.kind !== 'file' && o.kind !== 'folder')
+        throw invalidParams('kind must be file or folder')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        kind: o.kind,
+      }
+    },
+    'files.rename': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        from: relativePath(o, 'from', platform),
+        to: relativePath(o, 'to', platform),
+      }
+    },
+    'files.move': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        paths: relativePaths(o, 'paths', platform),
+        folder: relativeFolder(o, 'folder', platform),
+      }
+    },
+    'files.copy': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        paths: relativePaths(o, 'paths', platform),
+        folder: relativeFolder(o, 'folder', platform),
+      }
+    },
+    'files.upload': (params) => {
+      const o = fields(params)
+      const source = fields(o.source)
+      const replace = optionalFlag(o, 'replace')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        source:
+          source.grantId !== undefined
+            ? { grantId: string(source, 'grantId', ID_CHARS) }
+            : { bytes: bytes(source, 'bytes', ATTACHMENT_BYTES, true) },
+        ...(replace === undefined ? {} : { replace }),
+      }
+    },
+    'files.delete': (params) => {
+      const o = fields(params)
+      const permanently = optionalFlag(o, 'permanently')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        paths: relativePaths(o, 'paths', platform),
+        ...(permanently === undefined ? {} : { permanently }),
+      }
+    },
+    'files.preview': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), path: relativePath(o, 'path', platform) }
+    },
+    'fs.roots': none,
+    'fs.listDir': (params) => {
+      const o = fields(params)
+      const includeHidden = optionalFlag(o, 'includeHidden')
+      let limit: number | undefined
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isSafeInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > 5_000
+        ) {
+          throw invalidParams('limit must be an integer between 1 and 5000')
+        }
+        limit = o.limit
+      }
+      return {
+        path: hostFsPath(o, 'path', platform),
+        ...(includeHidden === undefined ? {} : { includeHidden }),
+        ...(limit === undefined ? {} : { limit }),
+      }
+    },
+    'fs.stat': (params) => {
+      const o = fields(params)
+      return { path: hostFsPath(o, 'path', platform) }
+    },
+    'fs.read': (params) => {
+      const o = fields(params)
+      const asText = optionalFlag(o, 'asText')
+      return {
+        path: hostFsPath(o, 'path', platform),
+        ...(asText === undefined ? {} : { asText }),
+      }
+    },
+    'fs.write': (params) => {
+      const o = fields(params)
+      if (typeof o.text !== 'string') throw invalidParams('text must be a string')
+      const target = hostFsPath(o, 'path', platform)
+      const writeLimit = fileReadLimit(target)
+      if (o.text.length > writeLimit) {
+        throw invalidParams(
+          writeLimit === FILE_READ_LIMIT
+            ? t('validate.textTooLarge')
+            : t('files.textTooLarge', { bytes: writeLimit }),
+        )
+      }
+      return {
+        path: target,
+        text: o.text,
+        version: o.version === null ? null : string(o, 'version', ID_CHARS),
+      }
+    },
+    'fs.mkdir': (params) => {
+      const o = fields(params)
+      return { path: hostFsPath(o, 'path', platform) }
+    },
+    'fs.rename': (params) => {
+      const o = fields(params)
+      return {
+        from: hostFsPath(o, 'from', platform),
+        to: hostFsPath(o, 'to', platform),
+      }
+    },
+    'fs.delete': (params) => {
+      const o = fields(params)
+      const permanently = optionalFlag(o, 'permanently')
+      return {
+        paths: hostFsPaths(o, 'paths', platform),
+        ...(permanently === undefined ? {} : { permanently }),
+      }
+    },
+    'projectConfig.consents': none,
+    'projectConfig.allow': (params) => ({
+      folder: absolutePath(fields(params), 'folder', platform),
+    }),
+    'projectConfig.reset': (params) => ({
+      folder: absolutePath(fields(params), 'folder', platform),
+    }),
+    'fileAccess.decline': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'fileAccess.pickFile': (params) => {
+      const o = fields(params)
+      const pathValue = optionalString(o, 'path', 4_096)
+      const runningSend = o.runningSend
+      if (runningSend !== undefined && runningSend !== 'queue' && runningSend !== 'steer') {
+        throw invalidParams('runningSend must be "queue" or "steer"')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        ...(pathValue ? { path: pathValue } : {}),
+        ...(runningSend ? { runningSend } : {}),
+      }
+    },
+    'fileAccess.probe': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const sid = o.sessionId === undefined ? undefined : sessionId(o)
+      const eid = optionalString(o, 'entryId', ID_CHARS)
+      return {
+        ...(sid !== undefined ? { sessionId: sid } : {}),
+        ...(eid !== undefined ? { entryId: eid } : {}),
+      }
+    },
+    'fileAccess.reopen': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'fileAccess.dismissFallback': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'fileAccess.completeFallback': (params) => {
+      const o = fields(params)
+      const runningSend = o.runningSend
+      if (runningSend !== undefined && runningSend !== 'queue' && runningSend !== 'steer') {
+        throw invalidParams('runningSend must be "queue" or "steer"')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        ...(runningSend ? { runningSend } : {}),
+      }
+    },
+  }
+}

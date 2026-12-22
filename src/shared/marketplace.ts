@@ -260,7 +260,13 @@ export interface MarketSkill {
   version: string | null // the commit or the listing's version it was copied at; null for a folder
   agents: 'all' | AgentId[]
   on: boolean
+  // The copy a sync with its local source wrote, set by the host alone: what its folder on the
+  // host is named after. Absent until the first sync.
+  copy?: string
 }
+
+/** What `MarketSkill.copy` is: the start of the source's digest and a random end. */
+export const SKILL_COPY = /^[0-9a-f]{16}$/
 
 /** Per-skill usage timestamps kept by the host for the Installed › Skills view. */
 export interface SkillUsageEntry {
@@ -573,6 +579,34 @@ export interface SkillUpdateInfo {
 export interface SkillUpdatesResult {
   updates: Record<string, SkillUpdateInfo>
 }
+
+/**
+ * How a skill added from a local folder compares with that folder. `problem` says why a changed one
+ * cannot be synced as it is now, or why the folder cannot be read.
+ */
+export interface LocalSkillSource {
+  state: 'same' | 'changed' | 'missing' | 'unreadable'
+  problem?: string
+}
+
+/** By skill id; a skill with no local folder to compare with is left out. */
+export interface LocalSkillSourcesResult {
+  sources: Record<string, LocalSkillSource>
+}
+
+/** A skill to sync, with the digest of the content the user confirmed when it asked first. */
+export interface LocalSkillSyncItem {
+  id: string
+  confirmed?: string
+}
+
+/** What came of syncing one skill; the kept copy is as it was unless it is `synced`. */
+export type LocalSkillSyncResult =
+  | { id: string; status: 'synced' }
+  | { id: string; status: 'same' }
+  /** Its source lets agents use tools without asking that the kept copy does not. */
+  | { id: string; status: 'confirm'; tools: string[]; digest: string }
+  | { id: string; status: 'failed'; reason: string }
 
 /** Kettu 内置技能的完整元数据与内容。 */
 export interface BuiltinSkillInfo {

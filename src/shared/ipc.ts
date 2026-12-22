@@ -80,6 +80,7 @@ import type {
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
+import type { ListenChoice } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
@@ -136,7 +137,8 @@ import type {
   SshTrustHostKeyEntry,
   SshVaultSnapshot,
 } from './ssh-vault'
-import type { ToggleWindowShortcutStatus } from './shortcuts'
+import type { AreaCaptureResult } from './area-capture'
+import type { GlobalShortcutId, GlobalShortcutStatus } from './shortcuts'
 import type {
   CleanableStorageCategoryId,
   StorageCleanResult,
@@ -332,6 +334,8 @@ export type AppCommand =
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
   | { kind: 'report-problem'; span?: { from: number; to: number } }
+  /** An area capture finished, which `area-capture:take` hands over. */
+  | { kind: 'area-captured' }
   /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
   | { kind: 'window-hidden' }
   /** 主窗口恢复可见，重新上报当前前台会话。 */
@@ -803,6 +807,8 @@ export interface IpcInvokeContract {
   'remote:reset': { args: []; result: void }
   // Listens for direct connections again on the same port, as after the port was in use.
   'remote:retry-direct': { args: []; result: void }
+  // This computer's interfaces and addresses, to pick where direct connections listen.
+  'remote:listen-choices': { args: []; result: ListenChoice[] }
   // Tries every relay now, as after a conflict with another copy of Kettu or an error.
   'remote:retry-relay': { args: []; result: void }
   // Measures latency to every official relay region and refreshes host region status.
@@ -1183,10 +1189,14 @@ export interface IpcInvokeContract {
   'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
   /** Saves the menu bar panel's customized widgets to settings. */
   'tray:save-widgets': { args: [widgets: TrayWidgetItem[]]; result: void }
-  /** Current OS registration status of the desktop global toggle-window shortcut. */
-  'shortcuts:global-status': { args: []; result: ToggleWindowShortcutStatus }
-  /** Retries OS registration of the configured desktop global toggle-window shortcut after a failure. */
-  'shortcuts:retry-global': { args: []; result: ToggleWindowShortcutStatus }
+  /** Current OS registration status of a desktop global shortcut. */
+  'shortcuts:global-status': { args: [id: GlobalShortcutId]; result: GlobalShortcutStatus }
+  /** Retries OS registration of a configured desktop global shortcut after a failure. */
+  'shortcuts:retry-global': { args: [id: GlobalShortcutId]; result: GlobalShortcutStatus }
+  /** Starts the system's area capture; its result waits for `area-capture:take`. macOS only. */
+  'area-capture:start': { args: []; result: void }
+  /** Hands over the oldest finished capture once; null when none waits. */
+  'area-capture:take': { args: []; result: AreaCaptureResult | null }
   /** Of the accounts the panel finds old, the keys it may read now. */
   'tray:limits-due': { args: [keys: string[]]; result: string[] }
 }
@@ -1274,8 +1284,8 @@ export interface IpcEventContract {
   'tray:shown': null
   /** To the menu bar panel: it was hidden, so it stops following anything until it shows. */
   'tray:hidden': null
-  /** Desktop global toggle-window shortcut registration status changed. */
-  'shortcuts:global-status-changed': ToggleWindowShortcutStatus
+  /** A desktop global shortcut's registration status changed. */
+  'shortcuts:global-status-changed': { id: GlobalShortcutId; status: GlobalShortcutStatus }
   /** To the menu bar panel: another connected host's agents changed. */
   'tray:host-agents-changed': TrayHostAgents[]
 }
@@ -1647,6 +1657,8 @@ export interface KettuApi {
     reset(): Promise<void>
     /** Tries the direct connections' port again. */
     retryDirect(): Promise<void>
+    /** This computer's interfaces with the addresses direct connections can listen on. */
+    listenChoices(): Promise<ListenChoice[]>
     /** Tries every relay again. */
     retryRelay(): Promise<void>
     /** Measures latency to every official relay region on the host. */
@@ -1801,9 +1813,16 @@ export interface KettuApi {
   }
   /** Desktop global shortcut registration status; web clients return a disabled snapshot. */
   shortcuts: {
-    globalStatus(): Promise<ToggleWindowShortcutStatus>
-    retryGlobal(): Promise<ToggleWindowShortcutStatus>
-    onGlobalStatusChanged(listener: (status: ToggleWindowShortcutStatus) => void): () => void
+    globalStatus(id: GlobalShortcutId): Promise<GlobalShortcutStatus>
+    retryGlobal(id: GlobalShortcutId): Promise<GlobalShortcutStatus>
+    onGlobalStatusChanged(
+      listener: (change: { id: GlobalShortcutId; status: GlobalShortcutStatus }) => void,
+    ): () => void
+  }
+  /** Capturing an area of this Mac's screen for the composer; does nothing elsewhere. */
+  areaCapture: {
+    start(): Promise<void>
+    take(): Promise<AreaCaptureResult | null>
   }
   /** The themes folder, which main reads and checks; the page never names a path. */
   themes: {

@@ -27,12 +27,11 @@ import {
 import { Diagnostics } from '../diagnostics'
 import type { HostedContext } from '../driver'
 import { Projects } from '../projects'
-import { combineReportTexts, SessionTools, type SessionToolsDeps } from '../session-tools'
-import {
-  SessionManager,
-  shouldDisableDefaultModeRequestUserInput,
-  type SessionEvents,
-} from '../sessions'
+import { SessionTools } from '../session-tools'
+import { combineReportTexts } from '../session-tools/reports'
+import type { SessionToolsDeps } from '../session-tools/types'
+import { SessionManager, shouldDisableDefaultModeRequestUserInput } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 import type { ScratchFolders } from '../scratch'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'

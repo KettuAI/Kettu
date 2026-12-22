@@ -240,6 +240,11 @@
         "answered": "This request was already answered",
         "notRelayable": "This request can only be answered in Kettu"
       }
+    },
+    "restart": {
+      "unsupported": "{{agent}} cannot close a session and resume it, so it cannot be restarted",
+      "subagent": "A subagent restarts with the session that started it",
+      "stillExiting": "{{agent}}'s old process has not exited yet. Try again in a moment."
     }
   },
   "notice": {
@@ -417,6 +422,19 @@
     "workflowApproved": {
       "title": "Approved workflow “{{name}}” {{version}}",
       "description": "This session is in Full access, so the version this agent brought in was approved without asking."
+    },
+    "restarted": {
+      "title": "Session restarted",
+      "fewer_one": "{{count}} tool fewer",
+      "fewer_other": "{{count}} tools fewer",
+      "more_one": "{{count}} tool more",
+      "more_other": "{{count}} tools more",
+      "andMore_one": ", {{count}} new",
+      "andMore_other": ", {{count}} new"
+    },
+    "restartFailed": {
+      "title": "Could not restart the session",
+      "description": "{{reason}} Your conversation is safe: send a message to open the session again."
     }
   },
   "attention": {
@@ -829,6 +847,15 @@
     "draftPinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
     "draftPinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
     "draftFailed": "{{agent}} could not write the draft: {{reason}}",
+    "merge": {
+      "stale": "The pull request changed since you opened this. Check it and merge again",
+      "blocked": "The pull request can't be merged right now",
+      "method": "This repository doesn't allow that way of merging",
+      "permission": "Your account isn't allowed to merge this: {{reason}}",
+      "unconfirmed": "No answer arrived, so the merge isn't confirmed. Check the pull request before trying again",
+      "running": "This pull request is already being merged",
+      "notUser": "Only you can merge a pull request, from a Kettu window or a paired device"
+    },
     "failure": {
       "timeout": "timed out",
       "notFound": "command not found",
@@ -2275,6 +2302,8 @@
     "copyGone": "The unpacked copy of this .zip is gone. Choose the .zip again.",
     "notFolder": "{{folder}} is not a folder",
     "folderNoSkillFile": "{{folder}} has no {{file}}",
+    "sourceMissing": "The folder this skill was added from can’t be found: {{folder}}",
+    "sourceMoving": "The files in {{folder}} changed while they were being checked. Sync again once they are saved.",
     "folderChildSkills_one": "{{folder}} has no {{file}}, but contains 1 skill subfolder; choose a subfolder containing {{file}}",
     "folderChildSkills_other": "{{folder}} has no {{file}}, but contains {{count}} skill subfolders; choose a subfolder containing {{file}}",
     "noFile": "The skill has no {{file}}",

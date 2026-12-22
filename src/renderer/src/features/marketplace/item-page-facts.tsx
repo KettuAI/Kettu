@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import type { TFunction } from 'i18next'
 import { guessLanguage, languageTag, pickLocalized } from '@shared/listing-locale'
 import type { MarketListing } from '@shared/market-publish'
+import { authorLinks, linkText, type AuthorLinks } from '@shared/listing-links'
 import { stripUrlScheme } from '@shared/marketplace-item'
 import { calendarDate, count, monthDay } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -11,7 +12,7 @@ import { FactLink, type FactItem } from './item-page-parts'
 
 /** The standard cells of the facts grid, in order; a kind swaps a cell for its own. */
 export type FactKey =
-  'version' | 'updated' | 'installs' | 'size' | 'languages' | 'license' | 'source' | 'homepage'
+  'version' | 'updated' | 'installs' | 'size' | 'languages' | 'license' | 'source'
 
 export interface ListingFactsInput {
   version?: string | null
@@ -25,7 +26,8 @@ export interface ListingFactsInput {
   languages?: readonly string[] | null
   license?: string | null
   source?: { label: string; href?: string | null } | null
-  homepage?: string | null
+  /** What the author filled in, after every other cell. */
+  links?: AuthorLinks
   /** A kind's own cell in place of a standard one, such as a workflow's steps for the size. */
   swap?: Partial<Record<FactKey, FactItem | null>>
 }
@@ -83,16 +85,6 @@ export function listingFacts(input: ListingFactsInput, t: TFunction<'marketplace
           ),
         }
       : null,
-    homepage: input.homepage
-      ? {
-          label: t('itemPage.v5.facts.homepage'),
-          value: (
-            <FactLink href={input.homepage}>
-              {stripUrlScheme(input.homepage).replace(/\/$/, '')}
-            </FactLink>
-          ),
-        }
-      : null,
   }
   const order: FactKey[] = [
     'version',
@@ -102,11 +94,23 @@ export function listingFacts(input: ListingFactsInput, t: TFunction<'marketplace
     'languages',
     'license',
     'source',
-    'homepage',
   ]
-  return order
+  const cells = order
     .map((key) => (input.swap && key in input.swap ? (input.swap[key] ?? null) : standard[key]))
     .filter((fact): fact is FactItem => fact !== null)
+  return input.links ? [...cells, ...linkFacts(input.links, t)] : cells
+}
+
+/** The cells of the links an item's author filled in, each showing where it goes. */
+export function linkFacts(links: AuthorLinks, t: TFunction<'marketplace'>): FactItem[] {
+  const cells: [string, string | null][] = [
+    [t('itemPage.facts.source'), links.repository],
+    [t('itemPage.v5.facts.homepage'), links.homepage],
+    [t('itemPage.v5.facts.feedback'), links.feedback],
+  ]
+  return cells.flatMap(([label, href]) =>
+    href ? [{ label, value: <FactLink href={href}>{linkText(href)}</FactLink> }] : [],
+  )
 }
 
 export interface ReadmeVersion {
@@ -185,15 +189,10 @@ export function listingExamples(
   )
 }
 
-/** The source cell of a listing: its repository as `owner/repo`, linked. */
-export function listingSource(
-  listing: Pick<MarketListing, 'source'>,
-): { label: string; href: string } | null {
-  const source = listing.source
-  if (source?.url) return { label: repoLabel(source.url), href: source.url }
+/** The links of a listing: its homepage, its source and where to give feedback on it. */
+export function listingLinks(listing: Pick<MarketListing, 'homepage' | 'source'>): AuthorLinks {
+  const { homepage, source } = listing
   // `repository` is `owner/repo` on GitHub.
-  if (source?.repository && /^[\w.-]+\/[\w.-]+$/.test(source.repository)) {
-    return { label: source.repository, href: `https://github.com/${source.repository}` }
-  }
-  return null
+  const named = source?.repository ? `https://github.com/${source.repository}` : null
+  return authorLinks({ homepage, repository: source?.url ?? named })
 }

@@ -20,7 +20,8 @@ import type { Projects } from '../projects'
 import { AgentProviderManager } from '../providers/manager'
 import type { ScratchFolders } from '../scratch'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 const tempDirs: string[] = []
@@ -96,6 +97,7 @@ async function createTestHarness(params: {
   isDefault?: boolean
   configDir?: string | null
   extraConfig?: ConfigOption[]
+  providerUsed?: (providerId: string) => void
 }) {
   const { agentId } = params
   const harnessId = agentId.startsWith('claude-code') ? 'claude-code' : 'codex'
@@ -248,6 +250,7 @@ async function createTestHarness(params: {
       refreshLimits: async () => {},
     } as unknown as AgentManager,
     agentProviders,
+    ...(params.providerUsed ? { providerUsed: params.providerUsed } : {}),
     options: optionsStore,
     projects: {
       list: () => [],
@@ -319,6 +322,34 @@ describe('Internal session creation resolves agent defaultSelection provider', (
       providerId: 'custom-codex',
       model: 'custom-gpt-5',
     })
+  })
+
+  it('tells once that a turn on a model provider ended, and nothing for the official one (#6346)', async () => {
+    const providerUsed = vi.fn()
+    const { sessions, repoDir } = await createTestHarness({
+      agentId: 'codex',
+      agentProvidersConfig: {
+        codex: { bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }] },
+      },
+      providerUsed,
+    })
+    const run = async (provider: { providerId: string; model: string } | null) => {
+      const { id } = await sessions.create(
+        {
+          agentId: 'codex',
+          projectPath: repoDir,
+          provider,
+          prompt: [{ type: 'text', text: 'Hello' }],
+        },
+        'win-1',
+      )
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    }
+
+    await run({ providerId: 'custom-codex', model: 'custom-gpt-5' })
+    await vi.waitFor(() => expect(providerUsed.mock.calls).toEqual([['custom-codex']]))
+    await run(null)
+    expect(providerUsed).toHaveBeenCalledTimes(1)
   })
 
   it('createStep respects explicit provider override, explicit null official override, and encoded model choice', async () => {

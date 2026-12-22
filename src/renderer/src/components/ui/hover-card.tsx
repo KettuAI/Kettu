@@ -63,7 +63,7 @@ function HoverCardContent({
           collisionBoundary={collisionBoundary}
           collisionPadding={collisionPadding ?? menuCollisionPadding}
           collisionAvoidance={collisionAvoidance}
-          className="isolate z-(--layer-menu) app-region-no-drag"
+          className="isolate z-(--layer-menu) has-[>.pointer-events-none]:pointer-events-none app-region-no-drag"
         >
           <PreviewCardPrimitive.Popup
             data-slot="hover-card-content"

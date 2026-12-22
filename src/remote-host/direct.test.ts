@@ -3,8 +3,16 @@ import { request as httpRequest } from 'node:http'
 import { connect, createServer, type Server, type Socket } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { DirectListen } from '@shared/remote/listen'
 import type { Transport } from '@shared/remote/transport'
+import {
+  findAddresses,
+  isUnheardOwn,
+  onlyListening,
+  resolveListen,
+  type Interfaces,
+} from './addresses'
 import { DirectListener, MAX_UNREAD, MAX_UNREAD_PER_SOURCE } from './direct'
 import { HandshakeLimits } from './limits'
 
@@ -50,7 +58,9 @@ async function startListener(options?: {
   if (status.state !== 'listening') throw new Error(`Expected listening, got ${status.state}`)
   const port = status.port
 
-  const rawListener = (direct as unknown as { listener: Server }).listener
+  const rawListener = [
+    ...(direct as unknown as { listeners: Map<string, Server> }).listeners.values(),
+  ][0]!
   const pendingRemotes: (string | undefined)[] = []
   const pendingAccepts: ((socket: Socket) => void)[] = []
   const clients = new Set<Socket>()
@@ -416,5 +426,156 @@ describe('DirectListener EADDRINUSE recovery after restart', () => {
       direct.stop()
       blocker.close()
     }
+  })
+})
+
+/** Fake interfaces; loopback addresses are the only ones a test may really listen on. */
+function fakeInterfaces(all: Record<string, string[]>): Interfaces {
+  return Object.fromEntries(
+    Object.entries(all).map(([name, addresses]) => [
+      name,
+      addresses.map((address) => ({ address, internal: false }) as os.NetworkInterfaceInfo),
+    ]),
+  )
+}
+
+describe('DirectListener where the owner picked to listen', () => {
+  let now: Interfaces = {}
+  let direct: DirectListener
+
+  const start = async (listen: DirectListen | undefined, interfaces: Interfaces, port = 0) => {
+    now = interfaces
+    direct = new DirectListener({
+      server: {
+        accept: (transport) => transport.close(),
+        refusedOne: () => {},
+        setAddresses: () => {},
+        frameFile: async () => null,
+      },
+      changed: () => {},
+      log: () => {},
+      host: '127.0.0.1',
+      interfaces: () => now,
+      checkPickedMs: 20,
+    })
+    await direct.apply({ enabled: true, web: false, port, addresses: [], listen })
+  }
+  const on = (): string[] | string | undefined =>
+    direct.status.state === 'listening' ? direct.status.on : direct.status.state
+  const port = (): number => (direct.status.state === 'listening' ? direct.status.port : 0)
+  const reaches = (host: string, at: number): Promise<boolean> =>
+    new Promise((resolve) => {
+      const socket = connect({ host, port: at })
+      socket.once('connect', () => {
+        socket.destroy()
+        resolve(true)
+      })
+      socket.once('error', () => resolve(false))
+    })
+
+  afterEach(() => direct.stop())
+
+  it('listens as before when nothing is picked, also in settings from before the pick', async () => {
+    await start(undefined, fakeInterfaces({ lo: ['127.0.0.1'] }))
+    expect(direct.status).toMatchObject({ state: 'listening' })
+    expect(on()).toBeUndefined()
+    await direct.apply({ enabled: true, web: false, port: 0, addresses: [], listen: null })
+    expect(on()).toBeUndefined()
+  })
+
+  it('listens on an interface, on one of its families, or on an address alone', async () => {
+    const both = fakeInterfaces({ ts0: ['127.0.0.1', '::1'] })
+    await start([{ interface: 'ts0' }], both)
+    expect(on()).toEqual(['127.0.0.1', '::1'])
+    const pick = (listen: DirectListen) =>
+      direct.apply({ enabled: true, web: false, port: 0, addresses: [], listen })
+
+    await pick([{ interface: 'ts0', family: 'ipv4' }])
+    expect(on()).toEqual(['127.0.0.1'])
+    expect(await reaches('127.0.0.1', port())).toBe(true)
+    expect(await reaches('::1', port())).toBe(false)
+
+    await pick([{ interface: 'ts0', family: 'ipv6' }])
+    expect(on()).toEqual(['::1'])
+    expect(await reaches('::1', port())).toBe(true)
+    expect(await reaches('127.0.0.1', port())).toBe(false)
+
+    await pick([{ address: '127.0.0.1' }])
+    expect(on()).toEqual(['127.0.0.1'])
+  })
+
+  it('leaves no listener behind when the pick changes', async () => {
+    await start([{ address: '127.0.0.1' }], fakeInterfaces({ lo: ['127.0.0.1', '::1'] }))
+    const before = port()
+    await direct.apply({
+      enabled: true,
+      web: false,
+      port: 0,
+      addresses: [],
+      listen: [{ address: '::1' }],
+    })
+    expect(on()).toEqual(['::1'])
+    expect(await reaches('127.0.0.1', before)).toBe(false)
+  })
+
+  it('listens nowhere while the pick is away, and again once it is back', async () => {
+    await start([{ interface: 'ts0' }], fakeInterfaces({ lo: ['127.0.0.1', '::1'] }))
+    expect(direct.status).toEqual({
+      state: 'failed',
+      port: 0,
+      reason: 'address_missing',
+      unavailable: [{ target: 'ts0', reason: 'address_missing' }],
+    })
+    now = fakeInterfaces({ ts0: ['127.0.0.1'] })
+    await vi.waitFor(() => expect(on()).toEqual(['127.0.0.1']))
+    const at = port()
+    now = {}
+    await vi.waitFor(() => expect(on()).toBe('failed'))
+    expect(await reaches('127.0.0.1', at)).toBe(false)
+  })
+
+  it('follows an interface to its new address', async () => {
+    await start([{ interface: 'ts0' }], fakeInterfaces({ ts0: ['127.0.0.1'] }))
+    const at = port()
+    now = fakeInterfaces({ ts0: ['::1'] })
+    await vi.waitFor(() => expect(on()).toEqual(['::1']))
+    expect(port()).toBe(at)
+    expect(await reaches('127.0.0.1', at)).toBe(false)
+  })
+
+  it('listens nowhere when a damaged pick kept nothing', async () => {
+    await start([], fakeInterfaces({ lo: ['127.0.0.1'] }))
+    expect(on()).toBe('failed')
+  })
+})
+
+describe('the addresses told to devices when the owner picked where to listen', () => {
+  const interfaces = fakeInterfaces({
+    en0: ['192.168.1.8', 'fe80::1'],
+    ts0: ['100.64.0.1', 'fd7a::1'],
+  })
+
+  it('resolves picks to addresses the system lists, never a wildcard', () => {
+    expect(resolveListen([{ interface: 'ts0' }, { address: '10.0.0.9' }], interfaces)).toEqual({
+      hosts: ['100.64.0.1', 'fd7a::1'],
+      missing: [{ address: '10.0.0.9' }],
+    })
+    const wild = fakeInterfaces({ odd: ['0.0.0.0', '::', '::ffff:1.2.3.4'] })
+    expect(resolveListen([{ interface: 'odd' }], wild).hosts).toEqual([])
+  })
+
+  it('leaves out what is not listened on, and own addresses only when surely here', () => {
+    const heard = new Set(['100.64.0.1'])
+    expect(findAddresses(onlyListening(interfaces, heard), 4567)).toEqual([
+      { host: '100.64.0.1', port: 4567 },
+    ])
+    const unheard = (host: string, port = 4567) =>
+      isUnheardOwn({ host, port }, interfaces, heard, 4567)
+    expect(unheard('192.168.1.8')).toBe(true)
+    expect(unheard('localhost')).toBe(true)
+    expect(unheard('100.64.0.1')).toBe(false)
+    expect(unheard('203.0.113.5')).toBe(false)
+    expect(unheard('frp.example.com')).toBe(false)
+    expect(unheard('192.168.1.8', 7000)).toBe(false)
   })
 })

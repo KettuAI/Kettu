@@ -84,12 +84,54 @@ export function distanceFromEnd(viewport: HTMLElement, content: HTMLElement): nu
   return contentHeight - viewport.scrollTop - viewport.clientHeight
 }
 
+/** How long after the reader's input a scroll down still counts as theirs, such as a glide. */
+export const READER_SCROLL_MS = 500
+
+/** How long the end the reader scrolls towards counts as the end after a fast reply outgrew it. */
+export const END_SEEN_MS = 100
+/** The same for the End key, whose scroll there may take this long. */
+export const END_KEY_MS = 1500
+
+export interface ScrollbarHold {
+  /** The `scrollTop` the scrollbar was pressed at. */
+  from: number
+  atEnd: boolean
+}
+
 export interface ViewportScrollFollowState {
   followBottom: boolean
   detached: boolean
   userScrolled: boolean
   returnPending: boolean
   gapOpen: boolean
+  /** Until when a scroll down is the reader's own. */
+  readerDownUntil: number
+  /** The `scrollTop` last seen while the thread did not follow its end. */
+  lastTop: number
+  /** The `scrollTop` the end was last seen at, and until when reaching it is reaching the end. */
+  endTop: number
+  endUntil: number
+  /**
+   * Set while the reader holds the scrollbar: whether its last scroll reached the end. A thread
+   * returns to its end only once they let go, since Chromium scrolls a held thumb again as the
+   * content grows, down as well as up.
+   */
+  held: ScrollbarHold | null
+  /** Set with a return to following: the reply outgrew the end the reader reached. */
+  behind: boolean
+}
+
+/**
+ * Whether an upward turn on `target` scrolls the thread itself: not when a scroller inside it, such
+ * as a long code block, takes the turn, nor when the thread is at its top already.
+ */
+export function turnsThreadUp(target: EventTarget | null, viewport: HTMLElement): boolean {
+  if (viewport.scrollTop <= 0) return false
+  let at = target instanceof Element ? target : null
+  for (; at && at !== viewport; at = at.parentElement) {
+    if (at.scrollTop > 0) return false
+  }
+  return true
 }
 
 /**
@@ -105,22 +147,41 @@ export function shouldMeasureScrollDistance(state: ViewportScrollFollowState): b
 /**
  * Synchronizes bottom-follow scroll flags for a viewport scroll event, skipping synchronous layout
  * reads (`scrollTop` / `clientHeight` / `scrollHeight`) when they cannot change state. Returns true
- * when React `followBottom` state should flip back to true.
+ * when React `followBottom` state should flip back to true: only the reader's own scroll down to
+ * the end does that, since content that shrinks or scroll anchoring can bring the end near too. A
+ * fast reply outgrows the end within a frame, so the end as last seen counts for a moment.
  */
 export function syncViewportScrollFollow(
   viewport: HTMLElement | null,
   content: HTMLElement | null,
   state: ViewportScrollFollowState,
+  now: number,
 ): boolean {
   if (!viewport || !content || !shouldMeasureScrollDistance(state)) return false
   const distance = distanceFromEnd(viewport, content)
   if (distance === null) return false
-  if (distance <= STICK_TO_BOTTOM_THRESHOLD) {
-    if (!state.returnPending && !state.gapOpen && (state.followBottom || state.userScrolled)) {
+  const top = viewport.scrollTop
+  const near = distance <= STICK_TO_BOTTOM_THRESHOLD
+  const atSeenEnd = now < state.endUntil && top >= state.endTop - STICK_TO_BOTTOM_THRESHOLD
+  const byReader = top > state.lastTop && now < state.readerDownUntil
+  state.lastTop = top
+  if (now >= state.endUntil) {
+    state.endTop = top + distance
+    state.endUntil = now + END_SEEN_MS
+  }
+  if (state.held) {
+    state.held.atEnd = (near || atSeenEnd) && top >= state.held.from
+    state.detached = true
+    return false
+  }
+  if (byReader) state.readerDownUntil = Math.max(state.readerDownUntil, now + READER_SCROLL_MS)
+  if (near || (byReader && atSeenEnd)) {
+    if (!state.returnPending && !state.gapOpen && (state.followBottom || byReader)) {
       state.detached = false
       state.userScrolled = false
       if (!state.followBottom) {
         state.followBottom = true
+        state.behind = !near
         return true
       }
     }

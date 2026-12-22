@@ -382,6 +382,20 @@
       "name": "Allow agents to archive sessions",
       "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions.",
       "keywords": "archive agent session permission sidebar keep manual auto archive finished"
+    },
+    "archiveInactive": {
+      "name": "Auto-archive inactive sessions",
+      "description": "Archives sessions without activity for this long. Sessions that are running, waiting for you, unread, pinned, open on a device, or that hold a draft or unmerged changes stay. Nothing is deleted, and you can restore a session at any time.",
+      "keywords": "archive auto archive inactive idle old sessions days sidebar clean up",
+      "off": "Off",
+      "days": "After {{days}} days",
+      "waiting": "Set to {{days}} days on another computer. Nothing is archived on this one until you review how many sessions that takes.",
+      "review": "Review",
+      "dialogTitle": "Archive sessions inactive for {{days}} days?",
+      "dialogCount_one": "{{count}} session will be archived shortly, together with its sub-sessions. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
+      "dialogCount_other": "{{count}} sessions will be archived shortly, together with their sub-sessions. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
+      "dialogNone": "No session to archive has been inactive that long yet. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
+      "confirm": "Turn on"
     }
   },
   "appearance": {
@@ -3204,7 +3218,7 @@
     "add": {
       "button": "Add computer…",
       "title": "Add computer",
-      "hint": "In Kettu on that host, open Settings › Remote control › Add device, or run <code>kettu pair</code> on a Linux server, and enter the 8-character code or paste the link it shows here.",
+      "hint": "In Kettu on that host, open Settings › Remote control › Add device, or run <code>kettu pair</code> on a Linux server, and paste the link it shows here, or enter an 8-character code made there (<code>kettu pair --code</code>).",
       "label": "Pairing link or 8-character code",
       "placeholder": "K7M9-P4X2 or https://kettu.sh/pair#…",
       "add": "Add",
@@ -3214,7 +3228,7 @@
       "confirmBody": "Connected, and waiting for Add on the host. Nothing is added until then, and anyone else with this link cannot get in.",
       "confirmBodyCode": "Check that the host shows this same 6-digit code before choosing Add there. Nothing is added until then.",
       "invalid": "Enter a valid 8-character pairing code (such as K7M9-P4X2) or a full Kettu pairing link.",
-      "code_not_found": "This pairing code is invalid, expired, or has already been used. Open Add device or run kettu pair on the host for a new code.",
+      "code_not_found": "This pairing code is invalid, expired, or has already been used. Get a new code in Add device, or run kettu pair --code on the host.",
       "code_rate_limited": "Too many pairing code attempts. Wait a moment and try again.",
       "void": "This pairing code no longer works: it expired, was used, or the host made a new one. Click Add device on the host for a new code and paste that.",
       "rejected": "The host did not add this computer.",
@@ -3862,10 +3876,13 @@
       "failed": "Remote access could not start",
       "failedHint": "The system could not unlock this computer’s key. Turn remote access off and on again to retry.",
       "cannotListen": "Could not listen on port {{port}}",
+      "notListening": "Not listening for direct connections",
       "cannotListenHint": {
         "port_in_use": "Another program is using this port. Pick another port, or close that program and retry.",
         "not_permitted": "The system did not allow listening on this port. Pick another port, or retry.",
-        "other": "Something on this computer kept Kettu from listening on this port. Pick another port, or retry."
+        "other": "Something on this computer kept Kettu from listening on this port. Pick another port, or retry.",
+        "address_missing": "Not on this computer now: {{targets}}. Kettu listens again by itself once it is back, and never on all addresses instead.",
+        "nothing_picked": "No interface or address is picked to listen on."
       },
       "changePort": "Change port",
       "retry": "Retry",
@@ -3943,6 +3960,27 @@
         "confirmBody": "Online devices pick up the new port; offline devices must be added again. Update any port forwarding you set up too.",
         "confirm": "Change port"
       },
+      "listen": {
+        "name": "Listen on",
+        "description": "Every address of this computer, or only the interfaces and addresses you pick, such as Tailscale. Connections already open go on.",
+        "description_web": "Every address of {{host}}, or only the interfaces and addresses picked there.",
+        "keywords": "listen bind address interface network card nic tailscale vpn ipv4 ipv6 firewall",
+        "all": "All addresses",
+        "picked": "Only picked",
+        "pick": "Pick at least one. Until you do, Kettu listens on all addresses.",
+        "keepOne": "At least one stays picked. To listen everywhere, choose All addresses.",
+        "full": "You can pick up to {{count}}.",
+        "whole": "All its addresses, also after they change",
+        "none": "Nothing is picked, so nothing listens.",
+        "noChoices": "No network interface found.",
+        "unavailable": {
+          "address_missing": "Not there now",
+          "port_in_use": "Port in use",
+          "not_permitted": "Not allowed",
+          "other": "Not listening"
+        },
+        "waiting": "Kettu does not listen on what is not there now, and starts by itself once it is back."
+      },
       "found": {
         "name": "Addresses devices try",
         "description": "Private and VPN addresses found on this computer.",
@@ -3995,9 +4033,13 @@
       "title": "Add device",
       "titleFor": "Add device to {{host}}",
       "scan": "Scan this code with Kettu on an iPhone, iPad, Android phone, or HarmonyOS device.",
-      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Computers › Add computer.",
+      "otherComputer": "Or paste the link, or enter an 8-character code, in the app or Settings › Computers › Add computer.",
       "shortCodeLabel": "8-character pairing code {{code}}",
       "copyCode": "Copy code",
+      "shortCodeMake": "Get an 8-character code",
+      "shortCodeFailed": "Could not get a code. Try again, or use the QR code or the link.",
+      "linkPrivacy": "What follows # is only read on the phone, never sent to the website.",
+      "linkPrivacyCode": "What follows # is only read on the phone, never sent to the website. Getting an 8-character code hands the link to the Kettu account service for a while.",
       "target": "Open with",
       "targets": {
         "app": "App",
@@ -4200,6 +4242,8 @@
       "signInHint": "Sign in to your Kettu account to reach this computer from anywhere. Direct connections still work.",
       "signInHint_web": "Sign in to a Kettu account on {{host}} to reach it from anywhere. Direct connections still work.",
       "group": "Relay",
+      "directOnly": "Only direct connections are used, through no relay.",
+      "turnedOn": "Relays turned on: {{relays}}.",
       "groupDescription": "How your devices reach this computer from other networks: Kettu relay, a relay you run yourself, or both at once.",
       "groupDescription_web": "How your devices reach {{host}} from other networks: Kettu relay, a relay you run yourself, or both at once.",
       "onlyKettu": "Only while the Kettu relay is on.",
@@ -5726,6 +5770,7 @@
         "refresh": "Refresh balance",
         "refreshKeyQuota": "Refresh key quota",
         "readAt": "Read {{ago}}",
+        "stale": "Read {{ago}}, refresh failed",
         "justNow": "Read just now",
         "notRead": "Not read yet",
         "recharge": "Recharge balance",
@@ -6313,6 +6358,7 @@
     "conflictBadge": "Conflict",
     "groups": {
       "global": "Global",
+      "captureArea": "Screenshot",
       "general": "General",
       "sessions": "Sessions",
       "composer": "Composer",
@@ -6334,11 +6380,23 @@
       "waylandHint": "On Linux Wayland, compositors may restrict global shortcuts while other apps are focused.",
       "waylandLimited": "Registered, though Linux Wayland compositors may block global shortcuts while another app is focused."
     },
+    "captureArea": {
+      "clearTitle": "Clear shortcut"
+    },
     "items": {
       "toggleWindow": {
         "name": "Show or hide Kettu",
         "description": "Bring Kettu’s main window to the front from any app, or hide it when already focused.",
         "keywords": "global shortcut hotkey toggle show hide summon bring front window"
+      },
+      "captureArea": {
+        "name": "Capture an area to the composer",
+        "description": "Opens the macOS area picker and attaches the picture to the current session. Esc cancels. Needs Screen Recording permission.",
+        "keywords": "screenshot screen capture area region grab snip shortcut hotkey attach composer"
+      },
+      "captureAreaGlobal": {
+        "name": "Also in the background",
+        "description": "The shortcut works while another app is in front, then brings Kettu forward with the picture."
       },
       "newSession": {
         "name": "New session",
@@ -6422,7 +6480,8 @@
       "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
       "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut.",
-      "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut."
+      "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut.",
+      "conflictCaptureArea": "Conflicts with the “Capture an area to the composer” shortcut."
     },
     "filterPlaceholder": "Filter shortcuts…",
     "fixedHint": "Fixed shortcut, cannot be changed",

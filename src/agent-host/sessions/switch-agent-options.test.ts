@@ -17,7 +17,8 @@ import { Diagnostics } from '../diagnostics'
 import { pathKey } from '../paths'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 interface Deferred<T> {

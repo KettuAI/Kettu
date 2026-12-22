@@ -404,6 +404,7 @@ const api: KettuApi = {
     activity: (id) => invoke('remote:activity', id),
     reset: () => invoke('remote:reset'),
     retryDirect: () => invoke('remote:retry-direct'),
+    listenChoices: () => invoke('remote:listen-choices'),
     retryRelay: () => invoke('remote:retry-relay'),
     measureRelays: () => invoke('remote:measure-relays'),
     useOwnRelay: (input) => invoke('remote:use-own-relay', input),
@@ -558,9 +559,13 @@ const api: KettuApi = {
     removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
   },
   shortcuts: {
-    globalStatus: () => invoke('shortcuts:global-status'),
-    retryGlobal: () => invoke('shortcuts:retry-global'),
+    globalStatus: (id) => invoke('shortcuts:global-status', id),
+    retryGlobal: (id) => invoke('shortcuts:retry-global', id),
     onGlobalStatusChanged: onGlobalShortcutStatusChanged,
+  },
+  areaCapture: {
+    start: () => invoke('area-capture:start'),
+    take: () => invoke('area-capture:take'),
   },
   themes: {
     get: (options) => (options?.force ? invoke('themes:refresh') : invoke('themes:get')),

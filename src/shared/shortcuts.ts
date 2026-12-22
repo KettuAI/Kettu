@@ -410,11 +410,18 @@ export function sanitizeToggleWindowShortcut(raw: unknown): string {
   return checked.ok ? checked.normalized : ''
 }
 
-/** Runtime OS registration outcome for the desktop global toggle-window shortcut. */
+/** The desktop shortcuts the system can register, so they work while Kettu is in the background. */
+export type GlobalShortcutId = 'toggleWindow' | 'captureArea'
+
+export function isGlobalShortcutId(value: unknown): value is GlobalShortcutId {
+  return value === 'toggleWindow' || value === 'captureArea'
+}
+
+/** Runtime OS registration outcome for a desktop global shortcut. */
 export type GlobalShortcutState = 'disabled' | 'registered' | 'conflict' | 'error'
 
-/** Registration status of the desktop global toggle-window shortcut shown in Settings. */
-export interface ToggleWindowShortcutStatus {
+/** Registration status of a desktop global shortcut shown in Settings. */
+export interface GlobalShortcutStatus {
   /** Normalized canonical shortcut currently configured, or empty string when disabled. */
   shortcut: string
   /** Current OS registration outcome from Electron globalShortcut. */
@@ -831,6 +838,7 @@ export type ShortcutConflict =
   | { kind: 'builtin'; builtinId: BuiltinReservedShortcutId; binding: string }
   | { kind: 'stop-shortcut'; binding: string }
   | { kind: 'toggle-window'; binding: string }
+  | { kind: 'capture-area'; binding: string }
 
 export interface ShortcutConflictOptions {
   desktop?: boolean
@@ -838,6 +846,8 @@ export interface ShortcutConflictOptions {
   stopShortcut?: string
   /** Effective global show/hide main window shortcut (canonical shortcut format). */
   toggleWindowShortcut?: string
+  /** Shortcut that captures an area of the screen (canonical shortcut format). */
+  captureAreaShortcut?: string
 }
 
 /** 将 Computer use 的 Electron accelerator 转为规范快捷键串以参与冲突检测。 */
@@ -899,6 +909,13 @@ function findShortcutConflictInternal(
     }
   }
 
+  if (desktop && options.captureAreaShortcut) {
+    const captureCanonical = normalizeShortcut(options.captureAreaShortcut)
+    if (captureCanonical && shortcutsEquivalentOnPlatform(normalized, captureCanonical, platform)) {
+      return { kind: 'capture-area', binding: captureCanonical }
+    }
+  }
+
   return null
 }
 
@@ -934,7 +951,8 @@ export function tryResetShortcutOverride(
 
 /**
  * Checks whether a candidate global `shortcuts.toggleWindow` binding conflicts with any
- * customizable in-app shortcut, built-in reserved shortcut, or Computer use stop shortcut.
+ * customizable in-app shortcut, built-in reserved shortcut, Computer use stop shortcut, or the
+ * area capture shortcut.
  */
 export function findToggleWindowConflict(
   candidate: string,
@@ -947,6 +965,21 @@ export function findToggleWindowConflict(
   return findShortcutConflictInternal(null, candidate, overrides, platform, {
     desktop: true,
     stopShortcut: options.stopShortcut,
+    captureAreaShortcut: options.captureAreaShortcut,
+  })
+}
+
+/** Checks a candidate `shortcuts.captureArea` binding against every other shortcut of the app. */
+export function findCaptureAreaConflict(
+  candidate: string,
+  overrides: CustomShortcutOverrides | null | undefined,
+  platform: string,
+  options: Omit<ShortcutConflictOptions, 'captureAreaShortcut' | 'desktop'> = {},
+): ShortcutConflict | null {
+  return findShortcutConflictInternal(null, candidate, overrides, platform, {
+    desktop: true,
+    stopShortcut: options.stopShortcut,
+    toggleWindowShortcut: options.toggleWindowShortcut,
   })
 }
 
@@ -1217,6 +1250,7 @@ export type ShortcutAction =
   | 'sideChat'
   | 'addFiles'
   | 'addMenu'
+  | 'captureArea'
   | 'stashPrompt'
   | 'toggleTerminal'
   | 'newTerminal'
@@ -1249,6 +1283,7 @@ export interface BuildShortcutListOptions {
   desktop?: boolean
   overrides?: CustomShortcutOverrides | null
   toggleWindow?: string
+  captureArea?: string
   historyShortcuts?: HistoryShortcutKeys
   stashPromptShortcut?: string
 }
@@ -1264,6 +1299,7 @@ export function buildShortcutList({
   desktop = true,
   overrides,
   toggleWindow,
+  captureArea,
   historyShortcuts = historyShortcutsForPlatform('darwin'),
   stashPromptShortcut = DEFAULT_STASH_PROMPT_SHORTCUT,
 }: BuildShortcutListOptions): Shortcut[] {
@@ -1320,6 +1356,9 @@ export function buildShortcutList({
     { group: 'composer', action: 'newLine', keys: sendKey === 'enter' ? 'Shift+Enter' : 'Enter' },
     { group: 'composer', action: 'addFiles', keys: 'Mod+U' },
     { group: 'composer', action: 'addMenu', keys: 'Mod+Shift+A' },
+    ...(desktop && captureArea
+      ? [{ group: 'composer' as const, action: 'captureArea' as const, keys: captureArea }]
+      : []),
     { group: 'composer', action: 'stashPrompt', keys: stashPromptShortcut },
     // Terminal: 1 editable, then 2 fixed.
     ...customItem('toggleTerminal'),

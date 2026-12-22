@@ -25,6 +25,7 @@ import {
   Store01Icon,
   TimeScheduleIcon,
   UserStar01Icon,
+  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -193,6 +194,9 @@ function runAction(action: SearchAction): void {
     case 'starKettu':
       starFromPalette()
       break
+    // Its entry runs it, for the session it was listed for.
+    case 'restartSession':
+      break
   }
 }
 
@@ -257,7 +261,8 @@ function openEntry(entry: SearchEntry): void {
       } else openSettings(entry.section)
       break
     case 'action':
-      runAction(entry.action)
+      if (entry.run) entry.run()
+      else runAction(entry.action)
       break
     case 'pluginAction':
       void runPluginAction({
@@ -721,6 +726,7 @@ function SearchPalette() {
 
 const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   newSession: PencilEdit02Icon,
+  restartSession: RefreshIcon,
   newBot: Add01Icon,
   newWorkflow: WORKFLOW_ICON,
   manageRoles: UserStar01Icon,

@@ -27,12 +27,12 @@ import type { PermissionRequest, PromptBlock, PromptResult, SessionTarget } from
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
+import { SessionManager } from '../sessions'
 import {
   SESSION_TIMINGS,
-  SessionManager,
   type BotWorkPermissionSnapshot,
   type SessionEvents,
-} from '../sessions'
+} from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
 import { BotStorage } from './storage'

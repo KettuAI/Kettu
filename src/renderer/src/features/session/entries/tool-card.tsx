@@ -1,5 +1,7 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { findBotWorkRequest, isBotWorkSession, resolveBotWorkPermissionDisplay } from '@shared/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -17,13 +19,13 @@ import { workflowCardOf } from './workflow-tools'
 import { StepCard } from './tool-call'
 import { stepFacts, useToolCallLabels } from './tool-call-model'
 
-const ElicitationCard = lazy(() =>
+const ElicitationCard = lazyPart(() =>
   import('./elicitation-card').then((m) => ({ default: m.ElicitationCard })),
 )
-const ElicitationSettled = lazy(() =>
+const ElicitationSettled = lazyPart(() =>
   import('./elicitation-card').then((m) => ({ default: m.ElicitationSettled })),
 )
-const WorkflowToolCard = lazy(() =>
+const WorkflowToolCard = lazyPart(() =>
   import('./workflow-cards').then((m) => ({ default: m.WorkflowToolCard })),
 )
 
@@ -130,9 +132,9 @@ export const ToolCard = memo(function ToolCard({
     if (permission.plan) return <PlanCard key={permission.requestId} {...props} />
     if (permission.elicitation) {
       return (
-        <Suspense fallback={null}>
+        <PartBoundary>
           <ElicitationCard key={permission.requestId} {...props} />
-        </Suspense>
+        </PartBoundary>
       )
     }
     if (permission.questions) {
@@ -145,7 +147,7 @@ export const ToolCard = memo(function ToolCard({
   // Kettu's own workflow tools, once a call ended, as cards of their own.
   if (workflowCardOf(entry)) {
     return (
-      <Suspense fallback={null}>
+      <PartBoundary>
         <WorkflowToolCard
           ref={ref}
           sessionId={sessionId}
@@ -153,7 +155,7 @@ export const ToolCard = memo(function ToolCard({
           agentName={agentName}
           className={animation}
         />
-      </Suspense>
+      </PartBoundary>
     )
   }
   if (entry.planVersion !== undefined) {
@@ -166,9 +168,9 @@ export const ToolCard = memo(function ToolCard({
   if (entry.elicitation) {
     return (
       <div ref={ref} className={cn('min-w-0', animation)}>
-        <Suspense fallback={null}>
+        <PartBoundary>
           <ElicitationSettled sessionId={sessionId} entry={entry} />
-        </Suspense>
+        </PartBoundary>
       </div>
     )
   }

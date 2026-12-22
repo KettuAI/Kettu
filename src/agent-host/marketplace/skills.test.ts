@@ -1160,7 +1160,7 @@ describe('a SKILL.md whose name is not a valid skill name', () => {
     expect(await readFile(path.join(folder, 'SKILL.md'), 'utf8')).toBe(SKILL_MD(shown))
 
     const reloaded = await service.reloadSkill(skill.id)
-    expect(reloaded).toEqual(skill)
+    expect(reloaded).toEqual({ ...skill, copy: expect.any(String) })
     expect(await storedMd(service, reloaded)).toContain('name: mobile-design\n')
     // Kettu's own copy has only the name it was given, so the one to show stays.
     await rm(folder, { recursive: true })

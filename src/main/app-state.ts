@@ -60,6 +60,7 @@ export interface AppState {
   betaPromptSnooze: BetaPromptSnooze | null // beta version whose prompt was snoozed until an active-minute target
   dismissedBrowserExtensionUpdate: string | null // offline browser extension version dismissed locally
   lastSignedOut: PersistedSignedOut | null // last passive account sign-out reason preserved across restarts
+  localStateMoved: boolean // whether the window's local storage is at the app's scheme by now
 }
 
 interface AppStateFile extends AppState {
@@ -156,6 +157,7 @@ function parseAppState(raw: unknown): AppState | null {
     betaPromptSnooze = null,
     dismissedBrowserExtensionUpdate = null,
     lastSignedOut = null,
+    localStateMoved = false,
   } = raw as Record<string, unknown>
   const optionalString = (value: unknown): value is string | null =>
     value === null || (typeof value === 'string' && value.length <= 256)
@@ -188,6 +190,7 @@ function parseAppState(raw: unknown): AppState | null {
     betaPromptSnooze: parseBetaPromptSnooze(betaPromptSnooze),
     dismissedBrowserExtensionUpdate,
     lastSignedOut: parsePersistedSignedOut(lastSignedOut),
+    localStateMoved: localStateMoved === true,
   }
 }
 
@@ -226,6 +229,7 @@ export class AppStateStore {
       betaPromptSnooze: null,
       dismissedBrowserExtensionUpdate: null,
       lastSignedOut: null,
+      localStateMoved: false,
     }
     const read = await readJsonFile(path)
     let state = empty
@@ -274,7 +278,8 @@ export class AppStateStore {
       next.dismissedBetaPromptVersion === this.state.dismissedBetaPromptVersion &&
       sameBetaPromptSnooze(next.betaPromptSnooze, this.state.betaPromptSnooze) &&
       next.dismissedBrowserExtensionUpdate === this.state.dismissedBrowserExtensionUpdate &&
-      samePersistedSignedOut(next.lastSignedOut, this.state.lastSignedOut)
+      samePersistedSignedOut(next.lastSignedOut, this.state.lastSignedOut) &&
+      next.localStateMoved === this.state.localStateMoved
     ) {
       return
     }

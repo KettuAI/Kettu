@@ -13,7 +13,9 @@ import { RoutinesManager } from '../routines/manager'
 import type { ScratchFolders } from '../scratch'
 import { titleMessageText } from '../session-titles'
 import { titleWithoutAhead } from '../session-updates'
-import { fallbackTitle, SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import { fallbackTitle } from './titles'
+import type { SessionEvents } from './deps'
 import { returnedFile, routinesFile, sessionsFile, type SessionRecord } from '../storage'
 
 const header = (routine: string): string =>

@@ -156,6 +156,7 @@ function makeBuiltinHarness(target: FakeBuiltinTarget) {
     allowTab: vi.fn(),
     readyAgentTab: vi.fn(async () => {}),
     pointScale: async () => 1,
+    unpinch: () => null,
     steady: async <T>(_id: string, fn: () => Promise<T>) => fn(),
   } as unknown as BrowserViews
 

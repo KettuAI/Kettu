@@ -940,7 +940,8 @@ export interface AgentConnection {
     options?: SessionOptions,
     point?: ForkPoint,
   ): Promise<OpenedSession>
-  closeSession(sessionId: string): Promise<void>
+  /** `waitExit`: settles only once a process of the session's own has exited, or rejects. */
+  closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void>
   deleteSession(sessionId: string): Promise<void>
   /** Marks a session archived upstream when `capabilities.archiveSession` is true. */
   archiveSession?(sessionId: string): Promise<void>

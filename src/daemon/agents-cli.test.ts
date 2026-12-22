@@ -9,7 +9,7 @@ import type { AgentId } from '@shared/thread'
 import { ArtifactService, type ArtifactServiceDeps } from '../agent-host/artifacts/service'
 import type { CliSessionEvent } from '../agent-host/cli-agents'
 import { writeConnectFile } from '../agent-host/marketplace/mcp-terminal'
-import type { ToolSession } from '../agent-host/session-tools'
+import type { ToolSession } from '../agent-host/session-tools/types'
 import {
   AGENTS_HELP,
   AGENTS_SUBCOMMAND_HELP,

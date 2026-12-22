@@ -234,6 +234,7 @@
 .k-mkt-listing .mx-facts {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
   row-gap: 14px;
   margin-top: 22px;
   padding: 14px 0;
@@ -291,10 +292,22 @@
 }
 
 .k-mkt-listing .mx-fact a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
   color: inherit;
   text-decoration: underline;
   text-decoration-color: var(--border-strong);
   text-underline-offset: 3px;
+}
+
+.k-mkt-listing .mx-fact a > span {
+  min-width: 0;
+}
+
+.k-mkt-listing .mx-fact a > svg {
+  flex: none;
 }
 
 .k-mkt-listing .mx-fact a:hover {

@@ -10490,6 +10490,30 @@ li[data-row-exit='dust'] > * {
   cursor: not-allowed;
   opacity: 0.52;
 }
+:is(.kettu-settings, .kettu-sd) .k-listen {
+  padding: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-listen__row {
+  width: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) .k-listen__row[data-selected] {
+  background: var(--control-on-tint);
+}
+:is(.kettu-settings, .kettu-sd) .k-listen__row:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+:is(.kettu-settings, .kettu-sd) .k-listen__row:disabled {
+  cursor: default;
+}
 :is(.kettu-settings, .kettu-sd) .k-relay-node--static {
   cursor: default;
 }
@@ -19632,6 +19656,8 @@ body[data-sidebar-sorting]
   content: none;
 }
 .kettu-agent-picker__head-detail {
+  /* Takes the room the agent's and the provider's names leave, so it is cut before they are. */
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -19641,6 +19667,9 @@ body[data-sidebar-sorting]
 .kettu-agent-picker__head-detail::before {
   content: '·';
   margin-right: 6px;
+}
+.kettu-agent-picker__head-detail[data-stale] {
+  color: var(--tone-amber);
 }
 .kettu-agent-picker__head-detail[data-warn] {
   display: inline-flex;

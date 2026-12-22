@@ -1,17 +1,17 @@
 // `kettu direct`: the port and the addresses devices connect to directly, as Settings shows them in
 // the app, and a change of the port after the app's warning.
 
-import type { DirectStatus } from '@shared/host-control'
+import type { DirectStatus, DirectUnavailable } from '@shared/host-control'
 import { addressKey, addressText } from '@shared/remote/address'
+import { listenText } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { ControlClient, DirectReport } from './control'
 
-type Failed = Extract<DirectStatus, { state: 'failed' }>
-
 /** Why the port could not be opened, as the app says it. */
-const CANNOT_LISTEN: Record<Failed['reason'], string> = {
+const CANNOT_LISTEN: Record<DirectUnavailable['reason'], string> = {
   port_in_use: 'another program is using it',
   not_permitted: 'the system did not allow it',
+  address_missing: 'no address picked to listen on is there now',
   other: 'something on this computer kept Kettu from it',
 }
 
@@ -45,10 +45,23 @@ export function directReport(report: DirectReport): string {
     report.web === true
       ? 'LAN HTTP web client: on (cleartext HTTP without HTTPS; trusted network or VPN only).\n'
       : 'LAN HTTP web client: off (enable on a trusted network or VPN with kettu direct web on).\n'
+  const listenLine = report.listen
+    ? report.listen.length > 0
+      ? `Listens only on: ${report.listen.map(listenText).join(', ')}.\n`
+      : 'Nothing is picked to listen on; pick with kettu direct listen <name>, or all.\n'
+    : ''
+  const waiting = (status && 'unavailable' in status ? (status.unavailable ?? []) : [])
+    .map(
+      ({ target, reason }) =>
+        `  ${target}: ${reason === 'address_missing' ? 'not there now; it is used once it is back' : CANNOT_LISTEN[reason]}\n`,
+    )
+    .join('')
+  const missing = waiting ? `Not listening on:\n${waiting}` : ''
   const yours = own.length > 0 ? `Your addresses:\n${list(own, () => '')}\n` : ''
   if (!status) {
     return (
       `Remote access is not running, so direct connections do not listen; the port is ${report.port}.\n` +
+      listenLine +
       webLine +
       yours
     )
@@ -57,15 +70,27 @@ export function directReport(report: DirectReport): string {
     case 'off':
       return `Direct connections are off.\n${webLine}${yours}`
     case 'failed':
+      if (status.reason === 'address_missing') {
+        return (
+          `Direct connections do not listen: ${CANNOT_LISTEN.address_missing}.\n` +
+          listenLine +
+          missing +
+          'They never widen to every address by themselves; kettu direct listen all does.\n' +
+          webLine +
+          yours
+        )
+      }
       return (
         `Direct connections cannot listen on port ${status.port}: ${CANNOT_LISTEN[status.reason]}.\n` +
         `Pick another port with kettu direct port <port>, or try this one again with\n` +
         `kettu direct port ${status.port}.\n` +
+        listenLine +
+        missing +
         webLine +
         yours
       )
     case 'listening': {
-      const head = `Direct connections listen on port ${status.port}.\n${webLine}`
+      const head = `Direct connections listen on port ${status.port}.\n${listenLine}${missing}${webLine}`
       if (status.addresses.length === 0) {
         return (
           head +

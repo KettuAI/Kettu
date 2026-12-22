@@ -17,8 +17,8 @@ import {
   fromCache,
   matchesAgentFilter,
   metricValue,
-  oneDay,
   tokenParts,
+  wholeDays,
   type DayRange,
   type DetailedBreakdownRow,
 } from './model'
@@ -81,8 +81,9 @@ function isoLocalHour(timestamp: number): string {
 
 /** Suggested file stem (without extension) for the active range. */
 export function usageExportFileName(range: DayRange): string {
-  const start = isoLocalDay(range.from)
-  const end = isoLocalDay(addDays(range.to, -1))
+  const days = wholeDays(range)
+  const start = isoLocalDay(days.from)
+  const end = isoLocalDay(addDays(days.to, -1))
   return start === end ? `kettu-usage-${start}` : `kettu-usage-${start}-to-${end}`
 }
 
@@ -113,17 +114,26 @@ function rowShare(
   return totalTokens > 0 ? partsTotal(parts) / totalTokens : null
 }
 
+/** The range's first and last days, or the times a plan window is counted between. */
+function rangeEnds({ filters, range }: PageData): [string, string] {
+  return filters.range.kind === 'window'
+    ? [isoLocalHour(range.from), isoLocalHour(range.to)]
+    : [isoLocalDay(range.from), isoLocalDay(addDays(range.to, -1))]
+}
+
 function buildRows(input: UsageExportInput) {
   const { page, filters, labels } = input
   const { summary, range } = page
   const { agent, metric, scope } = filters
   const days = dayTotals(summary, page.starts, agent)
-  const facts = figures(days, range, metric, scope)
+  const periods = page.hours && dayTotals(page.hours.summary, page.hours.starts, agent)
+  // A plan window starts and ends within a day, so its figures come from its own periods.
+  const windowed = page.filters.range.kind === 'window'
+  const facts = figures(windowed && periods ? periods : days, range, metric, scope)
   const models = detailedModelRows(summary, agent, metric, scope)
   const projects = detailedProjectRows(summary, agent, basename, metric, scope)
   const agents = detailedAgentRows(summary, agent, metric, scope)
-  const hourly =
-    oneDay(range) && page.hours ? dayTotals(page.hours.summary, page.hours.starts, agent) : null
+  const unit = page.hours?.unit ?? 'day'
   const inRangeDays = days.filter((day) => day.day >= range.from && day.day < range.to)
 
   const breakdownTotal = (rows: readonly DetailedBreakdownRow[]): number =>
@@ -161,10 +171,10 @@ function buildRows(input: UsageExportInput) {
     agents: agents.map((row) =>
       toEntry(row, labels.agentName(row.key as AgentId), row.key, agentTotal),
     ),
-    seriesUnit: hourly ? ('hour' as const) : ('day' as const),
-    series: (hourly ?? inRangeDays).map((point) => {
+    seriesUnit: unit,
+    series: (periods ?? inRangeDays).map((point) => {
       const value = metricValue(point.parts, metric, scope)
-      const label = hourly ? isoLocalHour(point.day) : isoLocalDay(point.day)
+      const label = unit === 'hour' ? isoLocalHour(point.day) : isoLocalDay(point.day)
       const pointAgents = (Object.entries(point.byAgent) as [AgentId, number][])
         .filter(([, count]) => count > 0)
         .sort((a, b) => b[1] - a[1])
@@ -218,8 +228,7 @@ export function formatUsageCsv(input: UsageExportInput): string {
     )
   }
 
-  const rangeStart = isoLocalDay(input.page.range.from)
-  const rangeEnd = isoLocalDay(addDays(input.page.range.to, -1))
+  const [rangeStart, rangeEnd] = rangeEnds(input.page)
   const rangeKey = rangeStart === rangeEnd ? rangeStart : `${rangeStart}..${rangeEnd}`
   pushLine(
     'summary',
@@ -300,6 +309,8 @@ export function formatUsageJson(input: UsageExportInput): string {
     unpricedTokens: parts.unpricedTokens,
   })
 
+  const [rangeFrom, rangeTo] = rangeEnds(page)
+  const { range } = page.filters
   const cacheOfTotal = fromCache(data.facts.parts).share
 
   const payload = {
@@ -315,9 +326,17 @@ export function formatUsageJson(input: UsageExportInput): string {
       model: filters.model,
       project: filters.project,
       range: {
-        kind: filters.range.kind,
-        from: isoLocalDay(page.range.from),
-        to: isoLocalDay(addDays(page.range.to, -1)),
+        kind: range.kind,
+        from: rangeFrom,
+        to: rangeTo,
+        // Usage is stored by quarter hour, so a window is counted from the one it starts in.
+        ...(range.kind === 'window' && {
+          window: {
+            id: range.window,
+            startsAt: new Date(range.startsAt).toISOString(),
+            resetsAt: new Date(range.resetsAt).toISOString(),
+          },
+        }),
       },
     },
     totals: {
@@ -372,7 +391,7 @@ export function formatUsageJson(input: UsageExportInput): string {
     },
     timeOfDayRange: {
       from: isoLocalDay(page.clock.from),
-      to: isoLocalDay(addDays(page.clock.to, -1)),
+      to: isoLocalDay(addDays(wholeDays(page.clock).to, -1)),
     },
     timeOfDay: clockBuckets,
   }

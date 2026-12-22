@@ -22,6 +22,7 @@ export function shortcutList(
   desktop = true,
   overrides?: CustomShortcutOverrides | null,
   toggleWindow?: string,
+  captureArea?: string,
 ): Shortcut[] {
   return buildShortcutList({
     sendKey,
@@ -29,6 +30,7 @@ export function shortcutList(
     desktop,
     overrides,
     toggleWindow,
+    captureArea,
     historyShortcuts: HISTORY_SHORTCUTS,
     stashPromptShortcut: PROMPT_STASH_SHORTCUT,
   })

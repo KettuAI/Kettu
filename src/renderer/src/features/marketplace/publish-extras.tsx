@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert02Icon, Cancel01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { authorLink } from '@shared/listing-links'
 import { CATEGORIES } from '@shared/market-categories'
 import {
   LICENSE_ID,
@@ -17,6 +18,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { Editable, type PublishMode } from './publish-page'
@@ -319,11 +321,16 @@ export function LinksBlock({
         invalidText={t('publishPage.links.badHomepage')}
         onChange={onHomepage}
         tag={tags.homepage}
-        show={(value) => (
-          <a href={value} target="_blank" rel="noreferrer" data-selectable="">
-            {value}
-          </a>
-        )}
+        show={(value) => {
+          const href = authorLink(value)
+          return href ? (
+            <a {...sessionLinkProps(href, null)} data-selectable="">
+              {href}
+            </a>
+          ) : (
+            <span data-selectable="">{value}</span>
+          )
+        }}
       />
     </div>
   )
