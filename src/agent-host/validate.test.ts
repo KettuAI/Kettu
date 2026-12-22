@@ -12,6 +12,7 @@ import { clineTurns } from './model-requests/cline'
 import { parseCodexRollout } from './model-requests/codex-rollout'
 import { parseOpenCodeMessages } from './model-requests/opencode'
 import { parsePiTranscript } from './model-requests/pi'
+import type { RequestsTarget } from './model-requests/reader'
 import { tempFolder } from './testing/temp'
 import { createValidators, promptContent } from './validate'
 
@@ -180,7 +181,7 @@ describe('createValidators', () => {
     })
     store.add('antigravity', 'in', { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } })
     const acp = acpModelRequests(store)
-    const target = {
+    const target: RequestsTarget = {
       agentId: 'antigravity',
       cwd: '/p',
       acpSessionId: 's',
