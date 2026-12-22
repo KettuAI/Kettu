@@ -458,6 +458,7 @@ export function StatusSection({ plugin }: { plugin: InstalledKettuPlugin }) {
             pluginId={plugin.id}
             viewId={view.id}
             revision={pluginViewRevision(plugin)}
+            fit
           />
         </div>
       ))}

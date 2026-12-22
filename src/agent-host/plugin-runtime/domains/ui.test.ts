@@ -18,6 +18,7 @@ afterEach(() => {
 function ui() {
   const sent: { ports: readonly string[]; event: HostEvent }[] = []
   const badges = vi.fn()
+  const tell = vi.fn(() => 2)
   const parts = {
     hub: {
       interactivePorts: () => ['one', 'two'],
@@ -28,6 +29,7 @@ function ui() {
       views: () => [
         { id: 'board', kind: 'list', title, pane: false, page: false },
         { id: 'about', kind: 'list', title, pane: false, page: true },
+        { id: 'own', kind: 'custom', title, entry: './sh.kettu/ui/i.html', fallback: 'board' },
       ],
       slots: () => [
         { slot: 'sidebar.page', id: 'board', title, view: 'board' },
@@ -44,6 +46,7 @@ function ui() {
     userActions: new UserActions(() => Date.now()),
     badges: new PluginBadgeBoard(badges),
     pluginViews: { refreshes: { stopped: () => {}, dispose: () => {} } },
+    pluginFrames: { stopped: () => {}, tell },
   } as unknown as PluginHostParts
   const domain = uiDomain(() => parts)
   const call = async (name: string, ...args: unknown[]) =>
@@ -55,8 +58,29 @@ function ui() {
       ports,
       ...(event as Extract<HostEvent, { type: 'plugins.ui' }>).request,
     }))
-  return { domain, call, clicked, requests, sent, badges }
+  return { domain, call, clicked, requests, sent, badges, tell }
 }
+
+describe('a message to the plugin’s own pages', () => {
+  it('goes to its pages alone, and says how many there are', async () => {
+    const { call, tell } = ui()
+    expect(await call('ui.postMessage', { a: 1 })).toBe(2)
+    await call('ui.postMessage', null, { view: 'own', frame: 'a'.repeat(32) })
+    expect(tell.mock.calls).toEqual([
+      [PLUGIN, '{"a":1}', { view: undefined, frame: undefined }],
+      [PLUGIN, 'null', { view: 'own', frame: 'a'.repeat(32) }],
+    ])
+  })
+
+  it('names only a page of the plugin’s own', async () => {
+    const { call, tell } = ui()
+    await expect(call('ui.postMessage', 1, { view: 'board' })).rejects.toThrow('not a custom view')
+    await expect(call('ui.postMessage', 1, { frame: 'x' })).rejects.toThrow('frame must be')
+    await expect(call('ui.postMessage', 1, { plugin: 'p' })).rejects.toThrow('no option plugin')
+    await expect(call('ui.postMessage', 'x'.repeat(1 << 20))).rejects.toThrow('larger than 1 MB')
+    expect(tell).not.toHaveBeenCalled()
+  })
+})
 
 describe('taking the user somewhere', () => {
   it('is refused without a click', async () => {

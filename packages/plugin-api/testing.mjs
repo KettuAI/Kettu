@@ -23,8 +23,10 @@ const MAX_ROLES = 24
 const ROLE_ID = /^[a-z][a-z0-9-]{0,39}$/
 const ROLE_ACCESS = ['ignore', 'ask', 'act']
 
+/** The most characters of one message to a page. */
+const MAX_MESSAGE = 1024 * 1024 - 4096
 /** The events a user's click sends, and how long the click lets the script take the user somewhere. */
-const CLICK_EVENTS = ['slot.run', 'view.action', 'action.run']
+const CLICK_EVENTS = ['slot.run', 'view.action', 'action.run', 'ui.message']
 const CLICK_MS = 30_000
 const AFTER_ANSWER_MS = 5_000
 const TONES = ['neutral', 'info', 'success', 'warning', 'danger']
@@ -710,6 +712,8 @@ export function loadPluginFromSource(input, options = {}) {
 
   /** @type {{ view?: string, params?: Record<string, string> }[]} */
   const refreshes = []
+  /** @type {{ message: any, view?: string, frame?: string }[]} */
+  const posted = []
   /** @type {Record<string, (...args: any[]) => any>} */
   const calls = {
     'api.version': () => 1,
@@ -1244,6 +1248,19 @@ export function loadPluginFromSource(input, options = {}) {
       else badges.set(id, value)
       return null
     },
+    'ui.postMessage': (message, /** @type {any} */ to = {}) => {
+      const { view, frame } = requireOptions(to ?? {}, ['view', 'frame'], 'ui.postMessage')
+      const custom = (entry.views ?? []).filter((/** @type {any} */ v) => v.kind === 'custom')
+      if (view !== undefined && !custom.some((/** @type {any} */ item) => item.id === view)) {
+        throw new Error(`${view} is not a custom view of this plugin`)
+      }
+      const said = message ?? null
+      if (JSON.stringify(said).length > MAX_MESSAGE) {
+        throw new Error('The message is larger than 1 MB')
+      }
+      posted.push(json({ message: said, view, frame }))
+      return options.openPages ?? 1
+    },
     'ui.focusSession': (id) => {
       needText(id, 'id', 200)
       needClick('ui.focusSession')
@@ -1365,6 +1382,7 @@ export function loadPluginFromSource(input, options = {}) {
     remoteSent,
     projectAdditions,
     refreshes,
+    posted,
     logs,
     statuses,
     quotaInvalidations,

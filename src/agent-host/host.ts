@@ -8204,6 +8204,7 @@ export class AgentHost {
       pluginHost: this.pluginHost,
       plugins: this.plugins,
       pluginViews: this.pluginViews,
+      pluginFrames: this.pluginInterface.frames,
       projects: this.projects,
       projectRefs: this.pluginData.refs,
       providers: this.providerLibrary,

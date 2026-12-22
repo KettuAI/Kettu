@@ -39,6 +39,7 @@ import {
   type PluginActionDecl,
   type PluginViewDecl,
 } from '@shared/plugin-views'
+import { PLUGIN_FRAME_FOLDER } from '@shared/plugin-frame/policy'
 import {
   parseLinkPattern,
   patternHostAllowed,
@@ -154,6 +155,8 @@ const SETTING_FIELDS = new Set([
   'required',
 ])
 const VIEW_FIELDS = new Set(['id', 'kind', 'title', 'description', 'icon', 'pane', 'page'])
+/** What only a `custom` view has. */
+const CUSTOM_VIEW_FIELDS = new Set(['entry', 'fallback'])
 const ACTION_FIELDS = new Set(['id', 'title', 'description', 'icon'])
 const MENTION_FIELDS = new Set(['id', 'title', 'icon'])
 const LINK_FIELDS = new Set(['id', 'patterns', 'icon'])
@@ -456,7 +459,7 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > PLUGIN_VIEW_LIMITS.views) throw badField(where)
   const ids = new Set<string>()
-  return value.map((raw: unknown, index): PluginViewDecl => {
+  const views = value.map((raw: unknown, index): PluginViewDecl => {
     const at = `${where}[${index}]`
     if (!isRecord(raw)) throw badField(at)
     const { id, kind } = raw
@@ -474,7 +477,7 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
       )
     }
     for (const key of Object.keys(raw)) {
-      if (!VIEW_FIELDS.has(key)) {
+      if (!VIEW_FIELDS.has(key) && !(kind === 'custom' && CUSTOM_VIEW_FIELDS.has(key))) {
         warnings.push(t('plugins.warn.viewField', { view: id, field: key.slice(0, 100) }))
       }
     }
@@ -496,8 +499,25 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
       if (typeof raw.page !== 'boolean' || (raw.page && decl.pane)) throw badField(`${at}.page`)
       if (raw.page) decl.page = true
     }
+    if (kind === 'custom') {
+      const entry = packagePath(raw.entry)
+      if (!entry?.startsWith(PLUGIN_FRAME_FOLDER) || !/\.html?$/i.test(entry)) {
+        throw refusal(t('plugins.viewEntry', { view: id, folder: PLUGIN_FRAME_FOLDER }))
+      }
+      decl.entry = `./${entry}`
+      if (typeof raw.fallback !== 'string') throw refusal(t('plugins.viewFallback', { view: id }))
+      decl.fallback = raw.fallback
+    }
     return decl
   })
+  // Not every app draws a page of the plugin's own, so each names a view that all of them draw.
+  for (const { id, fallback } of views) {
+    if (fallback === undefined) continue
+    if (!views.some((view) => view.id === fallback && view.kind !== 'custom')) {
+      throw refusal(t('plugins.viewFallback', { view: id }))
+    }
+  }
+  return views
 }
 
 /**

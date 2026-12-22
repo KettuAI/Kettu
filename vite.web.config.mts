@@ -12,7 +12,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { pageRuntime } from './tools/build/page-runtime'
-import { sandboxShim } from './tools/build/sandbox-shim'
+import { pluginFrame, sandboxShim } from './tools/build/sandbox-shim'
 import { webSandbox } from './tools/build/web-sandbox'
 import { integrity } from './tools/build/integrity'
 import { pdfjsData } from './tools/build/pdfjs-data'
@@ -110,6 +110,7 @@ export default defineConfig(({ mode }) => {
       standaloneThirdPartyNotices(source('.'), [], [agentMarkNotice(source('.'))]),
       pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
       sandboxShim(source('src/renderer/src/web/sandbox-shim.ts')),
+      pluginFrame(source('src/renderer/src/lib/plugin-frame/runtime.ts')),
       ...(hosted || relay
         ? [
             webSandbox({

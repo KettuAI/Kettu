@@ -36,6 +36,7 @@ my-plugin/
     ├── commands/                # Slash commands (.md or <name>/command.md)
     ├── roles/                   # Agent roles (.md or <name>/role.md)
     ├── workflows/               # Workflow definitions (.yaml/.yml or <name>/workflow.yaml)
+    ├── ui/                      # Pages of the plugin's own for `custom` views (<= 5 MiB)
     ├── themes/                  # Theme JSON files (.json or <name>/theme.json)
     └── templates/               # Artifact templates (file or <name>/template.json + starters)
 ```
@@ -85,7 +86,7 @@ my-plugin/
 | `events`        | No                | Per event         | Hook/event names that wake the script (see `PLUGIN_HOOK_EVENTS`)                                                                        |
 | `settings`      | No                | None              | Declarative settings (`boolean`, `string`, `select`, `secret`, `url`); supports localized `title`, `description`, and `options[].title` |
 | `tools`         | Yes               | `tools`           | MCP tools exposed to agents as `<plugin>__<tool>`                                                                                       |
-| `views`         | Yes               | None              | Declarative UI views (`list`, `detail`, `form`, `actions`, `page`), optionally `pane: true` or `page: true`                             |
+| `views`         | Yes               | None              | UI views (`list`, `detail`, `form`, `actions`, `page`, `custom`), optionally `pane: true` or `page: true`                               |
 | `actions`       | Yes               | None              | Search / command palette actions (`action.run`)                                                                                         |
 | `slots`         | Yes               | None              | Pages in the sidebar and actions on messages, artifacts and web pages ([slots](plugin-api/slots.md), `slot.run`)                        |
 | `mentions`      | Yes               | `prompt.attach`   | Composer `@` mention sources (`mention.search`, `mention.content`)                                                                      |
@@ -222,7 +223,7 @@ Scripts interact with Kettu exclusively through `kettu.call(name, ...args)` and 
 ### Zero-Permission Primitives
 
 - **Metadata & Settings**: `api.version`, `app.locale`, `app.colorMode`, `settings.get(key)`, `settings.secret(key)`, `status.set(text | null)`, `views.refresh({ view?, params? })`
-- **Interface**: `ui.toast(text, tone?)`, `ui.setBadge(entry, value)`, `ui.openView(view, params?)`, and as the answer to a user's click `ui.focusSession(id)` and `ui.openArtifact(id)` ([the interface](plugin-api/interface.md))
+- **Interface**: `ui.toast(text, tone?)`, `ui.setBadge(entry, value)`, `ui.openView(view, params?)`, `ui.postMessage(message, to?)` to the plugin's own pages ([custom views](plugin-api/custom-views.md)), and as the answer to a user's click `ui.focusSession(id)` and `ui.openArtifact(id)` ([the interface](plugin-api/interface.md))
 - **Storage**: `storage.get(key)`, `storage.set(key, value)`, `storage.delete(key)`, `storage.keys()`
 - **Cryptography & Encoding** (Node built-in `crypto` & `Buffer`, 1 MiB cap per call):
   - `kettu.call('random.bytes', length)` -> lowercase hex string (`1..256` bytes)
@@ -254,19 +255,20 @@ Kettu validates arguments against the declared schema, exposes the tool to agent
 
 ## 7. Declarative Views, Slots, Search Actions, Mentions, and Link Cards
 
-Plugins never render arbitrary HTML or CSS in the Kettu shell. Instead, scripts return typed JSON payloads that Kettu renders natively across desktop and web using its own components and theme tokens.
+Plugins never render HTML or CSS in Kettu's own window. Instead, scripts return typed JSON payloads that Kettu renders natively across desktop and web using its own components and theme tokens. What those cannot draw goes into a `custom` view: a page of the plugin's own in an isolated frame, see [custom views](./plugin-api/custom-views.md).
 
 ### Declarative Views (`views`)
 
 Declare views with `id`, `kind`, localized `title`, optional `description`, `icon`, and either `pane: true` (session side panel tab) or `page: true` (inline section on the plugin's Marketplace page; mutually exclusive with `pane`). A view with neither shows where an entry under `slots`, an action's `open` or `ui.openView` puts it:
 
-| Kind      | Data Shape                                                                                                                                         |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list`    | `rows` (up to 5,000) with `title`, `subtitle`, `mono`, `icon`, `badges`, `end`, `progress`, `since`, `group`, `actions`, plus `groups` and `empty` |
-| `detail`  | `title`, `subtitle`, `icon`, `badges`, `fields` (up to 50), Markdown `body` (up to 20,000 chars, no raw HTML)                                      |
-| `form`    | `fields` (up to 30: `switch`, `choice`, `text`) and a `submit` action                                                                              |
-| `actions` | Optional `text` (up to 500 chars) and 1..12 action buttons                                                                                         |
-| `page`    | `blocks` (up to 300): headings, text, figures, progress, charts, tables, lists, images, code, notices, tabs, columns, forms, buttons               |
+| Kind      | Data Shape                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list`    | `rows` (up to 5,000) with `title`, `subtitle`, `mono`, `icon`, `badges`, `end`, `progress`, `since`, `group`, `actions`, plus `groups` and `empty`      |
+| `detail`  | `title`, `subtitle`, `icon`, `badges`, `fields` (up to 50), Markdown `body` (up to 20,000 chars, no raw HTML)                                           |
+| `form`    | `fields` (up to 30: `switch`, `choice`, `text`) and a `submit` action                                                                                   |
+| `actions` | Optional `text` (up to 500 chars) and 1..12 action buttons                                                                                              |
+| `page`    | `blocks` (up to 300): headings, text, figures, progress, charts, tables, lists, images, code, notices, tabs, columns, forms, buttons                    |
+| `custom`  | A page of the plugin's own HTML, CSS and JavaScript from `sh.kettu/ui/`, with a required `fallback` view ([custom views](./plugin-api/custom-views.md)) |
 
 Handle `view.data` (30 s deadline) to supply data and `view.action` to handle clicks, optionally returning `{ notice?, error?, open?: { view, params? } }`. Call `views.refresh` when what an open view shows has changed. [Views](./plugin-api/views.md) describes every kind and every block with an example.
 

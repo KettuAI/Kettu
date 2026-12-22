@@ -664,6 +664,8 @@ export interface IpcInvokeContract {
   'artifact:close': { args: [url: string]; result: void }
   /** Registers an isolated Tier-2 GenUI HTML document bound to the calling window and returns its URL. */
   'genui:open-frame': { args: [html: string]; result: string }
+  /** The same for a plugin's own page, under its stricter policy. */
+  'genui:open-plugin-frame': { args: [html: string]; result: string }
   /** Releases and revokes an isolated Tier-2 GenUI frame URL previously opened by the calling window. */
   'genui:close-frame': { args: [url: string]; result: void }
   'artifact:thumbnail': {
@@ -1523,10 +1525,12 @@ export interface KettuApi {
       size: { width: number; height: number },
     ): Promise<string | null>
   }
-  /** Desktop isolated frames for Tier-2 GenUI HTML micro-apps; absent in the web client. */
+  /** Desktop isolated frames for GenUI micro-apps and plugins' own pages; absent in the web client. */
   genui?: {
     /** Registers an isolated HTML document bound to this window and returns its `kettu-genui://` URL. */
     openFrame(html: string): Promise<string>
+    /** The same for a plugin's own page, under its stricter policy. */
+    openPluginFrame(html: string): Promise<string>
     /** Revokes and frees a previously opened `kettu-genui://` frame URL. */
     closeFrame(url: string): Promise<void>
   }

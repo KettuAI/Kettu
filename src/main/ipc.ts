@@ -1595,6 +1595,9 @@ export function registerIpcHandlers({
   handle('artifact:open', 1, ({ event }, id) => artifacts.open(event.sender, id))
   handle('artifact:close', 1, ({ event }, url) => artifacts.close(event.sender, url))
   handle('genui:open-frame', 1, ({ event }, html) => genUiFrames.open(event.sender, html))
+  handle('genui:open-plugin-frame', 1, ({ event }, html) =>
+    genUiFrames.open(event.sender, html, 'plugin'),
+  )
   handle('genui:close-frame', 1, ({ event }, url) => genUiFrames.close(event.sender, url))
   handle('artifact:thumbnail', 3, (_, id, version, layout) =>
     artifacts.thumbnail(id, version, layout),

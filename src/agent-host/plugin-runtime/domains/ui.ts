@@ -1,9 +1,16 @@
 // What a script may ask of Kettu's interface: a short notice, one of its own views, a badge on one
-// of its pages, and, only as the answer to a user's click, another session or an artifact. None of
-// it needs a permission, since none of it reads anything, and none of it takes the screen unasked.
+// of its pages, a message to its own open pages, and, only as the answer to a user's click, another
+// session or an artifact. None of it needs a permission, since none of it reads anything, and none
+// of it takes the screen unasked.
 
+import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import { slotHolds, PLUGIN_SLOT_LIMITS, type PluginUiRequest } from '@shared/plugin-slots'
-import { PLUGIN_VIEW_ID, PLUGIN_VIEW_TONES, type PluginViewTone } from '@shared/plugin-views'
+import {
+  PLUGIN_FRAME_ID,
+  PLUGIN_VIEW_ID,
+  PLUGIN_VIEW_TONES,
+  type PluginViewTone,
+} from '@shared/plugin-views'
 import type { PluginHostParts } from '../../host/plugin-domains'
 import { oneOf, options, text } from '../args'
 import type { PluginDomain } from '../call'
@@ -17,7 +24,7 @@ const ID_CHARS = 200
 function clickNeeded(call: string): Error {
   return new Error(
     `${call} works only as the answer to a user's click: call it from your listener of ` +
-      'slot.run, view.action or action.run, once for each click',
+      'slot.run, view.action, action.run or ui.message, once for each click',
   )
 }
 
@@ -71,6 +78,30 @@ export function uiDomain(parts: () => PluginHostParts): PluginDomain {
             clicked: portId !== null,
           })
           return { opened: portId !== null }
+        },
+      },
+      'ui.postMessage': {
+        permission: null,
+        run: ({ pluginId }, [message, given]) => {
+          const json = JSON.stringify(message ?? null)
+          if (json.length > PLUGIN_FRAME_LIMITS.message) {
+            throw new Error('The message is larger than 1 MB')
+          }
+          const { view, frame } = options(given, ['view', 'frame'])
+          if (view !== undefined) {
+            const { plugins } = parts()
+            if (typeof view !== 'string' || !PLUGIN_VIEW_ID.test(view)) {
+              throw new Error('view must be the id of a view of this plugin')
+            }
+            const custom = plugins.views(pluginId).filter((item) => item.kind === 'custom')
+            if (!custom.some((item) => item.id === view)) {
+              throw new Error(`${view} is not a custom view of this plugin`)
+            }
+          }
+          if (frame !== undefined && (typeof frame !== 'string' || !PLUGIN_FRAME_ID.test(frame))) {
+            throw new Error('frame must be the frame of a ui.message')
+          }
+          return parts().pluginFrames.tell(pluginId, json, { view, frame })
         },
       },
       'ui.setBadge': {
@@ -135,11 +166,11 @@ export function uiDomain(parts: () => PluginHostParts): PluginDomain {
           if (!plugins.views(pluginId).some((item) => item.id === view)) {
             throw new Error(`${view} is not a view the plugin's manifest declares`)
           }
-          pluginViews.refreshes.changed(
-            pluginId,
-            view,
-            params === undefined ? undefined : parseParams(params, 'params'),
-          )
+          const read = params === undefined ? undefined : parseParams(params, 'params')
+          for (const { id, fallback } of plugins.views(pluginId)) {
+            // A client that shows the view in place of a custom one knows it by that one's id.
+            if (id === view || fallback === view) pluginViews.refreshes.changed(pluginId, id, read)
+          }
           return null
         },
       },
@@ -148,6 +179,7 @@ export function uiDomain(parts: () => PluginHostParts): PluginDomain {
       toasts.forget(pluginId)
       parts().badges.clear(pluginId)
       parts().pluginViews.refreshes.stopped(pluginId)
+      parts().pluginFrames.stopped(pluginId)
     },
     dispose: () => {
       toasts.dispose()

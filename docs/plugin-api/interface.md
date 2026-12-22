@@ -10,9 +10,11 @@ Calls that let a script say something to the user or take them somewhere. None n
 | [`ui.focusSession`](#uifocussession) | Only on a click          | `null`                |
 | [`ui.openArtifact`](#uiopenartifact) | Only on a click          | `null`                |
 
+`ui.postMessage`, which talks to a page of the plugin's own, is described with [custom views](./custom-views.md#uipostmessage).
+
 ## The answer to a click
 
-A script never moves the user on its own. `ui.focusSession` and `ui.openArtifact` work only as the answer to a user's click, and `ui.openView` opens at once only then. A click is the user running one of the plugin's actions: in a slot (`slot.run`), in one of its views (`view.action`) or from Search (`action.run`).
+A script never moves the user on its own. `ui.focusSession` and `ui.openArtifact` work only as the answer to a user's click, and `ui.openView` opens at once only then. A click is the user running one of the plugin's actions: in a slot (`slot.run`), in one of its views (`view.action`) or from Search (`action.run`). In a [page of its own](./custom-views.md) it is a click or a key just before the page's message (`ui.message`).
 
 - It lasts from the click until **5 seconds after your listener answered**, and never longer than **30 seconds after the click**.
 - It is good for **one** jump of any kind, which also uses up any click before it.
@@ -138,7 +140,7 @@ Opens an artifact, by the `id` that `slot.run` gives for `artifact.action`. Same
 
 ## Testing
 
-`@kettuai/plugin-api/testing` keeps what a script did, and gives it a click when you emit one of the three events:
+`@kettuai/plugin-api/testing` keeps what a script did, and gives it a click when you emit one of the four events:
 
 ```js
 import { loadPlugin } from '@kettuai/plugin-api/testing'

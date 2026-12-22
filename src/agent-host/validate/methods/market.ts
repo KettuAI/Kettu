@@ -13,6 +13,7 @@ import {
   PATH_CHARS,
   flag,
 } from '../fields'
+import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import {
   marketRead,
   mcpChoices,
@@ -36,6 +37,9 @@ import {
   pluginChannelKinds,
   pluginToolAgents,
   pluginViewData,
+  frameId,
+  pluginFrameOpen,
+  pluginFrameSay,
   pluginViewAction,
   pluginActionRun,
   pluginSlotRun,
@@ -833,6 +837,13 @@ export function marketValidators(
     'plugins.rollBack': installedPlugin,
     'plugins.viewData': (params) => pluginViewData(params, platform),
     'plugins.viewAction': (params) => pluginViewAction(params, platform),
+    'plugins.frameOpen': (params) => pluginFrameOpen(params, platform),
+    'plugins.frameSay': pluginFrameSay,
+    'plugins.frameLog': (params) => {
+      const o = fields(params)
+      return { frame: frameId(o), text: string(o, 'text', PLUGIN_FRAME_LIMITS.logChars) }
+    },
+    'plugins.frameClose': (params) => ({ frame: frameId(fields(params)) }),
     'plugins.actionRun': (params) => pluginActionRun(params, platform),
     'plugins.slotRun': pluginSlotRun,
     'plugins.badges': none,

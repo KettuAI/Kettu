@@ -414,7 +414,8 @@ import type {
 } from './plugin-refs'
 import type { PluginReportCategory, PluginReportInput } from './plugin-recalls'
 import { PLUGIN_CLICK_METHODS, type PluginClickContract, type PluginUiEvent } from './plugin-slots'
-import type { PluginViewChangedEvent, PluginViewContract } from './plugin-views'
+import { PLUGIN_VIEW_METHODS } from './plugin-views'
+import type * as PluginViews from './plugin-views'
 import type {
   InstalledKettuPlugin,
   PluginLogEntry,
@@ -2406,7 +2407,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginClickContract, PluginViewContract {
+export interface HostContract extends PluginClickContract, PluginViews.PluginViewContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -5772,8 +5773,7 @@ export const HOST_METHODS = [
   'plugins.declineUpdate',
   'plugins.restoreUpdate',
   'plugins.rollBack',
-  'plugins.viewData',
-  'plugins.viewAction',
+  ...PLUGIN_VIEW_METHODS,
   ...PLUGIN_CLICK_METHODS,
   'plugins.refs',
   'plugins.mentionSearch',
@@ -6158,7 +6158,8 @@ export type HostEvent =
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | PluginUiEvent
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
-  | PluginViewChangedEvent // a plugin has new data for its views; a window showing one reads it again
+  | PluginViews.PluginFrameToldEvent
+  | PluginViews.PluginViewChangedEvent // a plugin has new data for its views; a window showing one reads it again
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
   | { type: 'plugins.projectAddSettled'; requestId: string }
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again

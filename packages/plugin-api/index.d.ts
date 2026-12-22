@@ -1212,14 +1212,22 @@ export interface KettuCalls {
   'ui.setBadge': { args: [entry: string, value: number | true | null]; result: null }
   /**
    * Takes the user to a session. Needs no permission, and works only as the answer to a user's click:
-   * from a click on one of the plugin's entries, or on an action of its views or of Search, until 5
-   * seconds after the listener answered and never longer than 30 seconds after the click. One click
-   * allows one jump, of this call, `ui.openArtifact` or `ui.openView`. At any other time it fails, so
-   * a script never moves the user on its own. Fails for a session `sessions.get` does not know.
+   * from a click on one of the plugin's entries, on an action of its views or of Search, or in a page
+   * of its own just before the page's message, until 5 seconds after the listener answered and never
+   * longer than 30 seconds after the click. One click allows one jump, of this call,
+   * `ui.openArtifact` or `ui.openView`. At any other time it fails, so a script never moves the user
+   * on its own. Fails for a session `sessions.get` does not know.
    */
   'ui.focusSession': { args: [sessionId: string]; result: null }
   /** Opens an artifact, by the same rule as `ui.focusSession`. */
   'ui.openArtifact': { args: [artifactId: string]; result: null }
+  /**
+   * Says something to the open pages of this plugin's `custom` views, which hear it from
+   * `kettu.onMessage`: any JSON, of at most 1 MB. All of them hear it unless `to` names a view, or one
+   * page by the `frame` of its `ui.message`. Answers how many pages it was sent to, 0 when none is
+   * open. Needs no permission. Fails once a script has said more than 8 MB in a moment.
+   */
+  'ui.postMessage': { args: [message: unknown, to?: UiPostMessageTo]; result: number }
   /**
    * Has the open views of this plugin read again: `view.data` is asked, and what changed is drawn
    * where it stands. The user's scroll position, focus, open rows and typed text stay. Call it
@@ -1336,6 +1344,57 @@ export interface TableRequest {
   page?: number
   /** The column the user sorted by; the table's own order when left out. */
   sort?: { column: string; descending: boolean }
+}
+
+/** Which pages `ui.postMessage` is for. */
+export interface UiPostMessageTo {
+  /** A `custom` view of this plugin: every page of it that is open. */
+  view?: string
+  /** One open page, as its `ui.message` named it. */
+  frame?: string
+}
+
+/** What a page of a `custom` view said with `kettu.postMessage`. */
+export interface UiMessage {
+  /** The view the page is of, as the manifest names it. */
+  view: string
+  params: Record<string, string>
+  locale: PluginLocale
+  /** With `sessions.summary`: the session in front of the user and its project. */
+  context?: ViewContext
+  /** The page that said it, for an answer to that page alone; it lasts as long as the page is open. */
+  frame: string
+  /** What the page said. Check it like any input: it is what the page's code made of it. */
+  message: unknown
+}
+
+/** The theme as a page of a `custom` view has it. */
+export interface PageTheme {
+  mode: 'light' | 'dark'
+  /** Kettu's tokens by name, such as `--bg-surface`, each also set on the page's root element. */
+  tokens: Readonly<Record<string, string>>
+}
+
+/**
+ * The global `kettu` of a page of a `custom` view. It is all the page can reach: the page has no
+ * network, no `kettu.call` and nothing of Kettu's window. In the page's own code, write
+ * `declare const kettu: import('@kettuai/plugin-api').KettuPage`.
+ */
+export interface KettuPage {
+  /** The view the page is of, and the parameters it was opened with. */
+  readonly view: string
+  readonly params: Readonly<Record<string, string>>
+  readonly locale: PluginLocale
+  readonly theme: PageTheme
+  /** Tells the plugin's script something, as `ui.message`: any JSON, of at most 1 MB. */
+  postMessage(message: unknown): void
+  /**
+   * Hears what the script says with `ui.postMessage`. What came before the first listener is kept
+   * for it. Returns a function that takes the listener back, as the two below do.
+   */
+  onMessage(listener: (message: unknown) => void): () => void
+  onTheme(listener: (theme: PageTheme) => void): () => void
+  onLocale(listener: (locale: PluginLocale) => void): () => void
 }
 
 export interface ViewActionRequest extends ViewRequest {
@@ -2012,6 +2071,13 @@ export interface KettuEvents {
    * `page`.
    */
   'slot.run': SlotRunRequest
+  /**
+   * An event that needs no permission: a page of one of the plugin's `custom` views said something.
+   * It wakes the script like the view's opening does. Answer with `ui.postMessage`; what a listener
+   * returns is ignored, and one that fails shows its message above the page. A listener has 115
+   * seconds, and a page may have 100 messages that are not answered yet.
+   */
+  'ui.message': UiMessage
 }
 
 export interface Attachment {
