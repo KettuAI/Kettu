@@ -26,7 +26,8 @@ import {
   replyQuoteId,
   type ChatTurnOrigin,
 } from './channel-chats'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 
 const TG = 'p111111111111'
 const TG_KEY = botChannelKey(TG, 'telegram')

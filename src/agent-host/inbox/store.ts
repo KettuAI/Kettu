@@ -243,6 +243,14 @@ export class AgentInboxStore {
     return false
   }
 
+  /** Whether something the session posted still waits for the user. */
+  hasOpenFor(sessionId: string): boolean {
+    for (const item of this.items.values()) {
+      if (item.sessionId === sessionId && item.status === 'open') return true
+    }
+    return false
+  }
+
   /** All session blob hashes still referenced by option previews of `sessionId`. */
   blobHashesForSession(sessionId: string): Set<string> {
     const hashes = new Set<string>()

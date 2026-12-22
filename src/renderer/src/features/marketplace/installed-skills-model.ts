@@ -7,6 +7,7 @@ import {
   catalogSkillId,
   skillTitle,
   type CatalogSkill,
+  type LocalSkillSource,
   type MarketSkill,
 } from '@shared/marketplace'
 import {
@@ -66,6 +67,8 @@ export interface EnrichedInstalledSkill {
   usage: EvaluatedSkillUsage
   hasUpdate: boolean
   updating: boolean
+  /** How it compares with the local folder it was added from, when it has one. */
+  source: LocalSkillSource | null
 }
 
 /** Formats a short calendar date relative to `now` (Today, Yesterday, or Dec 17). */
@@ -113,6 +116,7 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
   const communityPages = useMarketplaceStore((s) => s.communityPages)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
   const skillUpdates = useMarketplaceStore((s) => s.skillUpdates)
+  const localSources = useMarketplaceStore((s) => s.localSkillSources)
   const skillUsage = useMarketplaceStore((s) => s.skillUsage)
   const busyList = useMarketplaceStore((s) => s.busy)
   const enabledAgents = useChoosableAgents()
@@ -225,6 +229,7 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
         usage,
         hasUpdate,
         updating,
+        source: localSources[skill.id] ?? null,
       }
     })
 
@@ -236,6 +241,7 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
     communityPages,
     communityInstalled?.standings,
     skillUpdates,
+    localSources,
     skillUsage,
     busyList,
     enabledAgents,

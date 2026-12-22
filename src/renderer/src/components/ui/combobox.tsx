@@ -9,6 +9,7 @@ import { ArrowDown01Icon, Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
+import { followOption } from '@renderer/lib/follow-option'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 
@@ -166,13 +167,18 @@ function ComboboxList({
   className,
   render,
   highlight,
+  ref,
   ...props
 }: ComboboxPrimitive.List.Props & {
   /** Classes for the highlight that glides between the rows. */
   highlight?: string
 }) {
+  const list = React.useRef<HTMLDivElement>(null)
+  React.useImperativeHandle(ref, () => list.current!, [])
+  React.useEffect(() => followOption(list.current!), [])
   return (
     <ComboboxPrimitive.List
+      ref={list}
       data-slot="combobox-list"
       render={
         render ??

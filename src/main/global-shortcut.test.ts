@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  GlobalToggleShortcut,
+  GlobalShortcut,
   isWaylandSession,
   toggleMainWindow,
   type GlobalShortcutRegistry,
@@ -138,7 +138,7 @@ describe('toggleMainWindow', () => {
   })
 })
 
-describe('GlobalToggleShortcut', () => {
+describe('GlobalShortcut', () => {
   it('registers, replaces, clears, retries conflicts, reports Wayland, and disposes cleanly', () => {
     const callbacks = new Map<string, () => void>()
     let allowRegister = true
@@ -155,7 +155,8 @@ describe('GlobalToggleShortcut', () => {
     const onTrigger = vi.fn()
     const onStatusChange = vi.fn()
 
-    const manager = new GlobalToggleShortcut({
+    const manager = new GlobalShortcut({
+      name: 'toggle',
       registry,
       platform: 'linux',
       env: { XDG_SESSION_TYPE: 'wayland' },

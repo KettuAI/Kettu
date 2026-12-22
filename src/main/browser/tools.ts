@@ -144,6 +144,7 @@ export class BrowserTools {
       controls: this.controls,
       pointScale: (tabId) =>
         deps.external?.tabTarget(tabId) ? Promise.resolve(1) : deps.views.pointScale(tabId),
+      unpinch: (tabId) => (deps.external?.tabTarget(tabId) ? null : deps.views.unpinch(tabId)),
       steady: (tabId, capture, options) =>
         deps.external?.tabTarget(tabId) ? capture() : deps.views.steady(tabId, capture, options),
       acted: (sessionId, at, click) => {

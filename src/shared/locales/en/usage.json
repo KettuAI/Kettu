@@ -445,6 +445,29 @@
     "clearAgent": "Clear agent filter",
     "clearAll": "Clear filters"
   },
+  "window": {
+    "label": "Plan window",
+    "names": {
+      "five_hour": "5h window",
+      "daily": "Daily window",
+      "seven_day": "Weekly window",
+      "monthly": "Monthly window",
+      "annual": "Annual window",
+      "minutes": "{{count}}m window",
+      "hours": "{{count}}h window",
+      "days": "{{count}}d window",
+      "other": "{{window}} window"
+    },
+    "span": "{{from}} – {{to}} (reset)",
+    "spanEstimated": "About {{from}} – {{to}} (reset); the start is not reported, so it is worked out from the calendar",
+    "counted_one": "Usage is stored in 15-minute steps: counted from {{time}}, so up to {{count}} minute before the window may be included",
+    "counted_other": "Usage is stored in 15-minute steps: counted from {{time}}, so up to {{count}} minutes before the window may be included",
+    "wholeAccount": "Counts every model used, not only {{pool}}",
+    "read": "Quota read {{ago}}",
+    "notStarted": "{{window}}: the next one has not started. Showing {{range}} until it does.",
+    "over": "{{window}}: reset {{time}}, and the next one has not been read yet. Showing {{range}} until it is.",
+    "open": "View usage in this window"
+  },
   "export": {
     "button": "Export",
     "csv": "Export CSV (details)",

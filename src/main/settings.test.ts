@@ -38,7 +38,7 @@ import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
-import { extractPortableSettings } from './sync/provider'
+import { extractPortableSettings, PORTABLE_SETTINGS_KEYS } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import {
@@ -1159,6 +1159,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 5,
       inView: 30,
       limit: null,
+      compact: false,
     })
     expect(hostSettings(store.get(), 'en').idleSessions).toEqual(store.get().idleSessions)
   })
@@ -1178,6 +1179,9 @@ describe('when idle sessions let their agent go', () => {
     for (const limit of [null, 1, 2, 3, 5]) {
       expect(() => validateSettingsPatch({ idleSessions: { limit } })).not.toThrow()
     }
+    for (const compact of [true, false]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compact } })).not.toThrow()
+    }
     for (const bad of [
       { release: 'always' },
       { release: null },
@@ -1191,6 +1195,8 @@ describe('when idle sessions let their agent go', () => {
       { limit: 4 },
       { limit: 'none' },
       { limit: 1.5 },
+      { compact: 'on' },
+      { compact: null },
       { other: true },
     ]) {
       expect(() => validateSettingsPatch({ idleSessions: bad })).toThrow()
@@ -1206,6 +1212,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 5,
       inView: 30,
       limit: 2,
+      compact: false,
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
   })
@@ -1220,6 +1227,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 60,
       inView: 30,
       limit: 3,
+      compact: false,
     })
     await save({ version: 1, idleSessions: 'never' })
     expect((await SettingsStore.load(dir)).get().idleSessions.release).toBe('auto')
@@ -1407,6 +1415,43 @@ describe('removing what a plugin brought', () => {
     expect(
       mergeSettings(base, add, { plugins: true }).marketplace.skills.map((i) => i.id),
     ).toContain(added.id)
+  })
+})
+
+describe('the copy of a skill synced with its local folder', () => {
+  const copy = '0123456789abcdef'
+  const skill = {
+    id: 'local:01234567-89ab-4cde-8f01-23456789abcd',
+    name: 'alpha',
+    description: 'Alpha.',
+    source: 'local' as const,
+    origin: process.platform === 'win32' ? 'C:\\skills\\alpha' : '/skills/alpha',
+    version: null,
+    agents: 'all' as const,
+    on: true,
+  }
+  const put = (item: unknown) =>
+    validateSettingsPatch({ marketplace: { skillsEdit: { put: [item] } } })
+  const base = mergeSettings(DEFAULT_SETTINGS, put({ ...skill, copy }), { copies: true })
+
+  it('changes for the skill service alone, whatever a client sends', () => {
+    expect(base.marketplace.skills).toEqual([{ ...skill, copy }])
+    // One client does not know the field, and one read the entry before the last sync.
+    for (const sent of [skill, { ...skill, copy: 'f'.repeat(16) }]) {
+      const whole = validateSettingsPatch({ marketplace: { skills: [{ ...sent, on: false }] } })
+      for (const patch of [put({ ...sent, on: false }), whole]) {
+        expect(mergeSettings(base, patch).marketplace.skills).toEqual([
+          { ...skill, on: false, copy },
+        ])
+      }
+    }
+    expect(mergeSettings(base, put(skill), { copies: true }).marketplace.skills).toEqual([skill])
+  })
+
+  it('names a folder of the host, so nothing else passes', () => {
+    for (const bad of ['../../x', 'ABCDEF0123456789', '', 1]) {
+      expect(() => put({ ...skill, copy: bad })).toThrow(/copy/)
+    }
   })
 })
 
@@ -5053,6 +5098,33 @@ describe('global toggle window shortcut setting (#4242)', () => {
   })
 })
 
+describe('area capture shortcut setting', () => {
+  it('starts unset and in the foreground only, and keeps valid values across a restart', async () => {
+    expect(DEFAULT_SETTINGS.shortcuts).toMatchObject({ captureArea: '', captureAreaGlobal: false })
+    const store = await SettingsStore.load(dir)
+    store.update(
+      validateSettingsPatch({ shortcuts: { captureArea: 'cmd+alt+4', captureAreaGlobal: true } }),
+    )
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().shortcuts).toMatchObject({
+      captureArea: 'Mod+Alt+4',
+      captureAreaGlobal: true,
+    })
+  })
+
+  it('refuses a key alone, a system key and a switch that is no switch', () => {
+    for (const captureArea of ['K', 'F12', 'Mod+C']) {
+      expect(() => validateSettingsPatch({ shortcuts: { captureArea } })).toThrow()
+      const read = parseSettingsFile({ version: 1, shortcuts: { captureArea } })
+      expect(read.settings.shortcuts.captureArea).toBe('')
+      expect(read.problems).toHaveLength(1)
+    }
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { captureAreaGlobal: 'yes' as never } }),
+    ).toThrow()
+  })
+})
+
 describe('appearance.zoom 默认缩放与重置行为', () => {
   it('默认界面缩放为 100%，且重置步进（step = 0）回到 100%', async () => {
     expect(DEFAULT_SETTINGS.appearance.zoom).toBe(1)
@@ -5955,6 +6027,34 @@ describe('notifications.botWork setting (#5503)', () => {
     )
   })
 
+  it('takes only the offered days to archive inactive sessions, and keeps the answer here', () => {
+    const patch = {
+      general: { archiveInactiveDays: 30, archiveInactiveConfirmedDays: 30 },
+    } as const
+    expect(validateSettingsPatch(patch)).toEqual(patch)
+    for (const days of [0, 8, '7', true]) {
+      expect(() => validateSettingsPatch({ general: { archiveInactiveDays: days } })).toThrow()
+      expect(() =>
+        validateSettingsPatch({ general: { archiveInactiveConfirmedDays: days } }),
+      ).toThrow()
+    }
+    expect(DEFAULT_SETTINGS.general.archiveInactiveDays).toBeNull()
+    expect(DEFAULT_SETTINGS.general.archiveInactiveConfirmedDays).toBeNull()
+
+    const remote = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(withHostSettings(DEFAULT_SETTINGS, hostSettingsPart(remote)).general).toMatchObject(
+      patch.general,
+    )
+    const older = hostSettingsPart(DEFAULT_SETTINGS)
+    delete older.general.archiveInactiveDays
+    delete older.general.archiveInactiveConfirmedDays
+    expect(withHostSettings(remote, older).general.archiveInactiveDays).toBeNull()
+
+    // The choice syncs; that its user saw what goes does not.
+    expect(PORTABLE_SETTINGS_KEYS).toContain('general.archiveInactiveDays')
+    expect(PORTABLE_SETTINGS_KEYS).not.toContain('general.archiveInactiveConfirmedDays')
+  })
+
   it('validates and forwards optional bots search exclusion and archived work retention settings', () => {
     const patch = validateSettingsPatch({
       bots: {
@@ -6446,5 +6546,62 @@ describe('saved multi-host workspaces (#5003)', () => {
 
     expect(enSettingsLocale.hosts.workspaces.group).toBe('Workspaces')
     expect(zhSettingsLocale.hosts.workspaces.group).toBe('工作区')
+  })
+})
+
+describe('where direct connections listen, on load', () => {
+  const picked = [{ interface: 'tailscale0' }]
+  const listenOf = async (): Promise<unknown> =>
+    (await SettingsStore.load(dir)).get().remote.direct.listen
+
+  /** Picks where to listen and saves it, as the owner does. */
+  const pick = async (): Promise<void> => {
+    await save({ version: 1, remote: { direct: { enabled: true, port: 4567 } } })
+    const store = await SettingsStore.load(dir)
+    store.update({ remote: { direct: { listen: picked } } })
+    await store.flush()
+  }
+
+  it('listens on every address for a file from before the pick', async () => {
+    await save({ version: 1, remote: { direct: { enabled: true, port: 4567 } } })
+    expect(await listenOf()).toBeNull()
+  })
+
+  it('keeps the pick when settings.json is damaged or gone', async () => {
+    await pick()
+    expect(await listenOf()).toEqual(picked)
+    for (const damaged of ['{ not json', '[]', { version: 1, remote: 'x' }]) {
+      await save(damaged)
+      const store = await SettingsStore.load(dir)
+      expect(store.get().remote.direct.listen).toEqual(picked)
+      await store.flush()
+    }
+    await rm(join(dir, 'settings.json'))
+    expect(await listenOf()).toEqual(picked)
+  })
+
+  it('listens nowhere when the pick or its copy is damaged too', async () => {
+    await pick()
+    await save({ version: 1, remote: { direct: { listen: 'all' } } })
+    await writeFile(join(dir, 'direct-listen.json'), '{ not json')
+    expect(await listenOf()).toEqual([])
+  })
+
+  it('goes back to every address once the owner says so, for the copy too', async () => {
+    await pick()
+    const store = await SettingsStore.load(dir)
+    store.update({ remote: { direct: { listen: null } } })
+    await store.flush()
+    await save('{ not json')
+    expect(await listenOf()).toBeNull()
+  })
+
+  it('takes no wildcard from a patch', () => {
+    const patch = (listen: unknown) => () =>
+      validateSettingsPatch({ remote: { direct: { listen } } })
+    expect(patch(picked)).not.toThrow()
+    expect(patch(null)).not.toThrow()
+    expect(patch([{ address: '0.0.0.0' }])).toThrow()
+    expect(patch('all')).toThrow()
   })
 })

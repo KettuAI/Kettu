@@ -4027,14 +4027,15 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       })
     }
 
-    const writeRemoteDark = async (masterKey: Uint8Array, lamport: number) => {
+    let remoteTheme = 'dark'
+    const writeRemoteTheme = async (masterKey: Uint8Array, lamport: number) => {
       const wireId = encodeSyncItemId('appearance')
       const payload = {
         kind: 'settings_group' as const,
         groupId: 'appearance',
         fields: {
           'appearance.theme': {
-            value: 'dark',
+            value: remoteTheme,
             lamport,
             updatedAt: clock + lamport * 10,
             deviceId: 'dev-remote',
@@ -4087,7 +4088,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
         if (params.domain === 'settings' && forcedConflicts.length > 0) {
           const nextRemoteLamport = forcedConflicts.shift()!
           const currentKey = (await keyStore.loadKey('acc-7465-exhaust'))!.masterKey
-          await writeRemoteDark(currentKey, nextRemoteLamport)
+          await writeRemoteTheme(currentKey, nextRemoteLamport)
           const current = vault.store.get(`settings\0${params.itemId}`)
           return {
             ok: false,
@@ -4122,8 +4123,10 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(initRes.status).toBe('ok')
 
     // Local edits appearance.theme to 'light', then hits 4 consecutive etag_mismatch conflicts
-    // against remote dark@11..14 so all conflict retries are exhausted.
+    // against remote dark@11..14 so all conflict retries are exhausted. The zoom keeps the upload
+    // needed after the remote theme won.
     ;(adapter.settings.appearance as Record<string, unknown>).theme = 'light'
+    ;(adapter.settings.appearance as Record<string, unknown>).zoom = 1.25
     forcedConflicts = [11, 12, 13, 14]
     skipList = true
 
@@ -4152,14 +4155,15 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       stateAfterExhaust.settingsGroups.appearance?.fields['appearance.theme']?.lamport,
     ).toBeLessThan(11)
 
-    // Next sync round with zero user edits (also simulating a fresh process restart):
-    // must NOT mint light@15 or overwrite remote dark@14, and must converge cleanly to dark@14.
+    // Next sync round with zero user edits (also simulating a fresh process restart) uploads the
+    // zoom alone: it must NOT mint light@15 or overwrite remote dark@14, and must converge cleanly
+    // to dark@14.
     skipList = false
     trackPutCalls = true
     const restarted = makeManager()
     const round2 = await restarted.sync()
     expect(round2.status).toBe('ok')
-    expect(putCallsAfterExhaust).toBe(0)
+    expect(putCallsAfterExhaust).toBe(1)
     expect((adapter.settings.appearance as Record<string, unknown>).theme).toBe('dark')
 
     const remoteAfterRound2 = await readRemoteAppearance(masterKey)
@@ -4167,8 +4171,10 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(remoteAfterRound2.fields['appearance.theme']?.lamport).toBe(14)
 
     // Even if list() still misses the remote update on the retry round after exhaustion,
-    // pushSettingsGroup must merge dark@14 over light without minting light@15.
+    // pushSettingsGroup must merge system@24 over light without minting light@25.
     ;(adapter.settings.appearance as Record<string, unknown>).theme = 'light'
+    ;(adapter.settings.appearance as Record<string, unknown>).zoom = 1.5
+    remoteTheme = 'system'
     forcedConflicts = [21, 22, 23, 24]
     skipList = true
     trackPutCalls = false
@@ -4178,12 +4184,12 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
 
     const round4 = await restarted.sync()
     expect(round4.status).toBe('ok')
-    expect((adapter.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+    expect((adapter.settings.appearance as Record<string, unknown>).theme).toBe('system')
     const remoteAfterRound4 = await readRemoteAppearance(masterKey)
-    expect(remoteAfterRound4.fields['appearance.theme']?.value).toBe('dark')
+    expect(remoteAfterRound4.fields['appearance.theme']?.value).toBe('system')
     expect(remoteAfterRound4.fields['appearance.theme']?.lamport).toBe(24)
 
-    // After remote winner 'dark' has landed locally, a genuine user edit must upload cleanly.
+    // After remote winner 'system' has landed locally, a genuine user edit must upload cleanly.
     skipList = false
     ;(adapter.settings.appearance as Record<string, unknown>).theme = 'light'
     const round5 = await restarted.sync()

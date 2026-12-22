@@ -1,7 +1,8 @@
 // A workflow's flow on a listing: the chart, loaded when first shown, and under it each step with
 // what it does and where its outcomes go, which also says in words what the chart draws.
 
-import { lazy, Suspense } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { ArrowRight01Icon, SparklesIcon, UndoIcon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { outcomeName, stepName, type StepPick, type Workflow } from '@shared/workflow'
@@ -9,7 +10,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { backArrowsOf, outcomeTarget } from './workflow-model'
 
-const WorkflowDiagram = lazy(() => import('./workflow-diagram'))
+const WorkflowDiagram = lazyPart(() => import('./workflow-diagram'))
 
 export function FlowSkeleton() {
   return <Skeleton className="k-flow-skeleton" />
@@ -25,9 +26,9 @@ export function FlowChart({
 }) {
   return (
     <div className="k-flow-card">
-      <Suspense fallback={<FlowSkeleton />}>
+      <PartBoundary fallback={<FlowSkeleton />}>
         <WorkflowDiagram workflow={workflow} pins={pins} />
-      </Suspense>
+      </PartBoundary>
     </div>
   )
 }

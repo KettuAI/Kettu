@@ -9,6 +9,8 @@ import {
   createShortPairingCode,
   redeemShortPairingCode,
   revokeShortPairingCode,
+  ShortCodeRequest,
+  type ShortCodeState,
 } from './short-pairing'
 
 const SAMPLE_LINK = pairingLink({
@@ -154,5 +156,66 @@ describe('short pairing code HTTP client', () => {
         },
       }),
     ).resolves.toBeUndefined()
+  })
+})
+
+describe('a short code asked for by the owner', () => {
+  const setUp = (answers: (() => Promise<Response>)[]) => {
+    const calls: string[] = []
+    const states: ShortCodeState[] = []
+    const fetch = async (url: string): Promise<Response> => {
+      calls.push(url.split('/').pop()!)
+      return url.endsWith('/revoke') ? new Response(null, { status: 204 }) : answers.shift()!()
+    }
+    const base = 'https://account.test'
+    const request = new ShortCodeRequest({
+      create: () => createShortPairingCode({ base, link: SAMPLE_LINK, fetch }),
+      revoke: (code) => revokeShortPairingCode({ base, code, fetch }),
+      changed: (state) => states.push(state),
+    })
+    return { calls, states, request }
+  }
+  const made = async (): Promise<Response> =>
+    new Response(JSON.stringify({ code: 'K7M9-P4X2', expiresAt: 1 }), { status: 201 })
+
+  it('sends nothing before it is asked, also when the link goes', () => {
+    const { calls, request } = setUp([])
+    request.drop()
+    expect(calls).toEqual([])
+  })
+
+  it('sends one request however often it is asked, and revokes the code once', async () => {
+    const { calls, states, request } = setUp([made])
+    await Promise.all([request.ask(), request.ask()])
+    await request.ask()
+    expect(calls).toEqual(['pairing-codes'])
+    request.drop()
+    request.drop()
+    await request.ask()
+    expect(calls).toEqual(['pairing-codes', 'revoke'])
+    expect(states.at(-1)).toEqual({ state: 'ready', code: 'K7M9-P4X2', revoked: true })
+  })
+
+  it('revokes a code that comes after the link is gone', async () => {
+    let answer!: (response: Response) => void
+    const { calls, states, request } = setUp([() => new Promise((resolve) => (answer = resolve))])
+    const asked = request.ask()
+    request.drop()
+    answer(await made())
+    await asked
+    expect(calls).toEqual(['pairing-codes', 'revoke'])
+    expect(states.at(-1)).toEqual({ state: 'idle' })
+  })
+
+  it('tries again only when asked again after a failure', async () => {
+    const { calls, states, request } = setUp([
+      async () => new Response(null, { status: 503 }),
+      made,
+    ])
+    await request.ask()
+    expect(states.at(-1)).toEqual({ state: 'failed' })
+    expect(calls).toHaveLength(1)
+    await request.ask()
+    expect(states.at(-1)).toMatchObject({ state: 'ready' })
   })
 })

@@ -560,6 +560,20 @@ const COMPACTION_KEY = {
   cancelled: 'cancelled',
 } as const
 
+/** One nobody asked for says so however it goes. */
+const IDLE_COMPACTION_KEY = {
+  in_progress: 'inProgressIdle',
+  completed: 'completedIdle',
+  failed: 'failedIdle',
+  cancelled: 'cancelledIdle',
+} as const
+
+/** A host newer than this client may name a trigger it does not know, which reads as none. */
+function compactionKey(status: keyof typeof COMPACTION_KEY, trigger: string | undefined) {
+  if (trigger === 'idle') return IDLE_COMPACTION_KEY[status]
+  return trigger === 'user' && status === 'completed' ? 'completedByUser' : COMPACTION_KEY[status]
+}
+
 /**
  * A compaction divides the thread: rules on both sides of a pill, which opens the summary when
  * there is one.
@@ -583,10 +597,10 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
       </MarkerIcon>
       <MarkerContent className="ks-compaction-words">
         <span aria-hidden={!running} className={cn(running && 'shimmer')}>
-          {t('compaction.inProgress')}
+          {t(`compaction.${compactionKey('in_progress', entry.trigger)}`)}
         </span>
         <span aria-hidden={running}>
-          {t(`compaction.${COMPACTION_KEY[running ? 'completed' : entry.status]}`)}
+          {t(`compaction.${compactionKey(running ? 'completed' : entry.status, entry.trigger)}`)}
         </span>
       </MarkerContent>
     </>

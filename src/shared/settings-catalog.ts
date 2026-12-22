@@ -6,6 +6,7 @@ import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
+import { IDLE_ARCHIVE_DAYS } from './idle-archive'
 import { IDLE_RELEASE_MODES } from './idle-release'
 import { LOCALE_NAMES, LOCALES } from './locale'
 import type { MemoryLayer } from './memory'
@@ -1087,6 +1088,26 @@ const ENTRIES = {
       'autoArchiveFinishedSessions',
       (file) => file.general.autoArchiveFinishedSessions,
     ),
+  },
+  'conversation.archive-inactive': {
+    section: 'conversation',
+    row: 'archive-inactive',
+    group: 'conversation.groups.archive',
+    name: 'conversation.archiveInactive.name',
+    description: 'conversation.archiveInactive.description',
+    keywords: 'conversation.archiveInactive.keywords',
+    part: 'host',
+    kind: 'choice',
+    // Only the user turns it on, once the page told them how many sessions go.
+    access: 'read',
+    options: [
+      { value: null, label: { key: 'conversation.archiveInactive.off' } },
+      ...IDLE_ARCHIVE_DAYS.map((days) => ({
+        value: days,
+        label: { key: 'conversation.archiveInactive.days', params: { days: String(days) } },
+      })),
+    ],
+    get: (file) => file.general.archiveInactiveDays,
   },
 
   // ---- Appearance
@@ -2766,6 +2787,21 @@ const ENTRIES = {
       choices(IDLE_RELEASE_MODES, (mode) => `agents.idle.release.${mode}`),
     ),
   },
+  'agents.idle-compact': {
+    section: 'agents',
+    row: 'idle-compact',
+    group: 'agents.idle.group',
+    name: 'agents.idle.compact.name',
+    description: 'agents.idle.compact.description',
+    keywords: 'agents.idle.compact.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.idleCompact',
+    kind: 'switch',
+    options: ON_OFF,
+    get: (file) => file.idleSessions.compact === true,
+    patch: (value) => ({ idleSessions: { compact: value === true } }),
+  },
   'agents.idle-fallback': {
     section: 'agents',
     row: 'idle-release',
@@ -3599,6 +3635,17 @@ const ENTRIES = {
     get: (file) => file.remote.direct.port,
     patch: (value) => ({ remote: { direct: { port: Number(value) } } }),
   },
+  'remote.direct-listen': {
+    section: 'remote',
+    row: 'direct-listen',
+    group: 'remote.direct.group',
+    name: 'remote.direct.listen.name',
+    description: 'remote.direct.listen.description',
+    keywords: 'remote.direct.listen.keywords',
+    part: 'host',
+    kind: 'list',
+    get: (file) => file.remote.direct.listen?.length ?? 'all',
+  },
   'remote.direct-found': {
     section: 'remote',
     row: 'direct-found',
@@ -4099,6 +4146,31 @@ const ENTRIES = {
     kind: 'info',
     on: (ctx) => ctx.desktop,
     get: (file) => file.shortcuts?.toggleWindow || null,
+  },
+  'shortcuts.captureArea': {
+    section: 'shortcuts',
+    row: 'shortcut-captureArea',
+    group: 'shortcuts.groups.captureArea',
+    name: 'shortcuts.items.captureArea.name',
+    description: 'shortcuts.items.captureArea.description',
+    keywords: 'shortcuts.items.captureArea.keywords',
+    part: 'desktop',
+    kind: 'info',
+    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    get: (file) => file.shortcuts?.captureArea || null,
+  },
+  'shortcuts.captureAreaGlobal': {
+    section: 'shortcuts',
+    row: 'shortcut-captureAreaGlobal',
+    group: 'shortcuts.groups.captureArea',
+    name: 'shortcuts.items.captureAreaGlobal.name',
+    description: 'shortcuts.items.captureAreaGlobal.description',
+    keywords: 'shortcuts.items.captureArea.keywords',
+    part: 'desktop',
+    kind: 'switch',
+    access: 'read',
+    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    get: (file) => file.shortcuts?.captureAreaGlobal ?? false,
   },
   'shortcuts.newSession': customShortcut('newSession'),
   'shortcuts.newSessionNoProject': customShortcut('newSessionNoProject'),

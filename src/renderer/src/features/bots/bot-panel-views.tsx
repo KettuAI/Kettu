@@ -1,13 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -41,6 +32,8 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   botChatOfSession,
   botRequestSourceChat,
@@ -131,10 +124,10 @@ import {
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 import { readBotMemoryAccess, useBotMemoryAccess } from './use-bot-memory-access'
 
-const PdfStage = lazy(() => import('@renderer/features/files/pdf-viewer'))
-const WordStage = lazy(() => import('@renderer/features/files/word-viewer'))
-const SheetStage = lazy(() => import('@renderer/features/files/sheet-viewer'))
-const PptxStage = lazy(() => import('@renderer/features/files/pptx-viewer'))
+const PdfStage = lazyPart(() => import('@renderer/features/files/pdf-viewer'))
+const WordStage = lazyPart(() => import('@renderer/features/files/word-viewer'))
+const SheetStage = lazyPart(() => import('@renderer/features/files/sheet-viewer'))
+const PptxStage = lazyPart(() => import('@renderer/features/files/pptx-viewer'))
 
 type T = TFunction<'bots'>
 
@@ -1245,7 +1238,7 @@ function SpaceDocumentPreview({
   }
   return (
     <div className="kbs-preview__doc-stage">
-      <Suspense
+      <PartBoundary
         fallback={
           <div className="kbs-preview__state">
             <Spinner className="size-4" />
@@ -1256,7 +1249,7 @@ function SpaceDocumentPreview({
         {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
         {kind === 'sheet' && <SheetStage {...stage} />}
         {kind === 'slides' && <PptxStage {...stage} />}
-      </Suspense>
+      </PartBoundary>
     </div>
   )
 }

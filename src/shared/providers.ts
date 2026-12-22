@@ -117,7 +117,9 @@ export interface ProviderBalance {
    */
   scope?: ProviderBalanceScope
   parts?: readonly ProviderBalancePart[]
+  /** When the amount was read. */
   fetchedAt: number
+  /** Why the last read failed. An amount beside it is the last one read, at `fetchedAt`. */
   error: string | null
 }
 
@@ -476,6 +478,11 @@ export interface ProviderSyncApplyInput {
   providerId: string
   add?: readonly ProviderModel[]
   remove?: readonly string[]
+}
+
+export interface ProviderRefreshBalancesInput {
+  /** The providers whose balance is about to be shown or was just spent from; omit for all. */
+  providerIds?: readonly string[]
 }
 
 export interface ProviderRefreshModelsInput {

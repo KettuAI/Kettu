@@ -44,6 +44,27 @@
 .kmp-num.kmp-muted {
   color: var(--shell-muted);
 }
+/* The amount over when it was read, right-aligned in a list row. */
+.kmp-bal {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  line-height: 1.25;
+}
+.kmp-bal__age {
+  font-size: calc(11px * var(--type-scale-caption));
+  color: var(--shell-faint);
+  white-space: nowrap;
+}
+.kmp-meta.kmp-bal__age {
+  font-size: var(--text-small);
+  color: var(--shell-muted);
+}
+.kmp-bal__age[data-stale],
+.kmp-meta.kmp-bal__age[data-stale] {
+  color: var(--tone-amber);
+}
 .kmp-r {
   text-align: right;
   justify-content: flex-end;

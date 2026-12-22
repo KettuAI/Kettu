@@ -14,7 +14,8 @@ import { ProjectHooksAnswers } from '../project-hooks'
 import { ProjectMcpAnswers } from '../project-mcp'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import {
   projectHooksFile,
   projectMcpFile,

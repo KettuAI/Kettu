@@ -170,3 +170,57 @@ export async function revokeShortPairingCode(options: {
     cleanup()
   }
 }
+
+/** Where one link's short code stands, for a view of it. */
+export type ShortCodeState =
+  | { state: 'idle' }
+  | { state: 'asking' }
+  | { state: 'failed' }
+  /** `revoked` once its link is no longer waiting for a device. */
+  | { state: 'ready'; code: string; revoked: boolean }
+
+/**
+ * The short code of one pairing link. Making one hands the link to the account service, so it is
+ * asked for only when the owner says so, once at a time, and never again by itself; a code left
+ * unused is revoked.
+ */
+export class ShortCodeRequest {
+  private current: ShortCodeState = { state: 'idle' }
+  private dropped = false
+
+  constructor(
+    private readonly options: {
+      create: () => Promise<{ code: string } | null>
+      revoke: (code: string) => unknown
+      changed: (state: ShortCodeState) => void
+    },
+  ) {}
+
+  /** Asks for the code, unless one is asked for or there already. */
+  async ask(): Promise<void> {
+    const { state } = this.current
+    if (this.dropped || state === 'asking' || state === 'ready') return
+    this.set({ state: 'asking' })
+    const made = await this.options.create().catch(() => null)
+    if (this.dropped) {
+      if (made) this.options.revoke(made.code)
+      return
+    }
+    this.set(made ? { state: 'ready', code: made.code, revoked: false } : { state: 'failed' })
+  }
+
+  /** The link is no longer shown, or no longer waits: its code goes, also one still on its way. */
+  drop(): void {
+    if (this.dropped) return
+    this.dropped = true
+    if (this.current.state === 'ready') {
+      this.options.revoke(this.current.code)
+      this.set({ ...this.current, revoked: true })
+    } else this.set({ state: 'idle' })
+  }
+
+  private set(state: ShortCodeState): void {
+    this.current = state
+    this.options.changed(state)
+  }
+}

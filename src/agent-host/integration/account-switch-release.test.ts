@@ -18,8 +18,9 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
-import type { AgentLauncher } from '../agents'
-import { toolChange, type SessionTimings } from '../sessions'
+import type { AgentLauncher } from '../agent-manager/deps'
+import { toolChange } from '../sessions/tool-names'
+import type { SessionTimings } from '../sessions/deps'
 import { startTestHost, type TestHost } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -1098,41 +1099,58 @@ describe('restarting a session in place (#8365)', () => {
     expect(toolChange(null, before)).toBeNull()
   })
 
+  const withServers = (settings: HostSettings, ...names: string[]): HostSettings => ({
+    ...settings,
+    marketplace: {
+      ...settings.marketplace,
+      mcp: names.map((name) => ({
+        id: `manual:${name}`,
+        name,
+        title: name,
+        source: 'manual' as const,
+        version: null,
+        spec: {
+          type: 'http' as const,
+          transport: 'streamable-http' as const,
+          url: `https://${name}.invalid/mcp`,
+          headers: [],
+        },
+        agents: 'all' as const,
+        on: true,
+      })),
+    },
+  })
+
+  it('keeps offering a restart while the context is read beside the running agent', async () => {
+    const { host, window, id, settings, closed, resumed } = await openSession()
+    // As the host has it now, with no change still on its way to the window.
+    const session = async () => (await window.request('sessions.open', { sessionId: id })).session
+    // Ends the read the open session started by itself, so that the next one starts anew.
+    await window.request('sessions.context', { sessionId: id })
+    await host.host.updateSettings(withServers(settings, 'one'))
+    expect(await session()).toMatchObject({ restartHint: true, mcpChanged: ['one'] })
+
+    await window.request('sessions.context', { sessionId: id })
+    expect(await session()).toMatchObject({ restartHint: true, mcpChanged: ['one'] })
+    expect([...closed(), ...resumed()]).toEqual([])
+  })
+
   it('offers a restart once for a change of the extensions, until dismissed or restarted', async () => {
     const { host, window, id, view, settings, lines } = await openSession()
-    const withServers = (...names: string[]): HostSettings => ({
-      ...settings,
-      marketplace: {
-        ...settings.marketplace,
-        mcp: names.map((name) => ({
-          id: `manual:${name}`,
-          name,
-          title: name,
-          source: 'manual' as const,
-          version: null,
-          spec: {
-            type: 'http' as const,
-            transport: 'streamable-http' as const,
-            url: `https://${name}.invalid/mcp`,
-            headers: [],
-          },
-          agents: 'all' as const,
-          on: true,
-        })),
-      },
-    })
     expect(view().restartHint ?? false).toBe(false)
-    await host.host.updateSettings(withServers('one'))
+    await host.host.updateSettings(withServers(settings, 'one'))
     await window.until(() => view().restartHint === true)
     expect(view().status).toBe('ready')
 
     await window.request('sessions.dismissRestartHint', { sessionId: id })
     await window.until(() => view().restartHint === false)
     // The same extensions again, with another setting changed.
-    await host.host.updateSettings({ ...withServers('one'), promptSuggestions: false })
-    expect(view().restartHint).toBe(false)
+    await host.host.updateSettings({ ...withServers(settings, 'one'), promptSuggestions: false })
+    // Asked of the host: a hint shown by mistake may not have reached the window yet.
+    const { session } = await window.request('sessions.open', { sessionId: id })
+    expect(session.restartHint).toBe(false)
 
-    await host.host.updateSettings(withServers('one', 'two'))
+    await host.host.updateSettings(withServers(settings, 'one', 'two'))
     await window.until(() => view().restartHint === true)
     await window.request('sessions.restart', { sessionId: id, when: 'now' })
     await window.until(() => lines().length === 1)

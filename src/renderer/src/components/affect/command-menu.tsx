@@ -2,6 +2,7 @@
 "use client";
 
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
+import { useLiveHighlight } from "@renderer/lib/use-live-highlight";
 
 /*
  * Command Menu (Clean) – search and run anything from one field, in a single self-contained file.
@@ -432,7 +433,8 @@ export function CommandMenu({
   const innerRef = useRef<HTMLDivElement>(null);
   const [listHeight, setListHeight] = useState(0);
   const [query, setQuery] = useState(initialQuery);
-  const [active, setActive] = useState<string | null>(null);
+  // Kettu: running a row that expands its group in place goes on from where that row was
+  const [from, setFrom] = useState<{ run: number; id: string; index: number }>({ run: 0, id: "", index: 0 });
   const [ran, setRan] = useState<{ id: string; label: string } | null>(null);
   const [pill, setPill] = useState<{ y: number; h: number } | null>(null);
   // The highlight shows while the pointer is over the list or the keyboard moves – leaving the list fades it out
@@ -475,7 +477,22 @@ export function CommandMenu({
   const order = useMemo(() => shown.flatMap((g) => g.commands), [shown]);
   const selectable = useMemo(() => order.filter((c) => !c.disabled), [order]);
   const suggestions = selectable.filter((c) => c.n);
-  const current = selectable.find((c) => c.key === active) ?? selectable[0];
+  // Kettu: the rows' own ids, since their keys are places, which change as sessions are sorted again
+  const ids = useMemo(() => {
+    const seen = new Map<string, number>();
+    return selectable.map((c) => {
+      const count = seen.get(c.id) ?? 0;
+      seen.set(c.id, count + 1);
+      return `${count}:${c.id}`;
+    });
+  }, [selectable]);
+  const kept = ids.indexOf(from.id);
+  const live = useLiveHighlight({
+    list: `${scope ?? ""}\0${q}\0${from.run}`,
+    keys: ids,
+    start: kept >= 0 ? kept : Math.min(from.index, selectable.length - 1),
+  });
+  const current = selectable[live.active];
 
   // Keyboard moves keep the active row in view; the mouse never scrolls the list
   const byKeyboard = useRef(false);
@@ -546,7 +563,8 @@ export function CommandMenu({
 
   const run = (cmd: Row) => {
     if (cmd.disabled) return;
-    setActive(cmd.key);
+    const index = Math.max(0, selectable.findIndex((c) => c.key === cmd.key));
+    setFrom({ run: from.run + 1, id: ids[index] ?? "", index });
     setRan({ id: cmd.key, label: cmd.key === "ask" ? `Asked the assistant about “${q}”` : cmd.label });
     if (cmd.key === "ask") onRun?.("ask", q);
     else onRun?.(cmd.id);
@@ -558,7 +576,7 @@ export function CommandMenu({
     move: (cmd) => {
       if (cmd.disabled) return;
       setLit(true);
-      if (cmd.key !== current?.key) setActive(cmd.key);
+      live.highlight(selectable.findIndex((c) => c.key === cmd.key));
     },
     run: (cmd) => {
       if (cmd.disabled) return;
@@ -572,7 +590,7 @@ export function CommandMenu({
     byKeyboard.current = true;
     setLit(true);
     const i = selectable.findIndex((c) => c.key === current.key);
-    setActive(selectable[(i + step + selectable.length) % selectable.length].key);
+    live.highlight((i + step + selectable.length) % selectable.length);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -581,13 +599,13 @@ export function CommandMenu({
       move(e.key === "ArrowDown" ? 1 : -1);
     } else if (e.key === "Enter" && current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
-      run(current);
+      if (!live.takeLost()) run(current);
     } else if (e.key === "Tab" && scopes?.length) {
       // With scopes, Tab moves to the next scope and Shift Tab to the one before
       e.preventDefault();
       const i = Math.max(0, scopes.findIndex((s) => s.id === scope));
       const next = scopes[(i + (e.shiftKey ? scopes.length - 1 : 1)) % scopes.length];
-      setActive(null);
+      setFrom({ run: from.run, id: "", index: 0 });
       onScopeChange?.(next.id);
     } else if (e.key === "Tab" && shown.length > 1) {
       // Tab jumps to the first row of the next section, Shift Tab to the previous one
@@ -600,12 +618,12 @@ export function CommandMenu({
         const next = e.shiftKey ? (g <= 0 ? groupsWithSelectable.length - 1 : g - 1) : (g + 1) % groupsWithSelectable.length;
         byKeyboard.current = true;
         setLit(true);
-        setActive(groupsWithSelectable[next][0].key);
+        live.highlight(selectable.indexOf(groupsWithSelectable[next][0]));
       }
     } else if (e.key === "Escape") {
       if (query) {
         setQuery("");
-        setActive(null);
+        setFrom({ run: from.run, id: "", index: 0 });
         onQueryChange?.("");
       } else onClose?.();
     } else if ((e.metaKey || e.ctrlKey) && /^[1-5]$/.test(e.key)) {
@@ -642,7 +660,7 @@ export function CommandMenu({
             aria-activedescendant={current ? `${id}-${current.key}` : undefined}
             onChange={(e) => {
               setQuery(e.target.value);
-              setActive(null);
+              setFrom({ run: from.run, id: "", index: 0 });
               onQueryChange?.(e.target.value);
             }}
             onKeyDown={onKeyDown}
@@ -667,7 +685,7 @@ export function CommandMenu({
                   className="ui-cmc__scope"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
-                    setActive(null);
+                    setFrom({ run: from.run, id: "", index: 0 });
                     onScopeChange?.(s.id);
                   }}
                 >

@@ -2,7 +2,7 @@
 // sign-in state and the AgentStatus every port sees. A harness's detection, installs and updates
 // are shared by its agents: its default agent and those added with folders of their own.
 
-import { lstat, mkdir, readFile, readlink, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { supportsDiskDiscovery } from './session-import/config-dirs'
@@ -11,9 +11,7 @@ import type {
   AgentAuthMethod,
   AgentDetails,
   AgentInstallMethod,
-  AgentProvider,
   AgentProviderAction,
-  AgentState,
   AgentStatus,
   AgentTask,
   AgentCliManual,
@@ -30,13 +28,9 @@ import type {
   InstallOffer,
   InstalledCli,
   LimitsErrorAction,
-  LimitsReason,
   McpStatus,
-  ModelProvider,
   PlanLimit,
-  PlanResets,
   ProgramMethod,
-  ProviderBalance,
   ResetsError,
   ResetSpendCode,
   VersionMoveReason,
@@ -128,7 +122,6 @@ import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
   AntigravityRegionError,
-  DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
   readAntigravityUsage,
   type AntigravityUsageResult,
 } from './antigravity-usage'
@@ -153,7 +146,7 @@ import {
 import { ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
-import type { AgentProcess, NodeRuntime } from '@shared/host-control'
+import type { AgentProcess } from '@shared/host-control'
 import { offersTerminalFollow } from '@shared/kettu-builtin'
 import type { Platform } from '@shared/platform'
 import {
@@ -161,16 +154,9 @@ import {
   piPermissionModesEnabled,
   resolveEffectiveAgentProxy,
   type AddedAgent,
-  type EffectiveAgentProxy,
   type HostSettings,
 } from '@shared/settings'
-import {
-  AUTO_AGENT_HARNESSES,
-  harnessOf,
-  type AgentId,
-  type ConfigOption,
-  type HarnessId,
-} from '@shared/thread'
+import { harnessOf, type AgentId, type ConfigOption, type HarnessId } from '@shared/thread'
 import { DELEGATED_SIGN_IN } from './acp/sign-in'
 import {
   installAdapter,
@@ -184,9 +170,6 @@ import {
   listInstalled,
   runNpm,
   runProgram,
-  type InstalledAdapter,
-  type InstallOptions,
-  type ProgramOptions,
   type ProgramRun,
 } from './adapter-install'
 import {
@@ -196,32 +179,13 @@ import {
   readAgentDetails,
   readCliVersion,
 } from './agent-details'
-import {
-  spawnAgent,
-  spawnAgentWithRetry,
-  type AgentRun,
-  type ExitInfo,
-  type SpawnedAgent,
-  type SpawnRetryOptions,
-  type StopTimings,
-} from './agent-process'
-import type { AgentTrees } from './agent-trees'
-import {
-  decideUpdate,
-  fetchBrewLatest,
-  fetchLatest,
-  fetchProgramLatest,
-  type LatestFound,
-  type LatestOptions,
-  type ProgramLatestOptions,
-} from './agent-updates'
+import type { AgentRun, ExitInfo, SpawnedAgent } from './agent-process'
+import { decideUpdate, fetchBrewLatest, fetchLatest, fetchProgramLatest } from './agent-updates'
 import {
   installArchive,
   listArchiveInstalls,
   programPath,
   removeStaleArchives,
-  type ArchiveInstallOptions,
-  type InstalledArchive,
 } from './archive-install'
 import { checkApiKey, clearCodebuddyKey, writeCodebuddyKey, type ApiKeyInput } from './api-key'
 import {
@@ -231,7 +195,6 @@ import {
   readProvider as readDshProvider,
   routeAccount,
   writeApiKey as writeDshKey,
-  type Provider as DshRoute,
 } from './dsh/credentials'
 import {
   GLM_API_KEY_VAR,
@@ -242,8 +205,6 @@ import {
 } from './glm/credentials'
 import { hasModelOption } from './agent-options'
 import {
-  ZCODE_HTTP_PROXY_VAR,
-  ZCODE_NO_PROXY_VAR,
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
@@ -262,7 +223,6 @@ import { readAccountBalance, type AccountBalance } from './dsh/balance'
 import {
   fingerprintClaudeProjectConfig,
   fingerprintClaudeUserConfig,
-  type ClaudeConfigSnapshot,
 } from './claude/config-fingerprint'
 import { fileState } from './chosen-program'
 import { claudeAuthMethods } from './claude/connection'
@@ -289,23 +249,19 @@ import {
   readCodexDefaultMode,
   resolveCodexHome,
   withCodexOriginator,
-  type CodexCatalogSnapshot,
 } from './codex/originator'
 import type { CodexRequest } from './codex/rpc'
 import { takesSkills } from './marketplace/skill-tools'
 import {
   brewCaskOf,
-  decodePnpmNativeShimTarget,
   installedFolder,
   installMethodOf,
   otherManagerOf,
   installPlans,
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
-  pnpmNativeShimSidecars,
   printedFailure,
   selfUpdatePlan,
-  shellShimTarget,
   uninstallPlan,
   updatePlan,
   type ArchiveEntry,
@@ -325,9 +281,7 @@ import {
   noVersion,
   programRange,
   type AgentDefinition,
-  type AgentProtocol,
   type CommandWords,
-  type DetectContext,
   type Detection,
   userProgramFound,
   type LaunchSpec,
@@ -345,29 +299,20 @@ import {
 import {
   AgentRequestError,
   type AgentConnection,
-  type CollectedTurn,
   type AgentInit,
   type AuthMethodInfo,
   type ConnectionHooks,
 } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
-import type { Diagnostics } from './diagnostics'
-import type { AgentDriver, AgentTransport } from './driver'
-import { driverOf, preferredProtocol, protocolFor, type DriverOverrides } from './drivers'
+import type { AgentDriver } from './driver'
+import { driverOf, preferredProtocol, protocolFor } from './drivers'
 import {
   hasQuotaOrRateLimitJsonError,
   HostError,
   invalidParams,
   matchesQuotaOrRateLimitErrorData,
 } from './errors'
-import {
-  deleteEnv,
-  findCommand,
-  getEnv,
-  isExecutableFile,
-  needsShell,
-  type Env,
-} from './find-command'
+import { findCommand, getEnv, isExecutableFile, needsShell, type Env } from './find-command'
 import {
   fetchManifest,
   inNpmRange,
@@ -379,7 +324,6 @@ import {
   verifyManifest,
   type HarnessManifest,
   type HarnessRule,
-  type ManifestFetchOptions,
 } from './harness-manifest'
 import {
   acceptsVersion,
@@ -402,35 +346,23 @@ import {
   parseNpmConfig,
   type NpmConfig,
 } from './install-offer'
-import {
-  CliVersions,
-  shimTarget as cmdShimTarget,
-  type CliProbe,
-  type CliProbeOptions,
-  type CliVersion,
-} from './installed-cli'
-import {
-  installManifestBinary,
-  manifestUpdateCommand,
-  type InstalledManifestBinary,
-  type ManifestBinaryInstallOptions,
-} from './manifest-binary-update'
+import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
+import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
 import { OpenCodeClient } from './opencode/client'
 import {
   fingerprintOpenCodeProjectConfig,
   fingerprintOpenCodeUserConfig,
   openCodeUserWatchTargets,
-  type OpenCodeConfigSnapshot,
 } from './opencode/config-fingerprint'
 import { OpenCodeFolders } from './opencode/folders'
 import type { OpenCodeSessions } from './model-requests/opencode'
-import { readProviderUsage, type ProviderUsage } from './opencode/provider-usage'
+import { readProviderUsage } from './opencode/provider-usage'
 import { pathKey, samePath } from './paths'
 import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { watchSettings } from './prepared'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
-import { isTransientOrProxyNetworkError, type ProxyHealthMonitor } from './proxy-health'
+import { isTransientOrProxyNetworkError } from './proxy-health'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
 import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
@@ -440,11 +372,8 @@ import {
   listingEntries,
   parseRegistry,
   type RegistryAgents,
-  type RegistryFetchOptions,
 } from './registry'
-import { QUIT_AGENT_STOP_MS } from './quit'
 import { hasContextReport, limitsReport, runReport, type LimitsReport } from './reports'
-import { TextRing } from './ring'
 import {
   allowedLimit,
   coverWithExtraUsage,
@@ -453,9 +382,8 @@ import {
   planWindow,
 } from './session-updates'
 import { readSettings } from './settings-file'
-import { withHome, type EnvironmentService, type NodeProbe } from './shell-env'
+import { withHome, type NodeProbe } from './shell-env'
 import {
-  DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
   isSpawnRetryAbortedError,
   sleepWithAbort,
   SpawnRetryAbortedError,
@@ -467,1299 +395,89 @@ import type {
   AgentUpdatesFile,
   HarnessManifestFile,
   RegistryListingFile,
-  RememberedInit,
 } from './storage'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
-import { neutralCodexCwd } from './codex/neutral-cwd'
-import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
+import { compareVersions, versionAtLeast } from './versions'
+import { resolveWindowsNvmProxyTarget } from './windows-nvm-proxy'
 import {
-  resolveWindowsNvmProxyTarget,
-  type ResolveWindowsNvmProxyOptions,
-} from './windows-nvm-proxy'
-
-/** The process a process driver speaks over. */
-export interface LaunchedAgent extends AgentRun {
-  readonly transport: AgentTransport
-}
-
-export interface LaunchOutput {
-  stderr(text: string): void
-  event(event: string, detail?: string): void
-}
-
-export interface AgentLauncher {
-  launch(def: AgentDefinition, spec: LaunchSpec, env: Env, output: LaunchOutput): LaunchedAgent
-  /** Optional async launch path supporting bounded startup retries (e.g. transient `spawn EBUSY`). */
-  launchAsync?(
-    def: AgentDefinition,
-    spec: LaunchSpec,
-    env: Env,
-    output: LaunchOutput,
-    signal?: AbortSignal,
-  ): Promise<LaunchedAgent>
-}
-
-/**
- * Spawns real processes, in the home directory; each session's folder travels as `cwd`. Codebuddy
- * Code and Cursor read a folder's own settings, hooks and MCP servers from their process's folder,
- * so it must never be a session's.
- */
-export function processLauncher(
-  platform: Platform,
-  timings?: StopTimings,
-  retry?: Pick<SpawnRetryOptions, 'retryDelaysMs' | 'sleep' | 'spawnImpl'>,
-): AgentLauncher {
-  const cwdFor = (def: AgentDefinition): string =>
-    def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir()
-  return {
-    launch: (def, spec, env, output) =>
-      spawnAgent(spec, {
-        platform,
-        env,
-        cwd: cwdFor(def),
-        onStderr: output.stderr,
-        onEvent: output.event,
-        ...(timings ? { timings } : {}),
-        ...(retry?.spawnImpl ? { spawnImpl: retry.spawnImpl } : {}),
-      }),
-    launchAsync: (def, spec, env, output, signal) =>
-      spawnAgentWithRetry(spec, {
-        platform,
-        env,
-        cwd: cwdFor(def),
-        onStderr: output.stderr,
-        onEvent: output.event,
-        ...(timings ? { timings } : {}),
-        ...(signal ? { signal } : {}),
-        ...(retry ?? {}),
-      }),
-  }
-}
-
-export interface AgentTimings {
-  idleMs: number
-  initializeMs: number
-  /**
-   * How long one read of the account during a start may go unanswered before the agent is checked:
-   * one that no longer answers is ended, one that does starts without its account.
-   */
-  accountReadMs: number
-  /** How long an adapter install may take, download included. */
-  installMs: number
-  failureWindowMs: number
-  maxFailures: number
-  progressMs: number
-  /** The shortest gap between two `/usage` reports. */
-  limitsMs: number
-  /** How often the plan limits of the agents with a live session are read in the background. */
-  limitsBackgroundMs: number
-  /** How long one read of the plan limits may take before later refreshes stop waiting for it. */
-  limitsReadMs: number
-  /** How long the hidden `session/new` that reads an agent's options may take. */
-  optionsMs: number
-  /** How old a non-running agent's cached options may be before refreshing on demand. */
-  optionsStaleMs: number
-  /** Cooldown before retrying a failed or empty stale-options refresh for the same binary. */
-  optionsStaleRetryMs: number
-  /** How long a read of a per-session agent's own waits for its sessions that are opening. */
-  openingWaitMs: number
-  /** How long one `npm view` of the update check may take. */
-  updateViewMs: number
-  /** How long after the host starts a due update check waits, so it stays out of startup. */
-  updateDelayMs: number
-  /** How often updates are checked with npm while the host runs. */
-  updateIntervalMs: number
-  /** How often the ACP Registry's listing is read while the host runs. */
-  registryIntervalMs: number
-  /**
-   * How long a quit waits for the agents to stop before it kills what still runs, within the
-   * limit of its stage in `QUIT_LIMITS`.
-   */
-  quitStopMs: number
-  /** Bounded backoff delays (ms) when retrying transient `spawn EBUSY`/`ETXTBSY` startup errors. */
-  spawnRetryDelaysMs: readonly number[]
-  /** Bounded backoff delays (ms) when retrying transient Antigravity usage probe network errors. */
-  antigravityUsageRetryDelaysMs: readonly number[]
-}
-
-export const AGENT_TIMINGS: AgentTimings = {
-  idleMs: 5 * 60_000,
-  initializeMs: 30_000,
-  // A silent agent gets as long as it does for `initialize`, which it has just answered.
-  accountReadMs: 30_000,
-  installMs: 15 * 60_000,
-  failureWindowMs: 5 * 60_000,
-  maxFailures: 5,
-  progressMs: 250,
-  limitsMs: 60_000,
-  limitsBackgroundMs: 5 * 60_000,
-  limitsReadMs: 90_000,
-  optionsMs: 30_000,
-  optionsStaleMs: 6 * 60 * 60_000,
-  optionsStaleRetryMs: 5 * 60_000,
-  openingWaitMs: 30_000,
-  updateViewMs: 20_000,
-  updateDelayMs: 60_000,
-  updateIntervalMs: 24 * 60 * 60_000,
-  registryIntervalMs: 6 * 60 * 60_000,
-  quitStopMs: QUIT_AGENT_STOP_MS,
-  spawnRetryDelaysMs: DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
-  antigravityUsageRetryDelaysMs: DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
-}
-
-export interface AgentRuntime {
-  readonly agentId: AgentId
-  readonly connection: AgentConnection
-  readonly init: AgentInit
-  /** Whether Kettu's MCP server is on for this process, from the settings as it started. */
-  readonly kettu: boolean
-  /** Counts what a hidden session of Kettu's own used, for a caller that does not itself. */
-  used?(turn: CollectedTurn, sessionId: string): void
-}
-
-/** What the session layer tells the agents, and hears back. */
-export interface AgentSessionHooks {
-  liveSessions(agentId: AgentId): number
-  /** Connected sessions excluding un-adopted prepared drafts; falls back to `liveSessions`. */
-  activeSessions?(agentId: AgentId): number
-  /**
-   * Sessions of `agentId` currently running a turn, awaiting user input/approval, or holding
-   * active background work (background commands, timers, or subagents).
-   */
-  busySessions?(agentId: AgentId): number
-  /**
-   * Sessions of `agentId` with an active/unfinished ACP conversation or turn activity (including
-   * `waitingBackground`, running non-schedule background tasks, and working subagents), excluding
-   * idle sessions that only hold scheduled timers/crons or post-turn non-blocking waiting cards;
-   * falls back to `busySessions`.
-   */
-  activeTurnSessions?(agentId: AgentId): number
-  agentExited(agentId: AgentId, info: ExitInfo): void
-  signedIn(agentId: AgentId): void
-  /** The agent's sign-in or account changed: release idle live sessions and defer busy ones. */
-  accountChanged(agentId: AgentId): Promise<void> | void
-  /** Whether New session knows the agent's config options already. */
-  optionsKnown(agentId: AgentId): boolean
-  /** Metadata about cached options for `agentId`, used to detect external config edits. */
-  optionsMeta?(agentId: AgentId): {
-    observedAt: number
-    configFingerprint: string | null
-    hasModelOption?: boolean
-    config?: readonly ConfigOption[]
-  } | null
-  /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
-  optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
-  /** The config options of a hidden session in `folder`, at the agent's own values. */
-  optionsSeen(
-    agentId: AgentId,
-    config: ConfigOption[],
-    folder: string,
-    modelLevels?: Record<string, ConfigOption | null>,
-    modelSpeeds?: Record<string, ConfigOption | null>,
-    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean },
-  ): void
-  /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
-  dropPrepared?(agentId: AgentId): Promise<void>
-  /** The agent's configuration folder was changed in Settings; it applies from its next start. */
-  configChanged(agentId: AgentId): void
-}
-
-/** The configuration folder an agent runs with, and the one picked in Settings, if any. */
-export interface RunningConfig {
-  folder: string
-  chosen: string | null
-}
-
-export interface AgentManagerDeps extends DriverOverrides {
-  catalog: readonly AgentDefinition[]
-  platform: Platform
-  nodeRuntime: NodeRuntime
-  appVersion: string
-  env: EnvironmentService
-  diagnostics: Diagnostics
-  /** Keeps an ACP agent's messages by session, for the Requests pane. */
-  acpMessages?: { add(agentId: AgentId, direction: 'in' | 'out', message: unknown): void }
-  /** Records what one of Kettu's own hidden sessions used, such as a commit message's. */
-  hiddenUsage?(agentId: AgentId, turn: CollectedTurn, sessionId: string): void
-  launcher: AgentLauncher
-  settings(): HostSettings
-  /** The folder hidden sessions run in: the reports' and the one that reads the options. */
-  reportsDir: string
-  /** `<userData>/agents`, where package agents are installed. */
-  adaptersDir: string
-  /** The session router a per-session agent launches through; null without one. */
-  sessionRouterPath?: string | null
-  /** The bundle of the process that runs Cline's SDK; null without one. */
-  clineHostPath?: string | null
-  /** Where Claude Code's flag settings are written for its processes. */
-  claudeSettingsDir?: string
-  /** Where the files of a session on a model provider are written, one folder per run. */
-  providerRunsDir?: string
-  /** Optional home directory override (used in tests; defaults to env HOME/USERPROFILE or os.homedir). */
-  homeDir?: string
-  detect?(def: AgentDefinition, ctx: DetectContext): Promise<Detection>
-  install?(options: InstallOptions): Promise<InstalledAdapter>
-  /** Downloads and extracts a binary agent's release archive. */
-  installArchive?(options: ArchiveInstallOptions): Promise<InstalledArchive>
-  /** Downloads and atomically replaces a single-binary CLI from its official release manifest. */
-  installManifestBinary?(options: ManifestBinaryInstallOptions): Promise<InstalledManifestBinary>
-  /** Asks npm for an adapter's newest version and the CLI it carries. */
-  fetchLatest?(options: LatestOptions): Promise<LatestFound>
-  /** Reads a vendor's official HTTP release version endpoint for standalone/script installs. */
-  fetchProgramLatest?(options: ProgramLatestOptions): Promise<string>
-  /** Reads the ACP Registry's listing, whose versions the harnesses Kettu installs follow. */
-  fetchRegistry?(options: RegistryFetchOptions): Promise<RegistryAgents>
-  /** Reads the body of Kettu's harness compatibility manifest from its download service. */
-  fetchManifest?(options: ManifestFetchOptions): Promise<string>
-  /** The keys the manifest's signature is checked against; the bundled ones by default. */
-  manifestKeys?: readonly string[]
-  /** What the manifest's requests say they are, which tells the service the app from the daemon. */
-  userAgent?: string
-  /** The versions this build bundles; tests give their own. */
-  bundled?: BundledVersions
-  /** Runs a binary agent's install route, and `npm prefix -g` after one. */
-  runProgram?(options: ProgramOptions): Promise<ProgramRun>
-  /** Asks the user's own Claude Code or Codex its version, in place of `cliVersions`. */
-  probeCli?: CliProbe
-  /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
-  isDesktopApp?(file: string): Promise<boolean>
-  /** Optional filesystem/registry overrides for Windows NVM 2.0 proxy resolution (used in tests). */
-  windowsNvmProxy?: Pick<ResolveWindowsNvmProxyOptions, 'fs' | 'readRegistry'>
-  /** Where the versions of the user's CLIs are asked and kept; one of its own by default. */
-  cliVersions?: CliVersions
-  timings?: Partial<AgentTimings>
-  status(status: AgentStatus): void
-  /** An added agent was removed from the settings, and its slot with it. */
-  removed?(agentId: AgentId): void
-  processes(processes: AgentProcess[]): void
-  /** Notes each launch, and stops what an agent's process leaves behind once it exits. */
-  trees?: AgentTrees
-  authCommands(commands: string[]): void
-  /** Keeps what the agents last reported about their accounts and plans, for the next run. */
-  remember?(file: AgentsFile): void
-  /** Keeps what the last update check found, for the next run. */
-  rememberUpdates?(file: AgentUpdatesFile): void
-  /** Keeps the Registry's listing as last read, for a start without the network. */
-  rememberRegistry?(file: RegistryListingFile): void
-  /** Keeps the manifest as last read, for a start without the network. */
-  rememberManifest?(file: HarnessManifestFile): void
-  /** The environment the agent's own process starts with, from the one it would have. */
-  launchEnv?(agentId: AgentId, env: Env): Env
-  envKeyIsSet?(agentId: AgentId, variable: string): boolean
-  /** True when the agent's official/native source is disabled so background plan limit polls skip it. */
-  isOfficialDisabled?(agentId: AgentId): boolean
-  /** True when the agent has at least one routable bound Model API provider. */
-  hasUsableBoundProvider?(agentId: AgentId): boolean
-  /** Optional host-wide proxy reachability monitor guarding against false sign-out prompts. */
-  proxyHealth?: ProxyHealthMonitor
-}
-
-/** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */
-export interface CachedAgentUsageSnapshot {
-  agentId: AgentId
-  harnessId: HarnessId
-  agentName: string
-  harnessName: string
-  registered: boolean
-  disabled: boolean
-  hasLimits: boolean
-  limitsUnsupported: boolean
-  limitsReason: LimitsReason | null
-  signIn: AgentStatus['signIn']
-  account: AgentAccount | null
-  /** Raw account identity (e.g. email) used internally only to derive opaque hashes; never exposed. */
-  accountIdentity: string | null
-  limits: PlanLimit[]
-  limitsReadAt: number | null
-}
-
-/** An install that was stopped on purpose, which leaves the agent as it was rather than failed. */
-class InstallCancelled extends Error {}
-
-interface UpdateCheck {
-  checked: number
-  /** Why each agent's check failed, in the user's terms. */
-  failures: string[]
-}
-
-/** What a harness's agents share: its program and installs, and the updates found for them. */
-class Harness {
-  detection: Detection | null = null
-  /** In-flight `detect(h)` call, awaited before reading `detection` for a new process. */
-  detecting: Promise<void> | null = null
-  /** Configured `binaryPath` setting that produced the current `detection`. */
-  detectedBinaryPath: string | null | undefined = undefined
-  /** An install on its own, from a reinstall; installs before a start run inside `starting`. */
-  installing: Promise<unknown> | null = null
-  installAbort: AbortController | null = null
-  /** The package install a start runs, which a start of another agent of the harness waits for. */
-  packageInstall: Promise<unknown> | null = null
-  /** Says the agent runs an older version because the pinned one could not be installed. */
-  adapterNote: string | null = null
-  /** The install whose older siblings were last deleted, once it first initialized. */
-  cleanedDir: string | null = null
-  /** The version of Kettu's own install that last started and answered. */
-  ran: string | null = null
-  /** With automatic updates off, the version the user last moved to, which a start runs. */
-  stay: string | null = null
-  /** A new version that failed to start in place of the one before it, and why. */
-  failed: { version: string; reason: string } | null = null
-  /** The last move automatic updates made, and why, for the harness's page. */
-  moved: Move | null = null
-  /**
-   * The user's CLI version the target's SDK needs, from npm, for a harness whose SDK pins its CLI;
-   * null for none.
-   */
-  targetCli: { version: string; cli: string | null } | null = null
-  /** The automatic update installing in the background, apart from the user's tasks. */
-  autoRun: Promise<void> | null = null
-  autoAbort: AbortController | null = null
-  /** The reason an automatic update was last skipped or failed, logged once. */
-  autoNote: string | null = null
-  /** What the last update check found, and when it finished. */
-  latest: AgentUpdate | null = null
-  /** The newest version of the user's own CLI on npm, from the same check. */
-  cliLatest: string | null = null
-  /** The configured release channel used when checking/updating the user's CLI (e.g. Claude Code `stable`). */
-  cliChannel: string | null = null
-  checkedAt: number | null = null
-  /** The update whose notice the user dismissed in the sidebar, until a newer one is found. */
-  skipped: AgentUpdate | null = null
-  /** The version of the user's own CLI whose notice the user dismissed. */
-  cliSkipped: string | null = null
-  /** When a check last ran for this harness, found or failed; the daily check waits from it. */
-  attemptedAt: number | null = null
-  rememberedUpdate = 'null'
-  /** The CLI version of the install a start runs, read at detection. */
-  installedCli: string | null = null
-  /** How the user's CLI was installed, told by where it lives. */
-  cliMethod: ProgramMethod | null = null
-  /** The package manager's global install it lies in, and the folder its commands name. */
-  cliGlobal: GlobalInstall | null = null
-  /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
-  cliBrewCask: string | null = null
-  /**
-   * True when the user's CLI lives inside an enclosing desktop app or store package (such as
-   * Windows `WindowsApps` or a macOS `.app/Contents/` bundle) that owns its updates.
-   */
-  cliExternallyManaged = false
-  /** The manager that installed the user's CLI when Kettu has no command for it, such as Volta. */
-  cliOtherManager: string | null = null
-  /** A binary agent's version, from its own `--version`, until it starts and reports its own. */
-  binaryVersion: string | null = null
-  /** The program `binaryVersion` was read from, so an answer for another one is dropped. */
-  binaryProgram: string | null = null
-  /** The `--version` question that fills `binaryVersion`, while or once it is asked. */
-  binaryVersionAsked: Promise<void> | null = null
-  /** The `--version` failure already logged, so a repeated detection logs it once. */
-  binaryVersionFailure: string | null = null
-  /** The program's install routes, found at detection. */
-  installPlans: InstallPlan[] = []
-  /** The size of each version of Kettu's own package, without its dependencies, as npm gave it. */
-  sizes = new Map<string, number>()
-  /** An install or update the user asked for, which runs beside the agents' own lifecycle. */
-  task: Omit<AgentTask, 'progress'> | null = null
-  taskRun: Promise<void> | null = null
-  taskAbort: AbortController | null = null
-  taskOutput = new TextRing(8 * 1024)
-
-  constructor(readonly def: AgentDefinition) {}
-}
-
-const OPENCODE_WATCH_DEBOUNCE_MS = 400
-const MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH = 2
-
-interface GenericOptionsCheck {
-  fingerprint: string | null
-  stale: boolean
-}
-
-interface ZCodeConfigCheck {
-  file: string
-  exists: boolean
-  mtimeMs: number
-  fingerprint: string
-  stale: boolean
-}
-
-interface OpenCodeConfigCheck {
-  user: OpenCodeConfigSnapshot
-  project: OpenCodeConfigSnapshot | null
-  folderKey: string | null
-  projectFp: string | null
-  userOptionsChanged: boolean
-  projectOptionsChanged: boolean
-  runtimeStale: boolean
-  stale: boolean
-  probeKey: string
-}
-
-interface CodexConfigCheck {
-  snapshot: CodexCatalogSnapshot
-  optionsChanged: boolean
-  runtimeStale: boolean
-  stale: boolean
-  probeKey: string
-}
-
-/** Claude Code 外部配置文件变更检查结果，覆盖用户级与可选项目级 settings*.json。 */
-interface ClaudeConfigCheck {
-  user: ClaudeConfigSnapshot
-  project: ClaudeConfigSnapshot | null
-  folderKey: string | null
-  projectFp: string | null
-  userOptionsChanged: boolean
-  projectOptionsChanged: boolean
-  runtimeConfigDirChanged: boolean
-  runtimeStale: boolean
-  stale: boolean
-  probeKey: string
-}
-
-/** One agent: its process, sign-in, account and limits, on its harness's shared state. */
-class Slot {
-  state: AgentState = 'available'
-  detail: string | null = null
-  init: AgentInit | null = null
-  runtime: AgentRuntime | null = null
-  launched: AgentRun | null = null
-  starting: Promise<AgentRuntime> | null = null
-  stopping: Promise<void> | null = null
-  /** What the running launch ran, which is the command shown while it runs. */
-  launchSpec: LaunchSpec | null = null
-  /** The harness's preferred interface, while the launch runs on it instead of its protocol. */
-  protocol: AgentProtocol | null = null
-  /** The version of the program whose preferred interface did not start, which runs without it. */
-  preferredFailed: string | null = null
-  /** The configuration folder the running launch got, for an agent whose folder can be chosen. */
-  launchConfig: RunningConfig | null = null
-  /** Cancels in-flight transient spawn retry backoff when the agent or host stops. */
-  launchAbort: AbortController | null = null
-  intentionalStop = false
-  failures: number[] = []
-  signIn: AgentStatus['signIn'] = 'unknown'
-  /**
-   * True after a live request (such as `session/prompt`) failed with 401/`auth_required`,
-   * preventing local-only probes from falsely flipping `signIn` back to `'signed-in'`.
-   */
-  credentialExpired = false
-  account: AgentAccount | null = null
-  providers: AgentProvider[] = []
-  providersError: string | null = null
-  providersRun: Promise<void> | null = null
-  providersReadAt = 0
-  /** Earliest timestamp for the next non-forced provider/usage read (0 after usage errors). */
-  providersNextReadAt = 0
-  modelProviders: ModelProvider[] | null = null
-  providerActionRun: Promise<void> | null = null
-  /** DeepSeek Harness's balance at DeepSeek, on an API key or a DeepSeek account. */
-  balance: ProviderUsage | null = null
-  /** The DeepSeek Harness sign-in route the balance was read for. */
-  balanceRoute: DshRoute | null = null
-  balanceRun: Promise<void> | null = null
-  balanceReadAt = 0
-  limits = new Map<string, PlanLimit>()
-  balances: ProviderBalance[] = []
-  /** Kettu handed the harness an API key for this agent, which it never reads back. */
-  apiKey = false
-  /** The capabilities of the last `initialize`, from this run or an earlier one. */
-  initRecord: RememberedInit | null = null
-  /** The account, limits and capabilities as last remembered, so only a change is written. */
-  remembered = ''
-  limitsRun: Promise<void> | null = null
-  /** The `agy usage` read in flight; `done` settles once its token copies are gone. */
-  agyUsageRead: { abort: AbortController; done: Promise<void> } | null = null
-  /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */
-  limitsRunProbesPlan = false
-  limitsReadAt = 0
-  /** Whether this Antigravity slot was busy on the previous activity check, to detect busy->idle flushes. */
-  agyWasBusy = false
-  /** Earliest timestamp for the next non-forced limits read after a transient failure. */
-  limitsNextReadAt = 0
-  /** 最近一次瞬时配额读取失败的时间戳，供已过期窗口按短间隔提前重试。 */
-  limitsFailedAt = 0
-  /** Consecutive non-permanent limits read failures for exponential backoff. */
-  limitsFailures = 0
-  /** Current auth mode cannot read plan limits (e.g. non-ChatGPT Codex provider). */
-  limitsUnsupported = false
-  /**
-   * Whether a non-forced Antigravity limits read was deferred because sessions sharing this
-   * account home were busy, so it should flush automatically once all of them become idle.
-   */
-  limitsDeferred = false
-  /**
-   * Cooldown deadline (epoch ms) after an in-process ACP `/usage` read returned no usable limits
-   * during a busy period; prevents tight retry loops (#6661) without locking out quota refreshes
-   * indefinitely across long multi-turn sessions (#7227).
-   */
-  limitsDeferredAfterAcpUntil = 0
-  /** Timestamp of the last deferred-limits diagnostic event; 0 when not currently deferred. */
-  limitsDeferredLoggedAt = 0
-  claudeAuthStatusRun: Promise<void> | null = null
-  claudeAuthStatusReadAt = 0
-  /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */
-  claudeAuthStatusReportSignedOut = false
-  /** True when the last `claude auth status` probe reported direct `oauth_token` authentication. */
-  claudeAuthStatusOAuthToken = false
-  /** True when `slot.account.email` was observed live from auth status or SDK, not restored from disk. */
-  claudeTokenIdentityAuthoritative = false
-  /** Why the last limits read failed; null once one succeeds. */
-  limitsError: string | null = null
-  /** Structured recovery details paired with `limitsError`, such as account verification. */
-  limitsErrorAction: LimitsErrorAction | null = null
-  /** 最近一次通过 `grok whoami` / `grok about` 补全的账号身份缓存。 */
-  grokIdentityCache: { at: number; identity: GrokCliIdentity | null; failed: boolean } | null = null
-  /** 在途的 `grok whoami` / `grok about` 探测请求，避免并发重复拉起子进程。 */
-  grokIdentityRun: Promise<GrokCliIdentity | null> | null = null
-  /** Codex's reset credits as last read; null while it holds none or none were read. */
-  resets: PlanResets | null = null
-  resetsError: ResetsError | null = null
-  resetsRun: Promise<void> | null = null
-  resetsReadAt = 0
-  resetsRetry: ReturnType<typeof setTimeout> | null = null
-  /** Last observed Codex credit coverage state from app-server or wham/usage. */
-  codexCreditsState: 'unknown' | 'available' | 'unavailable' = 'unknown'
-  codexCreditsObservedAt = 0
-  /** True once wham/usage explicitly reported allowed=true with credits covering an exhausted window. */
-  codexWhamAllowedObserved = false
-  /** Timestamp of the latest official Codex turn that succeeded while an included window was exhausted. */
-  codexExtraUsageConfirmedByTurnAt = 0
-  /** Cooldown timestamp for background quota refreshes triggered by live Codex turn outcomes. */
-  codexTurnRefreshAt = 0
-  /** What Cursor's last read left to spend on demand; null when it did not tell. */
-  cursorExtraLeft: number | null = null
-  /**
-   * Set once Cursor refused a turn for its limit, with what was left then: the same money left
-   * proves nothing until a turn succeeds or more is there.
-   */
-  cursorRefused: { left: number | null } | null = null
-  /** When each of Cursor's used-up windows was first read so. */
-  cursorUsedUpSince = new Map<string, number>()
-  /** The models Cursor's Auto pool counts, as last read. */
-  cursorAutoModels: string[] | null = null
-  optionsRun: Promise<void> | null = null
-  /** Queued background options re-read when an account/plan transition occurs mid-start or mid-read. */
-  optionsRefreshPending = false
-  /** Deferred options refresh while an Antigravity home has active turns or subagents. */
-  agyOptionsRefreshPending = false
-  /** Allows the next deferred Antigravity options refresh to shrink cached models (e.g. downgrade). */
-  agyOptionsAllowShrink = false
-  /** True while `readInHiddenSession` is probing Antigravity options/plan so `readPlan` does not schedule a duplicate refresh. */
-  agyProbingOptions = false
-  /** Last Antigravity quota signature for which a background stale-catalog re-probe was attempted. */
-  agyStaleCatalogProbedSignature: string | null = null
-  firstOptionsRun: Promise<void> | null = null
-  /** Last OpenCode user-config fingerprint reflected in cached options, or null before baseline. */
-  openCodeOptionsFingerprint: string | null = null
-  /** Last OpenCode project-config fingerprints reflected in cached options, by `pathKey(folder)`. */
-  openCodeProjectFingerprints = new Map<string, string | null>()
-  /** OpenCode user-config fingerprint captured right before `runtime` launched. */
-  openCodeRuntimeFingerprint: string | null = null
-  /** OpenCode project-config fingerprints associated with the running `runtime`, by `pathKey`. */
-  openCodeRuntimeProjectFingerprints = new Map<string, string | null>()
-  /** True when OpenCode config changed while active user sessions prevented restarting its runtime. */
-  openCodeRestartPending = false
-  /** True when OpenCode credentials changed via Kettu and cached options must be re-read. */
-  openCodeOptionsDirty = false
-  /** Config probe key already queried on the current runtime while active user sessions stayed open. */
-  openCodeProbedFingerprint: string | null = null
-  /** Pending idle restart/refresh flush scheduled after active OpenCode sessions end. */
-  openCodeIdleFlush: Promise<void> | null = null
-  /** Deferred process restart queued when effective proxy changed while sessions were busy. */
-  proxyRestartPending = false
-  /** Pending idle restart flush triggered once sessions become idle after a proxy change. */
-  proxyIdleFlush: Promise<void> | null = null
-  /** Monotonic sequence invalidating deferred proxy-guarded sign-out transitions after newer auth updates. */
-  proxyAuthGuardSeq = 0
-  /** True when an auth or limits failure was suppressed during a proxy outage and should silently refresh on recovery. */
-  proxySuppressedAuth = false
-  /** Deferred recycle queued when an unhealthy subprocess (e.g. empty-model agy) could not stop yet. */
-  unhealthyRestartPending = false
-  /** Pending idle recycle flush for an unhealthy subprocess. */
-  unhealthyIdleFlush: Promise<void> | null = null
-  /** 已反映在缓存模型列表中的 Codex 配置与 model_catalog_json 指纹。 */
-  codexOptionsFingerprint: string | null = null
-  /** 当前运行中的 Codex app-server 启动前捕获的配置与 model_catalog_json 指纹。 */
-  codexRuntimeFingerprint: string | null = null
-  /** 外部目录变更时因有运行中会话而延后重启 Codex app-server 的标记。 */
-  codexRestartPending = false
-  /** 标记 Codex 缓存模型列表已脏，需要在空闲重启后重新读取。 */
-  codexOptionsDirty = false
-  /** 忙碌期间已探测过的 Codex 指纹，避免在无法重启前重复触发无效刷新。 */
-  codexProbedFingerprint: string | null = null
-  /** 繁忙会话全部空闲后触发的 Codex 延迟重启与刷新任务。 */
-  codexIdleFlush: Promise<void> | null = null
-  /** 已反映在缓存模型列表中的 Claude Code 用户配置指纹，建立基线前为 null。 */
-  claudeOptionsFingerprint: string | null = null
-  /** 已反映在缓存模型列表中的 Claude Code 项目级配置指纹，按 `pathKey(folder)` 索引。 */
-  claudeProjectFingerprints = new Map<string, string | null>()
-  /** 当前运行中的 Claude Code 连接启动前捕获的用户配置指纹。 */
-  claudeRuntimeFingerprint: string | null = null
-  /** 当前运行中的 Claude Code 连接启动前解析出的用户配置目录。 */
-  claudeRuntimeConfigDir: string | null = null
-  /** 与当前运行中的 Claude Code 连接关联的项目级配置指纹，按 `pathKey(folder)` 索引。 */
-  claudeRuntimeProjectFingerprints = new Map<string, string | null>()
-  /** 外部配置变更时因存在忙碌会话而延后刷新 Claude Code 模型列表的标记。 */
-  claudeRefreshPending = false
-  /** 外部配置目录变更时因存在活跃会话而延后重启 Claude Code 连接的标记。 */
-  claudeRestartPending = false
-  /** 标记 Claude Code 缓存模型列表已脏，需要在空闲刷新时重新读取。 */
-  claudeOptionsDirty = false
-  /** 忙碌期间已处理过的 Claude Code 配置指纹，避免在无法刷新前重复触发探测。 */
-  claudeProbedFingerprint: string | null = null
-  /** 忙碌会话全部空闲后触发的 Claude Code 延迟刷新任务。 */
-  claudeIdleFlush: Promise<void> | null = null
-  /** Last observed Hermes `config.yaml` mtime/size fingerprint reflected in cached options. */
-  hermesConfigFingerprint: string | null = null
-  /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */
-  zcodeConfigFingerprint: string | null = null
-  /** Last observed binary/version fingerprint reflected in cached options for generic agents. */
-  genericOptionsFingerprint: string | null = null
-  /** Timestamp of the last failed or empty stale-options probe for this generic agent. */
-  genericOptionsProbedAt = 0
-  /** Binary/version fingerprint active at `genericOptionsProbedAt`. */
-  genericOptionsProbedFingerprint: string | null = null
-  /** Binary/version fingerprint whose runtime reported `unpromptedSessions === false`. */
-  genericOptionsUnsupportedFingerprint: string | null = null
-  /** Its sessions opening now, each settled once its start has. */
-  openings = new Set<Promise<void>>()
-  /** The removal of the hidden session that read the options, once its `session/new` answered. */
-  optionsRemoval: Promise<void> | null = null
-  progress = new TextRing(8 * 1024)
-  /** Stderr written during the agent's current or most recent run, reset on each launch. */
-  runStderr = new TextRing(16 * 1024)
-  /** Active hook invoked when stderr indicates interactive OAuth blocking during `initialize`. */
-  onStartAuthPrompt: (() => void) | null = null
-  /** Monotonic counter incremented on each launch so stale callbacks never affect a new process. */
-  runGeneration = 0
-  /** Process currently being force-terminated after a fatal runtime panic or failed liveness probe. */
-  terminatingLaunched: AgentRun | null = null
-  /** Diagnostic reason attached to the next unexpected exit triggered by unresponsive recovery. */
-  unresponsiveReason: string | null = null
-  /** Fails the start in progress, which then ends its process; null outside a start. */
-  failStart: ((reason: string) => void) | null = null
-  /** How many messages the agent's processes have sent. */
-  heard = 0
-  /** Single-flight liveness probe currently running for this slot's active process. */
-  livenessCheck: Promise<boolean> | null = null
-  /** Snapshot of the last unexpected agent exit, cleared on the next launch. */
-  lastExit: { at: number; info: ExitInfo } | null = null
-  /** Snapshot of the last unexpected hosted child exit (for per-session hosted drivers). */
-  lastChildExit: { at: number; info: ExitInfo } | null = null
-  /** Stops the sign-in in progress; the agent is not stopped for being idle while it runs. */
-  signInAbort: AbortController | null = null
-  /** The process whose refused sign-in was checked against the Google sign-in agy holds. */
-  signInChecked: AgentRun | null = null
-  signInCheck: Promise<void> | null = null
-  /** The process signed in through Kettu or by its own account, which it may not have stored. */
-  authenticatedRun: AgentRun | null = null
-  /** The last read of the usage with the agent's stored sign-in found that there is none. */
-  storedSignInMissing = false
-  /** The key of its `keySignIn` changed, so its next start signs in with it. */
-  keySignInPending = false
-  /** The method a `sharesSignIn` agent is signed in with, as it and its files show; null unknown. */
-  signInMethod: string | null = null
-  /** The sign-in method the agent's last answer showed; null when it showed none, or none came. */
-  answeredSignIn: string | null = null
-  /** An answer of this run showed the agent's sign-in, or that it showed none. */
-  signInAnswered = false
-  /** The sign-in method the agent's own auth state file named when last read. */
-  signInFile: string | null = null
-  /** Whether an isolated Antigravity agent currently holds a usable file-backed OAuth token. */
-  agyTokenPresent = false
-  /** Whether the default Antigravity account uses file-based token storage with a usable local token file. */
-  agyUsesFileStorage = false
-  /** Observed Google account email for an Antigravity agent (from file token or read-only log). */
-  agyEmail: string | null = null
-  /** Latest observed local identity fingerprint for the default Antigravity agent. */
-  agyIdentityKey: string | null = null
-  /** Fingerprint captured on sign-out or before sign-in so pre-logout logs are not resurrected. */
-  agyClearedIdentityKey: string | null = null
-  /**
-   * The Google account the user knows the default Antigravity agent runs on: the first one seen,
-   * then each one they signed in to through Kettu or accepted. Null until one is seen.
-   */
-  agyAcceptedEmail: string | null = null
-  /** True after an Antigravity account switch or sign-in until the new plan tier is probed. */
-  agyPlanNeedsRefresh = false
-  /**
-   * Why Antigravity's `/usage` has no numbers for this account: only an administrator-managed
-   * Workspace summary, or a refusal for its region. Background reads stop until it is cleared.
-   */
-  agyLimitsReason: 'administrator-managed' | 'region-unavailable' | null = null
-  /** Monotonic epoch incremented on account transitions to drop stale in-flight log/token reads. */
-  agyStateEpoch = 0
-  /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
-  accountRefused = false
-  idleTimer: ReturnType<typeof setTimeout> | null = null
-  progressTimer: ReturnType<typeof setTimeout> | null = null
-  lastStatus = ''
-
-  /** 默认智能体的自定义展示名；未设置时为 null，回退为 Harness 原名。 */
-  customName: string | null = null
-
-  constructor(
-    readonly id: AgentId,
-    readonly h: Harness,
-    /** An added agent's name and folder; null for the harness's default agent. */
-    public added: AddedAgent | null,
-  ) {}
-
-  get def(): AgentDefinition {
-    return this.h.def
-  }
-
-  get name(): string {
-    return this.added?.name ?? this.customName ?? this.h.def.name
-  }
-}
-
-/** Whether the agent runs each session in a process of its own, through the session router. */
-function runsPerSession(def: AgentDefinition): boolean {
-  return (def.launch.kind === 'binary' || def.launch.kind === 'package') && !!def.launch.perSession
-}
-
-// For diagnostics, which stay in English.
-function describeExit(info: ExitInfo): string {
-  if (info.error) return info.error
-  if (info.signal) return `was stopped by ${info.signal}`
-  return `exited with code ${info.code}`
-}
-
-function exitText(agent: string, info: ExitInfo): string {
-  if (info.closed) return t('agent.exit.closed', { agent })
-  if (info.error) return t('agent.exit.error', { agent, error: info.error })
-  if (info.signal) return t('agent.exit.signal', { agent, signal: info.signal })
-  return t('agent.exit.code', { agent, code: String(info.code) })
-}
-
-// A signed-out account is not kept: whether it is still signed out shows once the agent runs.
-function rememberedEntry(
-  slot: Slot,
-  officialDisabled = false,
-): AgentsFile['agents'][AgentId] | null {
-  const account = slot.account?.kind === 'none' ? null : slot.account
-  const limits = officialDisabled ? [] : [...slot.limits.values()]
-  const balances = officialDisabled ? [] : slot.balances
-  const init = slot.initRecord
-  const signIn = slot.answeredSignIn
-  const acceptedEmail = slot.agyAcceptedEmail
-  return account ||
-    limits.length > 0 ||
-    balances.length > 0 ||
-    init ||
-    slot.apiKey ||
-    signIn ||
-    acceptedEmail
-    ? {
-        account,
-        limits,
-        ...(balances.length > 0 ? { balances } : {}),
-        ...(init ? { init } : {}),
-        ...(slot.apiKey ? { apiKey: true } : {}),
-        ...(signIn ? { signIn } : {}),
-        ...(acceptedEmail ? { acceptedEmail } : {}),
-      }
-    : null
-}
-
-/**
- * The harness's program as its page names it, which one picked in Settings replaces: a binary
- * harness's command, the user's CLI an SDK runs, an npm package's command, which is looked for on
- * PATH, or the package Kettu runs, which is not.
- */
-function programOf(def: AgentDefinition): AgentStatus['program'] {
-  const { launch } = def
-  if (def.cli) return { command: def.cli.command, onPath: true }
-  switch (launch.kind) {
-    case 'binary':
-      return { command: launch.command, onPath: true }
-    case 'package':
-      return launch.command
-        ? { command: launch.command, onPath: true }
-        : { command: launch.package, onPath: false }
-    case 'uvx':
-      return { command: launch.package, onPath: false }
-    case 'node-script':
-      return null
-  }
-}
-
-interface OpenCodeProviderSnapshot {
-  id: string
-  accounts: readonly AgentProvider['accounts'][number][]
-}
-
-interface AccountSnapshot {
-  signIn: AgentStatus['signIn']
-  kind: AgentAccount['kind'] | null
-  email: string | null
-  label: string | null
-  signInMethod: string | null
-  /** OpenCode 已连接服务商的结构化身份快照；本进程尚未完成首次读取或非 OpenCode 时为 null。 */
-  openCodeProviders: readonly OpenCodeProviderSnapshot[] | null
-  isOpenCode: boolean
-}
-
-/**
- * 判断两个 OpenCode 服务商账号列表是否代表同一组凭证。
- * `/api/credential` 瞬时失败或服务端跳过凭证表查询时会省略 `active`，缺失的 `active` 不视为账号切换。
- */
-function sameOpenCodeAccounts(
-  before: readonly AgentProvider['accounts'][number][],
-  after: readonly AgentProvider['accounts'][number][],
-): boolean {
-  if (before.length !== after.length) return false
-  return before.every((prev, index) => {
-    const next = after[index]!
-    if (prev.id !== next.id || prev.method !== next.method || prev.needsAuth !== next.needsAuth) {
-      return false
-    }
-    // 环境变量凭证没有唯一 id，此时 label 即环境变量名；持久化凭证以 id 为准，允许显示名微调。
-    if (prev.id === null && prev.label !== next.label) return false
-    return prev.active === undefined || next.active === undefined || prev.active === next.active
-  })
-}
-
-/**
- * 提取 OpenCode 已连接服务商的规范化快照：忽略未连接项及其外部列表顺序波动，按 id 稳定排序。
- */
-function openCodeProviderSnapshot(slot: Slot): readonly OpenCodeProviderSnapshot[] | null {
-  if (slot.def.id !== 'opencode' || slot.providersReadAt === 0) return null
-  return slot.providers
-    .map((provider) => ({
-      id: provider.id,
-      accounts: provider.accounts.filter((account) => !account.needsAuth),
-    }))
-    .filter((provider) => provider.accounts.length > 0)
-    .sort((a, b) => a.id.localeCompare(b.id))
-}
-
-function sameOpenCodeProviders(
-  before: readonly OpenCodeProviderSnapshot[],
-  after: readonly OpenCodeProviderSnapshot[],
-): boolean {
-  if (before.length !== after.length) return false
-  return before.every((prev, index) => {
-    const next = after[index]!
-    return prev.id === next.id && sameOpenCodeAccounts(prev.accounts, next.accounts)
-  })
-}
-
-function sameEmail(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase()
-}
-
-function accountSnapshot(slot: Slot): AccountSnapshot {
-  return {
-    signIn: slot.signIn,
-    kind: slot.account?.kind ?? null,
-    email: slot.account?.email ?? null,
-    label: slot.account?.label ?? null,
-    signInMethod: slot.signInMethod,
-    openCodeProviders: openCodeProviderSnapshot(slot),
-    isOpenCode: slot.def.id === 'opencode',
-  }
-}
-
-/**
- * Whether two snapshots represent a real sign-in or account switch rather than an initial
- * discovery or metadata enrichment (such as filling in an email, tier, or expiry).
- */
-function accountIdentityChanged(before: AccountSnapshot, after: AccountSnapshot): boolean {
-  if (before.signIn !== after.signIn) {
-    if (
-      (before.signIn === 'signed-in' && after.signIn === 'required') ||
-      (before.signIn === 'required' && after.signIn === 'signed-in') ||
-      (before.signIn === 'unknown' && after.signIn === 'required')
-    ) {
-      return true
-    }
-  }
-  if (
-    before.signInMethod !== null &&
-    after.signInMethod !== null &&
-    before.signInMethod !== after.signInMethod
-  ) {
-    return true
-  }
-  // OpenCode 统一按已连接服务商的结构化凭证快照判别账号切换，避免首次建基线或外部列表波动落入 external.label 误判。
-  if (before.isOpenCode || after.isOpenCode) {
-    if (before.openCodeProviders === null || after.openCodeProviders === null) {
-      return false
-    }
-    return !sameOpenCodeProviders(before.openCodeProviders, after.openCodeProviders)
-  }
-  const beforeKind = before.kind === 'none' ? null : before.kind
-  const afterKind = after.kind === 'none' ? null : after.kind
-  if (beforeKind !== null && afterKind === null) return true
-  if (beforeKind !== null && afterKind !== null && beforeKind !== afterKind) return true
-  if (beforeKind !== null && afterKind !== null && beforeKind === afterKind) {
-    if (before.email !== null && after.email !== null && before.email !== after.email) return true
-    if (beforeKind === 'external' && before.label && after.label && before.label !== after.label) {
-      return true
-    }
-    if (
-      beforeKind === 'account' &&
-      before.email === null &&
-      after.email === null &&
-      before.label &&
-      after.label &&
-      before.label !== OAUTH_ACCOUNT_LABEL &&
-      after.label !== OAUTH_ACCOUNT_LABEL &&
-      before.label !== after.label
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-/**
- * Whether a signed-in agent's account changed in a way that can unlock or change its available
- * models (subscription plan/tier change, auth kind switch, or account email switch). Initial
- * discovery (`before === null`), sign-out, and pure metadata enrichment (filling in a previously
- * unset email/tier or resolving a generic OAuth placeholder label) return false.
- */
-function accountModelsMayHaveChanged(
-  slot: Slot,
-  before: AgentAccount | null,
-  after: AgentAccount | null,
-): boolean {
-  if (!before || !after) return false
-  if (before.kind === 'none' || after.kind === 'none') return false
-  if (before.kind !== after.kind) return true
-  if (
-    before.label &&
-    after.label &&
-    before.label !== OAUTH_ACCOUNT_LABEL &&
-    before.label !== after.label
-  ) {
-    return true
-  }
-  if (before.tier && after.tier && before.tier !== after.tier) return true
-  if (
-    slot.def.id === 'codex' &&
-    before.email !== null &&
-    after.email !== null &&
-    before.email !== after.email
-  ) {
-    return true
-  }
-  return false
-}
-
-/**
- * The agent's models go through a gateway, which has no plan: a sign-in it keeps, such as Codex's
- * ChatGPT one under a provider of the user's own, still answers for a plan that holds nothing back.
- */
-function throughGateway(slot: Slot): boolean {
-  return slot.account?.kind === 'gateway'
-}
-
-/** Codex only exposes rate limits for ChatGPT subscriptions, never for API-key accounts. */
-function codexWithoutChatGptAuth(slot: Slot): boolean {
-  return slot.def.id === 'codex' && slot.account?.kind === 'api_key'
-}
-
-/** Claude Code 仅官方订阅账号拥有套餐配额；自定义网关、API key 和第三方云服务商均无套餐配额。 */
-function claudeWithoutSubscription(slot: Slot): boolean {
-  return (
-    slot.def.id === 'claude-code' &&
-    slot.account !== null &&
-    slot.account.kind !== 'account' &&
-    slot.account.kind !== 'none'
-  )
-}
-
-/** Whether a limits-read error reflects an auth mode that cannot read plan limits until auth changes. */
-function isPermanentLimitsError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-  return /chatgpt authentication required/i.test(message)
-}
-
-/** Whether two effective per-agent proxy decisions produce the same runtime proxy env. */
-function sameEffectiveAgentProxy(a: EffectiveAgentProxy, b: EffectiveAgentProxy): boolean {
-  if (a.kind !== b.kind) return false
-  if (a.kind === 'custom' && b.kind === 'custom') {
-    return a.url.trim() === b.url.trim() && a.noProxy.trim() === b.noProxy.trim()
-  }
-  return true
-}
-
-/** Removes inherited ZCode-specific proxy variables before applying an explicit per-agent override. */
-function stripZCodeProxyEnv(env: Env, platform: Platform): Env {
-  const out: Env = { ...env }
-  deleteEnv(out, ZCODE_HTTP_PROXY_VAR, platform)
-  deleteEnv(out, ZCODE_NO_PROXY_VAR, platform)
-  if (platform !== 'win32') {
-    deleteEnv(out, ZCODE_HTTP_PROXY_VAR.toLowerCase(), platform)
-    deleteEnv(out, ZCODE_NO_PROXY_VAR.toLowerCase(), platform)
-  }
-  return out
-}
-
-/** A state detection gives a harness that cannot run, for the reason it found. */
-function unavailable(state: AgentState): boolean {
-  return state === 'not-installed' || state === 'node-missing' || state === 'node-outdated'
-}
-
-/**
- * The version that runs: the handshake's, else the program's, else the user's own CLI's or the
- * installed package's, since Grok names none in its handshake.
- */
-function runningVersion(slot: Slot): string | null {
-  const detection = slot.h.detection
-  const available = detection?.state === 'available' ? detection : null
-  const adapter = available?.adapter ?? null
-  return (
-    slot.init?.version ??
-    slot.h.binaryVersion ??
-    available?.cli?.version ??
-    (adapter?.current ?? adapter?.fallback)?.version ??
-    null
-  )
-}
-
-/** 判断两个版本号文本是否指向同一版本（兼容前导 v/V 前缀与普通文本版本）。 */
-function isSameVersionText(a: string, b: string): boolean {
-  if (a === b) return true
-  const na = normalizeVersion(a)
-  const nb = normalizeVersion(b)
-  return na !== null && nb !== null && na === nb
-}
-
-/**
- * 返回上一轮运行缓存的能力，供 Agent 尚未重新初始化时沿用：
- * - Agent 已禁用、已卸载或明确探测为不可用/未安装时，使旧缓存失效；
- * - 检测尚未完成、版本探测未完成/超时或暂时未知时，回退沿用历史 `initRecord` 能力缓存，避免导入列表闪烁；
- * - 仅当明确探测到与历史缓存不同的新版本号时，使旧缓存失效。
- */
-function rememberedCapabilities(
-  slot: Slot,
-  options: { disabled: boolean; uninstalled: boolean },
-): RememberedInit['capabilities'] | undefined {
-  if (!slot.initRecord || options.disabled || options.uninstalled) return undefined
-  const detection = slot.h.detection
-  if (detection !== null && detection.state !== 'available') return undefined
-  if (detection === null && unavailable(slot.state)) return undefined
-  const available = detection?.state === 'available' ? detection : null
-  const adapter = available?.adapter ?? null
-  // 托管 npm adapter 尚未安装且无可用启动 spec 或用户 CLI 时，视为未安装，旧缓存失效。
-  if (adapter && !adapter.current && !adapter.fallback && !available?.spec && !available?.cli) {
-    return undefined
-  }
-  // 有托管 adapter 时以 adapter 版本为准；否则依次回退至已探测 CLI 版本、后台 binary `--version` 或发布版本。
-  const version = adapter
-    ? ((adapter.current ?? adapter.fallback)?.version ?? null)
-    : (available?.cli?.version ?? slot.h.binaryVersion ?? available?.release?.version ?? null)
-  if (!version) return slot.initRecord.capabilities
-  return isSameVersionText(slot.initRecord.version, version)
-    ? slot.initRecord.capabilities
-    : undefined
-}
-
-function rememberedJson(slot: Slot, officialDisabled = false): string {
-  return JSON.stringify(rememberedEntry(slot, officialDisabled))
-}
-
-function updateJson(h: Harness): string {
-  return JSON.stringify(updateEntry(h))
-}
-
-function updateEntry(h: Harness): AgentUpdatesFile['agents'][AgentId] {
-  const runs = {
-    ...(h.ran ? { ran: h.ran } : {}),
-    ...(h.stay ? { stay: h.stay } : {}),
-    ...(h.failed ? { failed: h.failed } : {}),
-    ...(h.moved ? { moved: h.moved } : {}),
-  }
-  if (h.attemptedAt === null && Object.keys(runs).length === 0) return undefined
-  return {
-    checkedAt: h.checkedAt,
-    attemptedAt: h.attemptedAt,
-    latest: h.latest,
-    ...(h.cliLatest ? { cli: h.cliLatest } : {}),
-    ...(h.skipped ? { skipped: h.skipped } : {}),
-    ...(h.cliSkipped ? { skippedCli: h.cliSkipped } : {}),
-    ...runs,
-  }
-}
-
-type Move = NonNullable<NonNullable<AgentStatus['automatic']>['moved']>
-
-const sameVersion = (a: string, b: string | null | undefined): boolean =>
-  !!b && compareVersions(a, b) === 0
-
-/** Whether `command` names the Node.js binary itself (bare name or full path). */
-function isNodeBinary(command: string, platform: Platform): boolean {
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const normalized = p.basename(command.trim()).toLowerCase()
-  return normalized === 'node' || normalized === 'nodejs' || normalized === 'node.exe'
-}
-
-/** Whether two executable or script paths normalize to the same path on `platform`. */
-function sameCommandPath(a: string, b: string, platform: Platform): boolean {
-  const trimmedA = a.trim()
-  const trimmedB = b.trim()
-  if (trimmedA === trimmedB) return true
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const normA = p.isAbsolute(trimmedA) ? p.resolve(trimmedA) : p.normalize(trimmedA)
-  const normB = p.isAbsolute(trimmedB) ? p.resolve(trimmedB) : p.normalize(trimmedB)
-  return platform === 'win32' ? normA.toLowerCase() === normB.toLowerCase() : normA === normB
-}
-
-/** Whether `arg` is already a script path or inline eval flag passed to Node.js. */
-function isNodeScriptArg(arg: string, platform: Platform): boolean {
-  const trimmed = arg.trim()
-  if (trimmed === '-e' || trimmed === '--eval') return true
-  const p = platform === 'win32' ? path.win32 : path.posix
-  return p.isAbsolute(trimmed) && /\.[cm]?js$/i.test(trimmed)
-}
-
-// npm's and pnpm's text shims are small (a few KB even in pnpm 12); a larger file is not one.
-const SHIM_LIMIT = 64 * 1024
-
-/**
- * The package file a shim at `file` starts: a pnpm 12 native shim / hard-link sidecar, a POSIX
- * shell script off Windows, or a `.cmd` / `.bat` on Windows. Null for any other file.
- */
-async function shimTarget(file: string, platform: Platform): Promise<string | null> {
-  // Check pnpm 12 native shim sidecars first: the executable itself is a pnpm binary (> SHIM_LIMIT)
-  // or a hard-linked `.exe` on Windows paired with `.pnpm-exe-link-v1-<name>` and `<name>.cmd`.
-  const sidecars = pnpmNativeShimSidecars(file, platform)
-  if (sidecars) {
-    const targetInfo = await stat(sidecars.targetSidecar).catch(() => null)
-    if (targetInfo?.isFile() && targetInfo.size <= SHIM_LIMIT) {
-      const bytes = await readFile(sidecars.targetSidecar).catch(() => null)
-      if (bytes !== null) return decodePnpmNativeShimTarget(bytes, file, platform)
-    }
-    if (sidecars.exeLinkRecord && sidecars.cmdSibling) {
-      const linkInfo = await stat(sidecars.exeLinkRecord).catch(() => null)
-      if (linkInfo?.isFile()) {
-        const cmdInfo = await stat(sidecars.cmdSibling).catch(() => null)
-        if (cmdInfo?.isFile() && cmdInfo.size <= SHIM_LIMIT) {
-          const text = await readFile(sidecars.cmdSibling, 'utf8').catch(() => null)
-          if (text !== null) return cmdShimTarget(text, sidecars.cmdSibling)
-        }
-      }
-    }
-  }
-  if (platform === 'win32' && !/\.(?:cmd|bat)$/i.test(file)) return null
-  const info = await stat(file).catch(() => null)
-  if (!info?.isFile() || info.size > SHIM_LIMIT) return null
-  const text = await readFile(file, 'utf8').catch(() => null)
-  if (text === null) return null
-  return platform === 'win32' ? cmdShimTarget(text, file) : shellShimTarget(text, file)
-}
-
-/**
- * Walks POSIX symlink hops from `found` looking for an intermediate pnpm/yarn/bun global store
- * path before `realpath` dereferences into a shared virtual store (such as pnpm's `store/v11/links`).
- */
-async function symlinkGlobalRoute<T extends { global: GlobalInstall | null }>(
-  found: string,
-  routeOf: (file: string) => T | null,
-): Promise<T | null> {
-  let current = found
-  const visited = new Set<string>()
-  for (let hop = 0; hop < 16; hop++) {
-    if (visited.has(current)) return null
-    visited.add(current)
-    const link = await readlink(current).catch(() => null)
-    if (!link) return null
-    const next = path.posix.resolve(path.posix.dirname(current), link)
-    const route = routeOf(next)
-    if (
-      route?.global &&
-      (route.global.manager === 'pnpm' ||
-        route.global.manager === 'yarn' ||
-        route.global.manager === 'bun')
-    ) {
-      return route
-    }
-    current = next
-  }
-  return null
-}
-
-/**
- * The route without its npm prefix when that folder is a project, told by the `package.json` a
- * prefix never has beside its `node_modules`: a global install there would not be the copy that
- * runs.
- */
-async function outsideProject<T extends { global: GlobalInstall | null }>(
-  route: T,
-  platform: Platform,
-): Promise<T> {
-  const { global } = route
-  if (global?.manager !== 'npm' || !global.dir) return route
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const beside = p.join(global.dir, ...(platform === 'win32' ? [] : ['lib']), 'package.json')
-  const project = (await stat(beside).catch(() => null))?.isFile() ?? false
-  return project ? { ...route, global: { ...global, dir: null } } : route
-}
-
-/**
- * Whether `file` sits directly inside a legacy local npm wrapper folder (such as Claude Code's
- * `~/.claude/local/claude` alongside `package.json` or `node_modules/@anthropic-ai/claude-code`),
- * so version checks follow the npm channel instead of the standalone native binary channel.
- */
-async function isLocalNpmWrapper(
-  file: string,
-  npmPackage: string,
-  platform: Platform,
-): Promise<boolean> {
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const dir = p.dirname(file)
-  const pkgJsonPath = p.join(dir, 'node_modules', ...npmPackage.split('/'), 'package.json')
-  const pkgStat = await stat(pkgJsonPath).catch(() => null)
-  if (pkgStat?.isFile()) return true
-  const parentPkg = await readFile(p.join(dir, 'package.json'), 'utf8').catch(() => null)
-  if (!parentPkg) return false
-  try {
-    const parsed = JSON.parse(parentPkg) as {
-      dependencies?: Record<string, unknown>
-      optionalDependencies?: Record<string, unknown>
-      devDependencies?: Record<string, unknown>
-    }
-    return Boolean(
-      parsed.dependencies?.[npmPackage] ??
-      parsed.optionalDependencies?.[npmPackage] ??
-      parsed.devDependencies?.[npmPackage],
-    )
-  } catch {
-    return false
-  }
-}
-
-/** Whether `file` resides inside Claude Code's legacy `~/.claude/local` wrapper directory. */
-function isLegacyClaudeLocalPath(file: string, home: string, platform: Platform): boolean {
-  const p = platform === 'win32' ? path.win32 : path.posix
-  const base = p.join(home, '.claude', 'local')
-  const normFile = platform === 'win32' ? file.toLowerCase().replaceAll('\\', '/') : file
-  const normBase = platform === 'win32' ? base.toLowerCase().replaceAll('\\', '/') : base
-  return normFile.startsWith(normBase.endsWith('/') ? normBase : `${normBase}/`)
-}
-
-/** An archive the registry gives no SHA-256 for, which only the user's click installs. */
-function unhashed(target: TargetRelease): boolean {
-  return target.kind === 'archive' && !target.entry.sha256
-}
-
-/** Whether two updates name the same adapter and CLI versions. */
-function sameUpdate(a: AgentUpdate | null, b: AgentUpdate | null): boolean {
-  return !!a && !!b && a.adapterVersion === b.adapterVersion && a.cliVersion === b.cliVersion
-}
-
-/**
- * A default agent is registered when the user added it. The fake agent exists only in development
- * builds and is on unless it was removed.
- */
-function registeredByDefault(harnessId: HarnessId, agents: HostSettings['agents']): boolean {
-  const enabled = agents[harnessId]?.enabled
-  return enabled === true || (AUTO_AGENT_HARNESSES.includes(harnessId) && enabled !== false)
-}
+  Harness,
+  Slot,
+  type UpdateCheck,
+  InstallCancelled,
+  exitText,
+  runningVersion,
+  describeExit,
+  sameVersion,
+  updateJson,
+  type Move,
+  rememberedJson,
+  runsPerSession,
+  type ZCodeConfigCheck,
+  type OpenCodeConfigCheck,
+  type CodexConfigCheck,
+  type ClaudeConfigCheck,
+  type GenericOptionsCheck,
+  rememberedCapabilities,
+  unavailable,
+  rememberedEntry,
+  updateEntry,
+} from './agent-manager/slot'
+import {
+  type AgentTimings,
+  type AgentSessionHooks,
+  type AgentManagerDeps,
+  AGENT_TIMINGS,
+  type AgentRuntime,
+  type LaunchOutput,
+  type LaunchedAgent,
+  type RunningConfig,
+  type CachedAgentUsageSnapshot,
+} from './agent-manager/deps'
+import {
+  registeredByDefault,
+  shimTarget,
+  outsideProject,
+  symlinkGlobalRoute,
+  isLocalNpmWrapper,
+  unhashed,
+  isLegacyClaudeLocalPath,
+  isNodeBinary,
+  sameCommandPath,
+  isNodeScriptArg,
+  programOf,
+  sameUpdate,
+} from './agent-manager/program'
+import {
+  sameEffectiveAgentProxy,
+  stripZCodeProxyEnv,
+  throughGateway,
+  claudeWithoutSubscription,
+  codexWithoutChatGptAuth,
+  accountSnapshot,
+  accountIdentityChanged,
+  accountModelsMayHaveChanged,
+  isPermanentLimitsError,
+  sameLimitsErrorAction,
+  sameEmail,
+  sameOpenCodeAccounts,
+} from './agent-manager/accounts'
+import {
+  IDLE_ANTIGRAVITY_STALE_MS,
+  settledWithin,
+  REMOVAL_WAIT_MS,
+  CLAUDE_AUTH_STATUS_MS,
+  EXPIRED_LIMITS_DEBOUNCE_MS,
+  LIMITS_BACKOFF_BASE_CAP_MS,
+  LIMITS_BACKOFF_MAX_MS,
+  RESETS_GAP_MS,
+  RESETS_RETRY_MS,
+  AGY_ACP_DEFER_COOLDOWN_MS,
+  DEFERRED_LIMITS_LOG_INTERVAL_MS,
+  SHARED_ACCOUNT_READ_MS,
+  MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH,
+  OPENCODE_WATCH_DEBOUNCE_MS,
+  SIGN_IN_CHECK_MS,
+} from './agent-manager/timings'
 
 export class AgentManager {
   private readonly harnesses = new Map<HarnessId, Harness>()
@@ -14961,53 +13679,9 @@ export class AgentManager {
   }
 }
 
-// A stop waits this long at most for a hidden session's removal, well under the 6 s main gives
-// the host to stop on quit; removing takes milliseconds unless the agent hangs.
-const REMOVAL_WAIT_MS = 1_000
-/** How long signing agy in again with the Google sign-in it holds may take. */
-const SIGN_IN_CHECK_MS = 30_000
-/** How long a message waits for the running agy to say which account it is on. */
-const SHARED_ACCOUNT_READ_MS = 2_000
-/** The reset credits are not asked for twice within this, however a read was started. */
-const RESETS_GAP_MS = 5_000
-/** How soon a read that fell short of the credits' expiries is tried again. */
-const RESETS_RETRY_MS = 20_000
-/** How long `claude auth status` may take; it answers from the stored sign-in, without a request. */
-const CLAUDE_AUTH_STATUS_MS = 10_000
-/** 存在已过期窗口时的短防抖间隔（10 秒），避免重置时间已过却仍被 60 秒常规冷却拦截。 */
-const EXPIRED_LIMITS_DEBOUNCE_MS = 10_000
-/** 瞬时读取失败时的指数退避起步上限（1 分钟），避免单次超时直接锁死 5 分钟。 */
-const LIMITS_BACKOFF_BASE_CAP_MS = 60_000
-/** 瞬时读取失败时的指数退避最大上限（15 分钟），防止偶发波动长期卡在旧缓存上。 */
-const LIMITS_BACKOFF_MAX_MS = 15 * 60_000
-/** 空闲 Antigravity 账号已有配额缓存时的最大陈旧阈值（15 分钟），超时后由后台定时自动补刷。 */
-const IDLE_ANTIGRAVITY_STALE_MS = 15 * 60_000
-/** Rate limit for repeated diagnostic events while Antigravity plan limit reads remain deferred. */
-const DEFERRED_LIMITS_LOG_INTERVAL_MS = 15 * 60_000
-/** Retry cooldown after a busy-period ACP `/usage` attempt yields no usable limits (#7227). */
-const AGY_ACP_DEFER_COOLDOWN_MS = 5 * 60_000
-
-/** Waits for `promise`, which never rejects, for at most `ms`. */
-function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | null = null
-  return Promise.race([
-    promise,
-    new Promise<void>((resolve) => (timer = setTimeout(resolve, ms))),
-  ]).finally(() => {
-    if (timer) clearTimeout(timer)
-  })
-}
-
 /** Whether an agent method hands its sign-in page to the client, rather than opening a browser here. */
 function handsOverPage(def: AgentDefinition, methodId: string): boolean {
   return methodId === DELEGATED_SIGN_IN || (def.pageSignIns?.includes(methodId) ?? false)
-}
-
-/** Maps a failed request to the agent to the port error the renderer acts on. */
-function sameLimitsErrorAction(a: LimitsErrorAction | null, b: LimitsErrorAction | null): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  return a.kind === b.kind && a.url === b.url && a.learnMoreUrl === b.learnMoreUrl
 }
 
 function limitsErrorActionOf(error: unknown): LimitsErrorAction | null {

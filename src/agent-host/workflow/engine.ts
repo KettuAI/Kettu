@@ -1381,6 +1381,12 @@ export class TaskEngine implements TaskSessionHooks {
     return this.tasks.get(taskId)?.outside === true
   }
 
+  /** The session whose card started the task, null when none did; undefined for an unknown task. */
+  startedFrom(taskId: string): string | null | undefined {
+    const task = this.tasks.get(taskId)
+    return task && (task.from?.sessionId ?? null)
+  }
+
   /** Human-readable fallback title for a workflow step session from task/workflow and step name. */
   private stepFallbackTitle(task: TaskRecord, round: RoundRecord): string | null {
     const step = stepOf(task.workflow, round.stepId)
@@ -7810,6 +7816,16 @@ export class TaskEngine implements TaskSessionHooks {
       this.pump()
       return this.view(task)
     })
+  }
+
+  /** Whether a task that has not ended was started from the session or runs a step in it. */
+  hasOpenTaskOf(sessionId: string): boolean {
+    for (const task of this.tasks.values()) {
+      if (task.status !== 'running' || task.archivedAt !== null) continue
+      if (task.from?.sessionId === sessionId) return true
+      if (task.rounds.some((round) => round.sessionId === sessionId && !round.hostId)) return true
+    }
+    return false
   }
 
   /** 判断某本地会话是否正处于运行中的工作流步骤（供 SessionManager 阻止 idle in view 误释放）。 */

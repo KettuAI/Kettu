@@ -18,9 +18,11 @@ import {
   heatmapRange,
   hourStarts,
   oneDay,
+  rangeNearWindow,
   rangeOf,
   TILE_SPARK_DAYS,
   usageTileStats,
+  windowUnit,
   type AgentFilter,
   type Comparison,
   type DayRange,
@@ -28,6 +30,7 @@ import {
   type Metric,
   type RangeChoice,
   type UsageTileStats,
+  type WindowChoice,
 } from '@renderer/features/usage/model'
 import { addCost, mergeSummaries } from '@renderer/features/usage/merge'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
@@ -85,9 +88,12 @@ export interface UsagePage {
   summary: UsageSummary
   /** Each host's agents with usage in the range, by host id, '' for this computer. */
   used: Record<string, AgentId[]>
-  /** A one-day range's sums per hour, for its trend; null for a longer range. */
-  hours: { starts: number[]; summary: UsageSummary } | null
-  /** The days the summary's hours of the day cover: the range, or the last 30 days for one day. */
+  /**
+   * The sums its trend is drawn from when they are not the days': a one-day range's per hour, a
+   * plan window's per hour or per part of a day; null for a range of days.
+   */
+  hours: { unit: 'hour' | 'day'; starts: number[]; summary: UsageSummary } | null
+  /** What the summary's hours of the day cover: the range, or the last 30 days for one by hour. */
   clock: DayRange
   /** What the figures are set against; the days before the range are among `starts`. */
   compare: Comparison
@@ -126,11 +132,16 @@ export type UsageViewMode = 'usage' | 'quota'
 
 /** Account chip shown in the Usage toolbar after jumping from a plan-quota card. */
 export interface UsageAccountChip {
+  /** The account's card on the plan-quota view. */
+  card: string
   name: string
   tier: string | null
   agentId: AgentId
   hostId: string | null
 }
+
+/** A chosen plan window that is over, followed until the account's next one starts. */
+export type AwaitedWindow = Pick<WindowChoice, 'card' | 'window' | 'resetsAt'>
 
 /** Unfiltered "now" usage figures for the Usage summary tile (follows computer picker only). */
 export interface UsageTileSnapshot extends UsageTileStats {
@@ -156,6 +167,8 @@ interface UsageStore {
   view: UsageViewMode
   /** Active account badge when filtering usage from a plan-quota card. */
   accountChip: UsageAccountChip | null
+  /** The plan window the range goes back to once it starts; null when none was left behind. */
+  awaitedWindow: AwaitedWindow | null
   /** Unfiltered "now" snapshot for the Usage summary tile. */
   tile: UsageTileSnapshot | null
   filters: UsageFilters
@@ -187,6 +200,7 @@ export const useUsageStore = create<UsageStore>()(() => ({
   todayCost: null,
   view: readUsageView(),
   accountChip: null,
+  awaitedWindow: null,
   tile: null,
   filters: DEFAULT_FILTERS,
   hostFilter: null,
@@ -207,17 +221,48 @@ export function setUsageView(view: UsageViewMode): void {
   useUsageStore.setState({ view })
 }
 
-/** Jumps from a plan-quota card to the usage view filtered to that account's agent(s). */
-export function openUsageAccount(chip: UsageAccountChip, agentIds: readonly AgentId[]): void {
+/** The range once its account is no longer the one shown: a plan window belongs to its account. */
+function withoutWindow(range: RangeChoice): RangeChoice {
+  return range.kind === 'window' ? { kind: rangeNearWindow(range) } : range
+}
+
+/**
+ * Jumps from a plan-quota card to the usage view filtered to that account's agent(s), over one of
+ * its plan windows when given.
+ */
+export function openUsageAccount(
+  chip: UsageAccountChip,
+  agentIds: readonly AgentId[],
+  window?: WindowChoice,
+): void {
   const unique = [...new Set(agentIds)]
   const agent: AgentFilter = unique.length === 0 ? 'all' : unique.length === 1 ? unique[0]! : unique
   writeJson(USAGE_VIEW_STORAGE, 'usage')
+  const before = useUsageStore.getState().filters.range
+  const range = window ?? withoutWindow(before)
+  const read = range !== before
   useUsageStore.setState((s) => ({
     view: 'usage',
     accountChip: unique.length > 0 ? chip : null,
-    filters: { ...s.filters, agent },
-    generations: { ...s.generations, agent: s.generations.agent + 1 },
+    awaitedWindow: null,
+    filters: { ...s.filters, agent, range },
+    generations: {
+      agent: s.generations.agent + 1,
+      figures: s.generations.figures + (read ? 1 : 0),
+    },
   }))
+  if (read) void loadUsagePage()
+}
+
+/** The chosen plan window is over: shows a range of days near its length until the next starts. */
+export function awaitUsageWindow({ card, window, startsAt, resetsAt }: WindowChoice): void {
+  setUsageFilters({ range: { kind: rangeNearWindow({ startsAt, resetsAt }) } })
+  useUsageStore.setState({ awaitedWindow: { card, window, resetsAt } })
+}
+
+/** Stops following a plan window whose account is no longer the one shown. */
+export function forgetAwaitedWindow(): void {
+  useUsageStore.setState({ awaitedWindow: null })
 }
 
 /** 更新用量页运行期 UI 状态（分解卡片维度、展开态、趋势图例与滚动位置）。 */
@@ -534,7 +579,7 @@ interface PageParts {
   page: UsagePage
   /** By host; a host that did not answer is absent. */
   summaries: Map<string | null, UsageSummary>
-  /** A one-day range's sums per hour, by host. */
+  /** The sums the trend is drawn from when they are not the days', by host. */
   hours: Map<string | null, UsageSummary>
   /** Yesterday up to the same time, by host, when today is set against it. */
   sameTime: Map<string | null, UsageSummary>
@@ -601,6 +646,7 @@ export function usagePageShown(shown: boolean): void {
 export function setUsageFilters(patch: Partial<UsageFilters>): void {
   const { filters: before, generations } = useUsageStore.getState()
   const filters = { ...before, ...patch }
+  if (filters.agent !== before.agent && !patch.range) filters.range = withoutWindow(before.range)
   // The agent filter is applied to the figures already read.
   const read =
     filters.range !== before.range ||
@@ -610,6 +656,7 @@ export function setUsageFilters(patch: Partial<UsageFilters>): void {
   useUsageStore.setState((s) => ({
     filters,
     accountChip: 'agent' in patch ? null : s.accountChip,
+    awaitedWindow: 'agent' in patch || 'range' in patch ? null : s.awaitedWindow,
     generations: {
       agent: generations.agent + (filters.agent !== before.agent ? 1 : 0),
       figures: generations.figures + (read ? 1 : 0),
@@ -664,18 +711,23 @@ export async function loadUsagePage(): Promise<void> {
       const range = rangeOf(filters.range, today, first)
       const heat = heatmapRange(today, firstDay)
       const compare = comparison(filters.range, range, today, Date.now())
+      const window = filters.range.kind === 'window'
       // The heatmap always shows the last 53 weeks, whatever the range, and the days before the
-      // range are what it is set against.
-      const starts = dayStarts({
-        from: Math.min(
-          range.from,
-          heat.from,
-          compare.kind === 'before' ? compare.range.from : range.from,
-        ),
-        to: Math.max(range.to, heat.to),
-      })
-      const hourly = oneDay(range) ? hourStarts(range) : null
-      const clock = hourly ? { from: addDays(range.to, -CLOCK_DAYS), to: range.to } : range
+      // range are what it is set against. A plan window's own days are read apart, being cut.
+      const starts = window
+        ? dayStarts(heat)
+        : dayStarts({
+            from: Math.min(
+              range.from,
+              heat.from,
+              compare.kind === 'before' ? compare.range.from : range.from,
+            ),
+            to: Math.max(range.to, heat.to),
+          })
+      const unit = window ? windowUnit(range) : oneDay(range) ? 'hour' : null
+      const hourly = unit === 'hour' ? hourStarts(range) : unit === 'day' ? dayStarts(range) : null
+      const clockEnd = window ? addDays(today, 1) : range.to
+      const clock = unit === 'hour' ? { from: addDays(clockEnd, -CLOCK_DAYS), to: clockEnd } : range
       const sameTime = compare.kind === 'sameTime' ? compare.range : null
       const read = async (span: DayRange, boundaries: number[], byHour = false) =>
         new Map(
@@ -731,7 +783,9 @@ export async function loadUsagePage(): Promise<void> {
         summary,
         used: usedBy(summaries),
         hours:
-          hourly && hours ? { starts: hourly, summary: mergeSummaries([...hours.values()]) } : null,
+          unit && hourly && hours
+            ? { unit, starts: hourly, summary: mergeSummaries([...hours.values()]) }
+            : null,
         clock,
         compare,
         sameTime: before ? mergeSummaries([...before.values()]) : null,
@@ -869,7 +923,7 @@ async function readHostPart(hostId: string | null): Promise<void> {
     summary: merged,
     used: usedBy(summaries),
     hours: shown.hours && {
-      starts: shown.hours.starts,
+      ...shown.hours,
       summary: mergeSummaries([...byHour.values()]),
     },
     sameTime: shown.sameTime && mergeSummaries([...sameTimes.values()]),

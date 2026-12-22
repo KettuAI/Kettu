@@ -97,7 +97,6 @@ export type NextAction =
   | 'openCompare'
   | 'handOffFix'
   | 'openPr'
-  | 'mergeOnGitHub'
   | 'switchDefault'
 
 export interface NextButton {
@@ -319,6 +318,17 @@ export type WaitingVariant =
   | 'blockedMr'
   | 'openMr'
 
+/** The waits whose reason only the platform can tell. */
+const UNEXPLAINED: readonly WaitingVariant[] = ['blocked', 'blockedMr', 'openMr']
+
+/** Whether the platform is asked how the pull request can merge, or what keeps it from merging. */
+export function asksMergeOptions(step: NextStep): boolean {
+  return (
+    step.kind === 'merge' ||
+    (step.kind === 'waiting' && UNEXPLAINED.includes(step.variant as WaitingVariant))
+  )
+}
+
 /** Why an open pull/merge request cannot merge yet, in the fewest words. */
 export function waitingVariant(pr: PullRequest): WaitingVariant {
   const mr = isMergeRequest(pr)
@@ -354,7 +364,8 @@ function afterSync(status: GitStatus, pr: PullRequest | null, gh: Gh): NextStep 
       })
     }
     if (readyToMerge(pr)) {
-      return next('merge', 'success', button('mergeOnGitHub'), open, {
+      // Its buttons wait for what the platform allows: see merge-actions.tsx.
+      return next('merge', 'success', null, null, {
         values: {
           base: pr.base,
           count: pr.checks.passed,

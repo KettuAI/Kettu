@@ -4,6 +4,12 @@
 import { isIPv4, isIPv6 } from 'node:net'
 import type { NetworkInterfaceInfo } from 'node:os'
 import { addressKey, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
+import {
+  canonicalIp,
+  isListenAddress,
+  type DirectListenTarget,
+  type ListenChoice,
+} from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 
 export type Interfaces = NodeJS.Dict<NetworkInterfaceInfo[]>
@@ -84,6 +90,74 @@ export function findAddresses(interfaces: Interfaces, port: number): DirectAddre
 export function directAddresses(own: unknown[], found: DirectAddress[]): DirectAddress[] {
   const owned = own.flatMap((entry) => parseDirectAddress(entry) ?? []).slice(0, MAX_OWN_ADDRESSES)
   return unique([...owned, ...found])
+}
+
+/** The interfaces and their addresses direct connections can listen on, for the owner to pick from. */
+export function listenChoices(interfaces: Interfaces): ListenChoice[] {
+  return Object.entries(interfaces).flatMap(([name, list]) => {
+    const addresses = [...new Set((list ?? []).map((info) => info.address).filter(isListenAddress))]
+    return addresses.length > 0 ? [{ name, addresses }] : []
+  })
+}
+
+/**
+ * The addresses to bind for what the owner picked, only ever ones the system lists on an interface
+ * now, and the picks that have none.
+ */
+export function resolveListen(
+  targets: readonly DirectListenTarget[],
+  interfaces: Interfaces,
+): { hosts: string[]; missing: DirectListenTarget[] } {
+  const choices = listenChoices(interfaces)
+  const hosts = new Set<string>()
+  const missing: DirectListenTarget[] = []
+  for (const target of targets) {
+    const found =
+      'address' in target
+        ? choices
+            .flatMap((choice) => choice.addresses)
+            .filter((host) => canonicalIp(host) === target.address)
+        : choices
+            .filter((choice) => choice.name === target.interface)
+            .flatMap((choice) => choice.addresses)
+            .filter((host) => !target.family || (target.family === 'ipv4') === isIPv4(host))
+    if (found.length === 0) missing.push(target)
+    for (const host of found) hosts.add(host)
+  }
+  return { hosts: [...hosts], missing }
+}
+
+/** The interfaces with only the addresses direct connections listen on. */
+export function onlyListening(interfaces: Interfaces, on: ReadonlySet<string>): Interfaces {
+  return Object.fromEntries(
+    Object.entries(interfaces).map(([name, list]) => [
+      name,
+      (list ?? []).filter((info) => on.has(info.address)),
+    ]),
+  )
+}
+
+/**
+ * Whether an address of the owner's own is surely this computer's direct port at an address it does
+ * not listen on. Any other may lead here from outside, such as through frp, which only the owner
+ * knows; so may another port of this computer, which something may forward.
+ */
+export function isUnheardOwn(
+  address: DirectAddress,
+  interfaces: Interfaces,
+  on: ReadonlySet<string>,
+  port: number,
+): boolean {
+  if (address.port !== port) return false
+  const heard = new Set([...on].map(canonicalIp))
+  const host = address.host.toLowerCase()
+  if (host === 'localhost') return !heard.has('127.0.0.1') && !heard.has('::1')
+  const ip = canonicalIp(host)
+  if (ip === null || heard.has(ip)) return false
+  if (ip === '::1' || ip.startsWith('127.')) return true
+  return Object.values(interfaces).some((list) =>
+    (list ?? []).some((info) => canonicalIp(info.address) === ip),
+  )
 }
 
 function unique(addresses: DirectAddress[]): DirectAddress[] {

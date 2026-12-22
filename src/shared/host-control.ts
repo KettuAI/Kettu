@@ -430,7 +430,8 @@ export interface SettingsSnapshot {
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
   | { kind: 'read' }
-  | { kind: 'change'; patch: SettingsPatch; plugins?: true }
+  // `plugins` and `copies` are for the plugin and skill services' own patches.
+  | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */
@@ -1548,10 +1549,33 @@ export interface OwnRelayStatus {
 /** Direct connections, as the remote host runs them. */
 export type DirectStatus =
   | { state: 'off' }
-  /** `port` is open on every interface; `addresses` are what devices are told, the owner's first. */
-  | { state: 'listening'; port: number; addresses: DirectAddress[] }
-  /** The port could not be opened; it is tried again only when the settings change. */
-  | { state: 'failed'; port: number; reason: 'port_in_use' | 'not_permitted' | 'other' }
+  /**
+   * `port` is open on every interface, or on the addresses in `on` alone when the owner picked
+   * where to listen; `addresses` are what devices are told, the owner's first. `unavailable` says
+   * which of the picked ones it is not open on now.
+   */
+  | {
+      state: 'listening'
+      port: number
+      addresses: DirectAddress[]
+      on?: string[]
+      unavailable?: DirectUnavailable[]
+    }
+  /** The port is open nowhere. Picked interfaces and addresses are tried again by themselves. */
+  | {
+      state: 'failed'
+      port: number
+      reason: DirectUnavailable['reason']
+      unavailable?: DirectUnavailable[]
+    }
+
+/** A picked interface or address direct connections do not listen on, and why. */
+export interface DirectUnavailable {
+  /** As the owner types it: an address, or an interface's name. */
+  target: string
+  /** `address_missing`: the computer does not have it now. */
+  reason: 'port_in_use' | 'not_permitted' | 'address_missing' | 'other'
+}
 
 /** 跨进程 JSON 安全的配置同步在线热推变更条目载荷。 */
 export interface RemoteSyncPeerChangeWire {

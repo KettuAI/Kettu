@@ -60,6 +60,7 @@ const READS = new Set([
   'listArchived',
   'listSessions',
   'mcp',
+  'mergeOptions',
   'options',
   'outline',
   'outlineTitles',

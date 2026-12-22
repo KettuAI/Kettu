@@ -4,7 +4,12 @@
 // model offered, the values the user last chose, and the models the user pinned or last used.
 
 import path from 'node:path'
-import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
+import {
+  MAX_PINNED_MODELS,
+  MAX_RECENT_MODELS,
+  reorderPinnedModels,
+  type AgentOptions,
+} from '@shared/agent-host'
 import {
   isKettuManagedModelChoice,
   isKettuManagedModelValue,
@@ -1378,6 +1383,13 @@ export class AgentOptionsStore {
       return
     }
     this.put(withList(current, 'pinned', unique))
+  }
+
+  /** Puts the agent's pins in the order `models` names them, adding and dropping none. */
+  reorderPinned(agentId: AgentId, models: readonly string[]): void {
+    const current = this.byAgent.get(agentId)
+    if (!current?.pinned) return
+    this.put(withList(current, 'pinned', reorderPinnedModels(current.pinned, models)))
   }
 
   /** A session of the agent with these options is used, so its model leads the recent ones. */

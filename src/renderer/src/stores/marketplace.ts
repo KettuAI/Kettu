@@ -21,6 +21,7 @@ import {
   type MarketKeyState,
   type MarketKeysPatch,
   type MarketSearch,
+  type LocalSkillSource,
   type MarketSkillRepository,
   type MarketSkills,
   type SkillRecentUpdate,
@@ -178,6 +179,11 @@ export interface MarketplaceStore {
   /** Upstream update check results for managed skills, indexed by skill ID. */
   skillUpdates: Record<string, SkillUpdateInfo>
   skillUpdatesLoading: boolean
+  /**
+   * How the skills added from local folders compare with them, by skill id. One without such a
+   * folder is absent, and so is every one of a host too old to compare.
+   */
+  localSkillSources: Record<string, LocalSkillSource>
   /** Host-tracked Skill last-used timestamps; null until loaded or on older hosts. */
   skillUsage: SkillUsageSnapshot | null
   /** Recent 7-day Skill updates that can be rolled back on the host. */
@@ -258,6 +264,10 @@ export interface MarketplaceStore {
   loadCommunityInstalled(refresh?: boolean): Promise<void>
   /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
+  /** Compares the skills added from local folders with them, on the host; all without `ids`. */
+  loadLocalSkillSources(ids?: string[]): Promise<void>
+  /** Notes that skills match their folders, over any comparison still on its way. */
+  markLocalSkillsSynced(ids: readonly string[]): void
   /** Clears a skill's cached update entry and supersedes any earlier in-flight check for it. */
   clearSkillUpdate(skillId: string): void
   /** Loads per-skill usage timestamps and recent 7-day rollbackable updates from the host. */
@@ -370,6 +380,9 @@ export function createMarketplaceStore(
   // never overwrites a newer targeted check or resurrects a cleared entry.
   const skillUpdateVersions = new Map<string, number>()
   let skillUpdatesAt = 0
+  let localSourcesRead = 0
+  // The latest comparison or sync of each skill, so an answer from before a sync is dropped.
+  const localSourceVersions = new Map<string, number>()
   let skillUsageRead = 0
   let commandsAndRolesRead = 0
   let builtinSkillsRead = 0
@@ -581,6 +594,7 @@ export function createMarketplaceStore(
     skillsLoading: false,
     skillUpdates: {},
     skillUpdatesLoading: false,
+    localSkillSources: {},
     skillUsage: null,
     recentSkillUpdates: [],
     lastCheckedAt: null,
@@ -1154,6 +1168,37 @@ export function createMarketplaceStore(
         }
       }
     },
+    async loadLocalSkillSources(ids) {
+      const read = ++localSourcesRead
+      try {
+        const { sources } = await request('market.localSkillSources', ids ? { ids } : {})
+        set((s) => {
+          const next = { ...s.localSkillSources }
+          for (const id of new Set(ids ?? [...Object.keys(next), ...Object.keys(sources)])) {
+            if ((localSourceVersions.get(id) ?? 0) > read) continue
+            localSourceVersions.set(id, read)
+            const source = sources[id]
+            if (source) next[id] = source
+            else delete next[id]
+          }
+          return { localSkillSources: next }
+        })
+      } catch {
+        // A host too old to compare shows nothing of it.
+      }
+    },
+    markLocalSkillsSynced(ids) {
+      if (ids.length === 0) return
+      const version = ++localSourcesRead
+      set((s) => {
+        const next = { ...s.localSkillSources }
+        for (const id of ids) {
+          localSourceVersions.set(id, version)
+          next[id] = { state: 'same' }
+        }
+        return { localSkillSources: next }
+      })
+    },
     clearSkillUpdate(skillId) {
       const version = ++skillUpdatesRead
       skillUpdateVersions.set(skillId, version)
@@ -1196,7 +1241,7 @@ export function createMarketplaceStore(
           get().loadCommunityInstalled(true),
         ]
         if (options?.hasSkills !== false) {
-          tasks.push(get().checkSkillUpdates())
+          tasks.push(get().checkSkillUpdates(), get().loadLocalSkillSources())
         }
         tasks.push(get().loadSkillUsage())
         if (options?.checkNative) {

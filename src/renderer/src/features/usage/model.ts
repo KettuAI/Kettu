@@ -1,6 +1,7 @@
 // The usage page's arithmetic: local days, the chosen range, and the figures, trend, heatmap and
 // breakdowns summed from the host's per-day rows. Pure, so it is tested without a window.
 
+import { countedSpan } from '@shared/plan-quota'
 import type { AgentId } from '@shared/thread'
 import {
   partsTotal,
@@ -12,8 +13,17 @@ import {
 } from '@shared/usage'
 
 export type RangeKind = '1' | '7' | '30' | '90' | '365' | 'all'
+/** One of an account's plan windows: its card, its limit's id, and exactly when it runs. */
+export interface WindowChoice {
+  kind: 'window'
+  card: string
+  window: string
+  startsAt: number
+  resetsAt: number
+}
 /** A custom range holds local day starts, both ends included. */
-export type RangeChoice = { kind: RangeKind } | { kind: 'custom'; from: number; to: number }
+export type RangeChoice =
+  { kind: RangeKind } | { kind: 'custom'; from: number; to: number } | WindowChoice
 export type AgentFilter = AgentId | 'all' | readonly AgentId[]
 
 export function isSingleAgentFilter(filter: AgentFilter): filter is AgentId {
@@ -118,6 +128,8 @@ export function monthStartOf(day: number): number {
 export function rangeOf(choice: RangeChoice, today: number, first: number | null): DayRange {
   const to = addDays(today, 1)
   switch (choice.kind) {
+    case 'window':
+      return countedSpan(choice)
     case 'custom':
       return { from: choice.from, to: addDays(choice.to, 1) }
     case 'all':
@@ -125,6 +137,25 @@ export function rangeOf(choice: RangeChoice, today: number, first: number | null
     default:
       return { from: addDays(today, 1 - Number(choice.kind)), to }
   }
+}
+
+const DAY_MS = 86_400_000
+
+/** The range of days nearest a plan window's length, shown once the window is over. */
+export function rangeNearWindow(window: Pick<WindowChoice, 'startsAt' | 'resetsAt'>): RangeKind {
+  const days = (window.resetsAt - window.startsAt) / DAY_MS
+  return days <= 1 ? '1' : days <= 7 ? '7' : days <= 31 ? '30' : days <= 92 ? '90' : '365'
+}
+
+/** The whole local days a range touches; a range of days as it is. */
+export function wholeDays(range: DayRange): DayRange {
+  return { from: dayOf(range.from), to: addDays(range.to - 1, 1) }
+}
+
+/** What a plan window's trend is drawn by: hours up to a day, else local days. */
+export function windowUnit(range: DayRange): 'hour' | 'day' {
+  // A day's window that starts within a quarter hour counts one quarter more.
+  return range.to - range.from <= DAY_MS + QUARTER_MS ? 'hour' : 'day'
 }
 
 /** The heatmap's days: 53 week columns, the last one this week's. */
@@ -135,7 +166,10 @@ export function heatmapRange(today: number, firstDay: number): DayRange {
   }
 }
 
-/** The day starts of [from, to), and `to` itself: n days take n + 1 values. */
+/**
+ * The day starts of [from, to), and `to` itself: n days take n + 1 values. A range that starts or
+ * ends within a day has that part of it first or last.
+ */
 export function dayStarts(range: DayRange): number[] {
   const starts: number[] = []
   for (let day = range.from; day < range.to; day = addDays(day, 1)) starts.push(day)
@@ -145,7 +179,7 @@ export function dayStarts(range: DayRange): number[] {
 
 /** Whether the range is one local day, which the trend shows by the hour. */
 export function oneDay(range: DayRange): boolean {
-  return addDays(range.from, 1) === range.to
+  return dayOf(range.from) === range.from && addDays(range.from, 1) === range.to
 }
 
 /**
@@ -191,6 +225,8 @@ export type Comparison =
   | { kind: 'sameTime'; range: DayRange }
   /** A year or all time is set against nothing, and says since when it counts. */
   | { kind: 'since'; from: number }
+  /** A plan window is set against nothing: the one before need not have ended where it starts. */
+  | { kind: 'none' }
 
 export function comparison(
   choice: RangeChoice,
@@ -198,6 +234,7 @@ export function comparison(
   today: number,
   now: number,
 ): Comparison {
+  if (choice.kind === 'window') return { kind: 'none' }
   if (choice.kind === '365' || choice.kind === 'all') return { kind: 'since', from: range.from }
   if (oneDay(range) && range.from === today) {
     const from = addDays(today, -1)

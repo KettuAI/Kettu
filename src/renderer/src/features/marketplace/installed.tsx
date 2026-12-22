@@ -390,6 +390,7 @@ function HostInstalledView({
     const store = useMarketplaceStore.getState()
     store.visitAuxiliary({ installed: true })
     if (!store.skills && !store.skillsLoading) void store.loadSkills(false, true)
+    void store.loadLocalSkillSources()
     if (!store.terminal) void store.loadTerminal()
     if (!store.discovery && !store.discoveryLoading) void store.loadDiscovery()
   }, [useMarketplaceStore])
@@ -1018,6 +1019,7 @@ function HostInstalledView({
   // Which tabs carry a dot: orange for something to fix, blue for an update only.
   const needsKinds = new Set<string>(needsYou.visible.map((entry) => entry.kind))
   const updateKinds = new Set<string>(updates.map((update) => update.kind))
+  if (enrichedSkills.some((item) => item.source?.state === 'changed')) updateKinds.add('skills')
   const tabDot = (kinds: readonly string[]): 'attention' | 'info' | undefined =>
     kinds.some((kind) => needsKinds.has(kind))
       ? 'attention'

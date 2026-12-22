@@ -19,12 +19,8 @@ import { setLocale } from '../i18n'
 import type { PluginHooks } from '../plugin-runtime/hooks'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import {
-  SessionManager,
-  type SessionEvents,
-  type SessionManagerDeps,
-  type SessionTimings,
-} from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents, SessionManagerDeps, SessionTimings } from './deps'
 import { JsonFile, parseSessionsFile, returnedFile, type SessionsFile } from '../storage'
 import { tempFolder } from '../testing/temp'
 

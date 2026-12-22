@@ -1014,6 +1014,11 @@
   "compaction": {
     "inProgress": "Compacting context…",
     "completed": "Context compacted",
+    "completedIdle": "Context compacted automatically while idle",
+    "inProgressIdle": "Compacting context automatically while idle…",
+    "failedIdle": "Couldn't compact the context automatically while idle",
+    "cancelledIdle": "Automatic compaction while idle cancelled",
+    "completedByUser": "Context compacted at your request",
     "failed": "Couldn't compact the context",
     "cancelled": "Compaction cancelled",
     "summary": "Summary"
@@ -1472,6 +1477,11 @@
       "editPath": "Edit path",
       "list": "Folders in {{folder}}",
       "folders": "Folders",
+      "places": "Places",
+      "home": "Home",
+      "root": "Root",
+      "matches": "Matches",
+      "complete": "Complete",
       "goIn": "Go in",
       "goUp": "Go up",
       "empty": "No folders here.",

@@ -48,6 +48,7 @@ import {
   type SettingsSection,
 } from '@renderer/stores/view'
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
+import { takeAreaCaptures } from './area-capture'
 import { setWindowHidden } from './bootstrap'
 import { closeCurrent } from './close'
 import { navigateHistory, toggleHistory } from './history'
@@ -325,6 +326,9 @@ export function useAppCommands(): void {
           toast(i18n.t(key), undefined, { tone: 'warning' })
           break
         }
+        case 'area-captured':
+          void takeAreaCaptures()
+          break
         case 'report-problem':
           void openReport(
             command.span

@@ -836,6 +836,15 @@
     "draftPinnedUnavailable": "「设置 › 通用 › 轻量任务的模型」固定为 {{agent}}，但它当前未开启或不可用，且没有可回退的智能体。请开启该智能体，或在「设置 › 通用 › 轻量任务的模型」中更换模型。",
     "draftPinnedUnavailableReason": "「设置 › 通用 › 轻量任务的模型」固定为 {{agent}}，但它当前不可用，且没有可回退的智能体。请在「设置 › 通用 › 轻量任务的模型」中切换或修复该智能体：{{reason}}",
     "draftFailed": "{{agent}} 没能写出草稿：{{reason}}",
+    "merge": {
+      "stale": "PR 在你查看之后有变化，请看过后重新合并",
+      "blocked": "PR 现在不能合并",
+      "method": "此仓库不允许这种合并方式",
+      "permission": "你的账号没有合并权限：{{reason}}",
+      "unconfirmed": "没有收到结果，不能确定是否已合并。请先查看 PR 状态，再决定是否重试",
+      "running": "这个 PR 正在合并",
+      "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上合并 PR"
+    },
     "failure": {
       "timeout": "超时",
       "notFound": "找不到命令",
@@ -2278,6 +2287,8 @@
     "copyGone": "这个 .zip 解开的那一份已经删掉了，请重新选择这个 .zip。",
     "notFolder": "{{folder}} 不是文件夹",
     "folderNoSkillFile": "{{folder}} 里没有 {{file}}",
+    "sourceMissing": "找不到添加这个技能时用的文件夹：{{folder}}",
+    "sourceMoving": "检查期间 {{folder}} 里的文件又变了。等文件保存好后再同步。",
     "folderChildSkills_other": "{{folder}} 里没有 {{file}}，但包含 {{count}} 个技能子目录，请选择包含 {{file}} 的具体子目录",
     "noFile": "这个技能没有 {{file}}",
     "outside": "技能引用了它自己文件夹之外的文件：{{path}}",

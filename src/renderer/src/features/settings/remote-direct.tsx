@@ -1,5 +1,5 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
-import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Fragment, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
+import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import {
@@ -10,7 +10,16 @@ import {
   parsePort,
 } from '@shared/remote/address'
 import { resolveDirectPortCommit } from '@shared/settings-draft-input'
+import type { DirectUnavailable } from '@shared/host-control'
+import {
+  canonicalIp,
+  listenText,
+  MAX_LISTEN_TARGETS,
+  type DirectListenTarget,
+  type ListenChoice,
+} from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
+import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,9 +34,10 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
-import { ControlError, IconAction, SetButton, SetInput } from './controls'
+import { ControlError, IconAction, Pill, Segmented, SetButton, SetInput } from './controls'
 import { BlockLine } from './rows'
 import { DIRECT_PORT_FIELD } from './remote-text'
+import { attachListenGlide } from './settings-glide'
 import { useApply } from './use-apply'
 import { useBlurCommitDraft } from './use-blur-commit-draft'
 
@@ -100,6 +110,180 @@ export function DirectPortField({ label }: { label: string }) {
       </AlertDialog>
     </>
   )
+}
+
+/** How often the interfaces are read again while they are shown to pick from. */
+const READ_CHOICES_MS = 5_000
+
+const NONE_UNAVAILABLE: DirectUnavailable[] = []
+
+/** What direct connections listen on: every address, or the interfaces and addresses picked. */
+export function ListenPlaces({ text }: { text: ReactNode }) {
+  const { api, hostId, useSettingsStore, useRemoteStore } = useHostScope()
+  const { t } = useTranslation('settings')
+  const readOnly = isWeb || hostId !== null
+  const listen = useSettingsStore((s) => s.settings.remote.direct.listen ?? null)
+  const unavailable = useRemoteStore((s) => {
+    const direct = s.status?.direct
+    return (direct && 'unavailable' in direct && direct.unavailable) || NONE_UNAVAILABLE
+  })
+  // Picking starts with nothing picked, which changes nothing until something is.
+  const [picking, setPicking] = useState(false)
+  const [note, setNote] = useState<'keepOne' | 'full' | null>(null)
+  const [choices, setChoices] = useState<ListenChoice[] | null>(null)
+  const [apply, error] = useApply()
+  const picked = listen !== null || picking
+  const reading = picked && !readOnly
+  useEffect(() => {
+    if (!reading) return
+    let live = true
+    const read = (): void =>
+      void api.remote.listenChoices().then(
+        (next) => {
+          if (live) setChoices(next)
+        },
+        () => {
+          if (live) setChoices((had) => had ?? [])
+        },
+      )
+    read()
+    const timer = setInterval(read, READ_CHOICES_MS)
+    return () => {
+      live = false
+      clearInterval(timer)
+    }
+  }, [api, reading])
+
+  const targets = listen ?? []
+  const problemOf = (target: string): DirectUnavailable['reason'] | null =>
+    unavailable.find((entry) => entry.target === target)?.reason ?? null
+  const problemPill = (target: string): ReactNode => {
+    const reason = problemOf(target)
+    return reason && <Pill tone="warning">{t(`remote.direct.listen.unavailable.${reason}`)}</Pill>
+  }
+  if (readOnly) {
+    return (
+      <>
+        <BlockLine text={text}>
+          {listen === null && <span className="k-value">{t('remote.direct.listen.all')}</span>}
+        </BlockLine>
+        {targets.length > 0 && (
+          <AddressList>
+            {targets.map((target) => (
+              <li key={listenText(target)} className="k-list__row">
+                <span data-selectable="" className="k-list__name k-mono">
+                  {listenText(target)}
+                </span>
+                {problemPill(listenText(target))}
+              </li>
+            ))}
+          </AddressList>
+        )}
+        {listen?.length === 0 && <p className="k-block-note">{t('remote.direct.listen.none')}</p>}
+      </>
+    )
+  }
+  const keys = new Set(targets.map(listenText))
+  const toggle = (target: DirectListenTarget): void => {
+    const key = listenText(target)
+    if (!keys.has(key)) {
+      if (targets.length >= MAX_LISTEN_TARGETS) return setNote('full')
+      setNote(null)
+      void apply({ remote: { direct: { listen: [...targets, target] } } })
+      return
+    }
+    if (targets.length === 1) return setNote('keepOne')
+    setNote(null)
+    void apply({
+      remote: { direct: { listen: targets.filter((kept) => listenText(kept) !== key) } },
+    })
+  }
+  const offered = new Set(
+    (choices ?? []).flatMap((choice) => [choice.name, ...choice.addresses.map(offeredKey)]),
+  )
+  const row = (target: DirectListenTarget, name: ReactNode, covered = false): ReactNode => {
+    const key = listenText(target)
+    const selected = covered || keys.has(key)
+    return (
+      <li key={key}>
+        <button
+          type="button"
+          className="k-list__row k-listen__row"
+          aria-pressed={selected}
+          disabled={covered}
+          data-selected={selected || undefined}
+          onClick={() => toggle(target)}
+        >
+          {name}
+          {problemPill(key)}
+          {selected && <Icon icon={Tick02Icon} size={14} />}
+        </button>
+      </li>
+    )
+  }
+  const mono = (label: string): ReactNode => <span className="k-list__name k-mono">{label}</span>
+  return (
+    <>
+      <BlockLine text={text}>
+        <Segmented
+          label={t('remote.direct.listen.name')}
+          value={picked ? 'picked' : 'all'}
+          options={[
+            { value: 'all', label: t('remote.direct.listen.all') },
+            { value: 'picked', label: t('remote.direct.listen.picked') },
+          ]}
+          onChange={(next) => {
+            setNote(null)
+            setPicking(next === 'picked')
+            if (next === 'all' && listen !== null) {
+              void apply({ remote: { direct: { listen: null } } })
+            }
+          }}
+        />
+      </BlockLine>
+      {picked && choices && (
+        <ul ref={attachListenGlide} className="k-inset k-list k-listen">
+          {targets
+            .filter((target) => !offered.has(listenText(target)))
+            .map((target) => row(target, mono(listenText(target))))}
+          {choices.map((choice) => (
+            <Fragment key={choice.name}>
+              {row(
+                { interface: choice.name },
+                <>
+                  <span className="k-list__name">{choice.name}</span>
+                  <span className="k-block-note">{t('remote.direct.listen.whole')}</span>
+                </>,
+              )}
+              {choice.addresses.map((address) =>
+                row({ address: offeredKey(address) }, mono(address), keys.has(choice.name)),
+              )}
+            </Fragment>
+          ))}
+          {choices.length === 0 && targets.length === 0 && (
+            <li className="k-block-note">{t('remote.direct.listen.noChoices')}</li>
+          )}
+        </ul>
+      )}
+      {picked && (
+        <p className="k-block-note" role="status">
+          {note
+            ? t(`remote.direct.listen.${note}`, { count: MAX_LISTEN_TARGETS })
+            : listen === null
+              ? t('remote.direct.listen.pick')
+              : listen.length === 0
+                ? t('remote.direct.listen.none')
+                : t('remote.direct.listen.waiting')}
+        </p>
+      )}
+      <ControlError error={error} wrap />
+    </>
+  )
+}
+
+/** An address the system lists, in the one spelling a picked address is kept in. */
+function offeredKey(address: string): string {
+  return canonicalIp(address) ?? address
 }
 
 function AddressList({ children }: { children: ReactNode }) {

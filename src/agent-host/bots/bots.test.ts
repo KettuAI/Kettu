@@ -36,7 +36,9 @@ import { RoutinesManager } from '../routines/manager'
 import { routinesFile } from '../storage'
 import { parseStoredAvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
-import { BotManager, legacyView, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import { legacyView } from './grants'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
 import {
   BotTools,

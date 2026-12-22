@@ -735,6 +735,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       activity: (id) => admin('remote.activity', { id }),
       reset: () => done(admin('remote.reset')),
       retryDirect: () => done(admin('remote.retryDirect')),
+      // Where another computer listens is only shown here, never changed.
+      listenChoices: () => Promise.resolve([]),
       retryRelay: () => done(admin('remote.retryRelay')),
       measureRelays: () => done(admin('remote.measureRelays')),
       useOwnRelay: (input) => admin('remote.useOwnRelay', input),
@@ -882,6 +884,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryGlobal: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
       onGlobalStatusChanged: () => () => {},
     },
+    areaCapture: { start: async () => {}, take: async () => null },
     themes: themesApi,
     avatars: {
       load: async (url) => {

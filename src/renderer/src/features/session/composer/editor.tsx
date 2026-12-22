@@ -13,6 +13,7 @@ import {
 } from 'react'
 import {
   history,
+  historyField,
   isolateHistory,
   redo,
   standardKeymap,
@@ -26,6 +27,7 @@ import {
   Facet,
   Prec,
   type Extension,
+  type Transaction,
 } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
 import { COMPOSER_PLACEHOLDER_THEME } from '@shared/composer-placeholder-style'
@@ -57,6 +59,14 @@ export interface ComposerEditorHandle {
   insert(text: string): void
   /** Replaces the whole text and puts the caret at `caret`, the end by default. */
   setText(text: string, caret?: number): void
+  /**
+   * Shows a sent message in place of the draft, or of the last one when `again`. What could be
+   * undone and redone is kept for `endRecall`; once the message is edited, undo goes from it
+   * straight back to the draft.
+   */
+  recall(text: string, again: boolean): void
+  /** Puts the draft back after `recall`, with what could be undone and redone before it. */
+  endRecall(draft: string, caret: number): void
   /** Moves the caret to `pos` without changing the document text. */
   setSelection(pos: number): void
   /**
@@ -87,6 +97,16 @@ export interface PopoverAria {
 
 // Changes the box makes itself, which it does not report back as typing.
 const fromBox = Annotation.define<boolean>()
+
+// The box's changes that show a sent message or put the draft back.
+const recalling = Annotation.define<boolean>()
+
+/** The draft a sent message replaced, with its undo history. */
+interface BeforeRecall {
+  draft: string
+  caret: number
+  undoHistory: unknown
+}
 
 // The guess at the next message an empty box offers.
 const suggestionOf = Facet.define<string, string | null>({ combine: (values) => values[0] ?? null })
@@ -277,7 +297,9 @@ export function ComposerEditor({
     editable: new Compartment(),
     attributes: new Compartment(),
     chips: new Compartment(),
+    undoHistory: new Compartment(),
   }))
+  const beforeRecall = useRef<BeforeRecall | null>(null)
   // What the first render had, which the editor starts with.
   const initial = useRef({
     initialText,
@@ -357,6 +379,7 @@ export function ComposerEditor({
           ),
           orderedListContinuationObserver,
           history(),
+          parts.undoHistory.of([]),
           keymap.of([
             // A text field's newline: continues or exits Markdown ordered lists, otherwise inserts
             // a plain newline with no indentation carried from the line above.
@@ -392,6 +415,9 @@ export function ComposerEditor({
           chips(),
           parts.chips.of(chipHooks.of(first.chipContext)),
           EditorView.updateListener.of((update) => {
+            if (update.docChanged && !update.transactions.some((tr) => tr.annotation(recalling))) {
+              beforeRecall.current = null
+            }
             if (update.transactions.some((tr) => tr.annotation(fromBox))) return
             if (update.docChanged) {
               const main = update.state.selection.main
@@ -461,9 +487,27 @@ export function ComposerEditor({
     view.current?.dispatch({ effects: parts.attributes.reconfigure(attributes(label, aria)) })
   }, [parts, label, listId, activeId])
 
-  useImperativeHandle(
-    ref,
-    () => ({
+  useImperativeHandle(ref, () => {
+    const annotations = [fromBox.of(true), recalling.of(true)]
+    /** The transactions that put back the draft, then its undo history, which the first changed. */
+    const putBack = (
+      state: EditorState,
+      draft: string,
+      caret: number,
+      undoHistory: unknown,
+    ): [Transaction, Transaction] => {
+      const text = state.update({
+        ...composerReplaceSpec(state, draft, caret),
+        annotations,
+        scrollIntoView: true,
+      })
+      const undoable = text.state.update({
+        effects: parts.undoHistory.reconfigure(historyField.init(() => undoHistory)),
+        annotations,
+      })
+      return [text, undoable]
+    }
+    return {
       focus: () => view.current?.focus(),
       text: () => view.current?.state.doc.toString() ?? '',
       selection: () => {
@@ -496,6 +540,35 @@ export function ComposerEditor({
           annotations: fromBox.of(true),
           scrollIntoView: true,
         })
+      },
+      recall: (text, again) => {
+        const editor = view.current
+        if (!editor) return
+        const { state } = editor
+        if (!again) beforeRecall.current = null
+        const before = beforeRecall.current
+        const back = before
+          ? putBack(state, before.draft, before.caret, before.undoHistory)
+          : undefined
+        beforeRecall.current ??= {
+          draft: state.doc.toString(),
+          caret: state.selection.main.head,
+          undoHistory: state.field(historyField),
+        }
+        const from = back ? back[1].state : state
+        const shown = from.update({
+          ...composerReplaceSpec(from, text),
+          annotations: [...annotations, isolateHistory.of('full')],
+          scrollIntoView: true,
+        })
+        editor.dispatch([...(back ?? []), shown])
+      },
+      endRecall: (draft, caret) => {
+        const editor = view.current
+        const before = beforeRecall.current
+        if (!editor || !before) return
+        beforeRecall.current = null
+        editor.dispatch(putBack(editor.state, draft, caret, before.undoHistory))
       },
       setSelection: (pos) => {
         const editor = view.current
@@ -546,9 +619,8 @@ export function ComposerEditor({
         probe.remove()
         return { height: view.current?.dom.offsetHeight ?? 0, least }
       },
-    }),
-    [],
-  )
+    }
+  }, [parts])
   const fixed = useComposerHeight((s) => s.height)
 
   return (

@@ -10,7 +10,8 @@ import { Diagnostics } from '../diagnostics'
 import { IdleRelease, type MemoryReading } from '../idle-release'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 const MINUTE = 60_000

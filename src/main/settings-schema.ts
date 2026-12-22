@@ -152,6 +152,7 @@ import {
   IN_VIEW_MINUTES,
   OUT_OF_VIEW_MINUTES,
 } from '@shared/idle-release'
+import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
   catalogSkillId,
@@ -159,6 +160,7 @@ import {
   MAX_SKILL_DISPLAY_NAME,
   MCP_RUN_LIMITS,
   MCP_RUN_MODES,
+  SKILL_COPY,
   type MarketServer,
   type MarketSkill,
   type McpRun,
@@ -169,6 +171,7 @@ import {
 import { MAX_MCP_PROJECTS, MAX_TOOLS_OFF, type McpProjects } from '@shared/mcp-insight'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
+import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { DEVICE_NAME_CHARS, isDeviceName } from '@shared/remote/device'
 import { isRelayPin, ownRelayProblem } from '@shared/remote/own-relay'
@@ -445,8 +448,8 @@ const isStopShortcutValue: Check = (value, path) =>
     ? null
     : `"${path}" must be empty or two or more modifiers and a key, such as Control+Alt+Command+.`
 
-/** Validates the optional desktop global toggle-window shortcut (empty = disabled). */
-const isToggleWindowShortcut: Check = (value, path) => {
+/** Validates an optional desktop global shortcut (empty = disabled). */
+const isOptionalGlobalShortcut: Check = (value, path) => {
   if (value === '') return null
   const checked = validateGlobalShortcut(value)
   if (checked.ok) return null
@@ -844,6 +847,12 @@ function isAutoFixMaxFailures(value: unknown, path: string): string | null {
     : `"${path}" must be an integer between ${AUTOFIX_FAILURES_MIN} and ${AUTOFIX_FAILURES_MAX}`
 }
 
+function isIdleArchiveChoice(value: unknown, path: string): string | null {
+  return value === null || isIdleArchiveDays(value)
+    ? null
+    : `"${path}" must be null or one of ${IDLE_ARCHIVE_DAYS.join(', ')}`
+}
+
 const SECTION_FIELDS = {
   general: {
     language: oneOf(...LANGUAGE_SETTINGS),
@@ -865,6 +874,8 @@ const SECTION_FIELDS = {
     autoSwitchAccountOnLimit: isBoolean,
     autoArchiveFinishedSessions: isBoolean,
     autoArchiveFinishedBotWork: isBoolean,
+    archiveInactiveDays: isIdleArchiveChoice,
+    archiveInactiveConfirmedDays: isIdleArchiveChoice,
     agentPasswords: isBoolean,
     strictPermissions: isBoolean,
     documentProjectFiles: isBoolean,
@@ -980,6 +991,7 @@ const SECTION_FIELDS = {
     outOfView: oneOf(...OUT_OF_VIEW_MINUTES),
     inView: oneOf(...IN_VIEW_MINUTES),
     limit: oneOf(...IDLE_LIMITS),
+    compact: isBoolean,
   },
   workflow: {
     enabled: isBoolean,
@@ -1024,7 +1036,9 @@ const SECTION_FIELDS = {
   },
   shortcuts: {
     overrides: isShortcutOverrides,
-    toggleWindow: isToggleWindowShortcut,
+    toggleWindow: isOptionalGlobalShortcut,
+    captureArea: isOptionalGlobalShortcut,
+    captureAreaGlobal: isBoolean,
   },
   cloud: { enabled: isBoolean, marketplaceCatalog: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
@@ -1771,10 +1785,11 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     'version',
     'agents',
     'on',
+    'copy',
   ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
-  const { id, name, displayName, description, source, origin, version, on } = raw
+  const { id, name, displayName, description, source, origin, version, on, copy } = raw
   const sourceProblem = oneOf(
     'catalog',
     'github',
@@ -1825,6 +1840,9 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
   if (typeof served === 'string') return served
   const onProblem = isBoolean(on, `${path}.on`)
   if (onProblem) return onProblem
+  // It names a folder on the host.
+  const copied = from === 'local' && typeof copy === 'string' && SKILL_COPY.test(copy)
+  if (copy !== undefined && !copied && strict) return `"${path}.copy" is not a skill's copy`
   return {
     id,
     name,
@@ -1835,6 +1853,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     version: version as string | null,
     agents: served.agents,
     on: on as boolean,
+    ...(copied ? { copy } : {}),
   }
 }
 
@@ -2044,6 +2063,12 @@ function checkOwnAddresses(value: unknown, path: string): string | null {
     seen.add(key)
   }
   return null
+}
+
+/** Where to listen as a patch sets it: null for every address, or what the owner picked. */
+const isListen: Check = (value, path) => {
+  const listen = checkListen(value)
+  return typeof listen === 'string' ? `"${path}" ${listen}` : null
 }
 
 /** A port the owner picks; whether it is free shows only when the remote host listens on it. */
@@ -2440,7 +2465,9 @@ function checkRemote(value: unknown, problems: string[]): void {
               ? isOwnPort(directValue, path)
               : directKey === 'addresses'
                 ? checkOwnAddresses(directValue, path)
-                : `Unknown setting "${path}"`
+                : directKey === 'listen'
+                  ? isListen(directValue, path)
+                  : `Unknown setting "${path}"`
         if (problem) problems.push(problem)
       }
     } else {
@@ -2685,6 +2712,22 @@ function settledPluginItems<
 }
 
 /**
+ * The skills a patch leaves, each kept one with the copy it had: a client may send an entry it read
+ * before a sync, or leave out a field it does not know.
+ */
+function settledCopies(list: readonly MarketSkill[], next: readonly MarketSkill[]): MarketSkill[] {
+  const before = new Map(list.map((skill) => [skill.id, skill]))
+  return next.map((skill) => {
+    const kept = before.get(skill.id)
+    if (!kept || kept.copy === skill.copy) return skill
+    const settled = { ...skill }
+    if (kept.copy === undefined) delete settled.copy
+    else settled.copy = kept.copy
+    return settled
+  })
+}
+
+/**
  * A kept list with an edit applied; throws when it would then repeat a name or run past `max`,
  * or, unless it is the plugin service's own, drop or add an item a plugin brought.
  */
@@ -2723,12 +2766,13 @@ function editedList<T extends { id: string; name: string; on: boolean; agents: '
  * background and direct connections stay on while remote access is. Throws a `SettingsError`
  * when an edit of the servers or skills would leave two with one name, or drop or add an item a
  * plugin brought, which only the plugin service's own patch (`plugins`) may do; any other patch
- * changes such an item's switch and agents alone.
+ * changes such an item's switch and agents alone. Only the skill service's own patch (`copies`)
+ * changes which copy a kept skill's files are in.
  */
 export function mergeSettings(
   current: SettingsFile,
   patch: SettingsPatch,
-  options: { plugins?: boolean } = {},
+  options: { plugins?: boolean; copies?: boolean } = {},
 ): SettingsFile {
   const own = options.plugins === true
   const next: SettingsFile = { ...current }
@@ -2783,6 +2827,9 @@ export function mergeSettings(
   }
   if (patch.shortcuts?.toggleWindow !== undefined) {
     edit('shortcuts').toggleWindow = sanitizeToggleWindowShortcut(patch.shortcuts.toggleWindow)
+  }
+  if (patch.shortcuts?.captureArea !== undefined) {
+    edit('shortcuts').captureArea = sanitizeToggleWindowShortcut(patch.shortcuts.captureArea)
   }
   if (patch.proxy) {
     next.proxy = normalizeProxy(patch.proxy)
@@ -2868,6 +2915,10 @@ export function mergeSettings(
       'skill',
       own,
     )
+  }
+  if (options.copies !== true && (patch.marketplace?.skills || patch.marketplace?.skillsEdit)) {
+    const marketplace = edit('marketplace')
+    marketplace.skills = settledCopies(current.marketplace.skills, marketplace.skills)
   }
   if (patch.marketplace?.disabledBuiltinSkills !== undefined) {
     const marketplace = edit('marketplace')
@@ -3035,6 +3086,7 @@ export function mergeSettings(
     if (direct?.addresses) {
       remote.direct.addresses = direct.addresses.map(({ host, port }) => ({ host, port }))
     }
+    if (direct?.listen !== undefined) remote.direct.listen = readListen(direct.listen)
     syncLegacyRelayFields(remote)
   }
   holdForRemote(next, edit)
@@ -3332,8 +3384,8 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         target[key] = readShortcutOverrides(value[key], problems)
         continue
       }
-      if (section === 'shortcuts' && key === 'toggleWindow') {
-        const problem = isToggleWindowShortcut(value[key], 'shortcuts.toggleWindow')
+      if (section === 'shortcuts' && (key === 'toggleWindow' || key === 'captureArea')) {
+        const problem = isOptionalGlobalShortcut(value[key], `shortcuts.${key}`)
         if (problem) problems.push(problem)
         else target[key] = sanitizeToggleWindowShortcut(value[key])
         continue
@@ -3825,6 +3877,10 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
   read(direct.port, 'remote.direct.port', isStoredPort, () => {
     remote.direct.port = direct.port as number | null
   })
+  remote.direct.listen = readListen(direct.listen)
+  if (direct.listen !== undefined && typeof checkListen(direct.listen) === 'string') {
+    problems.push(`"remote.direct.listen" ${checkListen(direct.listen) as string}`)
+  }
   if (direct.addresses === undefined) return remote
   if (!Array.isArray(direct.addresses)) {
     problems.push('"remote.direct.addresses" must be an array')
@@ -4019,6 +4075,8 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,
     autoArchiveFinishedSessions: settings.general.autoArchiveFinishedSessions,
     autoArchiveFinishedBotWork: settings.general.autoArchiveFinishedBotWork,
+    archiveInactiveDays: settings.general.archiveInactiveDays,
+    archiveInactiveConfirmedDays: settings.general.archiveInactiveConfirmedDays,
     botWorkNotifications: settings.notifications.botWork,
     agentPasswords: settings.general.agentPasswords,
     strictPermissions: settings.general.strictPermissions,
