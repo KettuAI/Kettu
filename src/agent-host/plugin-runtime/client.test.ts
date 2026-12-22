@@ -1047,6 +1047,7 @@ describe('the sample plugin and the published types', () => {
         note: () => {},
         context: async () => null,
         images: {} as never,
+        page: async () => '',
         refreshes: {} as never,
       }),
     )
@@ -1121,9 +1122,10 @@ describe('the sample plugin and the published types', () => {
       note,
       context: async () => null,
       images: { fill: async () => {} } as never,
+      page: async () => '',
       refreshes,
     })
-    const window = { portId: 'window', drawsPages: true }
+    const window = { portId: 'window', drawsPages: true, drawsFrames: true }
     const read = () => views.data('sample', 'digest', {}, {}, window)
     expect(await read()).toMatchObject({
       ok: true,

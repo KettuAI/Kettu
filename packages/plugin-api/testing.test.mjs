@@ -496,3 +496,36 @@ test('slots run on a click, which alone lets the script take the user somewhere'
   assert.deepEqual([...jumper.badges], [['board', 2]])
   await assert.rejects(jumper.call('ui.setBadge', 'go', 1), /shows a badge/)
 })
+
+test('talks to the pages of a plugin and takes their message as a click', async () => {
+  const plugin = loadPluginFromSource({
+    manifest: {
+      extensions: {
+        'sh.kettu': {
+          format: 1,
+          script: './sh.kettu/main.js',
+          api: 1,
+          views: [
+            {
+              id: 'board',
+              kind: 'custom',
+              title: 'Board',
+              entry: './sh.kettu/ui/index.html',
+              fallback: 'all',
+            },
+            { id: 'all', kind: 'list', title: 'All' },
+          ],
+        },
+      },
+    },
+    source: `kettu.on('ui.message', async ({ view, message }) => {
+      const pages = await kettu.call('ui.postMessage', { got: message.type }, { view })
+      if (pages > 0) await kettu.call('ui.focusSession', 's1')
+    })`,
+  })
+  await plugin.emit('ui.message', { view: 'board', message: { type: 'open' } })
+  assert.deepEqual(plugin.posted, [{ message: { got: 'open' }, view: 'board' }])
+  assert.deepEqual(plugin.opened, [{ kind: 'session', id: 's1' }])
+  await assert.rejects(plugin.call('ui.postMessage', 1, { view: 'all' }), /not a custom view/)
+  await assert.rejects(plugin.call('ui.postMessage', 'x'.repeat(1024 * 1024)), /larger than 1 MB/)
+})

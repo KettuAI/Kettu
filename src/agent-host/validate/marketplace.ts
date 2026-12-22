@@ -36,8 +36,10 @@ import {
   isPluginNoticeKind,
   type PluginNoticeKind,
 } from '@shared/plugin-channels'
+import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import {
   PLUGIN_ACTION_ID,
+  PLUGIN_FRAME_ID,
   PLUGIN_VIEW_ID,
   PLUGIN_VIEW_LIMITS,
   type PluginFormValues,
@@ -382,6 +384,41 @@ export function pluginViewAction(
     ...(row === undefined ? {} : { row }),
     ...(values === undefined ? {} : { values }),
   }
+}
+
+/** The id a window gave a page of a plugin it opened. */
+export function frameId(o: Fields): string {
+  const id = string(o, 'frame', 32)
+  if (!PLUGIN_FRAME_ID.test(id)) throw invalidParams('frame is not the id of a page')
+  return id
+}
+
+export function pluginFrameOpen(
+  params: unknown,
+  platform: Platform,
+): HostParams<'plugins.frameOpen'> {
+  const o = fields(params)
+  return {
+    ...pluginView(params),
+    params: viewParams(params),
+    ...viewPlace(o, platform),
+    frame: frameId(o),
+  }
+}
+
+export function pluginFrameSay(params: unknown): HostParams<'plugins.frameSay'> {
+  const o = fields(params)
+  const { message, clicked } = o
+  if (typeof message !== 'string' || message.length > PLUGIN_FRAME_LIMITS.message) {
+    throw invalidParams('message is not JSON of at most 1 MB')
+  }
+  try {
+    JSON.parse(message)
+  } catch {
+    throw invalidParams('message is not JSON')
+  }
+  if (clicked !== undefined && clicked !== true) throw invalidParams('clicked must be true')
+  return { frame: frameId(o), message, ...(clicked ? { clicked } : {}) }
 }
 
 export function pluginSettingKey(o: Fields): string {

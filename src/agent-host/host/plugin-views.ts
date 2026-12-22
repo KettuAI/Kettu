@@ -3,6 +3,7 @@
 
 import type { PluginViewContext, PluginViewPlace } from '@shared/plugin-views'
 import type { CardImageProxy } from '../plugin-runtime/card-images'
+import { framePage } from '../plugin-runtime/frame-page'
 import { PageImages } from '../plugin-runtime/page-images'
 import { PATHS_PERMISSION } from '../plugin-runtime/session-info'
 import { ViewRefreshes } from '../plugin-runtime/view-refreshes'
@@ -80,6 +81,7 @@ export function createPluginViews(
       permissions: (pluginId) => parts().plugins.permissionsOf(pluginId),
       customOrigins: (pluginId) => parts().plugins.customOrigins(pluginId),
     }),
+    page: (pluginId, entry) => framePage(parts().plugins.packageDirOf(pluginId) ?? '', entry),
     refreshes: new ViewRefreshes({
       open: (portId) => parts().hub.has(portId),
       send: (portIds, event) => parts().hub.send(portIds, event),
@@ -87,11 +89,15 @@ export function createPluginViews(
   })
 }
 
-/** Who asks for a view: a window draws pages, and a device's client when its hello said so. */
+/** Who asks for a view: a window draws every kind, and a device's client what its hello said. */
 export function viewReader(
   hub: Pick<PluginHostParts['hub'], 'deviceOf'>,
   portId: string,
 ): ViewReader {
   const device = hub.deviceOf(portId)
-  return { portId, drawsPages: !device || device.pluginPages === true }
+  return {
+    portId,
+    drawsPages: !device || device.pluginPages === true,
+    drawsFrames: !device || device.pluginFrames === true,
+  }
 }

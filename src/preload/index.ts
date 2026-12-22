@@ -380,6 +380,7 @@ const api: KettuApi = {
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
+    openPluginFrame: (html) => invoke('genui:open-plugin-frame', html),
     closeFrame: (url) => invoke('genui:close-frame', url),
   },
   remote: {

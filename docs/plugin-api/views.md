@@ -1,6 +1,6 @@
 # Views
 
-What a plugin shows in Kettu: a list, a detail, a form, a set of buttons, or a page of figures, charts, tables and forms. The script answers with data and Kettu draws it with its own parts, so a view follows the user's theme, light and dark, text size and language, and works the same in the desktop app and in a browser. No code of the plugin runs in a window.
+What a plugin shows in Kettu: a list, a detail, a form, a set of buttons, or a page of figures, charts, tables and forms. The script answers with data and Kettu draws it with its own parts, so a view follows the user's theme, light and dark, text size and language, and works the same in the desktop app and in a browser. No code of the plugin runs in a window. For what these parts cannot draw, a plugin can bring a page of its own, see [custom views](./custom-views.md).
 
 ## Permission
 
@@ -32,7 +32,7 @@ None. A view can only show what the script gives it. With `sessions.summary` it 
 | Field         | Meaning                                                                                                                                                                                                                        |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `id`          | Lowercase letters, digits and `-`, at most 40. The script is told it as `view`.                                                                                                                                                |
-| `kind`        | `list`, `detail`, `form`, `actions` or `page`. It cannot change with the data.                                                                                                                                                 |
+| `kind`        | `list`, `detail`, `form`, `actions`, `page` or [`custom`](./custom-views.md). It cannot change with the data.                                                                                                                  |
 | `title`       | A text, or one for each language.                                                                                                                                                                                              |
 | `description` | The same, optional.                                                                                                                                                                                                            |
 | `icon`        | One of the [names](../../packages/plugin-api/index.d.ts) of `ViewIcon`.                                                                                                                                                        |
@@ -645,7 +645,7 @@ An app that draws no pages, such as an older version of the desktop app that is 
 
 ## Common mistakes
 
-- **Calling `views.refresh` from `view.data`.** The answer makes the view ask again, for as long as it is open. Refresh when something changed, not when it was read.
+- **Calling `views.refresh` from `view.data`.** The answer makes the view ask again, once a second for as long as it is on screen. Refresh when something changed, not when it was read.
 - **Formatting numbers.** `'1,284'` is a text: it is not aligned, not sorted as a number, and wrong in another language. Give `1284`.
 - **Leaving out `id`** on a form or tabs, so that a new `notice` above it empties the form.
 - **Waiting for a slow server in `view.data`.** Answer with what is in `storage`, fetch elsewhere, and call `views.refresh` when it is there.

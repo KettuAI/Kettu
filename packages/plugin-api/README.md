@@ -232,7 +232,7 @@ read an agent's or GitHub's credentials, reach another plugin's data or touch Ke
 ## Views
 
 A manifest declares views under `extensions["sh.kettu"].views`, each with an `id`, a `kind` (`list`,
-`detail`, `form` or `actions`), a `title` by language and optionally a `description` and an `icon`.
+`detail`, `form`, `actions`, `page` or `custom`), a `title` by language and optionally a `description` and an `icon`.
 A plugin that declares views needs a script. Opening a view wakes the script, which answers the
 `view.data` hook with the data of the declared kind, and an action the user runs reaches its
 `view.action` hook. Neither needs a permission. Kettu checks the answer and draws it with its own
@@ -248,6 +248,12 @@ that fails before it reaches the script says so, and not that plugins are not ru
 | `detail`  | a title, fields and a Markdown `body`                                                     |
 | `form`    | switch, choice and text `fields` and a `submit` action                                    |
 | `actions` | a line of text, whose line breaks are kept, and the buttons that run the script's actions |
+| `page`    | `blocks`: figures, charts, tables, lists, forms and more                                  |
+
+A `custom` view is a page of the plugin's own HTML, CSS and JavaScript in a frame of its own, with no
+network and nothing of Kettu's window in reach. It and the script say JSON to each other, with
+`kettu.postMessage` and `ui.message` one way and `ui.postMessage` and `kettu.onMessage` the other. See
+[custom views](../../docs/plugin-api/custom-views.md).
 
 Line breaks are kept in the text of an `actions` view, a row's `subtitle` (up to three lines), a
 `detail` view's `subtitle` and the `value` of its fields; a `detail` view's `body` is Markdown and
@@ -255,7 +261,7 @@ follows Markdown's own rules.
 
 Every kind may also carry a `scope` for its context bar and `actions` as buttons at its foot. An
 action runs the script, or with `open` goes to another view of the plugin; a `destructive` one is
-confirmed first. Texts are cut at their limits, rows past 200 are dropped, and any other list past
+confirmed first. Texts are cut at their limits, rows past 5,000 are dropped, and any other list past
 its limit is refused; `index.d.ts` states the limits. An unknown icon is left out, and a field a later
 version adds is ignored.
 

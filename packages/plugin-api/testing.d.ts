@@ -106,6 +106,8 @@ export interface PluginHarnessOptions {
   locale?: PluginLocale
   /** Initial color mode returned by `app.colorMode` (default `"light"`). */
   colorMode?: 'light' | 'dark' | null
+  /** How many pages of its own `ui.postMessage` finds open (default 1). */
+  openPages?: number
   /** Initial deterministic clock timestamp in epoch milliseconds. */
   now?: number
   /** Handler answering `network.fetch`, `network.download` and `network.upload` calls. */
@@ -233,6 +235,8 @@ export interface PluginTestHarness {
   projectAdditions: ProjectAddInput[]
   /** What each `views.refresh` named, in the order they were called. */
   refreshes: ViewsRefreshOptions[]
+  /** What `ui.postMessage` said to the plugin's pages, in order. */
+  posted: Array<{ message: unknown; view?: string; frame?: string }>
   logs: Array<{ level: string; text: string }>
   statuses: Array<string | null>
   quotaInvalidations: number[]
@@ -241,8 +245,8 @@ export interface PluginTestHarness {
   /** The badge on each `sidebar.page` entry, by its id. */
   badges: Map<string, number | true>
   /**
-   * What the script opened. Emit `slot.run`, `view.action` or `action.run` to give it a click: a
-   * session or an artifact opens only then, and a view opened without one is only offered.
+   * What the script opened. Emit `slot.run`, `view.action`, `action.run` or `ui.message` to give it a
+   * click: a session or an artifact opens only then, and a view opened without one is only offered.
    */
   opened: Array<
     | { kind: 'view'; view: string; params: Record<string, string>; clicked: boolean }

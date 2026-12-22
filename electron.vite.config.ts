@@ -7,6 +7,7 @@ import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { pluginFrame } from './tools/build/sandbox-shim'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import { startupGroup } from './tools/build/startup-groups'
 import { iconSet } from './tools/build/icon-set'
@@ -130,6 +131,7 @@ export default defineConfig({
       cn({ full: true, out: 'src/lib/cn-tables.ts' }),
       notices(),
       runtime(),
+      pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
       pdfjsData(),
       noCircularChunks(),
     ],

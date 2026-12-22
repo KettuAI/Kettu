@@ -35,6 +35,27 @@
   },
   "image": "图片无法显示",
   "newerKettu": "这个视图需要更新的 Kettu 才能显示。",
+  "custom": {
+    "by": "插件 {{plugin}} 制作的页面",
+    "frame": "{{view}}，{{plugin}} 制作的页面",
+    "standsIn": "这个浏览器显示不了插件自制的页面，这里是它的简版。在 Kettu 应用里能看到完整页面。",
+    "reload": "重新加载页面",
+    "noAnswer": "插件没能处理刚才的操作",
+    "stopped": {
+      "failed": "页面没能打开",
+      "hung": "页面没有响应",
+      "flood": "页面已被停止",
+      "focus": "页面已被停止",
+      "left": "页面已被停止"
+    },
+    "stoppedText": {
+      "failed": "可能是页面太大，也可能是被拦下了。",
+      "hung": "已把它关掉，免得拖慢 Kettu。",
+      "flood": "它发给插件的消息超过了 Kettu 允许的量。",
+      "focus": "你在别处打字时，它一直抢走键盘。",
+      "left": "插件的页面不能打开别的网址，也不能自己重新加载。"
+    }
+  },
   "confirm": {
     "default": "",
     "title": "{{label}}？"

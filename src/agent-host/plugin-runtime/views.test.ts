@@ -33,6 +33,13 @@ afterEach(async () => {
 const DECLS: PluginViewDecl[] = [
   { id: 'page', kind: 'page', title: { en: 'Page' } },
   { id: 'list', kind: 'list', title: { en: 'List' } },
+  {
+    id: 'own',
+    kind: 'custom',
+    title: { en: 'Own' },
+    entry: './sh.kettu/ui/index.html',
+    fallback: 'list',
+  },
 ]
 
 function setup(answer: unknown, context: object | null = null) {
@@ -68,6 +75,7 @@ function setup(answer: unknown, context: object | null = null) {
       permissions: () => [],
       customOrigins: () => [],
     }),
+    page: async (_id, entry) => `<p>${entry}</p>`,
     refreshes,
   })
   return { views, asked, notes, sent, fetched, open, refreshes }
@@ -76,12 +84,34 @@ function setup(answer: unknown, context: object | null = null) {
 async function read(
   views: PluginViews,
   id: string,
-  reader?: { portId: string; drawsPages: boolean },
+  reader?: { portId: string; drawsPages: boolean; drawsFrames: boolean },
 ) {
   const result = await views.data('p1', id, {}, {}, reader)
   if (!result.ok) throw new Error(result.error.detail)
   return result.view
 }
+
+describe('a view that is the plugin’s own page', () => {
+  it('goes to a client that draws it, and as the view it names to every other', async () => {
+    const { views, asked } = setup({ rows: [{ id: 'a', title: 'A' }] })
+    const window = { portId: 'window', drawsPages: true, drawsFrames: true }
+    expect(await read(views, 'own', window)).toEqual({
+      kind: 'custom',
+      html: '<p>./sh.kettu/ui/index.html</p>',
+    })
+    expect(asked).toEqual([])
+
+    const phone = { portId: 'phone', drawsPages: false, drawsFrames: false }
+    expect(await read(views, 'own', phone)).toMatchObject({
+      kind: 'list',
+      rows: [{ title: 'A' }],
+      standsIn: true,
+    })
+    expect(await read(views, 'list', phone)).not.toHaveProperty('standsIn')
+    await views.act('p1', 'own', {}, { action: 'go' })
+    expect(asked).toMatchObject([{ view: 'list' }, { view: 'list' }, { view: 'list' }])
+  })
+})
 
 describe('the views of a plugin', () => {
   it('names what a page left out once in the plugin’s log, not at every read', async () => {
@@ -116,7 +146,7 @@ describe('the views of a plugin', () => {
   })
 
   it('gives a client that draws no pages a detail, and the first rows of a long list', async () => {
-    const old = { portId: 'phone', drawsPages: false }
+    const old = { portId: 'phone', drawsPages: false, drawsFrames: false }
     const { views } = setup({
       blocks: [
         { type: 'heading', text: 'Deploys', level: 1 },
@@ -142,7 +172,11 @@ describe('the views of a plugin', () => {
 
     const rows = Array.from({ length: 900 }, (_, i) => ({ id: `${i}`, title: `Row ${i}` }))
     const long = setup({ rows })
-    const all = await read(long.views, 'list', { portId: 'window', drawsPages: true })
+    const all = await read(long.views, 'list', {
+      portId: 'window',
+      drawsPages: true,
+      drawsFrames: false,
+    })
     const some = await read(long.views, 'list', old)
     expect(all.kind === 'list' && all.rows.length).toBe(900)
     expect(some).toMatchObject({ kind: 'list', truncated: true })
@@ -197,10 +231,11 @@ describe('what a view is told it is shown beside', () => {
 })
 
 describe('views.refresh', () => {
-  function calls(refreshes: ViewRefreshes) {
+  function calls(refreshes: ViewRefreshes, decls = DECLS.slice(0, 2)) {
     const parts = {
-      plugins: { views: () => DECLS },
+      plugins: { views: () => decls },
       pluginViews: { refreshes },
+      pluginFrames: { stopped: () => {} },
       badges: { clear: () => {} },
     } as unknown as PluginHostParts
     const domain = uiDomain(() => parts)
@@ -218,8 +253,8 @@ describe('views.refresh', () => {
     const { domain, refresh } = calls(refreshes)
     refresh()
     expect(sent).toEqual([])
-    await read(views, 'list', { portId: 'window', drawsPages: true })
-    await read(views, 'list', { portId: 'phone', drawsPages: false })
+    await read(views, 'list', { portId: 'window', drawsPages: true, drawsFrames: false })
+    await read(views, 'list', { portId: 'phone', drawsPages: false, drawsFrames: false })
     vi.advanceTimersByTime(REFRESH_EVERY_MS)
     open.delete('phone')
 
@@ -241,6 +276,18 @@ describe('views.refresh', () => {
     domain.stopped?.('p1')
     vi.advanceTimersByTime(REFRESH_EVERY_MS * 4)
     expect(sent).toHaveLength(2)
+  })
+
+  it('reaches a client that shows the view in place of the plugin’s own page', async () => {
+    const { views, refreshes, sent } = setup({ rows: [] })
+    await read(views, 'own', { portId: 'phone', drawsPages: true, drawsFrames: false })
+    vi.useFakeTimers()
+    calls(refreshes, DECLS).refresh({ view: 'list' })
+    vi.advanceTimersByTime(REFRESH_EVERY_MS)
+    expect(sent.flatMap(({ event }) => ('views' in event ? event.views : []))).toEqual([
+      { view: 'list' },
+      { view: 'own' },
+    ])
   })
 
   it('takes only a view the manifest declares', () => {

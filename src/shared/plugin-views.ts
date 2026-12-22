@@ -1,7 +1,8 @@
 // Plugin views, format 1. A plugin declares its views in its manifest, and its script answers with
 // the data of one when it is opened; Kettu draws that data with its own components and never runs
-// the plugin's code in a window. A view has one of five kinds, and each draws one shape of data: a
-// list, a detail, a form, actions, or a page the plugin puts together from blocks.
+// the plugin's code in a window. Five kinds each draw one shape of data: a list, a detail, a form,
+// actions, or a page the plugin puts together from blocks. The sixth, `custom`, is a page of the
+// plugin's own HTML in a frame that reaches nothing but the plugin's script (`plugin-frame/`).
 // A view may also be a pane, which opens as a tab of the side panel, and a plugin may declare
 // actions that Search lists and that run its script.
 
@@ -10,15 +11,17 @@ import type { PluginPageBlock, PluginTableAsks } from './plugin-page'
 /** The version of the view format. A version only ever adds fields, so Kettu passes over ones it does not know. */
 export const PLUGIN_VIEW_FORMAT = 1
 
-export const PLUGIN_VIEW_KINDS = ['list', 'detail', 'form', 'actions', 'page'] as const
+export const PLUGIN_VIEW_KINDS = ['list', 'detail', 'form', 'actions', 'page', 'custom'] as const
 export type PluginViewKind = (typeof PLUGIN_VIEW_KINDS)[number]
+/** The kinds Kettu draws itself, from the data the script gives. */
+export type PluginDrawnKind = Exclude<PluginViewKind, 'custom'>
 
 export function isPluginViewKind(value: unknown): value is PluginViewKind {
   return (PLUGIN_VIEW_KINDS as readonly unknown[]).includes(value)
 }
 
-/** What a script is asked, as events its listeners answer. */
-export const PLUGIN_VIEW_EVENTS = ['view.data', 'view.action', 'action.run'] as const
+/** What a script is asked, as events its listeners answer, and what its own pages tell it. */
+export const PLUGIN_VIEW_EVENTS = ['view.data', 'view.action', 'action.run', 'ui.message'] as const
 
 /** The icons a view may use, by name; one it does not know is left out. */
 export const PLUGIN_VIEW_ICONS = [
@@ -158,6 +161,10 @@ export interface PluginViewDecl {
    * whether it is connected. Never with `pane`.
    */
   page?: true
+  /** Of a `custom` view: its HTML file, `./` and a path in `PLUGIN_FRAME_FOLDER`. */
+  entry?: string
+  /** Of a `custom` view: the plugin's view that is shown where its page cannot be. */
+  fallback?: string
 }
 
 /** What a manifest declares of an action Search lists; its script runs it. */
@@ -238,6 +245,8 @@ interface ViewCommon {
   refreshSeconds?: number
   /** Buttons at the foot. */
   actions?: PluginViewAction[]
+  /** The view stands in for a `custom` one, which the client that asked does not draw. */
+  standsIn?: true
 }
 
 export interface PluginListContent extends ViewCommon {
@@ -341,12 +350,21 @@ export interface PluginPageContent extends ViewCommon {
   blocks: PluginPageBlock[]
 }
 
-export type PluginViewContent =
+export interface PluginCustomContent extends ViewCommon {
+  kind: 'custom'
+  /** The plugin's page with everything it uses in it, as the package has it. */
+  html: string
+}
+
+/** A view Kettu draws from the script's data. */
+export type PluginDrawnContent =
   | PluginListContent
   | PluginDetailContent
   | PluginFormContent
   | PluginActionsContent
   | PluginPageContent
+
+export type PluginViewContent = PluginDrawnContent | PluginCustomContent
 
 /**
  * Why a view or an action did not come out. `not_found`: the view is not one of a plugin that is on.
@@ -422,6 +440,13 @@ export interface PluginActionRunRequest {
   context?: PluginViewContext
 }
 
+/** What the script is told on `ui.message`: one of its `custom` views said something. */
+export interface PluginFrameMessage extends Omit<PluginViewDataRequest, 'tables'> {
+  /** The open page that said it, for an answer to that one alone. */
+  frame: string
+  message: unknown
+}
+
 /** What `plugins.viewAction` takes beyond the view. */
 export interface PluginViewActionInput {
   action: string
@@ -454,6 +479,39 @@ export interface PluginViewContract {
     params: PluginViewAsk & PluginViewActionInput & PluginViewPlace
     result: PluginViewActionResult
   }
+  // A window opened the page of a `custom` view, by an id it made up for it. From here on the
+  // page's messages go by that id, so a page never says which plugin or view it is.
+  'plugins.frameOpen': { params: PluginViewAsk & PluginViewPlace & { frame: string }; result: void }
+  // The page said something, as JSON; `clicked` when the user clicked or typed in it just before.
+  'plugins.frameSay': {
+    params: { frame: string; message: string; clicked?: true }
+    result: PluginFrameSaid
+  }
+  // A line about the page for the plugin's own log, such as an error in its code.
+  'plugins.frameLog': { params: { frame: string; text: string }; result: void }
+  'plugins.frameClose': { params: { frame: string }; result: void }
+}
+
+export const PLUGIN_VIEW_METHODS = [
+  'plugins.viewData',
+  'plugins.viewAction',
+  'plugins.frameOpen',
+  'plugins.frameSay',
+  'plugins.frameLog',
+  'plugins.frameClose',
+] as const satisfies readonly (keyof PluginViewContract)[]
+
+/** The id a window gives a page it opens. */
+export const PLUGIN_FRAME_ID = /^[0-9a-f]{32}$/
+
+/** Whether the script took the message in; `not_found` for a page the host does not know (any more). */
+export type PluginFrameSaid = { ok: true } | { ok: false; error: PluginViewError }
+
+/** The script says something to open pages of its `custom` views in this window, as JSON. */
+export interface PluginFrameToldEvent {
+  type: 'plugins.frameTold'
+  frames: string[]
+  message: string
 }
 
 /** A view whose script has new data for it; without parameters, whatever it was opened with. */
