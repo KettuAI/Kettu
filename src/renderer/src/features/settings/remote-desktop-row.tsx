@@ -70,13 +70,13 @@ function useRemoteDesktopPlugin(enabled: boolean): {
  * the Remote Desktop management page in Marketplace on click.
  */
 export function RemoteDesktopManageRow() {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'sidebar'])
   const { hostId, useSettingsStore } = useHostScope()
   const rdEnabled = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
   const canShow = (isMac || isWindows) && !isWeb && hostId === null
   const { plugin, loaded } = useRemoteDesktopPlugin(canShow)
   const installed = loaded ? plugin?.installState === 'installed' : rdEnabled
-  const { status } = useRemoteDesktopHostStatus(null, canShow && installed)
+  const { status, unknown } = useRemoteDesktopHostStatus(null, canShow && installed)
 
   if (!canShow) return null
 
@@ -86,9 +86,11 @@ export function RemoteDesktopManageRow() {
       ? t('remote.remoteDesktop.status.permissionsRequired')
       : !rdEnabled
         ? t('remote.remoteDesktop.status.off')
-        : (status?.viewerCount ?? 0) > 0
-          ? t('remote.remoteDesktop.status.connected', { count: status!.viewerCount })
-          : t('remote.remoteDesktop.status.ready')
+        : unknown
+          ? t('sidebar:work.unknown')
+          : (status?.viewerCount ?? 0) > 0
+            ? t('remote.remoteDesktop.status.connected', { count: status!.viewerCount })
+            : t('remote.remoteDesktop.status.ready')
 
   const actionLabel = installed
     ? t('remote.remoteDesktop.manage')

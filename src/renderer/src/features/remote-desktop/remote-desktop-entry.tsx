@@ -25,12 +25,15 @@ type UnavailableReasonKey =
   | 'entry.installLocalHint'
   | 'entry.enableLocalHint'
   | 'entry.permissionLocalHint'
+  | 'sidebar:work.unknown'
 
 function unavailableReasonKey(
   status: RemoteDesktopHostStatus | null,
+  unknown: boolean,
   online: boolean,
 ): UnavailableReasonKey | null {
   if (!online) return 'entry.offlineHint'
+  if (unknown) return 'sidebar:work.unknown'
   if (!status) return 'entry.checking'
   if (!status.installed) return 'entry.installLocalHint'
   if (!status.enabled) return 'entry.enableLocalHint'
@@ -51,8 +54,8 @@ export function RemoteDesktopMenuItem({
   hostName: string
   online: boolean
 }) {
-  const { t } = useTranslation('remoteDesktop')
-  const { status, loading } = useRemoteDesktopHostStatus(hostId, online)
+  const { t } = useTranslation(['remoteDesktop', 'sidebar'])
+  const { status, loading, unknown } = useRemoteDesktopHostStatus(hostId, online)
   const isOpen = useViewStore((s) => s.main.kind === 'remote-desktop' && s.main.hostId === hostId)
   const session = useRemoteDesktopSessionsStore(
     (s) => s.byKey[remoteDesktopSessionKey(hostId)] ?? null,
@@ -72,7 +75,7 @@ export function RemoteDesktopMenuItem({
       ? null
       : loading && !status
         ? 'entry.checking'
-        : unavailableReasonKey(status, online)
+        : unavailableReasonKey(status, unknown, online)
   const reasonText = reasonKey ? t(reasonKey) : undefined
   const ready =
     sessionAlive ||
@@ -124,12 +127,13 @@ export function RemoteDesktopHostRow({
   hostName: string
   online: boolean
 }) {
-  const { t } = useTranslation('remoteDesktop')
-  const { status, loading } = useRemoteDesktopHostStatus(hostId, online)
+  const { t } = useTranslation(['remoteDesktop', 'sidebar', 'common'])
+  const { status, loading, unknown, refresh } = useRemoteDesktopHostStatus(hostId, online)
 
   if (status && !status.supported) return null
 
-  const reasonKey = loading && !status ? 'entry.checking' : unavailableReasonKey(status, online)
+  const reasonKey =
+    loading && !status ? 'entry.checking' : unavailableReasonKey(status, unknown, online)
   const ready = Boolean(
     online && status?.supported && status.installed && status.enabled && status.permissionsReady,
   )
@@ -144,11 +148,11 @@ export function RemoteDesktopHostRow({
     <RowFrame text={<RowText name={t('entry.rowTitle')} description={description} />}>
       <SetButton
         variant="secondary"
-        disabled={!ready}
+        disabled={!ready && !unknown}
         icon={<Icon icon={ComputerIcon} size={14} />}
-        onClick={() => openRemoteDesktop(hostId, hostName)}
+        onClick={() => (unknown ? refresh() : openRemoteDesktop(hostId, hostName))}
       >
-        {t('entry.open')}
+        {unknown ? t('common:actions.retry') : t('entry.open')}
       </SetButton>
     </RowFrame>
   )
