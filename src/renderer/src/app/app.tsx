@@ -25,6 +25,7 @@ import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
+import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
 import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
@@ -629,6 +630,7 @@ function WorkbenchFrame({
   useSidebarPeek(frame)
   useToolbarLayout(frame)
   useMobilePanelSwipe(frame)
+  useHostNoticeShift(frame)
   // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
   useOverlayPresence(!isWeb && drawer, { dismissible: true })
   const [classicInitial, setClassicInitial] = useState(() =>

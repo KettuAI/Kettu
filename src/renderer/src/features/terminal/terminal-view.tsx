@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   BubbleChatIcon,
   ClipboardIcon,
@@ -21,6 +21,7 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import { useHostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
@@ -90,6 +91,7 @@ export function TerminalView({
   const selectionRef = useRef<{ x: number; y: number } | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchInit, setSearchInit] = useState({ query: '', seq: 0 })
+  const noticeRoom = useHostNoticeRoom()
   const stopped = terminal.stale
   const terminalSessionId = terminal.sessionId ?? terminal.owner?.sessionId ?? null
   const readOnly = useSessionBotWorkReadOnly(terminalSessionId)
@@ -198,6 +200,25 @@ export function TerminalView({
       glide.disconnect()
     }
   }, [instance])
+
+  // Under the window's notice a side panel cuts the terminal instead of resizing it: at its foot,
+  // or at its top once the line being typed on would be cut.
+  useLayoutEffect(() => {
+    const el = container.current
+    if (!el || !instance || noticeRoom === 0 || !el.closest('[data-side-panel]')) return
+    const { term } = instance
+    const lift = () => {
+      const line = ((term.buffer.active.cursorY + 1) * el.clientHeight) / term.rows
+      const over = Math.ceil(line - (el.clientHeight - noticeRoom))
+      el.style.transform = over > 0 ? `translateY(${-Math.min(over, noticeRoom)}px)` : ''
+    }
+    lift()
+    const moved = term.onCursorMove(lift)
+    return () => {
+      moved.dispose()
+      el.style.transform = ''
+    }
+  }, [instance, noticeRoom])
 
   // Hide the mouse pointer while typing inside the terminal and reveal it once moved.
   useEffect(() => {
@@ -325,7 +346,14 @@ export function TerminalView({
     <>
       <ContextMenu>
         <ContextMenuTrigger
-          render={<div ref={screenRef} className="kp-tscreen" data-terminal={terminal.id} />}
+          render={
+            <div
+              ref={screenRef}
+              className="kp-tscreen"
+              data-terminal={terminal.id}
+              data-notice={noticeRoom > 0 || undefined}
+            />
+          }
         >
           <div ref={container} className="kp-tscreen__xterm" />
           {searchOpen && instance && (
