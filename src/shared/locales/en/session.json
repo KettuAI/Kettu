@@ -1944,6 +1944,24 @@
     "due": "Sent by {{name}} · due {{when}}",
     "catchUp": "Sent by {{name}} · Catch-up for {{when}}"
   },
+  "threadRef": {
+    "copyId": "Copy ID",
+    "copied": "Copied the ID",
+    "copiedLink": "Copied the link",
+    "archived": "Archived",
+    "offline": "Computer offline",
+    "gone": "Not in this window’s list; it may be archived or deleted.",
+    "state": {
+      "waiting": "Waiting for you",
+      "queued": "Queued",
+      "running": "Running",
+      "background": "Still running in background",
+      "interrupted": "Interrupted by restart",
+      "failed": "Failed",
+      "done": "Done",
+      "idle": "Idle"
+    }
+  },
   "link": {
     "title": "Open link?",
     "userinfo": "The text before “@” in this link is not where it goes.",

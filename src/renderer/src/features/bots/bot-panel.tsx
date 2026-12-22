@@ -169,12 +169,15 @@ import { useBotRequestSource } from './use-bot-request-source'
 
 type T = TFunction<'bots'>
 
-type TasksPage = { kind: 'list' } | { kind: 'task'; id: string } | { kind: 'workflow'; id: string }
+type TasksPage =
+  | { kind: 'list' }
+  | { kind: 'task'; id: string; highlight?: number }
+  | { kind: 'workflow'; id: string }
 
 function focusPage(focus: BotTaskFocus | null): TasksPage | null {
   if (!focus) return null
   return focus.kind === 'request'
-    ? { kind: 'task', id: focus.id }
+    ? { kind: 'task', id: focus.id, highlight: focus.highlight }
     : { kind: 'workflow', id: focus.id }
 }
 
@@ -626,6 +629,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   requests={requests}
                   now={now}
                   offline={offlineHost}
+                  highlight={tasksPage.highlight}
                   onBack={() => setTasksPage({ kind: 'list' })}
                   actions={actions}
                 />
@@ -2375,6 +2379,7 @@ function TaskDetail({
   requests,
   now,
   offline,
+  highlight,
   onBack,
   actions,
 }: {
@@ -2383,6 +2388,7 @@ function TaskDetail({
   requests: readonly BotRequest[]
   now: number
   offline: string | null
+  highlight?: number
   onBack: () => void
   actions: TaskActions
 }) {
@@ -2832,7 +2838,13 @@ function TaskDetail({
 
       <div className="kbp-scroll">
         <div className="kbp-td">
-          <h3 className="kbp-td__title">{request.title}</h3>
+          <h3
+            key={highlight}
+            className="kbp-td__title"
+            data-reveal-pulse={highlight !== undefined ? '' : undefined}
+          >
+            {request.title}
+          </h3>
           <div className="kbp-td__state">
             <span className="kbp-td-state" data-tone={stateTone}>
               {stateTone === 'run' ? (
