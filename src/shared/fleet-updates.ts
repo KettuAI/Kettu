@@ -959,6 +959,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         progress: 100,
         busySessions: legacySshWaiting.sessions,
         busyTerminals: legacySshWaiting.terminals,
+        backgroundTerminals: legacySshWaiting.backgroundTerminals,
         canTrigger: false,
         inPrimaryList: true,
       }
