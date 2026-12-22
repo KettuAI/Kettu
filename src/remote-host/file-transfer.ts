@@ -24,11 +24,16 @@ import path from 'node:path'
 import { isDirectoryReadError } from '@shared/files'
 import { PortRequestError, type PortError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
-import { formatCollisionFilename, sanitizeInboxFilename } from '@shared/remote/inbox'
+import {
+  formatCollisionFilename,
+  INBOX_SEND_TIMEOUT_MS,
+  sanitizeInboxFilename,
+} from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { DEFAULT_INBOX_DIR_NAME, type RemoteInboxSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
+import { askToReceive, type RequestInboxConfirmation } from './inbox'
 import {
   ZipArchiveError,
   buildZipInputTargets,
@@ -160,6 +165,13 @@ const DEFAULT_UPLOAD_FINALIZE_FS: UploadFinalizeFs = {
 export interface HostFileTransferServiceOptions {
   getInboxConfig: () => RemoteInboxSettings
   defaultInboxDir?: () => string
+  /**
+   * Asks the user about an upload into the inbox while `requireConfirm` is on; without it such an
+   * upload is declined.
+   */
+  requestConfirmation?: RequestInboxConfirmation
+  /** How long the user has to answer; no answer in time declines the upload. */
+  confirmTimeoutMs?: number
   log?: LogFn
   /** Wraps the temporary `.part` FileHandle opened for incoming uploads, for tests. */
   wrapPartHandle?: (handle: FileHandle, partPath: string) => TransferWriteHandle
@@ -171,6 +183,20 @@ const defaultInboxDir = (): string => path.join(os.homedir(), 'Downloads', DEFAU
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** Whether two existing folders are one, also through links, mounts and other spellings. */
+async function isSameFolder(a: string, b: string): Promise<boolean> {
+  try {
+    if ((await realpath(a)) === (await realpath(b))) return true
+    const [first, second] = await Promise.all([
+      stat(a, { bigint: true }),
+      stat(b, { bigint: true }),
+    ])
+    return first.ino !== 0n && first.ino === second.ino && first.dev === second.dev
+  } catch {
+    return false
+  }
 }
 
 function encodeNdjson(frame: unknown): Uint8Array<ArrayBuffer> {
@@ -562,6 +588,8 @@ export class HostFileTransferService {
         ? meta.transferId
         : randomUUID()
 
+    const inboxConfig = this.options.getInboxConfig()
+    const inboxRoot = inboxConfig.dir?.trim() || this.getDefaultInboxDir()
     let targetRoot: string
     const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
     if (typeof meta.targetDir === 'string' && meta.targetDir.length > 0) {
@@ -574,8 +602,7 @@ export class HostFileTransferService {
     } else if (hasUsableProjectPath(projectPath)) {
       targetRoot = path.resolve(projectPath)
     } else {
-      const configured = this.options.getInboxConfig().dir?.trim()
-      targetRoot = configured || this.getDefaultInboxDir()
+      targetRoot = inboxRoot
     }
 
     try {
@@ -587,7 +614,38 @@ export class HostFileTransferService {
     }
 
     const partPath = path.join(targetRoot, `.kettu-upload-${transferId}-${randomUUID()}.part`)
+    const askFirst = inboxConfig.requireConfirm && (await isSameFolder(targetRoot, inboxRoot))
     const stream = request.accept()
+    if (askFirst) {
+      const { requestConfirmation, confirmTimeoutMs } = this.options
+      const answer = requestConfirmation
+        ? await askToReceive(
+            requestConfirmation,
+            { transferId, filename: rawName, sizeBytes, sha256: expectedSha256 ?? '' },
+            request.device,
+            stream,
+            confirmTimeoutMs ?? INBOX_SEND_TIMEOUT_MS,
+          )
+        : 'declined'
+      if (answer === 'cancelled') return
+      if (answer === 'declined') {
+        try {
+          await stream.write(
+            encodeNdjson({
+              ok: false,
+              error: 'declined',
+              message: requestConfirmation
+                ? 'Inbox transfer declined or timed out'
+                : 'Host requires confirmation for inbox transfers',
+            } satisfies TransferErrorFrame),
+          )
+          await stream.end()
+        } catch {
+          if (!stream.closed) void stream.cancel().catch(() => {})
+        }
+        return
+      }
+    }
     let handle: TransferWriteHandle | null = null
     const hasher = createHash('sha256')
     let bytesWritten = 0
