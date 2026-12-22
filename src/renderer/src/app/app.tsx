@@ -50,6 +50,7 @@ import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
+import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
@@ -533,6 +534,7 @@ export function App() {
             <FileDragOverlay />
           </Suspense>
         )}
+        <GroupFolderDialog />
         <TransferTray />
         {/* The web client asks nobody: offers are answered on the computer that receives them. */}
         {!isWeb && (
