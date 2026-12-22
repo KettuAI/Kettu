@@ -1,6 +1,6 @@
 // Renders per-region theme backgrounds (image, animated image, muted looping video, blur, overlay).
 
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { isThemeAnimatedImageAsset, isThemeVideoAsset } from '@shared/theme-protocol'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
@@ -9,6 +9,7 @@ import {
   type ThemeBackground,
   type ThemeBackgroundRegion,
 } from '@shared/themes'
+import { ThemeVideo } from '@renderer/components/theme-video'
 import { useDark } from '@renderer/hooks/use-dark'
 import { useLowPowerOrBattery } from '@renderer/lib/power-state'
 import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
@@ -29,20 +30,6 @@ function getReducedTransparency(): boolean {
 
 function useReducedTransparency(): boolean {
   return useSyncExternalStore(subscribeReducedTransparency, getReducedTransparency, () => false)
-}
-
-function subscribeDocumentHidden(listener: () => void): () => void {
-  if (typeof document === 'undefined') return () => {}
-  document.addEventListener('visibilitychange', listener)
-  return () => document.removeEventListener('visibilitychange', listener)
-}
-
-function getDocumentHidden(): boolean {
-  return typeof document !== 'undefined' && document.hidden
-}
-
-function useDocumentHidden(): boolean {
-  return useSyncExternalStore(subscribeDocumentHidden, getDocumentHidden, () => false)
 }
 
 function objectFitOf(fit: ThemeBackground['fit']): CSSProperties['objectFit'] {
@@ -123,74 +110,6 @@ function FrozenAnimatedImage({
   )
 }
 
-function VideoBackground({
-  url,
-  fit,
-  position,
-  style,
-  blurred,
-  shouldPause,
-}: {
-  url: string
-  fit: ThemeBackground['fit']
-  position: string
-  style: CSSProperties
-  blurred: boolean
-  shouldPause: boolean
-}) {
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-
-  useEffect(() => {
-    const video = videoRef.current
-    if (!video) return
-    if (shouldPause) {
-      video.pause()
-      if (video.readyState >= 2) {
-        try {
-          video.currentTime = 0
-        } catch {
-          // Ignore seek failures before metadata arrives.
-        }
-      }
-      return
-    }
-    void video.play().catch(() => {})
-  }, [shouldPause, url])
-
-  return (
-    <video
-      ref={videoRef}
-      src={url}
-      muted
-      loop
-      playsInline
-      autoPlay={!shouldPause}
-      preload="auto"
-      disablePictureInPicture
-      disableRemotePlayback
-      aria-hidden
-      onLoadedData={(event) => {
-        if (!shouldPause) return
-        const video = event.currentTarget
-        video.pause()
-        try {
-          video.currentTime = 0
-        } catch {
-          // Ignore seek errors on streams without duration metadata.
-        }
-      }}
-      className="kettu-theme-bg__media"
-      data-blur={blurred ? 'true' : undefined}
-      data-paused={shouldPause ? 'true' : undefined}
-      style={{
-        ...style,
-        objectFit: objectFitOf(fit),
-        objectPosition: position,
-      }}
-    />
-  )
-}
-
 export function ThemeRegionBackground({ region }: { region: ThemeBackgroundRegion }) {
   const dark = useDark()
   const mode = dark ? 'dark' : 'light'
@@ -200,7 +119,6 @@ export function ThemeRegionBackground({ region }: { region: ThemeBackgroundRegio
   const reducedMotion = usePrefersReducedMotion()
   const reducedTransparency = useReducedTransparency()
   const lowPower = useLowPowerOrBattery()
-  const hidden = useDocumentHidden()
 
   const safeMode = state.safeMode?.active === true
   const installedIds = state.installed.map((entry) => entry.id)
@@ -213,7 +131,7 @@ export function ThemeRegionBackground({ region }: { region: ThemeBackgroundRegio
   const spec = targetTheme ? resolveThemeBackgrounds(targetTheme, mode)?.[region] : undefined
   const url = useThemeAssetUrl(spec && owner ? owner.id : null, spec?.src, revision)
 
-  if (!spec || !url) return null
+  if (!spec || !url || !owner) return null
 
   const fit = spec.fit ?? 'cover'
   const position = spec.position ?? 'center'
@@ -227,19 +145,18 @@ export function ThemeRegionBackground({ region }: { region: ThemeBackgroundRegio
 
   const isVideo = isThemeVideoAsset(spec.src)
   const isAnimated = !isVideo && isThemeAnimatedImageAsset(spec.src)
-  const shouldPauseVideo = lowPower || reducedMotion || hidden
   const overlayOpacity = spec.overlay ? (spec.overlayOpacity ?? 0.5) : 0
 
   return (
     <div className="kettu-theme-bg" data-theme-bg-region={region} aria-hidden="true">
       {isVideo ? (
-        <VideoBackground
+        <ThemeVideo
+          asset={`${owner.id}:${spec.src}`}
           url={url}
-          fit={fit}
-          position={position}
-          style={mediaStyle}
+          still={lowPower || reducedMotion}
+          className="kettu-theme-bg__media"
           blurred={blurred}
-          shouldPause={shouldPauseVideo}
+          style={{ ...mediaStyle, objectFit: objectFitOf(fit), objectPosition: position }}
         />
       ) : isAnimated && reducedMotion ? (
         <FrozenAnimatedImage
