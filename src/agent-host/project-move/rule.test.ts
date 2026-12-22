@@ -77,13 +77,13 @@ describe('moveJson', () => {
 
   it('keeps what agents and people wrote, to the letter', () => {
     const value = {
-      output: '/a/proj is done, see https://example.com//x',
-      role: { title: '/a/proj', instructions: '/a/proj holds https://example.com' },
+      output: '/a/proj/src/a.ts is done, see https://example.com//x',
+      role: { title: '/a/proj', instructions: '/a/proj/src holds https://example.com//x' },
       generatedTitle: '/a/proj',
       systemPromptAppend: '/a/proj',
       yaml: '/a/proj',
       answers: { question: '/a/proj', answer: '/a/proj/x' },
-      comments: ['/a/proj looks fine'],
+      comments: ['/a/proj/src looks fine'],
       somethingLater: '/a/proj/src\nhttps://example.com',
       '/a/proj\nas a key': 1,
     }

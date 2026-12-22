@@ -32,7 +32,7 @@ const writeJson = async (file: string, value: unknown) => {
 const readJson = async (file: string) => JSON.parse(await readFile(file, 'utf8'))
 
 /** An answer that begins with the project's folder, as agents write them. */
-const said = () => `${from} is done, see https://example.com//x`
+const said = () => `${from}/src/a.ts is done, see https://example.com//x`
 
 beforeEach(async () => {
   root = await canonicalPath(await mkdtemp(path.join(os.tmpdir(), 'kettu-move-')))
