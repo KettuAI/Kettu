@@ -340,7 +340,7 @@ export function CrossHostDelegateDialog({
       <DialogContent
         showCloseButton={false}
         data-cross-host-delegate-dialog=""
-        className="flex max-h-[min(86dvh,720px)] flex-col overflow-hidden"
+        className="flex max-h-[min(86dvh,720px,var(--dialog-room))] flex-col overflow-hidden"
       >
         <DialogHeader>
           <DialogTitle>{t('crossHostDelegation.dialogTitle')}</DialogTitle>

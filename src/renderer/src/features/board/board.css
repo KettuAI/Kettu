@@ -3557,7 +3557,7 @@
 .kl-dialog {
   display: flex;
   flex-direction: column;
-  height: min(676px, calc(100dvh - 72px));
+  height: min(676px, calc(100dvh - 72px), var(--dialog-room));
   overflow: hidden;
 }
 

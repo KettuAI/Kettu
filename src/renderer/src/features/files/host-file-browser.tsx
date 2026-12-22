@@ -674,7 +674,7 @@ export function HostFileBrowserDialog({
           size="viewer"
           showCloseButton
           data-host-file-browser=""
-          className="flex h-[82vh] max-h-[820px] flex-col overflow-hidden"
+          className="flex h-[82vh] max-h-[min(820px,var(--dialog-room))] flex-col overflow-hidden"
         >
           <DialogHeader className="shrink-0">
             <DialogTitle>{t('hostBrowser.title', { host: hostName })}</DialogTitle>

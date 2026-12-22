@@ -7465,12 +7465,7 @@ li[data-row-exit='dust'] > * {
    unclipped beside its section list without disturbing the web phone sheet. */
 @media (max-width: 759px) {
   :root[data-client='desktop'] .kettu-settings.ui-as[data-settings-dialog] {
-    top: 24px;
     width: min(1060px, calc(100% - 24px));
-    height: calc(100% - 48px);
-  }
-  :root[data-client='desktop']:not([data-platform='darwin'])
-    .kettu-settings.ui-as[data-settings-dialog] {
     top: calc(var(--title-row) + 12px);
     height: calc(100% - var(--title-row) - 24px);
   }

@@ -45,7 +45,11 @@ export function ShortcutsDialog() {
         if (!next) setQuery('')
       }}
     >
-      <DialogContent size="wide" showCloseButton className="flex max-h-[min(640px,85svh)] flex-col">
+      <DialogContent
+        size="wide"
+        showCloseButton
+        className="flex max-h-[min(640px,85svh,var(--dialog-room))] flex-col"
+      >
         <DialogHeader>
           <DialogTitle>{t('shortcuts.title')}</DialogTitle>
         </DialogHeader>

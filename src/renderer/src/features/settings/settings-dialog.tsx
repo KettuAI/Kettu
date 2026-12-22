@@ -101,7 +101,7 @@ export function SettingsDialogContent({
       showCloseButton={false}
       forceOverlay
       className={cn(
-        'ui-as kettu-sd max-h-[calc(100%-64px)] max-w-[calc(100%-64px)] grid-cols-1 gap-0 overflow-hidden overflow-y-auto p-0 data-open:slide-in-from-bottom-1 data-open:zoom-in-100 sm:max-w-130',
+        'ui-as kettu-sd max-h-[min(calc(100%-64px),var(--dialog-room))] max-w-[calc(100%-64px)] grid-cols-1 gap-0 overflow-hidden overflow-y-auto p-0 data-open:slide-in-from-bottom-1 data-open:zoom-in-100 sm:max-w-130',
         className,
       )}
       {...props}

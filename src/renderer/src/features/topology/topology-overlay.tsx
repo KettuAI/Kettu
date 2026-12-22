@@ -47,7 +47,7 @@ export function TopologyOverlay() {
     <Dialog open={open} onOpenChange={(next) => !next && closeTopology()}>
       <DialogContent
         size="viewer"
-        className="ui-as topo-sheet h-[calc(100dvh-48px)] max-h-none w-[calc(100vw-48px)] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none"
+        className="ui-as topo-sheet max-h-none w-[calc(100vw-48px)] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none"
       >
         {open && <Sheet />}
       </DialogContent>

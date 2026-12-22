@@ -6,8 +6,8 @@
   flex-direction: column;
   width: min(790px, calc(100% - 32px));
   max-width: 790px;
-  height: min(612px, calc(100% - 32px));
-  max-height: calc(100% - 32px);
+  height: min(612px, var(--dialog-room));
+  max-height: var(--dialog-room);
   padding: 0;
   overflow: hidden;
   border-radius: calc(var(--radius) * 8 / 3);
@@ -53,7 +53,7 @@
 
 @media (max-width: 679px) {
   .k-bot-import-dialog.kettu-sd.ui-as {
-    height: min(720px, calc(100% - 24px));
+    height: min(720px, var(--dialog-room));
   }
   .k-bi-body {
     grid-template-columns: minmax(0, 1fr);
