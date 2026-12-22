@@ -443,19 +443,27 @@
   gap: 1px;
   margin-left: auto;
   opacity: 0;
-  transition: opacity var(--duration-sm) ease;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
 }
 .kettu-ab-view__sum + .kettu-ab-view__tools {
   margin-left: 0;
 }
 /* R1: a heading shows its two tools while the pointer or focus is on the heading itself. */
 .kettu-ab-view__head:hover .kettu-ab-view__tools,
-.kettu-ab-view__head:focus-within .kettu-ab-view__tools,
+.kettu-ab-view__head:has(:focus-visible) .kettu-ab-view__tools,
 .kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__tools {
   opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-ab-view__tools {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .kettu-ab-view__head:hover .kettu-ab-view__sum,
-.kettu-ab-view__head:focus-within .kettu-ab-view__sum,
+.kettu-ab-view__head:has(:focus-visible) .kettu-ab-view__sum,
 .kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__sum {
   display: none;
 }

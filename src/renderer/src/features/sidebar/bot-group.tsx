@@ -280,8 +280,8 @@ function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boole
 }
 
 /**
- * A Bot section's heading in the classic sidebar: its name and count fold it. On hover its More
- * menu (also its context menu) and New Bot follow; folded, a row of avatars sits at its end.
+ * A Bot section's heading in the classic sidebar: its name and count fold it, and folded a row
+ * of avatars follows them. Its More menu (also its context menu) and New Bot fade in at its end.
  */
 function BotsSectionHeader({
   label,
