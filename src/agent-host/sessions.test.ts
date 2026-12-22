@@ -46641,6 +46641,90 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     return { targets, prompts, closedSessions, deletedSessions, connection, runtime, agents }
   }
 
+  it("holds a queued prompt of Kettu's until what must come before it finished (#9114)", async () => {
+    const turn = deferred()
+    const harness = makeFakeLifecycleHarness()
+    const prompt = harness.connection.prompt.bind(harness.connection)
+    harness.connection.prompt = async (...args) => {
+      const result = await prompt(...args)
+      if (harness.prompts.length === 1) await turn.promise
+      return result
+    }
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First']))
+
+    const ready = deferred()
+    const beforeDelivery = vi.fn(() => ready.promise)
+    const onDelivered = vi.fn()
+    expect(
+      await sessions.sendFromKettu(id, 'Round two', undefined, { beforeDelivery, onDelivered }),
+    ).toBe('queued')
+    expect(
+      await sessions.sendFromKettu(id, 'Round three', undefined, {
+        beforeDelivery: async () => {
+          throw new Error('Could not record the files')
+        },
+      }),
+    ).toBe('queued')
+    expect(beforeDelivery).not.toHaveBeenCalled()
+
+    turn.resolve()
+    await vi.waitFor(() => expect(beforeDelivery).toHaveBeenCalledTimes(1))
+    expect(onDelivered).toHaveBeenCalledTimes(1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(harness.prompts).toEqual(['First'])
+
+    ready.resolve()
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First', 'Round two']))
+    // One that cannot be made ready is not sent.
+    await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+    expect(harness.prompts).toEqual(['First', 'Round two'])
+    await sessions.shutdown()
+  })
+
+  it('holds a prompt steered into a sleeping turn just the same (#9114)', async () => {
+    const turn = deferred()
+    const harness = makeFakeLifecycleHarness({
+      onPrompt: (_acpId, _text, target) =>
+        target?.apply({
+          patches: [],
+          effects: [{ kind: 'interruptibleWait', id: 'sleep-1', active: true }],
+        }),
+    })
+    const prompt = harness.connection.prompt.bind(harness.connection)
+    harness.connection.prompt = async (...args) => {
+      const result = await prompt(...args)
+      await turn.promise
+      return result
+    }
+    const steer = vi.fn(async () => 'injected' as const)
+    harness.connection.steer = steer
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First']))
+
+    const ready = deferred()
+    const beforeDelivery = vi.fn(() => ready.promise)
+    const sending = sessions.sendFromKettu(id, 'Round two', undefined, {
+      wakeInterruptible: true,
+      beforeDelivery,
+    })
+    await vi.waitFor(() => expect(beforeDelivery).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(steer).not.toHaveBeenCalled()
+
+    ready.resolve()
+    expect(await sending).toBe('steered')
+    expect(steer).toHaveBeenCalledTimes(1)
+    turn.resolve()
+    await sessions.shutdown()
+  })
+
   it('serializes rewind against concurrent prompt, queued messages, inter-session reports, and overlapping rewind (#6331)', async () => {
     const repo = path.join(dir, 'repo-rewind-serial')
     await mkdir(repo, { recursive: true })

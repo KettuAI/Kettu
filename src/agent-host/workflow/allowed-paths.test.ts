@@ -8,7 +8,12 @@ import { matchesStepAllowedPath } from '@shared/workflow'
 import { inspectWorkflowYaml } from '@shared/workflow-ast'
 import { createExec } from '../git/exec'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
-import { TaskEngine, type TaskEngineDeps } from './engine'
+import {
+  TaskEngine,
+  type StepSendDelivery,
+  type StepSendOptions,
+  type TaskEngineDeps,
+} from './engine'
 import { parseWorkflow } from './format'
 import { createTaskGit } from './git'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
@@ -100,6 +105,7 @@ async function harness(paths: string[], mode?: string) {
   await library.approve(entry.id, entry.hash)
 
   const sent: string[] = []
+  const delivery: { answer: StepSendDelivery; options?: StepSendOptions } = { answer: 'sent' }
   let sessions = 0
   const deps: TaskEngineDeps = {
     store: { put: async () => null, all: async () => [], remove: async () => null },
@@ -110,8 +116,10 @@ async function harness(paths: string[], mode?: string) {
         engine.sessionCreated(id, params.task)
         return { id } as SessionSummary
       },
-      send: async (_sessionId, text) => {
+      send: async (_sessionId, text, _due, options) => {
         sent.push(text)
+        delivery.options = options
+        return delivery.answer
       },
       cancel: async () => {},
       withdrawPending: () => {},
@@ -145,7 +153,7 @@ async function harness(paths: string[], mode?: string) {
   const round = () => engine.get(task.id).rounds.find((r) => r.stepId === 'docs')!
   await vi.waitFor(() => expect(round().state).toBe('working'), { timeout: 5_000 })
   const started = () => engine.get(task.id).rounds.some((r) => r.stepId === 'check')
-  return { engine, task, repo, git, write, sent, round, started }
+  return { engine, task, repo, git, write, sent, delivery, round, started }
 }
 
 describe('files a step changed against its allowed_paths (#8098)', () => {
@@ -207,6 +215,45 @@ describe('files a step changed against its allowed_paths (#8098)', () => {
     await h.engine.completeStep(h.task.id, { stepId: 'docs' })
     expect(h.round().stuck).toEqual({ reason: 'paths_outside', detail: 'src/app.ts' })
     expect(h.started()).toBe(false)
+    h.engine.close()
+  })
+
+  /** Sends the step back while its session is busy, so the next round waits in the queue. */
+  async function queuedRound() {
+    const h = await harness(['docs/'], 'review')
+    await h.engine.report('s1', done)
+    const first = h.engine.get(h.task.id).rounds.find((r) => r.stepId === 'docs')!
+    h.delivery.answer = 'queued'
+    await h.engine.review(h.task.id, first.id, false, 'Again')
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5_000 })
+    const latest = () => h.engine.get(h.task.id).rounds.findLast((r) => r.stepId === 'docs')!
+    await vi.waitFor(() => expect(latest().state).toBe('queued'), { timeout: 5_000 })
+    return { ...h, latest }
+  }
+
+  it("leaves what the turn ahead of a queued round changed out of the round's files (#9114)", async () => {
+    const h = await queuedRound()
+    h.write('src/app.ts', 'changed by the turn ahead\n')
+    h.delivery.options!.onDelivered!()
+    await h.delivery.options!.beforeDelivery!()
+    await vi.waitFor(() => expect(h.latest().state).toBe('working'))
+
+    // What the round itself changes outside still counts, also after a retry.
+    h.write('src/own.ts', 'own\n')
+    expect((await h.engine.report('s1', done)).next).toEqual({ kind: 'stuck' })
+    expect(h.latest().stuck).toEqual({ reason: 'paths_outside', detail: 'src/own.ts' })
+    await h.engine.retry(h.task.id, 'docs', null)
+    await vi.waitFor(() => expect(h.sent).toHaveLength(2), { timeout: 5_000 })
+    expect((await h.engine.report('s1', done)).next).toEqual({ kind: 'stuck' })
+    h.engine.close()
+  })
+
+  it('stops a queued round whose files cannot be recorded, before its prompt goes', async () => {
+    const h = await queuedRound()
+    writeFileSync(path.join(h.repo, '.git', 'index'), 'broken')
+    h.delivery.options!.onDelivered!()
+    await expect(h.delivery.options!.beforeDelivery!()).rejects.toThrow()
+    expect(h.latest()).toMatchObject({ state: 'stuck', stuck: { reason: 'start_failed' } })
     h.engine.close()
   })
 
