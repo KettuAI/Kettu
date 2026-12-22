@@ -45,6 +45,7 @@ import { closeBotManage, openSession, openTask } from '@renderer/stores/view'
 import { isInteractiveRowTarget } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelName, useChannelView } from './channel-view'
+import { TaskPart } from './bot-task-part'
 
 const Sep = () => <span className="kbp-sep-dot">·</span>
 
@@ -130,12 +131,97 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
       : t('tasks.hours', { count: Math.floor(elapsedMinutes / 60) })
   const projectName = basename(task.projectPath)
 
+  const ring = <TaskRing task={task} size={16} />
+
   if (task.needsYou) {
+    const acts = (
+      <>
+        <Button type="button" size="xs" onClick={openWorkflow}>
+          {t('workflow.openTask')}
+        </Button>
+        <Button type="button" variant="ghost" size="xs" onClick={openDetail}>
+          <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
+          <span>{t('tasks.detailShort')}</span>
+        </Button>
+      </>
+    )
     return (
+      <TaskPart
+        kind="workflow"
+        state="needs_you"
+        title={task.title}
+        detail={stepDesc}
+        status={t('needsYou.kinds.workflow')}
+        time={shortAgo(task.updatedAt || task.createdAt, now)}
+        project={projectName}
+        branch={task.branch}
+        mark={ring}
+        actions={acts}
+        onOpen={openWorkflow}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          className="kbp-ask kbp-ask--clickable"
+          onClick={(event) => {
+            if (isInteractiveRowTarget(event.target)) return
+            openWorkflow()
+          }}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              openWorkflow()
+            }
+          }}
+        >
+          <span className="kbp-it__tile">{ring}</span>
+          <div className="kbp-it__main">
+            <span className="kbp-it__t" title={task.title}>
+              {task.title}
+            </span>
+            {stepDesc && <span className="kbp-it__d">{stepDesc}</span>}
+            <span className="kbp-it__m">
+              <NeedsYouBadge>{t('needsYou.kinds.workflow')}</NeedsYouBadge>
+              <span>{task.workflowName}</span>
+              <Sep />
+              <span>{projectName}</span>
+              <Sep />
+              <span>{shortAgo(task.updatedAt || task.createdAt, now)}</span>
+            </span>
+            <div className="kbp-ask__acts">{acts}</div>
+          </div>
+        </div>
+      </TaskPart>
+    )
+  }
+
+  const metaLead = stepDesc || task.workflowName
+  const acts = (
+    <button type="button" className="kbp-q2a" onClick={openDetail}>
+      <Glyph icon={InformationCircleIcon} size={12} />
+      <span>{t('tasks.detailShort')}</span>
+    </button>
+  )
+  return (
+    <TaskPart
+      kind="workflow"
+      state="running"
+      title={task.title}
+      detail={metaLead}
+      working
+      time={elapsed}
+      project={projectName}
+      branch={task.branch}
+      mark={ring}
+      actions={acts}
+      onOpen={openWorkflow}
+    >
       <div
         role="button"
         tabIndex={0}
-        className="kbp-ask kbp-ask--clickable"
+        className="kbp-trow"
+        data-has-acts=""
         onClick={(event) => {
           if (isInteractiveRowTarget(event.target)) return
           openWorkflow()
@@ -148,102 +234,49 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
           }
         }}
       >
-        <span className="kbp-it__tile">
-          <TaskRing task={task} size={16} />
-        </span>
-        <div className="kbp-it__main">
-          <span className="kbp-it__t" title={task.title}>
-            {task.title}
-          </span>
-          {stepDesc && <span className="kbp-it__d">{stepDesc}</span>}
-          <span className="kbp-it__m">
-            <NeedsYouBadge>{t('needsYou.kinds.workflow')}</NeedsYouBadge>
-            <span>{task.workflowName}</span>
-            <Sep />
-            <span>{projectName}</span>
-            <Sep />
-            <span>{shortAgo(task.updatedAt || task.createdAt, now)}</span>
-          </span>
-          <div className="kbp-ask__acts">
-            <Button type="button" size="xs" onClick={openWorkflow}>
-              {t('workflow.openTask')}
-            </Button>
-            <Button type="button" variant="ghost" size="xs" onClick={openDetail}>
-              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
-              <span>{t('tasks.detailShort')}</span>
-            </Button>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  const metaLead = stepDesc || task.workflowName
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      className="kbp-trow"
-      data-has-acts=""
-      onClick={(event) => {
-        if (isInteractiveRowTarget(event.target)) return
-        openWorkflow()
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          openWorkflow()
-        }
-      }}
-    >
-      <span className="kbp-trow__tile">
-        <TaskRing task={task} size={16} />
-      </span>
-      <div className="kbp-trow__main">
-        <div className="kbp-trow__top">
-          <span className="kbp-trow__title" title={task.title}>
-            {task.title}
-          </span>
-          <span className="kbp-trow__end">
-            <TurnDots phase="working" className="text-(--thread-fox)" />
-            <span>{elapsed}</span>
-            <span className="kbp-trow__jump" aria-hidden="true">
-              <Glyph icon={ArrowUpRight01Icon} size={12} />
+        <span className="kbp-trow__tile">{ring}</span>
+        <div className="kbp-trow__main">
+          <div className="kbp-trow__top">
+            <span className="kbp-trow__title" title={task.title}>
+              {task.title}
             </span>
-          </span>
-        </div>
-        <div className="kbp-trow__slot">
-          <div className="kbp-trow__meta">
-            <span className="kbp-trow__lead" title={metaLead}>
-              {metaLead}
+            <span className="kbp-trow__end">
+              <TurnDots phase="working" className="text-(--thread-fox)" />
+              <span>{elapsed}</span>
+              <span className="kbp-trow__jump" aria-hidden="true">
+                <Glyph icon={ArrowUpRight01Icon} size={12} />
+              </span>
             </span>
-            {projectName && (
-              <>
-                <Sep />
-                <span className="kbp-trow__project" title={projectName}>
-                  {projectName}
-                </span>
-              </>
-            )}
           </div>
-          <div className="kbp-trow__acts" aria-label={t('tasks.quickActions')}>
-            <button type="button" className="kbp-q2a" onClick={openDetail}>
-              <Glyph icon={InformationCircleIcon} size={12} />
-              <span>{t('tasks.detailShort')}</span>
-            </button>
+          <div className="kbp-trow__slot">
+            <div className="kbp-trow__meta">
+              <span className="kbp-trow__lead" title={metaLead}>
+                {metaLead}
+              </span>
+              {projectName && (
+                <>
+                  <Sep />
+                  <span className="kbp-trow__project" title={projectName}>
+                    {projectName}
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="kbp-trow__acts" aria-label={t('tasks.quickActions')}>
+              {acts}
+            </div>
           </div>
         </div>
+        <button
+          type="button"
+          className="kbp-trow__touch-detail"
+          aria-label={t('tasks.detailShort')}
+          onClick={openDetail}
+        >
+          <Glyph icon={InformationCircleIcon} size={15} />
+        </button>
       </div>
-      <button
-        type="button"
-        className="kbp-trow__touch-detail"
-        aria-label={t('tasks.detailShort')}
-        onClick={openDetail}
-      >
-        <Glyph icon={InformationCircleIcon} size={15} />
-      </button>
-    </div>
+    </TaskPart>
   )
 }
 

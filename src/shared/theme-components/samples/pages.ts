@@ -250,6 +250,18 @@ export const PAGES_SAMPLES = {
     waiting: 0,
     today: 3,
   } satisfies ComponentData<'bots.profile'>,
+  'bots.task': {
+    kind: 'session',
+    state: 'running',
+    title: 'Water the garden twice a day',
+    detail: 'Setting the timer for the evening',
+    working: true,
+    waiting: false,
+    full: false,
+    time: '12 min',
+    project: 'garden',
+    branch: 'feat/watering',
+  } satisfies ComponentData<'bots.task'>,
   'browser.bar': {
     url: 'https://example.com/garden',
     site: 'example.com/garden',

@@ -2623,6 +2623,55 @@ To start from:
 <p k-if="role">{role}</p>
 ```
 
+### `bots.task`
+
+A task of a Bot, in its own column: one that waits for you, one that runs, waits its turn or is done. A press on it opens it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | `session`, `workflow` or `handoff`: how it is done |
+| `state` | text | `needs_you`, `running`, `queued`, `waiting_host`, `done` or `ended` |
+| `title` | text | What it is about |
+| `detail` | text | What it waits for, or what came out (may be missing) |
+| `status` | text | How it stands, in a word (may be missing) |
+| `working` | flag | Whether the Bot works on it now |
+| `waiting` | flag | Whether it waits for you |
+| `full` | flag | Whether Kettu shows it as a card with everything in view, not as a row |
+| `time` | text | When, or for how long (may be missing) |
+| `project` | text | Name of the project (may be missing) |
+| `branch` | text | Its branch (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `mark` | Mark of the agent, the ring of a workflow, or how it ended |
+| `actions` | What it offers, such as Handle in chat, Stop or Details, with what each asks |
+
+To start from:
+
+```html
+<span class="mark" data-state="{state}"><k-part name="mark" /></span>
+<div class="text">
+  <div class="line">
+    <b title="{title}">{title}</b>
+    <span class="end" k-if="!full"><i class="dot" k-if="working && time"></i>{time}</span>
+  </div>
+  <p k-if="full && detail">{detail}</p>
+  <div class="slot" data-offers="{kind != 'handoff'}">
+    <div class="facts">
+      <span class="badge" k-if="status && waiting">{status}</span>
+      <span k-if="full && time">{time}</span>
+      <span class="lead" k-if="!full && detail && !(kind == 'session' && working && branch)"
+        >{detail}</span
+      >
+      <span k-if="kind == 'handoff' && status">{status}</span>
+      <span k-if="project">{project}</span>
+      <code k-if="branch && !full && kind == 'session' && (working || !detail)">{branch}</code>
+    </div>
+    <div class="actions"><k-part name="actions" /></div>
+  </div>
+</div>
+```
+
 ### `plugins.item`
 
 Something installed: a row of the Installed lists, and the top of its own page. Plugins, skills, MCP servers and workflows share it. A press on a row opens its page.
