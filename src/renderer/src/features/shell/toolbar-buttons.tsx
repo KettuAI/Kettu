@@ -58,6 +58,7 @@ import {
   toolbarItemShortcut,
   useFocusedTerminalPanel,
 } from './toolbar-model'
+import { actionMark, useWindowAction } from './window-actions'
 
 /**
  * Wraps a toolbar button with its right-click menu and hover tooltip. Movable items offer Move to
@@ -71,6 +72,7 @@ export function ToolbarButtonShell({
   tooltipDisabled,
   button,
   children,
+  ...drawn
 }: {
   item?: ToolbarItem
   side?: ToolbarSide
@@ -79,6 +81,8 @@ export function ToolbarButtonShell({
   tooltipDisabled?: boolean
   button: ReactElement
   children: ReactNode
+  /** Set where the theme shows the button only while the pointer is on its row. */
+  'data-theme-hover'?: string
 }) {
   const { t } = useTranslation('shell')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -88,7 +92,9 @@ export function ToolbarButtonShell({
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <Tooltip disabled={tooltipDisabled} open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
-        <TooltipTrigger render={<ContextMenuTrigger render={button} />}>{children}</TooltipTrigger>
+        <TooltipTrigger {...drawn} render={<ContextMenuTrigger render={button} />}>
+          {children}
+        </TooltipTrigger>
         <TooltipContent side="bottom" className={cn('px-2.25 py-1.5', tooltipClassName)}>
           {tooltip}
         </TooltipContent>
@@ -147,6 +153,7 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
   const shortcut = useFormattedShortcut('toggleAlwaysOnTop')
   const ariaKey = useAriaShortcut('toggleAlwaysOnTop')
   const label = pinned ? t('topBar.unpinWindow') : t('topBar.pinWindow')
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item="pin"
@@ -156,7 +163,7 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
           {label} <span className="opacity-60">{shortcut}</span>
         </span>
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item="pin"
@@ -167,8 +174,10 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
           aria-keyshortcuts={ariaKey}
           onClick={toggleAlwaysOnTop}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: 'pin', place: side, label, pressed: pinned },
+        (size = 16) => <Icon icon={PinIcon} size={size} />,
+      )}
     >
       <Icon icon={PinIcon} size={16} />
     </ToolbarButtonShell>
@@ -182,6 +191,7 @@ function SearchToolbarButton({ side }: { side: ToolbarSide }) {
   const ariaKey = useAriaShortcut('searchSessions')
   const name = t('nav.search')
   const ariaLabel = searchButtonLabel(name, shortcut)
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item="search"
@@ -191,7 +201,7 @@ function SearchToolbarButton({ side }: { side: ToolbarSide }) {
           {name} <span className="opacity-60">{shortcut}</span>
         </span>
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item="search"
@@ -203,8 +213,10 @@ function SearchToolbarButton({ side }: { side: ToolbarSide }) {
           aria-expanded={searchOpen}
           onClick={() => showSearch(true)}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: 'search', place: side, label: name, pressed: searchOpen },
+        (size = 16) => <Icon icon={Search01Icon} size={size} />,
+      )}
     >
       <Icon icon={Search01Icon} size={16} />
     </ToolbarButtonShell>
@@ -224,6 +236,7 @@ function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
       : t('nav.activityBack')
     : (summary ?? undefined)
 
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item="activity"
@@ -236,7 +249,7 @@ function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
           {activityOpen && <span className="opacity-60">{t('nav.activityBack')}</span>}
         </>
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item="activity"
@@ -249,8 +262,10 @@ function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
           aria-description={description}
           onClick={toggleSidebarActivity}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: 'activity', place: side, label: name, pressed: activityOpen, mark: actionMark(tone) },
+        (size = 16) => <Icon icon={Activity01Icon} size={size} />,
+      )}
     >
       <Icon icon={Activity01Icon} size={16} />
       {tone && (
@@ -273,6 +288,7 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
   const name = t('toolbar.items.terminal')
   const shortcut = useFormattedShortcut('toggleTerminal')
   const ariaKey = useAriaShortcut('toggleTerminal')
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item="terminal"
@@ -282,7 +298,7 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
           {name} <span className="opacity-60">{shortcut}</span>
         </span>
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item="terminal"
@@ -292,8 +308,10 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
           disabled={!panel}
           onClick={() => runToolbarItem('terminal')}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: 'terminal', place: side, label: name, disabled: !panel },
+        (size = 16) => <Icon icon={TOOLBAR_ITEM_ICON.terminal} size={size} />,
+      )}
     >
       <Icon icon={TOOLBAR_ITEM_ICON.terminal} size={16} />
     </ToolbarButtonShell>
@@ -312,6 +330,7 @@ function ActionToolbarButton({
   const name = t(`toolbar.items.${item}`)
   const shortcutToken = toolbarItemShortcut(item, overrides)
   const shortcut = shortcutToken ? formatShortcut(shortcutToken) : null
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item={item}
@@ -325,7 +344,7 @@ function ActionToolbarButton({
           <span>{name}</span>
         )
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item={item}
@@ -333,8 +352,10 @@ function ActionToolbarButton({
           aria-label={name}
           onClick={() => runToolbarItem(item)}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: item, place: side, label: name },
+        (size = 16) => <Icon icon={TOOLBAR_ITEM_ICON[item]} size={size} />,
+      )}
     >
       <Icon icon={TOOLBAR_ITEM_ICON[item]} size={16} />
     </ToolbarButtonShell>
@@ -364,6 +385,7 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
   const activityTone = activityFolded ? activityButtonTone(counts) : null
   const activitySummary = activityFolded ? activitySummaryText(ts, counts) : null
   const label = t('toolbar.more')
+  const draw = useWindowAction()
 
   return (
     <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -372,12 +394,16 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
           render={
             <DropdownMenuTrigger
               render={
-                <button
-                  type="button"
-                  data-toolbar-more=""
-                  aria-label={label}
-                  className={TITLE_BUTTON}
-                />
+                draw(
+                  <button
+                    type="button"
+                    data-toolbar-more=""
+                    aria-label={label}
+                    className={TITLE_BUTTON}
+                  />,
+                  { id: 'more', place: 'right', label, mark: actionMark(activityTone) },
+                  (size = 16) => <Icon icon={MoreHorizontalIcon} size={size} />,
+                ).button
               }
             />
           }

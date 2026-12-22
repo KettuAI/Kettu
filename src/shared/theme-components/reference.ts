@@ -141,7 +141,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 - **\`k-action="…"\`** makes an element do what the part offers under that name. On anything but a \`<button>\` Kettu adds the role and the keys. A menu's own element also has \`data-popup-open\` while it is open.
 - **\`k-fold="1"\`** hides an element while there is no room for all of it, \`1\` first.
 - **Elements** are the usual ones of text and layout, \`button\`, \`img\` with a \`src\` in the package's \`assets/\`, and SVG shapes. There is no script, no link, no form field and no address outside the package. \`style\` takes no \`url()\`.
-- **Styles** match only inside the part, and \`:scope\` is the element around it, which has \`data-mode="light"\` or \`"dark"\`. Animations keep to the part too. Use Kettu's tokens, such as \`var(--ink)\`, so one template suits light and dark, and \`var(--ui-scale)\` to follow the user's interface size.
+- **Styles** match only inside the part, and \`:scope\` is the element around it, which has \`data-mode="light"\` or \`"dark"\`. Around a row, a button or a tab it is that control itself, with its states, such as \`:scope:hover\`, \`:scope[data-popup-open]\` while its menu is open, and one attribute for every flag that holds: \`current\` is \`:scope[data-current]\`. Animations keep to the part too. Use Kettu's tokens, such as \`var(--ink)\`, so one template suits light and dark, and \`var(--ui-scale)\` to follow the user's interface size.
 - Every part also has ${Object.entries(COMMON_FIELDS)
     .map(
       ([name, field]) =>

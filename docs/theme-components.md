@@ -25,7 +25,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 - **`k-action="…"`** makes an element do what the part offers under that name. On anything but a `<button>` Kettu adds the role and the keys. A menu's own element also has `data-popup-open` while it is open.
 - **`k-fold="1"`** hides an element while there is no room for all of it, `1` first.
 - **Elements** are the usual ones of text and layout, `button`, `img` with a `src` in the package's `assets/`, and SVG shapes. There is no script, no link, no form field and no address outside the package. `style` takes no `url()`.
-- **Styles** match only inside the part, and `:scope` is the element around it, which has `data-mode="light"` or `"dark"`. Animations keep to the part too. Use Kettu's tokens, such as `var(--ink)`, so one template suits light and dark, and `var(--ui-scale)` to follow the user's interface size.
+- **Styles** match only inside the part, and `:scope` is the element around it, which has `data-mode="light"` or `"dark"`. Around a row, a button or a tab it is that control itself, with its states, such as `:scope:hover`, `:scope[data-popup-open]` while its menu is open, and one attribute for every flag that holds: `current` is `:scope[data-current]`. Animations keep to the part too. Use Kettu's tokens, such as `var(--ink)`, so one template suits light and dark, and `var(--ui-scale)` to follow the user's interface size.
 - Every part also has `lang` (language of the interface, such as `en` or `zh-CN`) and `mode` (`light` or `dark`).
 
 ### Formats
@@ -179,4 +179,174 @@ To start from:
     </span>
   </button>
 </div>
+```
+
+## Sidebar
+
+### `sidebar.pages`
+
+One row of the page list: New session, the pages, then More with the hidden ones. A press opens it, and its menu stays as it is. The activity bar has the same entries, drawn by `window.activity`, in the order `layout` gives here.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `newSession`, a page such as `overview`, or `more` |
+| `label` | text | Its name |
+| `current` | flag | Whether the page shows it |
+| `detail` | text | What its mark says, in words (may be missing) |
+| `draft` | flag | Whether a message was begun and not sent, for `newSession` |
+| `shortcut` | text | Its shortcut (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+| `end` | What Kettu puts at the row's end: a count, a mark, the shortcut or today's usage |
+
+| Layout | Values |
+| --- | --- |
+| `order`, `hide`, `hover` | `overview`, `artifacts`, `routines`, `marketplace`, `usage`, `remoteDesktop` |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" size="16" />
+<span class="name">{label}</span>
+<k-part name="end" class="end" />
+```
+
+## Window
+
+### `window.activity`
+
+One button of the activity bar: New session, the sessions, the pages, More, the account and Settings. Dragging, its tooltip and its menu stay as they are. `layout` of `sidebar.pages` arranges the pages here too.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `newSession`, `sessions`, a page such as `overview`, `more`, `account` or `settings` |
+| `label` | text | Its name |
+| `detail` | text | What its mark says, in words (may be missing) |
+| `current` | flag | Whether the page shows it |
+| `open` | flag | Whether its menu is open |
+| `count` | text | What waits for the user in it, short: `3` or `9+` (may be missing) |
+| `tone` | text | Its mark without a count: `blue`, `fox`, `green`, `danger`, `quiet` or `ring` (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon, or the picture of the account |
+
+To start from:
+
+```html
+<k-part name="icon" size="20" />
+<span class="count" k-if="count" aria-hidden="true">{count}</span>
+<i class="dot" k-if="tone && !count" data-tone="{tone}"></i>
+```
+
+### `window.actions`
+
+One icon button of the title row: the sidebar's, Back and Forward, the user's own buttons, and the page's at its right end. Its tooltip and its menu stay as they are. `order` in `layout` also brings in buttons that are hidden at first.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `sidebar`, `back`, `forward`, `more`, one of the entries of `layout`, or on the page `session`, `swarm`, `board`, `files`, `close` or `panel` |
+| `place` | text | `left` by the window corner, `right` in the sidebar, or `page` |
+| `label` | text | Its name |
+| `pressed` | flag | Whether what it switches is on |
+| `disabled` | flag | Whether it does nothing now |
+| `mark` | text | What it points at: `needs` something, has `news`, or `running` (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+
+| Layout | Values |
+| --- | --- |
+| `order`, `hide`, `hover` | `history`, `pin`, `search`, `activity`, `new-session`, `overview`, `all-history`, `terminal`, `settings` |
+
+To start from:
+
+```html
+<k-part name="icon" />
+<i class="mark" k-if="mark" data-mark="{mark}"></i>
+```
+
+### `panel.launcher`
+
+One row of the side panel's list of what it can show: the kinds of tab, the session's artifacts and the panes of plugins. The keys that pick a row stay as they are.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | Its kind, such as `terminal`, or the id of the artifact or the pane |
+| `group` | text | `kind`, `artifact` or `plugin` |
+| `label` | text | Its name |
+| `key` | text | The key that picks it (may be missing) |
+| `off` | text | Why it cannot be picked now (may be missing) |
+| `open` | text | That a tab already shows it, in words (may be missing) |
+| `live` | text | That an agent uses it now, in words (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+
+| Layout | Values |
+| --- | --- |
+| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `sideChat`, `requests`, `computer`, and what plugins and the user add |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" size="16" />
+<span class="name">{label}</span>
+<span class="why" k-if="off">{off}</span>
+<span class="live" k-if="live && !off">{live}</span>
+<span class="open" k-if="open && !off">{open}</span>
+<kbd k-if="key && !open && !off">{key}</kbd>
+```
+
+### `panel.tab`
+
+One tab of the side panel. A press selects it and the middle button closes it; dragging, renaming a terminal and its menu stay as they are.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `file` and so on |
+| `name` | text | Its name |
+| `note` | text | What tells it from another tab of the same name (may be missing) |
+| `selected` | flag | Whether it shows |
+| `preview` | flag | Whether the next file opened in passing replaces it |
+| `dim` | flag | Whether its page was put to sleep |
+| `dragging` | flag | Whether it is being dragged |
+| `control` | text | `agent` while the agent uses it, `asks` while it waits for the user (may be missing) |
+| `code` | text | Exit code of a terminal that ended (may be missing) |
+| `failed` | flag | Whether that code is a failure |
+| `needs` | text | How many sub-agents wait for the user (may be missing) |
+| `tone` | text | Its mark: `fox`, `live`, `info`, `warning`, `neutral` or `danger` (may be missing) |
+| `mark` | text | What the mark says, in words (may be missing) |
+| `canClose` | flag | Whether `close` does something now |
+| `closeLabel` | text | What `close` is called |
+
+| Action | What a press does |
+| --- | --- |
+| `close` | Closes it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon, or moving dots while an agent uses it |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" size="14" />
+<span class="name">{name}<small k-if="note"> {note}</small></span>
+<span class="code" k-if="code" data-failed="{failed}">{code}</span>
+<span class="needs" k-if="needs">{needs}</span>
+<i class="mark" k-if="tone" data-tone="{tone}" role="img" aria-label="{mark}"></i>
+<button
+  class="close"
+  k-if="canClose"
+  k-action="close"
+  title="{closeLabel}"
+  aria-label="{closeLabel}"
+>
+  <k-icon name="Cancel01" size="11" />
+</button>
 ```

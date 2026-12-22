@@ -742,6 +742,25 @@
   opacity: 0.5;
   filter: grayscale(1);
 }
+/* A tab the theme draws: its place in the row, and the field over it while it is renamed. */
+.kp-stab-place {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.kp-stab-place[data-dragging] {
+  z-index: 6;
+}
+.kp-stab-place[data-editing] {
+  border-radius: var(--tab-radius);
+  background: var(--tab-active-bg);
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--focus);
+}
+.kp-stabs[data-measuring] .kp-stab-place {
+  --stab-cap: 180px;
+  flex: none;
+}
 .kp-stab__btn {
   position: relative;
   display: flex;
