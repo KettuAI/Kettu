@@ -894,6 +894,56 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(useRemoteDesktopSessionsStore.getState().byKey[key]?.phase).toBe('live')
   })
 
+  it('drops the no-display notice only once the host has a display again (#7940)', () => {
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    const noticeCode = () =>
+      useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('host-a')]?.notice
+        ?.code
+    const changeDisplays = (count: number): void =>
+      fake.emit({
+        type: 'control',
+        message: {
+          type: 'displays.changed',
+          displays: Array.from({ length: count }, (_, index) => ({
+            id: index + 1,
+            index,
+            name: `Display ${index + 1}`,
+            width: 1920,
+            height: 1080,
+            scaleFactor: 1,
+            primary: index === 0,
+          })),
+          activeDisplayIndex: 0,
+        },
+      })
+
+    fake.emit({
+      type: 'control',
+      message: { type: 'notice', code: 'no_active_display', message: 'No active display' },
+    })
+    changeDisplays(0)
+    expect(noticeCode()).toBe('no_active_display')
+    changeDisplays(1)
+    expect(noticeCode()).toBeUndefined()
+
+    fake.emit({
+      type: 'control',
+      message: { type: 'notice', code: 'uipi_blocked', message: 'Blocked' },
+    })
+    changeDisplays(1)
+    expect(noticeCode()).toBe('uipi_blocked')
+  })
+
   it('auto-disconnects a suspended session after the 5-minute idle timeout expires', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({

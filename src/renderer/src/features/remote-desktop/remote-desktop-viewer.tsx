@@ -292,6 +292,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const cursorIncluded = session?.cursorIncluded ?? true
   const cursor = session?.cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' as const }
   const notice = session?.notice ?? null
+  const noActiveDisplay = phase === 'live' && notice?.code === 'no_active_display'
   const closedReason = session?.closedReason ?? null
   const viewerError = session?.viewerError ?? null
   const viewerId = session?.viewerId ?? null
@@ -1089,11 +1090,23 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         {(phase === 'connecting' ||
           phase === 'p2p' ||
           phase === 'reconnecting-p2p' ||
-          (phase === 'live' && !hasFirstFrame)) && (
+          (phase === 'live' && !hasFirstFrame && !noActiveDisplay)) && (
           <div className="k-rd-overlay" role="status" aria-live="polite">
             <div className="k-rd-empty">
               <LoadingDots decorative className="size-4 text-(--accent)" />
               <p>{connectingMessage}</p>
+            </div>
+          </div>
+        )}
+
+        {noActiveDisplay && (
+          <div className="k-rd-overlay" role="status">
+            <div className="k-rd-empty">
+              <span className="k-rd-empty__icon" aria-hidden>
+                <Icon icon={ComputerIcon} size={18} />
+              </span>
+              <h2>{t('viewer.noActiveDisplay.title')}</h2>
+              <p>{t('viewer.noActiveDisplay.summary')}</p>
             </div>
           </div>
         )}
