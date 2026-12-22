@@ -1,16 +1,7 @@
 // 侧边栏 Bots 分区：单机视图中独立置于项目列表上方，多机视图中置于每台电脑项目上方。
 // 每条 Bot 为与会话行一致的平铺两行结构，右键与 `...` 菜单完全对齐 ProjectMenuItems 视觉规范。
 
-import {
-  lazy,
-  memo,
-  Suspense,
-  useCallback,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -21,6 +12,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { SessionSummary } from '@shared/agent-host'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import {
@@ -113,7 +106,7 @@ import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
 
-const DeleteBotDialog = lazy(() =>
+const DeleteBotDialog = lazyPart(() =>
   import('@renderer/features/bots/delete-bot-dialog').then((m) => ({ default: m.DeleteBotDialog })),
 )
 import {
@@ -977,7 +970,7 @@ const BotRow = memo(function BotRow({
       )}
 
       {deleteOpen && (
-        <Suspense fallback={null}>
+        <PartBoundary>
           <DeleteBotDialog
             bot={bot}
             open={deleteOpen}
@@ -990,7 +983,7 @@ const BotRow = memo(function BotRow({
               }
             }}
           />
-        </Suspense>
+        </PartBoundary>
       )}
     </div>
   )

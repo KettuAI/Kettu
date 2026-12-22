@@ -1,4 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { MenuLook } from '@renderer/components/ui/menu-look'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -106,141 +108,130 @@ import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
 import { ZoomHint } from './zoom-hint'
 
-let settingsPageModule: Promise<typeof import('@renderer/features/settings/settings-page')> | null =
-  null
-function loadSettingsPage() {
-  if (!settingsPageModule) {
-    settingsPageModule = import('@renderer/features/settings/settings-page').catch((error) => {
-      settingsPageModule = null
-      throw error
-    })
-  }
-  return settingsPageModule
-}
-const SettingsPage = lazy(loadSettingsPage)
+const SettingsPage = lazyPart(() => import('@renderer/features/settings/settings-page'))
 // The picker for a folder or a program on a host reached over the channel, in place of a system
 // dialog; loaded once first asked for.
-const HostPathDialog = lazy(() => import('@renderer/web/host-path-dialog'))
+const HostPathDialog = lazyPart(() => import('@renderer/web/host-path-dialog'))
 // The first run on a fresh install, over the whole window until it is done.
-const Onboarding = lazy(() => import('@renderer/features/onboarding/onboarding'))
+const Onboarding = lazyPart(() => import('@renderer/features/onboarding/onboarding'))
 // What an install of a harness brings, shown before it runs; loaded once an Install first opens it.
-const InstallWindow = lazy(() => import('@renderer/features/settings/install-window'))
+const InstallWindow = lazyPart(() => import('@renderer/features/settings/install-window'))
 // Global modals and drag overlays stay out of the startup bundle until first triggered.
-const UpdateDialog = lazy(() =>
+const UpdateDialog = lazyPart(() =>
   import('@renderer/features/updates/update-dialog').then((m) => ({ default: m.UpdateDialog })),
 )
-const ReleaseNotesDialog = lazy(() =>
+const ReleaseNotesDialog = lazyPart(() =>
   import('@renderer/features/updates/release-notes-dialog').then((m) => ({
     default: m.ReleaseNotesDialog,
   })),
 )
-const BrowserExtensionUpdateDialog = lazy(() =>
+const BrowserExtensionUpdateDialog = lazyPart(() =>
   import('@renderer/features/updates/browser-extension-update-dialog').then((m) => ({
     default: m.BrowserExtensionUpdateDialog,
   })),
 )
-const CommandConfirmDialog = lazy(() =>
+const CommandConfirmDialog = lazyPart(() =>
   import('@renderer/features/updates/command-confirm').then((m) => ({
     default: m.CommandConfirmDialog,
   })),
 )
-const ArtifactDialogs = lazy(() =>
+const ArtifactDialogs = lazyPart(() =>
   import('@renderer/features/artifacts/artifact-dialogs').then((m) => ({
     default: m.ArtifactDialogs,
   })),
 )
-const AutoPublishNotice = lazy(() =>
+const AutoPublishNotice = lazyPart(() =>
   import('@renderer/features/artifacts/auto-publish-notice').then((m) => ({
     default: m.AutoPublishNotice,
   })),
 )
-const MediaViewer = lazy(() =>
+const MediaViewer = lazyPart(() =>
   import('@renderer/features/session/media/media-viewer').then((m) => ({ default: m.MediaViewer })),
 )
-const ShortcutsDialog = lazy(() =>
+const ShortcutsDialog = lazyPart(() =>
   import('@renderer/features/shell/shortcuts-dialog').then((m) => ({
     default: m.ShortcutsDialog,
   })),
 )
-const SearchDialog = lazy(() =>
+const SearchDialog = lazyPart(() =>
   import('@renderer/features/search/search-dialog').then((m) => ({ default: m.SearchDialog })),
 )
-const ImportSessionsDialog = lazy(() =>
+const ImportSessionsDialog = lazyPart(() =>
   import('@renderer/features/sidebar/import-sessions').then((m) => ({
     default: m.ImportSessionsDialog,
   })),
 )
-const MigrationWizardHost = lazy(() =>
+const MigrationWizardHost = lazyPart(() =>
   import('@renderer/features/migration/migration-wizard').then((m) => ({
     default: m.MigrationWizardHost,
   })),
 )
-const ImportBotDialogHost = lazy(() =>
+const ImportBotDialogHost = lazyPart(() =>
   import('@renderer/features/migration/import-bot-dialog').then((m) => ({
     default: m.ImportBotDialogHost,
   })),
 )
-const SignInTerminalDialog = lazy(() =>
+const SignInTerminalDialog = lazyPart(() =>
   import('@renderer/features/agents/sign-in-terminal-dialog').then((m) => ({
     default: m.SignInTerminalDialog,
   })),
 )
-const ArchiveConfirmDialog = lazy(() =>
+const ArchiveConfirmDialog = lazyPart(() =>
   import('@renderer/features/sidebar/archive-confirm').then((m) => ({
     default: m.ArchiveConfirmDialog,
   })),
 )
-const RestartDialog = lazy(() =>
+const RestartDialog = lazyPart(() =>
   import('@renderer/features/sidebar/restart-dialog').then((m) => ({ default: m.RestartDialog })),
 )
-const CloseAllTerminalsDialog = lazy(() =>
+const CloseAllTerminalsDialog = lazyPart(() =>
   import('@renderer/features/terminal/close-all-terminals').then((m) => ({
     default: m.CloseAllTerminalsDialog,
   })),
 )
-const RemoveWorktreeDialog = lazy(() =>
+const RemoveWorktreeDialog = lazyPart(() =>
   import('@renderer/features/worktrees/remove-worktree-dialog').then((m) => ({
     default: m.RemoveWorktreeDialog,
   })),
 )
-const WorktreeSettingsDialog = lazy(() =>
+const WorktreeSettingsDialog = lazyPart(() =>
   import('@renderer/features/worktrees/worktree-settings-dialog').then((m) => ({
     default: m.WorktreeSettingsDialog,
   })),
 )
-const TopologyOverlay = lazy(() =>
+const TopologyOverlay = lazyPart(() =>
   import('@renderer/features/topology/topology-overlay').then((m) => ({
     default: m.TopologyOverlay,
   })),
 )
-const ReportDialog = lazy(() =>
+const ReportDialog = lazyPart(() =>
   import('@renderer/features/report/report-dialog').then((m) => ({ default: m.ReportDialog })),
 )
-const SignInsDialog = lazy(() =>
+const SignInsDialog = lazyPart(() =>
   import('@renderer/features/browser/sign-ins-dialog').then((m) => ({ default: m.SignInsDialog })),
 )
-const GitDialogsHost = lazy(() =>
+const GitDialogsHost = lazyPart(() =>
   import('@renderer/features/git/git-dialogs').then((m) => ({ default: m.GitDialogsHost })),
 )
-const BoardDragOverlay = lazy(() =>
+const BoardDragOverlay = lazyPart(() =>
   import('@renderer/features/board/drag-overlay').then((m) => ({ default: m.BoardDragOverlay })),
 )
-const FileDragOverlay = lazy(() =>
+const FileDragOverlay = lazyPart(() =>
   import('@renderer/features/files/file-drag-overlay').then((m) => ({
     default: m.FileDragOverlay,
   })),
 )
-const ThemeFailureNotice = lazy(() =>
+const ThemeFailureNotice = lazyPart(() =>
   import('@renderer/features/marketplace/theme-failure-notice').then((m) => ({
     default: m.ThemeFailureNotice,
   })),
 )
-const FolderLinkDialog = lazy(() =>
+const FolderLinkDialog = lazyPart(() =>
   import('@renderer/features/files/folder-link-dialog').then((m) => ({
     default: m.FolderLinkDialog,
   })),
 )
-const PluginProjectAddDialog = lazy(() =>
+const PluginProjectAddDialog = lazyPart(() =>
   import('@renderer/features/plugin-views/project-add-dialog').then((m) => ({
     default: m.PluginProjectAddDialog,
   })),
@@ -355,12 +346,12 @@ export function App() {
       if (typeof window.requestIdleCallback === 'function') {
         idleId = window.requestIdleCallback(
           () => {
-            void loadSettingsPage().catch(() => {})
+            void SettingsPage.preload().catch(() => {})
           },
           { timeout: 5000 },
         )
       } else {
-        void loadSettingsPage().catch(() => {})
+        void SettingsPage.preload().catch(() => {})
       }
     }, 4000)
     return () => {
@@ -408,167 +399,167 @@ export function App() {
               </SplitDragProvider>
             </div>
             {settingsLoaded && (
-              <Suspense fallback={null}>
+              <PartBoundary>
                 <SettingsPage />
-              </Suspense>
+              </PartBoundary>
             )}
           </div>
         </div>
         <AnimatePresence onExitComplete={handleOnboardingExitComplete}>
           {onboarding && (
-            <Suspense key="onboarding" fallback={null}>
+            <PartBoundary key="onboarding">
               <Onboarding />
-            </Suspense>
+            </PartBoundary>
           )}
         </AnimatePresence>
         <LaunchCover onExitComplete={handleLaunchCoverExitComplete} />
         <QuitConfirm />
         {updateDialogMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <UpdateDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {releaseNotesMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ReleaseNotesDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {!isWeb && browserExtUpdateMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <BrowserExtensionUpdateDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {commandConfirmMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <CommandConfirmDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {installMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <InstallWindow />
-          </Suspense>
+          </PartBoundary>
         )}
         {!isWeb && <DebugRestartDialog />}
         {artifactDialogsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ArtifactDialogs />
-          </Suspense>
+          </PartBoundary>
         )}
         <ArtifactConsentDialog />
         {folderLinkMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <FolderLinkDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {pluginProjectAddMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <PluginProjectAddDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {cloud && autoPublishMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <AutoPublishNotice />
-          </Suspense>
+          </PartBoundary>
         )}
         {mediaViewerMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <MediaViewer />
-          </Suspense>
+          </PartBoundary>
         )}
         {shortcutsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ShortcutsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {searchMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <SearchDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {sessionImportMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ImportSessionsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {archiveConfirmMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ArchiveConfirmDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {restartMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <RestartDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {closeTerminalsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <CloseAllTerminalsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {removeWorktreeMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <RemoveWorktreeDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {worktreeSettingsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <WorktreeSettingsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {reportDialogMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ReportDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {topologyMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <TopologyOverlay />
-          </Suspense>
+          </PartBoundary>
         )}
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
         {!isWeb && signInsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <SignInsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
         <DiscoveryRequestDialog />
         {pathPicker && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <HostPathDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {gitDialogsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <GitDialogsHost />
-          </Suspense>
+          </PartBoundary>
         )}
         {migrationWizardMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <MigrationWizardHost />
-          </Suspense>
+          </PartBoundary>
         )}
         {signInTerminalMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <SignInTerminalDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {importBotMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ImportBotDialogHost />
-          </Suspense>
+          </PartBoundary>
         )}
         <LinkConfirmHost />
         <UnsavedGuardHost />
         {boardDragMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <BoardDragOverlay />
-          </Suspense>
+          </PartBoundary>
         )}
         {fileDragMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <FileDragOverlay />
-          </Suspense>
+          </PartBoundary>
         )}
         <GroupFolderDialog />
         <TransferTray />
@@ -586,9 +577,9 @@ export function App() {
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
           >
-            <Suspense fallback={null}>
+            <PartBoundary>
               <ThemeFailureNotice />
-            </Suspense>
+            </PartBoundary>
           </div>
         )}
         <Toaster />

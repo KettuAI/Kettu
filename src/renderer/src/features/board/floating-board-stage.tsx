@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -9,6 +7,8 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -38,7 +38,7 @@ import {
 
 // Shared lazy instance across NewSessionView, PendingSessionView, and SessionView so handoff
 // across creation stages never re-suspends or flashes once the board chunk is loaded.
-const FloatingBoardRail = lazy(() =>
+const FloatingBoardRail = lazyPart(() =>
   import('./board-pane').then((m) => ({ default: m.FloatingBoardRail })),
 )
 
@@ -493,13 +493,13 @@ export function FloatingBoardStage({
     >
       {children}
       {mountFloatingBoard && (
-        <Suspense fallback={null}>
+        <PartBoundary>
           <FloatingBoardRail
             sessionId={panel}
             projectPath={projectPath}
             overlay={overlayFloatingBoard}
           />
-        </Suspense>
+        </PartBoundary>
       )}
     </div>
   )

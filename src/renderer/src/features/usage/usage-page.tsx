@@ -2,9 +2,7 @@
 // quota, a sticky view-specific toolbar, and the active view below.
 
 import {
-  lazy,
   memo,
-  Suspense,
   useEffect,
   useId,
   useLayoutEffect,
@@ -35,6 +33,8 @@ import {
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { AgentId } from '@shared/thread'
 import type { UsageScope, UsageSource } from '@shared/usage'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
@@ -146,18 +146,11 @@ const NO_TOTALS: DayTotal[] = []
 const LOADING_AFTER_MS = 200
 
 // Lazy-load the custom date picker to avoid bloating initial Usage page evaluation.
-let dateRangePickerPromise: Promise<{
-  default: typeof import('@renderer/components/affect/date-range-picker').DateRangePicker
-}> | null = null
-
-function loadDateRangePicker() {
-  dateRangePickerPromise ??= import('@renderer/components/affect/date-range-picker').then((m) => ({
+const LazyDateRangePicker = lazyPart(() =>
+  import('@renderer/components/affect/date-range-picker').then((m) => ({
     default: m.DateRangePicker,
-  }))
-  return dateRangePickerPromise
-}
-
-const LazyDateRangePicker = lazy(loadDateRangePicker)
+  })),
+)
 
 function OverlayGeometryNotifier({ active }: { active: boolean }) {
   useLayoutEffect(() => {
@@ -1174,9 +1167,9 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
     <CalendarStubButton
       label={t('picker.label')}
       expanded={calendarOpen}
-      onPrefetch={() => void loadDateRangePicker()}
+      onPrefetch={() => void LazyDateRangePicker.preload().catch(() => {})}
       onOpen={() => {
-        void loadDateRangePicker()
+        void LazyDateRangePicker.preload().catch(() => {})
         setPickerActivated(true)
         setCalendarOpen(true)
       }}
@@ -1201,7 +1194,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         }))}
       />
       {mountPicker ? (
-        <Suspense fallback={calendarFallback}>
+        <PartBoundary fallback={calendarFallback}>
           <LazyDateRangePicker
             className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
             align="start"
@@ -1238,7 +1231,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
             }
           />
           <OverlayGeometryNotifier active={calendarOpen} />
-        </Suspense>
+        </PartBoundary>
       ) : (
         calendarFallback
       )}
