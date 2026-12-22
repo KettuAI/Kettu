@@ -51,7 +51,7 @@
     "importInto": "导入到",
     "importFailedTitle": "无法导入",
     "importFailed": {
-      "too_large": "超出了一个产物的上限：每个文件 20 MiB，合计 64 MiB。",
+      "too_large": "超出了一个产物的上限：每个文件 20 MiB，合计 64 MiB；CSV 文件最多 10,000 行、256 列、200,000 个非空单元格。",
       "too_many": "文件超过 256 个，超出了一个产物的上限。",
       "no_index": "文件夹里既没有 index.html（产物打开时的页面），也没有 canvas.json（画布文档）。",
       "bad_canvas": "它的 canvas.json 不是 Kettu 读得懂的画布文档，或者写到了文件夹里没有的页面文件。",
