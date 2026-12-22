@@ -63,7 +63,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -77,24 +77,16 @@ import {
 } from '@renderer/stores/unsaved-guard'
 import { useWebHostStore } from '@renderer/stores/web-host'
 
-const ROOTS_GLIDE: GlideFillOptions = {
+const attachRootsGlide = glideRef({
   // Only gaps and padding lie between the folders, so the fill waits there.
   resolve: (target) => target.closest('button') ?? undefined,
   ownsFill: (row) => row.matches('[aria-current]'),
-}
+})
 
-const ENTRIES_GLIDE: GlideFillOptions = {
+const attachEntriesGlide = glideRef({
   resolve: (target) => target.closest('[data-host-entry]'),
   ownsFill: (row) => row.matches('[data-active]'),
-}
-
-function attachRootsGlide(el: HTMLElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, ROOTS_GLIDE) : undefined
-}
-
-function attachEntriesGlide(el: HTMLDivElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, ENTRIES_GLIDE) : undefined
-}
+})
 
 function joinHostPath(dir: string, name: string, sep: '/' | '\\'): string {
   if (!dir) return name

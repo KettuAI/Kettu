@@ -39,7 +39,7 @@ import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cl
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isWeb } from '@renderer/lib/platform'
 import {
   avatarPackHostKey,

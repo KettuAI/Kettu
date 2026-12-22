@@ -1106,10 +1106,6 @@
   cursor: pointer;
 }
 
-.topo-row--pick:hover {
-  background: var(--bg-hover);
-}
-
 .topo-row--pick:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--focus);
@@ -1265,6 +1261,9 @@
 }
 
 .topo-sec {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: flex;
   flex-direction: column;
   gap: 8px;

@@ -63,7 +63,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename, shortAgo } from '@renderer/lib/format'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { glide } from '@renderer/lib/motion'
@@ -978,12 +978,12 @@ function TruncatedTooltipText({
   )
 }
 
-const WORKTREE_REPO_LIST_GLIDE: GlideFillOptions = {
+const attachWorktreeRepoListGlide = glideRef({
   resolve: (target) => target.closest('[data-slot="worktree-repo-row"]') ?? undefined,
   followFocus: true,
-}
+})
 
-const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
+const attachWorktreeRowsGlide = glideRef({
   resolve: (target) => {
     const row = target.closest(
       '[data-slot="local-branch-row"], [data-slot="worktree-base-row"], [data-slot="worktree-name-row"]',
@@ -992,29 +992,14 @@ const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
     return undefined
   },
   followFocus: true,
-}
+})
 
-const WORKTREE_ACTIONS_GLIDE: GlideFillOptions = {
+const attachWorktreeActionsGlide = glideRef({
   resolve: (target) =>
     target.closest('[data-slot="worktree-action-open"], [data-slot="worktree-action-new"]') ??
     undefined,
   followFocus: true,
-}
-
-function attachWorktreeActionsGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_ACTIONS_GLIDE)
-}
-
-function attachWorktreeRepoListGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_REPO_LIST_GLIDE)
-}
-
-function attachWorktreeRowsGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_ROWS_GLIDE)
-}
+})
 
 /** Shared multi-repository checklist used by WorktreeMenu and workflow suggestion cards. */
 export function WorktreeRepoChecklist({

@@ -57,12 +57,12 @@ import {
   type TickState,
 } from './commit-selection'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
-import { paneGlide, VIRTUAL_GAPS } from '@renderer/features/shell/pane-glide'
+import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 
 const FILE_ROW = '[data-file-entry]'
 const OWN_FILL = '[data-expanded], [aria-current], :has(:focus-visible)'
-const FILES_GLIDE = paneGlide(FILE_ROW, { own: OWN_FILL })
-const VIRTUAL_FILES_GLIDE = paneGlide(FILE_ROW, { own: OWN_FILL, gaps: VIRTUAL_GAPS })
+const FILES_GLIDE = rowGlide(FILE_ROW, OWN_FILL)
+const VIRTUAL_FILES_GLIDE = rowGlide(FILE_ROW, OWN_FILL, virtualGaps)
 
 const NO_PATHS: readonly string[] = []
 const EMPTY_OPEN: ReadonlySet<string> = new Set()

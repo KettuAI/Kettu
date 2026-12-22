@@ -76,7 +76,7 @@ import {
   type DockPopoverMode,
   type ScheduleHint,
 } from './live-dock-model'
-import { rowGlide } from './row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { TurnDots } from './turn-dots'
 
 const glideMembers = rowGlide('.ks-subitem')

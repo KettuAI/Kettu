@@ -22,7 +22,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import {
   importExternalSkillAction,
   setSkillOn,

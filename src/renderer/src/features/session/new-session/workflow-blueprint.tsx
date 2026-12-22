@@ -59,6 +59,7 @@ import {
 } from '@renderer/features/tasks/flow-layout'
 import { outcomeTitle } from '@renderer/features/tasks/model'
 import { cn } from '@renderer/lib/utils'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
@@ -82,6 +83,8 @@ import {
   useWorkflowChoice,
 } from './workflow-choice'
 import { WorkflowStepInspector } from './workflow-step-inspector'
+
+const glideSteps = rowGlide('[data-step-row]')
 
 /** 常规流程竖版蓝图指标（单排 ≤ 2 节点，宽裕舒展、完整显示 Harness · Agent · Model · Effort）。 */
 const STANDARD_METRICS: FlowMetrics = {
@@ -730,7 +733,10 @@ export function WorkflowBlueprint({
           />
         ) : (
           /* 紧凑执行核对清单 List 视图：一屏核对所有步骤的 Harness · Agent · Model · Effort · Host */
-          <div className="flex flex-col gap-0.5 rounded-b-2xl bg-surface p-2">
+          <div
+            ref={glideSteps}
+            className="relative isolate flex flex-col gap-0.5 rounded-b-2xl bg-surface p-2 [--glide-fill-bg:var(--bg-hover)]"
+          >
             {groupedRows.map((rowSteps, rowIdx) => {
               const isParallelRow = rowSteps.length > 1
               const renderRow = (step: WorkflowStep) => {
@@ -770,7 +776,8 @@ export function WorkflowBlueprint({
                       render={
                         <button
                           type="button"
-                          className="grid min-h-9 w-full grid-cols-[24px_minmax(130px,1.1fr)_minmax(160px,1.5fr)_auto] items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-left transition-colors hover:bg-hover"
+                          data-step-row=""
+                          className="grid min-h-9 w-full grid-cols-[24px_minmax(130px,1.1fr)_minmax(160px,1.5fr)_auto] items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-left"
                         />
                       }
                     >

@@ -11,6 +11,8 @@ export interface GlideFillOptions {
   rest?: () => Element | null
   /** Follow keyboard focus as well, as a menu's arrow keys move it. */
   followFocus?: boolean
+  /** Point at a row as soon as the list slides under a resting pointer, as a page's scrolling does. */
+  followEnter?: boolean
 }
 
 // A row gains or loses its own fill without moving, such as when a click makes it the current one.
@@ -217,6 +219,8 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     const { target } = event
     if (target !== container && target instanceof Node && target.contains(container)) onScroll()
   }
+  // A protected card is laid over the page from outside it and moved along as the page scrolls.
+  const page = root instanceof ShadowRoot ? root.host.ownerDocument : null
   const onFocus = (event: FocusEvent) => {
     if (!(event.target instanceof Element) || !event.target.matches(':focus-visible')) return
     const row = options.resolve(event.target)
@@ -239,6 +243,9 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   container.addEventListener('pointerleave', onLeave)
   container.addEventListener('scroll', onScroll, { passive: true, capture: true })
   root.addEventListener('scroll', onOuterScroll, { passive: true, capture: true })
+  page?.addEventListener('scroll', onScroll, { passive: true, capture: true })
+  // Scrolling moves the pointer into a list without a pointermove.
+  if (options.followEnter) container.addEventListener('pointerenter', onMove)
   // A row's menu opening on a click gives it its own fill.
   container.addEventListener('click', resync)
   container.addEventListener('contextmenu', resync)
@@ -260,6 +267,8 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     container.removeEventListener('pointerleave', onLeave)
     container.removeEventListener('scroll', onScroll, { capture: true })
     root.removeEventListener('scroll', onOuterScroll, { capture: true })
+    page?.removeEventListener('scroll', onScroll, { capture: true })
+    container.removeEventListener('pointerenter', onMove)
     container.removeEventListener('focusin', onFocus)
     container.removeEventListener('focusout', onBlur)
     container.removeEventListener('click', resync)

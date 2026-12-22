@@ -5,7 +5,10 @@ import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
 import { Switch } from '@renderer/components/ui/switch'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { isFast, isUltracode, lockedNow, useSwitchLine } from './switch-options'
+
+const glideSwitches = rowGlide('.kettu-switch-row:not([data-disabled])')
 
 /**
  * The agent's switches as rows lined up with the model rows: an icon, the name over a line of what
@@ -30,7 +33,7 @@ export function SwitchRows({
   const line = useSwitchLine(agent)
   if (options.length === 0) return null
   return (
-    <div className={cn('kettu-switch-rows', className)} data-mm-line="">
+    <div ref={glideSwitches} className={cn('kettu-switch-rows', className)} data-mm-line="">
       {options.map((o) => {
         const on = valueOf(o)
         const locked = lockedNow(o, running)
