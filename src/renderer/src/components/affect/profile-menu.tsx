@@ -29,6 +29,12 @@ export type ProfileMenuItem = {
   checked?: boolean;
   /** A hairline above this item, to group the ones after it */
   divider?: boolean;
+  /** Your own words at the end in place of a note, e.g. how much of a limit is used */
+  value?: ReactNode;
+  /** What screen readers say for the row, when its label alone misses its value */
+  ariaLabel?: string;
+  /** Draws the row as a button across the card: "primary" for the one thing to do, "soft" for a calm one */
+  button?: "primary" | "soft";
   /** A small gray line, not something to pick: a title over the items after it, or a note */
   heading?: boolean;
   /** Your own control in place of the row, e.g. a Segmented Control across the card */
@@ -48,6 +54,8 @@ export type ProfileSetup = {
 
 export type ProfileMenuProps = {
   name: string;
+  /** A small mark right after the name, e.g. the plan */
+  tag?: ReactNode;
   email: string;
   /** Replaces the default avatar */
   avatar?: ReactNode;
@@ -91,6 +99,7 @@ export function clampSubmenuTop({
 
 export function ProfileMenu({
   name,
+  tag,
   email,
   avatar,
   items = defaultItems,
@@ -180,6 +189,8 @@ export function ProfileMenu({
         return undefined;
       },
       rest: () => box.querySelector(':scope > .ui-pmc__item[aria-expanded="true"]'),
+      // A row drawn as a button keeps its own fill
+      ownsFill: (row) => row.hasAttribute("data-button"),
       followFocus: true,
     });
   }, []);
@@ -249,6 +260,8 @@ export function ProfileMenu({
             aria-expanded={opens ? sub?.id === item.id : undefined}
             data-sub={opens ? item.id : undefined}
             data-tone={item.tone}
+            data-button={item.button}
+            aria-label={item.ariaLabel}
             className="ui-pmc__item"
             onClick={(e) => (opens ? (sub?.id === item.id ? setSub(null) : openSub(item.id, e.currentTarget)) : item.onSelect?.())}
             onPointerEnter={(e) => {
@@ -272,6 +285,7 @@ export function ProfileMenu({
                 {item.note}
               </span>
             )}
+            {item.value}
             {item.shortcut && <kbd className="ui-pmc__kbd">{item.shortcut}</kbd>}
             {endSlot === "chevron" ? (
               <ChevronIcon />
@@ -293,8 +307,11 @@ export function ProfileMenu({
       </span>
       <span className="ui-pmc__who">
         {shownName && (
-          <span className="ui-pmc__name" dir="auto" title={onUser ? undefined : shownName}>
-            {shownName}
+          <span className="ui-pmc__name-line">
+            <span className="ui-pmc__name" dir="auto" title={onUser ? undefined : shownName}>
+              {shownName}
+            </span>
+            {tag}
           </span>
         )}
         <span className="ui-pmc__email" dir="auto" title={onUser ? undefined : email}>
@@ -531,7 +548,9 @@ export const css = /* css */ `
 }
 .ui-pmc__avatar > * { display: block; width: 100%; height: 100%; object-fit: cover; }
 .ui-pmc__who { display: grid; min-width: 0; }
+.ui-pmc__name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ui-pmc__name {
+  min-width: 0;
   overflow: hidden;
   font-weight: 500;
   color: var(--ui-pmc-strong);

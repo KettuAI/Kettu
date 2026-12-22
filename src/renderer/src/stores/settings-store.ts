@@ -52,6 +52,8 @@ export function mergeStructural<T>(prev: T, next: T): T {
 export interface SettingsStore {
   settings: SettingsFile
   loaded: boolean
+  /** Why another host's settings could not be read, while it has never sent them. */
+  error?: string | null
   update(patch: SettingsPatch): Promise<void>
 }
 

@@ -3,6 +3,7 @@
 // zip-bomb, and secret-scanning protection.
 // Designed for reuse by Settings › Import & Migration (#3451) and Unified Import Bot (#6809).
 
+import type { Dirent } from 'node:fs'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type JSZip from 'jszip'
@@ -24,7 +25,8 @@ import {
   type SkippedItem,
 } from '@shared/migration-contract'
 import { t } from '../i18n'
-import { isGeneratedMemoryIndex } from '../memory/entry-file'
+import { isGeneratedMemoryIndex, isMemoryIndexFile } from '../memory/entry-file'
+import { readBotPackage } from './bot-package'
 import {
   isMigrationCredentialPath,
   sanitizeMigrationPlanSecrets,
@@ -249,18 +251,23 @@ async function inspectStandardMigrationManifest(
   return { plan: sanitized, sourceLabel: label, botSource: null }
 }
 
-async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspectResult> {
+async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInspectResult> {
   const skipped: SkippedItem[] = []
   let rejected = 0
-  const roleFileText = await readSafeTextFile(folderPath, path.join(folderPath, 'ROLE.md'))
-  const soulFileText =
-    roleFileText === null
-      ? await readSafeTextFile(folderPath, path.join(folderPath, 'SOUL.md'))
-      : null
+  const listTarget = (folder: string): Promise<Dirent[]> =>
+    readdir(path.join(targetFolder, folder), { withFileTypes: true }).catch(() => [])
+  const files = await readBotPackage({
+    topFolders: async () =>
+      (await listTarget('')).filter((entry) => entry.isDirectory()).map((entry) => entry.name),
+    filesIn: async (folder) =>
+      (await listTarget(folder)).filter((entry) => !entry.isDirectory()).map((entry) => entry.name),
+    read: (folder, name) => readSafeTextFile(targetFolder, path.join(targetFolder, folder, name)),
+  })
+  const folderPath = path.join(targetFolder, files.folder)
+  const { role: roleFileText, soul: soulFileText, botJson: botJsonText } = files
   const roleText = roleFileText ?? soulFileText
   const roleSource: MigrationBotRoleSource =
     roleFileText !== null ? 'ROLE.md' : soulFileText !== null ? 'SOUL.md' : 'none'
-  const botJsonText = await readSafeTextFile(folderPath, path.join(folderPath, 'bot.json'))
 
   if (roleText === null && botJsonText === null) {
     throw new Error('Folder does not contain kettu-migration.json, ROLE.md, SOUL.md, or bot.json')
@@ -272,9 +279,11 @@ async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspec
   const handle = meta.handle ?? slugifyBotHandle(name)
   const memories: MigratedBotMemory[] = []
 
-  const rootMemory = await readSafeTextFile(folderPath, path.join(folderPath, 'MEMORY.md'))
-  if (rootMemory !== null && rootMemory.trim().length > 0) {
-    memories.push({ filename: 'MEMORY.md', content: rootMemory.slice(0, MIGRATION_MAX_TEXT_CHARS) })
+  if (files.memory !== null) {
+    memories.push({
+      filename: 'MEMORY.md',
+      content: files.memory.slice(0, MIGRATION_MAX_TEXT_CHARS),
+    })
   }
 
   const memoryDir = path.join(folderPath, 'memory')
@@ -363,14 +372,22 @@ function isSafeZipEntryName(entryName: string): boolean {
   return !segments.some((seg) => seg === '..')
 }
 
+/** The parts of an archive path, whichever separator wrote it and without `.` parts. */
+function zipPathParts(entryName: string): string[] {
+  return entryName.split(/[\\/]/).filter((part) => part !== '' && part !== '.')
+}
+
 async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectResult> {
-  const { entries, read } = await openZip(zipPath)
+  const { entries, folders, read } = await openZip(zipPath)
   const archiveSizeBytes = (await stat(zipPath)).size
 
   let rejected = 0
   let workspaceFileCount = 0
   let workspaceMarkdownCount = 0
   const textEntries = new Map<string, string>()
+  const topFolders = folders.flatMap((name) => zipPathParts(name).slice(0, 1))
+  /** The files at the archive's root and one folder down, by folder and then name. */
+  const packageFiles = new Map<string, Map<string, JSZip.JSZipObject>>()
   const skipped: SkippedItem[] = []
 
   for (const entry of entries) {
@@ -398,6 +415,8 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
       })
       continue
     }
+    const parts = zipPathParts(cleanName)
+    if (parts.length > 1) topFolders.push(parts[0]!)
     if (isMigrationCredentialPath(cleanName)) {
       skipped.push({
         source: 'orca',
@@ -422,19 +441,16 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
       }
       continue
     }
+    if (parts.length === 1 || parts.length === 2) {
+      const folder = parts.length === 2 ? parts[0]! : ''
+      const inFolder = packageFiles.get(folder) ?? new Map<string, JSZip.JSZipObject>()
+      packageFiles.set(folder, inFolder.set(parts.at(-1)!, entry))
+    }
     const lower = cleanName.toLowerCase()
     const interesting =
       lower === 'kettu-migration.json' ||
       lower.endsWith('/kettu-migration.json') ||
-      lower === 'bot.json' ||
-      lower.endsWith('/bot.json') ||
-      lower === 'role.md' ||
-      lower.endsWith('/role.md') ||
-      lower === 'soul.md' ||
-      lower.endsWith('/soul.md') ||
-      lower === 'memory.md' ||
-      lower.endsWith('/memory.md') ||
-      ((lower.includes('memory/') || lower.startsWith('memory/')) && lower.endsWith('.md'))
+      (lower.includes('memory/') && lower.endsWith('.md'))
     if (!interesting) continue
 
     textEntries.set(cleanName, (await read(entry)).toString('utf8'))
@@ -462,18 +478,15 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
 
   // Case 2: Kettu Bot export `.zip` (`bot.json`, `ROLE.md`/`SOUL.md`, `memory/*.md`, `space/*`).
-  const findFirst = (suffix: string): string | null => {
-    const lowerSuffix = suffix.toLowerCase()
-    for (const [name, content] of textEntries) {
-      const lower = name.toLowerCase()
-      if (lower === lowerSuffix || lower.endsWith(`/${lowerSuffix}`)) return content
-    }
-    return null
-  }
-
-  const botJsonText = findFirst('bot.json')
-  const roleFileText = findFirst('ROLE.md')
-  const soulFileText = roleFileText === null ? findFirst('SOUL.md') : null
+  const files = await readBotPackage({
+    topFolders: async () => topFolders,
+    filesIn: async (folder) => [...(packageFiles.get(folder)?.keys() ?? [])],
+    read: async (folder, name) => {
+      const entry = packageFiles.get(folder)?.get(name)
+      return entry ? (await read(entry)).toString('utf8') : null
+    },
+  })
+  const { role: roleFileText, soul: soulFileText, botJson: botJsonText } = files
   const roleText = roleFileText ?? soulFileText
   const roleSource: MigrationBotRoleSource =
     roleFileText !== null ? 'ROLE.md' : soulFileText !== null ? 'SOUL.md' : 'none'
@@ -487,25 +500,30 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   const handle = meta.handle ?? slugifyBotHandle(name)
 
   const memories: MigratedBotMemory[] = []
-  let rootMemory: string | null = null
+  if (files.memory !== null) {
+    memories.push({
+      filename: 'MEMORY.md',
+      content: files.memory.slice(0, MIGRATION_MAX_TEXT_CHARS),
+    })
+  }
+  const memoryFolder = path.posix.join(files.folder, 'memory').toLowerCase()
   for (const [entryName, content] of textEntries) {
     const lower = entryName.toLowerCase()
     const base = path.posix.basename(entryName)
-    if ((lower.startsWith('memory/') || lower.includes('/memory/')) && lower.endsWith('.md')) {
-      if (content.trim().length > 0 && !isGeneratedMemoryIndex(base, content)) {
-        memories.push({
-          filename: `memory/${base}`,
-          content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
-        })
-      }
-    } else if (base.toLowerCase() === 'memory.md') {
-      rootMemory ??= content
+    if (!(lower.startsWith('memory/') || lower.includes('/memory/')) || !lower.endsWith('.md')) {
+      continue
     }
-  }
-  if (rootMemory && rootMemory.trim().length > 0) {
-    memories.unshift({
-      filename: 'MEMORY.md',
-      content: rootMemory.slice(0, MIGRATION_MAX_TEXT_CHARS),
+    if (content.trim().length === 0 || isGeneratedMemoryIndex(base, content)) continue
+    // Another folder's MEMORY.md is not this Bot's.
+    if (
+      isMemoryIndexFile(base) &&
+      zipPathParts(entryName).slice(0, -1).join('/').toLowerCase() !== memoryFolder
+    ) {
+      continue
+    }
+    memories.push({
+      filename: `memory/${base}`,
+      content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
     })
   }
 

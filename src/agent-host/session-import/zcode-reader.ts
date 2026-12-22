@@ -4,7 +4,8 @@
 // merging and deduplicating cleanly without requiring ZCode protocol `listSessions`.
 
 import path from 'node:path'
-import type { SQLOutputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { writeLog } from '@shared/log/process-log'
 import type { Platform } from '@shared/platform'
 import type { PreviewTurn } from '@shared/session-import'
 import { normalizeLocalPath } from '../paths'
@@ -224,12 +225,46 @@ interface ZCodeSqliteMessagesSpec {
   roleCol: string | null
   contentCol: string | null
   timeCol: string | null
-  /** Columns that put a session's messages in conversation order. */
-  orderCols: string[]
+  /** SQL terms that put a session's messages in conversation order. */
+  orderTerms: string[]
+  idCol: string | null
+}
+
+/** Where ZCode 4.x keeps a message's text: one row per block, `message.data` has only metadata. */
+interface ZCodePartsSpec {
+  table: string
+  messageCol: string
+  dataCol: string
+  orderTerms: string[]
+}
+
+/** Rows written before the sequence column existed have none and come last, as in ZCode itself. */
+function sequenceTerms(col: string | null): string[] {
+  return col ? [`(${col} IS NULL)`, col] : []
+}
+
+function probePartTable(db: DatabaseSync, tables: ReadonlySet<string>): ZCodePartsSpec | null {
+  if (!tables.has('part')) return null
+  const cols = sqliteTableColumns(db, 'part')
+  const messageCol = pickColumn(cols, ['message_id', 'messageId'])
+  const dataCol = pickColumn(cols, ['data'])
+  if (!messageCol || !dataCol) return null
+  return {
+    table: 'part',
+    messageCol,
+    dataCol,
+    orderTerms: [
+      ...sequenceTerms(pickColumn(cols, ['sequence', 'seq'])),
+      ...[
+        pickColumn(cols, ['time_created', 'created_at']),
+        pickColumn(cols, ['id']) ?? 'rowid',
+      ].filter((col) => col !== null),
+    ],
+  }
 }
 
 function probeMessageTable(
-  db: Parameters<Parameters<typeof withReadOnlySqlite>[1]>[0],
+  db: DatabaseSync,
   tables: ReadonlySet<string>,
 ): ZCodeSqliteMessagesSpec | null {
   for (const name of MESSAGE_TABLE_CANDIDATES) {
@@ -240,7 +275,7 @@ function probeMessageTable(
     const contentCol = pickColumn(cols, ['content', 'text', 'data', 'body', 'message', 'payload'])
     if (!contentCol) continue
     const timeCol = pickColumn(cols, ['time_created', 'created_at', 'createdAt', 'timestamp'])
-    const seqCol = pickColumn(cols, ['seq'])
+    const idCol = pickColumn(cols, ['id'])
     return {
       table: name,
       sessionCol,
@@ -248,60 +283,110 @@ function probeMessageTable(
       contentCol,
       timeCol,
       // An id need not grow with time, so it only settles messages of the same time.
-      orderCols: seqCol
-        ? [seqCol]
-        : [timeCol, pickColumn(cols, ['id']) ?? 'rowid'].filter((col) => col !== null),
+      orderTerms: [
+        ...sequenceTerms(pickColumn(cols, ['sequence', 'seq'])),
+        ...[timeCol, idCol ?? 'rowid'].filter((col) => col !== null),
+      ],
+      idCol,
     }
   }
   return null
 }
 
-function extractMessageTextFromSql(raw: SQLOutputValue | undefined): string {
-  const s = sqlText(raw)
-  if (!s) return ''
-  if (s.startsWith('{') || s.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(s) as unknown
-      if (isRecord(parsed)) {
-        const direct =
-          nonEmptyString(parsed.text) ??
-          nonEmptyString(parsed.content) ??
-          extractBlockText(parsed.content ?? parsed.parts ?? parsed.message)
-        if (direct) return direct
-      } else if (Array.isArray(parsed)) {
-        const joined = extractBlockText(parsed)
-        if (joined) return joined
-      }
-    } catch {
-      // Plain text starting with `{` or `[`.
-    }
+function parseJson(text: string | null): unknown {
+  if (!text) return undefined
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return undefined
   }
-  return s
 }
 
-function normalizeRole(
-  raw: SQLOutputValue | undefined,
-  contentRaw: SQLOutputValue | undefined,
-): 'user' | 'assistant' | null {
-  const roleStr = sqlText(raw)?.toLowerCase()
-  if (roleStr === 'user' || roleStr === 'human') return 'user'
-  if (roleStr === 'assistant' || roleStr === 'model' || roleStr === 'ai') return 'assistant'
-  const contentStr = sqlText(contentRaw)
-  if (contentStr && contentStr.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(contentStr) as unknown
-      if (isRecord(parsed)) {
-        const nestedRole = nonEmptyString(parsed.role)?.toLowerCase()
-        if (nestedRole === 'user' || nestedRole === 'human') return 'user'
-        if (nestedRole === 'assistant' || nestedRole === 'model' || nestedRole === 'ai') {
-          return 'assistant'
-        }
+/** The text a message's own column holds, or null when it holds none; never the JSON around it. */
+function messageColumnText(
+  raw: string | null,
+  parsed: unknown,
+  contentCol: string | null,
+): string | null {
+  if (isRecord(parsed)) {
+    return (
+      nonEmptyString(parsed.text) ??
+      nonEmptyString(parsed.content) ??
+      nonEmptyString(extractBlockText(parsed.content ?? parsed.parts ?? parsed.message))
+    )
+  }
+  if (Array.isArray(parsed)) return nonEmptyString(extractBlockText(parsed))
+  // A `data` or `payload` column is JSON, so what does not parse there is a damaged record.
+  if (raw && /^[{[]/.test(raw) && /^(?:data|payload)$/i.test(contentCol ?? '')) return null
+  return raw
+}
+
+function normalizeRole(raw: string | null): 'user' | 'assistant' | null {
+  const role = raw?.toLowerCase()
+  if (role === 'user' || role === 'human') return 'user'
+  if (role === 'assistant' || role === 'model' || role === 'ai') return 'assistant'
+  return null
+}
+
+/** Whether ZCode keeps the message out of its own transcript: reminders, notices and summaries. */
+function isHiddenMessage(info: Record<string, unknown>): boolean {
+  const semantics = isRecord(info.semantics) ? info.semantics : {}
+  return (
+    info.synthetic === true ||
+    info.visibility === 'model-only' ||
+    semantics.transcriptVisibility === 'hidden' ||
+    semantics.uiVisibility === 'hidden' ||
+    semantics.kind === 'compact_summary' ||
+    Boolean(info.summary)
+  )
+}
+
+interface PartsText {
+  text: string | null
+  /** False for a message without any part, as older versions wrote them. */
+  hasParts: boolean
+  damaged: boolean
+}
+
+/** Reads one message's text blocks at a time; tool output and reasoning stay in the database. */
+function partsTextReader(
+  db: DatabaseSync,
+  spec: ZCodePartsSpec,
+): (messageId: SQLOutputValue) => PartsText {
+  const { table, messageCol, dataCol } = spec
+  const texts = db.prepare(
+    `SELECT ${dataCol} AS data FROM ${table}
+     WHERE ${messageCol} = ?
+       AND CASE WHEN json_valid(${dataCol})
+             THEN json_extract(${dataCol}, '$.type') = 'text' ELSE 1 END
+     ORDER BY ${spec.orderTerms.join(', ')}`,
+  )
+  const any = db.prepare(`SELECT 1 FROM ${table} WHERE ${messageCol} = ? LIMIT 1`)
+  return (messageId) => {
+    const blocks: { text: string; index: unknown }[] = []
+    let damaged = false
+    for (const row of texts.iterate(messageId) as Iterable<SqlRow>) {
+      const part = parseJson(sqlText(row.data))
+      if (!isRecord(part)) {
+        damaged = true
+        continue
       }
-    } catch {
-      // ignore
+      const metadata = isRecord(part.metadata) ? part.metadata : {}
+      if (part.synthetic === true || part.ignored === true) continue
+      if (metadata.visibility === 'model-only') continue
+      const text = nonEmptyString(part.text)
+      if (text) blocks.push({ text, index: part.blockIndex })
+    }
+    // Replies are stored as their blocks end; `blockIndex`, when all have it, is the order shown.
+    if (blocks.every((block) => Number.isInteger(block.index))) {
+      blocks.sort((a, b) => (a.index as number) - (b.index as number))
+    }
+    return {
+      text: blocks.length > 0 ? blocks.map((block) => block.text).join('\n\n') : null,
+      hasParts: blocks.length > 0 || damaged || any.get(messageId) !== undefined,
+      damaged,
     }
   }
-  return null
 }
 
 /** Reads `~/.zcode/cli/db/db.sqlite` strictly read-only with schema probing and lock tolerance. */
@@ -586,28 +671,51 @@ async function readZCodeLocalTurns(
       const tables = sqliteTables(db)
       const spec = probeMessageTable(db, tables)
       if (!spec) return none
+      const partSpec = spec.idCol ? probePartTable(db, tables) : null
+      const readParts = partSpec ? partsTextReader(db, partSpec) : null
       const placeholders = uniqueIds.map(() => '?').join(', ')
       const rows = (order: 'ASC' | 'DESC') =>
         db
           .prepare(
             `SELECT
+               ${spec.idCol ?? 'NULL'} AS id,
                ${spec.roleCol ?? 'NULL'} AS role,
                ${spec.contentCol ?? 'NULL'} AS content,
                ${spec.timeCol ?? 'NULL'} AS created_at
              FROM ${spec.table}
              WHERE ${spec.sessionCol} IN (${placeholders})
-             ORDER BY ${spec.orderCols.map((col) => `${col} ${order}`).join(', ')}`,
+             ORDER BY ${spec.orderTerms.map((term) => `${term} ${order}`).join(', ')}`,
           )
           .iterate(...uniqueIds)
+      let unreadable = 0
       const toTurn = (row: SqlRow): DiskReplicaTurn | null => {
-        const role = normalizeRole(row.role, row.content)
-        const text = extractMessageTextFromSql(row.content).trim()
-        if (!role || !text) return null
+        const raw = sqlText(row.content)
+        const parsed = raw && /^[{[]/.test(raw) ? parseJson(raw) : undefined
+        const info = isRecord(parsed) ? parsed : {}
+        if (isHiddenMessage(info)) return null
+        const roleText = sqlText(row.role)
+        const role = normalizeRole(roleText) ?? normalizeRole(nonEmptyString(info.role))
+        if (!role) {
+          if (!roleText && !nonEmptyString(info.role)) unreadable += 1
+          return null
+        }
+        const parts = readParts && row.id != null ? readParts(row.id) : null
+        const text = parts?.hasParts ? parts.text : messageColumnText(raw, parsed, spec.contentCol)
+        if (!text) {
+          // A message of only tool calls or reasoning has no text to miss.
+          if (!parts?.hasParts || parts.damaged) unreadable += 1
+          return null
+        }
         const at = parseTimestampMs(row.created_at) ?? undefined
-        return { role, text, ...(at !== undefined ? { at } : {}) }
+        return { role, text: text.trim(), ...(at !== undefined ? { at } : {}) }
       }
 
       const turns = takeNewestTurns(rows('DESC'), toTurn)
+      if (unreadable > 0) {
+        writeLog('info', 'session-import', 'Skipped ZCode messages without readable text', {
+          count: unreadable,
+        })
+      }
       const firstPrompt = turns[0]?.olderOmitted ? firstPromptText(rows('ASC'), toTurn) : null
       return { turns, firstPrompt }
     },

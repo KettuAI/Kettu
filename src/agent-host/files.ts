@@ -49,7 +49,7 @@ import { HostError, invalidParams, notFound } from './errors'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
-import { isAbsolutePath, pathKey } from './paths'
+import { canonicalizePath, isAbsolutePath, pathKey } from './paths'
 
 export interface FilesLimits {
   list: number
@@ -1608,6 +1608,38 @@ export class FilesService {
   }
 
   /**
+   * Where the link at `relativePath`, or the first link above it that leaves the project, leads. It
+   * goes no further than that link, so nothing beyond it can be asked about, and reads nothing there.
+   */
+  async linkTarget(
+    root: string,
+    relativePath: string,
+  ): Promise<
+    | { kind: 'outside'; path: string; target: string }
+    | { kind: 'inside' | 'file' | 'missing' | 'loop' }
+  > {
+    const relative = this.editable(relativePath)
+    const top = await this.realRoot(root)
+    const segments = relative.split('/')
+    let real = top
+    for (const [i, segment] of segments.entries()) {
+      try {
+        real = await canonicalizePath(this.paths.join(real, segment), this.deps.platform, (value) =>
+          realpath(value),
+        )
+        if (this.within(top, real)) continue
+        if (!(await stat(real)).isDirectory()) return { kind: 'file' }
+      } catch (error) {
+        if (isGone(error)) return { kind: 'missing' }
+        if ((error as NodeJS.ErrnoException).code === 'ELOOP') return { kind: 'loop' }
+        throw this.fsError(error, relative)
+      }
+      return { kind: 'outside', path: segments.slice(0, i + 1).join('/'), target: real }
+    }
+    return { kind: 'inside' }
+  }
+
+  /**
    * A file or folder of the project for an `@` mention, checked as `read` checks a path: its path
    * under `root`, as the project names it, and what it is.
    */
@@ -2929,7 +2961,9 @@ export class FilesService {
     const rootKey = pathKey(root, this.deps.platform)
     const prefix = rootKey.endsWith(this.paths.sep) ? rootKey : rootKey + this.paths.sep
     if (!pathKey(real, this.deps.platform).startsWith(prefix)) {
-      throw invalidParams(t('files.outsideProject', { path: relative }))
+      throw invalidParams(t('files.outsideProject', { path: relative }), {
+        reason: 'outside_project',
+      })
     }
     return real
   }

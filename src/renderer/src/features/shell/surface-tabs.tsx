@@ -102,6 +102,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -1295,6 +1296,7 @@ function SurfaceTab({
 }) {
   const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell'])
   const [editing, setEditing] = useState(false)
+  const [caretAt, setCaretAt] = useState<CaretPoint | null>(null)
   const button = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef(false)
   const renameAfterMenu = useRef(false)
@@ -1321,6 +1323,10 @@ function SurfaceTab({
     button.current?.focus()
   }, [editing])
 
+  const startRename = (at: CaretPoint | null) => {
+    setCaretAt(at)
+    setEditing(true)
+  }
   const finishRename = (value: string | null, restoreFocus: boolean) => {
     if (value !== null && terminal) void renameTerminal(terminal.id, value)
     refocus.current = restoreFocus
@@ -1348,7 +1354,7 @@ function SurfaceTab({
       onOpenChangeComplete={(open) => {
         if (open || !renameAfterMenu.current) return
         renameAfterMenu.current = false
-        setEditing(true)
+        startRename(null)
       }}
     >
       <ContextMenuTrigger
@@ -1371,9 +1377,10 @@ function SurfaceTab({
           aria-selected={item.selected}
           title={item.title}
           onClick={onSelect}
-          onDoubleClick={() =>
-            terminal ? !readOnly && setEditing(true) : keepDoc(panel, item.key)
-          }
+          onDoubleClick={(event) => {
+            if (!terminal) keepDoc(panel, item.key)
+            else if (!readOnly) startRename(pressPoint(event))
+          }}
           onAuxClick={(event) => event.button === 1 && onClose()}
           className="kp-stab__btn"
           style={editing ? { visibility: 'hidden' } : undefined}
@@ -1407,6 +1414,7 @@ function SurfaceTab({
         </button>
         {editing ? (
           <TabNameInput
+            caretAt={caretAt}
             initial={item.name}
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
@@ -1541,16 +1549,20 @@ function SurfaceTab({
 
 /** A terminal tab's label as a text field over the tab. Enter or a blur accepts; Esc cancels. */
 function TabNameInput({
+  caretAt,
   initial,
   label,
   onFinish,
 }: {
+  caretAt: CaretPoint | null
   initial: string
   label: string
   onFinish: (value: string | null, restoreFocus: boolean) => void
 }) {
   // Enter unmounts the input, which blurs it in some engines; only the first outcome counts.
   const finished = useRef(false)
+  const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true
@@ -1559,12 +1571,12 @@ function TabNameInput({
   return (
     <div className="kp-stab__rename">
       <input
+        ref={field}
         autoFocus
         aria-label={label}
         defaultValue={initial}
         autoComplete="off"
         spellCheck={false}
-        onFocus={(e) => e.currentTarget.select()}
         onBlur={(e) => finish(e.currentTarget.value, false)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return

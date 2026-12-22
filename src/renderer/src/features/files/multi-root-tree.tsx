@@ -46,6 +46,7 @@ import {
   type FolderRead,
   type ProjectFiles,
 } from '@renderer/stores/files'
+import { explainFolderLink } from '@renderer/stores/folder-link'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import {
@@ -180,10 +181,16 @@ function applyReads(index: RootTreeIndex, reads: Record<string, FolderRead>): Ma
   return folders
 }
 
-async function readLazyFolder(rootPath: string, folder: string): Promise<void> {
+async function readLazyFolder(
+  rootPath: string,
+  folder: string,
+  /** Explains a link out of the project, for a folder the user just opened. */
+  explain?: () => Promise<boolean>,
+): Promise<void> {
   const read = await readProjectFolder(rootPath, folder)
   const name = nameOf(folder)
   if (read.status === 'failed') {
+    if (read.outside && (await explain?.())) return
     toast(i18n.t('files:tree.readFailed', { name, message: read.error }))
   } else if (read.status === 'read' && read.truncated) {
     const count = folderEntryCount(read)
@@ -341,6 +348,8 @@ export function MultiRootFileTree({
     })
   }, [columnKey, expanded, revealed, treeRevealSeq, selected])
 
+  // The folder the user opened last, not yet read; those opened again on their own explain nothing.
+  const clicked = useRef<string | null>(null)
   // Load files on demand when a root is expanded, and read ignored folders as they open.
   const pendingReads = useMemo(() => {
     const list: { rootPath: string; folder: string }[] = []
@@ -384,9 +393,15 @@ export function MultiRootFileTree({
   useEffect(() => {
     if (!pendingKey) return
     for (const [rootPath, folder] of JSON.parse(pendingKey) as [string, string][]) {
-      void readLazyFolder(rootPath, folder)
+      const opened = clicked.current === entryKey(rootPath, folder)
+      if (opened) clicked.current = null
+      void readLazyFolder(
+        rootPath,
+        folder,
+        opened ? () => explainFolderLink(projectPath, rootPath, folder) : undefined,
+      )
     }
-  }, [pendingKey])
+  }, [projectPath, pendingKey])
 
   const rows = useMemo<MultiRow[]>(() => {
     const out: MultiRow[] = []
@@ -488,7 +503,11 @@ export function MultiRootFileTree({
     setRevealTarget((prev) => (prev.kind === 'folder' ? { kind: null, seq: prev.seq } : prev))
     const key = entryKey(root.path, folder)
     const reads = folderReads[root.path] ?? NO_READS
-    if (open && reads[folder]?.status === 'failed') void readLazyFolder(root.path, folder)
+    if (open && reads[folder]?.status === 'failed') {
+      void readLazyFolder(root.path, folder, () =>
+        explainFolderLink(projectPath, root.path, folder),
+      )
+    } else if (open && reads[folder] === undefined) clicked.current = key
     setExpanded((current) => {
       const next = new Set(current)
       if (open) next.add(key)
@@ -650,7 +669,9 @@ export function MultiRootFileTree({
                   onSelect={() => {
                     hover.clear()
                     setSelected(null)
-                    setExternalNoticeOpen(true)
+                    void explainFolderLink(projectPath, row.root.path, row.path).then(
+                      (explained) => !explained && setExternalNoticeOpen(true),
+                    )
                   }}
                 />
               )

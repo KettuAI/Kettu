@@ -32,7 +32,9 @@ import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/o
 import { Glyph } from '@renderer/features/shell/glyph'
 import { longAgo, shortDuration } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { ghInvalidTokenOf, useGitStore } from '@renderer/stores/git'
 import { CopyButton } from '../copy-button'
 import { handOffText } from '../hand-off'
 import { readyToMerge, waitingVariant } from '../next-step'
@@ -64,6 +66,7 @@ export function PullRequestPage({
 }) {
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
+  const invalidToken = useGitStore((s) => ghInvalidTokenOf(s, hostOfPath(status.projectPath)))
   const remoteHost = remoteHostOf(status.remote)
   if (!remoteHost) {
     return (
@@ -150,6 +153,15 @@ export function PullRequestPage({
     )
   }
   if (gh === 'signed-out') {
+    if (invalidToken) {
+      return (
+        <div className={PAGE_PAD}>
+          <Note icon={Alert02Icon} tone="warn">
+            {t('prPart.invalidToken', { variable: invalidToken })}
+          </Note>
+        </div>
+      )
+    }
     return (
       <div className={PAGE_PAD}>
         <Note

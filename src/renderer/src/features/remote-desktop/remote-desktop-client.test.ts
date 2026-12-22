@@ -1045,6 +1045,113 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(noticeCode()).toBe('uipi_blocked')
   })
 
+  it('keeps the display-asleep notice until a picture from after it is drawn (#9249)', async () => {
+    const decodes: Deferred<ImageBitmap>[] = []
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => {
+        const deferred = createDeferred<ImageBitmap>()
+        decodes.push(deferred)
+        return deferred.promise
+      }),
+    )
+    const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const fake = createFakeBinaryHandle()
+        opens.push(fake)
+        return fake.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    const start = fakeNow
+    const noticeCode = () =>
+      useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('host-a')]?.notice
+        ?.code
+    const notify = (code: 'display_asleep' | 'no_active_display'): void =>
+      opens.at(-1)!.emit({ type: 'control', message: { type: 'notice', code, message: code } })
+    let seq = 0
+    /** Delivers a picture now, captured `capturedMs` after the start on the host's own clock. */
+    const deliver = (capturedMs: number): void =>
+      opens.at(-1)!.emit({
+        type: 'video',
+        packet: {
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded: true,
+          hardwareEncoded: false,
+          seq: ++seq,
+          timestampUs: 50_000_000 + capturedMs * 1000,
+          width: 1280,
+          height: 720,
+          payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+        },
+      })
+    const draw = async (): Promise<void> => {
+      decodes
+        .shift()!
+        .resolve({ width: 1280, height: 720, close: vi.fn() } as unknown as ImageBitmap)
+      await flushMicrotasks()
+    }
+
+    attachRemoteDesktopViewer('host-a', 'Mac', noopCanvasSink)
+    opens[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    deliver(0)
+    await draw()
+
+    // One picture is still decoding when the notice comes, and an older one arrives after it.
+    fakeNow = start + 100
+    deliver(100)
+    fakeNow = start + 500
+    notify('display_asleep')
+    await draw()
+    expect(noticeCode()).toBe('display_asleep')
+    deliver(200)
+    await draw()
+    expect(noticeCode()).toBe('display_asleep')
+
+    // A repeated notice counts from its own time; the picture of the woken display ends it.
+    fakeNow = start + 5_000
+    notify('display_asleep')
+    deliver(4_900)
+    await draw()
+    expect(noticeCode()).toBe('display_asleep')
+    fakeNow = start + 6_000
+    deliver(6_000)
+    expect(noticeCode()).toBe('display_asleep')
+    await draw()
+    expect(noticeCode()).toBeUndefined()
+
+    // The later of the two display notices holds, each with its own way to end.
+    notify('display_asleep')
+    notify('no_active_display')
+    fakeNow = start + 7_000
+    deliver(7_000)
+    await draw()
+    expect(noticeCode()).toBe('no_active_display')
+    notify('display_asleep')
+    fakeNow = start + 8_000
+    deliver(8_000)
+    await draw()
+    expect(noticeCode()).toBeUndefined()
+
+    // Capture that starts its clock anew, as for another display, still ends it.
+    notify('display_asleep')
+    fakeNow = start + 9_000
+    deliver(-40_000)
+    await draw()
+    expect(noticeCode()).toBeUndefined()
+
+    // A new connection starts without the notice.
+    notify('display_asleep')
+    reconnectRemoteDesktopSession('host-a', 'Mac')
+    expect(noticeCode()).toBeUndefined()
+  })
+
   it('auto-disconnects a suspended session after the 5-minute idle timeout expires', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({

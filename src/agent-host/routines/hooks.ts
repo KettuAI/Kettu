@@ -28,6 +28,8 @@ export interface RoutineSessionHooks {
   turnEnded(sessionId: string, result: RunTurnResult): void
   /** The session left the index: its run keeps the record without it. */
   sessionGone(sessionId: string): void
+  /** The routine's current name; null once it is deleted. */
+  routineName?(routineId: string): string | null
 }
 
 /** The hooks are set once the routines manager exists, after the sessions manager. */
@@ -42,6 +44,8 @@ export interface RoutineSessionStart {
   /** Optional explicit model provider override (or null for official). */
   provider?: SessionProviderView | null
   prompt: string
+  /** The session's title; absent leaves it to the prompt and the agent. */
+  title?: string
   routine: RoutineRef
   /** What the run may do without asking. */
   scope: PermissionScope

@@ -346,6 +346,29 @@ export const TaskRow = memo(function TaskRow({
     </RowBody>
   )
 
+  // The second line of an activity row.
+  const contextLine = context ? (
+    <span
+      className="kettu-activity-row__context truncate pl-6 text-[11.5px] leading-4 text-(--faint)"
+      title={context}
+    >
+      {context}
+    </span>
+  ) : null
+
+  const renameLine = rename.renaming ? (
+    <>
+      {caret}
+      {mark}
+      <TaskTitleField
+        task={task}
+        caretAt={rename.caretAt}
+        onDone={rename.finish}
+        className="min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
+      />
+    </>
+  ) : null
+
   const button = (
     <button
       ref={reorderGroup ? drag.ref : undefined}
@@ -401,12 +424,7 @@ export const TaskRow = memo(function TaskRow({
             {caret}
             {rowBody}
           </span>
-          <span
-            className="kettu-activity-row__context truncate pl-6 text-[11.5px] leading-4 text-(--faint)"
-            title={context}
-          >
-            {context}
-          </span>
+          {contextLine}
         </span>
       ) : (
         <>
@@ -477,16 +495,20 @@ export const TaskRow = memo(function TaskRow({
         {rename.renaming ? (
           <>
             <div
-              className="ui-as-chat-row__rename flex items-center gap-2"
-              style={{ paddingLeft: base - 1 }}
+              className={cn(
+                'ui-as-chat-row__rename flex',
+                context ? 'kettu-activity-row__rename' : 'items-center gap-2',
+              )}
+              style={{ paddingLeft: base }}
             >
-              {caret}
-              {mark}
-              <TaskTitleField
-                task={task}
-                onDone={rename.finish}
-                className="h-full min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
-              />
+              {context ? (
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex min-h-[1lh] min-w-0 items-center gap-2">{renameLine}</span>
+                  {contextLine}
+                </span>
+              ) : (
+                renameLine
+              )}
             </div>
             {ownHints && <RenameHints />}
           </>

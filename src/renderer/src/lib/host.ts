@@ -12,6 +12,7 @@ import {
   type ExecuteCrossHostDelegationInput,
 } from '@shared/cross-host-delegation'
 import type { Platform } from '@shared/platform'
+import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { portErrorCode } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 import type {
@@ -831,7 +832,8 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
           break
         case 'session.update':
           if (patch.changes && typeof patch.changes === 'object') {
-            const changes = patch.changes as { bot?: unknown }
+            const changes = patch.changes as { bot?: unknown; title?: unknown }
+            dropBotRoutineTitle(changes)
             if (changes.bot) qualifySessionBot(hostId, changes, null, sid)
           }
           qualify(hostId, patch.changes, 0, sessionBotHomeHosts.get(sid))
@@ -1278,6 +1280,14 @@ function qualifyRepositorySummaries(hostId: string, value: unknown): void {
   }
 }
 
+/**
+ * A host of an earlier version titles a Bot's Routine run with a block meant for the agent. Without
+ * a title, the run shows its Routine's name.
+ */
+function dropBotRoutineTitle(record: { title?: unknown }): void {
+  if (typeof record.title === 'string' && isBotRoutineTitle(record.title)) record.title = null
+}
+
 function qualifySession(hostId: string, value: unknown): void {
   const record = value as {
     id?: unknown
@@ -1285,12 +1295,14 @@ function qualifySession(hostId: string, value: unknown): void {
     projectPath?: unknown
     projectOwner?: unknown
     folders?: unknown
+    title?: unknown
     origin?: unknown
     bot?: unknown
     worktree?: unknown
     agentWorktree?: unknown
   } | null
   if (!record || typeof record.id !== 'string' || typeof record.agentId !== 'string') return
+  if (record.origin === 'routine') dropBotRoutineTitle(record)
   const rawProjectPath =
     typeof record.projectPath === 'string' ? hostPath(record.projectPath) : null
   if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {

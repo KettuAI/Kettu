@@ -1,6 +1,7 @@
 // @ts-check
 // The store selector and hook-as-state rules guard against crashes TypeScript accepts and only
-// React reports at runtime (error #185, and hooks called as initializers or updaters).
+// React reports at runtime (error #185, and hooks called as initializers or updaters), and the
+// window contents rule against one that ends the app.
 import { RuleTester } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { describe, it } from 'vitest'
@@ -242,5 +243,29 @@ tester.run('no-hook-as-state', rules['no-hook-as-state'], {
       'useReducer',
       'which calls it as the initializer',
     ),
+  ],
+})
+
+/** @param {string} code */
+const unguarded = (code) => ({ code, errors: [{ messageId: 'unguarded' }] })
+
+tester.run('no-unguarded-window-contents', rules['no-unguarded-window-contents'], {
+  valid: [
+    'liveContents(window)?.send(channel, payload)',
+    "window.webContents.on('did-finish-load', () => sync(window))",
+    'const contents = window.webContents',
+    // A tab's own view, which the browser checks.
+    'tab.view?.webContents.stop()',
+    'const focused = webContents.getFocusedWebContents()',
+  ],
+  invalid: [
+    // The crash of #9262: the window is checked, its page is not.
+    unguarded(
+      'getAllWindows().filter((window) => !window.isDestroyed() && !window.webContents?.isOffscreen?.())',
+    ),
+    unguarded("page.window.webContents.send('state', state)"),
+    unguarded('(win as BrowserWindow).webContents!.focus()'),
+    unguarded("sendEvent(window.webContents, 'app:command', command)"),
+    unguarded('const own = window.webContents === event.sender'),
   ],
 })

@@ -30,6 +30,7 @@ import {
   compareSortableSidebarRows,
   isGloballyPinned,
   isProjectPinned,
+  latestActivityOf,
   type SortableSidebarRow,
 } from '@shared/session-pin'
 import { collectVisibleSidebarOrder } from '@shared/sidebar-collapsed'
@@ -135,10 +136,16 @@ type ArchivedLazyBridge = {
 
 let openSessionIdsReader: OpenSessionIdsReader | null = null
 let archivedLazyBridge: ArchivedLazyBridge | null = null
+let routineNameReader: ((routineId: string) => string | undefined) | null = null
 
 /** Registers a reader returning session IDs currently open in the window layout. */
 export function registerOpenSessionIdsReader(reader: OpenSessionIdsReader): void {
   openSessionIdsReader = reader
+}
+
+/** Registers a reader of Routines' names, which title the runs that have no title of their own. */
+export function registerRoutineNameReader(reader: (routineId: string) => string | undefined): void {
+  routineNameReader = reader
 }
 
 /** Registers the lazy archived-sessions bridge without introducing circular store imports. */
@@ -2755,7 +2762,11 @@ export interface SessionNode {
   running: boolean
   /** The same two for the row alone, with its sub-agents' requests but not its sub-sessions'. */
   own: { permissionCount: number; running: boolean }
+  /** When this session or anything under it was last active, which "Last active" sorts by. */
+  latestAt: number
 }
+
+const byLatest = (a: SessionNode, b: SessionNode): number => b.latestAt - a.latestAt
 
 /** The host a session is on, null being this computer. */
 export function hostOfSession(summary: Pick<SessionSummary, 'projectPath'>): string | null {
@@ -2783,7 +2794,7 @@ export function sessionTree(
         index.scratchByHost.get(hostId) ?? EMPTY_SUMMARIES,
         (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId,
         (s) => !isGloballyPinned(s) && !s.archivedAt,
-      ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+      ).sort(byLatest)
       index.scratchTrees.set(hostId, cached)
     }
     return cached
@@ -2800,7 +2811,7 @@ export function sessionTree(
           !s.scratch &&
           normalizeProjectPathKey(s.projectPath) === projectKey,
         (s) => !isGloballyPinned(s) && !s.archivedAt,
-      ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+      ).sort(byLatest)
       index.projectTrees.set(projectKey, cached)
     }
     return cached
@@ -2813,7 +2824,7 @@ export function sessionTree(
       !s.scratch &&
       normalizeProjectPathKey(s.projectPath) === projectKey,
     (s) => !isGloballyPinned(s) && !s.archivedAt,
-  ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+  ).sort(byLatest)
 }
 
 /**
@@ -2842,7 +2853,7 @@ export function projectSessionTree(
       !s.scratch &&
       sessionBelongsToProject(s, project, allProjects),
     (s) => !isGloballyPinned(s) && !s.archivedAt,
-  ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+  ).sort(byLatest)
 }
 
 /**
@@ -2884,7 +2895,7 @@ export function groupSessionTree(
           !s.scratch &&
           normalizeProjectPathKey(s.projectPath) === projectKey,
     (s) => !isGloballyPinned(s) && !s.archivedAt,
-  ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+  ).sort(byLatest)
 }
 
 /** The globally pinned sessions across the projects as trees, in the order they were pinned. */
@@ -2961,6 +2972,7 @@ function buildActivityRootNode(
       permissionCount: own.permissionCount,
       running: own.running,
       own,
+      latestAt: rootSummary.updatedAt,
     }
     return prevNode && sameNode(prevNode, built) ? prevNode : built
   }
@@ -3058,7 +3070,7 @@ export function botWorkTrees(byId: Record<string, SessionSummary>): Map<string, 
     index.botWorkRelated,
     (s) => s.origin === 'bot_work' || s.origin === 'subagent' || listedOrigin(s),
     (s) => s.origin === 'bot_work' && !!s.bot,
-  ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+  ).sort(byLatest)
   for (const node of nodes) {
     const botId = node.summary.bot!.botId
     cached.set(botId, [...(cached.get(botId) ?? []), node])
@@ -3180,6 +3192,7 @@ function buildTree(
     kids(id).flatMap((child) =>
       child.origin === 'subagent' ? subSessions(child.id) : [child, ...subSessions(child.id)],
     )
+  const latestAt = latestActivityOf<SessionSummary>((id) => children.get(id))
   const row = (summary: SessionSummary, nested: SessionNode[]): SessionNode => {
     const own = {
       permissionCount: summary.permissionCount + agentWaits(summary.id),
@@ -3192,6 +3205,7 @@ function buildTree(
       permissionCount: own.permissionCount + nested.reduce((n, k) => n + k.permissionCount, 0),
       running: own.running || nested.some((k) => k.running),
       own,
+      latestAt: latestAt(summary),
     }
   }
   return roots.map((root) =>
@@ -3228,6 +3242,7 @@ function sameNode(a: SessionNode, b: SessionNode): boolean {
     a.summary === b.summary &&
     a.permissionCount === b.permissionCount &&
     a.running === b.running &&
+    a.latestAt === b.latestAt &&
     a.own.permissionCount === b.own.permissionCount &&
     a.own.running === b.own.running &&
     a.subagents.length === b.subagents.length &&
@@ -3301,9 +3316,9 @@ const newestOf = (nodes: readonly SessionNode[], at: (node: SessionNode) => numb
 
 /** A Bot's row sorts by the newest of its sessions, whatever the sort. */
 function rowUpdatedAt(row: SidebarRow): number {
-  if (row.kind === 'session') return row.node.summary.updatedAt
-  if (row.kind === 'bot-work') return newestOf(row.nodes, (node) => node.summary.updatedAt)
-  return Math.max(row.task.updatedAt, row.origin?.summary.updatedAt ?? 0)
+  if (row.kind === 'session') return row.node.latestAt
+  if (row.kind === 'bot-work') return newestOf(row.nodes, (node) => node.latestAt)
+  return Math.max(row.task.updatedAt, row.origin?.latestAt ?? 0)
 }
 
 function rowCreatedAt(row: SidebarRow): number {
@@ -3324,7 +3339,7 @@ function rowTitle(row: SidebarRow): string {
 }
 
 const newestFirst = (a: SessionNode, b: SessionNode): number =>
-  b.summary.updatedAt - a.summary.updatedAt || (a.summary.id < b.summary.id ? -1 : 1)
+  byLatest(a, b) || (a.summary.id < b.summary.id ? -1 : 1)
 
 /**
  * `rows` with the work sessions of each Bot that has two or more among them folded into one row,
@@ -4437,7 +4452,9 @@ export function sidebarTabStop(
   return firstStopKey ? { kind: 'group', key: firstStopKey } : null
 }
 
-export function sessionTitle(summary: Pick<SessionSummary, 'title' | 'task'>): string {
+export function sessionTitle(
+  summary: Pick<SessionSummary, 'title' | 'task'> & Partial<Pick<SessionSummary, 'routine'>>,
+): string {
   if (summary.task && (summary.task.stepPrefix || summary.task.stepId)) {
     const resolved = resolveStepTitleParts({
       density: 'flat',
@@ -4448,5 +4465,8 @@ export function sessionTitle(summary: Pick<SessionSummary, 'title' | 'task'>): s
     })
     if (resolved.full) return resolved.full
   }
-  return summary.title?.trim() || i18n.t('app:newSession')
+  const title = summary.title?.trim()
+  if (title) return title
+  const routine = summary.routine && routineNameReader?.(summary.routine.routineId)
+  return routine?.trim() || i18n.t('app:newSession')
 }

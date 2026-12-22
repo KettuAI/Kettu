@@ -294,6 +294,7 @@ import {
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
   pnpmNativeShimSidecars,
+  printedFailure,
   selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
@@ -5230,7 +5231,8 @@ export class AgentManager {
           onOutput,
         })
         const name = path.basename(run.program).replace(/\.(?:cmd|exe)$/i, '')
-        const failure = programFailure(name, result, timeoutMs)
+        const failure =
+          programFailure(name, result, timeoutMs) ?? printedFailure(plan, result.output.toString())
         if (failure) throw new Error(failure)
         await this.refreshHarnesses([h], true)
         verifyAfterUpdate()

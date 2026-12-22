@@ -4,8 +4,10 @@ import type { AutoFixContext, AutoFixFailedCheckLog } from '@shared/autofix'
 import {
   classifyReferenceErrorMessage,
   GENUINE_GH_AUTH_FAILURE,
+  GH_TOKEN_VARIABLES,
   GITHUB_ISSUE_URL,
   TRANSIENT_GH_NETWORK_ERROR,
+  type GhTokenVariable,
   type GitTools,
   type Issue,
   type PullRequest,
@@ -458,7 +460,7 @@ const MISSING_LOCAL_TOKEN = /no oauth token found|not logged in(?:to)?|gh auth l
 
 export type GhAuthStatusClassification =
   | { kind: 'ready'; account: string | null }
-  | { kind: 'signed-out' }
+  | { kind: 'signed-out'; invalidTokenVariable: GhTokenVariable | null }
   | { kind: 'transient'; account: string | null; hasCredentials: boolean }
 
 export interface ToolsProbeResult {
@@ -474,6 +476,28 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** One account of a host, or the token of a variable, as `gh auth status` reports it. */
+interface GhAuthEntry {
+  ready: boolean
+  /** Where gh took the token from: a variable's name, `keyring` or its own file. */
+  source: string | null
+}
+
+function tokenVariableOf(source: string | null): GhTokenVariable | null {
+  return GH_TOKEN_VARIABLES.find((name) => name === source) ?? null
+}
+
+/** The variable whose rejected token gh uses in place of a stored account that works. */
+function invalidTokenVariable(
+  active: GhAuthEntry,
+  entries: readonly GhAuthEntry[],
+): GhTokenVariable | null {
+  const variable = active.ready ? null : tokenVariableOf(active.source)
+  if (variable === null) return null
+  const stored = entries.some((entry) => entry.ready && tokenVariableOf(entry.source) === null)
+  return stored ? variable : null
+}
+
 function classifyGhAuthJson(stdout: string): GhAuthStatusClassification | null {
   const trimmed = stdout.trim()
   if (!trimmed.startsWith('{')) return null
@@ -487,16 +511,17 @@ function classifyGhAuthJson(stdout: string): GhAuthStatusClassification | null {
   const hostEntry = Object.entries(parsed.hosts).find(
     ([host]) => host.toLowerCase() === 'github.com',
   )?.[1]
-  if (!Array.isArray(hostEntry)) return { kind: 'signed-out' }
+  if (!Array.isArray(hostEntry)) return { kind: 'signed-out', invalidTokenVariable: null }
   const entries = hostEntry.filter(isPlainObject)
-  if (entries.length === 0) return { kind: 'signed-out' }
+  if (entries.length === 0) return { kind: 'signed-out', invalidTokenVariable: null }
 
   const active = entries.find((entry) => entry.active === true) ?? entries[0]!
   const login = typeof active.login === 'string' && active.login.trim() ? active.login.trim() : null
-  const tokenSource =
-    typeof active.tokenSource === 'string' && active.tokenSource.trim()
-      ? active.tokenSource.trim()
-      : null
+  const authEntry = (entry: Record<string, unknown>): GhAuthEntry => ({
+    ready: entry.state === 'success',
+    source: typeof entry.tokenSource === 'string' ? entry.tokenSource.trim() || null : null,
+  })
+  const tokenSource = authEntry(active).source
   const hasCredentials = login !== null || tokenSource !== null
 
   if (active.state === 'success') {
@@ -508,24 +533,35 @@ function classifyGhAuthJson(stdout: string): GhAuthStatusClassification | null {
       return { kind: 'transient', account: login, hasCredentials }
     }
     if (GENUINE_GH_AUTH_FAILURE.test(errorText)) {
-      return { kind: 'signed-out' }
+      return {
+        kind: 'signed-out',
+        invalidTokenVariable: invalidTokenVariable(authEntry(active), entries.map(authEntry)),
+      }
     }
     return { kind: 'transient', account: login, hasCredentials }
   }
   return { kind: 'transient', account: login, hasCredentials }
 }
 
-function parsePlainTextGhAccounts(output: string): { ready: boolean; account: string | null } {
-  const accounts: { name: string; ready: boolean; active: boolean }[] = []
+function parsePlainTextGhAccounts(output: string): {
+  ready: boolean
+  account: string | null
+  invalidTokenVariable: GhTokenVariable | null
+} {
+  const accounts: (GhAuthEntry & { name: string | null; active: boolean })[] = []
   for (const line of output.split(/\r?\n/)) {
-    const failed = /Failed to log in to \S+ (?:account|as) (\S+)/.exec(line)
-    if (failed) {
-      accounts.push({ name: failed[1]!, ready: false, active: false })
-      continue
-    }
-    const loggedIn = /Logged in to \S+ (?:account|as) (\S+)/.exec(line)
-    if (loggedIn) {
-      accounts.push({ name: loggedIn[1]!, ready: true, active: false })
+    // A variable's token that fails has no account: `Failed to log in to <host> using token (<name>)`.
+    const entry =
+      /(Failed to log in|Logged in) to \S+ (?:(?:account|as) (\S+)|using token)(?: \(([^)]*)\))?/.exec(
+        line,
+      )
+    if (entry) {
+      accounts.push({
+        name: entry[2] ?? null,
+        ready: entry[1] === 'Logged in',
+        source: entry[3] ?? null,
+        active: false,
+      })
       continue
     }
     if (/Active account: true/.test(line) && accounts.length > 0) {
@@ -533,10 +569,16 @@ function parsePlainTextGhAccounts(output: string): { ready: boolean; account: st
     }
   }
   const active = accounts.find((entry) => entry.active)
-  if (active) return { ready: active.ready, account: active.name }
+  if (active) {
+    return {
+      ready: active.ready,
+      account: active.name,
+      invalidTokenVariable: invalidTokenVariable(active, accounts),
+    }
+  }
   const firstReady = accounts.find((entry) => entry.ready)
-  if (firstReady) return { ready: true, account: firstReady.name }
-  return { ready: false, account: accounts[0]?.name ?? null }
+  if (firstReady) return { ready: true, account: firstReady.name, invalidTokenVariable: null }
+  return { ready: false, account: accounts[0]?.name ?? null, invalidTokenVariable: null }
 }
 
 /** Classifies a `gh auth status` result into ready, genuine signed-out, or transient failure. */
@@ -561,7 +603,7 @@ export function classifyGhAuthStatus(result: ExecResult): GhAuthStatusClassifica
     return { kind: 'transient', account: parsed.account, hasCredentials: parsed.account !== null }
   }
   if (GENUINE_GH_AUTH_FAILURE.test(detail)) {
-    return { kind: 'signed-out' }
+    return { kind: 'signed-out', invalidTokenVariable: parsed.invalidTokenVariable }
   }
   return { kind: 'transient', account: parsed.account, hasCredentials: parsed.account !== null }
 }
@@ -618,8 +660,18 @@ export async function probeToolsDetailed(
     }
   }
   if (classified.kind === 'signed-out') {
+    const { invalidTokenVariable: variable } = classified
     return {
-      tools: { git, gh: { state: 'signed-out', version, account: null }, glab },
+      tools: {
+        git,
+        gh: {
+          state: 'signed-out',
+          version,
+          account: null,
+          ...(variable ? { invalidTokenVariable: variable } : {}),
+        },
+        glab,
+      },
       transient: false,
     }
   }

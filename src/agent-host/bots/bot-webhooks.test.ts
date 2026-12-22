@@ -326,6 +326,26 @@ describe('Bot webhook entries', () => {
     expect(sessions.created).toHaveLength(3)
   })
 
+  it('names the work of calls that arrive together after what each is about (#9281)', async () => {
+    const { webhookId, secret } = await botWithEntry()
+    const bodies = [
+      { issue: { number: 12 } },
+      { pull_request: { number: 13 } },
+      { issue: { number: '../14' } },
+      { run: 1 },
+    ]
+    await Promise.all(
+      bodies.map((body) => manager.handleWebhookCall(signedCall(webhookId, secret, body))),
+    )
+    const titles = vi
+      .mocked(sessions.bridge.createWorkSession)
+      .mock.calls.map(([params]) => params.title)
+    expect(titles).toHaveLength(4)
+    expect(new Set(titles).size).toBe(4)
+    expect(titles).toEqual(expect.arrayContaining(['#12 CI failures', '#13 CI failures']))
+    expect(titles.filter((title) => /^\[[0-9a-f]{6}\] CI failures$/.test(title))).toHaveLength(2)
+  })
+
   it('answers a wrong signature, a paused Bot and one over its limits as the connector expects', async () => {
     const { bot, webhookId, secret } = await botWithEntry({}, { maxDaily: 1 })
     expect(

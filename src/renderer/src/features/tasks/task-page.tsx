@@ -82,6 +82,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { RowEndContext } from '@renderer/features/shell/corner'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
+import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
@@ -437,6 +438,7 @@ function TaskBar({
   const titleRef = useRef<HTMLButtonElement>(null)
   const rename = useRenaming(() => titleRef.current)
   const [width, setWidth] = useState(0)
+  const measure = () => setWidth(titleRef.current?.getBoundingClientRect().width ?? 0)
   const [moreOpen, setMoreOpen] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -450,19 +452,20 @@ function TaskBar({
         {rename.renaming ? (
           <TaskTitleField
             task={task}
+            caretAt={rename.caretAt}
             onDone={rename.finish}
-            style={{ minWidth: Math.max(width - 5, 0) }}
-            className="ks-title mx-[2.5px] field-sizing-content h-[23px] rounded-sm bg-transparent px-[1.5px] py-0 font-sans text-label font-medium outline-[1.5px] outline-offset-1 outline-edit-ring outline-solid selection:bg-edit-selection aria-invalid:outline-danger"
+            style={{ minWidth: width }}
+            className={TITLE_FIELD}
           />
         ) : (
           <Button
             ref={titleRef}
             variant="ghost"
             title={task.title}
-            className="ks-title -mx-1 h-7 min-w-16 shrink-10 rounded-md px-1 font-sans text-label font-medium focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-edit-ring focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0"
-            onClick={() => {
-              setWidth(titleRef.current?.offsetWidth ?? 0)
-              rename.start()
+            className={cn(TITLE_NAME, 'min-w-16')}
+            onClick={(event) => {
+              measure()
+              rename.start(event)
             }}
           >
             <span className="truncate">{task.title}</span>
@@ -491,7 +494,7 @@ function TaskBar({
               task={task}
               place="page"
               onRename={() => {
-                setWidth(titleRef.current?.offsetWidth ?? 0)
+                measure()
                 rename.menu.onRename()
               }}
               onCancel={() => setCancelling(true)}

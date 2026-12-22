@@ -150,7 +150,7 @@ import {
   type RemoteComputerCaller,
   type RemoteComputerControlAction,
 } from '@shared/computer-use'
-import { FILE_READ_LIMIT, fileReadLimit } from '@shared/files'
+import { FILE_READ_LIMIT, fileReadLimit, type ProjectFolderLink } from '@shared/files'
 import {
   FOLDER_NAME_MAX_CHARS,
   folderNameErrorMessage,
@@ -4692,6 +4692,15 @@ export function createValidators(platform: Platform): Validators {
           throw invalidParams('groupId must be a valid project group id or null')
         }
       }
+      let folderLink: ProjectFolderLink | undefined
+      if (o.folderLink !== undefined) {
+        const link = fields(o.folderLink)
+        folderLink = {
+          projectPath: absolutePath(link, 'projectPath', platform),
+          path: relativePath(link, 'path', platform),
+          target: absolutePath(link, 'target', platform),
+        }
+      }
       return {
         path,
         ...(name !== undefined ? { name } : {}),
@@ -4700,6 +4709,7 @@ export function createValidators(platform: Platform): Validators {
         ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
         ...(scripts !== undefined ? { scripts } : {}),
         ...(groupId !== undefined ? { groupId } : {}),
+        ...(folderLink !== undefined ? { folderLink } : {}),
       }
     },
     'projects.rescan': folder,
@@ -7596,6 +7606,13 @@ export function createValidators(platform: Platform): Validators {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
         ...(sid === undefined ? {} : { sessionId: sid }),
+      }
+    },
+    'files.linkTarget': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
       }
     },
     'files.read': (params) => {

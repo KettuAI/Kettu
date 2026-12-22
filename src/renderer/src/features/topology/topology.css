@@ -182,7 +182,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: min(260px, calc(50% - 46px));
+  max-width: min(260px, calc(50% - 56px));
   padding: 9px 12px 9px 10px;
   border-radius: 12px;
   background: var(--bg-surface);
@@ -443,7 +443,7 @@
 
 /* The card's smaller nodes; a name that does not fit wraps, it is never cut. */
 .topo-stage[data-layout='compact'] .topo-node {
-  max-width: min(168px, calc(50% - 22px));
+  max-width: min(168px, calc(50% - 30px));
   gap: 8px;
   padding: 6px 10px 6px 6px;
   border-radius: 10px;
@@ -959,8 +959,13 @@
 }
 
 /* The full view */
+/* It fills the window but for 24 px, and at the top but for the title row, where the window's own
+   buttons are drawn over everything. */
 .topo-sheet {
+  --topo-top: max(24px, calc(var(--title-row) + 8px));
   display: block;
+  top: calc(50% + (var(--topo-top) - 24px) / 2);
+  height: calc(100dvh - var(--topo-top) - 24px);
   border-radius: 14px;
   background: var(--bg-surface);
 }

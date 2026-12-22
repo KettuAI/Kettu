@@ -279,6 +279,7 @@
   "prPart": {
     "installGh": "Install the <cli>GitHub CLI</cli> to see and create pull requests.",
     "signInGh": "Sign in to the GitHub CLI to see pull requests:",
+    "invalidToken": "The GitHub CLI has an account that works, but uses the invalid token in the {{variable}} environment variable instead. Remove {{variable}} from your system’s environment variables or your shell’s startup file, then choose Reload environment in Settings › Harnesses.",
     "copyCommand": "Copy command",
     "create": "Create pull request…",
     "blocked": {

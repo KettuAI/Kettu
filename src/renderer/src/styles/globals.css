@@ -2807,7 +2807,7 @@ body > div[id^='dkettu-mermaid-'] {
   --prose-size: var(--thread-prose-size);
   display: flex;
   flex-direction: column;
-  max-height: 86vh;
+  max-height: min(86vh, var(--dialog-room));
   overflow: hidden;
 }
 [data-table-modal-search] {
@@ -2910,6 +2910,6 @@ body > div[id^='dkettu-mermaid-'] {
 }
 @media (max-width: 719px) {
   .table-expand-dialog {
-    max-height: calc(100dvh - 16px);
+    max-height: min(calc(100dvh - 16px), var(--dialog-room));
   }
 }

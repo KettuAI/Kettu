@@ -2,6 +2,7 @@
 // small model of its agent in a hidden session, removed afterwards as the reports' are. A new
 // worktree's branch is named the same way.
 
+import { stripPromptHeaders } from '@shared/prompt-headers'
 import { normalizeSessionTitleConstraints } from '@shared/settings'
 import {
   stripLegacyBotContextFromContent,
@@ -283,7 +284,8 @@ function clipChars(text: string, max: number): string {
 function userContentSnippet(content: readonly UserContent[]): string {
   const cleaned = stripLegacyBotContextFromContent(content) ?? content
   const text = cleaned
-    .flatMap((part) => (part.type === 'text' && part.text.trim() ? [part.text.trim()] : []))
+    .flatMap((part) => (part.type === 'text' ? [stripPromptHeaders(part.text).trim()] : []))
+    .filter((part) => part !== '')
     .join('\n')
   if (text) return text
   const refs: string[] = []
@@ -446,7 +448,9 @@ export function postTurnTitleContext(entries: readonly ThreadEntry[]): string {
 /** The message's text parts, joined and cut for the prompt. */
 export function titleMessageText(message: readonly UserContent[]): string {
   const cleaned = stripLegacyBotContextFromContent(message) ?? message
-  const text = cleaned.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+  const text = cleaned
+    .flatMap((part) => (part.type === 'text' ? [stripPromptHeaders(part.text)] : []))
+    .join('\n')
   return Array.from(text).slice(0, TITLE_PROMPT_CHARS).join('')
 }
 

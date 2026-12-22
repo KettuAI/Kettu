@@ -511,6 +511,45 @@ function looksLikeAuthBody(bodyText: string): boolean {
   )
 }
 
+const VALIDATION_ERROR_CODES: ReadonlySet<unknown> = new Set([
+  'invalid_request',
+  'invalid_request_error',
+])
+
+const MISSING_PROBE_FIELD_RE =
+  /\b(?:messages|input)\b['"`]?:?\s+(?:field\s+|parameter\s+)?(?:(?:is|are)\s+)?(?:required|missing)\b|\bmissing\s+(?:required\s+)?(?:(?:field|param|parameter|argument)s?\b:?\s*)?['"`]?(?:messages|input)\b|缺少(?:必填|必要|必需)?(?:的)?(?:字段|参数)?[:：]?\s*['"`]?(?:messages|input)\b/i
+
+const ACCOUNT_ERROR_RE =
+  /authenti|authoriz|\bapi[_\s-]?key\b|\btoken\b|credential|permission|forbidden|access denied|balance|quota|credit|billing|payment|令牌|密钥|鉴权|认证|权限|余额|额度|欠费/i
+
+/**
+ * Whether an HTTP 500 body plainly says the probe's own missing `messages`/`input` was rejected.
+ * Some relays answer a failed parameter check with 500; anything ambiguous stays a failure.
+ */
+function isValidationErrorBody(bodyText: string): boolean {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(bodyText)
+  } catch {
+    return false
+  }
+  if (!isRecord(parsed)) return false
+  const error = isRecord(parsed.error) ? parsed.error : parsed
+  const message = [error.message, parsed.error, parsed.message].find(
+    (value) => typeof value === 'string',
+  )
+  if (!VALIDATION_ERROR_CODES.has(error.code) && !MISSING_PROBE_FIELD_RE.test(message ?? '')) {
+    return false
+  }
+  return !(
+    ACCOUNT_ERROR_RE.test(bodyText) ||
+    looksLikeAuthBody(bodyText) ||
+    INSUFFICIENT_BALANCE_BODY_RE.test(bodyText) ||
+    looksUnsupportedBody(bodyText) ||
+    looksModelSpecificProbeError(bodyText)
+  )
+}
+
 const HTML_CONTENT_TYPE_RE = /\b(?:text\/html|application\/xhtml\+xml)\b/i
 const HTML_DOCUMENT_BODY_RE = /^\s*<(?:!doctype|html)\b/i
 const HTML_PROBE_ERROR_MESSAGE = 'Endpoint returned an HTML page instead of an API response.'
@@ -849,7 +888,12 @@ async function probeInferenceRoute(
         },
       }
     }
-    if (response.ok || response.status === 400 || response.status === 422) {
+    if (
+      response.ok ||
+      response.status === 400 ||
+      response.status === 422 ||
+      (response.status === 500 && isValidationErrorBody(bodyText))
+    ) {
       if (looksLikeHtmlResponse(response, bodyText)) {
         return {
           models: [],
@@ -1308,7 +1352,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       errorKind: authFailure.errorKind ?? 'auth_invalid',
       isLocal,
       latencyMs: authFailure.latencyMs,
-      models: [],
+      models: modelsOk ? models : [],
       httpStatus: authFailure.httpStatus ?? null,
       message: authFailure.error ?? null,
       protocols,
@@ -1322,7 +1366,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       errorKind: 'auth_forbidden',
       isLocal,
       latencyMs: firstForbidden.latencyMs,
-      models: [],
+      models: modelsOk ? models : [],
       httpStatus: firstForbidden.httpStatus ?? 403,
       message: firstForbidden.error ?? null,
       protocols,
@@ -1604,7 +1648,7 @@ export async function testProviderConnection(
       errorKind: authFailure.errorKind ?? 'auth_invalid',
       isLocal,
       latencyMs: authFailure.latencyMs,
-      models: [],
+      models: anyModelsOk ? models : [],
       httpStatus: authFailure.httpStatus ?? null,
       message: authFailure.error ?? null,
       protocols,
@@ -1617,7 +1661,7 @@ export async function testProviderConnection(
       errorKind: 'auth_forbidden',
       isLocal,
       latencyMs: firstForbidden.latencyMs,
-      models: [],
+      models: anyModelsOk ? models : [],
       httpStatus: firstForbidden.httpStatus ?? 403,
       message: firstForbidden.error ?? null,
       protocols,

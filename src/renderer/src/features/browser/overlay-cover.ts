@@ -17,7 +17,7 @@ export interface RectLike {
 const OVERLAY_SELECTOR = `[${OVERLAY_LAYER}]`
 const POSITION_ATTRS = ['style', 'class', 'data-side', 'data-align', 'data-closed', OVERLAY_LAYER]
 const TREE_ATTRS = [OVERLAY_LAYER, 'data-closed']
-// Compact inline popup wrappers whose sub-overlays (e.g. More models flyout, Help submenu,
+// Compact inline popup wrappers whose sub-overlays (e.g. More models flyout, a menu submenu,
 // DateRangePicker panel) mount without changing useOverlayStore.open.
 const COMPACT_OVERLAY_WRAPPERS = ['ui-mdpc', 'ui-pmc', 'ui-drpc'] as const
 // Floating UI / Base UI places `transform` on the Positioner wrapping the Popup, and drag overlays

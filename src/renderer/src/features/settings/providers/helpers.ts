@@ -23,6 +23,7 @@ import {
   type ProviderProtocol,
   type ProviderQuotaMode,
   type ProviderQuotaSpec,
+  type ProviderTestResult,
 } from '@shared/providers'
 import { brandKeyForModelFamily, resolveBrandKey } from '@renderer/components/providers/brand-icons'
 import { money } from '@renderer/lib/format'
@@ -337,6 +338,20 @@ export function protocolPathHint(protocol: ProviderProtocol): string {
   if (protocol === 'responses') return '/v1/responses'
   if (protocol === 'gemini') return '/v1beta/models'
   return '/v1/chat/completions'
+}
+
+/** The endpoints that did not pass a test which still read the model list, else none. */
+export function failedEndpointsWithModels(
+  result: ProviderTestResult | null,
+): { protocols: ProviderProtocol[]; endpoints: ProviderEndpoints } | null {
+  if (!result || result.outcome === 'ok' || result.models.length === 0) return null
+  const protocols = PROVIDER_PROTOCOLS.filter((proto) => result.protocols?.[proto]?.url)
+  // A route the server says it lacks is saved only when no other one is left.
+  const reachable = protocols.filter((proto) => result.protocols?.[proto]?.status !== 'unsupported')
+  const saved = reachable.length > 0 ? reachable : protocols.filter((proto) => proto === 'chat')
+  const endpoints: ProviderEndpoints = {}
+  for (const proto of saved) endpoints[proto] = result.protocols![proto]!.url!
+  return protocols.length > 0 ? { protocols, endpoints } : null
 }
 
 export function providerErrorKindOf(

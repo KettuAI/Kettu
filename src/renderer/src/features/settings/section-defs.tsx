@@ -1498,6 +1498,9 @@ export function useTerminalSection(): SectionDef {
 
 export function useGitSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const { t: tGit } = useTranslation('git')
+  const { useGitStore } = useHostScope()
+  const invalidToken = useGitStore((s) => s.tools?.gh.invalidTokenVariable)
   const tools = group('tools', t('git.groups.tools'))
   const worktrees = group('worktrees', t('git.groups.worktrees'))
   return {
@@ -1515,6 +1518,9 @@ export function useGitSection(): SectionDef {
       {
         id: 'gh',
         setting: 'git.gh',
+        ...(invalidToken
+          ? { description: tGit('prPart.invalidToken', { variable: invalidToken }) }
+          : {}),
         group: tools,
         render: () => <GhTool />,
       },

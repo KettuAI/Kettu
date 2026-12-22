@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -47,6 +47,7 @@ import { TurnDots } from './turn-dots'
 import { useSessionView } from './use-thread'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
+import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { RemoteHostPill } from '@renderer/features/sidebar/host-pill'
 import type { RemoteHostPillData } from '@renderer/features/sidebar/host-pill-model'
@@ -216,7 +217,8 @@ export const SessionHeader = memo(function SessionHeader({
   const rename = useRenaming(() => titleButtonRef.current)
   // The field starts at the button's width, so a short title does not jump wider.
   const [titleWidth, setTitleWidth] = useState(0)
-  const measureTitle = () => setTitleWidth(titleButtonRef.current?.offsetWidth ?? 0)
+  const measureTitle = () =>
+    setTitleWidth(titleButtonRef.current?.getBoundingClientRect().width ?? 0)
   const stepTitleParts = useStepTitleParts({
     density: 'tree',
     summary: summary.task ? summary : null,
@@ -466,11 +468,10 @@ export const SessionHeader = memo(function SessionHeader({
         {rename.renaming && !botWork ? (
           <SessionTitleField
             summary={summary}
+            caretAt={rename.caretAt}
             onDone={rename.finish}
-            // The ring's outer edge is the button's box (26 px tall, text 4 px in, 7 px radius), so
-            // the hover fill and the ring match and the text does not move.
-            style={{ minWidth: Math.max(titleWidth - 5, 0) }}
-            className="ks-title mx-[2.5px] field-sizing-content h-[21px] rounded-sm bg-transparent px-[1.5px] py-0 font-sans text-label font-medium outline-[1.5px] outline-offset-1 outline-edit-ring outline-solid selection:bg-edit-selection aria-invalid:outline-danger"
+            style={{ minWidth: titleWidth }}
+            className={TITLE_FIELD}
           />
         ) : (
           <TitleButton
@@ -484,9 +485,9 @@ export const SessionHeader = memo(function SessionHeader({
             onRename={
               botWork
                 ? undefined
-                : () => {
+                : (press) => {
                     measureTitle()
-                    rename.start()
+                    rename.start(press)
                   }
             }
           />
@@ -616,7 +617,7 @@ function TitleButton({
   regenerating?: boolean
   description: string
   focused: boolean
-  onRename?: () => void
+  onRename?: (press: MouseEvent) => void
 }) {
   const { t } = useTranslation('sidebar')
   const drag = usePaneDragSource(paneId ?? '', sessionId, !paneId)
@@ -646,10 +647,7 @@ function TitleButton({
       data-unfocused={focused ? undefined : ''}
       data-regenerating-title={regenerating ? '' : undefined}
       aria-busy={regenerating || undefined}
-      className={cn(
-        'ks-title -mx-1 h-6.5 min-w-0 shrink-10 justify-start rounded-[7px] px-1 font-sans text-label font-medium focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-edit-ring focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0',
-        regenerating && 'gap-1.5 text-tertiary',
-      )}
+      className={cn(TITLE_NAME, regenerating && 'gap-1.5 text-tertiary')}
       onClick={regenerating ? undefined : onRename}
     >
       {regenerating && <TurnDots phase="working" className="size-3 shrink-0" />}

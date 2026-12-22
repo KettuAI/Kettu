@@ -285,23 +285,13 @@ export interface BusyTerminalLike {
   exitCode: number | null
 }
 
-/** Counts active non-subagent sessions and busy terminals that would be interrupted by a restart. */
-export function countBusyHostWork(
-  sessions: readonly BusySessionLike[],
-  terminals: readonly BusyTerminalLike[],
-): { sessions: number; terminals: number } {
-  let busySessions = 0
-  for (const session of sessions) {
-    if (session.origin === 'subagent' || session.archivedAt !== null) continue
-    if (session.status === 'running' || session.status === 'awaiting_permission') {
-      busySessions++
-    }
-  }
-  let busyTerminals = 0
-  for (const terminal of terminals) {
-    if (terminal.busy && terminal.exitCode === null) {
-      busyTerminals++
-    }
-  }
-  return { sessions: busySessions, terminals: busyTerminals }
+/** Whether a restart would interrupt a turn of this session; its parent counts for a subagent. */
+export function isBusySession(session: BusySessionLike): boolean {
+  if (session.origin === 'subagent' || session.archivedAt !== null) return false
+  return session.status === 'running' || session.status === 'awaiting_permission'
+}
+
+/** Whether a restart would end what this terminal runs in its foreground. */
+export function isBusyTerminal(terminal: BusyTerminalLike): boolean {
+  return terminal.busy && terminal.exitCode === null
 }

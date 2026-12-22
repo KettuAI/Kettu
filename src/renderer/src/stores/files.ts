@@ -6,6 +6,7 @@ import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
   copyFileName,
   isDirectoryReadError,
+  isOutsideProjectError,
   isRelativePathWithin,
   pruneClipboardPathsForRemoval,
   remapMovedRelativePath,
@@ -47,6 +48,7 @@ import {
 import { followFileReviewMoves, pruneRemovedFileReviews } from './file-reviews'
 import { useGitStore } from './git'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
+import { explainFolderLink } from './folder-link'
 import { isPathWithinRepo, sameRepoPath } from './project-repos'
 import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
@@ -109,7 +111,9 @@ export interface FolderRevealRequest {
 
 /** What was read of a folder git ignores, or one in it, whose insides the list leaves unread. */
 export type FolderRead =
-  { status: 'loading' } | ({ status: 'read' } & FolderList) | { status: 'failed'; error: string }
+  | { status: 'loading' }
+  | ({ status: 'read' } & FolderList)
+  | { status: 'failed'; error: string; outside: boolean }
 
 /** Files and folders cut or copied in a project's tree, for pasting in the same project and host. */
 export interface FileClipboard {
@@ -602,7 +606,11 @@ export function readProjectFolder(projectPath: string, folder: string): Promise<
   const request = host('files.listFolder', { projectPath, path: folder })
     .then(
       (list): FolderRead => ({ status: 'read', ...list }),
-      (error: unknown): FolderRead => ({ status: 'failed', error: errorMessage(error) }),
+      (error: unknown): FolderRead => ({
+        status: 'failed',
+        error: errorMessage(error),
+        outside: isOutsideProjectError(error),
+      }),
     )
     .then((read) => {
       if (folderReadSeqs.get(key) === seq) setFolderRead(projectPath, folder, read)
@@ -1592,7 +1600,7 @@ export function openFile(
       },
     ])
   }
-  void readOpenFile(projectPath, id)
+  void readOpenFile(projectPath, id, false, fromPanel === true)
 }
 
 let folderRevealSeq = 0
@@ -1613,7 +1621,8 @@ export function revealFolder(
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  if (!normalized) return
+  // An added folder itself has no path of its own.
+  if (!normalized && !options.root) return
   notePanel(panel, projectPath)
   openSingleTab(panel, 'files', { fromPanel: options.fromPanel === true })
   const root = options.root ?? projectPath
@@ -2187,7 +2196,13 @@ function copyPathFor(relativePath: string, n: number, platform?: Platform): stri
  * never replaced: a different file on disk only says so. An unchanged media file keeps its URL,
  * so a clip goes on playing, unless `renew` asks for the fresh grant.
  */
-async function readOpenFile(projectPath: string, path: string, renew = false): Promise<boolean> {
+async function readOpenFile(
+  projectPath: string,
+  path: string,
+  renew = false,
+  /** The user opened it in the pane, so a link to a folder outside the project says where it leads. */
+  opened = false,
+): Promise<boolean> {
   const file = findFile(projectPath, path)
   if (!file) return false
   const key = bufferKey(projectPath, path)
@@ -2310,6 +2325,14 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
       error: errorMessage(error),
       missing: errorCode(error) === 'not_found',
     })
+    if (opened && !agent && isOutsideProjectError(error)) {
+      const explained = await explainFolderLink(projectPath, targetProject, targetPath)
+      const now = findFile(projectPath, path)
+      // A folder is no file to keep a tab for.
+      if (explained && now && !now.dirty && !now.content) {
+        for (const panel of panelsOf(projectPath)) closeFileTab(panel, projectPath, path)
+      }
+    }
     return false
   }
 }

@@ -11,6 +11,7 @@ import {
 import { isDebugRun } from './debug-mode'
 import { sendCommand, sendEvent } from './events'
 import { t } from './i18n'
+import { liveContents } from './live-contents'
 import { currentWindow, isDevToolsWindow, isHiddenOnClose } from './window'
 
 export interface MenuDeps {
@@ -57,11 +58,9 @@ export function requestQuitByShortcut(options?: QuitByShortcutOptions): void {
   const byShortcut = options?.triggeredByAccelerator ?? true
   if (!byShortcut || !seen || armed) {
     if (armed) {
-      if (quitHintWindow && !quitHintWindow.isDestroyed()) {
-        sendEvent(quitHintWindow.webContents, 'app:command', { kind: 'quit-hint', countdown: null })
-      }
+      sendEvent(liveContents(quitHintWindow), 'app:command', { kind: 'quit-hint', countdown: null })
       if (seen && candidate !== quitHintWindow) {
-        sendEvent(candidate.webContents, 'app:command', { kind: 'quit-hint', countdown: null })
+        sendEvent(liveContents(candidate), 'app:command', { kind: 'quit-hint', countdown: null })
       }
     }
     quitHintExpiresAt = 0
@@ -71,7 +70,7 @@ export function requestQuitByShortcut(options?: QuitByShortcutOptions): void {
   }
   quitHintExpiresAt = now + QUIT_PRESS_MS
   quitHintWindow = candidate
-  sendEvent(candidate.webContents, 'app:command', {
+  sendEvent(liveContents(candidate), 'app:command', {
     kind: 'quit-hint',
     countdown: { expiresAt: quitHintExpiresAt, duration: QUIT_PRESS_MS },
   })
@@ -81,7 +80,7 @@ export function requestQuitByShortcut(options?: QuitByShortcutOptions): void {
 function toCurrentWindow(command: AppCommand): void {
   const window = currentWindow()
   // A window closing hid acts on nothing, as one that was gone did not.
-  if (window && !isHiddenOnClose(window)) sendEvent(window.webContents, 'app:command', command)
+  if (window && !isHiddenOnClose(window)) sendEvent(liveContents(window), 'app:command', command)
 }
 
 /**
@@ -116,7 +115,7 @@ export function installMenu(deps: MenuDeps): void {
         win.close()
         return
       }
-      if (win instanceof BrowserWindow) win.webContents.toggleDevTools()
+      if (win instanceof BrowserWindow) liveContents(win)?.toggleDevTools()
     },
   }
   const reloadWindowItem: MenuItemConstructorOptions | null = deps.reloadWindow

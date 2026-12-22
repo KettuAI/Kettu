@@ -393,11 +393,14 @@ function ConnectForm({ focus }: { focus: boolean }) {
                           key={account.id}
                           value={account.id}
                           aria-label={`${hidden ? t('agents.hidden') : account.name} ${hint}`}
+                          title={hidden ? undefined : `${account.name} ${hint}`}
                         >
-                          <Masked revealable={false}>{account.name}</Masked>
+                          <span className="min-w-0 truncate">
+                            <Masked revealable={false}>{account.name}</Masked>
+                          </span>
                           <span
                             className={cn(
-                              'text-meta text-tertiary',
+                              'min-w-0 shrink-3 truncate text-meta text-tertiary',
                               account.subdomain !== null && 'font-mono',
                             )}
                           >

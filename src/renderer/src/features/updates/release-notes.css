@@ -3,7 +3,7 @@
 .rn-dlg.rn-dlg {
   display: flex;
   flex-direction: column;
-  max-height: min(82svh, 680px);
+  max-height: min(82svh, 680px, var(--dialog-room));
   overflow: hidden;
   user-select: text;
 }

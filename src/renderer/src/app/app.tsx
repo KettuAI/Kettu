@@ -25,6 +25,7 @@ import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
+import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
 import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
@@ -50,6 +51,7 @@ import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
+import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
@@ -79,6 +81,7 @@ import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
+import { useFolderLinkStore } from '@renderer/stores/folder-link'
 import { useReportStore } from '@renderer/stores/report'
 import { useTopologyStore } from '@renderer/stores/topology'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -221,6 +224,11 @@ const ThemeFailureNotice = lazy(() =>
     default: m.ThemeFailureNotice,
   })),
 )
+const FolderLinkDialog = lazy(() =>
+  import('@renderer/features/files/folder-link-dialog').then((m) => ({
+    default: m.FolderLinkDialog,
+  })),
+)
 const PluginProjectAddDialog = lazy(() =>
   import('@renderer/features/plugin-views/project-add-dialog').then((m) => ({
     default: m.PluginProjectAddDialog,
@@ -320,6 +328,7 @@ export function App() {
     useFileDragStore((s) => s.dragging !== null || s.settling !== null),
   )
   const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
+  const folderLinkMounted = useMountedOnce(useFolderLinkStore((s) => s.ask !== null))
   const pluginProjectAddMounted = useMountedOnce(
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
@@ -433,6 +442,11 @@ export function App() {
           </Suspense>
         )}
         <ArtifactConsentDialog />
+        {folderLinkMounted && (
+          <Suspense fallback={null}>
+            <FolderLinkDialog />
+          </Suspense>
+        )}
         {pluginProjectAddMounted && (
           <Suspense fallback={null}>
             <PluginProjectAddDialog />
@@ -533,6 +547,7 @@ export function App() {
             <FileDragOverlay />
           </Suspense>
         )}
+        <GroupFolderDialog />
         <TransferTray />
         {/* The web client asks nobody: offers are answered on the computer that receives them. */}
         {!isWeb && (
@@ -629,6 +644,7 @@ function WorkbenchFrame({
   useSidebarPeek(frame)
   useToolbarLayout(frame)
   useMobilePanelSwipe(frame)
+  useHostNoticeShift(frame)
   // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
   useOverlayPresence(!isWeb && drawer, { dismissible: true })
   const [classicInitial, setClassicInitial] = useState(() =>

@@ -1,6 +1,9 @@
 import { useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { collectWorkflowStepSessions, hasWorkflowSessionWaiting } from '@shared/activity-workflow'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import { findProjectForPath } from '@shared/project-ownership'
+import { needsYou, userWaitingCount } from '@shared/session-groups'
 import type { TaskSummary } from '@shared/workflow'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, type OtherHost } from '@renderer/stores/hosts'
@@ -26,11 +29,49 @@ export function hostActivityKey(hostId: string | null): string {
 }
 
 function isWaiting(summary: SessionSummary): boolean {
-  return summary.permissionCount > 0 || summary.attention === 'error' || summary.status === 'failed'
+  return (
+    needsYou(summary) ||
+    userWaitingCount(summary) > 0 ||
+    summary.attention === 'error' ||
+    summary.status === 'failed'
+  )
 }
 
+// A wait that is not the user's is a Bot answering for its work session, which counts as running.
 function isRunning(summary: SessionSummary): boolean {
-  return summary.status === 'running' || summary.status === 'starting'
+  return (
+    summary.status === 'running' ||
+    summary.status === 'starting' ||
+    hasWorkflowSessionWaiting(summary)
+  )
+}
+
+/** The running tasks that count, each once on its own computer. */
+function countedTasks(
+  tasks: Record<string, TaskSummary>,
+  projects: readonly Project[],
+): TaskSummary[] {
+  return Object.values(tasks).filter((task) => {
+    if (task.archivedAt != null || task.status !== 'running') return false
+    const owner = findProjectForPath(projects, task.projectPath)
+    return !(owner && isProjectArchived(owner))
+  })
+}
+
+// The sessions a counted task already stands for: its steps' and their sub-sessions, on its own
+// computer only, so a step that runs on another one still counts there.
+function sessionsInTasks(
+  byId: Record<string, SessionSummary>,
+  tasks: readonly TaskSummary[],
+): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const task of tasks) {
+    const hostId = hostOfPath(task.projectPath)
+    for (const session of collectWorkflowStepSessions(task, byId)) {
+      if (hostOfSession(session) === hostId) ids.add(session.id)
+    }
+  }
+  return ids
 }
 
 // One line per computer with something going on, so a store change that moves no count leaves
@@ -38,10 +79,12 @@ function isRunning(summary: SessionSummary): boolean {
 function sessionSignature(
   byId: Record<string, SessionSummary>,
   projects: readonly Project[],
+  tasks: readonly TaskSummary[],
 ): string {
+  const inTasks = sessionsInTasks(byId, tasks)
   const counts = new Map<string, [number, number]>()
   for (const summary of Object.values(byId)) {
-    if (summary.archivedAt != null) continue
+    if (summary.archivedAt != null || inTasks.has(summary.id)) continue
     const waiting = isWaiting(summary)
     const running = !waiting && isRunning(summary)
     if (!waiting && !running) continue
@@ -49,21 +92,6 @@ function sessionSignature(
     const key = hostActivityKey(hostOfSession(summary))
     const entry = counts.get(key) ?? [0, 0]
     if (waiting) entry[0]++
-    else entry[1]++
-    counts.set(key, entry)
-  }
-  return [...counts].map(([key, [w, r]]) => `${key}\t${w}\t${r}`).join('\n')
-}
-
-function taskSignature(tasks: Record<string, TaskSummary>, projects: readonly Project[]): string {
-  const counts = new Map<string, [number, number]>()
-  for (const task of Object.values(tasks)) {
-    if (task.archivedAt != null || task.status !== 'running') continue
-    const owner = findProjectForPath(projects, task.projectPath)
-    if (owner && isProjectArchived(owner)) continue
-    const key = hostActivityKey(hostOfPath(task.projectPath))
-    const entry = counts.get(key) ?? [0, 0]
-    if (task.needsYou || task.error) entry[0]++
     else entry[1]++
     counts.set(key, entry)
   }
@@ -80,18 +108,31 @@ function addSignature(into: Map<string, HostActivity>, signature: string): void 
 }
 
 /**
- * Each computer's waiting and running sessions and tasks, keyed by `hostActivityKey`. Unread is
- * not counted, and neither is anything in an archived project. Off while `enabled` is false, so a
- * closed menu costs nothing.
+ * Each computer's waiting and running sessions and tasks, keyed by `hostActivityKey`. A running
+ * task counts once on its computer, its steps' sessions there not again. Unread is not counted, and
+ * neither is anything in an archived project. Off while `enabled` is false, so a closed menu costs
+ * nothing.
  */
 export function useHostActivity(enabled = true): ReadonlyMap<string, HostActivity> {
   const projects = useProjectsStore((s) => s.projects)
-  const sessions = useSessionsStore((s) => (enabled ? sessionSignature(s.byId, projects) : ''))
-  const tasks = useTasksStore((s) => (enabled ? taskSignature(s.summaries, projects) : ''))
+  const tasks = useTasksStore(
+    useShallow((s) => (enabled ? countedTasks(s.summaries, projects) : [])),
+  )
+  const sessions = useSessionsStore((s) =>
+    enabled ? sessionSignature(s.byId, projects, tasks) : '',
+  )
   return useMemo(() => {
     const map = new Map<string, HostActivity>()
     addSignature(map, sessions)
-    addSignature(map, tasks)
+    for (const task of tasks) {
+      const key = hostActivityKey(hostOfPath(task.projectPath))
+      const { waiting, running } = map.get(key) ?? NONE
+      const waits = task.needsYou || task.error
+      map.set(key, {
+        waiting: waiting + (waits ? 1 : 0),
+        running: running + (waits ? 0 : 1),
+      })
+    }
     return map
   }, [sessions, tasks])
 }
