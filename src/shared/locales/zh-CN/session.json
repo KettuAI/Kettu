@@ -63,12 +63,24 @@
     "subagents_other": "{{count}} 个子智能体",
     "commands_other": "{{count}} 条命令",
     "monitors_other": "{{count}} 个监控任务",
+    "workflows_other": "{{count}} 个工作流",
     "scheduled_other": "{{count}} 个定时任务",
     "timerLeft": "定时器（剩余 {{left}}）",
     "cronExpr": "定时任务（{{cron}}）",
     "listSeparator": "、",
     "both": "{{subagents}}和 {{commands}}",
-    "openBoard": "查看看板"
+    "openBoard": "查看看板",
+    "openInBoard": "在看板中查看 {{title}}",
+    "longest": "最久",
+    "longRunning": "已运行较久",
+    "kind": {
+      "subagent": "子智能体",
+      "command": "命令",
+      "workflow": "工作流",
+      "monitor": "监控",
+      "timer": "定时器",
+      "cron": "定时任务"
+    }
   },
   "tool": {
     "verb": {

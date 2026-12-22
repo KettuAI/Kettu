@@ -10,7 +10,6 @@ import {
 } from 'react'
 import {
   ArrowDown01Icon,
-  ArrowRight01Icon,
   ArrowTurnBackwardIcon,
   ArrowUp01Icon,
   ComputerIcon,
@@ -35,7 +34,6 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isWeb, platform } from '@renderer/lib/platform'
-import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -50,6 +48,7 @@ import {
   useTerminalsStore,
 } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { focusBoardSection } from '@renderer/stores/board'
 import {
   addSideTab,
   focusPane,
@@ -61,13 +60,15 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { useAppIcon } from './app-icon'
+import { BackgroundRow, BackgroundSubList } from './background-dock'
 import {
   buildDockEntries,
-  formatBackgroundDisplay,
+  dockGroupKind,
   formatGroupPreview,
   isDockGroupEntry,
   reconcilePopoverState,
   selectScheduleHint,
+  type BackgroundItem,
   type BackgroundWork,
   type DockEntry,
   type DockGroupEntry,
@@ -78,6 +79,7 @@ import {
 } from './live-dock-model'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { TurnDots } from './turn-dots'
+import { useBackgroundItems } from './use-background-items'
 
 const glideMembers = rowGlide('.ks-subitem')
 
@@ -117,81 +119,6 @@ function useWaitingApp(sessionId: string, enabled: boolean): string | null {
   })
 }
 
-/**
- * Isolated second ticker mounted only while a single background timer needs live countdown updates,
- * keeping the rest of the dock free from per-second re-renders.
- */
-function BackgroundCountdownRow({
-  work,
-  hint,
-  onOpenBoard,
-  item,
-}: {
-  work: BackgroundWork
-  hint: ScheduleHint
-  onOpenBoard?: () => void
-  item?: boolean
-}) {
-  const { t } = useTranslation('session')
-  const now = useSeconds()
-  const display = formatBackgroundDisplay(t, work, hint, now)
-  return (
-    <BackgroundRowView
-      headline={display.headline}
-      hint={display.hint}
-      openBoardLabel={t('stillRunning.openBoard')}
-      onOpenBoard={onOpenBoard}
-      item={item}
-    />
-  )
-}
-
-function BackgroundRowView({
-  headline,
-  hint,
-  openBoardLabel,
-  onOpenBoard,
-  item,
-}: {
-  headline: string
-  hint: string | null
-  openBoardLabel: string
-  onOpenBoard?: () => void
-  item?: boolean
-}) {
-  const fullTitle = hint ? `${headline} · ${hint}` : headline
-  return (
-    <div
-      className="ks-row"
-      data-entry-key="background"
-      data-priority="5"
-      data-tone="neutral"
-      data-item={item ? '' : undefined}
-    >
-      <span className="ks-row__mark" aria-hidden>
-        <TurnDots phase="working" slower={1.5} className="ks-row__dots" />
-      </span>
-      <span className="ks-row__text" role="status" title={fullTitle}>
-        <b>{headline}</b>
-        {hint && (
-          <>
-            <i aria-hidden>·</i>
-            <span className="ks-row__sub">{hint}</span>
-          </>
-        )}
-      </span>
-      {onOpenBoard && (
-        <div className="ks-row__end">
-          <button type="button" className="ks-tray-btn ks-tray-btn--quiet" onClick={onOpenBoard}>
-            {openBoardLabel}
-            <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3" aria-hidden />
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
 function AskText({
   ask,
   agentName,
@@ -213,6 +140,7 @@ function AskText({
 }
 
 interface DockHandlers {
+  sessionId: string
   agent: ControlAgent | null
   computerIcon: string | null
   stopTitle: string
@@ -230,7 +158,7 @@ interface DockHandlers {
   onTerminalTakeOver: (id: string) => void
   onTerminalHandBack: (id: string) => void
   onTerminalPassword: (id: string) => void
-  onOpenBoard?: () => void
+  onOpenBoard?: (item?: BackgroundItem) => void
 }
 
 function GroupSubList({ entry, handlers }: { entry: DockGroupEntry; handlers: DockHandlers }) {
@@ -302,25 +230,16 @@ function DockEntryRow({
   const b = <b dir="auto" />
 
   if (entry.kind === 'background') {
-    const needsCountdown = entry.work.scheduled === 1 && handlers.scheduleHint.fireAt !== null
-    if (needsCountdown) {
-      return (
-        <BackgroundCountdownRow
-          work={entry.work}
-          hint={handlers.scheduleHint}
-          onOpenBoard={handlers.onOpenBoard}
-          item={item}
-        />
-      )
-    }
-    const display = formatBackgroundDisplay(tSession, entry.work, handlers.scheduleHint)
     return (
-      <BackgroundRowView
-        headline={display.headline}
-        hint={display.hint}
-        openBoardLabel={tSession('stillRunning.openBoard')}
+      <BackgroundRow
+        sessionId={handlers.sessionId}
+        entry={entry}
+        scheduleHint={handlers.scheduleHint}
         onOpenBoard={handlers.onOpenBoard}
+        more={more}
         item={item}
+        expanded={groupExpanded}
+        onToggle={onToggleGroup}
       />
     )
   }
@@ -946,6 +865,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
             commands: still.commands,
             subagents: still.subagents,
             monitors: still.monitors ?? 0,
+            workflows: still.workflows ?? 0,
             scheduled: still.scheduled ?? 0,
             reportsBack: still.reportsBack,
             unnamed: still.unnamed === true,
@@ -960,6 +880,8 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         : { fireAt: null, cron: null },
     ),
   )
+
+  const backgroundItems = useBackgroundItems(sessionId, background)
 
   const devices = useMemo(
     () =>
@@ -993,9 +915,20 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         devices,
         terminals,
         background,
+        backgroundItems,
         hasAgent: agent !== null,
       }),
-    [computerView, waitingApp, stopping, browser, devices, terminals, background, agent],
+    [
+      computerView,
+      waitingApp,
+      stopping,
+      browser,
+      devices,
+      terminals,
+      background,
+      backgroundItems,
+      agent,
+    ],
   )
 
   const primary = entries[0] ?? null
@@ -1005,7 +938,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     ? null
     : rest.length > 0
       ? 'rest'
-      : isDockGroupEntry(primary)
+      : dockGroupKind(primary)
         ? 'primary-group'
         : null
   const mode = reconcilePopoverState(requested, groups, entries).mode
@@ -1017,14 +950,22 @@ export const SessionLiveDock = memo(function SessionLiveDock({
 
   const close = useCallback(() => onOpenChange(false), [onOpenChange])
 
-  const openBoard = useCallback(() => {
-    close()
-    if (pane && !pane.focused) focusPane(pane.paneId)
-    const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
-    // Bot 主对话禁用悬浮看板，点击后台运行提示时直接在右侧边面板打开可关闭的看板标签。
-    if (isBotMain) toggleBoard(sessionId, true, { allowFloating: false })
-    else toggleBoard(sessionId, true)
-  }, [close, pane, sessionId])
+  const openBoard = useCallback(
+    (item?: BackgroundItem) => {
+      close()
+      if (pane && !pane.focused) focusPane(pane.paneId)
+      const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
+      // Bot 主对话禁用悬浮看板，点击后台运行提示时直接在右侧边面板打开可关闭的看板标签。
+      if (isBotMain) toggleBoard(sessionId, true, { allowFloating: false })
+      else toggleBoard(sessionId, true)
+      if (item) {
+        focusBoardSection(sessionId, item.kind === 'agent' ? 'agents' : 'terminals', {
+          itemId: item.id,
+        })
+      }
+    },
+    [close, pane, sessionId],
+  )
 
   const stopTitle =
     hostId === null
@@ -1077,6 +1018,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
 
   const handlers: DockHandlers = useMemo(
     () => ({
+      sessionId,
       agent,
       computerIcon,
       stopTitle,
@@ -1141,7 +1083,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   if (!primary) return null
 
   if (!shownOpen) {
-    const canOpen = rest.length > 0 || isDockGroupEntry(primary)
+    const canOpen = rest.length > 0 || dockGroupKind(primary) !== null
     const more = canOpen ? (
       <button
         type="button"
@@ -1160,8 +1102,40 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     )
   }
 
+  const hide = (
+    <button
+      type="button"
+      className="ks-more"
+      aria-expanded
+      data-tray-collapse=""
+      onClick={() => onOpenChange(false)}
+    >
+      {tControl('dock.hide')}
+      <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3" aria-hidden />
+    </button>
+  )
+
+  // Background work alone opens under its own row, which already says what it holds.
+  if (mode === 'primary-group' && primary.kind === 'background') {
+    return (
+      <div
+        className="ks-tray__section"
+        data-section="live"
+        role="group"
+        aria-label={tControl('dock.popoverLabel')}
+      >
+        <DockEntryRow entry={primary} handlers={handlers} more={hide} />
+        <BackgroundSubList
+          sessionId={sessionId}
+          items={primary.items}
+          onOpenBoard={handlers.onOpenBoard}
+        />
+      </div>
+    )
+  }
+
   const count = entries.reduce(
-    (sum, entry) => sum + (isDockGroupEntry(entry) ? entry.items.length : 1),
+    (sum, entry) => sum + (dockGroupKind(entry) && 'items' in entry ? entry.items.length : 1),
     0,
   )
   const toggleGroup = (kind: DockGroupKind) =>
@@ -1194,24 +1168,14 @@ export const SessionLiveDock = memo(function SessionLiveDock({
             <span className="ks-row__sub">{tControl('dock.openNote')}</span>
           )}
         </span>
-        <div className="ks-row__end">
-          <button
-            type="button"
-            className="ks-more"
-            aria-expanded
-            data-tray-collapse=""
-            onClick={() => onOpenChange(false)}
-          >
-            {tControl('dock.hide')}
-            <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3" aria-hidden />
-          </button>
-        </div>
+        <div className="ks-row__end">{hide}</div>
       </div>
       {entries.map((entry) => {
-        if (!isDockGroupEntry(entry)) {
+        const groupKind = dockGroupKind(entry)
+        if (!groupKind) {
           return <DockEntryRow key={entry.key} entry={entry} handlers={handlers} item />
         }
-        const expanded = mode === 'primary-group' || groups.has(entry.groupKind)
+        const expanded = mode === 'primary-group' || groups.has(groupKind)
         return (
           <Fragment key={entry.key}>
             <DockEntryRow
@@ -1220,12 +1184,19 @@ export const SessionLiveDock = memo(function SessionLiveDock({
               item
               groupExpanded={expanded}
               onToggleGroup={
-                mode === 'primary-group'
-                  ? () => onOpenChange(false)
-                  : () => toggleGroup(entry.groupKind)
+                mode === 'primary-group' ? () => onOpenChange(false) : () => toggleGroup(groupKind)
               }
             />
-            {expanded && <GroupSubList entry={entry} handlers={handlers} />}
+            {expanded && isDockGroupEntry(entry) && (
+              <GroupSubList entry={entry} handlers={handlers} />
+            )}
+            {expanded && entry.kind === 'background' && (
+              <BackgroundSubList
+                sessionId={sessionId}
+                items={entry.items}
+                onOpenBoard={handlers.onOpenBoard}
+              />
+            )}
           </Fragment>
         )
       })}

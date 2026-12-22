@@ -342,7 +342,12 @@ export function BoardContent({
   useEffect(() => {
     if (!focusRequest || focusRequest.sessionId !== sessionId) return
     const target = sectionRefs.current[focusRequest.section]
-    if (target) {
+    const item = focusRequest.itemId
+      ? target?.querySelector(`[data-board-item="${CSS.escape(focusRequest.itemId)}"]`)
+      : null
+    if (item) {
+      item.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    } else if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     }
     clearBoardFocusRequest(focusRequest.seq)

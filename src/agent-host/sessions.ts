@@ -1214,7 +1214,11 @@ export interface SessionEvents {
     body: string,
     request?: AttentionRequest,
     facts?: RequestFacts,
-    meta?: { changedFiles?: number; soundScenario?: NotificationSoundScenario },
+    meta?: {
+      changedFiles?: number
+      backgroundTasks?: number
+      soundScenario?: NotificationSoundScenario
+    },
   ): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
   subagentEnded?(sessionId: string): void
@@ -27333,6 +27337,7 @@ export class SessionManager {
 
     let commands = 0
     let monitors = 0
+    let workflows = 0
     let scheduled = 0
     let passiveDaemons = 0
     for (const task of live.thread.session.background ?? []) {
@@ -27344,12 +27349,14 @@ export class SessionManager {
         (hasSwarm && activeSubagents === 0 && task.kind === 'shell' && !task.schedule)
       ) {
         passiveDaemons++
+      } else if (task.kind === 'workflow') {
+        workflows++
       } else {
         commands++
       }
     }
     const totalScheduled = Math.max(scheduled, live.scheduled)
-    if (commands + monitors + totalScheduled + activeSubagents === 0) {
+    if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
       if (!idleWaiting) return null
       if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
         return null
@@ -27360,6 +27367,7 @@ export class SessionManager {
       commands,
       subagents: activeSubagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(totalScheduled > 0 ? { scheduled: totalScheduled } : {}),
       reportsBack: idleWaiting || live.connection?.reportsBack === true,
     }
@@ -37774,10 +37782,15 @@ export class SessionManager {
   ): void {
     const text = reply ?? turnEndText(stopReason)
     const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
+    const still = this.stillRunning(live)
+    const backgroundTasks = still
+      ? still.commands + still.subagents + (still.monitors ?? 0) + (still.workflows ?? 0)
+      : 0
     const attentionMeta =
-      changed > 0 || soundScenario
+      changed > 0 || backgroundTasks > 0 || soundScenario
         ? {
             ...(changed > 0 ? { changedFiles: changed } : {}),
+            ...(backgroundTasks > 0 ? { backgroundTasks } : {}),
             ...(soundScenario ? { soundScenario } : {}),
           }
         : undefined
@@ -56835,6 +56848,7 @@ export function sameStillRunning(a: StillRunning | null, b: StillRunning | null)
     a.commands === b.commands &&
     a.subagents === b.subagents &&
     a.monitors === b.monitors &&
+    a.workflows === b.workflows &&
     a.scheduled === b.scheduled &&
     a.reportsBack === b.reportsBack &&
     a.unnamed === b.unnamed

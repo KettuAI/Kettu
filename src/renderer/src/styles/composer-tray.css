@@ -453,6 +453,48 @@ button.ks-row:focus-visible {
   white-space: nowrap;
 }
 
+/* ---------- Live list: background tasks and sub-agents ---------- */
+.ks-subitem--task {
+  /* A long list scrolls rather than squeezing its rows. */
+  flex: none;
+  padding-left: 8px;
+}
+/* The words of a task's row open the board at that task. */
+.ks-row__open {
+  height: 100%;
+  border-radius: calc(var(--radius) * 7 / 6);
+  text-align: left;
+  cursor: pointer;
+}
+.ks-row__open:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+.ks-row__open:hover b {
+  text-decoration: underline;
+  text-decoration-color: var(--ui-ccc-faint);
+  text-underline-offset: 3px;
+}
+.ks-task-time {
+  flex: none;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ui-ccc-muted);
+}
+.ks-task-time[data-long] {
+  color: var(--warning);
+}
+.ks-tray__section[data-section='live'] {
+  container: ks-live-dock / inline-size;
+}
+/* In a narrow composer the counts matter more; the color still says it runs long. */
+@container ks-live-dock (max-width: 520px) {
+  .ks-task-note {
+    display: none;
+  }
+}
+
 /* ---------- Shared list card primitives (inter-session waiting queue & prompt stash) ---------- */
 .ks-qlist {
   position: relative;

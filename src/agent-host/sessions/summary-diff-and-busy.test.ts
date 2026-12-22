@@ -60,6 +60,7 @@ describe('sessions summary diff helpers', () => {
     expect(sameStillRunning(base, { ...base, commands: 2 })).toBe(false)
     expect(sameStillRunning(base, { ...base, subagents: 0 })).toBe(false)
     expect(sameStillRunning(base, { ...base, monitors: 1 })).toBe(false)
+    expect(sameStillRunning(base, { ...base, workflows: 1 })).toBe(false)
     expect(sameStillRunning(base, { ...base, scheduled: 0 })).toBe(false)
     expect(sameStillRunning(base, { ...base, reportsBack: true })).toBe(false)
     expect(sameStillRunning(base, { ...base, unnamed: true })).toBe(false)

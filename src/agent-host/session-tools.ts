@@ -2483,6 +2483,9 @@ function sessionActiveWork(
     if ((still.monitors ?? 0) > 0) {
       runningWork.push(count(still.monitors!, 'background monitor', 'background monitors'))
     }
+    if ((still.workflows ?? 0) > 0) {
+      runningWork.push(count(still.workflows!, 'background workflow', 'background workflows'))
+    }
     if (still.subagents > 0) {
       runningWork.push(count(still.subagents, 'running subagent', 'running subagents'))
     }
