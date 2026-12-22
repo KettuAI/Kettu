@@ -16544,13 +16544,14 @@ export class SessionManager {
    * while the session reaches Kettu's server, the MCP servers, the artifacts service to an agent
    * that takes MCP over HTTP while Kettu's server is on for it, then the Marketplace's servers
    * meant for its agent, and Kettu's memory while it is on. An agent that adds to its system
-   * prompt when a session starts gets the guide, memory and role as one text.
+   * prompt when a session starts gets the guide, memory and role as one text. `aside` is for a
+   * query or fork beside the session, whose own agent goes on with what it attached with.
    */
   private async attachOptions(
     sessionId: string,
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
-    options?: { freshPrefix?: boolean },
+    options?: { freshPrefix?: boolean; aside?: boolean },
   ): Promise<SessionOptions> {
     const freshPrefix = options?.freshPrefix === true
     if (
@@ -16603,7 +16604,14 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
-    const library = await this.libraryServers(sessionId, record, runtime, own, project.servers)
+    const library = await this.libraryServers(
+      sessionId,
+      record,
+      runtime,
+      own,
+      project.servers,
+      options?.aside === true,
+    )
     const suggestMode = this.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
     const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime, freshPrefix)
@@ -18385,10 +18393,11 @@ export class SessionManager {
     runtime: AgentRuntime | null | undefined,
     own: McpServer[],
     project: readonly FolderServer[],
+    aside: boolean,
   ): Promise<McpServer[]> {
     if (!this.deps.mcp || !runtime) return []
     const live = this.live.get(sessionId)
-    if (live) {
+    if (live && !aside) {
       live.libraryPrint = this.deps.mcp.libraryPrint?.(record)
       live.extensionPrint = this.deps.mcp.extensionPrint?.(record)
       if (live.thread.session.mcpChanged?.length) this.update(live, { mcpChanged: [] })
@@ -31534,7 +31543,7 @@ export class SessionManager {
       try {
         // A query opened to read gets what an attach hands the agent, so that what Kettu adds,
         // its MCP servers above all, counts as the next turn sends it.
-        options = await this.attachOptions(sessionId, record, runtime)
+        options = await this.attachOptions(sessionId, record, runtime, { aside: true })
         breakdown = await connection.readContext(record.acpSessionId, workDir(record), options)
       } catch (error) {
         throw agentError(error)
@@ -44670,7 +44679,9 @@ export class SessionManager {
     // A fork of Codex's thread keeps the session's tools so that its prompt starts as the
     // session's and reads its cache.
     const attach =
-      route === 'codex' ? await this.attachOptions(live.id, live.record, runtime) : undefined
+      route === 'codex'
+        ? await this.attachOptions(live.id, live.record, runtime, { aside: true })
+        : undefined
     let resolvedModel = decoded ? decoded.modelId : ask.model
     try {
       if (route === 'codex' && attach && this.deps.agentProviders) {
