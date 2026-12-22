@@ -857,6 +857,28 @@ describe('settings newer than 0.1.96 (#9593)', () => {
   )
 })
 
+describe('the days 0.1.96 deletes archived Bot work after (#9615)', () => {
+  const BOTS = { maxConcurrent: null, allowAgentHandoff: true }
+  const defaults = (): Settings => ({ bots: { ...BOTS } })
+
+  it.each([90, null])('leaves %s days as another device has them', async (days) => {
+    const { vault, device, cloud } = setup()
+    const a = await device('dev_a', { bots: { ...BOTS, archivedWorkRetentionDays: days } })
+    await a.sync()
+    const b = await device('dev_b', defaults())
+    await b.sync()
+    b.set('bots.maxConcurrent', 4)
+    await settle(vault, [b, a])
+    const expected = { ...BOTS, maxConcurrent: 4, archivedWorkRetentionDays: days }
+    expect((await cloud('agent-defaults')).bots?.value).toEqual(expected)
+    expect(a.adapter.settings).toEqual({ bots: expected })
+    expect(b.adapter.settings).toEqual({ bots: expected })
+    const { puts } = vault
+    await settle(vault, [a, b])
+    expect(vault.puts).toBe(puts)
+  })
+})
+
 /** Mulberry32, so that a failing run can be repeated. */
 function seededRandom(seed: number): () => number {
   let state = seed

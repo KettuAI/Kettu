@@ -83,8 +83,6 @@ import type {
   ConfigSyncTakeoverBotResult,
 } from '../config-sync'
 import type {
-  ArchivedBotWorkPruneOptions,
-  ArchivedBotWorkPruneResult,
   CleanableStorageCategoryId,
   StorageCleanResult,
   StorageScanResult,
@@ -1338,10 +1336,6 @@ export interface HostAdminContract {
     params: { categories: CleanableStorageCategoryId[] }
     result: StorageCleanResult
   }
-  'storage.pruneArchivedBotWork': {
-    params: ArchivedBotWorkPruneOptions | undefined
-    result: ArchivedBotWorkPruneResult
-  }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -1471,7 +1465,6 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sync.handoff': true,
   'storage.scan': true,
   'storage.clean': true,
-  'storage.pruneArchivedBotWork': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {

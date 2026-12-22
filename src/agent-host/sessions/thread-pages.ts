@@ -65,7 +65,7 @@ import {
   type ThreadPage,
   type ThreadPageWindow,
 } from '../threads/model'
-import { isBotWorkSearchExcluded } from './bot-work-retention'
+import { isBotWorkSearchExcluded } from './bot-work-search'
 import { markPageDigested } from '../threads/digest'
 import type { ThreadStore } from '../threads/store'
 import type { Live } from './live'
