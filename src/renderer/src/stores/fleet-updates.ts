@@ -53,11 +53,7 @@ import {
   type FleetVersionByChannel,
 } from '@shared/fleet-updates'
 import type { HarnessId } from '@shared/thread'
-import {
-  countBusyHostWork,
-  evaluateSshAutoUpdate,
-  type SshAutoUpdateAttempt,
-} from '@shared/ssh-auto-update'
+import { evaluateSshAutoUpdate, type SshAutoUpdateAttempt } from '@shared/ssh-auto-update'
 import {
   isHostAdminEvent,
   type HostAdminArgs,
@@ -85,7 +81,7 @@ import {
   stopFleetHarnessBatch,
   updateFleetHarnesses,
 } from '@renderer/features/updates/harness-updates'
-import { errorCode, errorMessage, hostAt, terminalsAt } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -95,6 +91,7 @@ import {
   checkBrowserExtensionUpdates,
   useBrowserExtensionUpdatesStore,
 } from './browser-extension-updates'
+import { checkRunningWork, readRunningWork, WORK_CHECK_ATTEMPTS } from './host-running-work'
 import { syncHostScopeAgents } from './host-scope'
 import {
   dismissSshUpdate,
@@ -120,9 +117,6 @@ const DISMISSED_IDS_KEY = 'fleetUpdates.dismissedIds'
 const MAX_DISMISSED_IDS = 200
 const LEGACY_IDLE_POLL_MS = 3_000
 const LEGACY_IDLE_CONFIRM_STREAK = 2
-/** Failed checks of running work in a row after which an update gives up and shows why. */
-const WORK_CHECK_ATTEMPTS = 3
-const WORK_CHECK_RETRY_MS = 1_000
 const AUTO_CHECK_COOLDOWN_MS = 5 * 60 * 1000
 const CONFIRM_RPC_TIMEOUT_MS = 25_000
 const SELF_KEY = '__self__'
@@ -1339,33 +1333,14 @@ export function fleetHostEvent(hostId: string, event: unknown): void {
 }
 
 async function defaultLegacySshBusyProbe(host: HostStatus): Promise<LegacySshBusyProbeResult> {
-  if (host.connection.state !== 'online') return { ok: false }
   const knownBusy = runningSessionsByHost(useSessionsStore.getState().byId).get(host.id) ?? 0
-  try {
-    const work = await adminCall(host.id, 'updates.runningWork')
-    return {
-      ok: true,
-      sessions: Math.max(work.sessions.length, knownBusy),
-      terminals: work.terminals.length,
-      backgroundTerminals: work.terminals.filter((terminal) => terminal.background).length,
-    }
-  } catch (error) {
-    // The lists below do not know background terminals, so only a host too old for the request
-    // is asked for them. Any other failure leaves what runs there unknown, never idle.
-    if (errorCode(error) !== 'unknown_method') return { ok: false }
-  }
-  try {
-    const sessions = await hostAt(host.id, 'sessions.list', {})
-    const terminals =
-      host.connection.terminal === true ? await terminalsAt(host.id, 'terminals.list', {}) : []
-    const counted = countBusyHostWork(sessions, terminals)
-    return {
-      ok: true,
-      sessions: Math.max(counted.sessions, knownBusy),
-      terminals: counted.terminals,
-    }
-  } catch {
-    return { ok: false }
+  const work = await readRunningWork(host)
+  if (!work.ok) return work
+  return {
+    ok: true,
+    sessions: Math.max(work.sessions.length, knownBusy),
+    terminals: work.terminals.length,
+    backgroundTerminals: work.terminals.filter((terminal) => terminal.background).length,
   }
 }
 
@@ -1373,14 +1348,8 @@ function probeLegacySshBusyWork(host: HostStatus): Promise<LegacySshBusyProbeRes
   return (legacyBusyProbe ?? defaultLegacySshBusyProbe)(host)
 }
 
-/** Reads what runs on a host before its restart, trying a failed read again briefly. */
-async function checkHostWork(host: HostStatus): Promise<LegacySshBusyProbeResult> {
-  for (let attempt = 1; ; attempt++) {
-    const probe = await probeLegacySshBusyWork(host)
-    if (probe.ok || attempt >= WORK_CHECK_ATTEMPTS) return probe
-    await new Promise((resolve) => setTimeout(resolve, WORK_CHECK_RETRY_MS))
-  }
-}
+const checkHostWork = (host: HostStatus): Promise<LegacySshBusyProbeResult> =>
+  checkRunningWork(() => probeLegacySshBusyWork(host))
 
 async function runSshHostUpdate(
   hostId: string,

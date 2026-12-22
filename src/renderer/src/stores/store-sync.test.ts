@@ -19882,6 +19882,116 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(node()).toMatchObject({ phase: 'available', error: null })
       })
     })
+
+    describe('what an uninstall would stop (#9277)', () => {
+      const HOST_ID = 'box'
+      const coded = (code: string) => Object.assign(new Error(code), { code })
+      const nothing = {
+        turns: [],
+        terminals: [],
+        backgroundProcesses: [],
+        systemdCgroupKill: false,
+      }
+
+      async function setupHost(kind: 'ssh' | 'wsl', readWork: () => unknown) {
+        const read = vi.fn(readWork)
+        installKettuBridge(
+          vi.fn(async (_hostId: string, method: string) => {
+            if (method === 'updates.runningWork') return read()
+            throw new Error(`unexpected RPC ${method}`)
+          }),
+        )
+        // What a host too old to know background terminals lists: nothing busy.
+        hostAtMock.mockResolvedValue([])
+        terminalsAtMock.mockResolvedValue([])
+        const { useHostsStore } = await import('./hosts')
+        const setConnection = (connection: object) =>
+          useHostsStore.setState({
+            status: {
+              self: { deviceId: 'local', name: 'PC', platform: 'win32', version: '0.1.91' },
+              hosts: [
+                {
+                  ...makeRemoteHost(HOST_ID, 'Box', '0.1.90'),
+                  connection,
+                  ...(kind === 'ssh'
+                    ? { ssh: { target: 'dev@box' } }
+                    : { wsl: { distro: 'Ubuntu', port: 4500, startup: 'on_launch' } }),
+                },
+              ],
+            } as never,
+          })
+        setConnection({ state: 'online', relay: 'self', terminal: true })
+        const { readHostWork } = await import('@renderer/features/settings/host-work')
+        const t = ((key: string, values?: { command?: string }) => values?.command ?? key) as never
+        return {
+          read,
+          setConnection,
+          check: async () => {
+            const work = readHostWork(t, HOST_ID)
+            await vi.advanceTimersByTimeAsync(2_500)
+            return work
+          },
+        }
+      }
+
+      describe.each(['ssh', 'wsl'] as const)('on a computer reached over %s', (kind) => {
+        it('asks an older version, which does not know the request, for its lists', async () => {
+          const { check, read } = await setupHost(kind, () => {
+            throw coded('unknown_method')
+          })
+          hostAtMock.mockResolvedValue([{ title: 'Fix it', status: 'running', archivedAt: null }])
+          terminalsAtMock.mockResolvedValue([
+            { id: 't', title: 'make', projectPath: '/app', busy: true, exitCode: null },
+          ])
+          expect(await check()).toEqual({ ...nothing, turns: ['Fix it'], terminals: ['make'] })
+          expect(read).toHaveBeenCalledOnce()
+        })
+
+        it('never reads failed lists of an older version as idle', async () => {
+          const { check } = await setupHost(kind, () => {
+            throw coded('unknown_method')
+          })
+          terminalsAtMock.mockRejectedValue(coded('timeout'))
+          expect(await check()).toBeNull()
+        })
+
+        it.each([
+          ['a timeout', () => Promise.reject(coded('timeout'))],
+          ['a dropped connection', () => Promise.reject(coded('host_offline'))],
+          ['an answer it cannot read', () => ({ sessions: 'none' })],
+        ])('says it could not check after %s, until a later check works', async (_name, fail) => {
+          let work: unknown = null
+          const { check, read } = await setupHost(kind, () => work ?? fail())
+          expect(await check()).toBeNull()
+          expect(read).toHaveBeenCalledTimes(3)
+          expect(hostAtMock).not.toHaveBeenCalled()
+
+          work = { sessions: [], terminals: [] }
+          expect(await check()).toEqual(nothing)
+        })
+
+        it('names a background terminal once trying again succeeds', async () => {
+          let failures = 1
+          const { check } = await setupHost(kind, () => {
+            if (failures-- > 0) throw coded('timeout')
+            return {
+              sessions: [],
+              terminals: [{ id: 't', projectPath: '/app', title: 'serve', background: true }],
+            }
+          })
+          expect(await check()).toEqual({ ...nothing, backgroundProcesses: ['serve'] })
+        })
+
+        it('never reads a computer that is not connected as idle', async () => {
+          const { check, setConnection } = await setupHost(kind, () => ({
+            sessions: [],
+            terminals: [],
+          }))
+          setConnection({ state: 'connecting' })
+          expect(await check()).toBeNull()
+        })
+      })
+    })
   })
 
   describe('settings language preference and dismissible overlay drag suspension (#7357)', () => {
