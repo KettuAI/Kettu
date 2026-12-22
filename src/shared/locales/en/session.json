@@ -2002,6 +2002,7 @@
     "copyMarkdown": "Copy as Markdown",
     "downloadCsv": "Download CSV",
     "expandTable": "Expand table",
+    "foldedColumns": "Folded below each row",
     "tableDialogTitle": "Table",
     "filterTable": "Filter rows…",
     "tableFilteredCount": "{{shown}} / {{total}}",
