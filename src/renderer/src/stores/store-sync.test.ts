@@ -30309,4 +30309,141 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useProjectsStore.getState().projects.map((p) => p.path)).toEqual(['/b', '/c', '/a'])
     })
   })
+
+  describe('saved side panels and background splits (#8767, #8781, #8783, #8787)', () => {
+    const PROJECT = '/project'
+
+    async function openSplit(left: string, right: string) {
+      const [viewMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('@renderer/features/split/layout'),
+      ])
+      const split = layoutMod.openBeside(
+        layoutMod.createLayout({ kind: 'session', sessionId: left, projectPath: PROJECT }),
+        { kind: 'session', sessionId: right, projectPath: PROJECT },
+        'right',
+        { width: 1600, height: 900 },
+      )!
+      viewMod.restoreLayout(split)
+      return viewMod
+    }
+
+    it('keeps the workflow editor when a session of the split behind it closes (#8767)', async () => {
+      const viewMod = await openSplit('A', 'B')
+      const editor = { kind: 'workflow-editor' as const, workflowId: 'w' }
+      viewMod.useViewStore.setState({ main: editor })
+
+      viewMod.closeLayoutSession('A')
+      expect(viewMod.useViewStore.getState().main).toEqual(editor)
+      expect(viewMod.layoutSessions(viewMod.useViewStore.getState().layout)).toEqual(['B'])
+    })
+
+    it('follows the pane that takes the focus while sessions show (#8767)', async () => {
+      const viewMod = await openSplit('A', 'B')
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'B' })
+
+      viewMod.closeLayoutSession('B')
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'A' })
+    })
+
+    it('saves whole panels of the most recently used sessions, across restarts (#8781)', async () => {
+      const layoutMod = await import('@renderer/features/split/layout')
+      let viewMod = await import('./view')
+      const show = (sessionId: string) =>
+        viewMod.restoreLayout(
+          layoutMod.createLayout({ kind: 'session', sessionId, projectPath: PROJECT }),
+        )
+      const readSaved = () => {
+        viewMod.flushPersistedView()
+        return JSON.parse(localStorage.getItem('view:v1')!) as Record<
+          'sidePanes' | 'sideTabs' | 'sideDocs' | 'sideFile',
+          Record<string, unknown>
+        >
+      }
+      for (let index = 0; index <= 200; index++) {
+        show(`s${index}`)
+        viewMod.openFileTab(`s${index}`, { kind: 'file', id: 'b' })
+        viewMod.openFileTab(`s${index}`, { kind: 'file', id: 'a' })
+      }
+
+      show('s0')
+      viewMod.selectFileTab('s0', 'file:b')
+      let persisted = readSaved()
+      expect(persisted.sideFile['s0']).toBe('file:b')
+      expect(persisted.sideDocs['s0']).toHaveLength(2)
+      for (const map of [persisted.sidePanes, persisted.sideTabs, persisted.sideDocs]) {
+        expect(Object.keys(map).sort()).toEqual(Object.keys(persisted.sideFile).sort())
+        expect(Object.keys(map)).toHaveLength(200)
+        expect(map).not.toHaveProperty('s1')
+      }
+
+      // Only looking at a session counts as use, and a restart keeps the order.
+      show('s2')
+      viewMod.flushPersistedView()
+      vi.resetModules()
+      viewMod = await import('./view')
+      show('new')
+      viewMod.openFileTab('new', { kind: 'file', id: 'a' })
+      persisted = readSaved()
+      expect(persisted.sideFile).toHaveProperty('s0')
+      expect(persisted.sideFile).toHaveProperty('s2')
+      expect(persisted.sideFile).toHaveProperty('new')
+      expect(persisted.sideFile).not.toHaveProperty('s3')
+    })
+
+    it('skips damaged side panel records and restores the others (#8783)', async () => {
+      const file = { kind: 'file', id: 'a.ts', preview: false }
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          sidePanes: { bad: 7, unknown: 'nope', ok: 'files' },
+          sideLast: { bad: null },
+          sideTabs: { bad: 7, mixed: [null, 'git'], ok: ['files'] },
+          sideOrder: { bad: 'files:', mixed: [null, 'git:'], ok: ['files:'] },
+          sideDocs: {
+            bad: [
+              null,
+              7,
+              {},
+              { kind: 'file' },
+              { kind: 'other', id: 'x' },
+              { kind: 'diff', id: 'd' },
+            ],
+            mixed: [null, file],
+            ok: [file],
+          },
+          sideDoc: { bad: 7 },
+          sideFile: { bad: {}, ok: 'file:a.ts' },
+          sideArtifact: { bad: 7 },
+          panelOrder: [null, 'ok'],
+        }),
+      )
+      const { useViewStore } = await import('./view')
+
+      const state = useViewStore.getState()
+      expect(state.sidePane).toEqual({ ok: 'files' })
+      expect(state.sideLast).toEqual({})
+      expect(state.sideTabs).toEqual({ mixed: ['git'], ok: ['files'] })
+      expect(state.sideOrder).toEqual({ mixed: ['git:'], ok: ['files:'] })
+      expect(state.sideDocs).toEqual({ mixed: [file], ok: [file] })
+      expect(state.sideDoc).toEqual({})
+      expect(state.sideFile).toEqual({ ok: 'file:a.ts' })
+    })
+
+    it('docks every open floating board without taking the front from another tab (#8787)', async () => {
+      const { setBoardPlacement, useViewStore } = await import('./view')
+      useViewStore.setState({
+        boardPlacement: 'floating',
+        floatingBoardOpen: { a: true, b: true, c: true },
+        sidePane: { a: 'files', c: 'surfaces' },
+        sideTabs: { a: ['files'] },
+      })
+
+      setBoardPlacement('side')
+      const state = useViewStore.getState()
+      expect(state.sideTabs).toEqual({ a: ['files', 'board'], b: ['board'], c: ['board'] })
+      expect(state.sidePane).toEqual({ a: 'files', b: 'board', c: 'board' })
+      expect(state.floatingBoardOpen).toEqual({})
+    })
+  })
 })
