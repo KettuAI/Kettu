@@ -107,14 +107,18 @@ export interface SafeHtmlTextNode {
 }
 
 export interface SafeHtmlLocalImageNode {
-  /** A file of the project, or a picture written into the file itself. */
-  kind: 'local-img' | 'inline-img'
+  kind: 'local-img'
   src: string
   alt: string
   title: string
   width: ImageDimension | null
   height: ImageDimension | null
   align: HtmlAlign | null
+}
+
+/** A picture written into the file itself. */
+export interface SafeHtmlInlineImageNode extends Omit<SafeHtmlLocalImageNode, 'kind'> {
+  kind: 'inline-img'
 }
 
 export interface SafeHtmlRemoteImageNode {
@@ -142,6 +146,7 @@ export interface SafeHtmlElementNode {
 export type SafeHtmlNode =
   | SafeHtmlTextNode
   | SafeHtmlLocalImageNode
+  | SafeHtmlInlineImageNode
   | SafeHtmlRemoteImageNode
   | SafeHtmlSourceNode
   | SafeHtmlElementNode
@@ -474,7 +479,7 @@ function parseSafeSourceType(raw: string | undefined): string | null {
 
 function sanitizeImageNode(
   attrs: Record<string, string>,
-): SafeHtmlLocalImageNode | SafeHtmlRemoteImageNode | null {
+): SafeHtmlLocalImageNode | SafeHtmlInlineImageNode | SafeHtmlRemoteImageNode | null {
   const src = (attrs.src ?? '').trim()
   const inline = inlineImage(src) !== null
   if (!src || (!inline && hasAsciiControlChar(src))) return null
