@@ -39,6 +39,7 @@ import {
   scopeLevelOf,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
+import { EMPTY_TURN, endedEmpty } from '@shared/empty-reply'
 import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
@@ -49,7 +50,7 @@ import {
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_SCOPE_FEATURE,
 } from '@shared/remote/protocol'
-import type { SessionSnapshot } from '@shared/thread'
+import type { SessionSnapshot, ThreadEntry } from '@shared/thread'
 import { messageNeedsUpdate, resumeUnsure, tellsRepeats } from './outdated-host'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
@@ -1030,7 +1031,9 @@ export async function moveRemoteBot(params: {
   return { ok: true, data: null }
 }
 
-/** 读取远端 Bot 工作会话快照中的最后一条非空 Agent 回复文本。 */
+const opensTurn = (entry: ThreadEntry): boolean => entry.kind === 'user' && !entry.steered
+
+/** 读取远端 Bot 工作会话快照中最近一轮的最后一条非空 Agent 回复文本。 */
 export async function readRemoteBotSessionReply(params: {
   call: BotReadSessionReplyRemoteCall
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -1039,13 +1042,16 @@ export async function readRemoteBotSessionReply(params: {
   const snap = (await callHost(call.hostId, 'sessions.snapshot', {
     sessionId: call.sessionId,
   })) as SessionSnapshot
-  const lastAgent = [...(snap.entries ?? [])]
-    .reverse()
-    .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
-  return {
-    ok: true,
-    data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
-  }
+  const entries = snap.entries ?? []
+  if (endedEmpty(entries)) return { ok: true, data: EMPTY_TURN }
+  // Only of the latest turn that ended, since an earlier one's reply was sent back before.
+  const end = entries.findLastIndex((entry) => entry.kind === 'turn_end')
+  const next = end < 0 ? -1 : entries.findIndex((entry, at) => at > end && opensTurn(entry))
+  const turn = next < 0 ? entries : entries.slice(0, next)
+  const reply = turn
+    .slice(Math.max(0, turn.findLastIndex(opensTurn)))
+    .findLast((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
+  return { ok: true, data: reply?.kind === 'agent' ? reply.markdown : null }
 }
 
 /** 将远端主机推送的 `session.summary` 统一转换为 Bot 桥的 `session_update` 事件。 */

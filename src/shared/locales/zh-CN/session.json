@@ -3467,6 +3467,7 @@
     "sentOwner": "已发到 <b>{{place}}</b> · 你 {{time}} 点了发出",
     "sentEdited": "已发到 <b>{{place}}</b> · 你 {{time}} 改过后发出",
     "kept": "回帖只留在 Kettu，没发到 <b>{{place}}</b>",
+    "keptEmpty": "智能体没有返回内容，没有发到 <b>{{place}}</b>",
     "failed": "没发到 <b>{{place}}</b>",
     "files_other": "带 {{count}} 个文件",
     "filesNotSent_other": "{{count}} 个文件没发出去",

@@ -2834,6 +2834,7 @@ export type BotRemoteCall =
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string }
+  /** Answers the latest turn's text, `EMPTY_TURN` when it gave nothing, else null. */
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }
   | {

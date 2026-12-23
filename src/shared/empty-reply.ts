@@ -14,6 +14,9 @@ function saysNothing(entry: ThreadEntry): boolean {
   switch (entry.kind) {
     case 'thought':
       return true
+    case 'bot_channel_reply':
+      // Kettu's own line about where a reply went, which may come once the next turn has started.
+      return true
     case 'agent':
       return entry.markdown.trim() === '' && entry.attachments.length === 0
     case 'notice':
@@ -53,10 +56,27 @@ export function emptyReplyPrompt({ order, byId }: Thread, endId: string): Prompt
     if (!entry) continue
     if (entry.kind === 'user' && !entry.steered) break
     if (entry.kind === 'turn_end' || entry.kind === 'git') continue
+    if (entry.kind === 'bot_channel_reply') continue
     if (entry.kind === 'notice' && !entry.backgroundEnded) continue
     return null
   }
   return prompt
+}
+
+/** Whether the latest turn that ended in `entries` gave nothing. */
+export function endedEmpty(entries: readonly ThreadEntry[]): boolean {
+  const end = entries.findLast((entry) => entry.kind === 'turn_end')
+  if (!end) return false
+  const order = entries.map((entry) => entry.id)
+  const byId = Object.fromEntries(entries.map((entry) => [entry.id, entry]))
+  return emptyReplyPrompt({ order, byId }, end.id) !== null
+}
+
+/** What a computer answers for the reply of a turn that gave nothing. */
+export const EMPTY_TURN = { empty: true } as const
+
+export function isEmptyTurn(answer: unknown): boolean {
+  return typeof answer === 'object' && answer !== null && 'empty' in answer && answer.empty === true
 }
 
 /**
