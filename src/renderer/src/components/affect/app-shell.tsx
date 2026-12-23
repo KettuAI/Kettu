@@ -289,6 +289,8 @@ export type AppShellProps = {
   onSearch?: () => void;
   /** Compact actions rendered in the sidebar head, replacing the full-width search field when provided */
   sidebarActions?: ReactNode;
+  /** With chrome "mac": at the right end of the corner's row, over the sidebar's right edge */
+  cornerEnd?: ReactNode;
   /** With chrome="mac": your own controls after the traffic lights, in place of the toggle, Back and Forward */
   corner?: ReactNode;
   /** With chrome="mac": false leaves the traffic lights' room empty, for a window that draws its own */
@@ -360,6 +362,7 @@ export function AppShell({
   onSidebarWidthChange,
   onSearch,
   sidebarActions,
+  cornerEnd,
   corner,
   lights = true,
   switcher,
@@ -847,6 +850,7 @@ export function AppShell({
               <Icon icon={ArrowRight01Icon} size={16} />
             </button>
           </span>}
+          {cornerEnd}
         </div>
       )}
       <aside ref={sideRef} data-kettu-region="sidebar" className="ui-as-side" data-rail={(collapsed && !narrow && !peek) || undefined} data-protected-suppressed={collapsed && !narrow && peekClosing ? "" : undefined} inert={sideInert}>

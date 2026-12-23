@@ -34,6 +34,7 @@ import {
   useSessionMentionDeleted,
   useSessionMentionPreview,
 } from './session-mentions'
+import { useLevelName } from './level-name'
 
 function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }> }) {
   const { t } = useTranslation('composer')
@@ -158,6 +159,7 @@ function ModelChipPreview({
   chip: Extract<Chip, { kind: 'model' }>
   hostId?: string | null
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('composer')
   const dot = useAgentDot(chip.model.agentId, hostId)
   const modeId = chip.model.mode ?? null
@@ -188,7 +190,9 @@ function ModelChipPreview({
         {(chip.model.effortLabel || chip.model.effort) && (
           <div className="truncate">
             <span className="text-tertiary">{t('controls.effort')}: </span>
-            <span>{chip.model.effortLabel ?? chip.model.effort}</span>
+            <span>
+              {levelName(chip.model.effort ?? chip.model.effortLabel ?? '', chip.model.effortLabel)}
+            </span>
           </div>
         )}
         {modeId && modeLabel && look && (

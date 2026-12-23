@@ -196,7 +196,7 @@ export function visibleToolbarItems(
 export interface ToolbarRuntimeState {
   /** Optional buttons currently folded into the More button, in fold order. */
   folded: readonly ToolbarItem[]
-  /** Measured left-group reservation (including trailing gap) for collapsed top bars, or null. */
+  /** Measured room the corner's row takes in a head that starts after it (with a gap), or null. */
   cornerControlsWidth: number | null
   /** Last measured or configured sidebar width, used for the live preview in Settings. */
   sidebarWidth: number

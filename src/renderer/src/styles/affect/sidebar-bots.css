@@ -36,13 +36,14 @@
   width: auto;
   min-width: 0;
 }
+/* Taller than the label, whose height the heading keeps folded and open. */
 .kettu-bots-head > .kettu-bot-fold {
-  margin: -4px 4px -4px 6px;
+  margin: -8px 4px -8px 6px;
 }
 .kettu-bots-head > .kettu-bot-fold + .kettu-bots-head__tools {
   margin-left: 0;
 }
-/* The activity bar's folded Bot view: the avatars take the room after the name, tools follow them. */
+/* The activity bar's folded Bot view: the avatars end the heading, before its tools' own room. */
 .kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__toggle {
   flex: 0 1 auto;
 }
@@ -58,8 +59,12 @@
   align-items: center;
   gap: 4px;
 }
+.kettu-bot-fold .kettu-bot-card__avatar {
+  --bot-avatar-size: var(--bot-fold-size);
+}
 .kettu-bot-fold[data-fit] {
   flex: 1 1 0;
+  justify-content: flex-end;
   min-width: 0;
 }
 .kettu-bot-fold:not([data-fit]) {
@@ -135,9 +140,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  min-width: calc(var(--bot-fold-size) + 4px);
+  min-width: var(--bot-fold-size);
   height: var(--bot-fold-size);
-  margin: 0 -2px;
   padding: 0 4px;
   border-radius: calc(var(--radius) * 2 / 3);
   background: var(--chip);

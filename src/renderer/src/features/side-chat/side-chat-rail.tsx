@@ -121,6 +121,7 @@ import { SideChatControls } from './side-chat-controls'
 import { sideModelLabel, sideOverridesDifferFromSession } from './side-chat-options'
 import './side-chat.css'
 import { rowGlide } from '@renderer/lib/row-glide'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 
 const QUEUE_GLIDE = rowGlide('.kc-qi', ':has(:focus-visible)')
 
@@ -1146,6 +1147,7 @@ const SideEntry = memo(function SideEntry({
   canRetry: boolean
 }) {
   const { t } = useTranslation('session')
+  const levelName = useLevelName()
   const allOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { providers: hostProviders } = useHostModelProviders(hostId)
   const [copied, setCopied] = useState(false)
@@ -1165,7 +1167,7 @@ const SideEntry = memo(function SideEntry({
           hostProviders,
         )
       : null,
-    entry.effort ?? null,
+    entry.effort ? levelName(entry.effort) : null,
     entry.fast === true
       ? t('sideChat.controls.fast')
       : entry.fast === false

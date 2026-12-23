@@ -79,6 +79,7 @@ import {
   splitChoiceName,
 } from '@renderer/features/session/composer/model-list'
 import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import { SwitchRows } from '@renderer/features/session/composer/switch-rows'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
@@ -1217,7 +1218,7 @@ function AgentButtonLabel({
   emptyLabel?: ReactNode
 }) {
   const { t } = useTranslation('session')
-  const names = useOptionNames()
+  const levelName = useLevelName()
   const start = useStartConfig(agentId, values, hostId)
   if (!agentId) {
     return (
@@ -1245,7 +1246,9 @@ function AgentButtonLabel({
           {shownModelName}
         </span>
       )}
-      {level && <span className="shrink-0 text-secondary">{names.level(level)}</span>}
+      {level && (
+        <span className="shrink-0 text-secondary">{levelName(level.value, level.name)}</span>
+      )}
     </>
   )
 }
@@ -1267,7 +1270,7 @@ function ModelButtonLabel({
   hostId: string | null
 }) {
   const { t } = useTranslation('session')
-  const names = useOptionNames()
+  const levelName = useLevelName()
   const start = useStartConfig(agentId, values, hostId)
   const { modelName, shownModelName, level } = resolveButtonLabels({
     agentId,
@@ -1281,7 +1284,7 @@ function ModelButtonLabel({
       <span className="min-w-0 truncate text-secondary" title={modelName ?? undefined}>
         {shownModelName ?? t('newSession.modelMenu.model')}
       </span>
-      {level && <span className="shrink-0">{names.level(level)}</span>}
+      {level && <span className="shrink-0">{levelName(level.value, level.name)}</span>}
     </>
   )
 }
@@ -1781,6 +1784,7 @@ function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: 
 /** The shown agent's effort as segments, as the composer's model menu has it. */
 function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: string) => void }) {
   const names = useOptionNames()
+  const levelName = useLevelName()
   const labelId = useId()
   const { stops, shown } = dialStops(effort, String(effort.value))
   return (
@@ -1795,7 +1799,7 @@ function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: 
         <SegmentedControl
           aria-labelledby={labelId}
           value={shown ?? ''}
-          segments={stops.map((s) => ({ value: s.value, label: names.level(s) }))}
+          segments={stops.map((s) => ({ value: s.value, label: levelName(s.value, s.name) }))}
           onChange={onPick}
           wrap
           className="w-full"

@@ -81,6 +81,7 @@ import { useViewStore } from '@renderer/stores/view'
 import { folderStatusCounts, folderStatusText } from './folder-status'
 import { dissolveGroupAndCleanup, openProjectIntoGroup } from './project-group-actions'
 import { SessionIndicator } from './session-indicator'
+import { SidebarFold } from './sidebar-fold'
 import { MenuWhat } from './sidebar-menu-parts'
 import { useIsGroupTabStop } from './tab-stop-store'
 import { useRenaming } from './use-renaming'
@@ -1108,7 +1109,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
           </>
         )}
       </div>
-      {open && (
+      <SidebarFold open={open}>
         <div className="kettu-pg-body">
           {projects.length > 0 ? (
             projects.map((project) => (
@@ -1134,7 +1135,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
             </div>
           )}
         </div>
-      )}
+      </SidebarFold>
     </section>
   )
 })
