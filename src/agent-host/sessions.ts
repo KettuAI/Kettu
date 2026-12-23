@@ -1925,6 +1925,10 @@ export class SessionManager {
       checkpoint: (live) => this.checkpoint(live),
       syncRunningSnapshot: () => this.syncRunningSnapshot(),
       unloadSoon: (child) => this.scheduleSubagentUnload(child, 0),
+      unloadLater: (child) => this.scheduleSubagentUnload(child),
+      stopSubagent: (child) => void this.convergeStoppedSubagent(child),
+      blocking: (live) => this.blockingWaitingCount(live),
+      reconcileRequests: (live) => void this.reconcileSettledPermissions(live),
       dropLive: (live) => this.dropLive(live),
       forget: (sessionId) => this.forget(sessionId),
     })
@@ -3871,6 +3875,7 @@ export class SessionManager {
     let plan = false
     let activity = false
     let becameNonEmpty = false
+    if (live.replaying) this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
       if (patch.op === 'entry.add') {
@@ -5442,6 +5447,8 @@ export class SessionManager {
     const wait = this.botTargetWaits.get(this.botTargetWaitKey(live.id, entryId))
     if (!wait) return false
     const entry = live.thread.byId[entryId]
+    // A replay puts the card back at its end.
+    if (!entry && live.replaying) return now < wait.expiresAt
     if (entry?.kind !== 'bot_target_access' || entry.outcome !== null) return false
     return now < entry.expiresAt
   }
@@ -10705,7 +10712,7 @@ export class SessionManager {
         nextId: () => this.nextId(live),
         sessionIdFor: (acpSessionId) => this.findByAcp(record.agentId, acpSessionId)?.id ?? null,
       }),
-      apply: (output) => this.applyOutput(live, output),
+      apply: (output) => this.replays.applied(() => this.applyOutput(live, output)),
       requestPermission: (request, signal) => this.requestPermission(live, request, signal),
       hasPermissionPlugins: () => this.pluginRequests.listening(live),
       checkPermissionPlugin: (request, signal) => this.pluginRequests.check(live, request, signal),
@@ -38507,15 +38514,13 @@ export class SessionManager {
     const pending = live.permissions.get(requestId)
     if (!pending) return
     live.permissions.delete(requestId)
-    if (live.thread.byId[pending.toolEntryId]) {
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: pending.toolEntryId,
-          changes: { permission: null, permissionResult: result },
-        },
-      ])
+    const settled: Patch = {
+      op: 'entry.update',
+      id: pending.toolEntryId,
+      changes: { permission: null, permissionResult: result },
     }
+    if (live.thread.byId[pending.toolEntryId]) this.emit(live, [settled])
+    else if (live.replaying) this.replays.note(live, [settled])
     this.stopWaiting(live)
     if (live.permissions.size === 0 && live.record.origin === 'routine') {
       this.deps.routine?.current?.waiting(live.id, false)
@@ -38992,6 +38997,8 @@ export class SessionManager {
    * async question) so `awaiting_permission` and workflow `asking` cannot remain stuck.
    */
   private reconcileSettledPermissions(live: Live, onlyToolEntryIds?: ReadonlySet<string>): boolean {
+    // History going in says nothing of a request that waits; the end of the replay asks again.
+    if (live.replaying) return false
     let changed = false
     for (const [requestId, pending] of [...live.permissions]) {
       if (onlyToolEntryIds && !onlyToolEntryIds.has(pending.toolEntryId)) continue
