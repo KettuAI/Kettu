@@ -1,7 +1,8 @@
 import { BOT_TERMINAL_STATUSES, type Bot, type BotRequest } from '@shared/bots'
 import type { RoutineReportPolicy } from '@shared/routines'
 import type { FromSession } from '@shared/thread'
-import type { WatchedMap, WatchedSet, MainTurnSlot, WorkStallMonitor } from './manager-state'
+import type { MainTurns } from './main-turns'
+import type { WatchedMap, WorkStallMonitor } from './manager-state'
 import type { TrackedWorkPermission } from './work-permissions'
 import type { BotManagerDeps } from './manager-deps'
 import { DEFAULT_WORK_STALL_NOTICE_MS } from './manager-timings'
@@ -19,7 +20,7 @@ export interface WorkStallHost {
   readonly unattendedRounds: WatchedMap<string, number>
   readonly unattendedRoundsResetGen: Map<string, number>
   readonly flushingReports: Map<string, number>
-  readonly mainTurnArmed: WatchedSet<string>
+  readonly mainTurns: MainTurns
   disposed(): boolean
   readonly workStalls: Map<string, WorkStallMonitor>
   readonly workStallSessionToRequest: Map<string, string>
@@ -33,7 +34,6 @@ export interface WorkStallHost {
     reason: 'archived' | 'removed',
   ): RedirectedChatNote
   rollbackUnattendedRound(botId: string, resetGen?: number): void
-  rollbackMainOtherTurn(botId: string, mainSessionId: string, pushedOther: boolean): void
   chatSessionOfRequest(bot: Bot, request: BotRequest): string | null
   syncClock(request: BotRequest): void
   clearWorkStallTimers(monitor: WorkStallMonitor): void
@@ -43,7 +43,6 @@ export interface WorkStallHost {
   finishRequest(bot: Bot, request: BotRequest, prevStatus: BotRequest['status']): Promise<void>
   readWorkReply(request: BotRequest): Promise<string | null>
   routineReportPolicyOf(request: BotRequest): RoutineReportPolicy
-  enqueueMainTurn(botId: string, mainSessionId: string | null, slot: MainTurnSlot): boolean
   hasOpenChildWork(request: BotRequest): boolean
 }
 
@@ -458,17 +457,15 @@ export class WorkStall {
         ...(redirectNote ? { redirected: redirectNote } : {}),
       })
       const isMain = sessionId === this.host.bots.get(currentBot.id)?.mainSessionId
-      const pushedOther = isMain
-        ? this.host.enqueueMainTurn(currentBot.id, sessionId, { kind: 'other' })
-        : false
-      if (isMain) this.host.mainTurnArmed.add(currentBot.id)
+      const pushedOther = isMain ? this.host.mainTurns.enqueue(sessionId, { kind: 'other' }) : false
+      if (isMain) this.host.mainTurns.arm(sessionId)
       try {
         await this.host.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
           kettu: true,
           from,
         })
       } catch (error) {
-        if (isMain) this.host.rollbackMainOtherTurn(currentBot.id, sessionId, pushedOther)
+        if (isMain) this.host.mainTurns.takeBackOther(sessionId, pushedOther)
         throw error
       }
     }

@@ -626,6 +626,7 @@ import {
   holdsOutsideText,
   joinedOrigin,
   originOfPrompt,
+  startedByAnother,
   turnOriginOf,
   type SessionStart,
   type TurnOrigin,
@@ -1022,6 +1023,7 @@ import {
 import { planProgress } from './sessions/plan-progress'
 import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
 import { joinNeeds, sessionRole, kettuAhead, compacted } from './sessions/session-values'
+import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
   canSend,
@@ -1127,6 +1129,7 @@ export class SessionManager {
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
+  private readonly ownerTurns = new RoutineOwnerTurns((id) => this.deps.mcp?.toolsChanged?.(id))
   /** Monotonic per-agent skill/config generation used to invalidate cached draft command probes. */
   private readonly skillGeneration = new Map<AgentId, number>()
   /** Short-lived in-memory cache of probed agent-native commands keyed by agent, folder, and provider. */
@@ -6883,12 +6886,13 @@ export class SessionManager {
   }
 
   /**
-   * Adds a Bot's notice or delivery card for a request to a chat, or updates the one already there,
-   * reviving a closed chat without starting its agent.
+   * Updates a Bot's notice or delivery card for a request in a chat, or adds it when `adds`, reviving
+   * a closed chat without starting its agent.
    */
   async upsertBotRequestCard(
     sessionId: string,
     draft: Omit<BotNoticeEntry, 'id' | 'after'> | Omit<BotDeliveryEntry, 'id' | 'after'>,
+    adds = true,
   ): Promise<void> {
     const record = this.records.get(sessionId)
     if (!record || record.archivedAt !== undefined) return
@@ -6907,7 +6911,7 @@ export class SessionManager {
     )
     if (existing) {
       this.emit(live, [{ op: 'entry.update', id: existing.id, changes: draft }])
-    } else {
+    } else if (adds) {
       const entry = {
         ...draft,
         id: this.nextId(live),
@@ -8507,16 +8511,11 @@ export class SessionManager {
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
-    if (
-      added === 'outside' &&
-      record.turnOrigin === undefined &&
-      (record.parentId !== null ||
-        record.startedBy !== undefined ||
-        record.remoteStartedBy !== undefined)
-    ) {
+    if (added === 'outside' && record.turnOrigin === undefined && startedByAnother(record)) {
       record.startedOutside = true
     }
     record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
+    this.ownerTurns.note(live, prompts, options?.joins === true)
   }
 
   /**
@@ -8714,8 +8713,7 @@ export class SessionManager {
     const { origin } = live.record
     // A group's chat holds someone else's text, however its turn started.
     if (origin === 'bot_main') return live.record.bot?.sourceKind !== 'channel'
-    if (origin === 'user') return true
-    return false
+    return origin === 'user'
   }
 
   /**
@@ -29170,6 +29168,7 @@ export class SessionManager {
       },
     }
     live.turn = turn
+    this.ownerTurns.refresh(live)
     this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
     this.idleCompacts.disarm(live.id)
@@ -41004,9 +41003,7 @@ export class SessionManager {
       origin: record.origin,
       botId: record.bot?.botId ?? null,
       ...(record.origin === 'bot_work' ? { botVisibility: this.botWorkVisibilityOf(record) } : {}),
-      ...(record.origin === 'routine'
-        ? { routineAllowSubsessions: record.routineAllowSubsessions === true }
-        : {}),
+      ...this.ownerTurns.toolFields(record, live),
     }
   }
 

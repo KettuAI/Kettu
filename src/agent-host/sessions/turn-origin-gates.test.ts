@@ -91,6 +91,7 @@ function botRef(sourceKind?: 'channel' | 'webhook' | 'main' | 'routine') {
 
 /** A manager over `records`, whose agent answers each prompt once `finish` is called. */
 async function setup(records: readonly SessionRecord[], settings: object = {}) {
+  const toolsChanged: string[] = []
   const store = sessionsFile(dir, () => {})
   if (records.length > 0) {
     store.save({ version: 1, sessions: [...records] })
@@ -117,6 +118,7 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     unregister: () => {},
     reopen: () => {},
     rootOf: (id: string) => id,
+    newSession: async () => ({ sessionId: 'acp-run', config: configOf('acp-run'), commands: [] }),
     resumeSession: reopened,
     loadSession: reopened,
     setConfigOption: async (acpId: string, _optionId: string, value: string) => {
@@ -176,6 +178,14 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     settings: () => ({ startModes: {}, startedSessions: { reports: null }, ...settings }) as never,
     botChatCeiling: () => 'full',
     botChatLevel: () => 'full',
+    mcp: {
+      servers: () => [],
+      library: async () => [],
+      guide: () => '',
+      detached: () => {},
+      turnEnded: () => {},
+      toolsChanged: (id: string) => toolsChanged.push(id),
+    } as never,
   })
   managers.push(sessions)
   await sessions.load()
@@ -202,7 +212,7 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
   const decisions = (id: string, actions: readonly GateAction[]) => [
     ...new Set(actions.map((action) => sessions.gate(id, action))),
   ]
-  return { sessions, file, during, started, finish, say, tell, decisions }
+  return { sessions, file, during, started, finish, say, tell, decisions, toolsChanged }
 }
 
 const from = (sessionId: string): FromSession => ({ sessionId, title: sessionId, report: false })
@@ -421,5 +431,102 @@ describe("Kettu's own setup in Auto (#8694)", () => {
     expect(tier()).toBe('full')
     expect(await h.during('step', () => h.say('step', { kettu: true }), tier)).toBe('full')
     expect(await h.during('step', () => h.say('step'), tier)).toBe('full')
+  })
+})
+
+describe("the user's own turns in a Routine's session (#10232)", () => {
+  const routine = () =>
+    record('routine', FULL, {
+      origin: 'routine',
+      routine: { routineId: 'r-1', runId: 'run-1' } as never,
+    })
+  const owns = (h: Awaited<ReturnType<typeof setup>>, id = 'routine') =>
+    h.sessions.sessionInfo(id)?.routineOwnerTurn
+
+  it('are the ones a message the user wrote there starts, while they run', async () => {
+    const h = await setup([routine()])
+    expect(owns(h)).toBe(false)
+    expect(
+      await h.during(
+        'routine',
+        () => h.say('routine'),
+        () => owns(h),
+      ),
+    ).toBe(true)
+    expect(h.toolsChanged).toEqual(['routine'])
+    expect(owns(h)).toBe(false)
+  })
+
+  it('are never a scheduled run, not even once the user writes into it', async () => {
+    const h = await setup([])
+    const { id } = await h.sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+      prompt: 'Scheduled',
+      routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
+      scope: { level: 'edit', web: false },
+      mode: null,
+      permissionMode: 'full-access',
+    })
+    await h.started('run')
+    expect(h.sessions.sessionInfo(id)?.origin).toBe('routine')
+    expect(owns(h, id)).toBe(false)
+    await h.say(id)
+    expect(owns(h, id)).toBe(false)
+    expect(h.toolsChanged).toEqual([])
+  })
+
+  it.each([
+    ['a group chat', { channel: GROUP }],
+    ["the user's paired private chat", { channel: OWN_CHAT }],
+    ['Kettu itself', { kettu: true as const }],
+    ['another session', { from: from('peer') }],
+    [
+      'another Bot',
+      {
+        from: { ...from('peer'), bot: { botId: 'bot-2', name: 'Peer' } } as unknown as FromSession,
+      },
+    ],
+  ])('are not the ones %s starts, right after one of the user too', async (_name, options) => {
+    const h = await setup([routine(), record('peer', FULL)])
+    const look = () => owns(h)
+    expect(await h.during('routine', () => h.say('routine', options), look)).toBe(false)
+    expect(await h.during('routine', () => h.say('routine'), look)).toBe(true)
+    expect(await h.during('routine', () => h.say('routine', options), look)).toBe(false)
+  })
+
+  it('stop being so once a message of another session joins', async () => {
+    const h = await setup([routine(), record('peer', FULL)])
+    await h.say('routine')
+    await h.started('routine')
+    expect(owns(h)).toBe(true)
+    await h.sessions.sendFromTool('routine', 'Hand this over', from('peer'), true)
+    await vi.waitFor(() => expect(owns(h)).toBe(false))
+    expect(h.toolsChanged).toEqual(['routine', 'routine'])
+    await h.finish('routine')
+    expect(
+      await h.during(
+        'routine',
+        () => h.say('routine'),
+        () => owns(h),
+      ),
+    ).toBe(true)
+  })
+
+  it("are told only of a Routine's session", async () => {
+    const h = await setup([
+      record('own', FULL),
+      record('work', FULL, { origin: 'bot_work', bot: botRef('routine') }),
+    ])
+    for (const id of ['own', 'work']) {
+      const seen = await h.during(
+        id,
+        () => h.say(id),
+        () => owns(h, id),
+      )
+      expect(seen, id).toBeUndefined()
+    }
+    expect(h.toolsChanged).toEqual([])
   })
 })

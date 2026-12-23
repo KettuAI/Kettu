@@ -14,6 +14,7 @@ import {
 } from '@shared/bot-grants'
 import {
   botChats,
+  isBotDefaultChat,
   botWorkVisibility,
   channelModeOf,
   effectiveAuthorizedHosts,
@@ -1316,7 +1317,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const bot = get().byId[botId]
     const home = get().homes[botId] ?? botHost(botId)
     const chat = bot ? botChats(bot).find((item) => item.id === chatId) : undefined
-    if (chat?.kind === 'main') {
+    if (bot && chat?.kind === 'main' && isBotDefaultChat(bot, chat)) {
       return get().sendMain(botId, text, {
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
