@@ -1789,8 +1789,8 @@ export interface SessionSummary {
   // The user marked it unread, which lasts until they open it again. `attention` still names a wait
   // or a failure first; absent otherwise and from older hosts
   manualUnread?: true
-  /** Its card about its folder's own settings waits, or that of a session started from it. */
-  folderAsk?: true
+  /** A card about a folder's own settings waits in it, or only below, in one started from it. */
+  folderAsk?: 'here' | 'below'
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
   permissionCount: number

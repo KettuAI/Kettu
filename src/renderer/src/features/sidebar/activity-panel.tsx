@@ -26,6 +26,7 @@ import {
   type ActivityViewId,
   type ActivityViewSizingMode,
 } from '@shared/sidebar-activity-layout'
+import { needsYou, userWaitingCount } from '@shared/session-groups'
 import { isGloballyPinned } from '@shared/session-pin'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { Button } from '@renderer/components/ui/button'
@@ -393,8 +394,11 @@ function useProjectsFoldedSignals({
           ? includePins || !noProjectPinned(noProjects, h)
           : owner !== undefined && scopedProjectKeys.has(normalizeProjectPathKey(owner.path))
         if (!inScope) continue
-        if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) {
+        if (needsYou(summary) || userWaitingCount(summary) > 0 || summary.folderAsk) {
           waiting = true
+        } else if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) {
+          // A Bot answers for its work session.
+          running = true
         }
         if (summary.status === 'running' || summary.status === 'starting') {
           running = true
