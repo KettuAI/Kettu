@@ -3968,20 +3968,43 @@
       "description": "What your devices show for it."
     },
     "remoteDesktop": {
-      "name": "Remote Desktop",
-      "description": "View and control this computer’s screen from your paired devices over an end-to-end encrypted stream.",
-      "keywords": "remote desktop screen share control vnc rdp stream marketplace plugin",
-      "manage": "Manage in Marketplace",
-      "install": "Install in Marketplace",
-      "openAria": "Manage Remote Desktop in Marketplace",
-      "installAria": "Open Marketplace to install Remote Desktop",
-      "status": {
-        "notInstalled": "Not installed · Available in Marketplace › Discover › Plugins",
-        "permissionsRequired": "Permissions required · Grant Screen Recording & Accessibility in Marketplace",
-        "off": "Off · Enable in Marketplace to allow paired devices to view or control this screen",
-        "ready": "Ready · Paired devices can view and control this screen",
-        "connected_one": "Connected · {{count}} viewer active",
-        "connected_other": "Connected · {{count}} viewers active"
+      "group": "Remote Desktop",
+      "name": "Allow remote control of this computer",
+      "description": "Your paired devices can see this screen and control it. Only you can turn this on, at this computer.",
+      "keywords": "remote desktop screen share control view vnc rdp phone",
+      "connected_one": "{{count}} device is connected.",
+      "connected_other": "{{count}} devices are connected.",
+      "stop": "Stop from anywhere:",
+      "noProgram": "This build of Kettu cannot share this computer’s screen.",
+      "needsRemote": "Remote access is off, so your devices cannot reach this computer yet.",
+      "screenRecording": {
+        "name": "Screen Recording",
+        "description": "Shows this screen on your devices. macOS asks for it for Kettu.",
+        "keywords": "remote desktop permission screen recording macos privacy"
+      },
+      "accessibility": {
+        "name": "Accessibility",
+        "description": "Lets your devices move the pointer and type. macOS asks for it for Kettu.",
+        "keywords": "remote desktop permission accessibility macos privacy keyboard mouse"
+      },
+      "quality": {
+        "name": "Picture quality",
+        "description": "What a new connection starts with. It can be changed while connected.",
+        "keywords": "remote desktop quality smooth sharp resolution",
+        "smooth": "Smooth",
+        "auto": "Auto",
+        "crisp": "Crisp",
+        "native": "Native"
+      },
+      "lock": {
+        "name": "Lock the screen when a session ends",
+        "description": "Locks this computer once the last device that controlled it disconnects.",
+        "keywords": "remote desktop lock screen disconnect"
+      },
+      "modifiers": {
+        "name": "Match shortcut keys between systems",
+        "description": "Command on a Mac works as Ctrl on Windows, and the other way round.",
+        "keywords": "remote desktop modifier keys command control ctrl shortcut"
       }
     },
     "devices": {

@@ -1,7 +1,7 @@
 // Unified Remote Desktop management hub:
 // - Active & background keep-alive suspended sessions (with last-frame thumbnail, countdown, instant resume & disconnect)
 // - Paired graphical desktop fleet (filtering out confirmed headless Linux daemons)
-// - This computer host status shortcut card (pointing to Marketplace single-home + quick incoming disconnect)
+// - This computer: whether it may be controlled (set in Settings), and who is connected now
 // - Recent control activity for this window session
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -21,7 +21,6 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
-import { nativePluginItemKey } from '@renderer/features/marketplace/native-plugin-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
   connectionText,
@@ -47,7 +46,7 @@ import {
 import { useScreenWindow } from '@renderer/stores/screen-window-list'
 import { showScreenWindow } from '@renderer/stores/screen-windows'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openMarketplace, openRemoteDesktop } from '@renderer/stores/view'
+import { openRemoteDesktop, openSettingsRow } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   refreshRemoteDesktopHostStatus,
@@ -57,7 +56,6 @@ import {
   useRemoteDesktopHostStatus,
   useUnknownRemoteDesktopHosts,
 } from './remote-desktop-client'
-import { useScreenPlugin } from './screen-plugin'
 import './remote-desktop-hub.css'
 
 const glideRows = pageGlide('.k-rd-hub__row--clickable')
@@ -88,8 +86,6 @@ export function RemoteDesktopHub() {
   const unknownHosts = useUnknownRemoteDesktopHosts()
   const sessionsByKey = useRemoteDesktopSessionsStore((s) => s.byKey)
   const recentActivity = useRemoteDesktopSessionsStore((s) => s.recentActivity)
-  const { plugin: screen } = useScreenPlugin()
-  const localInstalled = screen?.installState === 'installed'
   const rdEnabled = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
   const allowRemoteAgentAutomation = useSettingsStore(
     (s) => s.settings.computerUse.allowRemoteAgentAutomation,
@@ -99,7 +95,7 @@ export function RemoteDesktopHub() {
   const canShowLocalHost = !isWeb && (isMac || isWindows)
   const { status: localStatus, unknown: localUnknown } = useRemoteDesktopHostStatus(
     null,
-    isWeb ? webHost?.connection.state === 'online' : canShowLocalHost && localInstalled,
+    isWeb ? webHost?.connection.state === 'online' : canShowLocalHost,
   )
 
   const [refreshing, setRefreshing] = useState(false)
@@ -183,7 +179,7 @@ export function RemoteDesktopHub() {
     if (isWeb) {
       if (webHost?.connection.state === 'online') tasks.push(refreshRemoteDesktopHostStatus(null))
     } else {
-      if (canShowLocalHost && localInstalled) tasks.push(refreshRemoteDesktopHostStatus(null))
+      if (canShowLocalHost) tasks.push(refreshRemoteDesktopHostStatus(null))
       for (const hostId of onlineHostIds) {
         tasks.push(refreshRemoteDesktopHostStatus(hostId))
       }
@@ -206,28 +202,23 @@ export function RemoteDesktopHub() {
     }
   }
 
-  const openLocalPluginHome = (): void => {
-    openMarketplace({
-      item: screen ? nativePluginItemKey(screen.id) : undefined,
-      tab: localInstalled ? 'installed' : 'plugins',
-      hostId: null,
-    })
-  }
+  const openOwnSettings = (): void => openSettingsRow('remote', null, 'remote-desktop')
 
-  const localStatusBadge = !localInstalled
-    ? { label: t('hub.local.notInstalled'), tone: 'neutral' as const }
-    : localStatus && !localStatus.permissionsReady
-      ? { label: t('hub.local.permissionsRequired'), tone: 'warning' as const }
+  const localStatusBadge =
+    localStatus && !localStatus.installed
+      ? { label: t('hub.local.unavailable'), tone: 'neutral' as const }
       : !rdEnabled
         ? { label: t('hub.local.off'), tone: 'neutral' as const }
-        : localUnknown
-          ? { label: t('sidebar:work.unknown'), tone: 'neutral' as const }
-          : (localStatus?.viewerCount ?? 0) > 0
-            ? {
-                label: t('hub.local.connectedCount', { count: localStatus!.viewerCount }),
-                tone: 'success' as const,
-              }
-            : { label: t('hub.local.ready'), tone: 'success' as const }
+        : localStatus && !localStatus.permissionsReady
+          ? { label: t('hub.local.permissionsRequired'), tone: 'warning' as const }
+          : localUnknown
+            ? { label: t('sidebar:work.unknown'), tone: 'neutral' as const }
+            : (localStatus?.viewerCount ?? 0) > 0
+              ? {
+                  label: t('hub.local.connectedCount', { count: localStatus!.viewerCount }),
+                  tone: 'success' as const,
+                }
+              : { label: t('hub.local.ready'), tone: 'success' as const }
 
   return (
     <div data-kettu-region="remote-desktop" className="k-rd-hub">
@@ -345,11 +336,11 @@ export function RemoteDesktopHub() {
                   role="button"
                   tabIndex={0}
                   className="k-rd-hub__row k-rd-hub__row--clickable"
-                  onClick={openLocalPluginHome}
+                  onClick={openOwnSettings}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault()
-                      openLocalPluginHome()
+                      openOwnSettings()
                     }
                   }}
                 >
@@ -358,7 +349,7 @@ export function RemoteDesktopHub() {
                   </span>
                   <div className="k-rd-hub__row-main">
                     <div className="k-rd-hub__row-title">
-                      <span className="k-rd-hub__row-name">{t('hub.local.pluginRow')}</span>
+                      <span className="k-rd-hub__row-name">{t('hub.local.allow')}</span>
                       <span
                         className={cn(
                           'k-rd-hub__pill',
@@ -369,12 +360,12 @@ export function RemoteDesktopHub() {
                         {localStatusBadge.label}
                       </span>
                     </div>
-                    <div className="k-rd-hub__row-desc">{t('hub.local.pluginDesc')}</div>
+                    <div className="k-rd-hub__row-desc">
+                      {t(isMac ? 'hub.local.allowMac' : 'hub.local.allowOther')}
+                    </div>
                   </div>
                   <div className="k-rd-hub__row-end">
-                    <span className="k-rd-hub__row-link">
-                      {localInstalled ? t('hub.local.manage') : t('hub.local.install')}
-                    </span>
+                    <span className="k-rd-hub__row-link">{t('hub.local.manage')}</span>
                   </div>
                 </div>
 
@@ -609,7 +600,7 @@ function DesktopHostRow({
   if (away) unavailableHint = connectionText(ts, host, now)
   else if (unknown) unavailableHint = t('sidebar:work.unknown')
   else if (!status) unavailableHint = t('entry.checking')
-  else if (!status.installed) unavailableHint = t('entry.installLocalHint')
+  else if (!status.installed) unavailableHint = t('entry.updateLocalHint')
   else if (!status.enabled) unavailableHint = t('entry.enableLocalHint')
   else if (!status.permissionsReady) unavailableHint = t('entry.permissionLocalHint')
 
@@ -745,7 +736,7 @@ function WebHostRow({
       : !status
         ? t('entry.checking')
         : !status.installed
-          ? t('entry.installLocalHint')
+          ? t('entry.updateLocalHint')
           : !status.enabled
             ? t('entry.enableLocalHint')
             : !status.permissionsReady
