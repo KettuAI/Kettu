@@ -90,6 +90,8 @@ export interface ToolSession {
   origin?: ToolSessionOrigin
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
+  /** Whether a routine session's running turn is the user's own, with nobody else's message in it. */
+  routineOwnerTurn?: boolean
 }
 
 /** What start_session returns for a Bot, whose work goes through its queue and work record. */
@@ -370,6 +372,17 @@ export interface SessionToolsDeps {
     sessionId: string,
     callerSessionId: string,
   ): boolean
+  /**
+   * Keeps whether the Bot chat wants a report on work it sent a follow-up to; `rearmed` when that
+   * reopened ended work.
+   */
+  botFollowUpReport?(
+    targetHostId: string | null,
+    sessionId: string,
+    options: { report: boolean; rearmed: boolean },
+  ): void
+  /** Whether the session's agent has `handoff_to_bot` now. */
+  canHandOff?(sessionId: string): boolean
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
@@ -403,6 +416,8 @@ export interface SessionToolsDeps {
     retryOf?: string
     /** Earlier work that must be done before this work starts. */
     after?: string
+    /** Wake the chat only when the work fails, expires or needs an answer. */
+    report?: false
   }): Promise<BotDispatchBridgeResult>
   now?(): number
 }

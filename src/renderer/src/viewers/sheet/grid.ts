@@ -45,6 +45,7 @@ import {
   type BookSelection,
   type BookStats,
 } from '@shared/artifact-runtime/workbook-sheet'
+import { deferLongCells } from './long-cell'
 import {
   keptOfSheet,
   richText,
@@ -72,6 +73,8 @@ export interface GridEvents {
   released: () => void
   /** The pointer came to rest on a cell, or left the cells. */
   hovered: (at: CellAt | null) => void
+  /** A long cell's text is about to be laid out for an edit, which blocks the page, or was. */
+  opening: (now: boolean) => void
 }
 
 /** A chart where it shows: its place in the page, in CSS pixels, and what it draws. */
@@ -97,6 +100,8 @@ export class Grid {
   private kept: Pick<Workbook, 'title' | 'protection'> = {}
   private sheetsKept = new Map<string, KeptOfSheet>()
   private loading = 0
+  private editable = false
+  private longCells: IDisposable | null = null
   private disposed = false
   private highlights: IDisposable[] = []
   /** Who redraws what lies over the grid when it scrolls, switches sheet or recalculates. */
@@ -214,6 +219,12 @@ export class Grid {
       // Disposing the facade leaves the unit, whose id the next workbook takes.
       if (this.book) this.api.disposeUnit(this.book.getId())
       this.book = this.api.createWorkbook(univerData(book, this.face)) as FWorkbook
+      // The services it uses are there once the engine has made its first workbook.
+      this.longCells ??= deferLongCells(
+        this.univer,
+        () => this.editable,
+        (now) => this.events.opening(now),
+      )
       this.sheetsKept = new Map(book.sheets.map((s, i) => [sheetId(i), keptOfSheet(s)] as const))
       this.showSheet(sheet)
       if (keep?.selection) this.select(keep.selection, false)
@@ -236,6 +247,7 @@ export class Grid {
       }
     }
     this.listeners.length = 0
+    this.longCells?.dispose()
     this.clearHighlights()
     this.univer.dispose()
   }
@@ -245,6 +257,7 @@ export class Grid {
   }
 
   setEditable(editable: boolean): void {
+    this.editable = editable
     this.book?.setEditable(editable)
   }
 

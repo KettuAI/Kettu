@@ -208,6 +208,9 @@ const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   ATTACH_REPLY_FILES,
 ])
 
+/** What a Routine's session gets in a turn that is the user's own. */
+const ROUTINE_OWNER_BOT_TOOLS: ReadonlySet<string> = new Set([LIST_BOTS, HANDOFF_TO_BOT])
+
 /** A request's place in its task, when it redoes earlier work or was redone, or waits for other work. */
 function attemptMeta(request: BotRequest): string[] {
   return [
@@ -229,8 +232,10 @@ export function botToolsForRole(params: {
   hasWorktree?: boolean
   /** Whether the session's reply goes back to a channel. */
   answersChannel?: boolean
+  /** Whether a Routine's session runs a turn that is the user's own. */
+  routineOwnerTurn?: boolean
 }): Tool[] {
-  const { origin, isDerived, isSubsession, hasWorktree, answersChannel } = params
+  const { origin, isDerived, isSubsession, hasWorktree, answersChannel, routineOwnerTurn } = params
   if (origin === null) {
     // Without a session, as on the Marketplace's tool list: the public tools.
     return BOT_TOOLS.filter(
@@ -252,6 +257,9 @@ export function botToolsForRole(params: {
         (tool.name !== ATTACH_REPLY_FILES || answersChannel === true),
     )
   }
+  if (origin === 'routine' && routineOwnerTurn === true && !isDerived && !isSubsession) {
+    return BOT_TOOLS.filter((tool) => ROUTINE_OWNER_BOT_TOOLS.has(tool.name))
+  }
   if (origin === 'subagent' || origin === 'routine' || origin === 'task') {
     return []
   }
@@ -264,13 +272,7 @@ export function botToolsForRole(params: {
 /** Whether a session may call a Bot tool, checked again at tools/call. */
 export function isBotToolAllowedForRole(
   name: string,
-  params: {
-    origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
-    isDerived: boolean
-    isSubsession?: boolean
-    hasWorktree?: boolean
-    answersChannel?: boolean
-  },
+  params: Parameters<typeof botToolsForRole>[0],
 ): boolean {
   if (!NAMES.has(name)) return false
   if (params.origin === null) return true
