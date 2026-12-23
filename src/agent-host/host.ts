@@ -420,6 +420,7 @@ import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import type { PLUGIN_EVENTS } from '@shared/plugin-events'
 import { PluginActivityStore } from './plugin-runtime/activity'
+import { botSshDeps } from './host/bot-ssh'
 import { createPluginData } from './host/plugin-data'
 import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import { PluginInterface } from './host/plugin-interface'
@@ -1650,27 +1651,7 @@ export class AgentHost {
       audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
       onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
       onForwardsChanged: (forwards) => this.hub.broadcast({ type: 'ssh.forwards', forwards }),
-      botGrants: (sessionId, standing) => {
-        const ref = this.sessions.botRefOf(sessionId)
-        const outside = standing?.outside ?? this.sessions.turnOrigin(sessionId) === 'outside'
-        return ref && this.bots.sshGrantsFor(ref, sessionId, outside, standing !== undefined)
-      },
-      endAsk: (sessionId, entryId) => this.sessions.endSshAsks({ sessionId, entryId }),
-      askBotAccess: (sessionId, draft) => {
-        const ref = this.sessions.botRefOf(sessionId)
-        if (!ref) return null
-        const { botName } = this.bots.sshGrantsFor(ref, sessionId)
-        return this.sessions.botSshAccessAsked(
-          sessionId,
-          { ...draft, botId: ref.botId, botName },
-          this.bots.accessWaitMs(ref, sessionId),
-        )
-      },
-      grantBotAccess: async (sessionId, grant) => {
-        const ref = this.sessions.botRefOf(sessionId)
-        if (!ref) throw new HostError('forbidden', 'This session is not a Bot session.')
-        await this.bots.grantSsh(ref, sessionId, grant)
-      },
+      ...botSshDeps(() => ({ bots: this.bots, sessions: this.sessions })),
       tell: (sessionId, text) =>
         this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
           log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
