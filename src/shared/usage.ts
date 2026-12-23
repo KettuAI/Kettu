@@ -19,7 +19,10 @@ export interface UsageSummaryFilter {
 export interface UsageFigures {
   /** The rows summed: one per request in an agent's log, or Kettu's rows. */
   requests: number
-  /** Kettu's turns, one per turn whatever its models; 0 for imported logs. */
+  /**
+   * Kettu's turns, one per turn whatever its models; 0 for imported logs. Of one model, the turns
+   * that used it, so a summary's `models` can add up to more than its days.
+   */
   turns: number
   /** Dollars over the models with a price; null when none of them is priced. */
   cost: number | null

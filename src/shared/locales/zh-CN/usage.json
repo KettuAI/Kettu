@@ -111,6 +111,12 @@
       "input": "输入",
       "output": "输出",
       "reasoning": "推理"
+    },
+    "costBefore": {
+      "unpriced": "上一期的费用无法估算",
+      "unpricedShort": "上一期的费用无法估算",
+      "partly": "上一期有一部分费用无法估算",
+      "partlyShort": "上一期部分无法估算"
     }
   },
   "cache": {
@@ -402,7 +408,8 @@
     "drillClear": "取消筛选",
     "filtered": "已筛选",
     "drillAction": "按 {{name}} 筛选用量",
-    "drillClearAction": "取消按 {{name}} 筛选"
+    "drillClearAction": "取消按 {{name}} 筛选",
+    "sharedTurns": "一轮可以用到多个模型，所以各模型的轮数相加会大于总轮数。"
   },
   "drill": {
     "label": "当前筛选",
@@ -621,5 +628,10 @@
     "logs": "{{agents}} 按自己的日志统计",
     "kettu": "{{agents}} 按 Kettu 的记录统计",
     "zone": "时间按 {{zone}}"
+  },
+  "missing": {
+    "text": "{{names}} 没有答复，下面的数字不完整。",
+    "unknown": "用量未知",
+    "why": "这个账号的用量在 {{names}} 上，但没有收到答复。"
   }
 }
