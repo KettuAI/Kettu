@@ -207,6 +207,8 @@ export interface MarketplaceStore {
   communityInstalled: CommunityInstalled | null
   /** What is being installed or changed, by `busyKey`. */
   busy: string[]
+  /** How many files of a skill being installed are read, by its `busyKey`, once the host says. */
+  skillProgress: Record<string, { done: number; total: number }>
   /** What the directory's search field holds, kept while a listing shows. */
   query: string
   /** Active publisher filter for Discover > Skills (defaults to `all`), preserved across navigation. */
@@ -607,6 +609,7 @@ export function createMarketplaceStore(
     featuredPicks: null,
     communityInstalled: null,
     busy: [],
+    skillProgress: {},
     query: '',
     skillPublisher: 'all',
     pluginRuntime: 'all',
@@ -1289,7 +1292,22 @@ export const useMarketplaceStore = createMarketplaceStore(host, (patch) =>
 export function setBusy(store: MarketplaceStoreHook, key: string, busy: boolean): void {
   store.setState((s) => ({
     busy: busy ? [...s.busy.filter((x) => x !== key), key] : s.busy.filter((x) => x !== key),
+    ...(key in s.skillProgress && {
+      skillProgress: Object.fromEntries(
+        Object.entries(s.skillProgress).filter(([item]) => item !== key),
+      ),
+    }),
   }))
+}
+
+/** The host read more files of a skill, which shows while this window installs it. */
+export function skillProgressed(
+  { id, done, total }: { id: string; done: number; total: number },
+  store: MarketplaceStoreHook = useMarketplaceStore,
+): void {
+  const key = busyKey('skill', id)
+  if (!store.getState().busy.includes(key)) return
+  store.setState((s) => ({ skillProgress: { ...s.skillProgress, [key]: { done, total } } }))
 }
 
 /** The host says the keys changed: a page that read them reads them again. */

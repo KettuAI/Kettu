@@ -1341,6 +1341,9 @@
     }
   },
   "skill": {
+    "blocked": "This skill can’t be installed. {{reason}}.",
+    "updateBlocked": "The newest version of this skill can’t be installed, so you keep the one you have. {{reason}}.",
+    "filesRead": "{{done}} of {{total}} files",
     "installNote": "Kettu keeps it on this computer and hands it to these agents when a session starts.",
     "source": {
       "catalog": "Skills catalog",
@@ -4751,6 +4754,9 @@
       "waits": "It waits for your OK here.",
       "checkFailed": "Couldn't check {{source}}",
       "refused": "Version {{version}} wasn't approved",
+      "refusedTitle_one": "The Marketplace found 1 thing to fix",
+      "refusedTitle_other": "The Marketplace found {{count}} things to fix",
+      "refusedText": "This list stays here until a version from this folder passes.",
       "problemsTitle_one": "1 thing to fix before it can be published",
       "problemsTitle_other": "{{count}} things to fix before it can be published",
       "problemsText_one": "Kettu checked the package and found an issue in {{where}}. Nothing was uploaded.",
@@ -5206,6 +5212,8 @@
       "withLink": "Anyone with the link",
       "onlyYou": "Only you",
       "refused": "{{kind}} · {{version}} · refused {{date}}",
+      "reasons_one": "Reason: {{reason}} (and 1 more)",
+      "reasons_other": "Reason: {{reason}} (and {{count}} more)",
       "reason": "Reason: {{reason}}",
       "reviewWait": "usually reviewed within a day",
       "withdraw": "Withdraw",

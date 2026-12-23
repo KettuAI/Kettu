@@ -830,7 +830,7 @@ export class MarketTools {
           sessionTitle: draft?.sessionTitle ?? null,
           agentId: draft?.agentId ?? null,
           error: userText(error.failure),
-          problems: error.failure.problems ?? [],
+          problems: error.failure.problems,
         })
       }
       throw hostFailure(error.failure)
@@ -1252,7 +1252,7 @@ export class MarketTools {
   ): Promise<CallToolResult> {
     const { listing } = plan
     const manifest = this.manifestOf(plan, args.visibility, args.notes, this.from(caller.sessionId))
-    const draft = (error: string | null, problems: MarketProblem[] = []) =>
+    const draft = (error: string | null, problems?: MarketProblem[]) =>
       this.keepDraft(plan, manifest, {
         sessionId: caller.sessionId,
         sessionTitle: this.deps.sessionTitle(caller.sessionId) ?? null,
@@ -1294,7 +1294,7 @@ export class MarketTools {
       const shown = userText(error.failure)
       const problems = error.failure.problems ?? []
       this.deps.settle(caller.sessionId, entryId, { kind: 'failed', message: shown, problems })
-      await draft(shown, problems)
+      await draft(shown, error.failure.problems)
       throw new Refusal(
         'refused',
         [
@@ -1813,10 +1813,11 @@ export class MarketTools {
     if (drafts.length > 0) {
       lines.push(
         'Drafts not published yet:',
-        ...drafts.map(
-          (d) =>
-            `- ${d.manifest.name} ${d.manifest.version} from ${d.path}${d.error ? `, refused: ${d.error}` : ''}`,
-        ),
+        ...drafts.flatMap((d) => [
+          `- ${d.manifest.name} ${d.manifest.version} from ${d.path}${d.error ? `, refused: ${d.error}` : ''}`,
+          ...(d.problems.length > 0 ? ['  The Marketplace found these to fix:'] : []),
+          ...d.problems.map((each) => `  ${problemLine(each)}`),
+        ]),
       )
     }
     return {
@@ -1830,6 +1831,7 @@ export class MarketTools {
           version: d.manifest.version,
           path: d.path,
           error: d.error,
+          ...(d.problems.length > 0 ? { problems: forAgent(d.problems) } : {}),
         })),
       },
     }

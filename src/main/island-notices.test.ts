@@ -982,6 +982,27 @@ describe('Dynamic Island offline remote host notice exclusion (#8413)', () => {
     expect(built.actions.get('agent-updates')).toBe('updates')
   })
 
+  it('names a harness once when only its added agents are on (#10128)', () => {
+    const agent = (id: string, overrides: Partial<AgentStatus> = {}) =>
+      makeUpdatableAgent({
+        id: id as AgentStatus['id'],
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        name: id,
+        isDefault: false,
+        ...overrides,
+      })
+    const titles = (agents: AgentStatus[]) =>
+      buildNotices(null, [makeHost(agents)], NOW, 'used').notices.map((notice) => notice.title)
+    const only = titles([agent('codex~1')])
+    expect(only).toHaveLength(1)
+    const defaultOff = agent('codex', { isDefault: true, registered: false })
+    expect(titles([defaultOff, agent('codex~1'), agent('codex~2')])).toEqual(only)
+    expect(titles([agent('codex', { isDefault: true }), agent('codex~1')])).toEqual(only)
+    expect(titles([defaultOff, agent('codex~1', { disabled: true })])).toEqual([])
+    expect(titles([defaultOff, agent('codex~1', { updateChecksOff: true })])).toEqual([])
+  })
+
   it('drops stale remote agent-update and limit notices when IslandBridge receives remoteClosed', async () => {
     vi.useFakeTimers()
     const helper = new FakeHelper()

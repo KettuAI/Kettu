@@ -705,10 +705,10 @@ function SkillDiscoverItem({
       name={title}
       verified={verified}
       publisher={formatCatalogPublisher(skill.publisher)}
-      kindLabel={hideKind ? null : t('kind.skill')}
+      kindLabel={(variant !== 'featured' && skill.blocked) || (hideKind ? null : t('kind.skill'))}
       alsoCount={alsoCount}
       description={skill.description || null}
-      whyText={whyText}
+      whyText={skill.blocked ?? whyText}
       query={query}
       first={first}
       onOpen={open}
@@ -735,7 +735,7 @@ function SkillDiscoverItem({
             state={busy ? 'busy' : 'install'}
             label={busy ? t('row.installing') : t('row.install')}
             ariaLabel={t('row.action', { action: t('row.install'), name: title })}
-            disabled={offline}
+            disabled={offline || Boolean(skill.blocked)}
             onClick={handleInstall}
           />
         )
