@@ -1011,6 +1011,8 @@ function createScope(hostId: string): OtherScope {
     openLink: (id) => admin('sharing.openLink', { id }),
     visitors: (id) => admin('sharing.visitors', { id }),
     unpublish: (id) => admin('sharing.unpublish', { id }),
+    openPage: (ref) => admin('sharing.openPage', { ref }),
+    stopPage: (ref) => admin('sharing.stopPage', { ref }),
     setAuto: (enabled) => admin('sharing.setAuto', { enabled }),
     onChanged: (listener) => listen('sharing.changed', (event) => listener(event.status)),
   }

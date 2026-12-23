@@ -1163,6 +1163,9 @@ export interface HostAdminContract {
   /** How many people look at the artifact's page on Kettu now; null when nobody can say. */
   'sharing.visitors': { params: { id: string }; result: number | null }
   'sharing.unpublish': { params: { id: string }; result: SharingResult }
+  /** Since 0.1.101, with `unlinked` in the status: a page no artifact is known to have. */
+  'sharing.openPage': { params: { ref: string }; result: SharingOpenResult }
+  'sharing.stopPage': { params: { ref: string }; result: SharingResult }
   'sharing.setAuto': { params: { enabled: boolean }; result: SharingResult }
   'updates.status': { params: undefined; result: UpdateStatus }
   /** 查询当前宿主上受重启/更新影响的活跃会话、活跃内置终端与后台进程摘要。 */
@@ -1399,6 +1402,8 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sharing.publish': true,
   'sharing.update': true,
   'sharing.unpublish': true,
+  'sharing.openPage': true,
+  'sharing.stopPage': true,
   'sharing.setAuto': true,
   'sharing.setAccess': true,
   'sharing.setCode': true,
