@@ -205,6 +205,12 @@ export interface UsageLimitsHost {
   emit(slot: Slot): void
 }
 
+/**
+ * The harnesses whose every read says whether paid or granted usage covers a reached limit, so an
+ * earlier read's `extraUsage` is never carried over once it runs out.
+ */
+const OWN_EXTRA_USAGE: ReadonlySet<string> = new Set(['kiro', 'qoder', 'qoder-cn'])
+
 /** Reading each agent's plan limits: when, from where and what to do when it fails. */
 export class UsageLimits {
   constructor(private readonly host: UsageLimitsHost) {}
@@ -2772,11 +2778,9 @@ export class UsageLimits {
       options?.dropLimits === true ||
       gateway ||
       (usage.account?.kind === 'api_key' && usage.limits.length === 0)
-    // Qoder usage snapshots authoritatively report resource-pack extraUsage coverage each read,
-    // so do not carry forward stale extraUsage flags from an earlier snapshot once packs run out.
     const nextLimits = dropLimits
       ? []
-      : (slot.def.id === 'qoder' || slot.def.id === 'qoder-cn') && usage.limits.length > 0
+      : OWN_EXTRA_USAGE.has(slot.def.id) && usage.limits.length > 0
         ? usage.limits
         : mergeReadLimits([...slot.limits.values()], usage.limits, now)
     slot.limits = new Map(nextLimits.map((item) => [item.window, item]))

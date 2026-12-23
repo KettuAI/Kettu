@@ -2711,6 +2711,11 @@
       "refused": "读取 Kilo 资料时返回了 {{status}}",
       "timedOut": "读取 Kilo 资料超时"
     },
+    "kiro": {
+      "notSignedIn": "没有找到 Kiro CLI 的登录。请先运行一次 Kiro CLI 完成登录，再重新读取",
+      "expired": "Kiro CLI 的登录已过期。请先运行一次 Kiro CLI 更新登录，再重新读取",
+      "refused": "Kiro 没有接受这个登录。请先运行一次 Kiro CLI 更新登录，再重新读取"
+    },
     "auggieFailed": "读取 Auggie 账号状态失败",
     "rpc": {
       "badFrame": "JSON-RPC 帧无效",
