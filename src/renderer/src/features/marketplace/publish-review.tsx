@@ -185,6 +185,14 @@ function ThemeCheckGrid({ theme }: { theme: PublishThemeCheckSummary }) {
       title: t('redesign.publish.themeCheck.channelTitle'),
       text: t('redesign.publish.themeCheck.channelDirect'),
     },
+    ...(theme.hints
+      ? [
+          {
+            title: t('redesign.publish.themeCheck.hintsTitle'),
+            text: theme.hints.map((hint) => `${hint.path}: ${hint.text ?? hint.message}`).join(' '),
+          },
+        ]
+      : []),
   ]
   return (
     <div className="pf-cells">

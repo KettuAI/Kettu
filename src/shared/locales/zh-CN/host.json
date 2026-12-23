@@ -2057,6 +2057,9 @@
       "nativePath": "它的程序用 path 指向你文件夹里的文件。要发布，请写 GitHub Release 里的文件：url、sha256 和 size。",
       "themeAssetMissing": "theme.json 写了 {{file}}，但包里没有这个文件。补上文件或改对路径。",
       "themeAssetTooLarge": "{{file}} 超出了主题包允许的大小，请换一张小一点的。",
+      "themeEach": "<k-each> 自己不画任何东西，写在它上面的“{{name}}”不起作用（第 {{line}} 行）。请写到里面的元素上。",
+      "themeFilter": "引用的 SVG 滤镜在对应的文件里不存在（第 {{line}} 行）。请改对 id，或补上这个滤镜。",
+      "themeKeyframes": "“{{name}}”也是 CSS 动画的关键字，动画可能不播放（第 {{line}} 行）。请换个名字。",
       "avatarStates": "头像「{{name}}」（{{id}}）缺 {{states}}。上架要求每个头像五种状态都有，用图片或由 rig 画出来都可以。",
       "closedPlugin": "{{listing}} 是你发布过的 Harness 插件，不再接收新版本。请给这个插件换个名字，作为新条目发布。",
       "listingFile": {

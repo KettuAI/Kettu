@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
+import { collectAllowedThemeIds, readThemeMix, workingComponents } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, serializeThemeManifest, type Theme } from '@shared/themes'
 import { SettingsStore } from './settings'
 import { DesktopLocalSyncAdapter } from './sync/local-adapter'
@@ -408,6 +408,35 @@ describe('ThemeStore per-theme tweaks', () => {
     await env.store.refresh()
     const read = await env.store.readComponents('dials')
     expect(read.map(({ id }) => id).sort()).toEqual(['composer.foot', 'ui.badge'])
+  })
+
+  it('still gives an installed theme’s components that a later check has notes on', async () => {
+    const env = await createStoreEnv(makeTempDir(), BUILTIN_THEME_ID)
+    const files: Record<string, string | Buffer> = {
+      'theme.json': JSON.stringify({ kettuTheme: 2, name: 'Dials' }),
+      'assets/dot.svg': SAFE_SVG,
+      'components/composer.foot.html': '<k-each of="limits" class="row">{item.label}</k-each>',
+      'components/composer.send.html': '<b>a</b>',
+      'components/composer.send.css': 'b { filter: url("assets/dot.svg#gone") }',
+      'components/ui.badge.html': '<b>a</b>',
+      'components/ui.badge.css': '@keyframes ease {} b { animation: ease 1s ease }',
+    }
+    for (const [file, data] of Object.entries(files)) {
+      const at = join(env.dir, 'dials', file)
+      await mkdir(dirname(at), { recursive: true })
+      await writeFile(at, data)
+    }
+    await env.store.refresh()
+    const installed = env.store.state().installed.find(({ id }) => id === 'dials')!
+    expect(installed.componentProblems).toBeUndefined()
+    expect(installed.componentNotes?.map(({ code }) => code).sort()).toEqual([
+      'css-url',
+      'each-attribute',
+      'keyframes-keyword',
+    ])
+    const ids = ['composer.foot', 'composer.send', 'ui.badge']
+    expect([...workingComponents(installed)].sort()).toEqual(ids)
+    expect((await env.store.readComponents('dials')).map(({ id }) => id).sort()).toEqual(ids)
   })
 
   it('coalesces concurrent setTweak bursts while preserving validation errors, CSS inheritance, and FIFO barriers', async () => {

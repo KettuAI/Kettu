@@ -3268,6 +3268,7 @@
         "optionsCount_one": "{{count}} declarative option · desktop & mobile verified",
         "optionsCount_other": "{{count}} declarative options · desktop & mobile verified",
         "optionsNone": "No custom options declared",
+        "hintsTitle": "Worth a look",
         "channelTitle": "Release channel",
         "channelDirect": "Style-only content · goes live immediately after automated checks"
       }
