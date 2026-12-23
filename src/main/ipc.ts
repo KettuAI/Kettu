@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { homedir, networkInterfaces } from 'node:os'
-import { basename, join, posix, win32 } from 'node:path'
+import { basename, isAbsolute, join, posix, win32 } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -1310,6 +1310,25 @@ export function registerIpcHandlers({
       title: t('dialogs.choosePublishZip'),
       filters: [{ name: 'Archive (.zip)', extensions: ['zip'] }],
       properties: ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-path', 2, async ({ window }, kind, current) => {
+    if (kind !== 'folder' && kind !== 'file') throw new Error('kind must be folder or file')
+    if (current !== null && typeof current !== 'string') {
+      throw new Error('current must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t(kind === 'folder' ? 'dialogs.chooseFolder' : 'dialogs.chooseFile'),
+      ...(current && isAbsolute(current) ? { defaultPath: current } : {}),
+      properties:
+        kind === 'folder'
+          ? ['openDirectory', 'createDirectory', 'dontAddToRecent']
+          : ['openFile', 'dontAddToRecent'],
     }
     const result = window
       ? await dialog.showOpenDialog(window, options)

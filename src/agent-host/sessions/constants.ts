@@ -59,6 +59,8 @@ export const BRIDGE_ORIGIN_CHANGED_REASON = 'protocol bridge origin changed'
 
 export const PI_PERMISSION_MODES_CHANGED_REASON = 'pi permission modes changed'
 
+export const TOOL_PLUGINS_CHANGED_REASON = 'a plugin looks at tools before they run'
+
 export const PROJECT_ALLOWED_REASON = "the folder's own settings allowed"
 
 export const GEMINI_FOLDER_TRUSTED_REASON = 'the folder was trusted in Gemini CLI'

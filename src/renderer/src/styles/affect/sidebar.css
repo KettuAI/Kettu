@@ -819,13 +819,32 @@ li[data-row-exit='dust'] > * {
 .kettu-side-list .kettu-bot-subchats {
   gap: var(--kettu-side-row-gap);
 }
-.kettu-side-list li > .ui-as-chat-row + ul,
-.kettu-side-list .ui-as-chat-folder-row + .ui-as-chat-folder__chats,
+.kettu-side-list
+  :is(li > .ui-as-chat-row, .ui-as-chat-folder-row)
+  + .kettu-side-fold
+  > ul:not(:empty),
 .kettu-side-list .ui-as-chat-pinned > :not(.kettu-pinned-head) + ul:not(:empty),
 .kettu-side-list .kettu-host-pins > * + ul:not(:empty),
 .kettu-side-list :not(.kettu-bot-rows) > .kettu-side-sortable + .kettu-side-sortable,
 .kettu-side-list .kettu-pg-project-slot + .kettu-pg-project-slot {
   margin-top: var(--kettu-side-row-gap);
+}
+/* What a heading or a row folds away (sidebar-fold.tsx). Cut off only while it moves, since a row's
+   focus ring and shadow reach past its edges. */
+.kettu-side-fold {
+  display: flow-root;
+}
+.kettu-side-fold[data-folding] {
+  overflow: clip;
+}
+/* Every fold of the sidebar, the Activity bar's views too, glides alike (fold-glide.ts). */
+:is(.kettu-side-fold, .kettu-ab-view)[data-folding='glide'] {
+  transition:
+    height var(--duration-open) var(--ease-fold),
+    opacity var(--duration-base) ease;
+}
+.kettu-ab-view[data-folding='glide'] > .kettu-ab-view__body {
+  transition: opacity var(--duration-base) ease;
 }
 /* One fill glides to the row under the pointer (lib/glide-fill.ts), as the model picker's does;
    the row it covers leaves its own hover fill to it. Rows with a fill of their own (the current
@@ -1055,18 +1074,18 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-side-list
   .kettu-side-hosts
-  > .ui-as-side__group.kettu-host-section:has(> .kettu-host-body):not([data-dnd-dragging]):has(
+  > .ui-as-side__group.kettu-host-section--open:not([data-dnd-dragging]):has(
     ~ .kettu-host-section:not([data-dnd-dragging])
   ) {
   margin-bottom: calc(22px - var(--kettu-side-row-gap));
 }
+/* The room under an open computer comes and goes with its list, and never while it is dragged. */
+.kettu-side-list .kettu-host-section:has(> .kettu-side-fold[data-folding]) {
+  transition: margin-bottom var(--duration-open) var(--ease-fold);
+}
 .kettu-side-list
   .kettu-side-hosts
-  > .kettu-host-section:has(> .kettu-host-body):not(
-    [data-dnd-dragging],
-    [data-dragging],
-    [data-dnd-placeholder]
-  ):has(
+  > .kettu-host-section--open:not([data-dnd-dragging], [data-dragging], [data-dnd-placeholder]):has(
     ~ .kettu-host-section:not([data-dnd-dragging], [data-dragging], [data-dnd-placeholder])
   )::after {
   content: '';
@@ -1096,6 +1115,18 @@ li[data-row-exit='dust'] > * {
   width: 16px;
   height: 16px;
 }
+/* The name comes first: the end takes only the room it leaves, folding its Bots into +N and cutting
+   its text before the name is cut. */
+.kettu-host-row .kettu-row-end {
+  flex: 1 1 0;
+  min-width: calc(30px * var(--ui-scale));
+}
+.kettu-host-row .kettu-row-end:has(> .kettu-bot-fold) {
+  min-width: calc(58px * var(--ui-scale));
+}
+.kettu-host-row .kettu-bot-fold[data-fit] {
+  min-width: calc(var(--bot-fold-size) + 4px);
+}
 .kettu-host-row__end {
   display: inline-flex;
   flex-shrink: 1;
@@ -1108,6 +1139,9 @@ li[data-row-exit='dust'] > * {
   display: inline-flex;
   min-width: 0;
   flex-shrink: 1;
+  /* Room to press the dot alone. */
+  margin: -8px -4px;
+  padding: 8px 4px;
   font-size: var(--text-caption);
   font-weight: 450;
   color: var(--faint);

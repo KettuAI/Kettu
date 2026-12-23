@@ -33,8 +33,20 @@
         "zh-CN": "开会话、发消息"
       },
       "description": {
-        "en": "Start sessions and send messages to them, with agents that work in Auto mode at most.",
-        "zh-CN": "开会话并给它们发消息，智能体最多在 Auto 模式下工作。"
+        "en": "Start sessions and send messages to them. They work no more freely than your own new sessions, unless you allow it on the plugin’s page.",
+        "zh-CN": "开会话并给它们发消息。权限不会比你自己的新会话更宽，除非你在插件主页放宽。"
+      }
+    },
+    {
+      "permission": "sessions.control",
+      "risk": "high",
+      "title": {
+        "en": "Control any session",
+        "zh-CN": "控制任何会话"
+      },
+      "description": {
+        "en": "Send messages to any of your sessions, stop, archive, rename or fork them, and change their agent, model and permission mode, no wider than you allow on the plugin’s page. What it sends says it came from this plugin.",
+        "zh-CN": "给你的任何会话发消息，停止、归档、改名、另开分支会话，换智能体、模型和权限模式，但不会比你在插件主页允许的更宽。它发的消息会写明来自这个插件。"
       }
     },
     {
@@ -50,6 +62,30 @@
       }
     },
     {
+      "permission": "prompt.rewrite",
+      "risk": "high",
+      "title": {
+        "en": "Change messages before they are sent",
+        "zh-CN": "改写要发出的消息"
+      },
+      "description": {
+        "en": "Rewrite a message you send, or hold it back. The message shows what changed, and you can put your own words back.",
+        "zh-CN": "改写或拦下你要发出的消息。消息上看得到改了什么，也能换回你写的原文。"
+      }
+    },
+    {
+      "permission": "routing.choose",
+      "risk": "caution",
+      "title": {
+        "en": "Choose the account",
+        "zh-CN": "选择账号"
+      },
+      "description": {
+        "en": "Choose which account answers a message, among the ones you let take over from each other with the same model. What you pick yourself always wins.",
+        "zh-CN": "决定一条消息由哪个账号回答，只在你允许互相接替、用同一模型的账号里选。你自己选过的优先。"
+      }
+    },
+    {
       "permission": "requests.check",
       "risk": "caution",
       "title": {
@@ -57,8 +93,8 @@
         "zh-CN": "预检授权请求"
       },
       "description": {
-        "en": "Look at an agent’s permission request first and deny it or leave it to you. It can never allow one.",
-        "zh-CN": "先看一遍智能体的授权请求，可以拒绝或交给你，不能批准。"
+        "en": "Look at an agent’s permission request, or a tool it is about to use, and stop it or leave it to you. It can never allow one.",
+        "zh-CN": "先看一遍智能体的授权请求和要用的工具，可以拦下或交给你，不能批准。"
       }
     },
     {
@@ -74,6 +110,186 @@
       }
     },
     {
+      "permission": "requests.decide",
+      "risk": "high",
+      "title": {
+        "en": "Approve for you by rule",
+        "zh-CN": "按规则替你批准"
+      },
+      "description": {
+        "en": "Approve or deny an agent’s requests by rules you set in the plugin. Off until you allow it on the plugin’s page; each answer names the plugin.",
+        "zh-CN": "按你在插件里定的规则批准或拒绝智能体的请求。你在插件主页打开后才生效，每次都写明是它批的。"
+      }
+    },
+    {
+      "permission": "files.read",
+      "risk": "high",
+      "title": {
+        "en": "Read project files",
+        "zh-CN": "读取项目文件"
+      },
+      "description": {
+        "en": "Read, search and watch every file in your projects.",
+        "zh-CN": "读取、搜索和监听你项目里的所有文件。"
+      }
+    },
+    {
+      "permission": "files.write",
+      "risk": "high",
+      "title": {
+        "en": "Change project files",
+        "zh-CN": "修改项目文件"
+      },
+      "description": {
+        "en": "Create, change, move and delete files in your projects. Deleted files go to the trash.",
+        "zh-CN": "新建、修改、移动和删除你项目里的文件。删掉的进废纸篓。"
+      }
+    },
+    {
+      "permission": "files.anywhere",
+      "risk": "high",
+      "title": {
+        "en": "Files anywhere on this computer",
+        "zh-CN": "这台电脑上的任何文件"
+      },
+      "description": {
+        "en": "Lets it reach files outside your projects too, wherever your account can. Kettu's own data and the places that keep keys and sign-ins stay closed.",
+        "zh-CN": "项目之外的文件也能碰，只要你的账号能打开。Kettu 自己的数据和保存密钥、登录信息的地方除外。"
+      }
+    },
+    {
+      "permission": "process.run",
+      "risk": "high",
+      "title": {
+        "en": "Run programs",
+        "zh-CN": "运行程序"
+      },
+      "description": {
+        "en": "Run any program or command on this computer. It can then do anything you can, including reading files that hold your sign-ins, and Kettu sees only what it started.",
+        "zh-CN": "在这台电脑上运行任何程序和命令。你能做的它都能做，包括读取存着登录信息的文件；Kettu 只看得到它启动了什么。"
+      }
+    },
+    {
+      "permission": "native",
+      "risk": "high",
+      "title": {
+        "en": "Bring its own program",
+        "zh-CN": "带自己的程序"
+      },
+      "description": {
+        "en": "Runs a program of its own on this computer, as you. It can do anything you can, including reading files that hold your sign-ins. The permissions here don’t hold it back, and Kettu doesn’t see what it does.",
+        "zh-CN": "在这台电脑上以你的身份运行它自己的程序。你能做的它都能做，包括读取存着登录信息的文件；这里的权限管不住它，Kettu 也看不到它做了什么。"
+      }
+    },
+    {
+      "permission": "terminal",
+      "risk": "high",
+      "title": {
+        "en": "Use terminals",
+        "zh-CN": "使用终端"
+      },
+      "description": {
+        "en": "Open terminals in Kettu, type into them and read what they show.",
+        "zh-CN": "在 Kettu 里打开终端，输入内容，读取显示的结果。"
+      }
+    },
+    {
+      "permission": "git.read",
+      "risk": "caution",
+      "title": {
+        "en": "See Git",
+        "zh-CN": "查看 Git"
+      },
+      "description": {
+        "en": "See branches, the contents of changed files, history and pull requests of your projects.",
+        "zh-CN": "查看你项目的分支、改动过的文件内容、历史和 Pull Request。"
+      }
+    },
+    {
+      "permission": "git.write",
+      "risk": "high",
+      "title": {
+        "en": "Change Git",
+        "zh-CN": "操作 Git"
+      },
+      "description": {
+        "en": "Commit, push, pull, switch branches, discard changes, and open or merge pull requests as you.",
+        "zh-CN": "以你的身份提交、推送、拉取、切换分支、丢弃改动，创建和合并 Pull Request。"
+      }
+    },
+    {
+      "permission": "system.notify",
+      "risk": "normal",
+      "title": {
+        "en": "Send notifications",
+        "zh-CN": "发送通知"
+      },
+      "description": {
+        "en": "Show system notifications under its name.",
+        "zh-CN": "以它的名字显示系统通知。"
+      }
+    },
+    {
+      "permission": "system.open",
+      "risk": "normal",
+      "title": {
+        "en": "Open links and files",
+        "zh-CN": "打开链接和文件"
+      },
+      "description": {
+        "en": "After you click something of it, open web pages in your browser and files in the apps you use for them.",
+        "zh-CN": "你点了它的内容之后，在浏览器里打开网页，或用常用的应用打开文件。"
+      }
+    },
+    {
+      "permission": "system.clipboard",
+      "risk": "caution",
+      "title": {
+        "en": "Use the clipboard",
+        "zh-CN": "使用剪贴板"
+      },
+      "description": {
+        "en": "Read what you copied and put things on the clipboard.",
+        "zh-CN": "读取你复制的内容，也能往剪贴板里放东西。"
+      }
+    },
+    {
+      "permission": "system.shortcuts",
+      "risk": "caution",
+      "title": {
+        "en": "Global shortcuts",
+        "zh-CN": "全局快捷键"
+      },
+      "description": {
+        "en": "Answer keyboard shortcuts while another app is in front.",
+        "zh-CN": "别的应用在前面时，也能响应快捷键。"
+      }
+    },
+    {
+      "permission": "background",
+      "risk": "caution",
+      "title": {
+        "en": "Run in the background",
+        "zh-CN": "在后台运行"
+      },
+      "description": {
+        "en": "Start with Kettu, or wake up on a schedule.",
+        "zh-CN": "随 Kettu 启动，或定时醒来。"
+      }
+    },
+    {
+      "permission": "network:*",
+      "risk": "high",
+      "title": {
+        "en": "Connect to any website",
+        "zh-CN": "连接任何网站"
+      },
+      "description": {
+        "en": "Connect to any address on the internet, not only ones it lists.",
+        "zh-CN": "连接互联网上的任何地址，不限于它列出的。"
+      }
+    },
+    {
       "permission": "network.custom",
       "risk": "high",
       "title": {
@@ -83,6 +299,30 @@
       "description": {
         "en": "Connect only to the custom or internal server origins you explicitly enter in this plugin's URL settings.",
         "zh-CN": "仅允许连接到你在该插件 URL 设置中亲手填写的服务地址（含自定义端口或内网服务）。"
+      }
+    },
+    {
+      "permission": "network.listen",
+      "risk": "high",
+      "title": {
+        "en": "Receive requests",
+        "zh-CN": "接收请求"
+      },
+      "description": {
+        "en": "Open an address on this computer that other programs can send requests to. Your local network can reach it only if you allow that on the plugin’s page.",
+        "zh-CN": "在这台电脑上开一个地址，别的程序可以向它发请求。你在插件主页允许后，局域网才能访问。"
+      }
+    },
+    {
+      "permission": "models.ask",
+      "risk": "caution",
+      "title": {
+        "en": "Ask models",
+        "zh-CN": "调用模型"
+      },
+      "description": {
+        "en": "Ask your models questions, which uses your allowance. The usage page shows how much.",
+        "zh-CN": "用你的额度向模型提问，用了多少在用量页看得到。"
       }
     },
     {
@@ -98,6 +338,30 @@
       }
     },
     {
+      "permission": "providers.register",
+      "risk": "high",
+      "title": {
+        "en": "Add model providers",
+        "zh-CN": "添加模型服务商"
+      },
+      "description": {
+        "en": "Add and change model providers that your agents can use. What your agents send goes to them once you pick one.",
+        "zh-CN": "添加和修改智能体能用的模型服务商。你选用之后，智能体发出的内容会交给它。"
+      }
+    },
+    {
+      "permission": "agents.register",
+      "risk": "high",
+      "title": {
+        "en": "Add agents",
+        "zh-CN": "添加智能体"
+      },
+      "description": {
+        "en": "Add an agent you can pick for a session. It’s a program the plugin chooses, and Kettu starts it on this computer with your access.",
+        "zh-CN": "添加开会话时可以选的智能体。它是插件指定的程序，由 Kettu 在这台电脑上以你的权限启动。"
+      }
+    },
+    {
       "permission": "tools",
       "risk": "normal",
       "title": {
@@ -107,6 +371,30 @@
       "description": {
         "en": "Add tools to Kettu’s tool service. An agent asks you before it calls one, as it does for any tool.",
         "zh-CN": "往 Kettu 的工具服务里加工具。智能体调用前会像用其他工具一样先问你。"
+      }
+    },
+    {
+      "permission": "extensions.register",
+      "risk": "high",
+      "title": {
+        "en": "Add extensions",
+        "zh-CN": "添加扩展"
+      },
+      "description": {
+        "en": "Add skills, commands and MCP servers, which can run programs, and install or switch others. What it adds leaves with it.",
+        "zh-CN": "添加技能、斜杠命令和 MCP 服务器（可以运行程序），安装或开关其他扩展。它添加的随它一起移除。"
+      }
+    },
+    {
+      "permission": "plugins.call",
+      "risk": "caution",
+      "title": {
+        "en": "Use other plugins",
+        "zh-CN": "调用其他插件"
+      },
+      "description": {
+        "en": "Call the functions other plugins offer.",
+        "zh-CN": "调用其他插件公开的功能。"
       }
     },
     {
@@ -146,6 +434,42 @@
       }
     },
     {
+      "permission": "artifacts",
+      "risk": "caution",
+      "title": {
+        "en": "Use artifacts",
+        "zh-CN": "使用产物"
+      },
+      "description": {
+        "en": "Read, create and change artifacts and the data they keep.",
+        "zh-CN": "读取、创建和修改产物，以及产物里保存的数据。"
+      }
+    },
+    {
+      "permission": "memory",
+      "risk": "high",
+      "title": {
+        "en": "Use Kettu’s memory",
+        "zh-CN": "使用 Kettu 的记忆"
+      },
+      "description": {
+        "en": "Read and change what Kettu remembers for your agents.",
+        "zh-CN": "读取和修改 Kettu 为智能体记住的内容。"
+      }
+    },
+    {
+      "permission": "automation",
+      "risk": "high",
+      "title": {
+        "en": "Automate with Routines and Workflows",
+        "zh-CN": "自动执行任务"
+      },
+      "description": {
+        "en": "Create, change and run Routines, Workflows and tasks, no more freely than you allow on the plugin’s page.",
+        "zh-CN": "创建、修改和运行定时任务、工作流和任务，权限不会比你在插件主页允许的更宽。"
+      }
+    },
+    {
       "permission": "bots.bridge",
       "risk": "high",
       "title": {
@@ -158,6 +482,30 @@
       }
     },
     {
+      "permission": "bots.manage",
+      "risk": "high",
+      "title": {
+        "en": "Manage Bots",
+        "zh-CN": "管理 Bot"
+      },
+      "description": {
+        "en": "Create, change and message your Bots, no more freely than you allow on the plugin’s page, and read their work.",
+        "zh-CN": "创建、修改你的 Bot，给它们派活，读取它们的工作。权限不会比你在插件主页允许的更宽。"
+      }
+    },
+    {
+      "permission": "settings.write",
+      "risk": "high",
+      "title": {
+        "en": "Change Kettu’s settings",
+        "zh-CN": "修改 Kettu 的设置"
+      },
+      "description": {
+        "en": "Read and change Kettu’s settings, agents included. Not the ones for remote access and safety.",
+        "zh-CN": "读取和修改 Kettu 的设置，包括智能体。远程连接和安全相关的除外。"
+      }
+    },
+    {
       "permission": "usage.read",
       "risk": "normal",
       "title": {
@@ -167,6 +515,54 @@
       "description": {
         "en": "See how many tokens your agents used and what that cost by estimate, for each model and project, and how much of each subscription is left. No conversations, email addresses or credentials.",
         "zh-CN": "查看智能体用了多少 Token、估算费用（按模型和项目），以及各个订阅还剩多少额度。不含对话、邮箱和凭证。"
+      }
+    },
+    {
+      "permission": "browser.control",
+      "risk": "high",
+      "title": {
+        "en": "Use Kettu’s browser",
+        "zh-CN": "使用内置浏览器"
+      },
+      "description": {
+        "en": "Open pages, read them, click and type, with the sites you are signed in to.",
+        "zh-CN": "打开和读取网页，点击、输入，包括你已登录的网站。"
+      }
+    },
+    {
+      "permission": "devices.control",
+      "risk": "high",
+      "title": {
+        "en": "Use simulators and phones",
+        "zh-CN": "使用模拟器和手机"
+      },
+      "description": {
+        "en": "See and control the simulators, emulators and phones connected to this computer.",
+        "zh-CN": "查看和控制连接在这台电脑上的模拟器和手机。"
+      }
+    },
+    {
+      "permission": "computer.control",
+      "risk": "high",
+      "title": {
+        "en": "Use your desktop",
+        "zh-CN": "操控桌面"
+      },
+      "description": {
+        "en": "See the screen, click and type in the apps on this computer.",
+        "zh-CN": "查看屏幕，在这台电脑的应用里点击和输入。"
+      }
+    },
+    {
+      "permission": "ssh",
+      "risk": "high",
+      "title": {
+        "en": "Use your SSH servers",
+        "zh-CN": "使用 SSH 服务器"
+      },
+      "description": {
+        "en": "Run commands and read files on the servers you added.",
+        "zh-CN": "在你添加的服务器上运行命令、读取文件。"
       }
     },
     {
@@ -255,9 +651,14 @@
     }
   ],
   "calls": {
+    "agents.register": "agents.register",
+    "agents.unregister": "agents.register",
     "api.version": null,
     "app.colorMode": null,
     "app.locale": null,
+    "background.cancel": "background",
+    "background.list": "background",
+    "background.schedule": "background",
     "bots.channelStatus": "bots.bridge",
     "bots.credentials": "bots.bridge",
     "bots.inbound": "bots.bridge",
@@ -267,14 +668,66 @@
     "crypto.sha256": null,
     "encoding.base64Decode": null,
     "encoding.base64Encode": null,
+    "extensions.addCommand": "extensions.register",
+    "extensions.addMcpServer": "extensions.register",
+    "extensions.addSkill": "extensions.register",
+    "extensions.list": "extensions.register",
+    "extensions.remove": "extensions.register",
+    "files.copy": "files.write",
+    "files.delete": "files.write",
+    "files.list": "files.read",
+    "files.mkdir": "files.write",
+    "files.move": "files.write",
+    "files.read": "files.read",
+    "files.search": "files.read",
+    "files.stat": "files.read",
+    "files.unwatch": "files.read",
+    "files.watch": "files.read",
+    "files.write": "files.write",
+    "git.branches": "git.read",
+    "git.changes": "git.read",
+    "git.commit": "git.write",
+    "git.createBranch": "git.write",
+    "git.createPullRequest": "git.write",
+    "git.diff": "git.read",
+    "git.discard": "git.write",
+    "git.fetch": "git.write",
+    "git.log": "git.read",
+    "git.mergePullRequest": "git.write",
+    "git.pull": "git.write",
+    "git.pullRequest": "git.read",
+    "git.push": "git.write",
+    "git.stash": "git.write",
+    "git.status": "git.read",
+    "git.switch": "git.write",
+    "models.ask": "models.ask",
+    "native.send": "native",
+    "native.start": "native",
+    "native.stop": "native",
+    "network.close": null,
     "network.download": "network",
     "network.fetch": "network",
+    "network.finish": null,
+    "network.listen": "network.listen",
+    "network.open": "network",
+    "network.read": null,
+    "network.start": "network",
     "network.upload": "network",
+    "network.write": null,
     "network.ws.close": "network",
     "network.ws.open": "network",
     "network.ws.send": "network",
+    "plugins.call": "plugins.call",
+    "process.kill": "process.run",
+    "process.list": "process.run",
+    "process.run": "process.run",
+    "process.start": "process.run",
+    "process.write": "process.run",
     "projects.add": "projects.add",
     "providers.list": "providers.read",
+    "providers.register": "providers.register",
+    "providers.unregister": "providers.register",
+    "providers.update": "providers.register",
     "quota.invalidate": null,
     "random.bytes": null,
     "remote.forward.close": "remote.forward",
@@ -286,12 +739,32 @@
     "remote.inbox.status": "remote.stream",
     "remote.stream.send": "remote.stream",
     "requests.answer": "requests.answer",
+    "sessions.archive": "sessions.control",
+    "sessions.clearQueue": "sessions.control",
+    "sessions.fork": "sessions.control",
     "sessions.get": "sessions.summary",
+    "sessions.limits": [
+      "sessions.start",
+      "sessions.control",
+      "automation",
+      "bots.manage",
+      "settings.write"
+    ],
     "sessions.list": "sessions.summary",
+    "sessions.pin": "sessions.control",
+    "sessions.queue": "sessions.control",
     "sessions.read": "sessions.content",
+    "sessions.rename": "sessions.control",
+    "sessions.resume": "sessions.control",
     "sessions.search": "sessions.content",
-    "sessions.send": "sessions.start",
+    "sessions.send": [
+      "sessions.start",
+      "sessions.control"
+    ],
+    "sessions.setAgent": "sessions.control",
     "sessions.start": "sessions.start",
+    "sessions.stop": "sessions.control",
+    "sessions.unarchive": "sessions.control",
     "settings.get": null,
     "settings.secret": null,
     "status.set": null,
@@ -299,6 +772,16 @@
     "storage.get": null,
     "storage.keys": null,
     "storage.set": null,
+    "system.available": null,
+    "system.clipboard.read": "system.clipboard",
+    "system.clipboard.write": "system.clipboard",
+    "system.notify": "system.notify",
+    "system.open": "system.open",
+    "system.shortcuts.register": "system.shortcuts",
+    "system.shortcuts.unregister": "system.shortcuts",
+    "tools.call": null,
+    "tools.list": null,
+    "tools.read": null,
     "ui.focusSession": null,
     "ui.openArtifact": null,
     "ui.openView": null,
@@ -345,6 +828,8 @@
     "network.ws.message": "network",
     "network.ws.close": "network",
     "network.ws.error": "network",
+    "network.request": "network.listen",
+    "models.delta": "models.ask",
     "remote.message": "remote.stream",
     "sync.getStatus": null,
     "sync.listItems": null,
@@ -360,6 +845,9 @@
     "memory.update": null,
     "memory.delete": null,
     "quota.read": null,
+    "background.wake": "background",
+    "system.notificationClicked": "system.notify",
+    "system.shortcut": "system.shortcuts",
     "session.created": "sessions.summary",
     "session.started": "sessions.summary",
     "session.renamed": "sessions.summary",
@@ -367,8 +855,16 @@
     "session.unarchived": "sessions.summary",
     "session.activityChanged": "sessions.summary",
     "session.output": "sessions.content",
-    "session.beforeSend": "prompt.attach",
-    "session.permissionRequested": "requests.check",
+    "session.beforeSend": [
+      "prompt.attach",
+      "prompt.rewrite"
+    ],
+    "session.beforeRoute": "routing.choose",
+    "session.beforeTool": "requests.check",
+    "session.permissionRequested": [
+      "requests.check",
+      "requests.decide"
+    ],
     "session.toolFinished": "sessions.summary",
     "session.turnEnded": "sessions.summary",
     "session.needsUser": "sessions.summary",
@@ -376,6 +872,12 @@
     "task.stepStarted": "sessions.summary",
     "task.stepEnded": "sessions.summary",
     "autofix.changed": "sessions.summary",
-    "workspace.changed": "workspace.read"
+    "workspace.changed": "workspace.read",
+    "files.changed": "files.read",
+    "process.output": "process.run",
+    "process.exit": "process.run",
+    "git.changed": "git.read",
+    "native.message": "native",
+    "native.exited": "native"
   }
 }

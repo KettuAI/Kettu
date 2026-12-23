@@ -165,6 +165,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
       customOrigins: deps.customOrigins,
       customTransport: deps.customTransport,
       isSyncBackend: deps.isSyncBackend,
+      files: deps.files,
     }),
     'network.download': deps.files
       ? networkDownload(deps.binaryTransport ?? createBinaryHttpsTransport(), {

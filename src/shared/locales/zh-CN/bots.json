@@ -740,7 +740,6 @@
     "ledgerStaysItem": "它们开的工作会话，留在项目里"
   },
   "grants": {
-    "readNotHeld": "{{agent}} 不受 Kettu 限制：选「读」时，它仍按自己的方式运行。外部来的只读工作不会交给它。",
     "levels": {
       "read": "只读",
       "write": "读写文件",

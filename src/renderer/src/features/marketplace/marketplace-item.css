@@ -1198,6 +1198,10 @@
   overflow-wrap: anywhere;
 }
 
+.mx-sheet-li__s[data-alarming] {
+  color: var(--danger);
+}
+
 .mx-sheet-li__s--mono {
   font-family: var(--font-mono);
 }

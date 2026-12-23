@@ -1,0 +1,32 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pulse",
+  "version": "1.0.0",
+  "description": "Shows the sessions that work in the menu bar, and lets you answer a permission request there.",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["native", "sessions.summary", "requests.answer"],
+      "events": ["session.activityChanged", "session.turnEnded"],
+      "channels": [
+        {
+          "id": "menu-bar",
+          "title": { "en": "Menu bar", "zh-CN": "菜单栏" }
+        }
+      ],
+      "native": {
+        "source": "https://github.com/your-name/pulse",
+        "start": "auto",
+        "programs": [
+          {
+            "platform": "darwin",
+            "arch": "universal",
+            "path": "./build/Pulse.app"
+          }
+        ]
+      }
+    }
+  }
+}

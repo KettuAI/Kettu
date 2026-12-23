@@ -506,7 +506,7 @@
       },
       "requestsCheck": {
         "name": "Check permission requests",
-        "description": "Look at an agent’s permission request first and deny it or leave it to you. It can never allow one."
+        "description": "Look at an agent’s permission request, or a tool it is about to use, and stop it or leave it to you. It can never allow one."
       },
       "sessionsContent": {
         "name": "Read conversations",
@@ -518,7 +518,7 @@
       },
       "sessionsStart": {
         "name": "Start sessions and send messages",
-        "description": "Start sessions and send messages to them, with agents that work in Auto mode at most."
+        "description": "Start sessions and send messages to them. They work no more freely than your own new sessions, unless you allow it on the plugin’s page."
       },
       "botsBridge": {
         "name": "Can instruct your Bots in your name",
@@ -562,19 +562,19 @@
       },
       "sessionsControl": {
         "name": "Control any session",
-        "description": "Send messages to any of your sessions, stop, archive or rename them, and change their agent, model and permission mode. What it sends says it came from this plugin."
+        "description": "Send messages to any of your sessions, stop, archive, rename or fork them, and change their agent, model and permission mode, no wider than you allow on the plugin’s page. What it sends says it came from this plugin."
       },
       "promptRewrite": {
         "name": "Change messages before they are sent",
         "description": "Rewrite a message you send, or hold it back. The message shows what changed, and you can put your own words back."
       },
       "routingChoose": {
-        "name": "Choose the account and model",
-        "description": "Suggest or choose which of your accounts and models answers a message. What you pick yourself always wins."
+        "name": "Choose the account",
+        "description": "Choose which account answers a message, among the ones you let take over from each other with the same model. What you pick yourself always wins."
       },
       "requestsDecide": {
         "name": "Approve for you by rule",
-        "description": "Approve or deny an agent’s requests by rules you set in the plugin. Off until you turn it on on the plugin’s page; each answer names the plugin."
+        "description": "Approve or deny an agent’s requests by rules you set in the plugin. Off until you allow it on the plugin’s page; each answer names the plugin."
       },
       "filesRead": {
         "name": "Read project files",
@@ -586,11 +586,15 @@
       },
       "filesAnywhere": {
         "name": "Files anywhere on this computer",
-        "description": "Lets it reach files outside your projects too, wherever your account can."
+        "description": "Lets it reach files outside your projects too, wherever your account can. Kettu's own data and the places that keep keys and sign-ins stay closed."
       },
       "processRun": {
         "name": "Run programs",
         "description": "Run any program or command on this computer. It can then do anything you can, including reading files that hold your sign-ins, and Kettu sees only what it started."
+      },
+      "native": {
+        "name": "Bring its own program",
+        "description": "Runs a program of its own on this computer, as you. It can do anything you can, including reading files that hold your sign-ins. The permissions here don’t hold it back, and Kettu doesn’t see what it does."
       },
       "terminal": {
         "name": "Use terminals",
@@ -598,11 +602,11 @@
       },
       "gitRead": {
         "name": "See Git",
-        "description": "See branches, changes, history and pull requests of your projects."
+        "description": "See branches, the contents of changed files, history and pull requests of your projects."
       },
       "gitWrite": {
         "name": "Change Git",
-        "description": "Commit, push, pull, switch branches, and open or merge pull requests as you."
+        "description": "Commit, push, pull, switch branches, discard changes, and open or merge pull requests as you."
       },
       "systemNotify": {
         "name": "Send notifications",
@@ -610,7 +614,7 @@
       },
       "systemOpen": {
         "name": "Open links and files",
-        "description": "Open web pages in your browser and files in the apps you use for them."
+        "description": "After you click something of it, open web pages in your browser and files in the apps you use for them."
       },
       "systemClipboard": {
         "name": "Use the clipboard",
@@ -642,11 +646,11 @@
       },
       "agentsRegister": {
         "name": "Add agents",
-        "description": "Add an agent that Kettu starts on this computer and that you can pick for a session."
+        "description": "Add an agent you can pick for a session. It’s a program the plugin chooses, and Kettu starts it on this computer with your access."
       },
       "extensionsRegister": {
         "name": "Add extensions",
-        "description": "Add MCP servers, skills and slash commands for your agents. They go when the plugin goes."
+        "description": "Add skills, commands and MCP servers, which can run programs, and install or switch others. What it adds leaves with it."
       },
       "pluginsCall": {
         "name": "Use other plugins",
@@ -670,15 +674,15 @@
       },
       "automation": {
         "name": "Automate with Routines and Workflows",
-        "description": "Create, change and run Routines, Workflows and tasks."
+        "description": "Create, change and run Routines, Workflows and tasks, no more freely than you allow on the plugin’s page."
       },
       "botsManage": {
         "name": "Manage Bots",
-        "description": "Create, change and message your Bots."
+        "description": "Create, change and message your Bots, no more freely than you allow on the plugin’s page, and read their work."
       },
       "settingsWrite": {
         "name": "Change Kettu’s settings",
-        "description": "Read and change Kettu’s settings, agents and projects."
+        "description": "Read and change Kettu’s settings, agents included. Not the ones for remote access and safety."
       },
       "browserControl": {
         "name": "Use Kettu’s browser",
@@ -704,6 +708,44 @@
         "name": "Network",
         "description": "Connect to any host matching {{domain}} over https."
       }
+    },
+    "program": {
+      "heading": "Its own program",
+      "from": "{{name}}, from {{repository}}",
+      "fromNone": "From {{repository}}",
+      "built": "Built on GitHub by {{workflow}} from commit {{commit}}.",
+      "builtOwn": "Built by {{workflow}} from commit {{commit}} on a machine of the author’s own, where the author can change what comes out.",
+      "unbuilt": "Kettu checks that it’s the file the plugin names, not how it was built.",
+      "folder": "{{path}} in the plugin’s folder.",
+      "fromFolder": "From the plugin’s folder",
+      "seeBuild": "See the build",
+      "seeSource": "See the source",
+      "mac": {
+        "title": "macOS checks it before it first opens",
+        "both": "If Apple has checked this app, macOS asks you once. If not, macOS blocks it until you allow it in System Settings › Privacy & Security.",
+        "asks": "Apple has checked this app, so macOS asks you once.",
+        "refuses": "Apple hasn’t checked this app, so macOS blocks it. To allow it, open System Settings › Privacy & Security and choose Open Anyway next to its name."
+      },
+      "bar": {
+        "system": "Its program doesn’t run on this computer",
+        "systemNote": "It’s made for {{systems}}. Here you get the rest of the plugin.",
+        "screen": "Its program needs a screen",
+        "screenNote": "This computer runs Kettu without the desktop app, so the program never starts here."
+      },
+      "state": {
+        "stopped": "Not running",
+        "starting": "Starting",
+        "running": "Running",
+        "down": "Stopped",
+        "failed": "Couldn’t start"
+      },
+      "auto": "Starts with the plugin, and stops when you turn it off.",
+      "demand": "Starts when the plugin’s script asks for it.",
+      "downTitle": "{{name}} keeps stopping",
+      "failedTitle": "{{name}} couldn’t start",
+      "startAgain": "Start again",
+      "downloading": "Downloading {{name}}, {{size}}.",
+      "startFailed": "Couldn’t start the program of {{name}}: {{error}}"
     },
     "install": {
       "title": "Install {{name}}",
@@ -896,6 +938,8 @@
       "noPermissions": "Asks for nothing beyond its own settings and storage",
       "runs": "Runs a script on this computer",
       "runsNote": "In an isolated sandbox of its own, reaching only what the permissions below allow.",
+      "stopsTools": "Stops tools before they run, with {{agents}} only",
+      "stopsToolsNote": "Other agents don’t wait for Kettu before they use a tool, so there it can stop only what needs a permission.",
       "listedNote": "Its permissions are listed before you install it, and an update that asks for more waits for you.",
       "none": "Runs no code",
       "noneNote": "It only adds its items; nothing of it runs on its own."
@@ -916,6 +960,8 @@
       "titleNoVersion": "Update {{name}}",
       "line": "From {{version}}, and it asks for more",
       "lineNoVersion": "It asks for more than the version you have",
+      "lineProgram": "From {{version}}, with a new program of its own",
+      "lineProgramNoVersion": "It has a new program of its own",
       "newIn": "New in {{version}}",
       "newInNoVersion": "New in this update",
       "nowScript": "Now runs a script",
@@ -923,6 +969,8 @@
       "changedServer": "Changes MCP server {{name}}",
       "native": "Adds or changes native integration",
       "nativeNote": "Declares native executable or host integration capabilities.",
+      "program": "Brings a new program of its own",
+      "programNote": "Kettu downloads the one for this computer when you update. It runs as you, and can do anything you can.",
       "unchanged": "Unchanged permissions",
       "unchangedCount_one": "{{count}} permission",
       "unchangedCount_other": "{{count}} permissions",
@@ -971,6 +1019,7 @@
     },
     "item": {
       "heading": "In this plugin",
+      "added": "Added by its script",
       "skill": "Skill",
       "server": "MCP server",
       "command": "Command",
@@ -992,6 +1041,9 @@
       "asksForMore": "{{version}} asks for more",
       "asksForMoreNoVersion": "An update asks for more",
       "asksNote": "It needs permissions the installed version doesn’t have. Nothing changes until you update.",
+      "newProgram": "{{version}} brings a new program",
+      "newProgramNoVersion": "An update brings a new program",
+      "newProgramNote": "It runs outside Kettu’s sandbox, as you. Nothing changes until you update.",
       "viewUpdate": "Review update",
       "items_one": "{{count}} item",
       "items_other": "{{count}} items",
@@ -1039,6 +1091,7 @@
       "needsSetup": "Needs setup",
       "off": "Off",
       "error": "Error",
+      "program": "Program stopped",
       "needs": "Needs {{what}}",
       "recalled": "Recalled"
     },
@@ -1057,6 +1110,27 @@
       "where": "Where it shows up",
       "uninstall": "Uninstall",
       "crashed": "Its script was stopped after it crashed three times in a minute. Turn the plugin off and on again to start it."
+    },
+    "controls": {
+      "heading": "What it may do on its own",
+      "sessionsAtOnce": {
+        "name": "Sessions at once",
+        "description": "How many sessions it started may work at the same time."
+      },
+      "sessionsPerDay": {
+        "name": "Sessions a day",
+        "description": "How many sessions it may start in 24 hours."
+      },
+      "widestMode": {
+        "name": "Widest permission mode",
+        "description": "Sessions, Routines and Bots it sets up or changes work no more freely than this.",
+        "default": "Same as my new sessions",
+        "default-to-auto": "Like mine, Auto at most"
+      },
+      "approves": {
+        "name": "Approve for me by its rules",
+        "description": "Its rules allow an agent’s request once, without asking you. A refusal always wins, and the thread shows each approval."
+      }
     },
     "where": {
       "sidePanel": "Side panel",
@@ -1147,6 +1221,68 @@
       "switch": "Show {{title}}",
       "macOnly": "Mac app only"
     },
+    "field": {
+      "notSet": "Not set",
+      "choose": "Choose…",
+      "change": "Change…",
+      "clear": "Clear {{name}}",
+      "nonePicked": "None picked",
+      "notNumber": "Enter a number.",
+      "range": "From {{min}} to {{max}}.",
+      "atLeast": "At least {{min}}.",
+      "atMost": "At most {{max}}.",
+      "step": "In steps of {{step}} from {{from}}.",
+      "hex": "{{name}}, as hex",
+      "providers": "Model providers",
+      "agents": "Agents"
+    },
+    "opens": {
+      "folder": {
+        "both": "The plugin can read and change what is in this folder.",
+        "read": "The plugin can read what is in this folder.",
+        "write": "The plugin can change what is in this folder.",
+        "nothing": "The plugin cannot open your home folder, a whole disk or a network path. Choose another folder.",
+        "unchosen": "The plugin can open this folder once you choose it yourself."
+      },
+      "file": {
+        "both": "The plugin can read and change this file.",
+        "read": "The plugin can read this file.",
+        "write": "The plugin can change this file.",
+        "nothing": "The plugin cannot open a file on a network path. Choose another file.",
+        "unchosen": "The plugin can open this file once you choose it yourself."
+      }
+    },
+    "background": {
+      "heading": "In the background",
+      "start": "Runs with Kettu",
+      "startNote": "Its script loads when Kettu starts and stays loaded.",
+      "everyMinutes_one": "Wakes every minute",
+      "everyMinutes_other": "Wakes every {{count}} minutes",
+      "everyHours_one": "Wakes every hour",
+      "everyHours_other": "Wakes every {{count}} hours",
+      "once": "Wakes once",
+      "next": "Next {{when}}",
+      "waits": "Starts again when you turn the plugin on.",
+      "notYet": "Has not woken yet",
+      "lastWoke": "Last woke {{when}}",
+      "shortcut": "Shortcut",
+      "shortcutNote": "Works in every app while the plugin is on."
+    },
+    "needs": {
+      "heading": "Needs",
+      "installed": "Installed",
+      "off": "Installed, but turned off. Turn it on for this plugin to work.",
+      "missing": "Not installed. This plugin may not work without it.",
+      "unavailable": "Could not be found to install. Add it yourself for this plugin to work.",
+      "alsoInstalls": "Also installs {{name}}",
+      "install_one": "Install {{count}} plugin",
+      "install_other": "Install {{count}} plugins"
+    },
+    "offers": {
+      "heading": "For other plugins",
+      "address": "Other plugins call it by the name",
+      "copy": "Copy the name"
+    },
     "secret": {
       "set": "Set",
       "notSet": "Not set",
@@ -1181,6 +1317,16 @@
       "crashBannerTitle": "Paused after repeated crashes",
       "latestError": "Latest error: {{error}}",
       "reEnable": "Re-enable"
+    },
+    "listen": {
+      "title": "Receives requests",
+      "none": "No address open",
+      "noneNote": "The plugin opens one when its script needs it.",
+      "off": "Turn the plugin on to use it.",
+      "onNetwork": "{{name}} on your local network",
+      "copy": "Copy the address of {{name}}",
+      "lan": "Allow from your local network",
+      "lanNote": "Other devices on the same network can send requests too, if they know the address."
     }
   },
   "skill": {
@@ -2840,6 +2986,9 @@
       "instructionsOnly": "Instructions only",
       "instructionsOnlyDetail": "It runs no code and asks for no tools.",
       "runsInSandbox": "Runs in Kettu’s sandbox",
+      "programsOutsideSandbox": "Runs programs outside Kettu’s sandbox",
+      "ownProgram": "Runs a program of its own",
+      "scriptInSandbox": "Its script runs in Kettu’s sandbox",
       "sandboxDomains": "It can reach {{domains}} and nothing else."
     },
     "skill": {
@@ -2882,7 +3031,8 @@
       "roles": "Roles",
       "workflows": "Workflows",
       "themes": "Themes",
-      "templates": "Templates"
+      "templates": "Templates",
+      "native": "Its own program"
     },
     "common": {
       "done": "Done"
@@ -3751,7 +3901,8 @@
       "thisComputer": "On this computer",
       "publisherServers": "On {{publisher}}’s servers",
       "sandbox": "In Kettu’s sandbox",
-      "noScript": "No script"
+      "noScript": "No script",
+      "program": "Outside the sandbox"
     },
     "signIn": {
       "device": "{{name}} · one-time code",
@@ -4001,6 +4152,7 @@
       "itAdds": "It adds",
       "itsScriptCan": "Its script can",
       "runsInSandbox": "Runs in Kettu’s sandbox.",
+      "programsOutsideSandbox": "Its programs run outside Kettu’s sandbox.",
       "noScriptRuns": "Runs no script on this computer.",
       "connectDomainTitle": "Connect to {{domain}}",
       "connectDomainDetail": "Over https, and nowhere else.",
@@ -4981,12 +5133,18 @@
       "removes": "Also removed",
       "nothingElse": "Only the item itself. Nothing else changes.",
       "secrets": "{{names}}",
+      "neededBy_one": "{{names}} needs this plugin. It stays installed, but what it uses this one for will fail.",
+      "neededBy_other": "{{names}} need this plugin. They stay installed, but what they use this one for will fail.",
       "secretsNote": "The copy kept in the keychain.",
       "settings": "Its settings",
-      "settingsNote": "The {{count}} settings you filled in.",
-      "skills": "Its {{count}} skills",
-      "servers": "Its {{count}} MCP servers",
-      "workflows": "Its {{count}} workflows",
+      "settingsNote_one": "The setting you filled in.",
+      "settingsNote_other": "The {{count}} settings you filled in.",
+      "skills_one": "Its {{count}} skill",
+      "skills_other": "Its {{count}} skills",
+      "servers_one": "Its {{count}} MCP server",
+      "servers_other": "Its {{count}} MCP servers",
+      "workflows_one": "Its {{count}} workflow",
+      "workflows_other": "Its {{count}} workflows",
       "channels": "The channels it added for Bots",
       "channelsNote": "Bots that use them stop getting messages from there.",
       "memory": "The memory it keeps",
@@ -5398,6 +5556,7 @@
     "advice": "Uninstall it. If you gave it a key or a password, change that too.",
     "adviceKeys": "Uninstall it, then replace what you gave it: {{keys}}.",
     "adviceAndKeys": "{{advice}} You gave it: {{keys}}.",
+    "leftover": "A program it started may have hidden from Kettu. Restart the computer, and check what opens at login.",
     "seeActivity": "See what it did",
     "view": "See why",
     "turnOn": "Turn on anyway",
@@ -5453,6 +5612,8 @@
       "setting_other": "Changed {{n}} settings",
       "plugin_one": "Used {{n}} other plugin",
       "plugin_other": "Used {{n}} other plugins",
+      "called_one": "Called by {{n}} other plugin",
+      "called_other": "Called by {{n}} other plugins",
       "system_one": "Used {{n}} system feature",
       "system_other": "Used {{n}} system features"
     }

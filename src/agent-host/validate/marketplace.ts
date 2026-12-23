@@ -27,9 +27,25 @@ import {
   type PublishListingText,
 } from '@shared/market-publish'
 import type { Platform } from '@shared/platform'
+import {
+  isPluginLimit,
+  isPluginWidestMode,
+  PLUGIN_LIMIT_MAX,
+  PLUGIN_WIDEST_MODES,
+  type PluginControls,
+} from '@shared/plugin-controls'
 import { isAgentId } from '@shared/thread'
 import { invalidParams } from '../errors'
-import { PLUGIN_ID, PLUGIN_SETTING_KEY, PLUGIN_TOKEN, type PluginSource } from '@shared/plugins'
+import {
+  PLUGIN_ID,
+  PLUGIN_SETTING_CHARS,
+  PLUGIN_SETTING_KEY,
+  PLUGIN_TOKEN,
+  type PluginSettingValue,
+  type PluginSource,
+} from '@shared/plugins'
+import { modelChoice, PLUGIN_TEXT_SETTING_CHARS } from '@shared/plugin-settings'
+import { t } from '../i18n'
 import {
   PLUGIN_CHANNEL_ID,
   PLUGIN_NOTICE_KINDS,
@@ -68,6 +84,7 @@ import {
 } from '../plugin-runtime/view-data'
 import {
   fields,
+  flag,
   optionalFlag,
   string,
   ID_CHARS,
@@ -530,6 +547,28 @@ export function pluginSettingKey(o: Fields): string {
   return key
 }
 
+/** A setting's value by its shape alone: the plugin's declaration says what it takes. */
+export function pluginSettingValue(value: unknown): PluginSettingValue {
+  if (value === null || typeof value === 'boolean') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string') {
+    if (value.length <= PLUGIN_TEXT_SETTING_CHARS) return value
+    throw invalidParams(t('validate.tooLong', { key: 'value', max: PLUGIN_TEXT_SETTING_CHARS }))
+  }
+  if (Array.isArray(value)) {
+    const list = value as unknown[]
+    if (
+      list.length <= 64 &&
+      list.every((item) => typeof item === 'string' && item.length <= PLUGIN_SETTING_CHARS)
+    ) {
+      return list as string[]
+    }
+  }
+  const choice = modelChoice(value)
+  if (!choice) throw invalidParams('value is not one a setting of a plugin takes')
+  return choice
+}
+
 export function pluginChannelKinds(params: unknown): HostParams<'plugins.setChannelKinds'> {
   const o = fields(params)
   const channel = string(o, 'channel', 64)
@@ -556,10 +595,51 @@ export function pluginToolAgents(params: unknown): HostParams<'plugins.setToolAg
   return { ...installedPlugin(params), agents: [...new Set(agents)] }
 }
 
+/** What the user decides about a plugin on its page: at least one of its controls. */
+export function pluginControls(params: unknown): HostParams<'plugins.setControls'> {
+  const o = fields(fields(params).controls)
+  const controls: Partial<PluginControls> = {}
+  for (const key of ['sessionsAtOnce', 'sessionsPerDay'] as const) {
+    if (o[key] === undefined) continue
+    if (!isPluginLimit(o[key])) {
+      throw invalidParams(`${key} must be null or a whole number from 1 to ${PLUGIN_LIMIT_MAX}`)
+    }
+    controls[key] = o[key]
+  }
+  if (o.widestMode !== undefined) {
+    if (!isPluginWidestMode(o.widestMode)) {
+      throw invalidParams(`widestMode must be one of ${PLUGIN_WIDEST_MODES.join(', ')}`)
+    }
+    controls.widestMode = o.widestMode
+  }
+  if (o.approves !== undefined) {
+    if (typeof o.approves !== 'boolean') throw invalidParams('approves must be true or false')
+    controls.approves = o.approves
+  }
+  if (Object.keys(controls).length === 0) throw invalidParams('controls must name what to change')
+  return { ...installedPlugin(params), controls }
+}
+
+export function pluginListenLan(params: unknown): HostParams<'plugins.setListenLan'> {
+  return { ...installedPlugin(params), open: flag(fields(params), 'open') }
+}
+
 export function pluginToken(params: unknown): { token: string } {
   const token = string(fields(params), 'token', ID_CHARS)
   if (!PLUGIN_TOKEN.test(token)) throw invalidParams('token must name an inspected plugin')
   return { token }
+}
+
+export function pluginInstall(params: unknown): HostParams<'plugins.install'> {
+  const { required } = fields(params)
+  if (required === undefined) return pluginToken(params)
+  if (!Array.isArray(required) || required.length > 32) {
+    throw invalidParams('required must be a list of tokens')
+  }
+  return {
+    ...pluginToken(params),
+    required: required.map((token) => pluginToken({ token }).token),
+  }
 }
 
 export function listingVersion(o: Fields): string {

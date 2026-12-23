@@ -31,11 +31,15 @@ import {
   listingTextWrite,
   sourceDraft,
   pluginSource,
+  pluginInstall,
   pluginToken,
   installedPlugin,
   pluginSettingKey,
+  pluginSettingValue,
   pluginChannelKinds,
+  pluginListenLan,
   pluginToolAgents,
+  pluginControls,
   pluginViewData,
   frameId,
   pluginFrameOpen,
@@ -88,7 +92,7 @@ import {
   isValidAvatarPackAvatarId,
   isAvatarPackImageMime,
 } from '@shared/avatar-packs'
-import { PLUGIN_SETTING_CHARS, PLUGIN_SECRET_BYTES } from '@shared/plugins'
+import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
@@ -789,7 +793,7 @@ export function marketValidators(
     },
     'plugins.list': none,
     'plugins.inspect': (params) => ({ source: pluginSource(fields(params).source, platform) }),
-    'plugins.install': (params) => ({ ...pluginToken(params), ...acceptedRecall(params) }),
+    'plugins.install': (params) => ({ ...pluginInstall(params), ...acceptedRecall(params) }),
     'plugins.discard': pluginToken,
     'plugins.uninstall': (params) => {
       const { pluginId } = installedPlugin(params)
@@ -807,13 +811,7 @@ export function marketValidators(
     }),
     'plugins.setSetting': (params) => {
       const o = fields(params)
-      const value = o.value
-      if (typeof value !== 'boolean' && typeof value !== 'string') {
-        throw invalidParams('value must be a text or true or false')
-      }
-      if (typeof value === 'string' && value.length > PLUGIN_SETTING_CHARS) {
-        throw invalidParams(t('validate.tooLong', { key: 'value', max: PLUGIN_SETTING_CHARS }))
-      }
+      const value = pluginSettingValue(o.value)
       return { ...installedPlugin(params), key: pluginSettingKey(o), value }
     },
     'plugins.setSecret': (params) => {
@@ -830,6 +828,8 @@ export function marketValidators(
     },
     'plugins.setChannelKinds': pluginChannelKinds,
     'plugins.setToolAgents': pluginToolAgents,
+    'plugins.setControls': pluginControls,
+    'plugins.setListenLan': pluginListenLan,
     'plugins.reload': installedPlugin,
     'plugins.checkUpdates': (params) =>
       params === undefined || params === null || fields(params).pluginId === undefined
@@ -839,6 +839,7 @@ export function marketValidators(
     'plugins.declineUpdate': installedPlugin,
     'plugins.restoreUpdate': installedPlugin,
     'plugins.rollBack': installedPlugin,
+    'plugins.startProgram': installedPlugin,
     'plugins.viewData': (params) => pluginViewData(params, platform),
     'plugins.viewAction': (params) => pluginViewAction(params, platform),
     'plugins.frameOpen': (params) => pluginFrameOpen(params, platform),

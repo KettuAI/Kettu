@@ -1,12 +1,27 @@
 import type {
+  AddedExtension,
+  AgentRegistration,
   BotChannelBotSummary,
   BotInboundInput,
   BotInboundResult,
   ConnectorSessionResult,
+  KettuCalls,
+  KettuEvents,
+  KettuToolCallOptions,
+  KettuToolPart,
+  PluginFilePath,
+  ModelAnswer,
+  ModelQuestion,
+  NetworkListener,
+  PluginCaller,
   PluginLocale,
+  PluginProgram,
+  PluginProgramResult,
   PluginProviderSummary,
   ProjectAddInput,
   ProjectAddResult,
+  ProviderRegistration,
+  PluginModelChoice,
   RemoteForwardOpenInput,
   RemoteForwardTunnel,
   RemoteHostSummary,
@@ -16,12 +31,16 @@ import type {
   RemotePortSummary,
   RemoteStreamSendInput,
   SessionInfo,
+  SessionLimits,
+  SessionQueueItem,
   SessionsListOptions,
   SessionsReadOptions,
   SlotItem,
   SessionTurn,
   UiTone,
   UsageBucket,
+  SystemAbilities,
+  SystemNotice,
   UsageLimitsListOptions,
   UsageLimitsListResult,
   ViewsRefreshOptions,
@@ -62,6 +81,24 @@ export interface FakeFetchResponse {
   status?: number
   headers?: Record<string, string>
   body?: unknown
+  /** The body in parts, one for each `network.read` after `network.open`; in place of `body`. */
+  parts?: (string | Buffer)[]
+}
+
+/** A request a test sends to one of the plugin's listeners. */
+export interface FakeListenerRequest {
+  method?: string
+  /** `/` by default; may have a `?`. */
+  path?: string
+  headers?: Record<string, string>
+  /** Text, bytes, or any value, which is sent as JSON. */
+  body?: unknown
+}
+
+export interface FakeListenerAnswer {
+  status: number
+  headers: Record<string, string>
+  body: string
 }
 
 export interface FakeWsSocket {
@@ -75,6 +112,75 @@ export interface RecordedWsFrame {
   id: string
   data: string
   encoding: 'text' | 'base64'
+}
+
+/** Files by their path, as text or bytes. A folder is there when a file is in it. */
+export type TestFiles = Record<string, string | Uint8Array>
+
+/** The files of the test's computer, to look at and to change as somebody else would. */
+export interface PluginTestFiles {
+  /** A file's text, or null when it is not there; `at` is what the plugin passes to `files.read`. */
+  text(at: PluginFilePath): string | null
+  bytes(at: PluginFilePath): Buffer | null
+  /**
+   * Changes a file, or removes it with null, and sends `files.changed` to the watches that cover
+   * it. What the plugin changes itself is sent 200 ms later on the test's clock: see `advance`.
+   */
+  change(at: PluginFilePath, content: string | Uint8Array | null): Promise<void>
+  /** What `files.delete` moved to the trash, in order. */
+  trashed: string[]
+}
+
+/** What the plugin passed to `process.run` or `process.start`. */
+export type RecordedCommand = PluginProgram & { input?: string; timeoutMs?: number }
+
+/** A program of `process.start`, which a test speaks for. */
+export interface TestProgram {
+  id: string
+  pid: number
+  options: PluginProgram
+  startedAt: number
+  running: boolean
+  /** All that `process.write` sent. */
+  input: string
+  inputEnded: boolean
+  /** Sends `process.output`. */
+  output(text: string, stream?: 'stdout' | 'stderr'): Promise<void>
+  /** Ends it and sends `process.exit`. */
+  exit(exitCode?: number, signal?: string | null): Promise<void>
+}
+
+/** The plugin's own program, which a test speaks for. */
+export interface TestNative {
+  running: boolean
+  /** How often it was started. */
+  starts: number
+  /** What `native.send` sent, in order. */
+  sent: unknown[]
+  /** Starts it as Kettu does by itself with `start: "auto"`. */
+  start(): Promise<void>
+  /** Writes one message, which sends `native.message`. */
+  say(message: unknown): Promise<void>
+  /**
+   * Ends it by itself and sends `native.exited`, with the outcome `ended` when left out. With
+   * `restarting` it runs again at once.
+   */
+  exit(how?: Partial<KettuEvents['native.exited']>): Promise<void>
+}
+
+type GitCall = Extract<keyof KettuCalls, `git.${string}`>
+
+export type RecordedGitCall = {
+  [Call in GitCall]: { call: Call; options: KettuCalls[Call]['args'][0] }
+}[GitCall]
+
+/** What calls of `git.*` answer: the answer, or a function of what the plugin passed. */
+export type TestGit = {
+  [Call in GitCall]?:
+    | KettuCalls[Call]['result']
+    | ((
+        options: KettuCalls[Call]['args'][0],
+      ) => KettuCalls[Call]['result'] | Promise<KettuCalls[Call]['result']>)
 }
 
 /** A session of a test: its id, and what matters of the rest. */
@@ -94,9 +200,26 @@ export interface TestWorkspace {
   bots?: WorkspaceBot[]
 }
 
+/** A `tools.call` the plugin made, once its name, permission and session were checked. */
+export interface RecordedToolCall {
+  name: string
+  input: Record<string, unknown>
+  options: KettuToolCallOptions
+}
+
+export interface FakeToolAnswer {
+  text?: string
+  data?: unknown
+  failed?: boolean
+  /** What `tools.read` then gives in parts. */
+  parts?: Array<{ kind: KettuToolPart['kind']; mimeType: string; body: Buffer | string }>
+}
+
+export type HarnessSettingValue = string | boolean | number | string[] | PluginModelChoice | null
+
 export interface PluginHarnessOptions {
   /** Initial non-secret settings keyed by setting key. */
-  settings?: Record<string, string | boolean>
+  settings?: Record<string, HarnessSettingValue>
   /** Initial secret settings keyed by secret key. */
   secrets?: Record<string, string | null>
   /** Initial per-connection Bot channel credentials keyed by connection id. */
@@ -111,7 +234,10 @@ export interface PluginHarnessOptions {
   openPages?: number
   /** Initial deterministic clock timestamp in epoch milliseconds. */
   now?: number
-  /** Handler answering `network.fetch`, `network.download` and `network.upload` calls. */
+  /**
+   * Handler answering `network.fetch`, `network.open`, `network.start`, `network.download` and
+   * `network.upload` calls.
+   */
   fetch?: (req: RecordedFetchRequest) => FakeFetchResponse | Promise<FakeFetchResponse>
   /** Handler invoked on `network.ws.open`. */
   wsOpen?: (socket: FakeWsSocket) => void | Promise<void>
@@ -150,9 +276,14 @@ export interface PluginHarnessOptions {
   sessionsSend?: (options: {
     id: string
     text: string
+    now?: boolean
   }) =>
     | { id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }
     | Promise<{ id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }>
+  /** What waits in a session, by its id, for `sessions.queue` and `sessions.clearQueue`. */
+  sessionQueues?: Record<string, SessionQueueItem[]>
+  /** What the user set on the plugin's page, for `sessions.limits`; no limits by default. */
+  sessionLimits?: Partial<SessionLimits>
   /**
    * Acts as a Kettu from before roles: `bots.list` answers without `roles: true`, and a message's
    * `key`, `keyTitle`, `role` and `fromBot` are left out of `inbounds`, as nothing reads them.
@@ -210,8 +341,51 @@ export interface PluginHarnessOptions {
   workspace?: TestWorkspace
   /** Configured model providers returned by `providers.list`. */
   providers?: PluginProviderSummary[]
+  /**
+   * The files `files.*` works on, kept in memory: by project key, by session id, and by absolute
+   * path for a plugin with `files.anywhere`. A `folder` or `file` setting that `settings` or
+   * `setSetting` gives a path opens what `anywhere` has there; the home folder is `/home/you`.
+   */
+  files?: {
+    projects?: Record<string, TestFiles>
+    sessions?: Record<string, TestFiles>
+    anywhere?: TestFiles
+  }
+  /** Handler answering `process.run`. What it leaves out is of a program that wrote nothing and ended well. */
+  processRun?: (
+    program: RecordedCommand,
+  ) => Partial<PluginProgramResult> | void | Promise<Partial<PluginProgramResult> | void>
+  /** Handler invoked on `process.start`, before the plugin gets the program's id. */
+  processStart?: (program: TestProgram) => void | Promise<void>
+  /** Handler invoked when the plugin's own program starts, before `native.start` resolves. */
+  nativeStart?: (native: TestNative) => void | Promise<void>
+  /** Handler invoked on `native.send`, which can answer with `native.say`. */
+  nativeSend?: (message: unknown, native: TestNative) => void | Promise<void>
+  /**
+   * What calls of `git.*` answer. One that is left out acts on a repository on `main` without
+   * changes, history or a pull request.
+   */
+  git?: TestGit
+  /** Handler answering `models.ask`: the text, or the answer with more about it. */
+  modelsAsk?: (
+    question: ModelQuestion,
+  ) =>
+    | string
+    | ({ text: string } & Partial<ModelAnswer>)
+    | Promise<string | ({ text: string } & Partial<ModelAnswer>)>
   /** Handler answering `projects.add`. */
   projectsAdd?: (input: ProjectAddInput) => ProjectAddResult | Promise<ProjectAddResult>
+  /** The tool a `tools.call` runs; without it every tool answers with nothing. */
+  toolsCall?: (call: RecordedToolCall) => FakeToolAnswer | Promise<FakeToolAnswer>
+  /** What `system.available` answers, all true by default; false acts as a Kettu without a desktop. */
+  system?: false | Partial<SystemAbilities>
+  /** The text on the clipboard at first. */
+  clipboard?: string
+  /** Combinations another app has, which `system.shortcuts.register` refuses. */
+  takenShortcuts?: string[]
+  /** The other plugins there are, by the name `plugins.call` takes, with their functions. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each takes what it says it does
+  plugins?: Record<string, Record<string, (args: any) => unknown>>
 }
 
 export interface PluginHarnessClock {
@@ -232,12 +406,32 @@ export interface PluginTestHarness {
   channelStatuses: unknown[]
   wsSockets: Map<string, FakeWsSocket>
   wsSent: RecordedWsFrame[]
+  /** The listeners open now, by name. */
+  listening: Map<string, NetworkListener & { origins: string[]; hosts: string[] }>
+  /** Sends a request to a listener of the plugin's and gives its whole answer. */
+  request: (name: string, request?: FakeListenerRequest) => Promise<FakeListenerAnswer>
+  /** What `models.ask` was asked. */
+  questions: ModelQuestion[]
+  /** What the plugin registered, by the id it gave. */
+  providers: Map<string, ProviderRegistration>
+  agents: Map<string, AgentRegistration>
   remoteSent: RemoteStreamSendInput[]
   projectAdditions: ProjectAddInput[]
+  files: PluginTestFiles
+  /** What the plugin ran with `process.run` and `process.start`, in order. */
+  commands: RecordedCommand[]
+  /** The programs of `process.start`, those that ended too. */
+  programs: TestProgram[]
+  /** The program of the plugin's own. */
+  native: TestNative
+  /** Every call of `git.*`, in order. */
+  gitCalls: RecordedGitCall[]
   /** What each `views.refresh` named, in the order they were called. */
   refreshes: ViewsRefreshOptions[]
   /** What `ui.postMessage` said to the plugin's pages, in order. */
   posted: Array<{ message: unknown; view?: string; frame?: string }>
+  /** What the plugin did to sessions, in order: every `sessions.*` call that changes one. */
+  sessionActions: Array<{ call: string; options: Record<string, unknown> }>
   logs: Array<{ level: string; text: string }>
   statuses: Array<string | null>
   quotaInvalidations: number[]
@@ -250,16 +444,31 @@ export interface PluginTestHarness {
   /**
    * What the script opened. Emit `slot.run`, `view.action`, `action.run` or `ui.message` to give it a
    * click: a session or an artifact opens only then, and a view opened without one is only offered.
+   * A page or a file opens with `system.open`, also after `clickNotice` and `pressShortcut`.
    */
   opened: Array<
     | { kind: 'view'; view: string; params: Record<string, string>; clicked: boolean }
     | { kind: 'session'; id: string }
     | { kind: 'artifact'; id: string }
+    | { kind: 'url'; url: string }
+    | { kind: 'file'; project: string; path: string }
   >
   storage: Map<string, unknown>
   clock: PluginHarnessClock
-  setSetting: (key: string, value: string | boolean) => void
+  setSetting: (key: string, value: HarnessSettingValue) => void
   setSecret: (key: string, value: string | null) => void
+  /** The notifications that show. */
+  notices: Array<SystemNotice & { id: string }>
+  /** The key combinations the plugin holds. */
+  shortcuts: Set<string>
+  /** The text on the clipboard now. */
+  clipboard: () => string
+  /** The user clicks a notification, which sends `system.notificationClicked` if it has an `onClick`. */
+  clickNotice: (id: string) => Promise<void>
+  /** The user presses a combination the plugin holds. */
+  pressShortcut: (accelerator: string) => Promise<void>
+  /** Calls a function the manifest names under `provides`, as the plugin `from` would. */
+  callAs: (from: PluginCaller['from'], fn: string, args?: unknown) => Promise<unknown>
   setCredentials: (connection: string, values: Record<string, string>) => void
   /**
    * Emits an event. For `botChannel.reply` and `botChannel.send`, give each of `payload.files` its
@@ -272,7 +481,16 @@ export interface PluginTestHarness {
    * its connection, like those reported with `bots.channelStatus`.
    */
   hook: (event: string, payload?: unknown) => Promise<unknown>
-  tool: (toolName: string, args?: unknown) => Promise<unknown>
+  /**
+   * Calls one of the plugin's own tools; `session` is the one whose agent does, which the tool
+   * gets as its second argument.
+   */
+  tool: (toolName: string, args?: unknown, context?: { session?: string }) => Promise<unknown>
+  /** What the plugin called with `tools.call`. */
+  toolCalls: RecordedToolCall[]
+  /** What the plugin added with `extensions.*` and did not take back. */
+  extensions: AddedExtension[]
+  /** Moves the clock on, with the timers and the wakes of `background` that are due by then. */
   advance: (ms: number) => Promise<void>
   pendingTimers: () => number
 }

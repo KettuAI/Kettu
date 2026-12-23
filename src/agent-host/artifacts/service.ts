@@ -164,7 +164,6 @@ import {
   SSH_REQUEST_ACCESS,
   SSH_STOP_FORWARD,
   SSH_TOOL_NAMES,
-  SSH_TOOLS,
   type SshTools,
 } from '../ssh/tools'
 import type { LogFn } from '../storage'
@@ -262,6 +261,7 @@ import {
   type ArtifactToolsDeps,
   type Caller,
 } from './tools'
+import { TOOL_GROUPS } from './tool-groups'
 
 export { SERVICE_NAME }
 export const SERVICE_PATH = '/mcp'
@@ -297,38 +297,6 @@ const INFRA_TOOLS: ReadonlySet<string> = new Set([
   FILE_ACCESS_TOOL,
 ])
 
-/** The group each of Kettu's tools is listed in on its server's page in the Marketplace. */
-const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
-  (
-    [
-      [MARKET_TOOLS, 'marketplace'],
-      [EXTENSION_TOOLS, 'marketplace'],
-      [SESSION_TOOLS, 'sessions'],
-      [PLAN_TOOLS, 'plan'],
-      [SUGGEST_TOOLS, 'sessions'],
-      [TOOLS, 'artifacts'],
-      [DATA_TOOLS, 'artifacts'],
-      [GENUI_TOOLS, 'genui'],
-      [DECISION_TOOLS, 'sessions'],
-      [INBOX_TOOLS, 'sessions'],
-      [FILE_ACCESS_TOOLS, 'sessions'],
-      [BROWSER_TOOLS, 'browser'],
-      [COMPUTER_TOOLS, 'computer'],
-      [DEVICE_TOOLS, 'devices'],
-      [TERMINAL_TOOLS, 'terminal'],
-      [MEMORY_TOOLS, 'memory'],
-      [REPORT_TOOLS, 'reports'],
-      [WORKFLOW_TOOLS, 'workflows'],
-      [SETTINGS_TOOLS, 'settings'],
-      [ROUTINE_TOOLS, 'routines'],
-      [MCP_TOOLS, 'mcp'],
-      [BOT_TOOLS, 'bots'],
-      [SSH_TOOLS, 'ssh'],
-    ] as const
-  )
-    .flatMap(([tools, group]) => tools.map((tool) => [tool.name, group] as const))
-    .concat([[GUIDE_TOOL, 'sessions']]),
-)
 /**
  * The tools a tiered list holds behind the gateway: those of Bots, Routines, the Marketplace, MCP
  * servers and settings, which act only when the user asks. Each already runs without the agent's
@@ -845,6 +813,8 @@ export class ArtifactService {
   private externalConfigureChain: Promise<void> = Promise.resolve()
   /** 将当前 HTTP 请求的客户端断连 AbortSignal 关联至对应的 MCP 工具分派。 */
   private readonly requestAbortStorage = new AsyncLocalStorage<AbortSignal>()
+  /** The project and folder of a plugin's running call, which each of its calls names anew. */
+  private readonly callContexts = new AsyncLocalStorage<Caller>()
   private readonly tools: ArtifactTools
   private readonly sessionTools: SessionTools
   private readonly cliAgents: CliAgentsService
@@ -914,10 +884,10 @@ export class ArtifactService {
             }),
       pageOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
       projectOf: (sessionId) =>
-        this.externalContexts.get(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
+        this.contextOf(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
       folderOf: (sessionId) =>
-        this.externalContexts.get(sessionId)?.folder ||
-        this.externalContexts.get(sessionId)?.project ||
+        this.contextOf(sessionId)?.folder ||
+        this.contextOf(sessionId)?.project ||
         deps.sessionFolder?.(sessionId) ||
         deps.sessionProject?.(sessionId) ||
         null,
@@ -930,8 +900,8 @@ export class ArtifactService {
           ...devices,
           sessionOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
           projectOf: (sessionId) =>
-            this.externalContexts.get(sessionId)?.folder ||
-            this.externalContexts.get(sessionId)?.project ||
+            this.contextOf(sessionId)?.folder ||
+            this.contextOf(sessionId)?.project ||
             deps.sessionFolder?.(sessionId) ||
             deps.sessionProject?.(sessionId) ||
             null,
@@ -943,8 +913,8 @@ export class ArtifactService {
           ...terminals,
           sessionOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
           folderOf: (sessionId) =>
-            this.externalContexts.get(sessionId)?.folder ||
-            this.externalContexts.get(sessionId)?.project ||
+            this.contextOf(sessionId)?.folder ||
+            this.contextOf(sessionId)?.project ||
             deps.sessionFolder?.(sessionId) ||
             deps.sessionProject?.(sessionId) ||
             null,
@@ -955,6 +925,60 @@ export class ArtifactService {
   /** Takes back a session's allow for a device; its agent's next use of it asks again. */
   revokeDevice(sessionId: string, deviceId: string): void {
     this.deviceTools?.revoke(sessionId, deviceId)
+  }
+
+  /** The MCP SDK; a failed load is tried again with the next request rather than kept. */
+  private loadedSdk(): Promise<Sdk> {
+    this.sdk ??= loadSdk().catch((error: unknown) => {
+      this.sdk = null
+      throw error
+    })
+    return this.sdk
+  }
+
+  /** Where a caller without a session works: what its running call names, or its connection does. */
+  private contextOf(callerId: string): { project: string; folder?: string } | undefined {
+    const call = this.callContexts.getStore()
+    return call?.sessionId === callerId ? call : this.externalContexts.get(callerId)
+  }
+
+  /** Kettu's own tools as a plugin may see them: what this host has now and the user left on. */
+  toolsForPlugins(): Tool[] {
+    const { genui, decision, inbox } = this.deps
+    const tools = [
+      ...this.hostTools(),
+      ...(genui ? GENUI_TOOLS : []),
+      ...(decision ? DECISION_TOOLS : []),
+      ...(inbox ? INBOX_TOOLS : []),
+    ]
+    return tools.filter(
+      (tool) =>
+        !this.isToolDisabledForSession(tool.name, null) &&
+        (this.computerOn || !isComputerToolName(tool.name)),
+    )
+  }
+
+  /** Runs one of Kettu's tools for a plugin, whose rules `plugin-runtime/kettu-tools.ts` checks. */
+  async callForPlugin(
+    caller: Caller,
+    name: string,
+    input: unknown,
+    signal: AbortSignal,
+  ): Promise<CallToolResult> {
+    const sdk = await this.loadedSdk()
+    if (!caller.external) {
+      return this.callTool(sdk, null, caller, name, input, this.guideFlags, signal)
+    }
+    this.externalContexts.set(caller.sessionId, { project: '', folder: '' })
+    return this.callContexts.run(caller, () =>
+      this.callTool(sdk, null, caller, name, input, this.guideFlags, signal),
+    )
+  }
+
+  /** Closes what a plugin opened through its calls, as when an external connection ends. */
+  releasePlugin(callerId: string): void {
+    this.externalContexts.set(callerId, { project: '', folder: '' })
+    this.cleanupExternalConnection(callerId)
   }
 
   /** Whether an external MCP client connection is currently open in this host process. */
@@ -1147,8 +1171,8 @@ export class ArtifactService {
     return this.externalBridges.size + this.externalHttpSessions.size
   }
 
-  /** 对外开放给外部 Agent 的工具列表（过滤强会话 UI、审批卡片工具以及主机全局禁用的内置能力）。 */
-  externalTools(): Tool[] {
+  /** The tools this host has for a caller without a session, before anything is left out. */
+  private hostTools(): Tool[] {
     const flags = this.guideFlags
     const hasGuideTopics = guideTopics(flags).length > 0
     const devicesOn = this.devicesOn
@@ -1166,8 +1190,12 @@ export class ArtifactService {
       ...(this.deps.bots ? BOT_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
     ]
-    const base = this.terminalTools?.listed(raw) ?? raw
-    return base.filter(
+    return this.terminalTools?.listed(raw) ?? raw
+  }
+
+  /** 对外开放给外部 Agent 的工具列表（过滤强会话 UI、审批卡片工具以及主机全局禁用的内置能力）。 */
+  externalTools(): Tool[] {
+    return this.hostTools().filter(
       (tool) =>
         !EXTERNAL_EXCLUDED_TOOLS.has(tool.name) && !this.isToolDisabledForSession(tool.name, null),
     )
@@ -2307,11 +2335,7 @@ export class ArtifactService {
   ): Promise<void> {
     let cleanup: (() => void) | null = null
     try {
-      this.sdk ??= loadSdk().catch((error: unknown) => {
-        this.sdk = null
-        throw error
-      })
-      const sdk = await this.sdk
+      const sdk = await this.loadedSdk()
       if (socket.destroyed || !this.externalConfig.enabled) {
         socket.destroy()
         return
@@ -2414,11 +2438,7 @@ export class ArtifactService {
     if (req.method !== 'POST') {
       return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
     }
-    this.sdk ??= loadSdk().catch((error: unknown) => {
-      this.sdk = null
-      throw error
-    })
-    const sdk = await this.sdk
+    const sdk = await this.loadedSdk()
     let parsed: unknown = undefined
     if (isJsonContentType(req.headers['content-type'])) {
       try {
@@ -2794,12 +2814,7 @@ export class ArtifactService {
     if (req.method !== 'POST') {
       return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
     }
-    // A failed load is tried again with the next request rather than kept.
-    this.sdk ??= loadSdk().catch((error: unknown) => {
-      this.sdk = null
-      throw error
-    })
-    const sdk = await this.sdk
+    const sdk = await this.loadedSdk()
     let parsed: unknown = undefined
     if (isJsonContentType(req.headers['content-type'])) {
       try {

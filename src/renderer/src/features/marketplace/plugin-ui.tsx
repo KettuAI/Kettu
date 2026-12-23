@@ -48,6 +48,7 @@ import {
   uninstallPlugin,
 } from './plugin-actions'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { PluginNeededBy } from './plugin-needs'
 import { RemovesList } from './uninstall-parts'
 import { usePluginRemovedRows } from './uninstall-rows'
 import { openPluginPage } from './plugin-landing'
@@ -67,6 +68,7 @@ import {
   SCRIPT_ICON,
   addsRows,
   addsTags,
+  heldWords,
   contentsRows,
   permissionRows,
   pluginTitle,
@@ -118,12 +120,11 @@ export function PluginTags({ tags, limit }: { tags: PluginTag[]; limit?: number 
 
 /** "<version> asks for more", the mark of an update that waits for the user. */
 function AsksForMore({ plugin }: { plugin: InstalledKettuPlugin }) {
-  const { t } = useTranslation('marketplace')
-  const version = plugin.held?.version
+  useTranslation('marketplace')
   return (
     <span className="k-plug-asks">
       <Icon icon={Alert02Icon} size={11} />
-      {version ? t('plugin.row.asksForMore', { version }) : t('plugin.row.asksForMoreNoVersion')}
+      {heldWords(plugin).title}
     </span>
   )
 }
@@ -390,7 +391,12 @@ export function PluginUninstallDialog({
         kind: t('kind.plugin'),
         host: resolveHostLabel(scope.hostId),
       })}
-      note={<RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />}
+      note={
+        <>
+          <PluginNeededBy plugin={plugin} />
+          <RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />
+        </>
+      }
       confirm={t('get.uninstall.confirm')}
       action={async () => {
         await uninstallPlugin(scope, plugin, { undoable: true })
@@ -402,9 +408,12 @@ export function PluginUninstallDialog({
 
 /** "In this plugin": one row for each item the package holds, clickable when installed. */
 export function PluginItemsSection({
+  heading,
   rows,
   resolveOpen,
 }: {
+  /** What it says in place of "In this plugin". */
+  heading?: string
   rows: PluginItemRow[]
   resolveOpen?: (row: PluginItemRow) => (() => void) | null
 }) {
@@ -413,7 +422,7 @@ export function PluginItemsSection({
   return (
     <section className="k-plug-sec">
       <h3>
-        {t('plugin.item.heading')}
+        {heading ?? t('plugin.item.heading')}
         <span className="k-plug-sec__count">{rows.length}</span>
       </h3>
       <div className="k-mkt-list">

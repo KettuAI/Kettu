@@ -30,6 +30,10 @@ describe('the activity a report carries', () => {
         entry('file-write', '/var/lib/some/deep/place/file.db'),
         entry('session', 'Fix the payroll export'),
         entry('approval', 'rm -rf build'),
+        entry('tool', 'create_artifact: The payroll report'),
+        entry('tool', 'browser_navigate: example.com'),
+        entry('tool', 'list_routines'),
+        entry('setting', 'browser.proxy: proxy.example.com:8080'),
       ),
     ).toEqual([
       'network api.example.com',
@@ -42,6 +46,10 @@ describe('the activity a report carries', () => {
       'file-write …/deep/place/file.db',
       'session',
       'approval',
+      'tool create_artifact',
+      'tool browser_navigate: example.com',
+      'tool list_routines',
+      'setting browser.proxy: proxy.example.com:8080',
     ])
   })
 

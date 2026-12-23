@@ -16,6 +16,7 @@ export interface InboxSessionMeta {
   agentName?: string
   harness?: string
   botId?: string
+  routineId?: string
   taskTitle: string
   turnId?: string
 }

@@ -63,6 +63,7 @@ import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
+import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   openMarketplace,
@@ -70,6 +71,7 @@ import {
   openWorkflowEditor,
   type MarketplaceTab,
 } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { compareVersions } from '@shared/market-publish'
 import { settledVersion } from '@shared/marketplace-updates'
 import { cleanItemCopy } from '@shared/marketplace-item'
@@ -1103,6 +1105,7 @@ function Problems({
 
 function Facts({ entry }: { entry: WireWorkflowEntry }) {
   const { t } = useTranslation('marketplace')
+  const pluginName = usePluginNames(useHostScope().hostId)
   const agents = useChoosableAgents()
   const workflow = entry.workflow
   const origin = entry.origin
@@ -1117,7 +1120,9 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
           : origin?.kind === 'file'
             ? origin.name
             : origin?.kind === 'agent'
-              ? t('workflow.from.agent', { agent: agentName(origin.agentId) })
+              ? t('workflow.from.agent', {
+                  agent: pluginName(origin.sessionId) ?? agentName(origin.agentId),
+                })
               : t('workflow.from.you')
   const backs = workflow ? workflow.steps.flatMap((step) => backArrowsOf(workflow, step)) : []
   const marks = agents.slice(0, 6).map((agent) => agent.id)
@@ -1380,6 +1385,7 @@ function PinLabel({ pick }: { pick: StepPick }) {
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[pick.agentId])
   const { providers } = useHostModelProviders(hostId)
   const names = pinNames(entry, pick, providers)
+  const levelName = useLevelName()
   const hostName = pick.host
     ? (others.find((h) => h.id === pick.host || h.name === pick.host)?.name ?? pick.host)
     : null
@@ -1389,7 +1395,11 @@ function PinLabel({ pick }: { pick: StepPick }) {
       <span className="k-workflow-agent__model">
         {names.model ? splitName(names.model)[1] : agentName(pick.agentId, hostId)}
       </span>
-      {names.effort && <span className="k-workflow-agent__effort">{names.effort}</span>}
+      {names.effort && (
+        <span className="k-workflow-agent__effort">
+          {levelName(pick.effort ?? names.effort, names.effort)}
+        </span>
+      )}
       {hostName && <span className="k-workflow-agent__effort">@{hostName}</span>}
     </span>
   )
@@ -1733,6 +1743,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
   const session = useSessionsStore((s) =>
     origin?.kind === 'agent' ? (s.byId[origin.sessionId] ?? null) : null,
   )
+  const pluginName = usePluginNames(useHostScope().hostId)
   const none = t('workflow.side.none')
   return (
     <aside className="k-mkt-side">
@@ -1804,7 +1815,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
                   <span>{session.title || t('workflow.approval.untitled')}</span>
                 </button>
               ) : (
-                t('workflow.side.sessionGone')
+                (pluginName(origin.sessionId) ?? t('workflow.side.sessionGone'))
               )}
             </dd>
           </>

@@ -7,6 +7,7 @@ import type { FilesService } from '../files'
 import type { CardImageProxy } from '../plugin-runtime/card-images'
 import { framePage } from '../plugin-runtime/frame-page'
 import { PageImages } from '../plugin-runtime/page-images'
+import { PluginPlaces } from '../plugin-runtime/places'
 import { PATHS_PERMISSION } from '../plugin-runtime/session-info'
 import { ViewRefreshes } from '../plugin-runtime/view-refreshes'
 import { ViewSubjects, type SubjectFile } from '../plugin-runtime/view-subjects'
@@ -17,8 +18,10 @@ type Parts = Pick<
   PluginHostParts,
   | 'activity'
   | 'files'
+  | 'homeDir'
   | 'hub'
   | 'log'
+  | 'platform'
   | 'pluginHost'
   | 'plugins'
   | 'projectRefs'
@@ -78,19 +81,18 @@ async function subjectFile(
   files: FilesService,
   root: string,
   path: string,
-): Promise<SubjectFile | null> {
-  const at = `${root}/${path}`
+): Promise<Omit<SubjectFile, 'at'> | null> {
   const content = await files.read(root, path, true)
   switch (content.kind) {
     case 'text':
-      return { at, size: content.size, text: content.text }
+      return { size: content.size, text: content.text }
     case 'binary': {
       const crosses = content.size <= PLUGIN_FILE_BYTES
       const bytes = crosses ? await files.fileBytes(root, path, PLUGIN_FILE_BYTES) : undefined
-      return { at, size: content.size, ...(bytes ? { bytes } : {}) }
+      return { size: content.size, ...(bytes ? { bytes } : {}) }
     }
     case 'too-large':
-      return { at, size: content.size }
+      return { size: content.size }
     default:
       return null
   }
@@ -100,13 +102,16 @@ export function createPluginViews(
   parts: () => Parts,
   own: { client: ViewClient; images: Pick<CardImageProxy, 'resolve'>; inFolder: InFolder },
 ): PluginViews {
+  const places = new PluginPlaces(parts)
   const subjects = new ViewSubjects({
     slots: (pluginId) => parts().plugins.slots(pluginId),
     tools: () => parts().plugins.tools(),
-    file: ({ projectPath, path, sessionId }) =>
-      own
+    file: async ({ projectPath, path, sessionId }) => {
+      const read = await own
         .inFolder(projectPath, sessionId, (root) => subjectFile(parts().files, root, path))
-        .catch(() => null),
+        .catch(() => null)
+      return read && { ...read, at: `${places.titleOf(projectPath)}/${path}` }
+    },
     entry: (sessionId, entryId) =>
       parts()
         .sessions.entry(sessionId, entryId)

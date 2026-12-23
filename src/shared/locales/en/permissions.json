@@ -1,0 +1,70 @@
+{
+  "files": {
+    "label": "Files",
+    "readOnly": "Reads only. Changing any file needs your approval first.",
+    "plan": "Plans only and is not meant to change files. The agent itself sees to that.",
+    "approval": "Changes files after you approve.",
+    "folder": "Changes files in this folder and the project’s other folders.",
+    "folderTemp": "Changes files in this folder, the project’s other folders and temporary folders.",
+    "edits": "Edits files without asking. The agent decides in which folders.",
+    "any": "Can change files outside this folder: any file on this computer.",
+    "agent": "Decided by this agent.",
+    "thisFolder": "Changes files in this folder.",
+    "botFolders": "Also in the folders this Bot may write to."
+  },
+  "run": {
+    "label": "Commands and network"
+  },
+  "commands": {
+    "none": "Runs no commands.",
+    "approval": "Runs commands after you approve.",
+    "approvalMost": "Runs commands after you approve, except those the agent treats as safe.",
+    "sandboxRead": "Runs commands in a sandbox that cannot change files.",
+    "sandboxFolder": "Runs commands in a sandbox that can only change the files above.",
+    "judged": "Runs commands Kettu judges safe, outside a sandbox.",
+    "unsandboxed": "Runs any command. A command can also change files outside this folder.",
+    "any": "Runs any command.",
+    "agent": "Which commands it runs is decided by this agent."
+  },
+  "network": {
+    "none": "No network.",
+    "approval": "Uses the network after you approve.",
+    "pages": "Reads web pages without asking.",
+    "judged": "Reads web pages Kettu judges safe.",
+    "commands": "Commands can use the network. Reading web pages needs your approval.",
+    "sandbox": "Commands use the network after you approve. Its own web search is decided by the agent.",
+    "any": "Can use the network.",
+    "agent": "Network use is decided by this agent."
+  },
+  "asks": {
+    "label": "Asks you",
+    "never": "Never asks for permission.",
+    "each": "Every time, before a change or a command.",
+    "beyond": "Only to go beyond the above.",
+    "commandsBeyond": "Before commands, and to go beyond the above.",
+    "commands": "Before commands.",
+    "commandsDeletes": "Before commands, deletes and moves.",
+    "risky": "Before risky actions, such as deleting, and to go beyond the above.",
+    "plan": "When its plan is ready.",
+    "reviewer": "Going beyond the above is up to an automatic reviewer, which may ask you.",
+    "agent": "Decided by this agent.",
+    "ownRules": "What the agent’s own settings allow is not asked."
+  },
+  "agentDecides": "What it can change, whether it runs commands or uses the network, and when it asks are decided by this agent.",
+  "workflow": "Each step’s agent uses its own mode closest to this. What it can change, whether it runs commands or uses the network, and when it asks depend on that agent.",
+  "source": {
+    "scope": "In effect: permission scope “{{level}}”",
+    "mode": "In effect: session permission mode “{{level}}”, not the scope",
+    "loweredScope": "In effect: permission scope, lowered to “{{level}}” by the Bot’s grant",
+    "loweredMode": "In effect: session permission mode, lowered to “{{level}}” by the Bot’s grant",
+    "botScope": "In effect: this Bot’s chat level “{{level}}”, until you pick a mode",
+    "botCeiling": "In effect: “{{level}}”, the most this outside chat may do"
+  },
+  "grants": {
+    "read": "Read, with {{agent}}",
+    "write": "Write, with {{agent}}",
+    "outside": "Work asked for from group chats or webhooks may be held to less by that entry’s own limit.",
+    "readNotGiven": "Read-only work asked for there is not given to {{agent}}, which Kettu cannot keep to reading."
+  },
+  "join": "{{first}} {{second}}"
+}

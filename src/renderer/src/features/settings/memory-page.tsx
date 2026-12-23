@@ -41,7 +41,6 @@ import {
   isValidExternalMemoryUrl,
 } from '@shared/plugin-memory'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -75,14 +74,14 @@ import {
 } from '@renderer/stores/unsaved-guard'
 import { openSession, openSettingsItem } from '@renderer/stores/view'
 import { ControlError, Pill, SetButton, Skel } from './controls'
-import { useMemoryEntry, useMemoryOverview, useProjectName, writerName } from './memory-data'
+import { useMemoryEntry, useMemoryOverview, useProjectName, useWriter } from './memory-data'
 import { memoryItemKey, NEW_MEMORY, parseMemoryItem } from './memory-items'
 import {
   openExternalMemoryUrl,
   resolveLayerStatus,
   resolveProvidersConfig,
 } from './memory-providers'
-import { DegradedLayerCard, LayerSourcePill } from './memory-rows'
+import { DegradedLayerCard, LayerSourcePill, WriterMark } from './memory-rows'
 import { Notice } from './rows'
 
 const back = () => openSettingsItem('memory', null)
@@ -311,7 +310,7 @@ function EntryPage({
   const [editing, setEditing] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
-  const who = writerName(entry, hostId) ?? t('memory.you')
+  const who = useWriter(entry, hostId)
 
   const caps = layerStatus.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
   const layerReady = layerStatus.state === 'ready'
@@ -408,11 +407,7 @@ function EntryPage({
           <h1 className="k-mem__title">{entry.title}</h1>
           {entry.description && <p className="k-mem__summary">{entry.description}</p>}
           <p className="k-mem__meta">
-            {entry.source.agentId !== null ? (
-              <AgentMark agent={entry.source.agentId} size={14} hostId={hostId} />
-            ) : (
-              <Icon icon={UserIcon} size={14} />
-            )}
+            <WriterMark entry={entry} hostId={hostId} />
             <span>{who}</span>
             <span className="k-mem__dot">·</span>
             <span title={fullTime(entry.updatedAt)}>
