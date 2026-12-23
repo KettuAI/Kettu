@@ -642,7 +642,7 @@ export function ActivityPanel() {
     ]
   }, [byHost, showBots, botsOpen, projectsOpen])
 
-  const stillOpen = useViewFold(viewsRef, orderedViews, loaded && sidebarView !== 'activity')
+  const listed = useViewFold(viewsRef, orderedViews, loaded && sidebarView !== 'activity')
 
   // Sash resize state (live drag preview + persisted client heights).
   const storedHeights = useViewStore((s) => s.activityViewHeights)
@@ -860,7 +860,7 @@ export function ActivityPanel() {
                     name={t('bots:sidebar.section')}
                     count={botsSummary.totalCount > 0 ? botsSummary.totalCount : null}
                     open={botsOpen}
-                    closing={!botsOpen && stillOpen.has('bots')}
+                    closing={!botsOpen && listed.has('bots')}
                     sizing={layout.mode}
                     height={layout.height}
                     sashDraggable={sashDraggable}
@@ -897,7 +897,7 @@ export function ActivityPanel() {
                   headless={byHost}
                   count={shownProjects.length > 0 ? shownProjects.length : null}
                   open={projectsOpen}
-                  closing={!projectsOpen && stillOpen.has('projects')}
+                  closing={!projectsOpen && listed.has('projects')}
                   sizing={layout.mode}
                   height={layout.height}
                   sashDraggable={sashDraggable}

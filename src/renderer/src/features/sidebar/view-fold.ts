@@ -1,29 +1,16 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { foldMidway, glideFold, releaseFold } from './fold-glide'
 
 const VIEW = '.kettu-ab-view'
 const BODY = ':scope > .kettu-ab-view__body'
 
-/** Holds a view and its list at a height and an opacity: `at` where it starts, `glide` from there. */
-function hold(view: HTMLElement, phase: 'at' | 'glide', height: number, opacity: string): void {
-  view.dataset['folding'] = phase
-  view.style.height = `${height}px`
-  const body = view.querySelector<HTMLElement>(BODY)
-  if (body) body.style.opacity = opacity
-}
-
-function release(view: HTMLElement): void {
-  delete view.dataset['folding']
-  view.style.height = ''
-  const body = view.querySelector<HTMLElement>(BODY)
-  if (body) body.style.opacity = ''
-}
+const ids = (key: string): string[] => key.split(' ').filter(Boolean)
 
 /**
  * Glides the stacked explorer views in `container` to their new heights as one folds or opens, all
- * of them at once, so the views below follow the one that moves. activity-bar.css has the timing.
- * Returns the views that were open when they last stood still: one that closes keeps its list
- * until it has closed.
+ * of them at once, so the views below follow the one that moves. Returns the views that have their
+ * list: those that are open, and one that closes until it has closed.
  */
 export function useViewFold(
   container: RefObject<HTMLElement | null>,
@@ -35,7 +22,9 @@ export function useViewFold(
     .filter((view) => view.open)
     .map((view) => view.id)
     .join(' ')
-  const [stillKey, setStillKey] = useState(openKey)
+  const [kept, setKept] = useState<readonly string[]>(() => ids(openKey))
+  const added = ids(openKey).filter((id) => !kept.includes(id))
+  if (added.length > 0) setKept([...kept, ...added])
   const lastKey = useRef(openKey)
   const heights = useRef(new Map<Element, number>())
   const turn = useRef(0)
@@ -58,38 +47,39 @@ export function useViewFold(
 
   useLayoutEffect(() => {
     if (lastKey.current === openKey) return
-    const wereOpen = new Set(lastKey.current.split(' '))
+    const wereOpen = new Set(ids(lastKey.current))
     lastKey.current = openKey
     const mine = ++turn.current
-    const all = [...(container.current?.querySelectorAll<HTMLElement>(VIEW) ?? [])]
-    const from = all.map((view) => {
-      const body = view.querySelector<HTMLElement>(BODY)
-      const opening = 'open' in view.dataset && !wereOpen.has(view.dataset['view'] ?? '')
-      // Turned around halfway, a list goes on from how far it had faded.
-      const halfway = body && view.dataset['folding']
-      return {
-        height: heights.current.get(view),
-        opacity: halfway ? getComputedStyle(body).opacity : opening ? '0' : '1',
-      }
+    const parts = [...(container.current?.querySelectorAll<HTMLElement>(VIEW) ?? [])].map(
+      (frame) => ({ frame, list: frame.querySelector<HTMLElement>(BODY) }),
+    )
+    const from = parts.map((part) => {
+      const opening =
+        'open' in part.frame.dataset && !wereOpen.has(part.frame.dataset['view'] ?? '')
+      const height = heights.current.get(part.frame)
+      return (
+        foldMidway(part) ?? (height === undefined ? null : { height, opacity: opening ? 0 : 1 })
+      )
     })
     const settle = () => {
       if (turn.current !== mine) return
-      all.forEach(release)
-      setStillKey(openKey)
+      parts.forEach(releaseFold)
+      setKept(ids(openKey))
     }
-    all.forEach(release)
-    if (prefersReducedMotion() || from.some(({ height }) => height === undefined)) {
+    parts.forEach(releaseFold)
+    if (prefersReducedMotion() || from.includes(null)) {
       settle()
       return
     }
-    const to = all.map((view) => view.getBoundingClientRect().height)
-    all.forEach((view, i) => hold(view, 'at', from[i]?.height ?? 0, from[i]?.opacity ?? '1'))
-    void container.current?.offsetHeight
-    all.forEach((view, i) => hold(view, 'glide', to[i] ?? 0, 'open' in view.dataset ? '1' : '0'))
-    void Promise.allSettled(
-      all.flatMap((view) => view.getAnimations().map((animation) => animation.finished)),
-    ).then(settle)
+    const to = parts.map(({ frame }) => ({
+      height: frame.getBoundingClientRect().height,
+      opacity: 'open' in frame.dataset ? 1 : 0,
+    }))
+    glideFold(
+      parts.map((part, i) => ({ part, from: from[i] ?? to[i]!, to: to[i]! })),
+      settle,
+    )
   }, [container, openKey])
 
-  return new Set(stillKey.split(' '))
+  return new Set(kept)
 }
