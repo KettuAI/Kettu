@@ -669,7 +669,8 @@ describe('document scroll reports', () => {
 
 describe('how a frame may flood the window', () => {
   it("counts an editor's save reports apart from what typing reports besides", () => {
-    const rate = (extra: object) => selectRate(parseSelectMessage(keyMessage(extra))!)
+    const rate = (extra: Record<string, unknown>) =>
+      selectRate(parseSelectMessage(keyMessage(extra))!)
     const save = { t: 'save', state: 'saved', version: 2, undo: true }
     expect(rate({ doc: save })).toBe('save')
     expect(rate({ deck: save })).toBe('save')
