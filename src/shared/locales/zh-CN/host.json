@@ -249,6 +249,8 @@
     }
   },
   "notice": {
+    "pluginRouted": "{{plugin}} 把这一轮交给了 {{to}}",
+    "pluginHeld": "{{plugin}} 拦下了这条消息",
     "worktreeKept": {
       "title": "工作树已保留",
       "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
@@ -967,6 +969,7 @@
     }
   },
   "permission": {
+    "pluginAsks": "{{plugin}} 要求先由你确认：{{reason}}",
     "allowOnce": "允许一次",
     "allowAlways": "始终允许{{changes}}",
     "addRules": "{{place}}中的 {{rules}}",

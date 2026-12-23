@@ -16,6 +16,8 @@ import type {
   RemotePortSummary,
   RemoteStreamSendInput,
   SessionInfo,
+  SessionLimits,
+  SessionQueueItem,
   SessionsListOptions,
   SessionsReadOptions,
   SlotItem,
@@ -150,9 +152,14 @@ export interface PluginHarnessOptions {
   sessionsSend?: (options: {
     id: string
     text: string
+    now?: boolean
   }) =>
     | { id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }
     | Promise<{ id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }>
+  /** What waits in a session, by its id, for `sessions.queue` and `sessions.clearQueue`. */
+  sessionQueues?: Record<string, SessionQueueItem[]>
+  /** What the user set on the plugin's page, for `sessions.limits`; no limits by default. */
+  sessionLimits?: Partial<SessionLimits>
   /**
    * Acts as a Kettu from before roles: `bots.list` answers without `roles: true`, and a message's
    * `key`, `keyTitle`, `role` and `fromBot` are left out of `inbounds`, as nothing reads them.
@@ -238,6 +245,8 @@ export interface PluginTestHarness {
   refreshes: ViewsRefreshOptions[]
   /** What `ui.postMessage` said to the plugin's pages, in order. */
   posted: Array<{ message: unknown; view?: string; frame?: string }>
+  /** What the plugin did to sessions, in order: every `sessions.*` call that changes one. */
+  sessionActions: Array<{ call: string; options: Record<string, unknown> }>
   logs: Array<{ level: string; text: string }>
   statuses: Array<string | null>
   quotaInvalidations: number[]

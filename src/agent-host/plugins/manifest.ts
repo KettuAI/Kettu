@@ -14,11 +14,11 @@ import {
   PLUGIN_FORMAT,
   PLUGIN_METADATA_LIMITS,
   PLUGIN_NAME,
-  PLUGIN_HOOK_EVENTS,
   PLUGIN_NAMESPACE,
   PLUGIN_SETTING_KEY,
   PLUGIN_TOOL_LIMITS,
   PLUGIN_TOOL_NAME,
+  hookPermissions,
   isPluginHookEvent,
   isPluginPermission,
   type PluginLocaleEntry,
@@ -1132,10 +1132,9 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
       // A later Kettu may know more events; this one passes over them.
       if (!isPluginHookEvent(event)) {
         warnings.push(t('plugins.warn.event', { event: event.slice(0, 100) }))
-      } else if (!permissions.includes(PLUGIN_HOOK_EVENTS[event])) {
-        warnings.push(
-          t('plugins.warn.eventPermission', { event, permission: PLUGIN_HOOK_EVENTS[event] }),
-        )
+      } else if (!hookPermissions(event).some((needed) => permissions.includes(needed))) {
+        const permission = hookPermissions(event).join(' / ')
+        warnings.push(t('plugins.warn.eventPermission', { event, permission }))
       } else if (!events.includes(event)) {
         events.push(event)
       }

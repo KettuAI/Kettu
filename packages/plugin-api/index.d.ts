@@ -900,8 +900,10 @@ export interface KettuCalls {
   }
   /**
    * Needs `sessions.start`: starts a session in a project of the user's, or in a scratch folder
-   * when `project` is left out. Its mode is never wider than Auto. At most 3 work at once and 10
-   * start in a day.
+   * when `project` is left out. It starts in the permission mode the user's own new sessions do,
+   * or in `mode`: `ask`, `accept-edits`, `auto`, `full-access` or the agent's own name for one. A
+   * mode wider than the user lets this plugin's sessions have is narrowed to that one. The user may
+   * limit how many it starts; `sessions.limits` says where it stands.
    */
   'sessions.start': {
     args: [
@@ -909,9 +911,16 @@ export interface KettuCalls {
     ]
     result: SessionInfo
   }
-  /** Needs `sessions.start`: messages a session this plugin started, and no other. */
+  /**
+   * Needs `sessions.start` for a session this plugin started, or `sessions.control` for any session
+   * the user has in the sidebar. The thread shows the message under the plugin's name. A session
+   * that works gets it after its turn; with `now`, it joins the turn or, where the agent cannot
+   * take it in, stops the turn first. It never answers what a session asks the user: one that
+   * waits for an answer gets the message after it, `now` or not. `text` is at most 100,000
+   * characters.
+   */
   'sessions.send': {
-    args: [options: { id: string; text: string }]
+    args: [options: { id: string; text: string; now?: boolean }]
     result: { id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }
   }
   /**
@@ -1092,6 +1101,56 @@ export interface KettuCalls {
   }
 
   // Steering sessions
+
+  /**
+   * Needs `sessions.start` or `sessions.control`: what the user set for this plugin's sessions on
+   * its page, and how far it is. A plugin cannot change any of it.
+   */
+  'sessions.limits': { args: []; result: SessionLimits }
+  /**
+   * Needs `sessions.control`, as every call below: stops what a session runs, its background work
+   * and sub-sessions included. What waited in its queue leaves it first; what the user wrote there
+   * goes back to their composer. `stopped` is false for a session that was not working.
+   */
+  'sessions.stop': { args: [options: { id: string }]; result: { id: string; stopped: boolean } }
+  /**
+   * Carries on a session that a restart of Kettu cut off, or one whose queue is paused, as after a
+   * stop; `resumed` is false when there was nothing to carry on.
+   */
+  'sessions.resume': { args: [options: { id: string }]; result: { id: string; resumed: boolean } }
+  /** Archives a session. It fails for one that is working: stop it first. */
+  'sessions.archive': { args: [options: { id: string }]; result: SessionInfo }
+  'sessions.unarchive': { args: [options: { id: string }]; result: SessionInfo }
+  /** Renames a session; null gives it back the title Kettu writes. At most 120 characters. */
+  'sessions.rename': {
+    args: [options: { id: string; title: string | null }]
+    result: SessionInfo
+  }
+  /** Pins a session to the top of the sidebar, or with `pinned: false` unpins it. */
+  'sessions.pin': { args: [options: { id: string; pinned?: boolean }]; result: SessionInfo }
+  /**
+   * Changes what a session runs on: its agent or account, model, effort or permission mode; name at
+   * least one. Changes that need the agent anew take effect with the next message. A mode wider
+   * than the user lets this plugin set fails, unless the session is in it already. It fails while
+   * the session works.
+   */
+  'sessions.setAgent': { args: [options: SessionAgentChange]; result: SessionInfo }
+  /**
+   * Starts a session that carries on from another one, from its latest message or from `entry`, a
+   * message's id. It counts as one this plugin started, so the user's limits and widest mode hold
+   * for it.
+   */
+  'sessions.fork': { args: [options: { id: string; entry?: string }]; result: SessionInfo }
+  /** What waits to be sent in a session. The texts need `sessions.content`; without it, null. */
+  'sessions.queue': { args: [options: { id: string }]; result: SessionQueue }
+  /**
+   * Takes messages out of a session's queue: the ones `items` names by id, or all of them. What the
+   * user wrote goes back to their composer, and what Kettu itself waits to send stays.
+   */
+  'sessions.clearQueue': {
+    args: [options: { id: string; items?: string[] }]
+    result: { id: string; cleared: number }
+  }
 
   // Reading sessions
 
@@ -1880,27 +1939,51 @@ export interface KettuEvents {
   /** Needs `sessions.summary`: the user or an agent started a session of the user's. */
   'session.started': { session: SessionInfo }
   /**
-   * A hook, needs `prompt.attach`: a message the user wrote is about to go to the agent, after any
-   * command of Kettu's was expanded. Not sent for a command of the agent's own. A listener that
-   * returns `attach` adds that to the message; what the user wrote is never changed, and the
-   * thread shows each plugin's attachments under the message. A listener that is not done within
-   * 500 ms, counting the plugin's loading, is skipped and Kettu does not wait for it. A message
-   * sent into a turn that is running is not offered.
+   * A hook, needs `prompt.attach` or `prompt.rewrite`: a message the user wrote is about to go to
+   * the agent. Not sent for a command of the agent's own. A listener that is not done within
+   * 500 ms, counting the plugin's loading, is skipped and Kettu does not wait for it.
+   *
+   * With `prompt.attach`, a listener may return `attach`, which goes to the agent after what the
+   * user wrote; the thread shows it under the message.
+   *
+   * With `prompt.rewrite`, it may return `rewrite`, the new text of the message, or `hold`, which
+   * gives the message back to the user's composer with the reason. Plugins are asked one after
+   * another, in the order they were installed, each with the text as the one before left it. The
+   * thread shows the message as it went, which plugins changed it, and what the user wrote, which
+   * they can send again as it was. `text` is what the user wrote alone; a command they picked,
+   * their attachments and what they added from elsewhere stay with the message.
+   *
+   * A message sent into a turn that is running is offered only to plugins with `prompt.rewrite`.
    */
   'session.beforeSend': {
     sessionId: string
     /** Only with `sessions.summary`. */
     session?: SessionInfo
-    /** The message, cut at 100,000 characters; only with `sessions.content`. */
+    /**
+     * The message. With `prompt.rewrite`, only what the user wrote, whole; a message longer than
+     * 250,000 characters is not offered. Otherwise all that goes to the agent, cut at 100,000
+     * characters, and only with `sessions.content`.
+     */
     text?: string
+    /** Only with `prompt.rewrite`: the command the user picked, such as `/review`, or null. */
+    command?: string | null
+    /** Only with `prompt.rewrite`: what goes with the message, by kind and name. */
+    attachments?: { kind: string; name: string }[]
   }
   /**
-   * A hook, needs `requests.check`: the agent asks to use a tool, before the user is asked. A
-   * listener may return `deny`, which answers the request with a refusal and says why in the
-   * thread; it can do nothing else, so any other return, an error or a late answer leaves the
-   * request to the user. It is never sent in Full access, where the agent does not ask, and not
-   * for a question, a plan or an MCP server's request, which authorize nothing. Same deadline as
-   * `session.beforeSend`.
+   * A hook, needs `requests.check` or `requests.decide`: the agent asks to use a tool, before the
+   * user is asked, or Kettu allows it by itself, as in Full access. A tool the agent runs without
+   * asking is not sent. A listener may return `deny`, which answers the request with a refusal and
+   * says why in the thread. Any other return, an error or a late answer leaves it as it was.
+   *
+   * With `requests.decide`, and only once the user has turned on "Approve for me by its rules" on
+   * the plugin's page, it may also return `allow: 'once'`. A plugin that has only this permission
+   * is not asked before that. Any refusal wins over any approval, an approval counts only when
+   * every plugin asked answered in time, and the thread says which plugin gave it. `canApprove` is
+   * false for what only the user may approve.
+   *
+   * It is not sent for a question, a plan or an MCP server's own request, which authorize nothing.
+   * Same deadline as `session.beforeSend`.
    */
   'session.permissionRequested': {
     sessionId: string
@@ -1914,6 +1997,8 @@ export interface KettuEvents {
       command: string | null
       paths: string[]
     }
+    /** Whether `allow: 'once'` from this plugin would count for this request. */
+    canApprove: boolean
   }
   /** Needs `sessions.summary`: a tool call completed or failed. `title` needs `sessions.content`. */
   'session.toolFinished': {
@@ -2051,6 +2136,46 @@ export interface KettuEvents {
 
   // Steering sessions
 
+  /**
+   * A hook, needs `routing.choose`: a turn is about to start, and other accounts may stand in for
+   * the one it would run on. They are the ones the user lets take over from each other: the same
+   * agent signed in to another account, with the same model, while "Auto-switch to a same-model backup
+   * account on limit" is on in Settings. Not sent when there is none, when the user picked the agent, model
+   * or settings for this turn, or for a turn another session or Kettu starts.
+   *
+   * A listener may return `use`, the `agent` of one of them, with a short `reason`, which the thread
+   * shows. The session goes on there with its context, which costs that account the tokens of it.
+   * An unknown account, no reason, an error or a late answer leaves the turn where it was. Same
+   * deadline as `session.beforeSend`; the first plugin that answers decides.
+   */
+  'session.beforeRoute': {
+    /** Null for a session that is about to start. */
+    sessionId: string | null
+    /** Only with `sessions.summary`. */
+    session?: SessionInfo
+    /** The account the turn would run on. */
+    current: RouteAccount
+    candidates: RouteAccount[]
+  }
+  /**
+   * A hook, needs `requests.check`: a tool is about to run, whether or not it needs a permission. A
+   * listener may return `deny`, which stops it and tells the agent why, or `ask`, which puts it to
+   * the user first with that question, whatever the session's permission mode; `deny` wins. It
+   * works only with Claude Code and Pi, the agents that wait for Kettu before each tool. Same
+   * deadline as `session.beforeSend`, for every tool, so answer fast.
+   */
+  'session.beforeTool': {
+    sessionId: string
+    /** Only with `sessions.summary`. */
+    session?: SessionInfo
+    request: {
+      tool: string
+      kind: ToolKind
+      command: string | null
+      paths: string[]
+    }
+  }
+
   // Reading sessions
 
   /**
@@ -2158,8 +2283,14 @@ export interface Attachment {
  * them are taken from one plugin; any other event ignores what its listeners return.
  */
 export interface KettuHookResults {
-  'session.beforeSend': { attach?: Attachment[] } | void
-  'session.permissionRequested': { deny: string } | void
+  'session.beforeSend': {
+    attach?: Attachment[]
+    rewrite?: { text: string }
+    hold?: { reason: string }
+  } | void
+  'session.permissionRequested': { deny: string } | { allow: 'once' } | void
+  'session.beforeRoute': { use: string; reason: string } | void
+  'session.beforeTool': { deny: string } | { ask: string } | void
   'view.data': ViewData | void
   'view.action': ViewActionResult | void
   'action.run': ViewActionResult | void
@@ -2256,6 +2387,10 @@ export type PluginPermission =
   | 'projects.add'
   | 'projects.paths'
   | 'workspace.read'
+  | 'sessions.control'
+  | 'prompt.rewrite'
+  | 'routing.choose'
+  | 'requests.decide'
   | `network:${string}`
 
 /** 插件在清单中声明的一条设置项。 */
@@ -2577,6 +2712,61 @@ export interface PluginManifest {
 }
 
 // Steering sessions
+
+/** What the user set for the sessions a plugin starts, and how far it is. */
+export interface SessionLimits {
+  /** How many may work at once, and start in 24 hours; null for no limit. */
+  atOnce: number | null
+  perDay: number | null
+  working: number
+  startedToday: number
+  /**
+   * The widest permission mode they may have. `default` is the one the user's own new sessions
+   * start in; `default-to-auto` is that one with Auto as the most, for a plugin installed before
+   * the user could choose.
+   */
+  widestMode: 'default' | 'default-to-auto' | 'ask' | 'accept-edits' | 'auto' | 'full-access'
+}
+
+export interface SessionAgentChange {
+  id: string
+  /** An agent's id, which names the account too, such as `codex` or `codex~work`. */
+  agent?: string
+  model?: string
+  effort?: string
+  /** `ask`, `accept-edits`, `auto`, `full-access`, or the agent's own name for a mode. */
+  mode?: string
+}
+
+export interface SessionQueueItem {
+  id: string
+  /** When it was queued, in milliseconds since the epoch. */
+  at: number
+  /** `session` is another session's agent or a Bot. */
+  from: 'user' | 'plugin' | 'session' | 'kettu'
+  /** Whether this plugin sent it. */
+  own: boolean
+  /** Null without `sessions.content`. */
+  text: string | null
+}
+
+export interface SessionQueue {
+  /** Nothing goes out until the user or `sessions.resume` carries on. */
+  paused: boolean
+  items: SessionQueueItem[]
+}
+
+/** An account a turn may run on. */
+export interface RouteAccount {
+  /** Its agent's id, as `usage.limits.list` names it, such as `codex~work`. */
+  agent: string
+  name: string
+  model: string | null
+  /** Sessions with a turn under way on it now. */
+  running: number
+  /** How full its limits are; only with `usage.read`. */
+  limits?: UsageLimitWindow[]
+}
 
 // Reading sessions
 

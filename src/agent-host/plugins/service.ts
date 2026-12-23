@@ -57,6 +57,7 @@ import {
   type PluginSyncBackendDecl,
   type PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { PluginControls } from '@shared/plugin-controls'
 import { linkTrigger, mentionTrigger, type PluginRefSource } from '@shared/plugin-refs'
 import { channelTrigger, isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
@@ -90,6 +91,14 @@ import {
 } from '../marketplace/tarball'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
+import {
+  changeChannelKinds,
+  changeControls,
+  changeToolAgents,
+  controlsOf,
+  PluginChoices,
+  recheckApproval,
+} from './controls'
 import { packagePath, refusal } from './manifest'
 import { serverSpec, type PortableServer } from './mcp'
 import {
@@ -103,6 +112,7 @@ import {
 import { fingerprintOf, RecallHold, type RecallSource } from './recall-hold'
 import {
   emptyPluginsFile,
+  newRecord,
   parsePendingRemoval,
   sanitizePendingRemovals,
   type PluginAccessDigests,
@@ -509,6 +519,7 @@ export function pluginId(
 
 export class PluginsService {
   private data: PluginsFile | null = null
+  readonly choices = new PluginChoices((id) => this.data?.plugins[id])
   private loading: Promise<PluginsFile> | null = null
   private readonly plans = new Map<string, Plan>()
   /** Changes run one at a time. */
@@ -769,13 +780,19 @@ export class PluginsService {
 
   /** Picks the agents the plugin's tools go to, in place of what it had. */
   setToolAgents(id: string, agents: 'all' | readonly AgentId[]): Promise<InstalledKettuPlugin> {
+    return this.edit(id, (record) => changeToolAgents(record, agents))
+  }
+
+  /** Changes what the user decides about the plugin on its page. */
+  setControls(id: string, change: Partial<PluginControls>): Promise<InstalledKettuPlugin> {
+    return this.edit(id, (record) => changeControls(record, change))
+  }
+
+  /** Changes a record with `by`, which says whether it did. */
+  private edit(id: string, by: (record: PluginRecord) => boolean): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
-      const next = agents === 'all' ? 'all' : [...new Set(agents)]
-      if (JSON.stringify(next) !== JSON.stringify(record.toolAgents)) {
-        record.toolAgents = next
-        this.save()
-      }
+      if (by(record)) this.save()
       return this.installed(record)
     })
   }
@@ -1029,20 +1046,7 @@ export class PluginsService {
     channel: string,
     kinds: readonly PluginNoticeKind[],
   ): Promise<InstalledKettuPlugin> {
-    return this.queued(async () => {
-      const record = await this.record(id)
-      if (!(record.contents.channels ?? []).some((item) => item.id === channel)) {
-        throw new HostError('invalid_params', t('plugins.noChannel', { channel }))
-      }
-      const picked = [...new Set(kinds)]
-      const before = record.channelKinds[channel] ?? []
-      if (picked.length !== before.length || picked.some((kind) => !before.includes(kind))) {
-        if (picked.length === 0) delete record.channelKinds[channel]
-        else record.channelKinds[channel] = picked
-        this.save()
-      }
-      return this.installed(record)
-    })
+    return this.edit(id, (record) => changeChannelKinds(record, channel, kinds))
   }
 
   /** What a setting of the plugin holds now, for its script; a secret is kept elsewhere. */
@@ -1808,8 +1812,9 @@ export class PluginsService {
       const dir = this.packageDir({ id, dir: previous.dir })
       const pkg = readPackage(await readPackageFolder(dir), this.deps.appVersion)
       await this.recalls.refuse({ ...previous, source: record.source, pkg }, record.recallsAccepted)
-      const left = { dir: record.dir, revision: record.revision }
+      const left = { dir: record.dir, revision: record.revision, contents: record.contents }
       await this.apply(record, pkg, previous.dir)
+      recheckApproval(record, left.contents.permissions)
       record.revision = previous.revision
       record.previous = null
       record.declined = left.revision
@@ -1970,30 +1975,7 @@ export class PluginsService {
     }
     const dir = `v-${randomBytes(6).toString('hex')}`
     await this.writePackage(this.packageDir({ id, dir }), fetched.pkg.files)
-    const record: PluginRecord = before ?? {
-      id,
-      source,
-      development: source.kind === 'local',
-      enabled: true,
-      installedAt: this.now(),
-      updatedAt: this.now(),
-      revision: null,
-      origin: null,
-      dir,
-      contents: fetched.pkg.contents,
-      kept: { skills: [], servers: [], workflows: [] },
-      skipped: [],
-      wasOn: [],
-      previous: null,
-      held: null,
-      availableUpdate: null,
-      declined: null,
-      updateError: null,
-      values: {},
-      channelKinds: {},
-      status: null,
-      toolAgents: 'all',
-    }
+    const record = before ?? newRecord(id, source, dir, fetched.pkg.contents, this.now())
     try {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
@@ -2008,6 +1990,7 @@ export class PluginsService {
       }
       throw error
     }
+    if (was) recheckApproval(record, was.contents.permissions)
     const old = was
       ? {
           dir: was.dir,
@@ -2351,6 +2334,7 @@ export class PluginsService {
       status: record.status,
       heldBack: this.deps.heldBack?.(record.id) ?? null,
       toolAgents: record.toolAgents === 'all' ? 'all' : [...record.toolAgents],
+      controls: { ...controlsOf(record) },
       secretsSet: (this.deps.secretsSet?.(record.id) ?? []).filter((key) =>
         record.contents.settings.some((item) => item.key === key && item.type === 'secret'),
       ),

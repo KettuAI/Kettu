@@ -33,8 +33,20 @@
         "zh-CN": "开会话、发消息"
       },
       "description": {
-        "en": "Start sessions and send messages to them, with agents that work in Auto mode at most.",
-        "zh-CN": "开会话并给它们发消息，智能体最多在 Auto 模式下工作。"
+        "en": "Start sessions and send messages to them. They work no more freely than your own new sessions, unless you allow it on the plugin’s page.",
+        "zh-CN": "开会话并给它们发消息。权限不会比你自己的新会话更宽，除非你在插件主页放宽。"
+      }
+    },
+    {
+      "permission": "sessions.control",
+      "risk": "high",
+      "title": {
+        "en": "Control any session",
+        "zh-CN": "控制任何会话"
+      },
+      "description": {
+        "en": "Send messages to any of your sessions, stop, archive, rename or fork them, and change their agent, model and permission mode, no wider than you allow on the plugin’s page. What it sends says it came from this plugin.",
+        "zh-CN": "给你的任何会话发消息，停止、归档、改名、另开分支会话，换智能体、模型和权限模式，但不会比你在插件主页允许的更宽。它发的消息会写明来自这个插件。"
       }
     },
     {
@@ -50,6 +62,30 @@
       }
     },
     {
+      "permission": "prompt.rewrite",
+      "risk": "high",
+      "title": {
+        "en": "Change messages before they are sent",
+        "zh-CN": "改写要发出的消息"
+      },
+      "description": {
+        "en": "Rewrite a message you send, or hold it back. The message shows what changed, and you can put your own words back.",
+        "zh-CN": "改写或拦下你要发出的消息。消息上看得到改了什么，也能换回你写的原文。"
+      }
+    },
+    {
+      "permission": "routing.choose",
+      "risk": "caution",
+      "title": {
+        "en": "Choose the account",
+        "zh-CN": "选择账号"
+      },
+      "description": {
+        "en": "Choose which account answers a message, among the ones you let take over from each other with the same model. What you pick yourself always wins.",
+        "zh-CN": "决定一条消息由哪个账号回答，只在你允许互相接替、用同一模型的账号里选。你自己选过的优先。"
+      }
+    },
+    {
       "permission": "requests.check",
       "risk": "caution",
       "title": {
@@ -57,8 +93,8 @@
         "zh-CN": "预检授权请求"
       },
       "description": {
-        "en": "Look at an agent’s permission request first and deny it or leave it to you. It can never allow one.",
-        "zh-CN": "先看一遍智能体的授权请求，可以拒绝或交给你，不能批准。"
+        "en": "Look at an agent’s permission request, or a tool it is about to use, and stop it or leave it to you. It can never allow one.",
+        "zh-CN": "先看一遍智能体的授权请求和要用的工具，可以拦下或交给你，不能批准。"
       }
     },
     {
@@ -71,6 +107,18 @@
       "description": {
         "en": "Receive the commands an agent asks to run, and pass on your answer to them from somewhere else, such as a chat app. It can allow once or deny, never always allow.",
         "zh-CN": "收到智能体要运行的命令，并转达你在别处（比如聊天应用里）对它们的回答，只能允许一次或拒绝，不能总是允许。"
+      }
+    },
+    {
+      "permission": "requests.decide",
+      "risk": "high",
+      "title": {
+        "en": "Approve for you by rule",
+        "zh-CN": "按规则替你批准"
+      },
+      "description": {
+        "en": "Approve or deny an agent’s requests by rules you set in the plugin. Off until you allow it on the plugin’s page; each answer names the plugin.",
+        "zh-CN": "按你在插件里定的规则批准或拒绝智能体的请求。你在插件主页打开后才生效，每次都写明是它批的。"
       }
     },
     {
@@ -286,12 +334,29 @@
     "remote.inbox.status": "remote.stream",
     "remote.stream.send": "remote.stream",
     "requests.answer": "requests.answer",
+    "sessions.archive": "sessions.control",
+    "sessions.clearQueue": "sessions.control",
+    "sessions.fork": "sessions.control",
     "sessions.get": "sessions.summary",
+    "sessions.limits": [
+      "sessions.start",
+      "sessions.control"
+    ],
     "sessions.list": "sessions.summary",
+    "sessions.pin": "sessions.control",
+    "sessions.queue": "sessions.control",
     "sessions.read": "sessions.content",
+    "sessions.rename": "sessions.control",
+    "sessions.resume": "sessions.control",
     "sessions.search": "sessions.content",
-    "sessions.send": "sessions.start",
+    "sessions.send": [
+      "sessions.start",
+      "sessions.control"
+    ],
+    "sessions.setAgent": "sessions.control",
     "sessions.start": "sessions.start",
+    "sessions.stop": "sessions.control",
+    "sessions.unarchive": "sessions.control",
     "settings.get": null,
     "settings.secret": null,
     "status.set": null,
@@ -367,8 +432,16 @@
     "session.unarchived": "sessions.summary",
     "session.activityChanged": "sessions.summary",
     "session.output": "sessions.content",
-    "session.beforeSend": "prompt.attach",
-    "session.permissionRequested": "requests.check",
+    "session.beforeSend": [
+      "prompt.attach",
+      "prompt.rewrite"
+    ],
+    "session.beforeRoute": "routing.choose",
+    "session.beforeTool": "requests.check",
+    "session.permissionRequested": [
+      "requests.check",
+      "requests.decide"
+    ],
     "session.toolFinished": "sessions.summary",
     "session.turnEnded": "sessions.summary",
     "session.needsUser": "sessions.summary",

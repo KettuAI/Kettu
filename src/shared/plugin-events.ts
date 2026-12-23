@@ -15,8 +15,8 @@ import { PLUGIN_HOOK_EVENTS } from './plugins'
 /** The events delivered to the plugins that are loaded, each as its call's value changes. */
 export const PLUGIN_EVENTS = ['app.locale', 'app.colorMode', 'settings.changed'] as const
 
-/** `network` stands for any permission of the network. */
-type EventPermission = string | null
+/** `network` stands for any permission of the network, and of a list any one will do. */
+type EventPermission = string | readonly string[] | null
 
 function all(names: readonly string[], permission: EventPermission): [string, EventPermission][] {
   return names.map((name) => [name, permission])

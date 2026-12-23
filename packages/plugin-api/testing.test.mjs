@@ -551,3 +551,66 @@ test('an entry shows what the script sets, and a source and a format answer', as
     text: '# Plan\n## Next\n',
   })
 })
+
+test('the session stand-ins keep what a script changes, and refuse what it may not reach', async () => {
+  /** @param {string[]} permissions @param {import('./testing.d.ts').PluginHarnessOptions} [options] */
+  const load = (permissions, options) =>
+    loadPluginFromSource(
+      {
+        manifest: {
+          name: 'steer-test',
+          version: '1.0.0',
+          extensions: { 'sh.kettu': { format: 1, api: 1, script: './main.js', permissions } },
+        },
+        source: '',
+      },
+      options,
+    )
+  const session = {
+    id: 's1',
+    title: 'Build',
+    project: '/proj',
+    agent: 'claude',
+    state: /** @type {const} */ ('ready'),
+    doing: null,
+    parentId: null,
+    createdAt: 1766188800000,
+    updatedAt: 1766188800000,
+    archived: false,
+  }
+
+  const starter = load(['sessions.start'], {
+    sessions: [session],
+    sessionLimits: { perDay: 1 },
+  })
+  const own = /** @type {any} */ (await starter.call('sessions.start', { prompt: 'Hi' }))
+  assert.deepEqual(await starter.call('sessions.send', { id: own.id, text: 'More' }), {
+    id: own.id,
+    delivered: 'sent',
+  })
+  await assert.rejects(starter.call('sessions.start', { prompt: 'Again' }), /1 sessions a day/)
+  await assert.rejects(starter.call('sessions.send', { id: 's1', text: 'x' }), /did not start/)
+  await assert.rejects(starter.call('sessions.stop', { id: own.id }), /"sessions.control"/)
+
+  const queued = { id: 'q1', at: 1, from: /** @type {const} */ ('user'), own: false, text: 'Later' }
+  const pilot = load(['sessions.control', 'sessions.summary'], {
+    sessions: [session],
+    sessionQueues: { s1: [queued] },
+  })
+  await pilot.call('sessions.rename', { id: 's1', title: 'Ship' })
+  await pilot.call('sessions.archive', { id: 's1' })
+  const { sessions } = /** @type {any} */ (
+    await pilot.call('sessions.list', { includeArchived: true })
+  )
+  assert.deepEqual([sessions[0]?.title, sessions[0]?.archived], ['Ship', true])
+  assert.deepEqual(await pilot.call('sessions.queue', { id: 's1' }), {
+    paused: true,
+    items: [{ ...queued, text: null }],
+  })
+  assert.deepEqual(await pilot.call('sessions.clearQueue', { id: 's1' }), { id: 's1', cleared: 1 })
+  await assert.rejects(pilot.call('sessions.pin', { id: 'gone' }), /No session gone/)
+  assert.deepEqual(
+    pilot.sessionActions.map(({ call }) => call),
+    ['sessions.rename', 'sessions.archive', 'sessions.clearQueue'],
+  )
+})

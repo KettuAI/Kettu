@@ -36,12 +36,14 @@ const LEGACY_SINGLE_HEADER =
 const LEGACY_PLURAL_HEADER =
   'Referenced project sessions (use `get_session`, `read_session_history`, or `send_message` with exact `id`):'
 
-const KNOWN_HEADERS = new Set([
+/** The lines a block of referenced sessions starts with. */
+export const SESSION_MENTION_HEADERS: readonly string[] = [
   GENERAL_HEADER,
   GENERAL_HEADER_BACKTICKED,
   LEGACY_SINGLE_HEADER,
   LEGACY_PLURAL_HEADER,
-])
+]
+const KNOWN_HEADERS = new Set(SESSION_MENTION_HEADERS)
 
 const SESSION_LINE_RE =
   /^- \[(.+)\]\(kettu:\/\/session\/([^)\s]+)\) \(`sessionId`: `([^`\r\n]+)`, `project`: `([^`\r\n]+)`(?:, `host`: `([^`\r\n]+)`)?(?:, `hostName`: `([^`\r\n]+)`)?(?:, `status`: `([^`\r\n]+)`)?\)$/

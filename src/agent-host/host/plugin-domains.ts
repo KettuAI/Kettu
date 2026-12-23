@@ -3,6 +3,8 @@
 // host's managers through `PluginHostParts`, read when a call is made, since most of them are made
 // after the plugin host is.
 
+import type { AgentId } from '@shared/agents'
+import type { AgentOptions } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import type { HostToMain } from '@shared/host-control'
@@ -57,6 +59,11 @@ export interface PluginHostParts {
   settings: HostSettings
   updateSettings(next: HostSettings): Promise<void>
   agents: AgentManager
+  /** The options of each agent's new sessions: the ones known, or read from the agent. */
+  agentOptions: {
+    of(agentId: AgentId): AgentOptions | null
+    read(agentId: AgentId): Promise<AgentOptions | null>
+  }
   artifacts: ArtifactStore
   artifactService: ArtifactService
   bots: BotManager

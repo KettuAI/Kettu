@@ -36,6 +36,7 @@ import {
   pluginSettingKey,
   pluginChannelKinds,
   pluginToolAgents,
+  pluginControls,
   pluginViewData,
   frameId,
   pluginFrameOpen,
@@ -830,6 +831,7 @@ export function marketValidators(
     },
     'plugins.setChannelKinds': pluginChannelKinds,
     'plugins.setToolAgents': pluginToolAgents,
+    'plugins.setControls': pluginControls,
     'plugins.reload': installedPlugin,
     'plugins.checkUpdates': (params) =>
       params === undefined || params === null || fields(params).pluginId === undefined
