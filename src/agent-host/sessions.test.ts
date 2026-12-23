@@ -41623,13 +41623,9 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown) => config,
     }
-    const finishTurn = async (acpId: string, stopReason: StopReason = 'end_turn') => {
-      // The prompt goes only once its message is on disk.
-      const resolve = await vi.waitFor(() => {
-        const pending = pendingTurns.get(acpId)
-        expect(pending).toBeDefined()
-        return pending
-      })
+    const finishTurn = (acpId: string, stopReason: StopReason = 'end_turn') => {
+      const resolve = pendingTurns.get(acpId)
+      expect(resolve).toBeDefined()
       pendingTurns.delete(acpId)
       resolve!({ stopReason, tokens: null, models: [] })
     }
@@ -41866,7 +41862,7 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
     })
 
     // Finishing one throttled turn immediately drains `s-third` (and never re-sends `s-fourth` or `s-dismiss`).
-    await harness.finishTurn('acp-s-newest')
+    harness.finishTurn('acp-s-newest')
     await vi.waitFor(() => {
       expect(harness.startedAcpIds).toEqual([
         'acp-s-newest',
@@ -41877,9 +41873,9 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
     })
 
     // Finish remaining active turns cleanly.
-    await harness.finishTurn('acp-s-second')
-    await harness.finishTurn('acp-s-fourth')
-    await harness.finishTurn('acp-s-third')
+    harness.finishTurn('acp-s-second')
+    harness.finishTurn('acp-s-fourth')
+    harness.finishTurn('acp-s-third')
   })
 
   it('cancels still-queued startup auto-resumes when autoResumeAfterUpdate is turned off live', async () => {
@@ -41920,7 +41916,7 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
     // User turns the setting off before `s-first` finishes.
     settingsState.autoResumeAfterUpdate = false
     sessions.autoResumeAfterUpdateSettingChanged(false)
-    await harness.finishTurn('acp-s-first')
+    harness.finishTurn('acp-s-first')
 
     // Give any microtasks a chance to settle; `s-queued` must NOT start.
     await new Promise((resolve) => setTimeout(resolve, 30))
@@ -51431,9 +51427,13 @@ describe('running-sessions.json synchronization for workflow steps and child ses
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown) => config,
     }
-    const finishTurn = (acpId: string, stopReason: StopReason = 'end_turn') => {
-      const resolve = pendingTurns.get(acpId)
-      expect(resolve).toBeDefined()
+    const finishTurn = async (acpId: string, stopReason: StopReason = 'end_turn') => {
+      // The prompt goes only once its message is on disk.
+      const resolve = await vi.waitFor(() => {
+        const pending = pendingTurns.get(acpId)
+        expect(pending).toBeDefined()
+        return pending
+      })
       pendingTurns.delete(acpId)
       resolve!({ stopReason, tokens: null, models: [] })
     }
