@@ -56,6 +56,8 @@ export class ProgramKeeper<T extends KeptTree = KeptTree> {
   private noteTimer: ReturnType<typeof setTimeout> | null = null
   private noteAt = 0
   protected closed = false
+  /** What is being ended now, whoever asked for it. */
+  private readonly endings = new Set<Promise<void>>()
 
   constructor(protected readonly deps: KeeperDeps) {}
 
@@ -67,14 +69,18 @@ export class ProgramKeeper<T extends KeptTree = KeptTree> {
     await this.endOwner(owner, quitting)
   }
 
-  /** Ends the programs of every owner; resolves once they are gone or were killed. */
+  /**
+   * Ends the programs of every owner; resolves once they are gone or were killed, with those whose
+   * owner was stopped just before: on quit the scripts stop first, and the host exits after this.
+   */
   async dispose(): Promise<void> {
     this.closed = true
     if (this.noteTimer) clearTimeout(this.noteTimer)
     this.noteTimer = null
     const owners = [...this.owners.values()]
     this.owners.clear()
-    await Promise.all(owners.map((owner) => this.endOwner(owner, true)))
+    for (const owner of owners) void this.endOwner(owner, true)
+    await Promise.allSettled([...this.endings])
   }
 
   /** The variable by which whatever has it in its environment is found again. */
@@ -166,11 +172,24 @@ export class ProgramKeeper<T extends KeptTree = KeptTree> {
   /** Ends the programs with everything they started: asked first, and killed after a moment. */
   protected async end(
     programs: readonly KeptTree[],
+    options: { left?: readonly TreeRoot[]; marker?: string | null; quitting?: boolean } = {},
+  ): Promise<void> {
+    const ending = this.endTrees(programs, options)
+    this.endings.add(ending)
+    try {
+      await ending
+    } finally {
+      this.endings.delete(ending)
+    }
+  }
+
+  private async endTrees(
+    programs: readonly KeptTree[],
     {
       left = [],
       marker = null,
       quitting = false,
-    }: { left?: readonly TreeRoot[]; marker?: string | null; quitting?: boolean } = {},
+    }: { left?: readonly TreeRoot[]; marker?: string | null; quitting?: boolean },
   ): Promise<void> {
     const { control, platform, graceMs = quitting ? QUIT_GRACE_MS : GRACE_MS } = this.deps
     const tools = { quitting }
