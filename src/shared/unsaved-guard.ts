@@ -1,6 +1,7 @@
 // Pure navigation guard controller for editors with unsaved changes.
 
-export type UnsavedGuardScope = 'settings' | 'main' | `artifact:${string}`
+/** `window`: what only closing the window or quitting loses, whichever page is open. */
+export type UnsavedGuardScope = 'settings' | 'main' | 'window' | `artifact:${string}`
 
 export type UnsavedPromptAnswer = 'save' | 'discard' | 'cancel'
 
@@ -71,7 +72,7 @@ export interface UnsavedGuardController {
   answer(choice: UnsavedPromptAnswer): Promise<void>
 }
 
-const ALL_SCOPES: readonly UnsavedGuardScope[] = ['settings', 'main']
+const ALL_SCOPES: readonly UnsavedGuardScope[] = ['settings', 'main', 'window']
 
 function normalizeScopes(
   scopes?: UnsavedGuardScope | readonly UnsavedGuardScope[],

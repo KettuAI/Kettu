@@ -21,6 +21,7 @@ function computer(declared: PluginBackgroundDecl | null) {
   let state: 'active' | 'disabled' | 'idle' = 'idle'
   let loads = 0
   let broken = false
+  let slow: Promise<void> | null = null
   const start = (): BackgroundPlugins =>
     new BackgroundPlugins({
       plugins: () => [plugin as BackgroundPlugin],
@@ -33,6 +34,7 @@ function computer(declared: PluginBackgroundDecl | null) {
       state: () => state,
       wake: (_id, wake) => {
         if (broken) return Promise.reject(new Error('It throws'))
+        if (slow) return slow
         if (state === 'idle') loads++
         state = 'active'
         if (wake) wakes.push(wake)
@@ -43,8 +45,11 @@ function computer(declared: PluginBackgroundDecl | null) {
     })
   return {
     plugin,
+    disk,
     wakes,
     start,
+    /** Loading takes until the promise settles. */
+    waits: (until: Promise<void> | null) => void (slow = until),
     loads: () => loads,
     breaks: (now: boolean) => void (broken = now),
     stop: (next: 'idle' | 'disabled') => void (state = next),
@@ -128,6 +133,39 @@ describe('waking a plugin on its schedules', () => {
     expect((await plugins.list(ID)).schedules.map(({ name }) => name)).toEqual(['daily'])
     plugins.dispose()
   })
+
+  it.each(['before it was let go of', 'after it was looked at'])(
+    'does not wake one turned off, %s, and goes on once it is on again',
+    async (when) => {
+      const { plugin, disk, start, wakes } = computer(every15)
+      const plugins = start()
+      await plugins.begin()
+      const begun = Date.now()
+      const kept = disk.get(ID)
+      plugin.on = false
+      if (when === 'after it was looked at') {
+        await plugins.settle()
+        expect((await plugins.list(ID)).schedules).toEqual([
+          { name: 'default', every: 15 * MINUTE, nextAt: begun + 15 * MINUTE },
+        ])
+        // Looking at it does not take it in.
+        expect(plugins.info(ID)?.schedules).toEqual([])
+      }
+      await pass(50 * MINUTE)
+      await expect(plugins.schedule(ID, 'late', { every: MINUTE })).rejects.toThrow(/stopped/)
+      await expect(plugins.cancel(ID, 'default')).rejects.toThrow(/stopped/)
+      expect(wakes).toEqual([])
+      expect(disk.get(ID)).toBe(kept)
+      plugin.on = true
+      await plugins.settle()
+      await pass(0)
+      expect(wakes).toEqual([{ name: 'default', due: begun + 15 * MINUTE, missed: 2 }])
+      await pass(15 * MINUTE)
+      expect(wakes).toHaveLength(2)
+      plugins.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
 })
 
 describe('a plugin that runs with Kettu', () => {
@@ -149,6 +187,23 @@ describe('a plugin that runs with Kettu', () => {
     plugins.stopped(ID)
     await pass(60 * MINUTE)
     expect(loads()).toBe(2)
+    plugins.dispose()
+  })
+
+  it('writes nothing for one turned off while it was being loaded', async () => {
+    const { plugin, disk, start, waits } = computer({ ...every15, start: true })
+    const plugins = start()
+    let loaded = (): void => {}
+    waits(new Promise((resolve) => (loaded = resolve)))
+    await plugins.begin()
+    await pass(0)
+    const kept = disk.get(ID)
+    plugin.on = false
+    await plugins.settle()
+    loaded()
+    await pass(MINUTE)
+    expect(disk.get(ID)).toBe(kept)
+    expect(plugins.info(ID)?.schedules).toEqual([])
     plugins.dispose()
   })
 

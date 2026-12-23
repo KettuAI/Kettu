@@ -27,6 +27,7 @@ import {
   type HostSyncCustomSkillItem,
 } from '@shared/config-sync-bridge'
 import {
+  ADD_CANCELLED,
   MARKET_KEPT_MS,
   SKILL_NAME,
   MAX_SKILL_DISPLAY_NAME,
@@ -71,7 +72,7 @@ import {
   type GuideFlags,
 } from '../guide/guide'
 import { kettuSkillDirs, kettuSkillRoot, writeKettuSkills } from '../guide/skill-files'
-import { t } from '../i18n'
+import { t, translate } from '../i18n'
 import { limiter } from '../map-limit'
 import { JsonFile, type LogFn } from '../storage'
 import { kettuId, listingIdOf } from '@shared/market-community'
@@ -96,12 +97,21 @@ import {
   treeFolder,
   treeSkills,
   type CatalogEntry,
+  type NamesBefore,
   type ImportedSkillFields,
   type RepositorySkills,
   type SkillRepositorySpec,
 } from './skill-catalog'
 import { SkillCopies, type CopiedSkill, type KeepArchive } from './skill-copies'
-import { GithubLimitError, blobSha, commitAt, filesAt, treeAt, type TreeFile } from './github-tree'
+import {
+  GithubLimitError,
+  blobSha,
+  commitAt,
+  filesAt,
+  treeAt,
+  type FilesReading,
+  type TreeFile,
+} from './github-tree'
 import {
   DEFAULT_GITHUB_REF,
   archiveTooLarge,
@@ -111,6 +121,7 @@ import {
   folderFiles,
   githubOriginUrl,
   githubSource,
+  limitMessage,
   readTarball,
   tarballUrl,
   type FolderLimits,
@@ -140,6 +151,11 @@ const ARCHIVE_ORIGIN = /\.zip(?:[\\/]|$)/i
 /** Claude Code's plugins that link synced copies, by the copies they link. */
 const COPIES_PLUGIN = /-v[0-9a-f]{12}(-kettu)?$/
 const SKILL_LIMITS: FolderLimits = { files: 1_000, bytes: 50 * 1024 * 1024 }
+/** Those of a skill read file by file from GitHub, where no archive of all of them is unpacked. */
+const TREE_SKILL_LIMITS: FolderLimits = { ...SKILL_LIMITS, files: 5_000 }
+const limitsOf = (spec: SkillRepositorySpec) => (spec.byFolder ? TREE_SKILL_LIMITS : SKILL_LIMITS)
+/** How often the reading of a skill's files says how far it is. */
+const PROGRESS_MS = 250
 const MAX_CHILD_SKILL_SCAN = 256
 const PARTIAL = '.partial-'
 /**
@@ -213,6 +229,8 @@ function cleanSyncedSkillDescription(raw: string, fallback: string): string {
   return (cleaned || fallback).slice(0, 1024)
 }
 
+const NAMING = 3
+
 /** A repository's copy as last unpacked: its skills at one commit. */
 export interface RepositoryCopy {
   /** When the copy was last known to be its branch's: read, or the branch found where it was. */
@@ -227,6 +245,12 @@ export interface RepositoryCopy {
   /** The folder under the repository's catalog folder that holds the copy. */
   dir: string | null
   skills: CatalogEntry[]
+  /**
+   * How its skills were read. A copy without this one left out skills over the limits, or whose
+   * names are not valid as they stand, so the next check reads the repository whole though nothing
+   * in it changed.
+   */
+  naming?: typeof NAMING
 }
 
 /** The catalog as last read: each repository's copy, by `<owner>/<repo>`. */
@@ -265,7 +289,7 @@ export const SKILLS_CATALOG_MIGRATIONS = {
 
 function parseCopy(raw: unknown): RepositoryCopy | string {
   if (!isRecord(raw)) return 'is not an object'
-  const { fetchedAt, commit, etag, dir, skills } = raw
+  const { fetchedAt, commit, etag, dir, skills, naming } = raw
   if (fetchedAt !== null && typeof fetchedAt !== 'number') return 'fetchedAt is not a time'
   if (commit !== null && typeof commit !== 'string') return 'commit is not a string'
   if (etag !== null && !isText(etag, MAX_PATH)) return 'etag is not a string'
@@ -275,16 +299,32 @@ function parseCopy(raw: unknown): RepositoryCopy | string {
   if (!Array.isArray(skills)) return 'skills is not a list'
   const kept = skills.flatMap((item: unknown): CatalogEntry[] => {
     if (!isRecord(item)) return []
-    const { name, description, path: folder, license, allowedTools } = item
+    const { name, description, path: folder, license, allowedTools, over } = item
     if (typeof name !== 'string' || !SKILL_NAME.test(name) || typeof description !== 'string') {
       return []
     }
     if (!isText(folder, MAX_PATH) || (license !== null && !isText(license, MAX_LICENSE))) return []
     if (!Array.isArray(allowedTools) || allowedTools.length > MAX_TOOLS) return []
     if (!allowedTools.every((tool) => isText(tool, MAX_TOOL))) return []
-    return [{ name, description, path: folder, license, allowedTools: allowedTools as string[] }]
+    return [
+      {
+        name,
+        description,
+        path: folder,
+        license,
+        allowedTools: allowedTools as string[],
+        ...((over === 'files' || over === 'bytes') && { over }),
+      },
+    ]
   })
-  return { fetchedAt, commit, etag, dir, skills: kept }
+  return {
+    fetchedAt,
+    commit,
+    etag,
+    dir,
+    skills: kept,
+    ...(naming === NAMING && { naming: NAMING }),
+  }
 }
 
 export function parseSkillsCatalogFile(data: Record<string, unknown>): SkillsCatalogFile | string {
@@ -610,6 +650,8 @@ export interface SkillsDeps {
   repositories?: readonly SkillRepositorySpec[]
   fetch?: typeof fetch
   now?: () => number
+  /** How many of the files of a catalog skill are read, while they are. */
+  progress?(id: string, done: number, total: number): void
 }
 
 /** What a read of a repository left: whether there is a copy, and whether it is old. */
@@ -661,7 +703,7 @@ export class MarketSkillsService {
   /** When GitHub answers again, for each repository whose last read was over its limit. */
   private readonly retries = new Map<string, number>()
   /** The skills whose other files are being read, by the list of them. */
-  private readonly completing = new Map<string, Promise<SkillFiles>>()
+  private readonly completing = new Map<string, { task: Promise<SkillFiles>; stop: () => void }>()
   /** Repositories added by hand whose archive was over the limit, so it is not tried again. */
   private readonly oversized = new Set<string>()
   /** The kept skills' folders on disk, by folder name. */
@@ -1078,21 +1120,24 @@ export class MarketSkillsService {
         const exists = await stat(dir).catch(() => null)
         if (exists?.isDirectory()) {
           const pending = await readPending(dir)
+          // The list says what the folder holds, though not all of it is read.
+          const listed = async (all: TreeFile[]): Promise<SkillFilesResult> => {
+            const files = all.map((file) => ({ path: file.path, size: file.size }))
+            files.sort((a, b) => a.path.localeCompare(b.path))
+            const cut = files.length > MAX_TREE_FILES
+            return {
+              ...(await readSkillTree(dir)),
+              files: files.slice(0, MAX_TREE_FILES),
+              ...(cut && { truncated: true }),
+            }
+          }
+          // Looking at a page never downloads thousands of files; the install does.
+          if (pending && pending.length > SKILL_LIMITS.files) return listed(pending)
           try {
             await this.otherFiles(spec, copy, parsed.name)
           } catch (error) {
-            // The list says what the folder holds, though not all of it could be read.
             this.deps.log('warn', `Could not read the files of ${params.id}: ${logText(error)}`)
-            if (pending) {
-              const files = pending.map((file) => ({ path: file.path, size: file.size }))
-              files.sort((a, b) => a.path.localeCompare(b.path))
-              const cut = files.length > MAX_TREE_FILES
-              return {
-                ...(await readSkillTree(dir)),
-                files: files.slice(0, MAX_TREE_FILES),
-                ...(cut && { truncated: true }),
-              }
-            }
+            if (pending) return listed(pending)
           }
           return readSkillTree(dir)
         }
@@ -1564,13 +1609,20 @@ export class MarketSkillsService {
             return
           }
           const head = await catalogHeadFor(spec)
+          const copy = (await this.load()).repositories[parsed!.repository]
+          // One that grew over the limits stays at the version it has.
+          const over = copy?.skills.find((item) => item.name === parsed!.name)?.over
+          const error = head.error ?? (over && translate(limitMessage(over, limitsOf(spec))))
           updates[skill.id] = {
             id: skill.id,
             current: skill.version,
             latest: head.commit,
             hasUpdate:
-              head.commit !== null && skill.version !== null && head.commit !== skill.version,
-            ...(head.error ? { error: head.error } : {}),
+              !over &&
+              head.commit !== null &&
+              skill.version !== null &&
+              head.commit !== skill.version,
+            ...(error ? { error } : {}),
           }
           return
         }
@@ -1681,6 +1733,7 @@ export class MarketSkillsService {
       version: copy.commit,
       license: skill.license,
       allowedTools: skill.allowedTools,
+      ...(skill.over && { blocked: translate(limitMessage(skill.over, limitsOf(spec))) }),
     }))
   }
 
@@ -2228,14 +2281,18 @@ export class MarketSkillsService {
         failure ?? t('marketSkills.noSuchSkill', { name: parsed.name }),
       )
     }
+    if (listed.over) {
+      throw new HostError('invalid_params', translate(limitMessage(listed.over, limitsOf(spec))))
+    }
     const files =
       (await this.within(() => this.otherFiles(spec, copy, listed.name))) ??
-      (await readFolder(path.join(this.catalogDir(spec, copy.dir), listed.name)))
-    const info = skillInfo(skillText(files), listed.name)
+      (await readFolder(path.join(this.catalogDir(spec, copy.dir), listed.name), limitsOf(spec)))
+    // Refuses a copy that lost its SKILL.md.
+    skillText(files)
     const skill: MarketSkill = {
       id,
-      name: info.name,
-      description: info.description,
+      name: listed.name,
+      description: listed.description,
       source: 'catalog',
       origin: repositoryUrl(spec),
       version: copy.commit,
@@ -2309,7 +2366,7 @@ export class MarketSkillsService {
     const commit = await commitAt(source, source.ref ?? DEFAULT_GITHUB_REF, this.deps.fetch)
     const tree = await treeAt(source, commit, this.deps.fetch)
     const folder = only(tree)
-    const files = treeFolder(tree, folder, SKILL_LIMITS)
+    const files = treeFolder(tree, folder, TREE_SKILL_LIMITS)
     return { commit, folder, files: await this.readFiles(source, commit, folder, files) }
   }
 
@@ -2320,11 +2377,12 @@ export class MarketSkillsService {
     folder: string,
     files: readonly TreeFile[],
     have: ReadonlyMap<string, Buffer> = new Map(),
+    reading: FilesReading = {},
   ): Promise<SkillFiles> {
     const missing = files
       .filter((file) => !have.has(file.sha))
       .map((file) => ({ ...file, path: folder === '' ? file.path : `${folder}/${file.path}` }))
-    const data = await filesAt(source, commit, missing, this.deps.fetch)
+    const data = await filesAt(source, commit, missing, this.deps.fetch, reading)
     return files.map(({ path: file, sha, mode }) => ({
       path: file,
       mode,
@@ -2334,7 +2392,8 @@ export class MarketSkillsService {
 
   /**
    * Reads what the catalog's copy lacks of a skill read by folder, at the copy's own commit, and
-   * keeps it there; null when it lacks nothing.
+   * keeps it there; null when it lacks nothing. What came before a failure or a cancel is kept too,
+   * with the list of all, so the next try reads only the rest.
    */
   private async otherFiles(
     spec: SkillRepositorySpec,
@@ -2347,17 +2406,40 @@ export class MarketSkillsService {
     const root = this.catalogDir(spec, copy.dir)
     const dir = path.join(root, name)
     const under = this.completing.get(dir)
-    if (under) return under
+    if (under) return under.task
     const pending = await readPending(dir)
     if (!pending) return null
+    const abort = new AbortController()
+    const id = `${repositoryId(spec)}:${name}`
     const read = async (): Promise<SkillFiles> => {
       const have = new Map<string, Buffer>()
       for (const file of pending) {
         const data = await readFile(path.join(dir, ...file.path.split('/'))).catch(() => null)
         if (data && blobSha(data) === file.sha) have.set(file.sha, data)
       }
-      const files = await this.readFiles(spec, commit, listed.path, pending, have)
       const current = () => this.kept?.repositories[repositoryId(spec)]?.dir === copy.dir
+      const total = new Set(pending.map((file) => file.sha)).size
+      const came = new Map<string, Buffer>()
+      let said = Date.now()
+      const onRead = (sha: string, data: Buffer): void => {
+        came.set(sha, data)
+        if (Date.now() - said < PROGRESS_MS) return
+        said = Date.now()
+        this.deps.progress?.(id, have.size + came.size, total)
+      }
+      const reading = { stop: abort.signal, onRead }
+      const files = await this.readFiles(spec, commit, listed.path, pending, have, reading).catch(
+        async (error: unknown) => {
+          const some = pending.flatMap(({ path: file, sha, mode }) =>
+            came.has(sha) ? [{ path: file, mode, data: came.get(sha)! }] : [],
+          )
+          if (current()) {
+            await writeFiles(dir, some).catch(() => {})
+            if (!current()) await rm(root, { recursive: true, force: true })
+          }
+          throw error
+        },
+      )
       if (current()) {
         await writeFiles(dir, files)
         await rm(`${dir}${PENDING}`, { force: true })
@@ -2367,10 +2449,23 @@ export class MarketSkillsService {
       return files
     }
     const started = this.completing.get(dir)
-    if (started) return started
+    if (started) return started.task
     const task = read().finally(() => this.completing.delete(dir))
-    this.completing.set(dir, task)
+    const stop = () =>
+      abort.abort(
+        new HostError('unavailable', t('marketSkills.cancelled'), { reason: ADD_CANCELLED }),
+      )
+    this.completing.set(dir, { task, stop })
     return task
+  }
+
+  /** Stops the download a catalog skill's install waits on; nothing is installed then. */
+  async cancelAdd(id: string): Promise<void> {
+    const parsed = catalogSkillId(id)
+    const spec = parsed && this.specs.find((item) => repositoryId(item) === parsed.repository)
+    const copy = parsed && (await this.load()).repositories[parsed.repository]
+    if (!spec || !copy?.dir) return
+    this.completing.get(path.join(this.catalogDir(spec, copy.dir), parsed.name))?.stop()
   }
 
   /** Nothing is written unless every file of the version matched what the service listed. */
@@ -2565,13 +2660,14 @@ export class MarketSkillsService {
   private async readArchive(
     spec: SkillRepositorySpec,
     copy: RepositoryCopy | null,
+    before: NamesBefore,
   ): Promise<RepositoryRead | null> {
     const url = tarballUrl({ owner: spec.owner, repo: spec.repo, ref: spec.branch, path: '' })
     const fetched = await fetchTarball(url, TAR_LIMITS, copy?.etag ?? null, this.deps.fetch)
     if (!fetched) return null
     const tarball = await readTarball(fetched.gz, TAR_LIMITS)
     return {
-      ...repositorySkills(tarball, spec, SKILL_LIMITS),
+      ...repositorySkills(tarball, spec, limitsOf(spec), before),
       commit: tarball.commit,
       etag: fetched.etag,
     }
@@ -2581,12 +2677,17 @@ export class MarketSkillsService {
   private async readTree(
     spec: SkillRepositorySpec,
     copy: RepositoryCopy | null,
+    before: NamesBefore,
   ): Promise<RepositoryRead | null> {
     const commit = await commitAt(spec, spec.branch, this.deps.fetch)
     if (copy?.commit === commit) return null
     const tree = await treeAt(spec, commit, this.deps.fetch)
-    const read = await treeSkills(tree, spec, SKILL_LIMITS, (files) =>
-      filesAt(spec, commit, files, this.deps.fetch),
+    const read = await treeSkills(
+      tree,
+      spec,
+      limitsOf(spec),
+      (files) => filesAt(spec, commit, files, this.deps.fetch),
+      before,
     )
     return { ...read, commit, etag: null }
   }
@@ -2601,10 +2702,11 @@ export class MarketSkillsService {
     const copy = (await this.load()).repositories[id]
     const partial = this.catalogDir(spec, `${PARTIAL.slice(1)}${randomUUID()}`)
     try {
-      const known = copy && (await this.hasCopy(spec, copy)) ? copy : null
+      const known = copy?.naming === NAMING && (await this.hasCopy(spec, copy)) ? copy : null
+      const before = new Map(copy?.skills.map((skill) => [skill.path, skill.name]))
       const answer = await (spec.byFolder
-        ? this.readTree(spec, known)
-        : this.readArchive(spec, known))
+        ? this.readTree(spec, known, before)
+        : this.readArchive(spec, known, before))
       if (!answer) {
         this.saveCopy(id, { ...copy!, fetchedAt: this.now() })
         this.failures.delete(id)
@@ -2632,6 +2734,7 @@ export class MarketSkillsService {
         etag: answer.etag,
         dir,
         skills: skills.map((skill) => skill.entry),
+        naming: NAMING,
       })
       this.failures.delete(id)
       this.retries.delete(id)
@@ -2968,7 +3071,7 @@ function formatSkillBytes(bytes: number, minDisplayMb?: number): string {
 }
 
 /** A local folder's files, skipping ignored entries, refusing links, and stopping at the limits. */
-async function readFolder(root: string): Promise<SkillFiles> {
+async function readFolder(root: string, limits = SKILL_LIMITS): Promise<SkillFiles> {
   const files: SkillFiles = []
   const sized: { path: string; bytes: number }[] = []
   let bytes = 0
@@ -3000,18 +3103,18 @@ async function readFolder(root: string): Promise<SkillFiles> {
         throw new HostError('invalid_params', t('marketSkills.link', { path: relative }))
       }
       if (!info.isFile()) continue
-      if (fileCount >= SKILL_LIMITS.files) {
+      if (fileCount >= limits.files) {
         if (exceededBytes) {
           truncated = true
           return
         }
         throw new HostError(
           'invalid_params',
-          t('marketSkills.tooManyFiles', { count: SKILL_LIMITS.files }),
+          t('marketSkills.tooManyFiles', { count: limits.files }),
         )
       }
       fileCount++
-      if (exceededBytes || bytes + info.size > SKILL_LIMITS.bytes) {
+      if (exceededBytes || bytes + info.size > limits.bytes) {
         if (!exceededBytes) {
           exceededBytes = true
           files.length = 0
@@ -3024,7 +3127,7 @@ async function readFolder(root: string): Promise<SkillFiles> {
       bytes += data.byteLength
       totalBytes += data.byteLength
       sized.push({ path: relative, bytes: data.byteLength })
-      if (bytes > SKILL_LIMITS.bytes) {
+      if (bytes > limits.bytes) {
         exceededBytes = true
         files.length = 0
         continue
@@ -3034,7 +3137,7 @@ async function readFolder(root: string): Promise<SkillFiles> {
   }
   await walk(root, '')
   if (exceededBytes) {
-    const limitMb = SKILL_LIMITS.bytes / BYTES_PER_MB
+    const limitMb = limits.bytes / BYTES_PER_MB
     const largest = sized
       .filter((entry) => entry.bytes > 0)
       .sort((a, b) => b.bytes - a.bytes || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))

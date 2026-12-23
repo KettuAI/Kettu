@@ -1870,16 +1870,18 @@ export class Updater {
         unreadPatchVersions(fromVersion, toVersion, listed.oldestSeen, (v) => byVersion.has(v))
       const wanted = unread()
       if (wanted && this.sourceChoice() === 'auto') {
-        const newestFirst = [...byVersion.keys(), ...wanted].sort((a, b) => compareVersions(b, a))
-        const shown = new Set(newestFirst.slice(0, limit))
         const filled = await readFromMirrors(
-          wanted.filter((version) => version !== toVersion && shown.has(version)),
+          wanted.filter((version) => version !== toVersion),
           (version) =>
             this.fetchMirrorManifestReleaseNotes(
               version,
               revalidate,
               RELEASE_NOTES_MIRROR_PROBE_TIMEOUT_MS,
             ),
+          (next, found) =>
+            [...byVersion.keys(), ...found.map((item) => item.version)].filter(
+              (version) => compareVersions(version, next) > 0,
+            ).length >= limit,
         )
         for (const item of filled) byVersion.set(item.version, item)
       }

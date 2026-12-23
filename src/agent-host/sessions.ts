@@ -565,6 +565,7 @@ import {
   supportsCompactCommand,
 } from './context-overflow'
 import { isOutOfCredit } from './out-of-credit'
+import { isProviderKeyError } from './claude/request-errors'
 import { planRevision, reachesApprovedPlan, type PlanRevision } from './plan-revision'
 import { watchSettings } from './prepared'
 import { hashPromptPrefixPayload, PromptPrefixStore } from './prompt-prefix-store'
@@ -916,6 +917,7 @@ import {
   turnEndText,
   stepLimit,
   outOfCreditNotice,
+  providerKeyNotice,
   startedOver,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
@@ -2000,6 +2002,7 @@ export class SessionManager {
         return {
           observedAt: entry.observedAt,
           configFingerprint: deps.options?.configFingerprint(agentId) ?? null,
+          program: deps.options?.programOf(agentId) ?? null,
           hasModelOption: hasModelOption(entry.config),
           config: entry.config,
         }
@@ -2007,6 +2010,7 @@ export class SessionManager {
       optionsFingerprintSeen: (agentId, fingerprint) => {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
+      optionsProgramSeen: (agentId, program) => deps.options?.setProgram(agentId, program),
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.isDegradedAgyConfig(agentId, config, { requireModelOption: true })) return
         if (
@@ -35091,7 +35095,8 @@ export class SessionManager {
       trailingVisible?.id === turn.retryNoticeId &&
       trailingVisible.kind === 'notice' &&
       trailingVisible.severity === 'error' &&
-      trailingVisible.cause === 'turn_failed'
+      trailingVisible.cause === 'turn_failed' &&
+      Boolean(trailingVisible.providerKey) === isProviderKeyError(error)
         ? trailingVisible
         : null
     const reusedErrorNotice = reusedLimitNotice ?? reusedManualRetryNotice
@@ -35157,8 +35162,9 @@ export class SessionManager {
                         ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                       }
                     : {
-                        title: t('notice.turnFailed'),
-                        description: mapped.message,
+                        ...(isProviderKeyError(error)
+                          ? providerKeyNotice(live.record, mapped.message)
+                          : { title: t('notice.turnFailed'), description: mapped.message }),
                         // A turn of a message has Retry, which sends it again; the agent's own has none.
                         ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                       }
@@ -40193,6 +40199,17 @@ export class SessionManager {
     for (const key of [...this.modelsRefreshed.keys()]) {
       if (key === agentId || key.startsWith(prefix)) this.modelsRefreshed.delete(key)
     }
+  }
+
+  /** The agent's models were just read by hand, so the sessions a window shows list them too. */
+  async refreshAgentModels(agentId: AgentId): Promise<void> {
+    this.clearModelsRefreshed(agentId)
+    const shown = [...this.live.values()].filter(
+      (live) =>
+        live.record.agentId === agentId && !live.prepared && this.watchers.get(live.id)?.size,
+    )
+    for (const live of shown) live.modelsReadAt = null
+    await Promise.all(shown.map((live) => this.refreshModels(live.id)))
   }
 
   /** Agent-wide or scope-matched fresh catalog options applicable to a detached session, if any. */

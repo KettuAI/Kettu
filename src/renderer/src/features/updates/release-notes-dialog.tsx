@@ -236,7 +236,9 @@ export function ReleaseNotesDialogView({
           </div>
         )}
 
-        {loadState.status === 'loaded' && <ReleaseNotesRangeNote range={loadState.range} />}
+        {loadState.status === 'loaded' && (
+          <ReleaseNotesRangeNote range={loadState.range} onRetry={onRetry} />
+        )}
 
         <div
           data-slot="release-notes-body-shell"

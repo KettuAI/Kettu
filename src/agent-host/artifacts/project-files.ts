@@ -10,7 +10,9 @@ import {
   OFFICE_FORMATS,
   OFFICE_TYPES,
   officeFileProblem,
+  parseOfficeLosses,
   type ArtifactOfficeFile,
+  type OfficeLoss,
   type OfficeFormat,
 } from '@shared/artifact-office-file'
 import {
@@ -20,6 +22,7 @@ import {
 } from '@shared/artifact-project-file'
 import { IMAGES_FOLDER } from '@shared/artifact-types'
 import { HostError } from '../errors'
+import { t } from '../i18n'
 import { JsonFile, type LogFn } from '../storage'
 import type { FoundVersion } from './store'
 
@@ -47,6 +50,11 @@ export interface FileStamp {
 
 /** The Office file of its project an artifact was opened from. */
 export interface OfficeLink extends ArtifactOfficeFile {
+  /**
+   * What of the file was not read in, for which it is never written over; empty when all of it
+   * was, and absent from links made before it was counted.
+   */
+  lost?: OfficeLoss[]
   /** When it was opened. */
   at: number
   /** For a CSV file. */
@@ -174,6 +182,7 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
   for (const [id, value] of Object.entries(isRecord(data.office) ? data.office : {})) {
     if (!ARTIFACT_ID.test(id) || !isRecord(value)) continue
     const { path: file, format, at, sync, ask, csv, stamp, stopped } = value
+    const lost = parseOfficeLosses(value.lost)
     if (typeof file !== 'string' || officeFileProblem(file) !== null) continue
     if (!(OFFICE_FORMATS as readonly unknown[]).includes(format) || !isTime(at)) continue
     if (typeof sync !== 'boolean' || typeof ask !== 'boolean') continue
@@ -186,6 +195,7 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
       ...(isRecord(csv) && { csv: { bom: csv.bom === true, crlf: csv.crlf === true } }),
       ...(isStamp(stamp) && { stamp: { mtime: stamp.mtime, size: stamp.size } }),
       ...(stopped === 'changed' && !sync && { stopped }),
+      ...(lost && { lost }),
     }
   }
   return { version: 1, synced, office }
@@ -234,12 +244,17 @@ export interface ProjectFilesDeps {
   ): Promise<void>
   /** The file at `relative` in the project at `project` as it is on disk; null when it is gone. */
   stamp(project: string, relative: string): Promise<FileStamp | null>
+  /** What of the file at `relative` opening it as an artifact leaves out; throws when unread. */
+  lost(project: string, relative: string): Promise<OfficeLoss[]>
   /** Whether `project` is a scratch folder, which has no project to save into. */
   scratch(project: string): boolean
   /** Which file an artifact keeps in sync changed. */
   changed(): void
-  /** Syncing an Office file stopped on its own, since the file changed outside Kettu. */
-  syncStopped?(id: string, file: string): void
+  /**
+   * Syncing an Office file stopped on its own, since the file changed outside Kettu or holds more
+   * than was read in.
+   */
+  syncStopped?(id: string, file: string, reason: 'changed' | 'incomplete'): void
   now?: () => number
 }
 
@@ -318,7 +333,8 @@ export class ArtifactProjectFiles {
 
   /**
    * Links an artifact just made from the Office file at `file` of its project to it. Saving back
-   * asks first; with `sync`, every later version is written to it.
+   * asks first; with `sync`, every later version is written to it. A file `lost` says was not all
+   * read in is never written.
    */
   async link(
     id: string,
@@ -326,6 +342,7 @@ export class ArtifactProjectFiles {
     sync: boolean,
     stamp: FileStamp | null,
     csv?: CsvShape,
+    lost: OfficeLoss[] = [],
   ): Promise<void> {
     const problem = officeFileProblem(file)
     if (problem) throw new HostError('invalid_params', `path ${problem}`)
@@ -336,8 +353,9 @@ export class ArtifactProjectFiles {
       path,
       format,
       at: (this.deps.now ?? Date.now)(),
-      sync,
+      sync: sync && lost.length === 0,
       ask: true,
+      lost,
       ...(format === 'csv' && csv && { csv }),
       ...(stamp && { stamp }),
     })
@@ -653,8 +671,14 @@ export class ArtifactProjectFiles {
           'warn',
           `Could not write ${id} v${version} to ${targetPath}: ${(error as Error).message}`,
         )
-        // Changed outside Kettu: syncing stops, so the next save asks instead of replacing it.
         const now = this.data.office?.[id]
+        if (now?.sync && now.lost?.length && this.generationOf(id) === gen) {
+          await this.setOffice(id, { ...now, sync: false })
+          this.officeCursor.delete(id)
+          this.deps.syncStopped?.(id, now.path, 'incomplete')
+          return
+        }
+        // Changed outside Kettu: syncing stops, so the next save asks instead of replacing it.
         if (
           error instanceof HostError &&
           error.code === 'conflict' &&
@@ -663,7 +687,7 @@ export class ArtifactProjectFiles {
         ) {
           await this.setOffice(id, { ...now, sync: false, stopped: 'changed' })
           this.officeCursor.delete(id)
-          this.deps.syncStopped?.(id, now.path)
+          this.deps.syncStopped?.(id, now.path, 'changed')
         }
       }
     })
@@ -865,6 +889,8 @@ export class ArtifactProjectFiles {
       )
     }
     const project = found.artifact.project
+    await this.refuseIncomplete(id, link, project)
+    if (shouldWrite && !shouldWrite()) return false
     const expectedStamp = !replace ? link.stamp : undefined
     if (expectedStamp) {
       const now = await this.deps.stamp(project, link.path)
@@ -893,6 +919,23 @@ export class ArtifactProjectFiles {
       await this.setOffice(id, next)
     }
     return true
+  }
+
+  /**
+   * Stops a write over a file that was not all read in, whatever asked for it. A link made before
+   * that was counted has the file on disk counted now.
+   */
+  private async refuseIncomplete(id: string, link: OfficeLink, project: string): Promise<void> {
+    let lost = link.lost
+    if (!lost) {
+      // A file that is gone has nothing left to lose.
+      if ((await this.deps.stamp(project, link.path)) === null) return
+      lost = await this.deps.lost(project, link.path)
+      const latest = this.data.office?.[id]
+      if (latest?.path === link.path) await this.setOffice(id, { ...latest, lost })
+    }
+    if (lost.length === 0) return
+    throw new HostError('invalid_params', t('artifacts.officeIncomplete', { path: link.path }))
   }
 
   private async setOffice(id: string, link: OfficeLink): Promise<void> {
@@ -940,5 +983,6 @@ function officeFileOf(link: OfficeLink): ArtifactOfficeFile {
     sync: link.sync,
     ask: link.ask,
     ...(link.stopped && { stopped: link.stopped }),
+    ...(link.lost?.length && { lost: link.lost }),
   }
 }

@@ -515,7 +515,7 @@ function DrivenBook({
           return
         case 'input':
           if (stateRef.current.mode !== 'edit') return
-          grid.input(ask.text)
+          grid.input(ask.text, ask.cell)
           layout()
           return
         case 'format':

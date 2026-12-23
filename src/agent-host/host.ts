@@ -23,7 +23,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
-import { officeSummary } from './artifacts/office-summary'
+import { officeFileLost, officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import type nodeNet from 'node:net'
 import os from 'node:os'
@@ -2255,6 +2255,8 @@ export class AgentHost {
       inspect: (target, keep) => inspectLocalPath(target, options.appVersion, keep),
       kettuOn: (agentId) => !this.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
+      progress: (id, done, total) =>
+        this.hub.broadcast({ type: 'market.skillProgress', id, done, total }),
     })
     this.skillUsage = new SkillUsageStore(skillUsageFile(options.userDataPath, log))
     this.skillTerminal = new SkillTerminalService({
@@ -2342,8 +2344,12 @@ export class AgentHost {
         this.hub.broadcast({ type: 'artifacts.changed' })
         this.options.send({ type: 'host:artifacts-changed' })
       },
-      syncStopped: (id, file) =>
-        this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file }),
+      lost: (project, relative) =>
+        this.filesCall(project, async (root) =>
+          officeFileLost(relative, await this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
+        ),
+      syncStopped: (id, file, reason) =>
+        this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
     })
     this.artifactWriters = new ArtifactWriters({
       store: this.artifacts,
@@ -5265,6 +5271,11 @@ export class AgentHost {
     host.routines.start()
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
+    // Read before the first script or program of a plugin starts, so that what it names stays off.
+    await host.pluginRecalls.read()
+    await host.plugins.holdRecalled().catch((error: unknown) => {
+      writeLog('error', 'plugins', `Could not hold back plugins: ${(error as Error).message}`)
+    })
     host.plugins.start()
     host.applyRecalls()
     host.pluginRecalls.start()
@@ -9574,6 +9585,7 @@ export class AgentHost {
       sync,
       stamp,
       officeFormatOf(file) === 'csv' ? csvShapeOf(bytes) : undefined,
+      read.lost,
     )
     return { id }
   }
@@ -9585,7 +9597,8 @@ export class AgentHost {
     )
     try {
       return await officeSummary(file, bytes)
-    } catch {
+    } catch (error) {
+      if (error instanceof HostError) throw error
       throw invalidParams(t('artifacts.officeUnreadable', { path: file }))
     }
   }
@@ -10786,8 +10799,14 @@ export class AgentHost {
       'agents.checkUpdates': () => agents.checkUpdates(),
       'agents.skipUpdate': ({ agentId }) => agents.skipUpdate(agentId),
       'agents.unskipUpdate': ({ agentId }) => agents.unskipUpdate(agentId),
-      'agents.update': ({ agentId }) => agents.update(agentId),
-      'agents.updateCli': ({ agentId }) => agents.updateCli(agentId),
+      'agents.update': async ({ agentId }) => {
+        await agents.update(agentId)
+        void agents.refreshStaleConfigOptions()
+      },
+      'agents.updateCli': async ({ agentId }) => {
+        await agents.updateCli(agentId)
+        void agents.refreshStaleConfigOptions()
+      },
       'agents.setApiKey': ({ agentId, ...input }) => agents.setApiKey(agentId, input),
       'agents.clearApiKey': ({ agentId }) => agents.clearApiKey(agentId),
       'agents.install': ({ agentId, method }) => agents.install(agentId, method),
@@ -10817,6 +10836,11 @@ export class AgentHost {
           return
         }
         await agents.readFirstOptions(agentId)
+      },
+      'agents.refreshOptions': async ({ agentId }) => {
+        const result = await agents.refreshOptions(agentId)
+        if (result === 'read') await sessions.refreshAgentModels(agentId)
+        return result
       },
       'agents.refreshLimits': ({ agentId, force }) => agents.refreshLimits(agentId, { force }),
       'agents.spendReset': ({ agentId, creditId, requestId }) =>
@@ -10932,6 +10956,7 @@ export class AgentHost {
       'market.skillRepository': ({ id, refresh }) =>
         this.marketSkills.repository(id, refresh === true),
       'market.addSkill': ({ source }) => this.marketSkills.add(source, this.saveSkill),
+      'market.cancelAddSkill': ({ id }) => this.marketSkills.cancelAdd(id),
       'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
       'market.reloadSkill': ({ id }) => this.marketSkills.reloadSkill(id, this.saveSkill),
       'market.localSkillSources': ({ ids }) => this.marketSkills.localSources(ids),
@@ -11483,7 +11508,7 @@ export class AgentHost {
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
       'sessions.show': ({ sessionIds, focused, opened }, { portId, device }) => {
-        this.reminders.shown(sessionIds, device?.id ?? null)
+        this.reminders.shown(opened ?? sessionIds, device?.id ?? null)
         return sessions.show(sessionIds, portId, focused, opened)
       },
       'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
@@ -12920,6 +12945,7 @@ export class AgentHost {
       'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),
       'artifacts.canvasOps': ({ id, ops, client, clientSeq }) =>
         artifacts.canvases.apply(id, ops, client, clientSeq),
+      'artifacts.canvasSave': ({ id }) => artifacts.canvases.save(id),
       'artifacts.canvasConvert': ({ id }) => artifacts.canvases.convert(id),
       'artifacts.runtime': ({ artifactId, message, stream }, { portId, device }) => {
         // A window's frames reach the runtime through main; only a device's remote host relays.

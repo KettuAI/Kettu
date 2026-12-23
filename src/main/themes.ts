@@ -67,6 +67,7 @@ import {
   checkComponent,
   COMPONENTS_DIR,
   THEME_COMPONENT_MAX_BYTES,
+  type ThemeComponentNote,
   type ThemeComponentProblem,
   type ThemeComponentSource,
 } from '@shared/theme-components/files'
@@ -149,6 +150,7 @@ export type ThemeReadResult =
       assets: string[]
       components: ComponentId[]
       componentProblems: ThemeComponentProblem[]
+      componentNotes: ThemeComponentNote[]
       payload: ThemePayload
     }
   | { ok: false; error: ThemeFileError | { code: 'unreadable' } }
@@ -423,6 +425,7 @@ function readOf(pkg: CheckedThemePackage): Exclude<ThemeReadResult, { ok: false 
     assets: [...pkg.assets.keys()].sort(),
     components: pkg.components.map((component) => component.id),
     componentProblems: pkg.componentProblems,
+    componentNotes: pkg.componentNotes,
     payload: { kind: 'package', files: pkg.files },
   }
 }
@@ -451,6 +454,7 @@ function checkThemeJsonBytes(
     assets: [],
     components: [],
     componentProblems: [],
+    componentNotes: [],
     payload: { kind: 'file', text },
   }
 }
@@ -990,6 +994,7 @@ function toInstalled(id: string, result: Exclude<ThemeReadResult, { ok: false }>
     ...(result.assets.length > 0 ? { assets: result.assets } : {}),
     ...(result.components.length > 0 ? { components: result.components } : {}),
     ...(result.componentProblems.length > 0 ? { componentProblems: result.componentProblems } : {}),
+    ...(result.componentNotes.length > 0 ? { componentNotes: result.componentNotes } : {}),
   }
 }
 

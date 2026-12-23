@@ -131,7 +131,7 @@ import {
 import { languageName } from './publish-language'
 import { PublishPanel } from './publish-panel'
 import { FlowError, PickCard, ProblemList } from './publish-parts'
-import { checkRows, failedCount } from './publish-review-model'
+import { checkRows, failedCount, problemLine } from './publish-review-model'
 import { useKindName } from './publish-sources'
 import { usePublishedIcon, usePublishedStore } from './published-hooks'
 import { publishedItem } from './published-keys'
@@ -163,7 +163,7 @@ function ThemeCheckGrid({ theme }: { theme: PublishThemeCheckSummary }) {
       ? t('redesign.publish.themeCheck.contrastOk')
       : t('redesign.publish.themeCheck.contrastWarn', { count: theme.contrastIssues }),
   ]
-  const cells = [
+  const cells: { title: string; text: ReactNode; wide?: boolean }[] = [
     {
       title: t('redesign.publish.themeCheck.manifestTitle'),
       text: theme.hasCss
@@ -185,11 +185,20 @@ function ThemeCheckGrid({ theme }: { theme: PublishThemeCheckSummary }) {
       title: t('redesign.publish.themeCheck.channelTitle'),
       text: t('redesign.publish.themeCheck.channelDirect'),
     },
+    ...(theme.hints
+      ? [
+          {
+            title: t('redesign.publish.themeCheck.hintsTitle'),
+            text: theme.hints.map((hint, at) => <span key={at}>{problemLine(hint)}</span>),
+            wide: true,
+          },
+        ]
+      : []),
   ]
   return (
     <div className="pf-cells">
       {cells.map((cell) => (
-        <div key={cell.title}>
+        <div key={cell.title} data-wide={cell.wide || undefined}>
           <b>{cell.title}</b>
           <small>{cell.text}</small>
         </div>
@@ -342,8 +351,11 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const id = flow.id
   const draft = flow.draftId ? (published?.drafts.find((d) => d.id === flow.draftId) ?? null) : null
   // What the publisher left on this page before, kept on the host with the folder's draft.
-  const stored: PublishDraftEdits | null =
-    published?.drafts.find((d) => d.path === flow.folder)?.edits ?? null
+  const folderDraft = published?.drafts.find((d) => d.path === flow.folder) ?? null
+  const stored: PublishDraftEdits | null = folderDraft?.edits ?? null
+  // What the Marketplace found in the folder, until a version of it passes.
+  const refusedDraft = draft ?? folderDraft
+  const refusedProblems = refusedDraft?.problems ?? []
 
   const [plan, setPlan] = useState<PublishPlan | null>(flow.plan)
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -1081,14 +1093,13 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
 
   const fixWithAgent = () => {
     const now = getPublishFlow(id) ?? latest.current
-    const list = problems
-      .map((item) => `- ${item.path ? `${item.path}: ` : ''}${item.text ?? item.message}`)
-      .join('\n')
-    const reason = refusal ? `\n- ${refusal.reason}` : ''
+    const lines = [...problems, ...refusedProblems].map(problemLine)
+    if (refusal && refusedProblems.length === 0) lines.push(refusal.reason)
+    const list = [...new Set(lines)].map((line) => `- ${line}`).join('\n')
     const source = publishFlowSourceLabel(now, t('marketplace:publishFlow.review.crumb'))
     const prompt = t('marketplace:redesign.publish.fixWithAgentPrompt', {
       source,
-      problems: `${list}${reason}` || checkError || '',
+      problems: list || checkError || '',
     })
     askAgent(prompt, publishFlowFixProjectPath(now))
   }
@@ -1991,6 +2002,29 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                 {t('marketplace:publishFlow.review.checkAgain')}
               </Button>
             </>
+          }
+        />
+      )}
+
+      {refusedDraft && refusedProblems.length > 0 && !(failure?.problems.length && !panel) && (
+        <FlowError
+          icon={<Icon icon={Alert02Icon} size={18} />}
+          title={t('marketplace:publishFlow.review.refusedTitle', {
+            count: refusedProblems.length,
+          })}
+          message={t('marketplace:publishFlow.review.refusedText')}
+          problems={refusedProblems}
+          action={
+            problems.length === 0 && (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Icon icon={Message01Icon} size={14} />}
+                onClick={fixWithAgent}
+              >
+                {t('marketplace:publishFlow.review.fixWithAgent')}
+              </Button>
+            )
           }
         />
       )}

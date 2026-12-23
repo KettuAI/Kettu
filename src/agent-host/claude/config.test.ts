@@ -86,6 +86,77 @@ describe('the model choices of a Claude Code session', () => {
     expect(listed.find((c) => c.value === 'opus')?.shownAs).toBeUndefined()
   })
 
+  const sonnet: ModelInfo = {
+    value: 'sonnet',
+    resolvedModel: 'gw/claude-sonnet-5-6',
+    displayName: 'Claude Sonnet 5.6 · gw (Sonnet)',
+    description: '',
+  }
+  const longSonnet: ModelInfo = {
+    value: 'gw/claude-sonnet-5-6[1m]',
+    resolvedModel: 'gw/claude-sonnet-5-6',
+    displayName: 'Claude Sonnet 5.6 · gw',
+    description: '',
+  }
+  const rowsOf = (models: readonly ModelInfo[], model = 'default') =>
+    modelChoices(models, model).filter((c) => !c.shownAs)
+
+  it('lists a model once when only the [1m] suffix differs, with the longer context (#10149)', () => {
+    const models: ModelInfo[] = [
+      { ...sonnet, value: 'default', displayName: 'Default (recommended)' },
+      longSonnet,
+      sonnet,
+    ]
+    expect(rowsOf(models)).toMatchObject([
+      { value: 'gw/claude-sonnet-5-6[1m]', name: 'Claude Sonnet 5.6 · gw' },
+    ])
+    const listed = modelChoices(models, 'sonnet')
+    for (const value of ['default', 'sonnet']) {
+      expect(listed.find((c) => c.value === value)?.shownAs).toBe('gw/claude-sonnet-5-6[1m]')
+    }
+    // Saved values stay valid as they are, and one no longer listed finds the row.
+    const option = { type: 'select' as const, choices: listed }
+    expect(resolveModelChoiceValue(option, 'sonnet')).toBe('sonnet')
+    expect(resolveModelChoiceValue(option, 'gw/claude-sonnet-5-6')).toBe('gw/claude-sonnet-5-6[1m]')
+  })
+
+  it('keeps the family name as the row when it has the longer context', () => {
+    const opus = { ...sonnet, value: 'opus', resolvedModel: 'gw/deepseek[1m]' }
+    expect(
+      rowsOf([opus, { ...longSonnet, value: 'gw/deepseek', resolvedModel: 'gw/deepseek' }]),
+    ).toMatchObject([{ value: 'opus' }, { value: 'default' }])
+  })
+
+  it('keeps the same model of two providers apart', () => {
+    const other = { ...longSonnet, value: 'b/claude-sonnet-5-6', resolvedModel: undefined }
+    expect(rowsOf([longSonnet, other], other.value).map((c) => c.value)).toEqual([
+      longSonnet.value,
+      other.value,
+    ])
+  })
+
+  it('keeps both sizes of a model offered with both, each named', () => {
+    const names = (models: readonly ModelInfo[]) =>
+      rowsOf(models, models[0]!.value).map((c) => [c.value, c.name])
+    const opus = { value: 'opus', resolvedModel: 'claude-opus-4-7', displayName: 'Opus 4.7' }
+    const long = {
+      value: 'opus[1m]',
+      resolvedModel: 'claude-opus-4-7[1m]',
+      displayName: 'Opus 4.7 (1M context)',
+    }
+    const id = { value: 'claude-opus-4-7[1m]', displayName: 'Opus 4.7' }
+    const listed = [opus, long, id].map((model) => ({ ...model, description: '' }))
+    expect(names(listed)).toEqual([
+      ['opus', 'Opus 4.7 (200K context)'],
+      ['opus[1m]', 'Opus 4.7 (1M context)'],
+    ])
+    const plain = { ...longSonnet, value: 'gw/claude-sonnet-5-6' }
+    expect(names([plain, longSonnet, sonnet])).toEqual([
+      [longSonnet.value, 'Claude Sonnet 5.6 · gw (1M context)'],
+      ['sonnet', 'Claude Sonnet 5.6 · gw (Sonnet) (200K context)'],
+    ])
+  })
+
   it('attaches modelId to unlisted custom models so slash-delimited names stay intact', () => {
     const listed = modelChoices(MODELS, 'group/pro')
     expect(listed.find((c) => c.value === 'group/pro')).toEqual({

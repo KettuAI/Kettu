@@ -290,3 +290,61 @@ export function resolveModelDisambiguators(
 
   return result
 }
+
+/**
+ * Where each model comes from, for a source column that every row fills:
+ * - the upstream its id names (`<upstream>/<model>`), when its source offers several upstreams,
+ *   as `<source> · <upstream>` when another source has an upstream or a name like it;
+ * - otherwise the source's own name.
+ * Rows that would still read the same get the words of `resolveModelDisambiguators`.
+ */
+export function resolveModelSources(
+  items: readonly ModelDisambiguationItem[],
+): Map<string, string> {
+  const upstreams = new Map<string, Set<string>>()
+  const claims = new Map<string, Set<string>>()
+  const claim = (name: string, sourceId: string): void => {
+    if (name) claims.set(name, (claims.get(name) ?? new Set()).add(sourceId))
+  }
+  // An agent's own ids may start with the source itself, as in `openrouter/anthropic/<model>`.
+  const upstreamOf = ({ modelId, sourceName }: ModelDisambiguationItem): string | null => {
+    const own = `${sourceName.trim()}/`
+    const bare = modelId.trim()
+    return modelIdNamespace(
+      own !== '/' && bare.toLowerCase().startsWith(own.toLowerCase())
+        ? bare.slice(own.length)
+        : bare,
+    )
+  }
+  for (const item of items) {
+    claim(item.sourceName.trim().toLowerCase(), item.sourceId)
+    const upstream = upstreamOf(item)?.toLowerCase()
+    if (!upstream) continue
+    claim(upstream, item.sourceId)
+    upstreams.set(item.sourceId, (upstreams.get(item.sourceId) ?? new Set()).add(upstream))
+  }
+
+  const sources = new Map<string, string>()
+  const readings = new Map<string, string[]>()
+  for (const item of items) {
+    const name = item.sourceName.trim()
+    const upstream = upstreamOf(item)
+    const several = (upstreams.get(item.sourceId)?.size ?? 0) > 1
+    const shared = (claims.get(upstream?.toLowerCase() ?? '')?.size ?? 0) > 1
+    const source =
+      !upstream || !several ? name : shared && name ? `${name} · ${upstream}` : upstream
+    if (source) sources.set(item.key, source)
+    const reading = `${item.displayName.trim()}\0${source}`.toLowerCase()
+    readings.set(reading, [...(readings.get(reading) ?? []), item.key])
+  }
+
+  const disambiguators = resolveModelDisambiguators(items)
+  for (const keys of readings.values()) {
+    if (keys.length < 2) continue
+    for (const key of keys) {
+      const words = disambiguators.get(key)
+      if (words) sources.set(key, words)
+    }
+  }
+  return sources
+}

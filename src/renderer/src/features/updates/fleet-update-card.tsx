@@ -23,6 +23,7 @@ import {
   type FleetNodeSnapshot,
   type FleetSummary,
 } from '@shared/fleet-updates'
+import { harnessOf } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import {
@@ -323,7 +324,7 @@ export function FleetUpdateCard() {
         setDialog({ kind: 'link-only', node: action.node })
         return
       case 'open-harness-settings':
-        openHostSettingsItem(action.hostId, 'harnesses', action.agentId)
+        openHostSettingsItem(action.hostId, 'harnesses', harnessOf(action.agentId))
         return
     }
   }
@@ -825,7 +826,9 @@ export function FleetUpdateCard() {
                       <SetButton
                         variant="secondary"
                         size="sm"
-                        onClick={() => openHostSettingsItem(item.hostId, 'harnesses', item.agentId)}
+                        onClick={() =>
+                          openHostSettingsItem(item.hostId, 'harnesses', harnessOf(item.agentId))
+                        }
                       >
                         {t('fleet.openSettings')}
                       </SetButton>

@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { rewriteMarkdownImages } from '@shared/artifact-document'
+import type { OfficeLoss } from '@shared/artifact-office-file'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { FilesService } from '../files'
 import type { Exec } from '../git/exec'
@@ -72,6 +73,7 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
     write: (root, relative, bytes, replace, expectedStamp) =>
       files.save(root, relative, bytes, replace, expectedStamp),
     stamp: (root, relative) => files.fileStamp(root, relative),
+    lost: async () => [],
     scratch: () => options.scratch ?? false,
     changed: () => changed.push(1),
     syncStopped: (id, file) => stopped.push(`${id} ${file}`),
@@ -195,6 +197,7 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: async () => {},
       stamp: async () => null,
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -268,6 +271,7 @@ describe('ArtifactProjectFiles', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -345,6 +349,7 @@ describe('ArtifactProjectFiles', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -449,6 +454,7 @@ describe('ArtifactProjectFiles', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -492,6 +498,7 @@ describe('ArtifactProjectFiles', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -542,6 +549,7 @@ describe('ArtifactProjectFiles', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -602,6 +610,7 @@ describe('ArtifactProjectFiles', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -660,6 +669,7 @@ describe('ArtifactProjectFiles', () => {
         await files.save(root, relative, bytes, replace, expectedStamp)
       },
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -737,6 +747,7 @@ describe('ArtifactProjectFiles', () => {
         await files.save(root, relative, bytes, replace, expectedStamp)
       },
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -795,6 +806,7 @@ describe('ArtifactProjectFiles', () => {
         await files.save(root, relative, bytes, replace, expectedStamp)
       },
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -939,6 +951,74 @@ describe('Office files', () => {
     expect((await store.office(ID))?.stopped).toBeUndefined()
   })
 
+  it('never writes over a file that was not all read in', async () => {
+    const { project, store, newVersion } = await setup({ type: 'sheet' })
+    const lost = [{ kind: 'rows' as const, count: 1 }]
+    for (const name of ['rows.xlsx', 'rows.csv']) {
+      const file = path.join(project, name)
+      await writeFile(file, 'original')
+      await store.link(ID, name, true, null, undefined, lost)
+      expect(await store.office(ID)).toMatchObject({ sync: false, lost })
+      await newVersion('ignored')
+      for (const ask of [{}, { sync: true }, { replace: true }]) {
+        await expect(store.saveBack({ id: ID, version: 2, ...ask })).rejects.toMatchObject({
+          code: 'invalid_params',
+        })
+      }
+      expect((await store.office(ID))?.sync).toBe(false)
+      expect(await readFile(file, 'utf8')).toBe('original')
+    }
+  })
+
+  it('counts the file of a link made before losses were, before writing it', async () => {
+    const { base, project, files } = await setup({ type: 'sheet' })
+    const link = { format: 'xlsx', at: 1, sync: true, ask: false }
+    await mkdir(path.join(base, 'state'), { recursive: true })
+    const state = path.join(base, 'state', 'artifact-project-files.json')
+    let lost: OfficeLoss[] = [{ kind: 'pictures', count: 2 }]
+    const reasons: string[] = []
+    const opened = async () => {
+      await writeFile(
+        state,
+        JSON.stringify({ version: 1, synced: {}, office: { [ID]: { path: 'a.xlsx', ...link } } }),
+      )
+      await writeFile(path.join(project, 'a.xlsx'), 'original')
+      return new ArtifactProjectFiles({
+        userDataPath: base,
+        log: () => {},
+        read: async (_id, version) =>
+          ({
+            artifact: { id: ID, project, title: 'A', head: 2 },
+            version: { version: version ?? 2 },
+            files: [],
+            type: { name: 'sheet', format: 1 },
+          }) as unknown as FoundVersion,
+        markdown: async () => [],
+        office: async () => Buffer.from('written'),
+        write: (root, relative, bytes, replace, stamp) =>
+          files.save(root, relative, bytes, replace, stamp),
+        stamp: (root, relative) => files.fileStamp(root, relative),
+        lost: async () => lost,
+        scratch: () => false,
+        changed: () => {},
+        syncStopped: (_id, _file, reason) => reasons.push(reason),
+      })
+    }
+    const incomplete = await opened()
+    await incomplete.versioned(ID, 2)
+    expect(await readFile(path.join(project, 'a.xlsx'), 'utf8')).toBe('original')
+    expect(await incomplete.office(ID)).toMatchObject({ sync: false, lost })
+    expect(reasons).toEqual(['incomplete'])
+    await incomplete.flush()
+
+    lost = []
+    const whole = await opened()
+    await whole.versioned(ID, 2)
+    expect(await readFile(path.join(project, 'a.xlsx'), 'utf8')).toBe('written')
+    expect((await whole.office(ID))?.sync).toBe(true)
+    await whole.flush()
+  })
+
   it('writes a link kept before stamps without asking', async () => {
     const { project, store } = await setup({ type: 'sheet' })
     await writeFile(path.join(project, 'budget.xlsx'), 'original')
@@ -1048,6 +1128,7 @@ describe('Office files', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -1099,6 +1180,7 @@ describe('Office files', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
       syncStopped: (id, target) => stopped.push(`${id} ${target}`),
@@ -1153,6 +1235,7 @@ describe('Office files', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -1242,6 +1325,7 @@ describe('Office files', () => {
         await files.save(root, relative, bytes, replace, expectedStamp)
       },
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ChangedFile, CommitDetails, FileDiff, StashEntry } from '@shared/git'
+import type { BranchList, ChangedFile, CommitDetails, FileDiff, StashEntry } from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
@@ -297,6 +297,41 @@ export function useStashes(projectPath: string, enabled: boolean): StashListStat
 
   if (!enabled || current.key !== key) return { data: null, error: null, refresh }
   return { data: current.data, error: current.error, refresh }
+}
+
+/** The key of the repository `projectPath` has right now, outside of rendering. */
+export function currentRepoKey(projectPath: string): string {
+  const root = useGitStore.getState().status[projectPath]?.repo?.root ?? null
+  return changesRepoKey(projectPath, root)
+}
+
+export interface BranchesState extends Loaded<BranchList> {
+  /** The repository the branches belong to, as `currentRepoKey` names it. */
+  key: string
+}
+
+/**
+ * Reads the repository's branches each time `open` turns true. The last list stays while the same
+ * repository is read again; another repository's is never returned, nor is a late answer kept.
+ */
+export function useBranches(projectPath: string, open: boolean): BranchesState {
+  const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
+  const key = changesRepoKey(projectPath, repoRoot)
+  const [state, setState] = useState<BranchesState>({ data: null, error: null, key })
+
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    host('git.branches', { projectPath }).then(
+      (data) => live && setState({ data, error: null, key }),
+      (error: unknown) => live && setState({ data: null, error: errorMessage(error), key }),
+    )
+    return () => {
+      live = false
+    }
+  }, [open, projectPath, key])
+
+  return useMemo(() => (state.key === key ? state : { data: null, error: null, key }), [state, key])
 }
 
 const NO_DELETED: ReadonlySet<string> = new Set()

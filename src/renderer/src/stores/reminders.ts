@@ -22,8 +22,8 @@ export const useRemindersStore = create<RemindersStore>()(() => ({ byId: {}, ope
 
 /** Which host each reminder is of. */
 const hosts = new Map<string, string | null>()
-/** The read each host is in, with the events that came meanwhile. */
-const loads = new Map<string | null, Changed[]>()
+/** The read each host is in, with the events that came and the sessions opened meanwhile. */
+const loads = new Map<string | null, { events: Changed[]; opened: Set<string> }>()
 
 function put(byId: Record<string, SessionReminder>): void {
   const openBySession: Record<string, SessionReminder> = {}
@@ -53,26 +53,33 @@ function apply(
 
 /** Reads a host's reminders. One from before it had any answers with an error, and has none. */
 export async function loadReminders(hostId: string | null): Promise<void> {
-  const events: Changed[] = []
-  loads.set(hostId, events)
+  const load = {
+    events: [] as Changed[],
+    opened: loads.get(hostId)?.opened ?? new Set<string>(),
+  }
+  loads.set(hostId, load)
   try {
     const { reminders } = await hostAt(hostId, 'reminders.list', {})
-    if (loads.get(hostId) !== events) return
+    if (loads.get(hostId) !== load) return
     let byId = without(hostId)
     for (const reminder of reminders) {
       byId = apply(byId, { type: 'reminder.changed', reminder }, hostId)
     }
-    for (const event of events) byId = apply(byId, event, hostId)
+    for (const event of load.events) byId = apply(byId, event, hostId)
     put(byId)
+    load.opened.forEach(handleDue)
   } catch {
     // The host is older, or went away again; its next connection reads them.
   } finally {
-    if (loads.get(hostId) === events) loads.delete(hostId)
+    if (loads.get(hostId) === load) loads.delete(hostId)
   }
 }
 
 export function receiveReminder(event: Changed, hostId: string | null): void {
-  loads.get(hostId)?.push(event)
+  const load = loads.get(hostId)
+  load?.events.push(event)
+  // Open already when its time came, which handles nothing.
+  if (event.reminder?.status === 'due') load?.opened.delete(event.reminder.sessionId)
   const { byId } = useRemindersStore.getState()
   const next = apply(byId, event, hostId)
   if (next !== byId) put(next)
@@ -107,6 +114,23 @@ export const completeReminder = async (
   how: SessionReminderHow,
 ): Promise<SessionReminder> =>
   took((await host('reminders.complete', { sessionId, id, how })).reminder)
+
+/**
+ * The user went to these sessions, from wherever: a due reminder of one is handled, as its Open
+ * does. One the host cannot be told of stays due there.
+ */
+export function remindedSessionsOpened(sessionIds: readonly string[]): void {
+  for (const id of sessionIds) {
+    const load = loads.get(sessionHost(id))
+    if (load) load.opened.add(id)
+    else handleDue(id)
+  }
+}
+
+function handleDue(sessionId: string): void {
+  const reminder = useRemindersStore.getState().openBySession[sessionId]
+  if (reminder?.status === 'due') void completeReminder(reminder, 'opened').catch(() => {})
+}
 
 export const undoReminder = async (
   sessionId: string,

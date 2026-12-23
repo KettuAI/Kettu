@@ -905,6 +905,12 @@ export interface AgentTask {
  */
 export type VersionMoveReason = 'registry' | 'manifest' | 'broken' | 'bundled'
 
+/**
+ * What came of reading an agent's options by hand: they were read, they are read once its running
+ * sessions are done, or the agent gives none without a session of the user's.
+ */
+export type OptionsRefresh = 'read' | 'later' | 'unread'
+
 /** The user's own program a start runs, such as Claude Code's or Codex's CLI. */
 export interface AgentCli {
   command: string // looked up on PATH, such as claude
@@ -2466,6 +2472,8 @@ export interface HostContract extends PluginContract {
   // Reads the options of an agent none are cached for, starting it if need be, before New session
   // has a folder; rejects with the reason.
   'agents.readFirstOptions': { params: { agentId: AgentId }; result: void }
+  // Reads an agent's options now, however fresh the kept ones are; rejects with the reason.
+  'agents.refreshOptions': { params: { agentId: AgentId }; result: OptionsRefresh }
   'agents.refreshLimits': { params: { agentId: AgentId; force?: boolean }; result: void }
   /** Spends one reset credit, which cannot be undone; `requestId` makes a retry spend no second. */
   'agents.spendReset': {
@@ -2628,6 +2636,8 @@ export interface HostContract extends PluginContract {
   }
   // Copies a skill's files onto the host; the caller then adds the entry to settings.marketplace.skills.
   'market.addSkill': { params: { source: SkillSource }; result: MarketSkill }
+  // Stops the download a catalog skill's market.addSkill waits on, which then fails as cancelled.
+  'market.cancelAddSkill': { params: { id: string }; result: void }
   // 读取已安装、内置或本地技能的 SKILL.md 正文与文件树（限大小并防路径穿越）。
   'market.skillFiles': {
     params: { id: string; kind?: 'installed' | 'builtin' | 'local'; path?: string }
@@ -4652,7 +4662,8 @@ export interface HostContract extends PluginContract {
   }
   // A version written over the `officeFile` it was opened from, in that file's format; `sync` and
   // `ask` change how later saves go where given. The answer is the path written. A file changed
-  // outside Kettu since it was opened or last written is `conflict` unless `replace`.
+  // outside Kettu since it was opened or last written is `conflict` unless `replace`; one that was
+  // not all read in, which the `officeFile`'s `lost` says, is refused either way.
   'artifacts.saveBack': {
     params: { id: string; version: number; sync?: boolean; ask?: boolean; replace?: boolean }
     result: { path: string }
@@ -4737,6 +4748,9 @@ export interface HostContract extends PluginContract {
     params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
     result: { seq: number }
   }
+  // Saves the user's operations on a canvas as a version now, as Retry does after a save failed;
+  // `saved` is false while some still are not in a version.
+  'artifacts.canvasSave': { params: { id: string }; result: { saved: boolean } }
   // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
   // `from` is the version converted, null when it already was a canvas document.
   'artifacts.canvasConvert': {
@@ -5362,6 +5376,7 @@ export const HOST_METHODS = [
   'agents.cancelTask',
   'agents.readOptions',
   'agents.readFirstOptions',
+  'agents.refreshOptions',
   'agents.refreshLimits',
   'agents.spendReset',
   'agents.details',
@@ -5422,6 +5437,7 @@ export const HOST_METHODS = [
   'market.skills',
   'market.skillRepository',
   'market.addSkill',
+  'market.cancelAddSkill',
   'market.skillFiles',
   'market.reloadSkill',
   'market.localSkillSources',
@@ -5916,6 +5932,7 @@ export const HOST_METHODS = [
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
+  'artifacts.canvasSave',
   'artifacts.canvasConvert',
   'artifacts.runtime',
   'artifacts.consent',
@@ -6115,6 +6132,8 @@ export type HostEvent =
   | { type: 'usage.externalQuotasChanged' } // external quota sources or cached cards changed
   | { type: 'market.discoveryChanged' }
   | { type: 'market.skillTerminalChanged' }
+  // How many files of a catalog skill the host has read, a few times a second while it reads them.
+  | { type: 'market.skillProgress'; id: string; done: number; total: number }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again
@@ -6143,8 +6162,14 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
-  // Syncing an Office file stopped on its own: the file changed outside Kettu
-  | { type: 'artifacts.syncStopped'; id: string; path: string }
+  // Syncing an Office file stopped on its own: the file changed outside Kettu, or holds more than
+  // was read in; older hosts send no reason and mean the first.
+  | {
+      type: 'artifacts.syncStopped'
+      id: string
+      path: string
+      reason?: 'changed' | 'incomplete'
+    }
   // To every port: where agents write the artifact now, null once none does. Hearing it does not
   // count as showing the artifact.
   | { type: 'artifacts.writing'; id: string; writing: ArtifactWritingPlace | null }

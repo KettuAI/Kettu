@@ -98,7 +98,7 @@ import {
   pullRequestLookups,
   type PullRequestListing,
 } from './pull-request-target'
-import type { GlabFailureReason } from './gitlab'
+import { isProjectOf, type GlabFailureReason } from './gitlab'
 import type { GithubRepo } from './parse'
 import {
   MERGE_RECHECK_MS,
@@ -2340,7 +2340,9 @@ export function createGitService(
     const remote = state.status?.remote
     const own = remote?.github ?? null
     const same =
-      pr.provider === 'gitlab' ? !!remote?.gitlab : own !== null && sameGithubRepository(own, pr)
+      pr.provider === 'gitlab'
+        ? !!remote?.gitlab && isProjectOf(remote.gitlab, pr)
+        : own !== null && sameGithubRepository(own, pr)
     if (!remote || !same || state.operation || state.fetching) return
     await exec('git', ['fetch', '--no-tags', remote.name, `refs/heads/${pr.base}`], {
       cwd: state.projectPath,

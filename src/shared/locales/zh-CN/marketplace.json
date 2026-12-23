@@ -1283,6 +1283,9 @@
     }
   },
   "skill": {
+    "blocked": "这个技能装不了：{{reason}}。",
+    "updateBlocked": "这个技能的最新版装不了，会继续用现在这一版：{{reason}}。",
+    "filesRead": "已下载 {{done}} / {{total}} 个文件",
     "installNote": "由 Kettu 保存在这台电脑上，在会话开始时交给这些智能体。",
     "source": {
       "catalog": "技能目录",
@@ -3157,6 +3160,7 @@
         "optionsTitle": "可配置选项（options）",
         "optionsCount": "{{count}} 项声明式选项 · 桌面与移动端已校验",
         "optionsNone": "未声明自定义选项",
+        "hintsTitle": "建议看一下",
         "channelTitle": "上架通道",
         "channelDirect": "纯样式内容 · 自动校验通过后立即公开上架"
       }
@@ -4589,6 +4593,8 @@
       "waits": "正在等待你确认。",
       "checkFailed": "无法检查 {{source}}",
       "refused": "版本 {{version}} 未通过审核",
+      "refusedTitle": "Kettu 市场发现 {{count}} 处要改",
+      "refusedText": "这份列表会留在这里，直到这个文件夹有版本通过检查。",
       "problemsTitle": "发布前有 {{count}} 项问题需要修复",
       "problemsText": "Kettu 检查后在{{where}}中发现了问题，尚未上传任何内容。",
       "publishFailed": "无法发布 {{name}}",
@@ -5026,6 +5032,7 @@
       "withLink": "有链接的人",
       "onlyYou": "只有你",
       "refused": "{{kind}} · {{version}} · {{date}}被退回",
+      "reasons": "原因：{{reason}}（另有 {{count}} 处）",
       "reason": "原因：{{reason}}",
       "reviewWait": "一般 1 天内审完",
       "withdraw": "撤回",

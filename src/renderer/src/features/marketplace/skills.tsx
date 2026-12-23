@@ -54,6 +54,7 @@ import { useHostAway } from '@renderer/stores/window-host'
 import {
   openBuiltinMcpGroup,
   reloadKeptSkill,
+  cancelSkillInstall,
   removeSkill,
   setBuiltinSkillOn,
   setSkillAgents,
@@ -67,7 +68,7 @@ import { ComputerRail } from './computer-rail'
 import { syncLocalSkills } from './local-skill-sync'
 import { LocalSkillSyncDialog } from './local-skill-sync-dialog'
 import { DiscoverEntryItem } from './discover-views'
-import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
+import { useAgentName, useBusy, useChoosableAgents, useKeptSkill, useSkillProgress } from './hooks'
 import { backLabelForTab, skillExamplePrompts, type NeedItem } from './item-page-model'
 import {
   InstalledStatePill,
@@ -127,7 +128,9 @@ export function SkillRow({
           label={t('get.verb.install')}
           state={busy ? 'busy' : kept ? 'on' : 'off'}
           onOpen={open}
-          onAdd={() => (taken ? open() : void getSkill(scope, catalogSkillGet(skill)))}
+          onAdd={() =>
+            taken || skill.blocked ? open() : void getSkill(scope, catalogSkillGet(skill))
+          }
         />
       }
     />
@@ -495,7 +498,7 @@ function ManagedSkillListing({
   tab: MarketplaceTab
   back: () => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const offline = useHostAway(scope.hostId) !== null
   const { hasMultipleComputers, allHosts, selectHost } = useMarketplaceScopeInfo()
@@ -509,6 +512,7 @@ function ManagedSkillListing({
   const showComputerRail = hasMultipleComputers && Boolean(entry)
   const multi = useMultiHostSkillStatus(id, entry?.name, showComputerRail)
   const busy = useBusy(busyKey('skill', id))
+  const progress = useSkillProgress(id)
   const backLabel = backLabelForTab(tab, t)
 
   // The host reads the rest of the folder now, so installing it from here has no more to wait for.
@@ -624,6 +628,16 @@ function ManagedSkillListing({
         description={description}
         actions={
           <>
+            {busy && progress && (
+              <>
+                <span className="mx-mono" role="status">
+                  {t('skill.filesRead', progress)}
+                </span>
+                <Button size="md" variant="ghost" onClick={() => cancelSkillInstall(scope, id)}>
+                  {t('common:actions.cancel')}
+                </Button>
+              </>
+            )}
             {kept && updateInfo?.hasUpdate && (
               <Button
                 size="md"
@@ -656,7 +670,7 @@ function ManagedSkillListing({
                   size="md"
                   variant="primary"
                   loading={busy}
-                  disabled={Boolean(sameName) || offline}
+                  disabled={Boolean(sameName) || offline || Boolean(entry.blocked)}
                   onClick={() => installSkillOnHost(scope.hostId)}
                 >
                   {busy ? t('install.installing') : t('get.verb.install')}
@@ -675,6 +689,15 @@ function ManagedSkillListing({
               name: sameName.name,
               from: catalogSkill(scope, sameName.id)?.publisher ?? sameName.origin,
             })}
+          </span>
+        </div>
+      )}
+
+      {entry?.blocked && (
+        <div className="mx-note" data-tone="warn" role="status">
+          <Icon icon={Alert02Icon} size={15} />
+          <span className="mx-note__text">
+            {t(kept ? 'skill.updateBlocked' : 'skill.blocked', { reason: entry.blocked })}
           </span>
         </div>
       )}
@@ -737,6 +760,7 @@ function ManagedSkillListing({
             conflicts={
               new Map(
                 allHosts.flatMap((host): [string | null, string][] => {
+                  if (entry?.blocked) return [[host.id, entry.blocked]]
                   const clash = multi.conflictNameForHost(host.id)
                   return clash ? [[host.id, t('multiHost.detail.nameTaken', { name: clash })]] : []
                 }),

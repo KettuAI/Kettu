@@ -74,8 +74,18 @@ function parseOrigins(value: unknown): Record<string, PublishOrigin> {
   return origins
 }
 
-/** A draft as read back, with its edits only when they still parse. */
-function withEdits(draft: PublishDraft): PublishDraft {
+function isProblem(value: unknown): value is MarketProblem {
+  const problem = value as Partial<MarketProblem> | null
+  return (
+    typeof problem?.message === 'string' &&
+    (problem.path === undefined || typeof problem.path === 'string') &&
+    (problem.text === undefined || typeof problem.text === 'string')
+  )
+}
+
+/** A draft as read back, with only the problems and edits that still parse. */
+function readBack(stored: PublishDraft): PublishDraft {
+  const draft = { ...stored, problems: stored.problems.filter(isProblem) }
   if (draft.edits === undefined) return draft
   const { edits, ...rest } = draft
   const parsed = parseDraftEdits(edits)
@@ -86,7 +96,7 @@ export function parsePublishDraftsFile(data: Record<string, unknown>): PublishDr
   if (!Array.isArray(data.drafts)) return '"drafts" must be a list'
   return {
     version: 1,
-    drafts: data.drafts.filter(isDraft).map(withEdits).slice(-MAX_DRAFTS),
+    drafts: data.drafts.filter(isDraft).map(readBack).slice(-MAX_DRAFTS),
     origins: parseOrigins(data.origins),
   }
 }
@@ -102,7 +112,10 @@ export interface PublishedVersion {
   path: string
 }
 
-/** A draft as the tools make one; the store gives it its id and time. */
+/**
+ * A draft as the tools make one; the store gives it its id and time. One without problems was not
+ * checked by the service, so what it found in the folder before still stands.
+ */
 export type NewDraft = Omit<PublishDraft, 'id' | 'createdAt' | 'problems'> & {
   problems?: MarketProblem[]
 }
@@ -142,17 +155,18 @@ export class PublishDrafts {
 
   /**
    * Keeps a draft, in place of an earlier one of the same folder, whose edits from the publish
-   * page it takes over.
+   * page it takes over, and whose problems when it brings none.
    */
   async put(draft: NewDraft): Promise<PublishDraft> {
     await this.ready
-    const edits = draft.edits ?? this.drafts.find((d) => d.path === draft.path)?.edits
+    const was = this.drafts.find((d) => d.path === draft.path)
+    const edits = draft.edits ?? was?.edits
     const kept: PublishDraft = {
       ...draft,
       ...(edits ? { edits } : {}),
       id: randomUUID(),
       createdAt: this.now(),
-      problems: draft.problems ?? [],
+      problems: draft.problems ?? was?.problems ?? [],
     }
     this.drafts = [...this.drafts.filter((d) => d.path !== draft.path), kept].slice(-MAX_DRAFTS)
     this.save()

@@ -8,7 +8,7 @@ import { resolveProviderRoute } from '@shared/agent-providers'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import { redactLogText } from '@shared/log/process-log'
 import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
-import { applyProviderModelUpsert } from '@shared/provider-mutation-queue'
+import { applyProviderModelToggle, applyProviderModelUpsert } from '@shared/provider-mutation-queue'
 import { withEditedPrice } from '@shared/provider-price'
 import { sanitizeModelProviderStructure } from '../../main/sync/provider'
 import { matchExistingProvider } from './backup'
@@ -1126,6 +1126,73 @@ describe('the cached provider list and the bundled one (#9872)', () => {
     expect(await library.refreshManifest()).toBe(true)
     expect(library.get(id)?.endpoints.chat).toBe('https://newest.example.com/v1')
     expect(changes).toBe(1)
+  })
+})
+
+describe('a model whose details the user edited (#10042)', () => {
+  it('outlasts a listing without it, a restart and another key when both list it', async () => {
+    const DAY = 24 * 60 * 60_000
+    let now = 100 * DAY
+    let upstream = ['kept', 'edited', 'ticked']
+    const dir = await makeTempDir()
+    const open = async () => {
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        now: () => now,
+        fetch: async () =>
+          new Response(
+            JSON.stringify({ data: upstream.map((id) => ({ id, context_window: 1000 })) }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      })
+      await library.load()
+      return library
+    }
+    const library = await open()
+    const { id } = await library.create({
+      name: 'Proxy',
+      endpoints: { chat: 'http://127.0.0.1:3425/v1' },
+    })
+    const refresh = (on: ProviderLibrary) => on.refreshModels({ providerIds: [id], force: true })
+    const model = (on: ProviderLibrary, modelId: string) =>
+      on.get(id)!.models.find((m) => m.id === modelId)
+    const save = (on: ProviderLibrary, models: readonly ProviderModel[]) =>
+      on.update(id, validateProviderUpdate({ providerId: id, patch: { models } }).patch)
+    await refresh(library)
+
+    const edited = { ...model(library, 'edited')!, name: 'Mine', contextWindow: 9 }
+    await save(
+      library,
+      applyProviderModelUpsert(library.get(id)!.models, { ...edited, userModified: true }),
+    )
+    for (const enabled of [false, true]) {
+      await save(library, applyProviderModelToggle(library.get(id)!.models, 'ticked', enabled))
+    }
+
+    upstream = ['kept']
+    await refresh(library)
+    now += 60 * DAY
+    const restarted = await open()
+    await refresh(restarted)
+    expect(model(restarted, 'edited')).toMatchObject({
+      name: 'Mine',
+      contextWindow: 9,
+      missingUpstream: true,
+    })
+    expect(model(restarted, 'ticked')).toBeUndefined()
+
+    upstream = ['edited', 'other']
+    await restarted.setKey(id, 'sk-other')
+    await refresh(restarted)
+    expect(restarted.get(id)!.models.map((m) => m.id)).toEqual(['edited', 'other'])
+    expect(model(restarted, 'edited')).toMatchObject({ name: 'Mine', contextWindow: 9 })
+    expect(model(restarted, 'edited')?.missingUpstream).toBeUndefined()
+
+    upstream = ['other']
+    await restarted.setKey(id, 'sk-third')
+    await refresh(restarted)
+    expect(restarted.get(id)!.models.map((m) => m.id)).toEqual(['other'])
   })
 })
 

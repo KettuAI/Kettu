@@ -2,6 +2,7 @@
 // what its entry in the registry keeps of it. A native plugin is named by its id, with a range of
 // versions, or by the SHA-256 of its program among the fingerprints.
 
+import { readFile } from 'node:fs/promises'
 import type { MarketCall, MarketCallAnswer, MarketRecalls } from '@shared/market-publish'
 import {
   recallText,
@@ -18,10 +19,38 @@ import {
   type HeldRecall,
   type RecallSubject,
 } from '../../agent-host/plugins/recall-match'
-import { emptyRecallsFile, PluginRecalls } from '../../agent-host/plugins/recalls'
+import {
+  emptyRecallsFile,
+  parseRecallsFile,
+  PluginRecalls,
+  recallsPath,
+} from '../../agent-host/plugins/recalls'
 import type { LogFn } from '../../agent-host/storage'
 import { locale, t } from '../i18n'
 import { NativePluginError } from './manifest'
+
+/**
+ * How long one attempt to stop a component may take. Its program is asked to quit and killed a
+ * second later; the rest is for the clean-up after it, as long as the agent host waits for a
+ * plugin's program to be gone.
+ */
+export const STOP_WAIT_MS = 5_000
+
+/** Runs an attempt to stop a component, and fails once it takes longer than `STOP_WAIT_MS`. */
+export async function stopInTime(stop: () => Promise<void> | void): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`it did not stop within ${STOP_WAIT_MS / 1_000} seconds`)),
+      STOP_WAIT_MS,
+    )
+  })
+  try {
+    await Promise.race([stop(), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 /** What a component's registry entry keeps of recalls. */
 export interface NativeRecallFields {
@@ -229,6 +258,26 @@ function refusal(recall: PluginRecallNotice): NativePluginError {
     'untrusted',
     t('nativePlugins.recalled', { reason: recallText(recall.reason, locale()) }),
   )
+}
+
+/**
+ * The list the agent host kept on disk, for the start of this process. Only read: that host moves a
+ * broken file aside. Null without a list that reads, when what each entry keeps decides.
+ */
+export async function keptRecalls(
+  userDataPath: string,
+  log: LogFn,
+): Promise<PluginRecallList | null> {
+  try {
+    const data = JSON.parse(await readFile(recallsPath(userDataPath), 'utf8')) as unknown
+    const { version } = data as { version?: unknown }
+    return version === 1 ? parseRecallsFile(data as Record<string, unknown>).list : null
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      log('warn', `Could not read the kept recalls: ${(error as Error).message}`)
+    }
+    return null
+  }
 }
 
 /**

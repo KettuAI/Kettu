@@ -8,7 +8,12 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Add01Icon, Delete02Icon, DragDropVerticalIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  Delete02Icon,
+  DragDropVerticalIcon,
+  RefreshIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   MAX_PINNED_MODELS,
@@ -38,16 +43,21 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
 import {
+  keptAs,
   modelLists,
   resolveProviderModelName,
+  shownValues,
   splitQualifier,
 } from '@renderer/features/session/composer/model-list'
 import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
+import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostHas, useMaxPinnedModels } from '@renderer/lib/host-features'
+import { useNow } from '@renderer/lib/use-now'
 import {
   optionsFailed,
   optionsLoaded,
@@ -94,6 +104,30 @@ const EMPTY_SAVED_MODELS: readonly string[] = []
 
 const DEFERRED_MODEL_ROW_CLASS =
   'k-row shrink-0 [contain-intrinsic-size:auto_48px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]'
+
+const JUST_NOW_MS = 60_000
+
+/** Reads the agent's own models again, and says when they were read. */
+function ReadModelsAgain({ status, readAt }: { status: AgentStatus; readAt: number | undefined }) {
+  const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const now = useNow()
+  const models = useModelRefresh(hostId, status)
+  if (!models) return null
+  const read = !readAt
+    ? null
+    : now - readAt < JUST_NOW_MS
+      ? t('providers.models.updatedNow')
+      : t('providers.models.updatedAgo', { ago: mediumAgo(readAt, now) })
+  return (
+    <IconAction
+      label={[t('providers.models.update'), read].filter(Boolean).join(' · ')}
+      icon={RefreshIcon}
+      busy={models.phase === 'turning'}
+      onClick={models.refresh}
+    />
+  )
+}
 
 /**
  * Unified Settings › Agents › [Agent] › Models table:
@@ -152,6 +186,9 @@ export const FavoriteModelsGroup = memo(
       () => (choices?.length ? modelLists(choices, undefined) : null),
       [choices],
     )
+
+    // A favorite saved under another value of its model is that model's row.
+    const pinnedRows = useMemo(() => shownValues(choices ?? [], pinned ?? []), [choices, pinned])
 
     const allItems = useMemo<FavoriteModelItem[]>(() => {
       const items: FavoriteModelItem[] = []
@@ -262,7 +299,7 @@ export const FavoriteModelsGroup = memo(
 
     const { favorites, values, others, showSourceHeaders, otherGroups } = useMemo(() => {
       const byValue = new Map(allItems.map((item) => [item.value, item]))
-      const nextFavorites = (pinned ?? [])
+      const nextFavorites = pinnedRows
         .flatMap((v) => byValue.get(v) ?? [])
         .slice(0, MAX_PINNED_MODELS)
       const favoriteSet = new Set(nextFavorites.map((item) => item.value))
@@ -294,14 +331,14 @@ export const FavoriteModelsGroup = memo(
         showSourceHeaders: grouped,
         otherGroups: groups,
       }
-    }, [allItems, pinned])
+    }, [allItems, pinnedRows])
 
     // The host was read and keeps nothing for the agent yet, so it has no favorite to lose.
     const unkept = loaded && !entry && !optionsUnread
-    const latest = useRef({ stored, pinned, values, unkept })
+    const latest = useRef({ stored, pinned, values, unkept, choices })
     useLayoutEffect(() => {
-      latest.current = { stored, pinned, values, unkept }
-    }, [stored, pinned, values, unkept])
+      latest.current = { stored, pinned, values, unkept, choices }
+    }, [stored, pinned, values, unkept, choices])
 
     const save = useCallback((next: string[], send: () => Promise<void>) => {
       setError(null)
@@ -317,13 +354,21 @@ export const FavoriteModelsGroup = memo(
 
     const handleToggle = useCallback(
       (value: string, add: boolean) => {
-        const current = (latest.current.pinned ?? []).filter((v) => v !== value)
+        const { pinned: all = [], choices: offered = [] } = latest.current
+        // The favorite may be saved under another value of its model, or under both.
+        const saved = keptAs(offered, all, value)
+        const current = all.filter((v) => v !== value && !saved.includes(v))
         const next = add ? [...current, value] : current
+        const sends = add || saved.length === 0 ? [value] : saved
         // Only the one model is sent, so favorites this list does not show or know of stay.
         save(next, () =>
           latest.current.unkept
             ? request('agents.setPinnedModels', { agentId: status.id, models: next })
-            : request('agents.pinModel', { agentId: status.id, model: value, pinned: add }),
+            : Promise.all(
+                sends.map((model) =>
+                  request('agents.pinModel', { agentId: status.id, model, pinned: add }),
+                ),
+              ).then(() => undefined),
         )
       },
       [request, save, status.id],
@@ -331,11 +376,14 @@ export const FavoriteModelsGroup = memo(
 
     const move = useCallback(
       (_from: number, to: number, value: string) => {
-        const { pinned: all = [], values: shown } = latest.current
+        const { pinned: all = [], values: shown, choices: offered = [] } = latest.current
         if (!shown.includes(value)) return
         const order = shown.filter((v) => v !== value)
         order.splice(to, 0, value)
-        const next = reorderPinnedModels(all, order)
+        const next = reorderPinnedModels(
+          all,
+          order.flatMap((row) => keptAs(offered, all, row)),
+        )
         save(next, () =>
           request('agents.setPinnedModels', { agentId: status.id, models: next, reorder: true }),
         )
@@ -445,11 +493,18 @@ export const FavoriteModelsGroup = memo(
               label: groupTitle,
               description: groupDesc,
               ...(showPinColumn && { count: `${pinnedCount} / ${maxPinned}` }),
-              actions: showPinColumn ? (
-                <SetButton variant="ghost" disabled={pinnedCount === 0} onClick={reset}>
-                  {t('agents.favorites.reset')}
-                </SetButton>
-              ) : undefined,
+              actions: (!officialDisabled || showPinColumn) && (
+                <>
+                  {!officialDisabled && (
+                    <ReadModelsAgain status={status} readAt={entry?.observedAt} />
+                  )}
+                  {showPinColumn && (
+                    <SetButton variant="ghost" disabled={pinnedCount === 0} onClick={reset}>
+                      {t('agents.favorites.reset')}
+                    </SetButton>
+                  )}
+                </>
+              ),
             }}
           />
           {showPinColumn && (

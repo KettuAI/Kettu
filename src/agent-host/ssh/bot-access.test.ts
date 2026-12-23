@@ -1,8 +1,8 @@
 // What a Bot's sessions have open on servers ends when the Bot may no longer use them, and nothing
 // else does. Real ssh2 connections to servers on this computer.
 
-import { spawnSync } from 'node:child_process'
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { connect as netConnect, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -410,11 +410,22 @@ const fs = require('node:fs')
 const args = process.argv.slice(2)
 fs.appendFileSync(process.env.FAKE_SSH_LOG, JSON.stringify(args) + '\n')
 if (args.includes('-O')) {
-  fs.rmSync(args[args.indexOf('-S') + 1], { force: true })
+  const socket = args[args.indexOf('-S') + 1]
+  const end = () => fs.rmSync(socket, { force: true })
+  require('node:net').connect(socket).on('error', end).on('close', end).resume()
 } else if (args.at(-1) === 'wait') {
   process.stdout.write('started\n')
   setInterval(() => {}, 1000)
 }
+`
+
+/** Listens in its working directory, whose own path may be too long for a socket's. */
+const MASTER = String.raw`
+const server = require('node:net').createServer((socket) => {
+  socket.end()
+  server.close(() => process.exit(0))
+})
+server.listen(process.argv[1], () => process.stdout.write('ready'))
 `
 
 describe.skipIf(process.platform === 'win32')('the same over the system ssh', () => {
@@ -497,5 +508,72 @@ describe.skipIf(process.platform === 'win32')('the same over the system ssh', ()
     await expect(access(left)).rejects.toThrow()
     await access(ours)
     await access(unknown)
+  })
+
+  it('closes the connections in the folders of hosts that are gone, and leaves every other', async () => {
+    const { dir, options, calls } = await fake()
+    const root = join(dir, 't')
+    await mkdir(root)
+    const gone = spawnSync(process.execPath, ['-e', '']).pid.toString(36)
+    const running = process.pid.toString(36)
+
+    /** A connection's process, which ends when it is told to over its socket. */
+    async function master(folder: string, name: string): Promise<ChildProcess> {
+      const child = spawn(process.execPath, ['-e', MASTER, name], {
+        cwd: folder,
+        stdio: ['ignore', 'pipe', 'inherit'],
+      })
+      cleanups.push(() => child.kill('SIGKILL'))
+      await new Promise((resolve) => child.stdout!.once('data', resolve))
+      return child
+    }
+    async function folder(name: string): Promise<string> {
+      const made = join(root, name)
+      await mkdir(made, { mode: 0o700 })
+      return made
+    }
+
+    const left = await folder('ks-left')
+    const ended = [await master(left, `s-p${gone}-a-1`), await master(left, `s-p${gone}-a-2`)]
+    const used = await folder('ks-used')
+    const mixed = await folder('ks-mixed')
+    const other = await folder('other')
+    const target = await folder('target')
+    const kept = [
+      await master(used, `s-p${gone}-b-1`),
+      await master(used, `s-p${running}-b-2`),
+      await master(mixed, `s-p${gone}-c-1`),
+      await master(other, `s-p${gone}-d-1`),
+      await master(target, `s-p${gone}-e-1`),
+    ]
+    await writeFile(join(mixed, 'notes'), 'mine')
+    await symlink(target, join(root, 'ks-link'))
+    await folder('ks-empty')
+    await writeFile(join(await folder('ks-file'), `s-p${gone}-f-1`), 'mine')
+    await writeFile(join(root, 'ks-plain'), 'mine')
+
+    await new SystemSshTransport({ ...options, fallbackRoot: root }).closeLeftControls()
+
+    expect((await calls()).map((args) => args[args.indexOf('-S') + 1]).sort()).toEqual([
+      join(left, `s-p${gone}-a-1`),
+      join(left, `s-p${gone}-a-2`),
+    ])
+    await vi.waitFor(() => expect(ended.map((child) => child.exitCode)).toEqual([0, 0]))
+    expect(kept.map((child) => child.exitCode ?? child.signalCode)).toEqual(kept.map(() => null))
+    expect((await readdir(root)).sort()).toEqual(
+      [
+        'ks-empty',
+        'ks-file',
+        'ks-link',
+        'ks-mixed',
+        'ks-plain',
+        'ks-used',
+        'other',
+        'target',
+      ].sort(),
+    )
+    expect((await readdir(used)).length).toBe(2)
+    expect(await readFile(join(mixed, 'notes'), 'utf8')).toBe('mine')
+    expect(await readFile(join(root, 'ks-file', `s-p${gone}-f-1`), 'utf8')).toBe('mine')
   })
 })

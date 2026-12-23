@@ -39,7 +39,7 @@ function outcomesOf(raw: unknown): { request: string; outcome: unknown }[] {
 
 /**
  * The file's hand-offs with those `kept` from earlier starts, and what did not read of them.
- * `whole` is false for a file that is no ledger at all; one that is not there (null) is empty.
+ * `whole` is false for a file that is no ledger, or has a list that is none; one that is not there (null) is empty.
  */
 export function readHandoffLedger(
   text: string | null,
@@ -49,11 +49,15 @@ export function readHandoffLedger(
   const raw = text === null ? {} : parsed(text)
   const file = isRecord(raw) ? raw : {}
   const lists = [file.handoffs, file.history]
-  const whole = isRecord(raw) && lists.every((list) => list === undefined || Array.isArray(list))
+  const { requestChildHandoffs: children } = file
+  const whole =
+    isRecord(raw) &&
+    lists.every((list) => list === undefined || Array.isArray(list)) &&
+    (children === undefined || isRecord(children))
   const joined = kept.join({
     handoffs: Array.isArray(file.handoffs) ? file.handoffs : [],
     history: Array.isArray(file.history) ? file.history : [],
-    outcomes: outcomesOf(file.requestChildHandoffs),
+    outcomes: outcomesOf(children),
   }) as Record<'handoffs' | 'history' | 'outcomes', unknown[]>
   const left: UnreadableEntry[] = []
   const read = <T>(list: keyof typeof joined, one: (value: unknown) => T | null): T[] =>

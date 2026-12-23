@@ -19,6 +19,7 @@ import { CANVAS_FILE, CanvasError, missingPageFiles, parseCanvasDoc } from '@sha
 import { isCanvasOverview } from '@shared/canvas-overview'
 import { parseWorkbook, readCsvWorkbook, workbookText, type Workbook } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
+import type { OfficeLoss } from '@shared/artifact-office-file'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from '@shared/artifact-types'
 import { t } from '../i18n'
 import { countPages } from './pages'
@@ -32,6 +33,8 @@ export type ImportRead =
       type?: ArtifactTypeName
       /** What converting the file left out or changed, for the first version's note. */
       note?: string | null
+      /** For an Excel or CSV file, the content of it the sheet does not hold. */
+      lost?: OfficeLoss[]
     }
   | { failed: Exclude<ArtifactImportFailure, 'unavailable'> }
 
@@ -216,39 +219,61 @@ async function readFolder(root: string): Promise<ImportRead> {
   }
 }
 
+export interface SheetRead {
+  book: Workbook
+  /** The workbook as `workbook.json` holds it. */
+  data: Uint8Array
+  lost: OfficeLoss[]
+  hiddenSheets: number
+}
+
 /**
- * An Excel or CSV file as a sheet, its title its file name; null for any other file. A workbook
- * made from it is checked as any write of one is.
+ * The workbook an Excel or CSV file makes, with what of the file it does not hold; null for any
+ * other file. It is checked as any write of a workbook is.
  */
-export async function readSheetFile(chosen: string, bytes: Uint8Array): Promise<ImportRead | null> {
+export async function convertSheetFile(
+  chosen: string,
+  bytes: Uint8Array,
+): Promise<SheetRead | { failed: 'not_utf8' | 'unreadable' | 'too_large' } | null> {
   const { name, ext } = path.parse(chosen)
   const extension = ext.toLowerCase()
   if (extension !== '.xlsx' && extension !== '.csv') return null
-  let book: Workbook
+  let read: { book: Workbook; lost: OfficeLoss[]; hiddenSheets?: number }
   if (extension === '.csv') {
     const csv = text(bytes)
     if (csv === null) return { failed: 'not_utf8' }
-    const read = readCsvWorkbook(csv, name)
-    // Saved back to its file, a sheet missing some of it would drop the rest there too.
-    if (read.cut) return { failed: 'too_large' }
-    book = read.book
+    read = readCsvWorkbook(csv, name)
   } else {
     try {
       const { xlsxWorkbook } = await import('./types/xlsx')
-      book = await xlsxWorkbook(bytes)
+      read = await xlsxWorkbook(bytes)
     } catch {
       return { failed: 'unreadable' }
     }
   }
-  const written = workbookText(book)
+  const written = workbookText(read.book)
   if ('problems' in parseWorkbook(written)) return { failed: 'unreadable' }
   const data = new TextEncoder().encode(written)
   if (data.length > DISK_FILE_BYTES) return { failed: 'too_large' }
+  return { book: read.book, data, lost: read.lost, hiddenSheets: read.hiddenSheets ?? 0 }
+}
+
+/**
+ * An Excel or CSV file as a sheet, its title its file name, with a note of how much of it was left
+ * out; null for any other file.
+ */
+export async function readSheetFile(chosen: string, bytes: Uint8Array): Promise<ImportRead | null> {
+  const read = await convertSheetFile(chosen, bytes)
+  if (!read || 'failed' in read) return read
+  const { name, base } = path.parse(chosen)
+  const dropped = read.lost.reduce((sum, loss) => sum + loss.count, 0)
   return {
-    files: [{ path: CONTENT_ENTRIES.sheet, data }],
+    files: [{ path: CONTENT_ENTRIES.sheet, data: read.data }],
     title: importTitle('', name),
     pages: 1,
     type: 'sheet',
+    lost: read.lost,
+    ...(dropped > 0 && { note: importNote(base, { pictures: 0, tables: 0, dropped }) }),
   }
 }
 

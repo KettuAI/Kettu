@@ -329,4 +329,48 @@ describe('release notes across versions (#10062)', () => {
     expect(versionsOf(later)).toEqual(patches(97, 81))
     expect(later.partial).toBeUndefined()
   })
+
+  describe('with nothing to reach (#10104)', () => {
+    const offline: PageAnswer = () => new Response('', { status: 502 })
+
+    /** Leaves the notes of the versions in the cache file, then takes the network away. */
+    async function cacheThenOffline(versions: string[]): Promise<void> {
+      list = versions.map((version) => release(version))
+      const online = createUpdater()
+      for (const version of versions) await online.releaseNotes(version)
+      await online.flush()
+      list = []
+      intercept = offline
+    }
+
+    it.each([
+      ['0.1.99', 19],
+      ['0.1.100', 20],
+    ])('shows the cached 0.1.80 on the way to %s, with %i missing', async (to, count) => {
+      await cacheThenOffline(['0.1.80'])
+      const range = await createUpdater().releaseNotesRange(to, { fromVersion: '0.1.79' })
+      expect(versionsOf(range)).toEqual(['0.1.80'])
+      expect(range.partial).toBe(true)
+      expect(range.missing).toHaveLength(count)
+      expect(range.missing).toEqual(patches(80 + count, 81))
+      expect(range.truncated).toBeUndefined()
+    })
+
+    it('takes the newest versions that have notes, and calls older ones not shown', async () => {
+      await cacheThenOffline(patches(90, 60).filter((version) => version !== '0.1.85'))
+      const range = await createUpdater().releaseNotesRange('0.1.95', { fromVersion: '0.1.50' })
+      expect(versionsOf(range)).toEqual(patches(90, 70).filter((v) => v !== '0.1.85'))
+      expect(range.missing).toEqual([...patches(95, 91), '0.1.85'])
+      expect(range.truncated).toBe(true)
+    })
+  })
+
+  it('goes on to older versions of the mirror when newer ones are not there', async () => {
+    mirror = new Set(patches(97, 40).filter((version) => version !== '0.1.90'))
+    intercept = () => new Response('', { status: 502 })
+    const range = await createUpdater().releaseNotesRange('0.1.97', { fromVersion: '0.1.38' })
+    expect(versionsOf(range)).toEqual(patches(97, 77).filter((v) => v !== '0.1.90'))
+    expect(range).toMatchObject({ missing: ['0.1.90'], truncated: true })
+    expect(mirrorCalls.some((url) => url.includes('/v0.1.70/'))).toBe(false)
+  })
 })

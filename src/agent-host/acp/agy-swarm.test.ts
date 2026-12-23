@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
@@ -503,8 +504,9 @@ describe('agy-swarm 只读观测与降级引擎', () => {
         expect(woken).toEqual([])
 
         // Worker wakes on disk while subagent runtime still reports running: false.
+        // Renamed into place, so a read the watcher starts never sees a half-written file.
         await writeFile(
-          path.join(dir, 'members.json'),
+          path.join(tempHome, 'members.next.json'),
           JSON.stringify({
             title: 'Disk Wake',
             members: {
@@ -520,6 +522,7 @@ describe('agy-swarm 只读观测与降级引擎', () => {
             },
           }),
         )
+        await rename(path.join(tempHome, 'members.next.json'), path.join(dir, 'members.json'))
         await engine.refresh(coordId)
         expect(engine.diskMemberStateOf(coordId, workerConv, 'builder')).toBe('working')
         expect(woken).toEqual([[workerConv]])
@@ -527,6 +530,162 @@ describe('agy-swarm 只读观测与降级引擎', () => {
         // Repeated refresh while still working does not re-fire onMemberDiskWake.
         await engine.refresh(coordId)
         expect(woken).toEqual([[workerConv]])
+      } finally {
+        engine.stop()
+      }
+    })
+
+    describe('refresh while another read is in progress', () => {
+      const coordId = 'coord-refresh-overlap'
+      const workerConv = 'worker-refresh-overlap'
+      const membersJson = (phase: string): string =>
+        JSON.stringify({
+          members: {
+            coordinator: { conversation_id: coordId, role: 'coordinator', phase: 'RUNNING' },
+            builder: { conversation_id: workerConv, role: 'worker', phase },
+          },
+        })
+
+      /**
+       * Runs `onRead` with the number of each read at a fixed point: its files are already read and
+       * its result is not applied yet. Watcher reads are debounced out of the test.
+       */
+      const engineWith = (
+        onRead: (read: number) => void,
+        appDataDirOf?: () => string,
+      ): { engine: AgySwarm; snapshots: SwarmSnapshot[]; reads: () => number } => {
+        const snapshots: SwarmSnapshot[] = []
+        let reads = 0
+        const engine = new AgySwarm({
+          home: tempHome,
+          debounceMs: 60_000,
+          pollMs: 60_000,
+          appDataDirOf,
+          memberRuntimeState: (conversationId) => {
+            if (conversationId === coordId) onRead(++reads)
+            return null
+          },
+          onSnapshot: (_id, snapshot) => snapshots.push(snapshot),
+        })
+        return { engine, snapshots, reads: () => reads }
+      }
+
+      it('resolves with what is on disk at the call, in one more read for all callers', async () => {
+        const dir = await setupSwarmDir(coordId)
+        await writeFile(path.join(dir, 'members.json'), membersJson('WAITING'))
+        const overlapping: Promise<SwarmSnapshot | null>[] = []
+        const { engine, reads } = engineWith((read) => {
+          if (read !== 1) return
+          writeFileSync(path.join(dir, 'members.json'), membersJson('RUNNING'))
+          overlapping.push(engine.refresh(coordId), engine.refresh(coordId))
+        })
+        try {
+          const first = await engine.refresh(coordId)
+          expect(first?.members.find((m) => m.name === 'builder')?.state).toBe('waiting')
+          expect(overlapping).toHaveLength(2)
+          for (const snapshot of await Promise.all(overlapping)) {
+            expect(snapshot?.members.find((m) => m.name === 'builder')?.state).toBe('working')
+          }
+          expect(engine.diskMemberStateOf(coordId, workerConv)).toBe('working')
+          expect(reads()).toBe(2)
+        } finally {
+          engine.stop()
+        }
+      })
+
+      it.each(['stop', 'forget'] as const)(
+        'settles a waiting refresh without reading or emitting after %s()',
+        async (end) => {
+          const dir = await setupSwarmDir(coordId)
+          await writeFile(path.join(dir, 'members.json'), membersJson('WAITING'))
+          let overlapping: Promise<SwarmSnapshot | null> | undefined
+          const { engine, snapshots, reads } = engineWith(() => {
+            overlapping = engine.refresh(coordId)
+            engine[end](coordId)
+          })
+          try {
+            await engine.refresh(coordId)
+            expect(await overlapping).toBeNull()
+            expect(reads()).toBe(1)
+            expect(snapshots).toEqual([])
+          } finally {
+            engine.stop()
+          }
+        },
+      )
+
+      it.each(['stop', 'forget'] as const)(
+        'emits nothing when %s() comes while the watcher is being set up',
+        async (end) => {
+          const dir = await setupSwarmDir(coordId)
+          await writeFile(path.join(dir, 'members.json'), membersJson('WAITING'))
+          let lookups = 0
+          const { engine, snapshots, reads } = engineWith(
+            () => {},
+            () => {
+              // The first lookup is for the read, the second for the watcher.
+              if (++lookups === 2) engine[end](coordId)
+              return 'antigravity-cli'
+            },
+          )
+          try {
+            await engine.refresh(coordId)
+            expect(lookups).toBe(2)
+            expect(reads()).toBe(1)
+            expect(snapshots).toEqual([])
+          } finally {
+            engine.stop()
+          }
+        },
+      )
+    })
+
+    it('keeps the members and their wake when members.json is read half written', async () => {
+      const coordId = 'coord-torn-members'
+      const workerConv = 'worker-torn-members'
+      const dir = await setupSwarmDir(coordId)
+      const membersFile = path.join(dir, 'members.json')
+      const members = (wakeMode: string) =>
+        JSON.stringify({
+          title: 'Torn',
+          members: {
+            coordinator: { conversation_id: coordId, role: 'coordinator', phase: 'RUNNING' },
+            builder: {
+              conversation_id: workerConv,
+              role: 'worker',
+              phase: 'RUNNING',
+              wake_mode: wakeMode,
+              wait_since: 10,
+              killed: false,
+            },
+          },
+        })
+      await writeFile(
+        path.join(dir, 'board.jsonl'),
+        JSON.stringify({ seq: 10, agent: 'coordinator', text: 'go', time: '2026-12-17T04:10:01Z' }),
+      )
+      await writeFile(membersFile, members('mentions'))
+
+      const woken: string[][] = []
+      const memberCounts: number[] = []
+      const engine = new AgySwarm({
+        home: tempHome,
+        debounceMs: 200,
+        pollMs: 5_000,
+        memberRuntimeState: () => ({ running: false }),
+        onSnapshot: (_coord, snapshot) => memberCounts.push(snapshot.members.length),
+        onMemberDiskWake: (_coord, ids) => woken.push([...ids]),
+      })
+      try {
+        await engine.refresh(coordId)
+        await writeFile(membersFile, members('working').slice(0, 40))
+        await engine.refresh(coordId)
+        expect(engine.diskMemberStateOf(coordId, workerConv, 'builder')).toBe('waiting')
+
+        await writeFile(membersFile, members('working'))
+        await vi.waitFor(() => expect(woken).toEqual([[workerConv]]), { timeout: 10_000 })
+        expect(engine.diskMemberStateOf(coordId, workerConv, 'builder')).toBe('working')
+        expect(memberCounts.every((count) => count === 2)).toBe(true)
       } finally {
         engine.stop()
       }
@@ -934,10 +1093,15 @@ describe('agy-swarm 只读观测与降级引擎', () => {
           }),
         )
 
-        await vi.waitFor(() => expect(received.some((snap) => snap.source === 'disk')).toBe(true), {
-          timeout: 10_000,
-        })
-        expect(received.at(-1)!.title).toBe('Refactor Auth (Disk)')
+        // A read can start between the two writes, so wait for the content, not the first disk read.
+        await vi.waitFor(
+          () =>
+            expect(received.at(-1)).toMatchObject({
+              source: 'disk',
+              title: 'Refactor Auth (Disk)',
+            }),
+          { timeout: 10_000 },
+        )
 
         // 追加新帖子，fs.watch 应节流触发增量刷新。
         await writeFile(

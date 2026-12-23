@@ -273,6 +273,12 @@ export function useBusy(key: string): boolean {
   return useMarketplaceStore((s) => s.busy.includes(key))
 }
 
+/** How far the files of a skill being installed are read; null until the host says. */
+export function useSkillProgress(id: string): { done: number; total: number } | null {
+  const { useMarketplaceStore } = useHostScope()
+  return useMarketplaceStore((s) => s.skillProgress[busyKey('skill', id)] ?? null)
+}
+
 /** "12.3K installs" as the marketplace counts them. */
 export function useInstallsLabel(): (installs: number | null) => string | null {
   const { t } = useTranslation('marketplace')

@@ -202,6 +202,33 @@ describe('keeping the list', () => {
     h.recalls.stop()
   })
 
+  it('reads the kept list without applying it, and applies it once started', async () => {
+    const before = list(recall({ id: 'kept', listingId: LISTING }))
+    const load = vi.fn(async () => ({ version: 1 as const, etag: null, list: before }))
+    const h = setup({
+      file: { load, save: () => {}, flush: async () => {} },
+      allowed: () => false,
+    })
+    await h.recalls.read()
+    expect(h.recalls.list()).toEqual(before)
+    expect(h.applied).toEqual([])
+    await h.recalls.refresh()
+    expect(h.applied).toEqual([before])
+    expect(load).toHaveBeenCalledTimes(1)
+    h.recalls.stop()
+
+    const broken = setup({
+      file: {
+        load: () => Promise.reject(new Error('unreadable')),
+        save: () => {},
+        flush: async () => {},
+      },
+    })
+    await broken.recalls.read()
+    expect(broken.recalls.list()).toBeNull()
+    expect(broken.log).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the last good list when the answer is broken or does not come', async () => {
     const before = list(recall({ id: 'kept', listingId: LISTING }))
     const kept: RecallsFile = { version: 1, etag: 'v0', list: before }

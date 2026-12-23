@@ -177,6 +177,7 @@ export function agentsValidators(
       }
     },
     'agents.readFirstOptions': agent,
+    'agents.refreshOptions': agent,
     'agents.refreshLimits': agentWithForce,
     'agents.spendReset': (params) => {
       const o = fields(params)

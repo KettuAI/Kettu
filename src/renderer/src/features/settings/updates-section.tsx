@@ -31,6 +31,7 @@ import {
   shownSkippedVersion,
   skippableVersion,
 } from '@shared/updates'
+import { harnessOf } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import { Bar } from '@renderer/components/ui/bar'
@@ -854,7 +855,9 @@ export function UpdatesOverview() {
                     <SetButton
                       variant="secondary"
                       size="sm"
-                      onClick={() => openHostSettingsItem(item.hostId, 'harnesses', item.agentId)}
+                      onClick={() =>
+                        openHostSettingsItem(item.hostId, 'harnesses', harnessOf(item.agentId))
+                      }
                     >
                       {t('updates:fleet.openSettings')}
                     </SetButton>
@@ -954,7 +957,7 @@ export function UpdatesOverview() {
         void window.kettu.updates.download()
         return
       case 'open-harness-settings':
-        openHostSettingsItem(action.hostId, 'harnesses', action.agentId)
+        openHostSettingsItem(action.hostId, 'harnesses', harnessOf(action.agentId))
         return
     }
   }
