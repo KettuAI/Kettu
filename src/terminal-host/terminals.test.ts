@@ -848,6 +848,24 @@ describe('code blocks the user runs from a reply', () => {
     })
   })
 
+  it('leaves a question the shell asks at startup to the user, then runs the block', async () => {
+    let modes: TtyModes = { echo: true, icanon: false }
+    const { manager, ptys } = host(() => modes)
+    const pending = manager.agentCall(REPLY)
+    await vi.advanceTimersByTimeAsync(0)
+    ptys[0]!.emit('Would you like to update? [Y/n] ')
+    await vi.advanceTimersByTimeAsync(3100)
+    const id = terminalOf(await pending)
+    expect(ptys[0]!.written).toEqual([])
+    expect((await manager.list())[0]).toMatchObject({ commandHeld: true })
+    manager.input(id, 'n')
+    modes = { echo: false, icanon: false }
+    ptys[0]!.emit('n\r\n% ')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(ptys[0]!.written).toEqual(['n', 'pnpm dev\r'])
+    expect((await manager.list())[0]).not.toHaveProperty('commandHeld')
+  })
+
   it('refuses a block holding control or invisible characters', async () => {
     const { manager, ptys } = host()
     for (const command of ['ls\x1b[A', 'ls\r', 'rm -rf /tmp/a\u202e', 'echo\u200bhi', '  ']) {
