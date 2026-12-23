@@ -19,6 +19,16 @@ export function shownChoice(choices: Choices, current: string | undefined): Choi
   return choices.find((c) => c.value === value)
 }
 
+/** The kept values, such as favorites, as the rows that stand for them now, each once. */
+export function shownValues(choices: Choices, values: readonly string[]): string[] {
+  return [...new Set(values.map((value) => shownValue(choices, value) ?? value))]
+}
+
+/** The kept values that `row` stands for now: its own, and those of the entries shown as it. */
+export function keptAs(choices: Choices, values: readonly string[], row: string): string[] {
+  return values.filter((value) => shownValue(choices, value) === row)
+}
+
 /** One model as the menus read it: from which provider, of which family, at which version. */
 export interface ModelRead {
   choice: Choice
@@ -40,6 +50,8 @@ export interface ModelRead {
   older: boolean
   /** The agent's Default, on a row of its own since it stands for no listed model. */
   isDefault: boolean
+  /** The names and values of the entries shown as this one, for a search to find it by. */
+  alsoKnownAs?: string
 }
 
 const isDefaultChoice = (c: Choice): boolean =>
@@ -55,6 +67,8 @@ export function splitQualifier(name: string): [main: string, qualifier: string] 
   const rest = name.slice(at.index).trim().replace(/^·\s*/, '')
   return [name.slice(0, at.index), /^\(.*\)$/.test(rest) ? rest.slice(1, -1) : rest]
 }
+// The size the host adds to the standard one of a model offered with two is no family of its own.
+const STANDARD_CONTEXT = /\s*\(200K context\)$/
 // A version, as in 5.5, V4.1 or 6; three digits at most, so a build such as 1017 is no version.
 const NUMBER = /^[vV]?(\d{1,3}(?:\.\d+)*)$/
 // A version written onto its family's word, as in Qwen3.6 or K2.
@@ -146,8 +160,11 @@ function readModel(choice: Choice, order: number): ModelRead {
   const provider = providerOf(choice)
   const isDefault = isDefaultChoice(choice)
   const base = { choice, value: choice.value, name, provider, order, isDefault, older: false }
-  const at = QUALIFIER.exec(name)
-  const [main, qualifier] = at ? [name.slice(0, at.index), name.slice(at.index).trim()] : [name, '']
+  const plain = name.replace(STANDARD_CONTEXT, '')
+  const at = QUALIFIER.exec(plain)
+  const [main, qualifier] = at
+    ? [plain.slice(0, at.index), plain.slice(at.index).trim()]
+    : [plain, '']
   // A name such as claude-opus-4-1 is an id, whose dashes join its version's numbers.
   const looksLikeId = !/\s/.test(main) && main.includes('-')
   const named = isDefault ? null : readVersion(main, looksLikeId)
@@ -277,12 +294,16 @@ export function modelLists(
   const all = choices.filter((c) => !c.shownAs).map((c, i) => readModel(c, i))
   markOlder(all)
   const byValue = new Map(all.map((r) => [r.value, r]))
+  for (const choice of choices) {
+    const row = choice.shownAs && !isDefaultChoice(choice) ? byValue.get(choice.shownAs) : null
+    if (row) row.alsoKnownAs = `${row.alsoKnownAs ?? ''} ${choice.name} ${choice.value}`.trim()
+  }
   const several = new Set(all.filter((r) => !r.isDefault).map((r) => r.provider)).size > 1
   const picked: ModelRead[] = []
   const take = (read: ModelRead | undefined) => {
     if (read && picked.length < cap && !picked.includes(read)) picked.push(read)
   }
-  const favorites = [...new Set((kept.pinned ?? []).flatMap((v) => byValue.get(v) ?? []))]
+  const favorites = shownValues(choices, kept.pinned ?? []).flatMap((v) => byValue.get(v) ?? [])
   picked.push(...favorites.slice(0, MAX_PINNED_MODELS))
   const featured = favorites.length === 0 ? all.filter((r) => r.choice.featured === true) : []
   const self = (read: ModelRead) => read
@@ -290,7 +311,8 @@ export function modelLists(
     picked.push(...featured)
   } else if (picked.length === 0) {
     const currentModels = all.filter((r) => !r.older)
-    if (several) for (const value of kept.recent ?? []) take(byValue.get(value))
+    if (several)
+      for (const value of shownValues(choices, kept.recent ?? [])) take(byValue.get(value))
     else
       sortByFamily(
         currentModels.filter((r) => !r.isDefault),
@@ -387,7 +409,13 @@ export function moreInOrder(more: readonly ModelRead[]): ModelRead[] {
 /** What a search of the models looks in: the provider, the name and the id. */
 export function modelHaystack(read: ModelRead): string {
   const { choice } = read
-  return [read.provider, choice.name, choice.value, choice.modelId ?? ''].join(' ')
+  return [
+    read.provider,
+    choice.name,
+    choice.value,
+    choice.modelId ?? '',
+    read.alsoKnownAs ?? '',
+  ].join(' ')
 }
 
 /** Whether every word of `query` is in the model's provider, name or id, ignoring case. */

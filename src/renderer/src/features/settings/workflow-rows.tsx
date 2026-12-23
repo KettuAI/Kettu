@@ -87,7 +87,7 @@ import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './
 import { supportsModelProviders } from '@shared/agent-providers'
 import { clearedBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { modelGroups, modelName, pinnedValue } from './model-picker-options'
+import { modelGroups, modelName, pinnedValue, rowValue } from './model-picker-options'
 import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
 
@@ -157,7 +157,13 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
   )
 
   const pinned = value.mode === 'pinned' ? value : null
-  const current = pinned ? pinnedValue(pinned.agentId, pinned.model) : value.mode
+  const pinnedCustom = pinned && customModels[pinned.agentId]?.includes(pinned.model)
+  const current = pinned
+    ? pinnedValue(
+        pinned.agentId,
+        pinnedCustom ? pinned.model : rowValue(options[pinned.agentId], pinned.model),
+      )
+    : value.mode
   const displayAgentName = (id: AgentId) => agentsById[id]?.name ?? agentName(id, hostId)
   const pinnedProviderCtx = pinned
     ? {

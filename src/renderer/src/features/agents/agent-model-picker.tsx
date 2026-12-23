@@ -70,10 +70,7 @@ import {
   type ModelProvider,
   type ProviderProtocol,
 } from '@shared/providers'
-import {
-  resolveModelDisambiguators,
-  type ModelDisambiguationItem,
-} from '@shared/provider-model-display'
+import { resolveModelSources, type ModelDisambiguationItem } from '@shared/provider-model-display'
 import {
   booleanConfigValue,
   type AgentId,
@@ -123,6 +120,7 @@ import {
   modelLists,
   rawChoiceModelId,
   resolveProviderModelName,
+  shownValues,
 } from '@renderer/features/session/composer/model-list'
 import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { levelsTranslate, useLevelName } from '@renderer/features/session/composer/level-name'
@@ -1105,6 +1103,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     ],
   )
 
+  const [shownPins, shownRecent] = useMemo(() => {
+    const rowsOf = (values: readonly string[] | undefined) =>
+      shownValues(shownModelOpt?.choices ?? [], values ?? [])
+    return [rowsOf(shownOptions?.pinned), rowsOf(recentMenuModels)]
+  }, [shownModelOpt?.choices, shownOptions?.pinned, recentMenuModels])
+
   const basePicker = useMemo<ReturnType<typeof pickerModels>>(
     () =>
       shownId ? pickerModels(shownLists, shownId, t) : { models: [], more: [], byValue: new Map() },
@@ -1610,7 +1614,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       })
     }
 
-    const disambiguators = resolveModelDisambiguators(disambiguationItems)
+    const modelSources = resolveModelSources(disambiguationItems)
     // A tag on every row would tell nothing.
     if (newIds.size === allRows.length) {
       newIds.clear()
@@ -1620,7 +1624,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     for (let i = 0; i < allRows.length; i++) {
       const row = allRows[i]!
       const source = sources.get(row.id)
-      const where = disambiguators.get(row.id) ?? source?.title
+      const where = modelSources.get(row.id) ?? source?.title
       allRows[i] = {
         ...row,
         flyDetail: source?.warn && where ? `${where} · ${source.detail}` : where,
@@ -1638,7 +1642,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
     // Honor the agent's pinned favorites first when set; otherwise rank by active model,
     // recent use, and healthy sources in turn so every working source is represented.
-    const pinnedRows = (shownOptions?.pinned ?? [])
+    const pinnedRows = shownPins
       .map((id) => allRows.find((r) => r.id === id))
       .filter((r): r is PickerModel => Boolean(r))
       .slice(0, MAX_PINNED_MODELS)
@@ -1669,7 +1673,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       .filter((row) => newIds.has(row.id))
       .slice(0, LEADING_NEW_MODELS)
       .forEach(rank)
-    for (const recentId of recentMenuModels) {
+    for (const recentId of shownRecent) {
       rank(allRows.find((r) => r.id === recentId && !r.disabled))
     }
     const healthyGroups = new Map<string, PickerModel[]>()
@@ -1714,8 +1718,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     shownActiveProviderRecord,
     shownBaseProvider,
     activeMenuSelectionId,
-    recentMenuModels,
-    shownOptions?.pinned,
+    shownRecent,
+    shownPins,
     retryingId,
     openedAt,
     hostId,
@@ -1741,11 +1745,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const groupedMore = groupedSplit.more
   const rowSources = groupedSplit.sources
   // Room the favorites leave goes to the models used last, never to ones the user has not picked.
-  const showsPins = Boolean(
-    shownOptions?.pinned?.some((id) => groupedModels.some((row) => row.id === id)),
-  )
+  const showsPins = Boolean(shownPins.some((id) => groupedModels.some((row) => row.id === id)))
   const fillOnly = showsPins
-    ? recentFillIds([...recentMenuModels, ...(shownOptions?.recent ?? [])], groupedMore)
+    ? recentFillIds([...shownRecent, ...(shownOptions?.recent ?? [])], groupedMore)
     : undefined
 
   // Roles list (when viewing the top Roles slot in New session or Session).

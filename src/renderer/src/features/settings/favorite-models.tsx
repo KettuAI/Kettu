@@ -45,8 +45,10 @@ import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
 import {
+  keptAs,
   modelLists,
   resolveProviderModelName,
+  shownValues,
   splitQualifier,
 } from '@renderer/features/session/composer/model-list'
 import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
@@ -185,6 +187,9 @@ export const FavoriteModelsGroup = memo(
       [choices],
     )
 
+    // A favorite saved under another value of its model is that model's row.
+    const pinnedRows = useMemo(() => shownValues(choices ?? [], pinned ?? []), [choices, pinned])
+
     const allItems = useMemo<FavoriteModelItem[]>(() => {
       const items: FavoriteModelItem[] = []
       if (!sourcesKnown) return items
@@ -294,7 +299,7 @@ export const FavoriteModelsGroup = memo(
 
     const { favorites, values, others, showSourceHeaders, otherGroups } = useMemo(() => {
       const byValue = new Map(allItems.map((item) => [item.value, item]))
-      const nextFavorites = (pinned ?? [])
+      const nextFavorites = pinnedRows
         .flatMap((v) => byValue.get(v) ?? [])
         .slice(0, MAX_PINNED_MODELS)
       const favoriteSet = new Set(nextFavorites.map((item) => item.value))
@@ -326,14 +331,14 @@ export const FavoriteModelsGroup = memo(
         showSourceHeaders: grouped,
         otherGroups: groups,
       }
-    }, [allItems, pinned])
+    }, [allItems, pinnedRows])
 
     // The host was read and keeps nothing for the agent yet, so it has no favorite to lose.
     const unkept = loaded && !entry && !optionsUnread
-    const latest = useRef({ stored, pinned, values, unkept })
+    const latest = useRef({ stored, pinned, values, unkept, choices })
     useLayoutEffect(() => {
-      latest.current = { stored, pinned, values, unkept }
-    }, [stored, pinned, values, unkept])
+      latest.current = { stored, pinned, values, unkept, choices }
+    }, [stored, pinned, values, unkept, choices])
 
     const save = useCallback((next: string[], send: () => Promise<void>) => {
       setError(null)
@@ -349,13 +354,21 @@ export const FavoriteModelsGroup = memo(
 
     const handleToggle = useCallback(
       (value: string, add: boolean) => {
-        const current = (latest.current.pinned ?? []).filter((v) => v !== value)
+        const { pinned: all = [], choices: offered = [] } = latest.current
+        // The favorite may be saved under another value of its model, or under both.
+        const saved = keptAs(offered, all, value)
+        const current = all.filter((v) => v !== value && !saved.includes(v))
         const next = add ? [...current, value] : current
+        const sends = add || saved.length === 0 ? [value] : saved
         // Only the one model is sent, so favorites this list does not show or know of stay.
         save(next, () =>
           latest.current.unkept
             ? request('agents.setPinnedModels', { agentId: status.id, models: next })
-            : request('agents.pinModel', { agentId: status.id, model: value, pinned: add }),
+            : Promise.all(
+                sends.map((model) =>
+                  request('agents.pinModel', { agentId: status.id, model, pinned: add }),
+                ),
+              ).then(() => undefined),
         )
       },
       [request, save, status.id],
@@ -363,11 +376,14 @@ export const FavoriteModelsGroup = memo(
 
     const move = useCallback(
       (_from: number, to: number, value: string) => {
-        const { pinned: all = [], values: shown } = latest.current
+        const { pinned: all = [], values: shown, choices: offered = [] } = latest.current
         if (!shown.includes(value)) return
         const order = shown.filter((v) => v !== value)
         order.splice(to, 0, value)
-        const next = reorderPinnedModels(all, order)
+        const next = reorderPinnedModels(
+          all,
+          order.flatMap((row) => keptAs(offered, all, row)),
+        )
         save(next, () =>
           request('agents.setPinnedModels', { agentId: status.id, models: next, reorder: true }),
         )

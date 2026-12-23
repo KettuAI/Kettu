@@ -606,6 +606,7 @@ export const NoticeEntry = memo(function NoticeEntry({
           sessionId={sessionId}
           entryId={entryId}
           error={entry.description ? `${entry.title}\n${entry.description}` : entry.title}
+          providerKey={entry.providerKey}
         />
       )}
       {entry.cause === 'protocol_conversion_failed' && (

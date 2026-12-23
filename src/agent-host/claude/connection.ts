@@ -15,7 +15,6 @@ import { canonicalClaudeModel } from '@shared/agents'
 import { carriedEffort, carriedLevel } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
-import { isTransientOrProxyNetworkError } from '../proxy-health'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
 import {
   AgentRequestError,
@@ -49,7 +48,6 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
-import { hasQuotaOrRateLimitJsonError } from '../errors'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
@@ -123,6 +121,7 @@ import {
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
+import { claudeRequestError, isProviderKeyError } from './request-errors'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
@@ -260,10 +259,6 @@ function hiddenUserSettings(settings: Record<string, unknown>): Record<string, u
   return picked
 }
 
-/** How Claude Code says a request failed for want of a sign-in. */
-const SIGN_IN_TEXT =
-  /please run \/login|not logged in|invalid api key|oauth token (has expired|revoked)|authentication_failed/i
-
 const CLAUDE_MODEL_ALIASES: ReadonlySet<string> = new Set([
   'default',
   'haiku',
@@ -335,23 +330,6 @@ export function canUseClaudeGenerateSessionTitle(params: {
     if (candidate && !isRecognizedClaudeModel(candidate)) return false
   }
   return true
-}
-
-/**
- * Classifies whether a Claude Code turn error requires sign-in.
- * Checks structured JSON `type`/`code` for quota or rate-limit rejections first so HTTP 403
- * gateway quota errors (which the CLI may tag as `authentication_failed`) stay ordinary errors.
- */
-export function isClaudeSignInError(
-  failure: string | null,
-  text: string,
-  notice?: string | null,
-): boolean {
-  if (hasQuotaOrRateLimitJsonError(text)) return false
-  if (notice && notice !== text && hasQuotaOrRateLimitJsonError(notice)) return false
-  if (isTransientOrProxyNetworkError(text)) return false
-  if (notice && notice !== text && isTransientOrProxyNetworkError(notice)) return false
-  return failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
 }
 
 export interface TurnAssistantReply {
@@ -2287,6 +2265,19 @@ export class ClaudeConnection implements AgentConnection {
     this.ended(session, query, failure)
   }
 
+  private requestError(session: Session, turn: Turn, text: string): AgentRequestError {
+    return claudeRequestError(
+      {
+        failure: turn.failure,
+        text,
+        notice: turn.notice,
+        gateway: session.titleConfig.customGateway,
+        kettuProvider: Boolean(session.options.providerLaunch),
+      },
+      missingSession(text) ? RESOURCE_NOT_FOUND : undefined,
+    )
+  }
+
   /** The query ended: the session reopens on its next prompt, and a running turn fails. */
   private ended(session: Session, query: Query, failure: unknown): void {
     const current = session.query === query
@@ -2312,15 +2303,7 @@ export class ClaudeConnection implements AgentConnection {
     else if (turn.error) turn.reject(turn.error)
     else if (turn.failure) {
       const text = turn.notice || turn.failure
-      const signIn = isClaudeSignInError(turn.failure, text, turn.notice)
-      const missing = !signIn && missingSession(text)
-      turn.reject(
-        new AgentRequestError(
-          signIn ? 'auth_required' : 'agent_error',
-          text,
-          missing ? RESOURCE_NOT_FOUND : undefined,
-        ),
-      )
+      turn.reject(this.requestError(session, turn, text))
     } else {
       const message = failure ? errorText(failure) : t('claude.stoppedEarly')
       turn.reject(new AgentRequestError('agent_error', message))
@@ -2862,14 +2845,8 @@ export class ClaudeConnection implements AgentConnection {
         (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
         turn.notice ||
         result.subtype
-      const signIn = isClaudeSignInError(turn.failure, text, turn.notice)
-      const missing = !signIn && missingSession(text)
-      turn.error = new AgentRequestError(
-        signIn ? 'auth_required' : 'agent_error',
-        text,
-        missing ? RESOURCE_NOT_FOUND : undefined,
-      )
-      if (missing) session.stale = true
+      turn.error = this.requestError(session, turn, text)
+      if (turn.error.code === RESOURCE_NOT_FOUND) session.stale = true
     } else {
       if (result.is_error) {
         this.context.hooks.log(
@@ -3003,8 +2980,10 @@ export class ClaudeConnection implements AgentConnection {
     turn.pendingSteers.clear()
     for (const delivery of session.mapper.workSettled()) this.deliver(delivery)
     if (turn.error && !turn.cancelled) {
-      // A turn that failed to sign in reopens its query, which reads the sign-in again.
-      if (turn.error.kind === 'auth_required') session.stale = true
+      // A turn that failed for its sign-in or key reopens its query, which reads them again.
+      if (turn.error.kind === 'auth_required' || isProviderKeyError(turn.error)) {
+        session.stale = true
+      }
       turn.reject(turn.error)
       return
     }
