@@ -13429,11 +13429,7 @@ export class BotManager {
     if (!BOT_TERMINAL_STATUSES.has(status)) return
     const result = status === 'delivered' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed'
     if (!source.deliveryId || !source.webhookId) return
-    if (this.webhookCalls.amend(botId, source.deliveryId, { result })) return
-    void this.webhookCalls.changeStored(botId, source.webhookId, source.deliveryId, (call) => ({
-      ...call,
-      result,
-    }))
+    this.webhookCalls.amendStored(botId, source.webhookId, source.deliveryId, { result })
   }
 
   private emitDeliveries(botId: string): void {
@@ -13631,23 +13627,17 @@ export class BotManager {
     const error =
       'The session was changed since it opened, and its agent has no mode narrow enough.'
     for (const id of calls) {
-      const listed = this.webhookCalls.find(request.botId, webhookId, id)
-      if (!listed) {
-        // Its answer may still be on its way; the list settles it once it is there.
-        this.unlistedDrops.set(id, request)
-        continue
-      }
-      this.unlistedDrops.delete(id)
-      if (listed.cause) continue
-      this.webhookCalls.change(
-        request.botId,
-        (item) => item === listed,
-        (item) => {
-          const next = { ...item, requestId: request.id, cause: 'no_mode' as const }
-          delete next.outcome
-          return next
-        },
-      )
+      if (!webhookId) continue
+      // Its answer may still be on its way; the list settles it once it is there.
+      this.unlistedDrops.set(id, request)
+      const listed = await this.webhookCalls.stored(request.botId, webhookId, id)
+      // Another update may have settled it while it was read.
+      if (!listed || !this.unlistedDrops.delete(id) || listed.cause) continue
+      await this.webhookCalls.changeStored(request.botId, webhookId, id, (item) => {
+        const next = { ...item, requestId: request.id, cause: 'no_mode' as const }
+        delete next.outcome
+        return next
+      })
       this.emitDeliveries(request.botId)
       const bot = this.bots.get(request.botId)
       if (!bot) return
@@ -13665,7 +13655,7 @@ export class BotManager {
         request.updatedAt = request.endedAt
         await this.finishRequest(bot, request, before)
       } else {
-        this.sendCallNotRun(bot, webhookId!, id, error, request.source.webhookKey)
+        this.sendCallNotRun(bot, webhookId, id, error, request.source.webhookKey)
         const hook = bot.webhooks?.find((item) => item.id === webhookId)
         if (hook) this.noteCallLost(bot, hook, 'no_mode')
       }
@@ -13846,7 +13836,7 @@ export class BotManager {
           await this.deliveryActions.cleanUpUndelivered(request)
         await this.archiveRequest(request.id)
       },
-      led: (bot, call, { outcome, requestId, error }) => {
+      led: (bot, webhookId, call, { outcome, requestId, error }) => {
         const work = requestId ? this.requests.get(requestId) : undefined
         const hook = bot.webhooks?.find((item) => item.id === work?.source.webhookId)
         if (error !== undefined && work && hook) {
@@ -13855,7 +13845,9 @@ export class BotManager {
           this.noteCallLost(bot, hook, cause, work.error ?? error)
         }
         const led = { ...(outcome ? { outcome } : {}), ...(requestId ? { requestId } : {}) }
-        if (this.webhookCalls.amend(bot.id, call.deliveryId, led)) this.emitDeliveries(bot.id)
+        if (this.webhookCalls.amendStored(bot.id, webhookId, call.deliveryId, led)) {
+          this.emitDeliveries(bot.id)
+        }
       },
       dropped: (bot, webhookId, call, status, cause, reason, error) => {
         this.deps.log('warn', `Webhook ${webhookId}: call ${call.deliveryId} was not worked on`)
@@ -13863,7 +13855,9 @@ export class BotManager {
         const why = { cause, ...(detail ? { reason: detail } : {}) }
         const hook = bot.webhooks?.find((item) => item.id === webhookId)
         if (hook) this.noteCallLost(bot, hook, cause, detail ?? reason)
-        if (this.webhookCalls.amend(bot.id, call.deliveryId, why)) this.emitDeliveries(bot.id)
+        if (this.webhookCalls.amendStored(bot.id, webhookId, call.deliveryId, why)) {
+          this.emitDeliveries(bot.id)
+        }
         void this.sendWebhookResult(bot, {
           id: null,
           source: {
