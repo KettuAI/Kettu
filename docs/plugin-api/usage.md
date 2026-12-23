@@ -31,7 +31,7 @@ It gives `{ hostId, buckets, nextCursor }`. A page never ends inside a quarter h
 | `agentId`            | `string`           | The agent.                                                                                          |
 | `harnessId`          | `string`           | The kind of agent: `codex` for `codex~work`.                                                        |
 | `accountKey`         | `string`           | The account the agent is signed in to now. An older row does not keep the account it was made with. |
-| `projectKey`         | `string \| null`   | Null for a session without a project.                                                               |
+| `projectKey`         | `string \| null`   | Null for a session without a project, and for what a plugin asked with `models.ask`.                |
 | `model`              | `string`           | Empty when the agent did not say.                                                                   |
 | `rows`               | `number`           | How many records were added up.                                                                     |
 | `turns`              | `number`           | How many of the user's turns.                                                                       |

@@ -1,13 +1,20 @@
 // @ts-check
-// Standalone zero-dependency sandbox harness for testing Kettu plugin scripts locally.
+// Standalone zero-dependency sandbox harness for testing Kettu plugin scripts locally; copied
+// elsewhere it needs `testing-computer.mjs` and `testing-sessions.mjs` beside it.
 // Runs a plugin's script in an isolated `node:vm` context with no Node or Web globals,
 // enforces manifest permissions and network allowlists, clones values across the boundary
 // as JSON text, and exposes deterministic clock and fake host handlers.
 
+import { isUtf8 } from 'node:buffer'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import vm from 'node:vm'
+import { backgroundCalls } from './testing-background.mjs'
+import { testComputer } from './testing-computer.mjs'
+import { sessionStandIns } from './testing-sessions.mjs'
+import { toolCalls } from './testing-tools.mjs'
 
 const CRYPTO_MAX_BYTES = 1024 * 1024
 const MAX_BASE64_CHARS = Math.ceil(CRYPTO_MAX_BYTES / 3) * 4
@@ -22,6 +29,33 @@ const MAX_KEY_TITLE_CHARS = 120
 const MAX_ROLES = 24
 const ROLE_ID = /^[a-z][a-z0-9-]{0,39}$/
 const ROLE_ACCESS = ['ignore', 'ask', 'act']
+const MAX_PART_BYTES = 512 * 1024
+const MAX_REDIRECTS = 10
+const PROTOCOLS = ['anthropic', 'chat', 'responses', 'gemini']
+/** What `network:*` leaves out, by address; a test has no names to look up. */
+const PRIVATE = new net.BlockList()
+for (const [address, bits] of /** @type {const} */ ([
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+])) {
+  PRIVATE.addSubnet(address, bits, 'ipv4')
+}
+PRIVATE.addAddress('::1', 'ipv6')
+PRIVATE.addSubnet('fc00::', 7, 'ipv6')
+PRIVATE.addSubnet('fe80::', 10, 'ipv6')
+
+/** @param {string} hostname */
+function isPublicName(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, '')
+  const family = net.isIP(host)
+  if (family !== 0) return !PRIVATE.check(host, family === 4 ? 'ipv4' : 'ipv6')
+  return host.includes('.') && !/\.(?:localhost|local|internal|lan|home\.arpa)$/.test(host)
+}
 
 /** The most characters of one message to a page. */
 const MAX_MESSAGE = 1024 * 1024 - 4096
@@ -361,6 +395,19 @@ const fetchReply = (reply) => ({
         : JSON.stringify(reply.body),
 })
 
+/** @param {unknown} body */
+const bytesOf = (body) => {
+  if (body === undefined || body === null) return Buffer.alloc(0)
+  if (Buffer.isBuffer(body)) return body
+  return Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
+}
+
+/** @param {Record<string, string> | undefined} headers */
+const lowerCased = (headers) =>
+  Object.fromEntries(
+    Object.entries(headers ?? {}).map(([key, value]) => [key.toLowerCase(), String(value)]),
+  )
+
 /**
  * @param {string} domain
  * @param {string} host
@@ -384,6 +431,26 @@ function customOrigin(raw) {
     return `${proto}//${parsed.host}`.toLowerCase()
   } catch {
     return null
+  }
+}
+
+/**
+ * What a setting holds with nothing set and no default.
+ * @param {any} setting
+ */
+function emptySetting(setting) {
+  switch (setting.type) {
+    case 'boolean':
+      return false
+    case 'number':
+    case 'model':
+      return null
+    case 'multiselect':
+      return []
+    case 'select':
+      return setting.options?.[0]?.value ?? ''
+    default:
+      return ''
   }
 }
 
@@ -535,21 +602,30 @@ export function loadPluginFromSource(input, options = {}) {
   const wsSockets = new Map()
   /** @type {any[]} */
   const wsSent = []
+  /**
+   * What `network.read`, `network.write` and `network.finish` work on.
+   * @type {Map<string, { parts?: Buffer[], write?: (bytes: Buffer) => void, finish?: () => any, close?: () => void }>}
+   */
+  const handles = new Map()
+  let nextHandle = 1
+  /** @type {Map<string, any>} */
+  const listening = new Map()
+  /** @type {any[]} */
+  const questions = []
+  /** @type {Map<string, any>} */
+  const addedProviders = new Map()
+  /** @type {Map<string, any>} */
+  const addedAgents = new Map()
   /** @type {any[]} */
   const remoteSent = []
   /** @type {any[]} */
   const projectAdditions = []
   let nextSocketId = 1
-  let nextSessionId = 1
   let nextTunnelId = 1
   /** @type {Map<string, any>} */
-  const startedSessions = new Map()
   /** @returns {Record<string, any>[]} */
   const knownSessions = () =>
-    [...(options.sessions ?? []), ...startedSessions.values()].map((session) => ({
-      ...EMPTY_SESSION,
-      ...session,
-    }))
+    steering.list().map((/** @type {any} */ session) => ({ ...EMPTY_SESSION, ...session }))
   /**
    * Items without their folder, for a plugin that may not see paths.
    *
@@ -564,7 +640,6 @@ export function loadPluginFromSource(input, options = {}) {
           delete shown.projectPath
           return shown
         })
-  /** @type {Map<string, any>} */
   const forwardTunnels = new Map()
   /** @type {Array<{ level: string, text: string }>} */
   const logs = []
@@ -600,6 +675,16 @@ export function loadPluginFromSource(input, options = {}) {
       throw new Error(`This call needs the permission "${permission}"`)
     }
   }
+
+  /** @type {Array<{ call: string, options: Record<string, unknown> }>} */
+  const sessionActions = []
+  const steering = sessionStandIns({
+    options,
+    permissions,
+    now: () => clock.now,
+    actions: sessionActions,
+    show: (session) => json(sessionFor(session, permissions)),
+  })
 
   const customOrigins = () => {
     if (!hasCustomNetwork) return []
@@ -640,6 +725,10 @@ export function loadPluginFromSource(input, options = {}) {
     const normalizedOrigin =
       `${proto === 'ws:' ? 'http:' : proto === 'wss:' ? 'https:' : proto}//${url.host}`.toLowerCase()
     if (hasCustomNetwork && customOrigins().includes(normalizedOrigin)) return url
+    if (permissions.includes('network:*')) {
+      if (isPublicName(url.hostname)) return url
+      throw new Error(`${url.hostname} is on this computer or a private network`)
+    }
     if (allowWs ? proto !== 'wss:' : proto !== 'https:') {
       throw new Error(
         allowWs ? 'Only wss addresses can be reached' : 'Only https addresses can be reached',
@@ -652,6 +741,82 @@ export function loadPluginFromSource(input, options = {}) {
       )
     }
     return url
+  }
+
+  /** @param {typeof handles extends Map<string, infer H> ? H : never} held */
+  const hold = (held) => {
+    const handle = `io-${nextHandle++}`
+    handles.set(handle, held)
+    return handle
+  }
+
+  /** @param {unknown} handle */
+  const held = (handle) => {
+    const found = handles.get(/** @type {string} */ (handle))
+    if (!found) throw new Error('The handle is unknown, or what it stood for has ended')
+    return found
+  }
+
+  /**
+   * The bytes a request sends, and what a test sees of them as `body` and `raw`.
+   * @param {unknown} given
+   */
+  const sentBody = (given) => {
+    if (given === undefined || given === null) return { body: undefined, raw: undefined }
+    if (typeof given === 'string') {
+      try {
+        return { body: JSON.parse(given), raw: given }
+      } catch {
+        // Non-JSON text or form body stays as sent.
+        return { body: given, raw: given }
+      }
+    }
+    const { base64, handle } = /** @type {any} */ (given)
+    if (typeof base64 === 'string') {
+      const bytes = decodeBase64Strict(base64, 'body.base64')
+      return { body: bytes, raw: bytes.toString('utf8') }
+    }
+    const file = downloads.get(handle)
+    if (!file) throw new Error('The file handle is unknown, already used or expired')
+    downloads.delete(handle)
+    used.set(handle, file)
+    return { body: file.bytes, raw: file.bytes.toString('utf8') }
+  }
+
+  /**
+   * Sends a request to the test's `fetch`, and on to where it redirects.
+   * @param {any} first
+   * @param {unknown} redirect
+   */
+  const exchange = async (first, redirect) => {
+    const follow =
+      redirect === undefined ? permissions.includes('network:*') : redirect === 'follow'
+    let sent = first
+    for (let count = 0; ; count++) {
+      assertAllowedUrl(sent.url, false)
+      requests.push(sent)
+      if (!options.fetch) throw new Error(`No fetch handler for ${sent.method} ${sent.url}`)
+      const reply = await options.fetch(sent)
+      const location = lowerCased(reply.headers).location
+      const moved = [301, 302, 303, 307, 308].includes(reply.status ?? 200) && location
+      if (!follow || !moved) return { reply, url: sent.url, redirected: count > 0 }
+      if (count >= MAX_REDIRECTS) throw new Error(`${first.url} redirects too often`)
+      sent = { ...sent, url: new URL(location, sent.url).href }
+    }
+  }
+
+  /**
+   * An answer whose body is read in parts.
+   * @param {{ reply: any, url: string }} answer
+   */
+  const inParts = ({ reply, url }) => {
+    const parts = (reply.parts ?? [reply.body]).map(bytesOf)
+    return {
+      handle: hold({ parts: parts.filter((/** @type {Buffer} */ part) => part.length > 0) }),
+      status: reply.status ?? 200,
+      headers: lowerCased(reply.headers),
+      url,
+    }
   }
 
   /** @param {string} key */
@@ -685,6 +850,19 @@ export function loadPluginFromSource(input, options = {}) {
     return { accepted: true, action: 'routed', deduplicated: false, botId: 'bot-1' }
   }
 
+  const computer = testComputer({
+    permissions,
+    need,
+    now: () => clock.now,
+    later: (ms, callback) => {
+      clock.timers.push({ id: clock.next++, at: clock.now + ms, callback })
+    },
+    emit: (event, payload) => plugin.emit(event, payload),
+    chosen: (key) =>
+      declared.has(key) ? { type: declared.get(key).type, value: settings[key] } : null,
+    options,
+  })
+
   /** Uses up the clicks that still count, if there is one. */
   const takeClick = () => {
     const clicked = [...clicks].some((click) => click.until > clock.now)
@@ -717,8 +895,52 @@ export function loadPluginFromSource(input, options = {}) {
   const refreshes = []
   /** @type {{ message: any, view?: string, frame?: string }[]} */
   const posted = []
+  const tools = toolCalls(permissions, options)
+
+  /** @param {unknown} input */
+  const addProvider = (input) => {
+    const provider = requireOptions(
+      input,
+      ['id', 'name', 'protocol', 'baseUrl', 'models', 'keySetting', 'auth'],
+      'The provider',
+    )
+    if (typeof provider.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(provider.id)) {
+      throw new Error('id must be at most 48 lowercase letters, digits, "-" and "_"')
+    }
+    if (!PROTOCOLS.includes(provider.protocol)) {
+      throw new Error(`protocol must be one of ${PROTOCOLS.join(', ')}`)
+    }
+    if (!Array.isArray(provider.models) || provider.models.length === 0) {
+      throw new Error('models must be a list of at least one model')
+    }
+    const { keySetting } = provider
+    if (typeof keySetting === 'string' && declared.get(keySetting)?.type !== 'secret') {
+      throw new Error(`keySetting must be the key of a "secret" setting; "${keySetting}" is not`)
+    }
+    const base = new URL(provider.baseUrl)
+    const typed = customOrigins().includes(base.origin.toLowerCase())
+    if (!typed && (base.protocol !== 'https:' || !isPublicName(base.hostname))) {
+      throw new Error('baseUrl must be https on a public host, or an origin the user entered')
+    }
+    addedProviders.set(provider.id, provider)
+    return { provider: `p000000000000-${provider.id}` }
+  }
+
+  const background = backgroundCalls({
+    entry,
+    clock,
+    need,
+    emit: (event, payload) => plugin.emit(event, payload),
+    takeClick,
+    opened,
+    options,
+  })
+
   /** @type {Record<string, (...args: any[]) => any>} */
   const calls = {
+    ...computer.calls,
+    ...tools.api,
+    ...background.api,
     'api.version': () => 1,
     'app.locale': () => options.locale ?? 'en',
     'views.refresh': (/** @type {any} */ given = {}) => {
@@ -741,10 +963,7 @@ export function loadPluginFromSource(input, options = {}) {
       const setting = declared.get(key)
       if (!setting || setting.type === 'secret') throw new Error(`No setting "${key}"`)
       if (key in settings) return settings[key]
-      return (
-        setting.default ??
-        (setting.type === 'boolean' ? false : (setting.options?.[0]?.value ?? ''))
-      )
+      return json(setting.default ?? emptySetting(setting))
     },
     'settings.secret': (key) => {
       if (declared.get(key)?.type !== 'secret') throw new Error(`No secret "${key}"`)
@@ -773,26 +992,176 @@ export function loadPluginFromSource(input, options = {}) {
     'storage.keys': () => [...storage.keys()].sort(),
     'network.fetch': async (target, init = {}) => {
       assertAllowedUrl(target, false)
-      const headers = Object.fromEntries(
-        Object.entries(init.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
-      )
-      let body = init.body
-      try {
-        body = body === undefined ? undefined : JSON.parse(body)
-      } catch {
-        // Non-JSON text or form body stays as sent.
-      }
       const sent = {
         url: target,
         method: init.method ?? 'GET',
-        headers,
-        body,
-        raw: init.body,
+        headers: lowerCased(init.headers),
+        ...sentBody(init.body),
         timeoutMs: init.timeoutMs,
       }
-      requests.push(sent)
-      if (!options.fetch) throw new Error(`No fetch handler for ${sent.method} ${target}`)
-      return fetchReply(await options.fetch(sent))
+      const { reply, url, redirected } = await exchange(sent, init.redirect)
+      return { ...fetchReply(reply), ...(redirected ? { url } : {}) }
+    },
+    'network.open': async (target, init = {}) => {
+      assertAllowedUrl(target, false)
+      const sent = {
+        url: target,
+        method: init.method ?? 'GET',
+        headers: lowerCased(init.headers),
+        ...sentBody(init.body),
+        timeoutMs: init.timeoutMs,
+      }
+      return inParts(await exchange(sent, init.redirect))
+    },
+    'network.start': (target, init = {}) => {
+      assertAllowedUrl(target, false)
+      /** @type {Buffer[]} */
+      const written = []
+      /** @type {string} */
+      const handle = hold({
+        write: (bytes) => void written.push(bytes),
+        finish: async () => {
+          const bytes = Buffer.concat(written)
+          if (init.size !== undefined && bytes.length !== init.size) {
+            throw new Error(
+              `${bytes.length} of the ${init.size} bytes the request named were written`,
+            )
+          }
+          const sent = {
+            url: target,
+            method: init.method ?? 'POST',
+            headers: lowerCased(init.headers),
+            ...sentBody(
+              isUtf8(bytes) ? bytes.toString('utf8') : { base64: bytes.toString('base64') },
+            ),
+          }
+          const answer = inParts(await exchange(sent, 'manual'))
+          handles.set(handle, held(answer.handle))
+          handles.delete(answer.handle)
+          return { ...answer, handle }
+        },
+      })
+      return { handle }
+    },
+    'network.read': (handle, opts = {}) => {
+      const { parts } = held(handle)
+      if (!parts) throw new Error('There is nothing to read behind this handle')
+      const part = parts.shift() ?? Buffer.alloc(0)
+      const bytes = part.subarray(0, MAX_PART_BYTES)
+      if (bytes.length < part.length) parts.unshift(part.subarray(MAX_PART_BYTES))
+      const done = parts.length === 0
+      if (done) handles.delete(handle)
+      return { data: bytes.toString(opts.encoding === 'base64' ? 'base64' : 'utf8'), done }
+    },
+    'network.write': (handle, data, opts = {}) => {
+      const { write } = held(handle)
+      if (!write) throw new Error('There is nothing to write to behind this handle')
+      const bytes =
+        opts.encoding === 'base64' ? decodeBase64Strict(data, 'data') : Buffer.from(data, 'utf8')
+      if (bytes.length > MAX_PART_BYTES) throw new Error('One part is at most 512 KB')
+      write(bytes)
+      return null
+    },
+    'network.finish': (handle) => {
+      const { finish } = held(handle)
+      if (!finish) throw new Error('There is nothing to finish behind this handle')
+      return finish()
+    },
+    'network.close': (handle) => {
+      const found = handles.get(handle)
+      handles.delete(handle)
+      found?.close?.()
+      return null
+    },
+    'network.listen': (input) => {
+      need('network.listen')
+      const opts = requireOptions(input, ['name', 'port', 'origins', 'hosts'], 'The listener')
+      if (typeof opts.name !== 'string' || opts.name.trim() === '') {
+        throw new Error('name must be non-blank text of at most 60 characters')
+      }
+      const name = opts.name.trim()
+      const port = opts.port ?? 49_152 + listening.size
+      const url = `http://127.0.0.1:${port}/${'x'.repeat(32)}`
+      const handle = hold({ close: () => void listening.delete(name) })
+      const listener = { handle, name, url, port }
+      listening.set(name, { ...listener, origins: opts.origins ?? [], hosts: opts.hosts ?? [] })
+      return listener
+    },
+    'models.ask': async (input) => {
+      need('models.ask')
+      const question = requireOptions(
+        input,
+        [
+          'prompt',
+          'messages',
+          'system',
+          'format',
+          'schema',
+          'model',
+          'provider',
+          'maxTokens',
+          'stream',
+          'id',
+        ],
+        'The question',
+      )
+      if ((question.prompt === undefined) === (question.messages === undefined)) {
+        throw new Error('Give either prompt or messages')
+      }
+      if (question.stream && question.id === undefined) {
+        throw new Error('With stream, give an id: the "models.delta" events carry it')
+      }
+      questions.push(question)
+      if (!options.modelsAsk) throw new Error('No modelsAsk handler answers models.ask')
+      const given = await options.modelsAsk(/** @type {any} */ (question))
+      const { text, ...about } = typeof given === 'string' ? { text: given } : given
+      if (question.stream) await plugin.emit('models.delta', { id: question.id, text })
+      return json({
+        text,
+        ...(question.format === 'json' ? { json: JSON.parse(text) } : {}),
+        model: question.model ?? null,
+        provider: question.provider ?? null,
+        agent: question.provider === undefined ? 'claude-code' : null,
+        usage: null,
+        truncated: false,
+        ...about,
+      })
+    },
+    'providers.register': (input) => {
+      need('providers.register')
+      return addProvider(input)
+    },
+    'providers.update': (input) => {
+      need('providers.register')
+      const before = addedProviders.get(input?.id)
+      if (!before) throw new Error(`The plugin has registered no provider "${input?.id}"`)
+      return addProvider({ ...before, ...input })
+    },
+    'providers.unregister': (id) => {
+      need('providers.register')
+      addedProviders.delete(id)
+      return null
+    },
+    'agents.register': (input) => {
+      need('agents.register')
+      const agent = requireOptions(
+        input,
+        ['id', 'name', 'command', 'args', 'env', 'icon'],
+        'The agent',
+      )
+      if (typeof agent.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(agent.id)) {
+        throw new Error('id must be at most 24 lowercase letters, digits and "-"')
+      }
+      if (typeof agent.name !== 'string' || typeof agent.command !== 'string') {
+        throw new Error('name and command must be text')
+      }
+      addedAgents.set(agent.id, agent)
+      return { agent: `plugin~p000000000000-${agent.id}`, available: true }
+    },
+    'agents.unregister': (id) => {
+      need('agents.register')
+      addedAgents.delete(id)
+      return null
     },
     'network.download': async (target, init = {}) => {
       assertAllowedUrl(target, false)
@@ -875,10 +1244,6 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'network.ws.open': async (opts = {}) => {
       assertAllowedUrl(opts.url, true)
-      const allowed = 4 + Object.keys(credentials).length
-      if (wsSockets.size >= allowed) {
-        throw new Error(`At most ${allowed} WebSocket connections can be open`)
-      }
       const id = `ws-${nextSocketId++}`
       const record = { id, url: opts.url, headers: opts.headers ?? {}, open: true }
       wsSockets.set(id, record)
@@ -983,35 +1348,7 @@ export function loadPluginFromSource(input, options = {}) {
         more: found.length > limit,
       })
     },
-    'sessions.start': async (opts) => {
-      need('sessions.start')
-      if (options.sessionsStart) return json(await options.sessionsStart(opts))
-      const id = `sess-${nextSessionId++}`
-      const info = sessionFor(
-        {
-          id,
-          title: opts.title ?? 'Plugin session',
-          project: opts.project ?? '/scratch',
-          agent: opts.agent ?? 'claude',
-          state: 'running',
-          doing: 'working',
-          createdAt: clock.now,
-          updatedAt: clock.now,
-          turnStartedAt: clock.now,
-        },
-        permissions,
-      )
-      startedSessions.set(id, info)
-      return json(info)
-    },
-    'sessions.send': async (opts) => {
-      need('sessions.start')
-      if (options.sessionsSend) return json(await options.sessionsSend(opts))
-      if (!startedSessions.has(opts.id)) {
-        throw new Error(`This plugin did not start session "${opts.id}"`)
-      }
-      return { id: opts.id, delivered: 'sent' }
-    },
+    ...steering.calls,
     'bots.list': (opts = {}) => {
       need('bots.bridge')
       const answer = json(
@@ -1403,10 +1740,75 @@ export function loadPluginFromSource(input, options = {}) {
     channelStatuses,
     wsSockets,
     wsSent,
+    listening,
+    questions,
+    providers: addedProviders,
+    agents: addedAgents,
+    /**
+     * Sends a request to one of the plugin's listeners and gives the whole answer, with the parts
+     * written after it.
+     * @param {string} name
+     * @param {import('./testing.d.ts').FakeListenerRequest} [request]
+     */
+    async request(name, request = {}) {
+      if (!listening.has(name)) throw new Error(`The plugin does not listen as "${name}"`)
+      const { pathname, search, searchParams } = new URL(request.path ?? '/', 'http://127.0.0.1')
+      /** @type {Buffer[]} */
+      const written = []
+      /** @type {(value: null) => void} */
+      let end = () => {}
+      const ended = new Promise((resolve) => {
+        end = resolve
+      })
+      const id = hold({ close: () => end(null) })
+      const answer = await plugin.hook('network.request', {
+        id,
+        listener: name,
+        method: request.method ?? 'GET',
+        path: pathname,
+        search,
+        query: Object.fromEntries(searchParams),
+        headers: lowerCased(request.headers),
+        body: bytesOf(request.body).toString('utf8'),
+        encoding: 'text',
+        bodyHandle: null,
+        from: '127.0.0.1',
+      })
+      if (typeof answer !== 'object') throw new Error('No listener answered the request')
+      const { body } = answer
+      if (typeof body === 'string') written.push(Buffer.from(body))
+      else if (body?.base64 !== undefined) written.push(Buffer.from(body.base64, 'base64'))
+      else if (body?.handle !== undefined) {
+        written.push(
+          downloads.get(body.handle)?.bytes ?? Buffer.concat(held(body.handle).parts ?? []),
+        )
+      }
+      if (answer.more) {
+        const own = held(id)
+        own.write = (bytes) => void written.push(bytes)
+        own.finish = () => {
+          handles.delete(id)
+          end(null)
+          return null
+        }
+        await ended
+      }
+      handles.delete(id)
+      return {
+        status: answer.status ?? 200,
+        headers: lowerCased(answer.headers),
+        body: Buffer.concat(written).toString('utf8'),
+      }
+    },
     remoteSent,
     projectAdditions,
+    files: computer.files,
+    commands: computer.commands,
+    programs: computer.programs,
+    gitCalls: computer.gitCalls,
     refreshes,
     posted,
+    sessionActions,
     logs,
     statuses,
     quotaInvalidations,
@@ -1417,8 +1819,10 @@ export function loadPluginFromSource(input, options = {}) {
     opened,
     storage,
     clock,
-    setSetting: (/** @type {string} */ key, /** @type {any} */ value) =>
-      void (settings[key] = value),
+    setSetting: (/** @type {string} */ key, /** @type {any} */ value) => {
+      settings[key] = value
+      computer.settingChanged(key)
+    },
     setSecret: (/** @type {string} */ key, /** @type {string | null} */ value) =>
       void (secrets[key] = value),
     setCredentials: (
@@ -1451,17 +1855,48 @@ export function loadPluginFromSource(input, options = {}) {
       }
       return first
     },
-    /** Calls an exported tool declared in `extensions["sh.kettu"].tools`. */
-    async tool(/** @type {string} */ toolName, /** @type {any} */ args) {
+    toolCalls: tools.calls,
+    extensions: tools.added,
+    /** Calls an exported tool declared in `extensions["sh.kettu"].tools`, for a session or none. */
+    async tool(
+      /** @type {string} */ toolName,
+      /** @type {any} */ args,
+      /** @type {{ session?: string }} */ { session } = {},
+    ) {
       const declaredTool = entry.tools?.find((/** @type {any} */ t) => t.name === toolName)
       if (!declaredTool) throw new Error(`The manifest declares no tool "${toolName}"`)
-      return json(await module.exports[toolName](json(args)))
+      const context = { session: session ?? null }
+      return tools.during(context.session, async () =>
+        json(await module.exports[toolName](json(args), json(context))),
+      )
     },
-    /** Advances the fake clock, running due timers and their micro/macrotasks in order. */
+    /** Calls a function the manifest names under `provides`, as the plugin `from` would. */
+    async callAs(
+      /** @type {{ publisher: string | null, name: string, plugin: string }} */ from,
+      /** @type {string} */ fn,
+      /** @type {any} */ args = null,
+    ) {
+      if (!entry.provides?.some((/** @type {any} */ item) => item.name === fn)) {
+        throw new Error(`The manifest offers no function "${fn}"`)
+      }
+      return json(await module.exports[fn](json(args), { from: json(from) }))
+    },
+    notices: background.notices,
+    shortcuts: background.shortcuts,
+    clipboard: background.clipboard,
+    clickNotice: background.clickNotice,
+    pressShortcut: background.pressShortcut,
+    /** Advances the fake clock, running due wakes, timers and their micro/macrotasks in order. */
     async advance(/** @type {number} */ ms) {
       const target = clock.now + ms
       for (;;) {
         await macrotask()
+        const wake = background.next()
+        if (wake <= Math.min(target, ...clock.timers.map((timer) => timer.at))) {
+          clock.now = Math.max(clock.now, wake)
+          await background.wake()
+          continue
+        }
         const due = clock.timers
           .filter((timer) => timer.at <= target)
           .sort((a, b) => a.at - b.at || a.id - b.id)[0]

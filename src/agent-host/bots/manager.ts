@@ -208,6 +208,7 @@ import {
   withRolePatch,
   type BotAskedIn,
 } from '@shared/bot-channel-roles'
+import { pluginOfStarter } from '@shared/plugin-caller'
 import {
   isRankedHarness,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -3096,6 +3097,19 @@ export class BotManager {
     return botChatLevel(bot, chat)
   }
 
+  /** Whether any of the Bot's chats works in Full access, whatever the Bot's grants are. */
+  chatsInFullAccess(botId: string): boolean {
+    const bot = this.bots.get(botId)
+    return (
+      bot !== undefined &&
+      botChats(bot).some(
+        (chat) =>
+          botChatLevel(bot, chat) === 'full' ||
+          this.workspaceBaseLevel(bot, chat.sessionId) === 'full',
+      )
+    )
+  }
+
   /** 安全读取会话当前或持久化的权限模式等级；会话不存在或桥接未提供时返回 null。 */
   private safeStarterRank(sessionId: string | null | undefined): ModeRank | null {
     if (!sessionId || !this.deps.sessions.starterRank) return null
@@ -3104,6 +3118,13 @@ export class BotManager {
     } catch {
       return null
     }
+  }
+
+  /** The level of a plugin's job: how far its own sessions may go; reading for anything else. */
+  private async pluginLevel(starterId: string, agentId: AgentId): Promise<BotGrantLevel> {
+    const plugin = pluginOfStarter(starterId)
+    if (plugin === null) return 'read'
+    return grantLevelOfModeRank((await this.deps.sessions.pluginCeiling?.(plugin, agentId)) ?? 1)
   }
 
   /**
@@ -8811,7 +8832,7 @@ export class BotManager {
         ? effectiveBotRequestLevel(sourceWorkRequest)
         : starterRank !== null
           ? grantLevelOfModeRank(starterRank)
-          : 'read'
+          : await this.pluginLevel(params.sessionId, bot.agentId)
     const callerLevel = minGrantLevel(ownLevel, outsideLevel)
     const sourceRequestId =
       sourceWorkRequest &&

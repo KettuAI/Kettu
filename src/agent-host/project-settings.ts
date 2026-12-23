@@ -596,7 +596,7 @@ export interface FolderNotice {
 }
 
 /** Where each harness that has no switch for a folder's own config finds what it runs. */
-const NOTICE_PLACES: Partial<
+export const NOTICE_PLACES: Partial<
   Record<HarnessId, { kind: 'hook' | 'plugin'; folder: string; only?: string }[]>
 > = {
   antigravity: [{ kind: 'hook', folder: '.agents', only: 'hooks.json' }],

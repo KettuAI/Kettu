@@ -17,6 +17,7 @@ import type { McpSpec } from '@shared/marketplace'
 import { classifyMcpSignIn, curatedMcpPromptKey, urlHost } from '@shared/marketplace-item'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { asksFirst, oauthFlow } from './model'
+import { RUNS_PROGRAMS } from './plugin-model'
 
 /** Where a need sits in "What happens after you install". */
 export type NeedGroup = 'adds' | 'prepare' | 'can' | 'who'
@@ -208,6 +209,13 @@ export function pluginSandboxNeeds(
       title: t('redesign.needs.nothingToSetUp'),
       detail: t('plugin.script.noneNote'),
       tone: 'ok',
+    })
+  } else if (permissions.includes(RUNS_PROGRAMS)) {
+    items.push({
+      icon: Shield01Icon,
+      title: t('redesign.needs.programsOutsideSandbox'),
+      detail: t('plugin.permission.processRun.description'),
+      tone: 'warn',
     })
   } else {
     const domains = permissions

@@ -4,7 +4,7 @@
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { ProxySettings } from '@shared/settings'
-import { redactProxyCredentials } from '@shared/settings-catalog'
+import { redactProxyCredentials } from '@shared/proxy-text'
 import { applyProxy, extractNoProxyHost } from '../agent-host/shell-env'
 import { readJsonFile } from '../main/json-file'
 import { SettingsStore } from '../main/settings'

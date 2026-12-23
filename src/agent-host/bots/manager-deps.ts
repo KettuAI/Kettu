@@ -255,6 +255,8 @@ export interface BotSessionBridge {
   markBotContextDirty?(sessionId: string): void
   /** How far a session goes without asking, for the ceiling of work it hands to a Bot. */
   starterRank?(sessionId: string): ModeRank | null
+  /** How far the user lets a plugin's sessions with the agent go, for a job it hands to a Bot. */
+  pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Bot ownership metadata for a local session, if it belongs to a Bot. */
   botRefOf?(sessionId: string): BotSessionRef | null
   /** Applies updated Bot `model` / `effort` settings to an already-live idle main session. */

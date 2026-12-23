@@ -617,6 +617,9 @@ export class MemoryTools {
   }
 
   private by(caller: Caller) {
+    if (caller.external?.transport === 'plugin') {
+      return { agentId: null, sessionId: caller.external.starterId }
+    }
     return { agentId: this.deps.agentOf(caller.sessionId), sessionId: caller.sessionId }
   }
 
@@ -655,7 +658,10 @@ export class MemoryTools {
 
   /** Whether writes to `layer` must wait for a user confirmation proposal card. */
   private mustPropose(caller: Caller, layer: MemoryLayer): boolean {
-    if (layer === 'global') return Boolean(caller.external) || !this.deps.directGlobal?.(caller)
+    if (layer === 'global') {
+      const outside = caller.external !== undefined && caller.external.transport !== 'plugin'
+      return outside || !this.deps.directGlobal?.(caller)
+    }
     if (layer === 'bot') return Boolean(this.deps.requiresConfirmation?.(caller))
     return false
   }
@@ -773,7 +779,7 @@ export class MemoryTools {
     })
     return done(
       undo !== null
-        ? `Removed ${id} from ${scope.layer} memory. The user can undo it from the thread.`
+        ? `Removed ${id} from ${scope.layer} memory. The user can undo it${caller.external ? '' : ' from the thread'}.`
         : `Removed ${id} from ${scope.layer} memory.`,
     )
   }

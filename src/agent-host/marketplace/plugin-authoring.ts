@@ -17,8 +17,8 @@ import {
 } from '@shared/plugins'
 import type { Caller } from '../artifacts/tools'
 import type { GateAction, GateDecision } from '../permission-gates'
+import { addedAccess } from '../plugins/access'
 import { MANIFEST_FILE } from '../plugins/package'
-import { addedAccess } from '../plugins/service'
 
 export const CREATE_PLUGIN = 'create_plugin'
 export const RELOAD_PLUGIN = 'reload_plugin'

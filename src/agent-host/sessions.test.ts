@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
+import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import { needsYou } from '@shared/session-groups'
 import {
   harnessOf,
@@ -33953,6 +33954,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
         continueAfterLimit?: boolean
         autoSwitchAccountOnLimit?: boolean
         concurrencyRetryBackoffMs?: number
+        plugins?: SessionManagerDeps['plugins']
       } = {},
     ) => {
       syncOptionsStore()
@@ -33962,6 +33964,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
           now: () => clock,
           threads,
           options: optionsStore,
+          ...(opts.plugins ? { plugins: opts.plugins } : {}),
           ...(opts.concurrencyRetryBackoffMs !== undefined
             ? { timings: { concurrencyRetryBackoffMs: opts.concurrencyRetryBackoffMs } }
             : {}),
@@ -34452,6 +34455,60 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     } finally {
       sessions.shutdown()
     }
+  })
+
+  it('sends a turn to the account a plugin chose, only among the ones the user lets take over', async () => {
+    const repo = path.join(dir, 'repo-plugin-routing')
+    await mkdir(repo, { recursive: true })
+    const run = async (autoSwitchAccountOnLimit: boolean) => {
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+        h.emitReply(target, `Reply from ${agentId}`)
+        return { stopReason: 'end_turn', tokens: null }
+      })
+      const route = vi.fn<NonNullable<SessionManagerDeps['plugins']>['route']>(async () => ({
+        pluginId: 'p1',
+        plugin: 'Router',
+        use: 'antigravity~2',
+        reason: 'It has more room',
+      }))
+      const plugins = {
+        wants: (event: string) => event === 'session.beforeRoute',
+        emit: () => {},
+        route,
+      } as unknown as NonNullable<SessionManagerDeps['plugins']>
+      const { sessions } = h.makeManager({ autoSwitchAccountOnLimit, plugins })
+      try {
+        await sessions.load()
+        const { id } = await sessions.create({
+          agentId: 'antigravity',
+          projectPath: repo,
+          prompt: [{ type: 'text', text: 'First turn' }],
+        })
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+        await sessions.prompt(id, [{ type: 'text', text: 'Second turn' }])
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+        const { entries } = await sessions.open(id)
+        return { route, ran: h.promptCalls.map((call) => call.agentId), entries }
+      } finally {
+        sessions.shutdown()
+      }
+    }
+
+    const on = await run(true)
+    expect(on.ran).toEqual(['antigravity', 'antigravity~2'])
+    expect(on.route).toHaveBeenCalledTimes(1)
+    const offer = on.route.mock.calls[0]![1]
+    expect(offer.current.agent).toBe('antigravity')
+    expect(offer.candidates.map((one) => one.agent)).toContain('antigravity~2')
+    const notice = JSON.stringify(on.entries.filter((entry) => entry.kind === 'notice'))
+    expect(notice).toContain('Router')
+    expect(notice).toContain('It has more room')
+
+    const off = await run(false)
+    expect(off.route).not.toHaveBeenCalled()
+    expect(off.ran).toEqual(['antigravity', 'antigravity'])
   })
 
   it('recognizes Antigravity quota errors directly without waiting for cached limits refresh and triggers auto-switch or continue (#6460)', async () => {
@@ -37447,6 +37504,18 @@ describe('session.beforeSend slash command handling', () => {
           },
           mentions: async () => [],
           check: async () => null,
+          title: (id) => id,
+          controls: () => PLUGIN_CONTROLS_DEFAULT,
+          rewrite: async (_session, { text }) => ({
+            held: null,
+            text,
+            by: [],
+            attached: [],
+            asked: new Set<string>(),
+          }),
+          approved: () => {},
+          beforeTool: async () => null,
+          route: async () => null,
         },
       },
     )
