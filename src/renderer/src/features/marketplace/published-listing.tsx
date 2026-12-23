@@ -143,7 +143,9 @@ function ListingDetail({
       ? t('redesign.you.visPublic')
       : listing.visibility === 'private'
         ? t('redesign.you.visPrivate')
-        : t('redesign.you.visUnlisted')
+        : listing.visibility === 'link'
+          ? t('published.visibility.link')
+          : t('redesign.you.visUnlisted')
 
   const visibilityDesc =
     listing.visibility === 'public'

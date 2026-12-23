@@ -1210,10 +1210,11 @@ export function PluginHome({
   )
   const listingId = plugin.source.kind === 'kettu' ? plugin.source.id : null
   const actions = (
-    <>
-      <PluginControls plugin={plugin} onRemoved={back} />
-      <SourceCopyLink listingId={listingId} />
-    </>
+    <PluginControls
+      plugin={plugin}
+      onRemoved={back}
+      share={<SourceCopyLink listingId={listingId} />}
+    />
   )
   return (
     <ListingFrame

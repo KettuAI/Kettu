@@ -4831,7 +4831,7 @@
       "next": "Next item",
       "linkTitle": "{{name}} is ready",
       "linkBody": "Version {{version}} stays out of the directory and search. Anyone with the link can see and install it.",
-      "heldLinkBody": "Version {{version}} was flagged by the safety scan and waits for review, usually within a day. Once it’s approved, you can copy its link from the listing’s page."
+      "heldLinkBody": "Version {{version}} waits for review, usually within a day. Once it’s approved, you can copy its link from the listing’s page."
     }
   },
   "appearance": {

@@ -4664,7 +4664,7 @@
       "next": "下一项",
       "linkTitle": "{{name}} 已就绪",
       "linkBody": "版本 {{version}} 不进目录也搜不到，拿到链接的人能看到并安装。",
-      "heldLinkBody": "版本 {{version}} 被安全扫描标记，正在等待人工审核，通常一天内完成。通过后可以在条目页复制链接。"
+      "heldLinkBody": "版本 {{version}} 正在等待人工审核，通常一天内完成。通过后可以在条目页复制链接。"
     }
   },
   "appearance": {
