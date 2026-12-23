@@ -48,6 +48,15 @@
     "searchModels": "Search models",
     "cyclesModes": "cycles modes",
     "effort": "Effort",
+    "effortLevels": {
+      "off": "Off",
+      "minimal": "Minimal",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "xhigh": "Xhigh",
+      "max": "Max"
+    },
     "fastMode": "Fast mode",
     "followsAgent": "Follows {{agent}}",
     "followsAgentOn": "Follows {{agent}} · on",

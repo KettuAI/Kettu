@@ -18771,6 +18771,22 @@ describe('Antigravity full-access switching under prompts, background work, and 
     let resolveClose: (() => void) | null = null
     let resolveResume: (() => void) | null = null
     let ignoreCancel = false
+    // Asked again whenever the session or the scripted agent moves on, so a busy machine only makes
+    // a wait longer: a fixed limit gives up on a restart that is still under way (#9589).
+    let waiting: (() => void)[] = []
+    const moved = () => {
+      const woken = waiting
+      waiting = []
+      for (const wake of woken) wake()
+    }
+    const until = async (holds: () => boolean | Promise<boolean>) => {
+      for (;;) {
+        // Taken before the check, so a move while it runs is not missed.
+        const next = new Promise<void>((resolve) => waiting.push(resolve))
+        if (await holds()) return
+        await next
+      }
+    }
     const sent: { method: string; params: Record<string, unknown> }[] = []
 
     const modeOption = () => ({
@@ -18810,6 +18826,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           holdNextResume = false
           await new Promise<void>((resolve) => {
             resolveResume = resolve
+            moved()
           })
           resolveResume = null
         }
@@ -18854,6 +18871,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
             reject,
           }
           heldPrompts.push(entry)
+          moved()
         })
         const idx = heldPrompts.indexOf(entry)
         if (idx >= 0) heldPrompts.splice(idx, 1)
@@ -18885,7 +18903,16 @@ describe('Antigravity full-access switching under prompts, background work, and 
       runtime: () => runtime,
       ensureReady: async () => runtime,
     }
-    const { sessions } = manager({}, { agents, threads, diagnostics, timings: opts.timings })
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        threads,
+        diagnostics,
+        timings: opts.timings,
+        events: { patches: moved, summary: moved },
+      },
+    )
     await sessions.load()
 
     const created = await sessions.create({
@@ -18898,6 +18925,8 @@ describe('Antigravity full-access switching under prompts, background work, and 
       expect(snap?.session.status).toBe('ready')
     })
     sent.length = 0
+    // Its patches go only to a port that watches it.
+    sessions.watch(created.id, 'port-agy')
 
     return {
       sessions,
@@ -18925,13 +18954,24 @@ describe('Antigravity full-access switching under prompts, background work, and 
         heldPrompts.shift()?.resolve(reason),
       failPrompt: (error: Error) => heldPrompts.shift()?.reject(error),
       takeHeldPrompt: () => heldPrompts.shift() ?? null,
-      waitForHeldPrompt: (minCount = 1) =>
-        vi.waitFor(() => expect(heldPrompts.length).toBeGreaterThanOrEqual(minCount)),
+      waitForHeldPrompt: (minCount = 1) => until(() => heldPrompts.length >= minCount),
+      waitForStatus: (status: SessionSummary['status']) =>
+        until(() => sessions.summary(created.id).status === status),
+      /** The mode once no switch waits or restarts agy any more, whether it was made or not. */
+      settledMode: async () => {
+        let mode: ConfigOption | undefined
+        await until(async () => {
+          const snap = await sessions.snapshot(created.id)
+          mode = snap?.session.config.find((option) => option.id === 'mode')
+          return mode !== undefined && mode.pending === undefined
+        })
+        return mode?.value
+      },
       finishClose: () => resolveClose?.(),
       hasPendingClose: () => resolveClose !== null,
       finishResume: () => resolveResume?.(),
       hasPendingResume: () => resolveResume !== null,
-      waitForPendingResume: () => vi.waitFor(() => expect(resolveResume).not.toBeNull()),
+      waitForPendingResume: () => until(() => resolveResume !== null),
       cleanup: async () => {
         resolveResume?.()
         resolveClose?.()
@@ -18948,7 +18988,8 @@ describe('Antigravity full-access switching under prompts, background work, and 
     try {
       fx.holdPrompt()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'run command' }])
-      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+      await fx.waitForHeldPrompt()
+      expect(fx.sent.map((m) => m.method)).toEqual(['prompt'])
 
       const permAnswer = fx.client().request(methods.client.session.requestPermission, {
         sessionId: fx.acpSessionId,
@@ -18966,11 +19007,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
         ],
       })
-      await vi.waitFor(async () => {
-        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
-          'awaiting_permission',
-        )
-      })
+      await fx.waitForStatus('awaiting_permission')
 
       // Entering Full access auto-approves the plain tool permission and resumes the turn.
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
@@ -18982,14 +19019,20 @@ describe('Antigravity full-access switching under prompts, background work, and 
         wait: 'turn',
       })
 
-      // Once the turn ends, agy restarts with the full-access flag.
+      // Once the turn ends, agy restarts with the full-access flag. The session is ready before
+      // the restart is done, and keeps the switch however long that takes (#9589).
+      fx.holdResume()
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
-        const snap = await fx.sessions.snapshot(fx.sessionId)
-        expect(snap?.session.status).toBe('ready')
-        expect(snap?.session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
-        expect(snap?.session.config.find((o) => o.id === 'mode')?.pending).toBeUndefined()
+      await fx.waitForPendingResume()
+      await fx.waitForStatus('ready')
+      const restarting = await fx.sessions.snapshot(fx.sessionId)
+      expect(restarting?.session.config.find((o) => o.id === 'mode')).toMatchObject({
+        value: 'default',
+        pending: { value: AGY_FULL, wait: 'restarting' },
       })
+      fx.finishResume()
+      expect(await fx.settledMode()).toBe(AGY_FULL)
+      expect(fx.sent.map((m) => m.method)).toEqual(['prompt', 'resume'])
       expect(fx.isFullAccessProcess()).toBe(true)
 
       // Leaving Full access while a blocking Kettu approval card is awaiting user action must fail fast with busy.
@@ -19012,9 +19055,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
       fx.sessions.browserOriginSettled(7, 'session')
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
-        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
-      })
+      await fx.waitForStatus('ready')
 
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'auto')
       expect(fx.isFullAccessProcess()).toBe(false)
@@ -19509,12 +19550,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
       // 放行后台 session/resume，完全访问切换顺利完成。
       fx.finishResume()
-      await vi.waitFor(async () => {
-        const settled = await fx.sessions.snapshot(fx.sessionId)
-        const mode = settled?.session.config.find((o) => o.id === 'mode')
-        expect(mode?.value).toBe(AGY_FULL)
-        expect(mode?.pending).toBeUndefined()
-      })
+      expect(await fx.settledMode()).toBe(AGY_FULL)
       expect(fx.isFullAccessProcess()).toBe(true)
 
       // 验证取消链路关键阶段结构化耗时打点已完整记录。
@@ -39194,6 +39230,15 @@ describe('Managed SSH approval card lifecycle across turn end (#5225)', () => {
     expect(() => sessions.answerSshExec(s1.id, expAsked.entryId, 'run', false)).toThrow()
     await expect(expAsked.answer).resolves.toEqual({ decision: 'expired' })
     expect(sessions.isSessionWaiting(s1.id)).toBe(false)
+
+    // One card can end by itself, as when a Bot may no longer use its servers.
+    const over = sessions.sshExecAsked(s1.id, draft, 5_000)!
+    const kept = sessions.sshExecAsked(s1.id, draft, 5_000)!
+    sessions.endSshAsks({ sessionId: s1.id, entryId: over.entryId })
+    await expect(over.answer).resolves.toEqual({ decision: 'ended' })
+    expect(() => sessions.answerSshExec(s1.id, over.entryId, 'run', false)).toThrow()
+    sessions.answerSshExec(s1.id, kept.entryId, 'run', false)
+    await expect(kept.answer).resolves.toMatchObject({ decision: 'run' })
   })
 })
 
@@ -44615,6 +44660,25 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     expect(
       inbox.list({ status: 'open' }).filter((item) => item.sessionId === routineRun.id),
     ).toEqual([])
+
+    // Runs of one routine that fail the same way share one card, about the latest run.
+    const failedRuns: string[] = []
+    for (const runId of ['run-2', 'run-3']) {
+      const run = await sessions.createRun({
+        projectPath: repo,
+        agentId: 'codex',
+        prompt: 'FAIL_TURN',
+        routine: { routineId: 'rt-1', runId, trigger: 'schedule', scheduledFor: null },
+        mode: null,
+        scope: { level: 'read', web: false },
+        options: {},
+      })
+      failedRuns.push(run.id)
+      await vi.waitFor(() => expect(inbox.hasOpenFor(run.id)).toBe(true))
+    }
+    expect(inbox.list({ status: 'open' }).map((item) => item.sessionId)).toEqual([failedRuns[1]])
+    await sessions.archive(failedRuns[1]!)
+    expect(inbox.list({ status: 'open' })).toEqual([])
 
     // 3. Opt-in botWorkNotifications=true: bot_work emits zero auto report cards on end_turn,
     // while failed turns emit auto `failed` cards.

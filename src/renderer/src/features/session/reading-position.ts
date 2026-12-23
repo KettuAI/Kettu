@@ -1,4 +1,13 @@
-import { blockAtTop, findBlock, layoutOf, type BlockPlace } from './reading-block'
+import {
+  blockAround,
+  blockAtTop,
+  characterAt,
+  charactersBefore,
+  findBlock,
+  layoutOf,
+  placeOf,
+  type BlockPlace,
+} from './reading-block'
 
 /**
  * Where a thread was read when it was left: the item at the top of its viewport, the entry that item
@@ -387,15 +396,19 @@ function jumpViewportTop(viewport: HTMLElement, top: number): void {
   }
 }
 
-/** What the reader sees at the top of a viewport: a line of text, or the item there. */
+/** What the reader sees at the top of a viewport: a line of text, or the block or item there. */
 interface TopSpot {
   /** A character of the line; null where there is no text, such as on a picture. */
   line: Range | null
   item: string
-  /** The box's top below the viewport's, and the viewport's `scrollTop` it was read at. */
+  /** The block of the reply it is in, or that is there; null outside a reply's markdown. */
+  block: BlockPlace | null
+  /** That block as last found, and how much of its text comes before the line. */
+  element: HTMLElement | null
+  before: number
+  /** The box's top below the viewport's, and its height. */
   offset: number
   height: number
-  scrollTop: number
 }
 
 /**
@@ -446,23 +459,55 @@ function lineAt(content: HTMLElement, x: number, y: number, top: number): Range 
 function topSpot(viewport: HTMLElement, content: HTMLElement): TopSpot | null {
   const view = viewport.getBoundingClientRect()
   const column = content.getBoundingClientRect()
-  const { scrollTop } = viewport
   for (const dy of LINE_PROBES_Y) {
     for (const across of LINE_PROBES_X) {
       const line = lineAt(content, column.left + column.width * across, view.top + dy, view.top)
-      const item =
-        line?.startContainer.parentElement?.closest<HTMLElement>('[data-message-id]')?.dataset
-          .messageId
+      const shown =
+        line?.startContainer.parentElement?.closest<HTMLElement>('[data-message-id]') ?? null
+      const item = shown?.dataset.messageId
       const box = line && boxOf(line)
-      if (!line || !item || !box) continue
-      return { line, item, offset: box.top - view.top, height: box.height, scrollTop }
+      if (!line || !shown || !item || !box) continue
+      const element = blockAround(shown, line.startContainer)
+      return {
+        line,
+        item,
+        block: element && placeOf(viewport, shown, element, scaleNow()),
+        element,
+        before: element ? charactersBefore(element, line) : 0,
+        offset: box.top - view.top,
+        height: box.height,
+      }
     }
   }
   const top = itemAtTop(viewport, content, { edgeThreshold: -1, detached: true })
   const element = top && findMessageItem(content, top.item)
   if (!top || !element) return null
-  const { height } = element.getBoundingClientRect()
-  return { line: null, item: top.item, offset: top.offset, height, scrollTop }
+  // The item itself grows while its reply streams, so a part of its height is no place in it.
+  const block = blockAtTop(viewport, element, scaleNow())
+  const { offset, height } = block ?? {
+    offset: top.offset,
+    height: element.getBoundingClientRect().height,
+  }
+  return { line: null, item: top.item, block, element: null, before: 0, offset, height }
+}
+
+/** Where the spot is now, or null when it is gone, which leaves the thread where it is. */
+function spotBox(content: HTMLElement, spot: TopSpot): DOMRect | null {
+  if (spot.line && !spot.line.collapsed) return boxOf(spot.line)
+  const item = findMessageItem(content, spot.item)
+  if (!item) return null
+  if (!spot.block) return spot.line ? null : item.getBoundingClientRect()
+  if (!spot.element || !item.contains(spot.element)) spot.element = findBlock(item, spot.block)
+  if (!spot.element) return null
+  if (!spot.line) {
+    const box = spot.element.getBoundingClientRect()
+    return box.height > 0 ? box : null
+  }
+  // Text that streams in after the line writes its text node anew, which empties the range.
+  const line = characterAt(spot.element, spot.before)
+  if (!line) return null
+  spot.line = line
+  return boxOf(line)
 }
 
 /**
@@ -549,18 +594,12 @@ export function attachScaleHold({
   }
 
   const align = (at: TopSpot): void => {
-    // A line rendered anew since is gone from its range, and leaves the thread where it is.
-    const box = at.line
-      ? at.line.collapsed
-        ? null
-        : boxOf(at.line)
-      : findMessageItem(content, at.item)?.getBoundingClientRect()
+    const box = spotBox(content, at)
     if (!box) return
     const top = box.top - viewport.getBoundingClientRect().top
     const shift = shiftToSpot(at, { top, height: box.height })
     if (Math.abs(shift) > ALIGN_EPSILON_PX) jumpViewportTop(viewport, viewport.scrollTop + shift)
     placedTop = viewport.scrollTop
-    at.scrollTop = placedTop
   }
 
   const resized = (): void => {
@@ -599,12 +638,21 @@ export function attachScaleHold({
     }
     const top = viewport.scrollTop
     if (placedTop !== null && Math.abs(top - placedTop) < 1) return false
+    if (spot && spot !== 'end') {
+      const box = spotBox(content, spot)
+      const now = box && {
+        top: box.top - viewport.getBoundingClientRect().top,
+        height: box.height,
+      }
+      // Scroll anchoring makes up for text that changed above, which the reader does not see.
+      if (now && placedTop !== null && Math.abs(shiftToSpot(spot, now)) <= 1) {
+        placedTop = top
+        return false
+      }
+      spot = now && { ...spot, offset: now.top, height: now.height }
+    }
     placedTop = null
     release()
-    if (spot && spot !== 'end') {
-      spot.offset -= top - spot.scrollTop
-      spot.scrollTop = top
-    }
     readSoon()
     return false
   }

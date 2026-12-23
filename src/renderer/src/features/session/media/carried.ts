@@ -1,7 +1,7 @@
 // What the players play: a file the thread names, through its grant, or base64 the thread carries,
 // which has no file to show.
 
-import type { MediaGrant } from '@shared/media'
+import { sameMediaGrant, type MediaGrant } from '@shared/media'
 
 export type PlayedMedia =
   | { kind: 'file'; path: string; grant: MediaGrant }
@@ -9,6 +9,15 @@ export type PlayedMedia =
 
 export const playedUrl = (media: PlayedMedia): string =>
   media.kind === 'file' ? media.grant.url : `data:${media.mimeType};base64,${media.data}`
+
+/** Whether both play the same content: a fresh grant for an unchanged file does. */
+export function samePlayed(a: PlayedMedia, b: PlayedMedia): boolean {
+  if (a === b) return true
+  if (a.kind === 'file') {
+    return b.kind === 'file' && a.path === b.path && sameMediaGrant(a.grant, b.grant)
+  }
+  return b.kind === 'carried' && a.mimeType === b.mimeType && a.data === b.data
+}
 
 export function base64Bytes(data: string): Uint8Array {
   const text = atob(data)

@@ -5,15 +5,16 @@
 import { create } from 'zustand'
 import {
   AGENT_INBOX_DEFAULT_LATER_MS,
+  AGENT_INBOX_LIMITS,
   defaultAgentInboxAnswerLabel,
   type AgentInboxAnswer,
   type AgentInboxArchiveReportsParams,
   type AgentInboxItem,
 } from '@shared/agent-inbox'
 import {
+  AgentInboxPageLoad,
   applyAgentInboxArchiveReports,
   applyAgentInboxEvent,
-  applyAgentInboxList,
   applyAgentInboxMarkAllRead,
   createEmptyAgentInboxState,
   removeAgentInboxHost,
@@ -32,6 +33,14 @@ function isUnsupportedRemoteInboxRpc(error: unknown, message: string): boolean {
   const code = errorCode(error)
   return code === 'unknown_method' || code === 'not_implemented' || UNSUPPORTED_RPC_RE.test(message)
 }
+
+interface HostLoad {
+  pages: AgentInboxPageLoad
+  done: Promise<OverviewLoadResult>
+}
+
+/** The load each host is in, which a later one of the host takes over from. */
+const loads = new Map<string | null, HostLoad>()
 
 interface AgentInboxStore extends AgentInboxStoreState {
   /** Local host completed initial load (even if empty or unsupported). */
@@ -62,53 +71,74 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   error: null,
   remoteErrors: {},
 
-  async load(hostId = null) {
-    try {
-      const result = await hostAt(hostId, 'agentInbox.list', { status: 'all' })
-      for (const item of result.items) {
-        learnAgentInboxHost(item.id, hostId)
-      }
-      set((state) => {
-        const next = applyAgentInboxList(state, hostId, result.items)
-        if (hostId === null) {
-          return { ...next, loaded: true, error: null }
+  load(hostId = null) {
+    const pages = new AgentInboxPageLoad(hostId)
+    const load: HostLoad = { pages, done: Promise.resolve({ ok: true }) }
+    loads.set(hostId, load)
+    const taken = () => loads.get(hostId) !== load
+    // A later load of the host goes on instead; after the host closed there is none.
+    const other = () => loads.get(hostId)?.done ?? { ok: true as const }
+
+    const read = async (): Promise<OverviewLoadResult> => {
+      try {
+        let cursor: string | undefined
+        do {
+          const result = await hostAt(hostId, 'agentInbox.list', {
+            status: 'all',
+            page: AGENT_INBOX_LIMITS.pageItems,
+            ...(cursor !== undefined ? { cursor } : {}),
+          })
+          if (taken()) return other()
+          cursor = result.nextCursor
+          for (const item of result.items) learnAgentInboxHost(item.id, hostId)
+          // The first page shows at once, and the rest fills in below it.
+          set((state) => {
+            const next = pages.page(state, result.items, cursor === undefined)
+            if (hostId === null) return { ...next, loaded: true, error: null }
+            if (!(hostId in state.remoteErrors)) return next
+            const remoteErrors = { ...state.remoteErrors }
+            delete remoteErrors[hostId]
+            return { ...next, remoteErrors }
+          })
+        } while (cursor !== undefined)
+      } catch (caught) {
+        if (taken()) return other()
+        loads.delete(hostId)
+        const message = errorMessage(caught)
+        // Older remote hosts may not expose `agentInbox.list`; ignore unknown-method errors
+        // while propagating real transport or runtime failures.
+        if (hostId !== null && isUnsupportedRemoteInboxRpc(caught, message)) {
+          set((state) => {
+            if (!(hostId in state.remoteErrors)) return state
+            const remoteErrors = { ...state.remoteErrors }
+            delete remoteErrors[hostId]
+            return { ...state, remoteErrors }
+          })
+          return { ok: true }
         }
-        if (!(hostId in state.remoteErrors)) return next
-        const remoteErrors = { ...state.remoteErrors }
-        delete remoteErrors[hostId]
-        return { ...next, remoteErrors }
-      })
-      return { ok: true }
-    } catch (caught) {
-      const message = errorMessage(caught)
-      // Older remote hosts may not expose `agentInbox.list`; ignore unknown-method errors
-      // while propagating real transport or runtime failures.
-      if (hostId !== null && isUnsupportedRemoteInboxRpc(caught, message)) {
-        set((state) => {
-          if (!(hostId in state.remoteErrors)) return state
-          const remoteErrors = { ...state.remoteErrors }
-          delete remoteErrors[hostId]
-          return { ...state, remoteErrors }
-        })
-        return { ok: true }
+        if (hostId === null) {
+          set((state) => ({
+            ...state,
+            loaded: true,
+            error: message,
+          }))
+        } else {
+          set((state) => ({
+            ...state,
+            remoteErrors: { ...state.remoteErrors, [hostId]: message },
+          }))
+        }
+        return { ok: false, error: message }
       }
-      if (hostId === null) {
-        set((state) => ({
-          ...state,
-          loaded: true,
-          error: message,
-        }))
-      } else {
-        set((state) => ({
-          ...state,
-          remoteErrors: { ...state.remoteErrors, [hostId]: message },
-        }))
-      }
-      return { ok: false, error: message }
+      loads.delete(hostId)
+      return pages.stale ? get().load(hostId) : { ok: true }
     }
+    load.done = read()
+    return load.done
   },
 
   receive(event, hostId) {
+    loads.get(hostId)?.pages.event(event)
     if (event.item) {
       learnAgentInboxHost(event.item.id, hostId)
     }
@@ -116,6 +146,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   },
 
   hostClosed(hostId) {
+    loads.delete(hostId)
     set((state) => {
       const next = removeAgentInboxHost(state, hostId)
       if (!(hostId in state.remoteErrors)) return next

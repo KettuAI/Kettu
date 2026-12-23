@@ -485,6 +485,8 @@ export interface BotManagerDeps {
   /** True when `agentId` currently binds the given third-party model provider id. */
   hasProviderBinding?(agentId: AgentId, providerId: string): boolean
   sessions: BotSessionBridge
+  /** What some Bot's sessions may use over SSH may have changed. */
+  sshAccessChanged?(): void
   channelPlugins?: BotChannelPluginTransport
   /** Each Bot channel connection's credentials in the home computer's key store. */
   channelCredentials?: BotChannelCredentials
