@@ -31,6 +31,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/plugin-runtime/files.test.ts',
   'src/agent-host/plugin-runtime/hooks.test.ts',
   'src/agent-host/plugin-runtime/listener.test.ts',
+  'src/agent-host/plugin-runtime/native-programs.test.ts',
   'src/agent-host/plugin-runtime/network-any.test.ts',
   'src/agent-host/plugin-runtime/network.test.ts',
   'src/agent-host/plugin-runtime/outbound-files.test.ts',

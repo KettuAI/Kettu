@@ -200,16 +200,26 @@ export function pluginSandboxNeeds(
   script: boolean,
   permissions: readonly string[],
   t: TFunction<'marketplace'>,
-  extra?: { hasBotChannels?: boolean; hasSettings?: boolean },
+  extra?: { hasBotChannels?: boolean; hasSettings?: boolean; ownProgram?: boolean },
 ): NeedItem[] {
   const items: NeedItem[] = []
-  if (!script) {
+  if (extra?.ownProgram) {
     items.push({
-      icon: Tick02Icon,
-      title: t('redesign.needs.nothingToSetUp'),
-      detail: t('plugin.script.noneNote'),
-      tone: 'ok',
+      icon: Shield01Icon,
+      title: t('redesign.needs.ownProgram'),
+      detail: t('plugin.permission.native.description'),
+      tone: 'warn',
     })
+  }
+  if (!script) {
+    // It says that nothing runs, which its own program does.
+    if (!extra?.ownProgram)
+      items.push({
+        icon: Tick02Icon,
+        title: t('redesign.needs.nothingToSetUp'),
+        detail: t('plugin.script.noneNote'),
+        tone: 'ok',
+      })
   } else if (permissions.includes(RUNS_PROGRAMS)) {
     items.push({
       icon: Shield01Icon,
@@ -223,7 +233,9 @@ export function pluginSandboxNeeds(
       .map((p) => p.slice('network:'.length))
     items.push({
       icon: Shield01Icon,
-      title: t('redesign.needs.runsInSandbox'),
+      title: t(
+        extra?.ownProgram ? 'redesign.needs.scriptInSandbox' : 'redesign.needs.runsInSandbox',
+      ),
       detail:
         domains.length > 0
           ? t('redesign.needs.sandboxDomains', { domains: domains.join(', ') })

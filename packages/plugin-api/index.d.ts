@@ -1436,6 +1436,28 @@ export interface KettuCalls {
     result: { id: string; pid: number; command: string; startedAt: number }[]
   }
 
+  // The plugin's own program
+
+  /**
+   * Needs `native`: starts the program the manifest names under `native.programs`, and resolves
+   * once it runs. Nothing happens when it runs already. Its input is open then, and what is sent
+   * before it reads waits. On macOS the user may be asked first, for which this waits up to 5
+   * minutes. Fails when the plugin brings no program for this computer, when it could not be
+   * checked or started, and once it stays down after ending three times in a minute.
+   */
+  'native.start': { args: []; result: null }
+  /**
+   * Needs `native`: ends the program and all it started, and resolves once it is gone. Its input
+   * ends first, then it is asked to end, and after 3 seconds it is made to.
+   */
+  'native.stop': { args: []; result: null }
+  /**
+   * Needs `native`: writes one value to the program as a line of JSON on its standard input, in
+   * the order of the calls. Fails when the program does not run, for more than 1 MB of JSON, and
+   * while over 4 MB wait to be read by it.
+   */
+  'native.send': { args: [message: unknown]; result: null }
+
   // Git
 
   // Each call names a project or a session, and with `in` a folder of it that is a repository of
@@ -2821,6 +2843,23 @@ export interface KettuEvents {
   /** A program of `process.start` ended, after its last output; a signal leaves `exitCode` null. */
   'process.exit': { id: string; exitCode: number | null; signal: string | null }
 
+  // The plugin's own program
+
+  /** The program wrote one line of JSON to its standard output, which `message` is the value of. */
+  'native.message': { message: unknown }
+  /**
+   * The program ended, after its last message. Both `exitCode` and `signal` are null on macOS,
+   * where the system starts it and does not say. By `outcome` it was `stopped` by the script or
+   * the user; `ended` by itself, for the script to start again; ended by itself and is
+   * `restarting`, which Kettu does a second later with `start: "auto"`; or is `down`, after ending
+   * by itself three times in a minute, until the user starts it on the plugin's page.
+   */
+  'native.exited': {
+    exitCode: number | null
+    signal: string | null
+    outcome: 'stopped' | 'ended' | 'restarting' | 'down'
+  }
+
   // Git
 
   /** Needs `git.read`: a repository that is open in a window or on a device changed. */
@@ -3005,8 +3044,42 @@ export type PluginManifestLocaleEntry = Record<string, string> & {
 /** Localized catalog metadata keyed by BCP-47 language tag (such as `en` or `zh-CN`). */
 export type PluginManifestLocales = Record<string, PluginManifestLocaleEntry>
 
-/** Tier 3 native plugin declaration under `extensions["sh.kettu"].native`. */
-export type PluginManifestNative = boolean | Record<string, unknown>
+/** One program of `native.programs`: what runs on one system and architecture. */
+export interface PluginManifestProgram {
+  platform: 'darwin' | 'win32' | 'linux'
+  /** `universal` is an app for both kinds of Mac. */
+  arch: 'arm64' | 'x64' | 'universal'
+  /** The file of a release of `source`: `<source>/releases/download/<tag>/<file>`. */
+  url?: string
+  /** The SHA-256 of that file, 64 lowercase hex digits. */
+  sha256?: string
+  /** Its size in bytes, at most 209715200. */
+  size?: number
+  /**
+   * In a `.zip` or `.tar.gz` the path of what is started, an `.app` on macOS. Left out when the
+   * file is the program itself.
+   */
+  run?: string
+  /** In place of `url`, `sha256` and `size`: a file of the plugin's folder. Never published. */
+  path?: string
+}
+
+/** A program of the plugin's own, which needs the permission `native`. */
+export interface PluginManifestPrograms {
+  /** The public repository the programs are built from: `https://github.com/<owner>/<repo>`. */
+  source: string
+  /** With the plugin, or when the script calls `native.start`, which is the default. */
+  start?: 'auto' | 'demand'
+  /** Whether it is of use on a computer without a screen; false by default. */
+  headless?: boolean
+  programs: PluginManifestProgram[]
+}
+
+/**
+ * `extensions["sh.kettu"].native`: the plugin's own programs. The other forms are those of
+ * Kettu's own plugins, which the Marketplace takes from nobody else.
+ */
+export type PluginManifestNative = boolean | PluginManifestPrograms | Record<string, unknown>
 
 /** 插件可在清单 `permissions` 中声明的白名单权限。 */
 export type PluginPermission =
@@ -3052,6 +3125,7 @@ export type PluginPermission =
   | 'files.write'
   | 'files.anywhere'
   | 'process.run'
+  | 'native'
   | 'git.read'
   | 'git.write'
   /** Any public address. */
@@ -3285,7 +3359,7 @@ export interface KettuPluginExtension {
   tags?: string[]
   /** Optional localized metadata overrides keyed by BCP-47 language tag. */
   locales?: PluginManifestLocales
-  /** Optional Tier 3 native plugin declaration (official signed channel). */
+  /** The programs of its own the plugin brings, with the permission `native`. */
   native?: PluginManifestNative
   /** 按语言覆盖插件标题。 */
   title?: PluginLocaleTexts

@@ -2700,7 +2700,8 @@
       "roles": "角色",
       "workflows": "工作流",
       "themes": "主题",
-      "templates": "模板"
+      "templates": "模板",
+      "native": "自己的程序"
     },
     "workflowGroup": {
       "steps": "步骤",

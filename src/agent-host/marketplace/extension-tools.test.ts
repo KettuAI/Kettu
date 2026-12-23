@@ -746,6 +746,30 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.asked).toHaveLength(0)
   })
 
+  it('takes a plugin for no other kind, which would get around its card', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const caller of [CALLER, plugin]) {
+      for (const kind of ['skill', 'theme']) {
+        const refused = await h.tools.call(caller, INSTALL_EXTENSION, { kind, id: PLUGIN_ID })
+        expect(refused.isError, kind).toBe(true)
+        expect(JSON.stringify(refused.content)).toContain(`not a ${kind}`)
+      }
+    }
+    expect(h.recorded).toHaveLength(0)
+  })
+
   it('installs Tier 1 content-only Marketplace plugin directly + Undo', async () => {
     const h = createHarness({
       directAccess: true,

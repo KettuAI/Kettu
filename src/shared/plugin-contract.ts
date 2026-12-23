@@ -3,6 +3,7 @@
 
 import type { PluginActivityEntry } from './plugin-activity'
 import type { PluginChoicesContract } from './plugin-choices'
+import type { PluginProgramContract } from './plugin-native'
 import type { PluginReportInput } from './plugin-recalls'
 import type { PluginLinkResult, PluginMentionResult, PluginRefSource } from './plugin-refs'
 import { PLUGIN_CLICK_METHODS, type PluginClickContract } from './plugin-slot-content'
@@ -18,7 +19,7 @@ import type {
 } from './plugins'
 
 export interface PluginContract
-  extends PluginClickContract, PluginViewContract, PluginChoicesContract {
+  extends PluginClickContract, PluginProgramContract, PluginViewContract, PluginChoicesContract {
   'plugins.list': { params: void; result: { plugins: InstalledKettuPlugin[] } }
   // Reads a package from its source and says what it holds and would run. Nothing is installed
   // and nothing of it runs; the answer's token names the package for plugins.install.
@@ -114,6 +115,7 @@ export const PLUGIN_METHODS = [
   'plugins.declineUpdate',
   'plugins.restoreUpdate',
   'plugins.rollBack',
+  'plugins.startProgram',
   ...PLUGIN_VIEW_METHODS,
   ...PLUGIN_CLICK_METHODS,
   'plugins.refs',
