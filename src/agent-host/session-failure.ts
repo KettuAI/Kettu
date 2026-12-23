@@ -17,6 +17,7 @@ import { AgentRequestError } from './connection'
 import { isContextOverflowError } from './context-overflow'
 import type { HostError } from './errors'
 import { isOutOfCredit } from './out-of-credit'
+import { isProviderKeyError } from './claude/request-errors'
 
 export interface ClassifySessionFailureInput {
   /** Raw thrown error from the harness/transport layer, if available. */
@@ -762,7 +763,8 @@ function resolveRetryAt(
 export function classifySessionFailure(
   input: ClassifySessionFailureInput,
 ): SessionEndedFailure | null {
-  if (input.conversionFailure) return null
+  // A gateway's key is no sign-in, though its reply may carry the codes of one.
+  if (input.conversionFailure || isProviderKeyError(input.error)) return null
 
   const { error, mapped, lastTurn, now } = input
   const isAgentError = mapped?.code === 'agent_error'

@@ -1817,13 +1817,13 @@ describe('project work that work from a thread starts', { timeout: 60_000 }, () 
     const botId = await botOnChannel(h, 'full', { maxConcurrent: 2 })
     await startIn(h, botId, 'busy', {})
     await h.reached('busy')
-    await startIn(h, botId, 'plan', { source: FROM_THREAD, workspace: true, projectPath: '' })
+    const asked = { source: FROM_THREAD, workspace: true, projectPath: '' }
+    const folder = await startIn(h, botId, 'plan', asked)
     await h.reached('plan')
-    const [, folder] = await h.work(botId)
-    const child = await startIn(h, botId, 'job', { parentSessionId: folder!.sessionId })
-    expect(child).toMatchObject({ status: 'queued', level: 'full', parentRequestId: folder!.id })
+    const child = await startIn(h, botId, 'job', { parentSessionId: folder.sessionId })
+    expect(child).toMatchObject({ status: 'queued', level: 'full', parentRequestId: folder.id })
     expect(child.source.channelKey).toBeUndefined()
-    return { botId, folder: folder!, child }
+    return { botId, folder, child }
   }
   const FROM_THREAD = { ...FROM_MEMBER, chatId: 'room-1', threadId: 'topic-1' }
 
@@ -1867,10 +1867,9 @@ describe('project work that work from a thread starts', { timeout: 60_000 }, () 
     const botId = await botOnChannel(h, 'full', { maxConcurrent: 2 })
     await h.bots.bindChannel(botId, CHANNEL, { maxLevel: 'full' })
     const source = { ...FROM_THREAD, role: undefined, access: undefined }
-    await startIn(h, botId, 'plan', { source, workspace: true, projectPath: '' })
+    const folder = await startIn(h, botId, 'plan', { source, workspace: true, projectPath: '' })
     await h.reached('plan')
-    const [folder] = await h.work(botId)
-    const child = await startIn(h, botId, 'job', { parentSessionId: folder!.sessionId })
+    const child = await startIn(h, botId, 'job', { parentSessionId: folder.sessionId })
     expect(child.level).toBe('full')
     await h.reached('job')
     expect(h.modesFor('job')).toEqual([CODEX_FULL])

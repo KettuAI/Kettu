@@ -422,6 +422,7 @@ import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { WorkLevels } from './work-levels'
+import { OnceGrants } from './once-grants'
 import {
   outsideReason,
   outsideWorkError,
@@ -508,6 +509,7 @@ export class BotManager {
     this.saveRuntimeSoon()
     this.sshAccessChanged()
   })
+  private readonly onceGrants = new OnceGrants([this.temporaryGrants, this.temporarySshGrants])
   /** Pre-seeded handoff briefs for sibling chats created via `open_bot_chat`, keyed by session id. */
   private readonly siblingBriefs = new WatchedMap<string, BotSiblingBrief>(() =>
     this.saveRuntimeSoon(),
@@ -4335,13 +4337,15 @@ export class BotManager {
     this.deps.onRemoteEventsNeeded?.(needed)
   }
 
-  /** The requests a hand-off in flight names. */
+  /** The requests a hand-off in flight names, and those still to be reported. */
   private pinnedRequests(): Set<string> {
     const pinned = new Set<string>()
     for (const handoff of this.handoffs.values()) {
       for (const reqId of handoff.requestIds) pinned.add(reqId)
       if (handoff.sourceRequestId) pinned.add(handoff.sourceRequestId)
     }
+    for (const items of this.pendingReports.values()) for (const { id } of items) pinned.add(id)
+    for (const id of this.reportingRequests.keys()) pinned.add(id)
     return pinned
   }
 
@@ -7072,24 +7076,12 @@ export class BotManager {
   }
 
   private clearTemporaryGrantsForBot(botId: string): void {
-    const prefix = `${botId}::`
-    for (const key of this.temporaryGrants.keys()) {
-      if (key.startsWith(prefix)) this.temporaryGrants.delete(key)
-    }
-    for (const key of this.temporarySshGrants.keys()) {
-      if (key.startsWith(prefix)) this.temporarySshGrants.delete(key)
-    }
+    this.onceGrants.clearBot(botId)
   }
 
   /** Clears ephemeral target grants scoped to a session when it closes or resets. */
   clearTemporaryGrantsForSession(sessionId: string): void {
-    const suffix = `::${sessionId}`
-    for (const key of this.temporaryGrants.keys()) {
-      if (key.endsWith(suffix)) this.temporaryGrants.delete(key)
-    }
-    for (const key of this.temporarySshGrants.keys()) {
-      if (key.endsWith(suffix)) this.temporarySshGrants.delete(key)
-    }
+    this.onceGrants.clearSession(sessionId)
   }
 
   /**
@@ -9944,6 +9936,7 @@ export class BotManager {
       this.isRequestFromHandoff(parent) ||
       source?.kind === 'handoff'
     const trail = this.handoffTrailForRequest(activeSlot, parent)
+    const madeAt = this.requests.madeAt(now)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -9986,8 +9979,8 @@ export class BotManager {
       summary: null,
       error: null,
       dedupKey: params.dedupKey ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: madeAt,
+      updatedAt: madeAt,
       startedAt: null,
       endedAt: null,
       archivedAt: null,
@@ -10362,6 +10355,7 @@ export class BotManager {
           ...(served.origin === 'owner' ? {} : { handoffOrigin: served.origin }),
         }
       : this.handoffTrailForRequest(activeSlot, undefined)
+    const madeAt = this.requests.madeAt(now)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -10394,8 +10388,8 @@ export class BotManager {
       summary: null,
       error: null,
       dedupKey: params.dedupKey ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: madeAt,
+      updatedAt: madeAt,
       startedAt: null,
       endedAt: null,
       archivedAt: null,
@@ -12593,7 +12587,7 @@ export class BotManager {
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
     return [...this.requests.values()]
       .filter((r) => r.botId === botId)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
   }
 
   /**
@@ -13759,6 +13753,27 @@ export class BotManager {
     return granted && minGrantLevel(granted, ceiling)
   }
 
+  /**
+   * When the last turn of a session at rest on this computer ended; undefined for any other. One
+   * elsewhere may have taken a message although sending it failed.
+   */
+  private restedSince(request: BotRequest): number | null | undefined {
+    if (request.targetHostId !== null || !request.sessionId) return undefined
+    const state = this.deps.sessions.workState?.(request.sessionId)
+    if (
+      !state ||
+      state.status === 'running' ||
+      state.status === 'starting' ||
+      state.status === 'awaiting_permission' ||
+      state.permissionCount > 0 ||
+      state.workPending ||
+      (state.archivedAt ?? null) !== null
+    ) {
+      return undefined
+    }
+    return state.lastTurnEndedAt
+  }
+
   /** What the webhook sessions need of this manager's work. */
   private webhookSessionsHost(): ConstructorParameters<typeof WebhookSessions>[0] {
     return {
@@ -13813,8 +13828,10 @@ export class BotManager {
         ),
       open: (bot, hook, call, repeatId) => this.openWebhookWork(bot, hook, call, repeatId),
       follow: async (bot, hook, request, call, repeatId, level) => {
-        const { source, dedupKey, archivedAt, workedMs, startedAt } = request
+        const { source, dedupKey, archivedAt, workedMs, startedAt, updatedAt, status } = request
         const before = effectiveBotRequestLevel(request)
+        const rearmed = this.reworkRearmTokens.get(request)
+        const restedSince = this.restedSince(request)
         this.markCallResult(request)
         const from = this.buildWorkFrom(bot, request, level)
         if (level !== before) this.setWebhookWorkLevel(request, level)
@@ -13829,14 +13846,32 @@ export class BotManager {
         request.archivedAt = null
         delete request.workedMs
         request.startedAt = this.now()
+        request.updatedAt = request.startedAt
         // What the owner allowed "just this once" was for the call it was asked for.
-        if (request.sessionId) this.clearTemporaryGrantsForSession(request.sessionId)
+        const settleOnce = request.sessionId ? this.onceGrants.take(request.sessionId) : null
         try {
           const data = webhookFollowUp({ ...hook, maxLevel: level }, call.data)
           await this.sendToWorkSession(request.id, data, {
             from: { ...from, webhookCall: call.deliveryId },
           })
+          settleOnce?.(false)
         } catch (error) {
+          // The send put the work back as it was, and nothing else has touched it.
+          const token = this.reworkRearmTokens.get(request)
+          const asBefore = request.status === status && (token === undefined || token === rearmed)
+          if (asBefore) request.updatedAt = updatedAt
+          const now = this.bots.get(bot.id)
+          settleOnce?.(
+            asBefore &&
+              !BOT_TERMINAL_STATUSES.has(status) &&
+              restedSince !== undefined &&
+              this.restedSince(request) === restedSince &&
+              !this.disposed &&
+              !this.removing.has(bot.id) &&
+              this.requests.get(request.id) === request &&
+              now?.grants === bot.grants &&
+              now.grantHolds === bot.grantHolds,
+          )
           if (level !== before) this.setWebhookWorkLevel(request, before)
           request.source = source
           request.dedupKey = dedupKey
@@ -17549,6 +17584,8 @@ export class BotManager {
     }
     if (this.disposed) return
     for (const item of reportedCandidates) {
+      // Archiving one saves the requests, which may let the next of them go from memory.
+      await this.requests.recall([item.id])
       if (this.disposed) return
       const latest = this.requests.get(item.id)
       if (latest && this.deliveryActions.canAutoArchiveFinishedWork(latest)) {

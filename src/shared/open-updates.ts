@@ -2,7 +2,7 @@
 // Dynamic Island update bar and OS update notifications) so clicking "View" never silently no-ops.
 
 import type { AgentStatus, AgentTask } from './agent-host'
-import { listsUpdate, updateOffer } from './agent-update-offer'
+import { updateAgents, updateOffer } from './agent-update-offer'
 import {
   deriveBrowserExtensionUpdateOffer,
   type BrowserExtensionUpdateStatus,
@@ -61,7 +61,8 @@ function isActionableAppState(status: UpdateStatus | null): {
 
 /**
  * Extracts pending local Kettu, harness, and browser-extension update signals from renderer store
- * snapshots. Ignores post-update `updatedFrom` notices, non-default agents, and unregistered agents.
+ * snapshots. Ignores post-update `updatedFrom` notices and unregistered agents, and names each
+ * harness once.
  */
 export function collectLocalPendingUpdates(
   input: CollectLocalPendingUpdatesInput,
@@ -73,12 +74,10 @@ export function collectLocalPendingUpdates(
 
   const activeHarnessIds: HarnessId[] = []
   const skippedHarnessIds: HarnessId[] = []
-  const seenActive = new Set<HarnessId>()
-  const seenSkipped = new Set<HarnessId>()
+  const requested = ({ id }: AgentStatus): boolean =>
+    input.installing === id || waitingSet.has(id) || queuedSet.has(id)
 
-  for (const status of input.statuses) {
-    if (!status.isDefault || status.registered === false) continue
-    const harnessId = status.harnessId
+  for (const status of updateAgents(input.statuses, requested)) {
     const isRunning =
       (status.task?.kind === 'update' && status.task.state === 'running') ||
       input.installing === status.id
@@ -86,25 +85,12 @@ export function collectLocalPendingUpdates(
       (status.task?.kind === 'update' && status.task.state === 'failed') ||
       (!status.task && taskErrors[status.id]?.kind === 'update')
     const isQueuedOrWaiting = waitingSet.has(status.id) || queuedSet.has(status.id)
-    if (!listsUpdate(status, isRunning || isQueuedOrWaiting)) continue
     const hasOffer = updateOffer(status) !== null || Boolean(status.cli?.newerVersion)
 
     if (isRunning || isFailed || isQueuedOrWaiting || (hasOffer && !status.updateSkipped)) {
-      if (!seenActive.has(harnessId)) {
-        seenActive.add(harnessId)
-        activeHarnessIds.push(harnessId)
-      }
-      continue
-    }
-
-    if (
-      hasOffer &&
-      status.updateSkipped &&
-      !seenActive.has(harnessId) &&
-      !seenSkipped.has(harnessId)
-    ) {
-      seenSkipped.add(harnessId)
-      skippedHarnessIds.push(harnessId)
+      activeHarnessIds.push(status.harnessId)
+    } else if (hasOffer) {
+      skippedHarnessIds.push(status.harnessId)
     }
   }
 

@@ -159,6 +159,11 @@ export interface PluginSyncPutItemRequest {
   itemId: string
   generation: number
   expectedEtag: string | null
+  /**
+   * Set when the item must not exist yet: a live one is a conflict. Plugins from before 0.1.100 do
+   * not know it, so the host reads the item before and after such a write as well.
+   */
+  ifNoneMatch?: '*'
   schemaVersion: number
   ciphertextBase64: string
   deviceId?: string
@@ -178,10 +183,21 @@ export interface PluginSyncDeleteItemRequest {
   deviceId?: string
 }
 
+const DELETE_FAILURES = ['etag_mismatch', 'not_found', 'vault_generation_mismatch'] as const
+
 /** `sync.deleteItem` 事件返回值。 */
 export type PluginSyncDeleteItemResult =
   | { ok: true; revision: number; etag: string; tombstoneExpiresAt: number }
-  | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
+  | {
+      ok: false
+      conflict: true
+      currentEtag: string
+      currentRevision: number
+      /** Why nothing was deleted. Without it the host asks the plugin for the item. */
+      reason?: (typeof DELETE_FAILURES)[number]
+      /** The generation of the vault, with `vault_generation_mismatch`. */
+      currentGeneration?: number
+    }
 
 /** `sync.resetVault` 事件返回值。 */
 export interface PluginSyncResetVaultResult {
@@ -446,11 +462,14 @@ export function parsePluginSyncDeleteItem(raw: unknown): PluginSyncDeleteItemRes
   if (!isNonNegativeInt(raw.currentRevision)) {
     throw new Error('sync.deleteItem.currentRevision must be a non-negative integer')
   }
+  const reason = DELETE_FAILURES.find((known) => known === raw.reason)
   return {
     ok: false,
     conflict: true,
     currentEtag: raw.currentEtag,
     currentRevision: raw.currentRevision,
+    ...(reason ? { reason } : {}),
+    ...(isPositiveInt(raw.currentGeneration) ? { currentGeneration: raw.currentGeneration } : {}),
   }
 }
 

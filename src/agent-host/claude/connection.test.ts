@@ -391,6 +391,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(options.allowedTools).toBeUndefined()
     expect(options.hooks?.PreToolUse).toEqual([
       { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+      { matcher: '^(?:Bash|PowerShell|Monitor)$', hooks: [expect.any(Function)] },
       { hooks: [expect.any(Function)] },
     ])
     expect(options.mcpServers).toBeUndefined()
@@ -772,6 +773,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(query.options.allowedTools).toBeUndefined()
     expect(query.options.hooks?.PreToolUse).toEqual([
       { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+      { matcher: '^(?:Bash|PowerShell|Monitor)$', hooks: [expect.any(Function)] },
       { hooks: [expect.any(Function)] },
     ])
     // All servers are handed at launch so Claude Code never spawns its own copy first.
@@ -2863,6 +2865,49 @@ describe('a turn', () => {
     await expect(
       s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }]),
     ).rejects.toMatchObject({ kind: 'agent_error', message: rateLimitError })
+  })
+
+  it('fails a turn a gateway refuses without asking for a sign-in, and goes on after (#10148)', async () => {
+    const env = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      ANTHROPIC_AUTH_TOKEN: 'token',
+    }
+    const behind = await setup(env)
+    const opened = await behind.connection.newSession('/repo', {})
+    behind.connection.register(opened.sessionId, new Target())
+    const refuse = (text: string) => {
+      behind.sdk.script = (query) => {
+        query.running()
+        query.emit({
+          type: 'assistant',
+          message: { id: 'msg_g', model: '<synthetic>', content: [{ type: 'text', text }] },
+          parent_tool_use_id: null,
+          error: 'authentication_failed',
+          uuid: 'u-g',
+          session_id: query.sessionId,
+        } as SdkMessage)
+        query.finish({ is_error: true, result: text })
+      }
+      return behind.connection.prompt(opened.sessionId, [{ type: 'text', text: 'Hi' }])
+    }
+    const quota =
+      'API Error: 403 <provider>: Not enough quota to pre-consume for this request: ¥0.40 remaining, ¥0.45 required (request id: <request-id>) (HTTP 403, new_api_error)'
+    await expect(refuse(quota)).rejects.toMatchObject({
+      kind: 'agent_error',
+      message: quota,
+      data: { reason: 'out_of_credit' },
+    })
+    await expect(refuse('API Error: 403 Forbidden')).rejects.toMatchObject({
+      kind: 'agent_error',
+      data: { reason: 'provider_key' },
+    })
+    await expect(refuse('Not logged in · Please run /login')).rejects.toMatchObject({
+      kind: 'auth_required',
+    })
+    behind.sdk.script = new FakeClaudeSdk().script
+    await expect(
+      behind.connection.prompt(opened.sessionId, [{ type: 'text', text: 'Hi' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
   it('completes normally when a false is_error result repeats a completed assistant reply (#7739)', async () => {
@@ -5853,6 +5898,36 @@ describe('sessions', () => {
     await s.connection.newSession('/repo', { hidden: 'sample' })
     expect(s.sdk.last.options.allowedTools).toBeUndefined()
     expect(s.sdk.last.options.hooks?.PreToolUse).toBeUndefined()
+  })
+
+  it('has Claude Code ask for options that write, whatever rules it saved, but not in full access', async () => {
+    const s = await setup()
+    const decide = async (command: string, tool = 'Bash') => {
+      const hook = s.sdk.last.options.hooks!.PreToolUse!.find(({ matcher }) =>
+        matcher?.includes('Bash'),
+      )!.hooks[0]!
+      const output = await hook(
+        {
+          hook_event_name: 'PreToolUse',
+          session_id: 's',
+          tool_name: tool,
+          tool_input: { command },
+          tool_use_id: 'tu',
+        },
+        'tu',
+        { signal: new AbortController().signal },
+      )
+      return output.hookSpecificOutput?.permissionDecision
+    }
+    await s.connection.newSession('/repo')
+    expect(await decide('git diff --output=out.txt')).toBe('ask')
+    expect(await decide('git diff --output=out.txt', 'PowerShell')).toBe('ask')
+    expect(await decide('git status && git add -f .env')).toBe('ask')
+    expect(await decide('awk -f script.awk a.txt')).toBe('ask')
+    expect(await decide('git diff --stat | head -20')).toBeUndefined()
+    expect(await decide('rm -rf build')).toBeUndefined()
+    await s.connection.newSession('/repo', { fullAccess: true })
+    expect(await decide('git diff --output=out.txt')).toBeUndefined()
   })
 
   it('stops a tool a plugin stops before it runs, whatever the permission mode', async () => {
@@ -9343,8 +9418,11 @@ describe('the connection', () => {
       const unscoped = await s.connection.newSession(repo, { fullAccess: true })
       const unscopedTarget = new Target()
       s.connection.register(unscoped.sessionId, unscopedTarget)
-      // Only the hook that shows a tool to plugins is left, which has nothing to ask here.
-      expect(s.sdk.last.options.hooks?.PreToolUse).toEqual([{ hooks: [expect.any(Function)] }])
+      // Left are the hook that asks for options that write, and the one that shows a tool to plugins.
+      expect(s.sdk.last.options.hooks?.PreToolUse).toEqual([
+        { matcher: '^(?:Bash|PowerShell|Monitor)$', hooks: [expect.any(Function)] },
+        { hooks: [expect.any(Function)] },
+      ])
       expect(
         await s.sdk.last.options.canUseTool!(
           'Edit',

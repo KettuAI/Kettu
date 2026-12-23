@@ -294,6 +294,41 @@ describe('Bot files that do not read whole', () => {
     expect(copiesOf(dir, handoffsFile(dir))).toEqual(['{"version":1,"hand'])
   })
 
+  it('keep a copy of hand-offs whose child outcomes are no object, with the other lists', async () => {
+    for (const damaged of [null, [], 'text', 7]) {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const view = {
+        id: 'ended-1',
+        fromBotId: null,
+        toBotId: BOT,
+        fromSessionId: 's-1',
+        title: 'Look',
+        status: 'completed',
+        createdAt: 1,
+        endedAt: 2,
+      }
+      const text = JSON.stringify({
+        version: 1,
+        handoffs: [handoff(1)],
+        history: [view],
+        requestChildHandoffs: damaged,
+      })
+      writeHandoffs(dir, text)
+      const store = openStorage(dir)
+      const ledger = await store.loadHandoffLedger()
+      expect(ledger.handoffs.map(({ id }) => id)).toEqual(['handoff-1'])
+      expect(ledger.requestChildHandoffs).toEqual({})
+      await store.saveHandoffs(ledger.handoffs, ledger.history, ledger.requestChildHandoffs)
+      expect(copiesOf(dir, handoffsFile(dir))).toEqual([text])
+      expect(store.unreadable[1].notices()).toMatchObject([{ kind: 'botHandoffs', entries: null }])
+      // The other lists read as they do from a file without the damage.
+      writeHandoffs(dir, JSON.stringify({ version: 1, handoffs: [handoff(1)], history: [view] }))
+      const whole = await openStorage(dir).loadHandoffLedger()
+      expect(ledger.history).toEqual(whole.history)
+      expect(whole.history).toHaveLength(1)
+    }
+  })
+
   it('keep a copy of the requests before a database that takes none has them rewritten', async () => {
     const dir = await tempFolder('kettu-bot-storage-')
     writeOlderRequests(dir, [request(1), { id: 'broken' }])

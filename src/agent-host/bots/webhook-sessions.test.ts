@@ -8,7 +8,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
-import type { BotRemoteCall, BotWebhookInput } from '@shared/bots'
+import type { BotRemoteCall, BotRequest, BotTemporaryGrant, BotWebhookInput } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
 import { BOT_WEBHOOK_CALLS_LOADED } from './bot-records'
@@ -957,6 +957,137 @@ describe('webhook calls with a key', () => {
     db.close()
     expect(rows.length).toBeGreaterThan(0)
     expect(JSON.stringify(rows)).not.toContain(key)
+  })
+
+  describe('and what the owner allowed just once in its session', () => {
+    const PLACE = { hostId: null, projectMode: 'all_projects' as const, projectPaths: [] }
+    const HOME = { kind: 'computer' as const, hostId: null, level: 'commands' as const }
+    let botId: string
+    let hookId: string
+    let sessionId: string
+    let work: BotRequest
+
+    const inside = () =>
+      manager as unknown as {
+        temporaryGrants: Map<string, BotTemporaryGrant[]>
+      }
+    const allowSsh = (serverId: string) =>
+      manager.grantSsh({ botId, role: 'work' }, sessionId, {
+        serverId,
+        level: 'exec',
+        name: serverId,
+        permanent: false,
+      })
+    const allowed = () => ({
+      places: manager.getTemporaryGrants(botId, sessionId).length,
+      servers: manager
+        .sshGrantsFor({ botId, role: 'work' }, sessionId)
+        .servers.map((server) => server.serverId),
+    })
+    const NONE = { places: 0, servers: [] }
+    const ALL = { places: 1, servers: ['srv-1'] }
+
+    /** Work that ended, or that was dismissed while its approval had not been answered in time. */
+    async function begin(state: 'ended' | 'unfinished'): Promise<void> {
+      ;({ botId, hookId } = await botWith())
+      await send(hookId, { sessionKey: 'c1', n: 1 })
+      sessionId = created[0]!.sessionId
+      work = (await manager.workOf(botId))[0]!
+      if (state === 'ended') await finish(sessionId)
+      else {
+        work.status = 'approval_timeout'
+        await manager.archiveRequests([work.id])
+        live.get(sessionId)!.status = 'ready'
+      }
+      await allowSsh('srv-1')
+      inside().temporaryGrants.set(`${botId}::${sessionId}`, [PLACE])
+      expect(allowed()).toEqual(ALL)
+      clock += MINUTE
+    }
+
+    /** What is left once the next call failed to be handed over, before it opens a session. */
+    async function failNext(during: () => unknown = () => {}) {
+      const look = () => ({ allowed: allowed(), updatedAt: work.updatedAt })
+      let seen: ReturnType<typeof allowed> | null = null
+      let after: ReturnType<typeof look> | null = null
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(async () => {
+        seen = allowed()
+        await during()
+        throw new Error('Could not start the agent')
+      })
+      const create = vi.mocked(bridge.createWorkSession)
+      const opens = create.getMockImplementation()!
+      create.mockImplementationOnce((params) => {
+        after = look()
+        return opens(params)
+      })
+      await send(hookId, { sessionKey: 'c1', n: 2 })
+      await manager.webhookSessionsSettled()
+      expect(seen).toEqual(NONE)
+      expect(after).not.toBeNull()
+      return after!
+    }
+
+    it('takes it back before the next call runs there', async () => {
+      await begin('unfinished')
+      let seen: ReturnType<typeof allowed> | null = null
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(async () => {
+        seen = allowed()
+      })
+      await send(hookId, { sessionKey: 'c1', n: 2 })
+      expect(seen).toEqual(NONE)
+      expect(allowed()).toEqual(NONE)
+      expect(work.updatedAt).toBe(clock)
+    })
+
+    it('gives it back to unfinished work when the call did not get there', async () => {
+      await begin('unfinished')
+      const { updatedAt } = work
+      expect(await failNext()).toEqual({ allowed: ALL, updatedAt })
+    })
+
+    it('does not give it back to work that ended', async () => {
+      await begin('ended')
+      const { updatedAt } = work
+      expect(await failNext()).toEqual({ allowed: NONE, updatedAt })
+    })
+
+    it('does not give it back once anything changed meanwhile', async () => {
+      const changes: [() => unknown, ReturnType<typeof allowed>][] = [
+        [() => allowSsh('srv-2'), { places: 0, servers: ['srv-2'] }],
+        [() => manager.clearTemporaryGrantsForSession(sessionId), NONE],
+        [() => manager.update(botId, { grants: [HOME] }), NONE],
+        [() => (live.get(sessionId)!.status = 'running'), NONE],
+        [() => (live.get(sessionId)!.endedAt = clock), NONE],
+        [() => (work.status = 'cancelled'), NONE],
+      ]
+      for (const [change, left] of changes) {
+        created.length = 0
+        await begin('unfinished')
+        expect((await failNext(change)).allowed).toEqual(left)
+      }
+    })
+
+    it('does not give it back when a paired computer may have taken the call', async () => {
+      await manager.dispose()
+      let seen: ReturnType<typeof allowed> | null = null
+      manager = makeManager({
+        remote: async (call) => {
+          if (call.kind === 'session_state') {
+            return { ok: true, data: bridge.workState!(call.sessionId) }
+          }
+          if (call.kind === 'send_session') seen = allowed()
+          return { ok: false, code: 'offline', message: 'Timed out' }
+        },
+      })
+      await manager.load()
+      await begin('unfinished')
+      work.targetHostId = 'paired-host'
+      void send(hookId, { sessionKey: 'c1', n: 2 })
+      await vi.waitFor(() => expect(seen).toEqual(NONE))
+      await manager.webhookSessionsSettled()
+      expect(allowed()).toEqual(NONE)
+    })
   })
 
   it('checks the signature before it looks at the key', async () => {

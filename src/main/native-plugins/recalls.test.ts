@@ -10,6 +10,7 @@ import type { NativePluginManifestEntry } from '@shared/native-plugins'
 import type { PluginRecallList } from '@shared/plugin-recalls'
 import { ClientNativePluginHost, type ManagedNativeProcess } from './host'
 import { pluginBinaryPath } from './manifest'
+import { keptRecalls, STOP_WAIT_MS } from './recalls'
 
 const A = 'com.example.first'
 const B = 'com.example.second'
@@ -18,6 +19,7 @@ const reason = { en: 'It was not from us.', 'zh-CN': '它不是我们发布的�
 
 const dirs: string[] = []
 afterEach(async () => {
+  vi.useRealTimers()
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -126,6 +128,7 @@ async function setUp(seeds: Record<string, Seed>, options: { drivers?: boolean }
 
   const programs = Object.fromEntries(Object.keys(seeds).map((id) => [id, new FakeProgram(id)]))
   let list: PluginRecallList | null = null
+  let kept = async (): Promise<PluginRecallList | null> => null
   let bundled: string | null = null
   const spawnProcess = vi.fn(async (): Promise<ManagedNativeProcess> => {
     let exit: (code: number | null, signal: string | null) => void = () => {}
@@ -150,6 +153,7 @@ async function setUp(seeds: Record<string, Seed>, options: { drivers?: boolean }
       initialCatalog: Object.keys(seeds).map((id) => entryOf(id, '3.0.0')),
       bundledSource: () => bundled,
       recalls: async () => list,
+      keptRecalls: () => kept(),
       fetcher: () => Promise.reject(new Error('offline')),
       spawnProcess,
     })
@@ -168,6 +172,10 @@ async function setUp(seeds: Record<string, Seed>, options: { drivers?: boolean }
     /** What a turn-on or an install reads, without the host being told of it. */
     publish: (next: PluginRecallList) => {
       list = next
+    },
+    /** What the next start reads from the disk before anything else. */
+    keep: (read: () => Promise<PluginRecallList | null>) => {
+      kept = read
     },
     bundle: async (id: string) => {
       bundled = join(baseDir, 'bundled')
@@ -264,7 +272,106 @@ describe('a recall that could not be saved', () => {
   })
 })
 
+describe('starting the components', () => {
+  it('waits for the kept list, and starts only what it does not name', async () => {
+    const { start, keep, programs, saved } = await setUp({ [A]: {}, [B]: {} })
+    for (const program of Object.values(programs)) {
+      program.running = false
+      program.starts = 0
+    }
+    const reading = deferred()
+    keep(async () => {
+      await reading.promise
+      return listOf({ id: A })
+    })
+    const starting = start()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect([programs[A]!.starts, programs[B]!.starts]).toEqual([0, 0])
+    reading.resolve()
+    const host = await starting
+    expect([programs[A]!.starts, programs[B]!.starts]).toEqual([0, 1])
+    expect(host.get(A)).toMatchObject({ enabled: false, recall: { stopped: true } })
+    expect(await saved(A)).toMatchObject({ enabled: false, recall: { wasEnabled: true } })
+    // A newer list without it has it on again.
+    await host.applyRecalls(listOf())
+    expect(programs[A]!.running).toBe(true)
+  })
+
+  it('starts what the entries say when there is no list to read', async () => {
+    const { start, keep, programs } = await setUp({ [A]: {}, [B]: {} })
+    programs[A]!.running = programs[B]!.running = false
+    const folder = await mkdtemp(join(tmpdir(), 'kettu-kept-recalls-'))
+    dirs.push(folder)
+    const log = vi.fn()
+    keep(() => keptRecalls(folder, log))
+    await start()
+    expect(log).not.toHaveBeenCalled()
+    expect([programs[A]!.running, programs[B]!.running]).toEqual([true, true])
+
+    const file = join(folder, 'state', 'plugin-recalls.json')
+    await mkdir(dirname(file))
+    await writeFile(file, '{"version":1,"list":')
+    programs[A]!.running = programs[B]!.running = false
+    await start()
+    expect(log).toHaveBeenCalledTimes(1)
+    expect([programs[A]!.running, programs[B]!.running]).toEqual([true, true])
+    // Left for the agent host, which keeps a copy of a broken one.
+    expect(await readFile(file, 'utf8')).toBe('{"version":1,"list":')
+
+    await writeFile(file, JSON.stringify({ version: 1, etag: null, list: listOf({ id: A }) }))
+    expect(await keptRecalls(folder, log)).toMatchObject({ recalls: [{ listingId: A }] })
+  })
+})
+
 describe('a program that does not stop', () => {
+  it.each([true, false])('is given up on in time (also when ended: %s)', async (everyWay) => {
+    const { host, programs, saved } = await setUp({ [A]: {}, [B]: {} })
+    const stuck = programs[A]!
+    const { stop } = stuck
+    const never = (): Promise<void> => new Promise(() => {})
+    stuck.before = never
+    if (everyWay) stuck.stop = never
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let done = false
+    const applied = host.applyRecalls(listOf({ id: A }, { id: B })).then(() => {
+      done = true
+    })
+    await vi.waitFor(() => expect(programs[B]!.running).toBe(false), { interval: 1 })
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(2 * STOP_WAIT_MS)
+    vi.useRealTimers()
+    await applied
+    expect(stuck.recalled).toHaveBeenCalledTimes(1)
+    expect(await saved(A)).toMatchObject({ enabled: false })
+    // One that only its last means ended did stop.
+    expect(stuck.running).toBe(everyWay)
+    if (!everyWay) return expect(host.get(A)!.recall).not.toHaveProperty('stopFailed')
+    expect(host.get(A)!.recall).toMatchObject({ stopped: true, stopFailed: true })
+
+    stuck.before = () => {}
+    stuck.stop = stop
+    await host.applyRecalls(listOf({ id: A }, { id: B }))
+    expect(stuck.running).toBe(false)
+    expect(host.get(A)!.recall).not.toHaveProperty('stopFailed')
+  })
+
+  it('does not hang an uninstall, which can be asked for again', async () => {
+    const { host, programs, saved } = await setUp({ [A]: {} })
+    const { stop } = programs[A]!
+    programs[A]!.stop = () => new Promise(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const uninstalled = host.uninstall(A)
+    uninstalled.catch(() => {})
+    await vi.advanceTimersByTimeAsync(STOP_WAIT_MS)
+    vi.useRealTimers()
+    await expect(uninstalled).rejects.toThrow(/did not stop/)
+    expect(host.get(A)).toMatchObject({ installState: 'installed', enabled: true })
+
+    programs[A]!.stop = stop
+    await host.uninstall(A)
+    expect(await saved(A)).toMatchObject({ installed: false })
+  })
+
   it('is shown, holds up no other component, and is stopped with the next list', async () => {
     const { host, programs, saved } = await setUp({ [A]: {}, [B]: {} })
     const stuck = programs[A]!

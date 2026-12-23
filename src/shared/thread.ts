@@ -1439,6 +1439,8 @@ export type ThreadEntry =
       // Structured metadata for an agent configuration warning; optional so older clients still
       // render `title` and `description` cleanly.
       configWarning?: ConfigWarningDetail
+      /** A model gateway refused the turn, so its key is to check; a null id is the agent's own. */
+      providerKey?: { providerId: string | null }
       /** True when the user permanently dismissed a recovered `turn_failed` notice. */
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
@@ -4493,6 +4495,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
+        (value.providerKey === undefined ||
+          (isRecord(value.providerKey) &&
+            (value.providerKey.providerId === null ||
+              typeof value.providerKey.providerId === 'string'))) &&
         (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
         (value.restarted === undefined || value.restarted === true)
       )

@@ -1,5 +1,6 @@
 // The head of the agent and model picker's card: whose models it lists and where one comes from.
 
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ProviderBalance } from '@shared/providers'
@@ -40,6 +41,7 @@ export function UnifiedHead({
   aboutRow,
   hasProvider = false,
   officialDisabled = false,
+  refresh,
 }: {
   isRoles: boolean
   roleCount?: number
@@ -51,6 +53,8 @@ export function UnifiedHead({
   aboutRow: boolean
   hasProvider?: boolean
   officialDisabled?: boolean
+  /** The button that reads the models again, at the far end. */
+  refresh?: ReactNode
 }) {
   const { t } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
@@ -142,6 +146,7 @@ export function UnifiedHead({
               <span>{t('controls.cost')}</span>
             </span>
           )}
+          {refresh}
         </span>
       </>
     )
@@ -184,6 +189,7 @@ export function UnifiedHead({
             <span>{t('controls.cost')}</span>
           </span>
         )}
+        {refresh}
       </span>
     </>
   )

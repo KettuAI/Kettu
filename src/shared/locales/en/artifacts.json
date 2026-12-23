@@ -489,6 +489,8 @@
     "count": "Count",
     "address": "Cell",
     "formula": "Formula",
+    "formulaMore": "Show more lines",
+    "formulaLess": "Show one line",
     "comment": "Comment",
     "filter": "Filter",
     "format": {
@@ -549,7 +551,14 @@
     "focusPage": "Focus",
     "pngFailed": "The image could not be saved. {{error}}",
     "fitWidth": "Fit width",
-    "tooLarge": "This canvas reached its size limit. Remove some strokes or notes to keep editing."
+    "tooLarge": "This canvas reached its size limit. Remove some strokes or notes to keep editing.",
+    "unsaved": {
+      "lead": "Not saved yet",
+      "retrying": " · Kettu keeps trying; agents can't change it until then",
+      "too_large": " · Over the size limit: remove some strokes or notes",
+      "refused": " · Restore an earlier version from History, then retry",
+      "still": "Your changes still could not be saved. They stay on the canvas."
+    }
   },
   "history": {
     "title": "History",
@@ -1334,9 +1343,9 @@
       },
       "xlsx": {
         "goes": [
-          "Images and pivot tables",
-          "Data validation, conditional formatting, and macros",
-          "Charts Kettu couldn’t read"
+          "Theme colors and mixed formatting inside a cell",
+          "Print settings, protection, and row or column grouping",
+          "Hidden sheets, rows, and columns become visible"
         ],
         "stays": [
           "Values, formulas, styles, merges, column widths, frozen panes, filters, and charts"
@@ -1346,6 +1355,57 @@
         "goes": ["Additional sheets", "Formulas and styles"],
         "stays": ["First sheet’s values (formulas saved as computed values)"]
       }
+    },
+    "incomplete": "Not all of the file was read in: {{items}} left out. Export it as a new file.",
+    "syncIncomplete": "{{file}} is no longer kept in sync: not all of it was read in",
+    "syncIncompleteDescription": "The file is left as it is. Export this sheet as a new file instead.",
+    "loss": {
+      "rows_one": "{{count}} row past row 10,000",
+      "rows_other": "{{count}} rows past row 10,000",
+      "columns_one": "{{count}} column past column IV",
+      "columns_other": "{{count}} columns past column IV",
+      "cells_one": "{{count}} cell past the 200,000 a sheet file holds",
+      "cells_other": "{{count}} cells past the 200,000 a sheet file holds",
+      "sheets_one": "{{count}} sheet past the first 64",
+      "sheets_other": "{{count}} sheets past the first 64",
+      "texts_one": "{{count}} text past 32,767 characters",
+      "texts_other": "{{count}} texts past 32,767 characters",
+      "formulas_one": "{{count}} array or very long formula",
+      "formulas_other": "{{count}} array or very long formulas",
+      "merges_one": "{{count}} merged range",
+      "merges_other": "{{count}} merged ranges",
+      "filters_one": "{{count}} filter rule",
+      "filters_other": "{{count}} filter rules",
+      "charts_one": "{{count}} chart Kettu can’t read in full",
+      "charts_other": "{{count}} charts Kettu can’t read in full",
+      "pictures_one": "{{count}} picture",
+      "pictures_other": "{{count}} pictures",
+      "shapes_one": "{{count}} shape or text box",
+      "shapes_other": "{{count}} shapes or text boxes",
+      "comments_one": "{{count}} comment",
+      "comments_other": "{{count}} comments",
+      "links_one": "{{count}} link",
+      "links_other": "{{count}} links",
+      "validations_one": "{{count}} data validation rule",
+      "validations_other": "{{count}} data validation rules",
+      "conditions_one": "{{count}} conditional formatting rule",
+      "conditions_other": "{{count}} conditional formatting rules",
+      "tables_one": "{{count}} Excel table",
+      "tables_other": "{{count}} Excel tables",
+      "pivots_one": "{{count}} pivot table",
+      "pivots_other": "{{count}} pivot tables",
+      "names_one": "{{count}} named range",
+      "names_other": "{{count}} named ranges",
+      "sparklines_one": "{{count}} sparkline group",
+      "sparklines_other": "{{count}} sparkline groups",
+      "external_one": "{{count}} link to another file or data source",
+      "external_other": "{{count}} links to other files or data sources",
+      "objects_one": "{{count}} embedded object, control or slicer",
+      "objects_other": "{{count}} embedded objects, controls or slicers",
+      "macros_one": "{{count}} macro project",
+      "macros_other": "{{count}} macro projects",
+      "more_one": "{{count}} more kind",
+      "more_other": "{{count}} more kinds"
     }
   }
 }

@@ -27,7 +27,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { SelectFace } from '@renderer/features/settings/controls'
-import { modelGroups, modelName } from '@renderer/features/settings/model-picker-options'
+import { modelGroups, modelName, rowValue } from '@renderer/features/settings/model-picker-options'
 import { currentLocale } from '@renderer/lib/i18n'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -51,7 +51,11 @@ export function ModelSetting({ setting, value, onCommit }: FieldProps) {
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
   const { providers, configs } = useHostModelProviders(hostId)
   const choice = modelChoice(value)
-  const current = keyOf(choice)
+  const current = keyOf(
+    choice && 'agent' in choice
+      ? { ...choice, model: rowValue(options[choice.agent as AgentId], choice.model) }
+      : choice,
+  )
 
   const contextOf = (agentId: AgentId) => ({
     agentId,

@@ -21,6 +21,7 @@ import {
   type SyncBackupSnapshot,
   type SyncErrorCode,
   type SyncConflictCopy,
+  type SyncDeleteResult,
   type SyncedRemoteBotBackup,
   type SyncOptionalDomains,
   type SyncPeerChangeEntry,
@@ -59,7 +60,7 @@ import {
   withoutLaterFields,
   type CollectionItemRecord,
 } from './merge'
-import { isProjectLeft, mayStillExist, projectsLeft } from './deletions'
+import { deletedChecksum, isProjectLeft, mayStillExist, projectsLeft } from './deletions'
 import { MemoryVersions, replacedVersions, type KnownMemoryVersions } from './memory-versions'
 import { SyncPayloads, type DeviceNames } from './payloads'
 import { formatQuotaExceededError } from './quota-error'
@@ -95,7 +96,6 @@ import {
   joinTexts,
   losesContent,
   mergeSettings,
-  mergeSettingValue,
   mergesSetting,
   recordToUpload,
   sameValue,
@@ -107,6 +107,12 @@ import {
   type SettingFields,
   type SettingRecord,
 } from './settings-merge'
+import {
+  cloudFieldsOf,
+  recoverPendingSettings,
+  settingToApply,
+  type PersistedSettingsGroupState,
+} from './settings-recovery'
 import { splitRecords, splitSetting } from './split-settings'
 
 const STATE_FILE_VERSION = 1
@@ -481,26 +487,6 @@ interface StagedExecutableEntry {
   pendingUpload?: boolean
 }
 
-interface PersistedSettingsGroupState {
-  etag: string | null
-  revision: number
-  /** 远端实际存储使用的传输层键名（兼容编码键与历史未编码键）。 */
-  remoteItemId?: string
-  /** True while local field changes have not yet been confirmed by a successful remote PUT. */
-  pendingUpload?: boolean
-  /**
-   * Remote-winning field records from a confirmed push conflict merge that have not yet been
-   * applied to the local adapter. Replayed before local reconciliation on the next sync round so
-   * unapplied local values are never mistaken for fresh user edits.
-   */
-  pendingApplyFields?: SettingFields
-  /** The fields as last seen in the cloud, which a merge compares both sides with. */
-  base?: { etag: string; fields: SettingFields }
-  /** Earlier values in the cloud of settings that merge, newest first. */
-  history?: Record<string, SettingRecord[]>
-  fields: SettingFields
-}
-
 interface PersistedItemState {
   etag: string | null
   revision: number
@@ -733,28 +719,6 @@ function isScopeUnavailable(
     if (optKey === 'modelProviders') return unavailableScopes.has('optional.modelProviders')
   }
   return false
-}
-
-/** Settings applied item by item, where leaving an item out keeps it and only `null` removes it. */
-const ITEM_MERGED_SETTINGS: ReadonlySet<string> = new Set(['startModes'])
-
-/** A value as the local adapter takes it, with the items it takes from `previous` set to `null`. */
-function settingToApply(key: string, previous: unknown, value: unknown): unknown {
-  const next: unknown = structuredClone(value)
-  if (!ITEM_MERGED_SETTINGS.has(key) || typeof next !== 'object' || next === null) return next
-  const cleared = Object.keys(previous ?? {}).filter((id) => !Object.hasOwn(next, id))
-  return { ...next, ...Object.fromEntries(cleared.map((id) => [id, null])) }
-}
-
-/**
- * The fields the cloud held when this device last saw them. A state from before they were kept has
- * them when nothing waits to be uploaded. An etag from another write means an older version ran
- * since.
- */
-function cloudFieldsOf(group: PersistedSettingsGroupState): SettingFields | undefined {
-  if (group.etag === null) return undefined
-  if (group.base?.etag === group.etag) return group.base.fields
-  return group.pendingUpload ? undefined : { ...group.fields, ...group.pendingApplyFields }
 }
 
 /** The fields to upload: what waits for the user keeps the cloud's value there. */
@@ -1649,7 +1613,7 @@ export class ConfigSyncManager {
       const effectiveChoice = choice === 'both' ? 'local' : choice
       const chosenValue =
         effectiveChoice === 'local'
-          ? conflict.localValue
+          ? await this.currentLocalValue(conflict)
           : effectiveChoice === 'remote'
             ? conflict.remoteValue
             : customValue
@@ -1889,6 +1853,24 @@ export class ConfigSyncManager {
       await this.saveState()
       return resolvedCopy
     })
+  }
+
+  /** This device's side of a conflict as it is now: the user may have changed it since. */
+  private async currentLocalValue({
+    domain,
+    itemId,
+    localValue,
+  }: SyncConflictCopy): Promise<unknown> {
+    if (domain === 'settings') return localValue
+    const local = exportPortableWorkspace(await this.options.adapter.readLocalInput(), {
+      ...this.providerOptions,
+      enabledDomains: [domain],
+    })
+    if (local.skippedSensitiveItems?.some((i) => i.domain === domain && i.itemId === itemId)) {
+      throw new Error('The version on this computer cannot be synced as it is now')
+    }
+    const items = local[domain] as Record<string, unknown>
+    return Object.hasOwn(items, itemId) ? items[itemId] : localValue
   }
 
   /** Applies the side of a setting the user chose, which the next sync uploads if it is not there. */
@@ -2163,9 +2145,8 @@ export class ConfigSyncManager {
       for (const warning of exportedLocal.warnings) {
         this.options.log?.warn(`Config sync export warning: ${warning}`)
       }
-      const recoveredLocal = await this.recoverPendingSettingsApplies(
-        rawLocal,
-        exportedLocal,
+      const recovery = await this.recoverPendingSettingsApplies(
+        exportedLocal.settings,
         draftState,
         masterKey,
       )
@@ -2173,8 +2154,10 @@ export class ConfigSyncManager {
         this.runState = 'idle'
         return this.disabledSyncResult()
       }
-      rawLocal = recoveredLocal.rawLocal
-      exportedLocal = recoveredLocal.exportedLocal
+      if (recovery.applied) {
+        rawLocal = await this.options.adapter.readLocalInput()
+        exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
+      }
       if (rawLocal.optional?.botOwner?.hostId) {
         this.localHostId = rawLocal.optional.botOwner.hostId
       }
@@ -2371,6 +2354,11 @@ export class ConfigSyncManager {
             continue
           }
           const groupId = payloadGroupId ?? knownLogical ?? meta.itemId
+          if (recovery.failed.has(groupId)) {
+            // Merged once what waits there is settled; until then the cursor stays before it.
+            skippedUnavailableRemote = true
+            continue
+          }
           const localGroup = draftState.settingsGroups[groupId] ?? {
             etag: null,
             revision: 0,
@@ -2476,7 +2464,7 @@ export class ConfigSyncManager {
             lamport: Math.max(draftState.lamport + 1, (existingState?.record.lamport ?? 0) + 1),
             deletedAt: fetched.updatedAt || meta.updatedAt || now,
             deviceId: meta.deviceId ?? 'remote',
-            baseChecksum: existingState?.record.baseChecksum ?? null,
+            baseChecksum: deletedChecksum(existingState, remoteDeleteRevision),
           })
           if (
             existingState?.conflictHold ||
@@ -3068,7 +3056,9 @@ export class ConfigSyncManager {
       let pushedCount = 0
       let deletedCount = 0
       const peerChanges: SyncPeerChangeEntry[] = []
-      const pushErrors: string[] = []
+      const pushErrors = [...recovery.failed].map(
+        ([groupId, error]) => `Settings group "${groupId}" was skipped: ${error}`,
+      )
 
       for (const groupId of dirtyGroups) {
         if (this.disposed) {
@@ -3076,7 +3066,7 @@ export class ConfigSyncManager {
           this.runState = 'idle'
           return this.disabledSyncResult()
         }
-        if (!this.enabledDomains.has('settings')) continue
+        if (!this.enabledDomains.has('settings') || recovery.failed.has(groupId)) continue
         const pushRes = await this.pushSettingsGroup(groupId, masterKey, now)
         if (pushRes.status === 'pro_required') {
           this.runState = 'pro_required'
@@ -3159,12 +3149,24 @@ export class ConfigSyncManager {
           const trackedRemoteId =
             entry.remoteItemId ?? (entry.etag ? entry.record.itemId : undefined)
           const useIfMatchForWire = entry.etag !== null && trackedRemoteId === wireItemId
-          const delRes = await this.options.backend.delete({
-            domain,
-            itemId: wireItemId,
-            vaultGeneration: this.state.vaultGeneration,
-            ...(useIfMatchForWire && entry.etag ? { ifMatch: entry.etag } : {}),
-          })
+          if (!useIfMatchForWire) {
+            const unseen = await this.options.backend.get(domain, wireItemId)
+            if (unseen && !unseen.deleted) {
+              // Another device's, which this deletion is not about: the next pull merges the two.
+              entry.pendingUpload = true
+              this.state.cursor = 0
+              continue
+            }
+          }
+          const delRes: SyncDeleteResult =
+            useIfMatchForWire && entry.etag
+              ? await this.options.backend.delete({
+                  domain,
+                  itemId: wireItemId,
+                  vaultGeneration: this.state.vaultGeneration,
+                  ifMatch: entry.etag,
+                })
+              : { ok: false, reason: 'not_found' }
           if (!delRes.ok) {
             if (delRes.reason === 'pro_required') {
               this.runState = 'pro_required'
@@ -3247,7 +3249,8 @@ export class ConfigSyncManager {
 
           const okRes = delRes.ok ? delRes : legacyDelRes?.ok ? legacyDelRes : null
           if (!okRes) {
-            if (!delRes.ok && delRes.reason === 'not_found') {
+            const changed = legacyDelRes?.ok === false && legacyDelRes.reason === 'etag_mismatch'
+            if (!delRes.ok && delRes.reason === 'not_found' && !changed) {
               entry.etag = null
               entry.remoteItemId = undefined
               delete entry.pendingUpload
@@ -3535,13 +3538,14 @@ export class ConfigSyncManager {
   /**
    * Brings the group's open conflicts up to date with both sides and settles those where they agree
    * by now. After a merge, `found` are all that conflict: others are settled and new ones opened.
-   * Returns the new ones.
+   * `waiting` has the cloud's side where the group does not know it. Returns the new ones.
    */
   private trackSettingConflicts(
     state: PersistedSyncState,
     groupId: string,
     found: readonly SettingConflict[] | null,
     now: number,
+    waiting: SettingFields = {},
   ): SyncConflictCopy[] {
     const group = state.settingsGroups[groupId]
     if (!group) return []
@@ -3580,7 +3584,7 @@ export class ConfigSyncManager {
           resolved: false,
         }
         this.setConflictSide(conflict, 'local', group.fields[key]!)
-        this.setConflictSide(conflict, 'remote', group.base!.fields[key]!)
+        this.setConflictSide(conflict, 'remote', (group.base?.fields[key] ?? waiting[key])!)
         return conflict
       })
     state.conflicts.push(...opened)
@@ -4109,148 +4113,35 @@ export class ConfigSyncManager {
     return value
   }
 
+  /** Applies what earlier syncs could not. Returns the groups that still fail, and why. */
   private async recoverPendingSettingsApplies(
-    rawLocal: LocalSyncInput,
-    exportedLocal: ExportedSyncItems,
+    settings: ExportedSyncItems['settings'],
     draftState: PersistedSyncState,
     masterKey: Uint8Array,
-  ): Promise<{ rawLocal: LocalSyncInput; exportedLocal: ExportedSyncItems }> {
-    if (!this.enabledDomains.has('settings')) {
-      return { rawLocal, exportedLocal }
-    }
-
-    const replaySettings: Record<string, unknown> = {}
-    const replayTargets: Array<{
-      groupId: string
-      fieldKey: string
-      record: SettingRecord
-    }> = []
-    const resolvedWithoutReplay: Array<{
-      groupId: string
-      fieldKey: string
-      record: SettingRecord
-    }> = []
-    const conflicting: Array<SettingConflict & { groupId: string }> = []
-
-    for (const [groupId, group] of Object.entries(draftState.settingsGroups)) {
-      const pending = group.pendingApplyFields
-      if (!pending || Object.keys(pending).length === 0) continue
-      for (const [fieldKey, pendingRec] of Object.entries(pending)) {
-        if (pendingRec.deleted) {
-          resolvedWithoutReplay.push({ groupId, fieldKey, record: pendingRec })
-          continue
-        }
-        const appliedRec = group.fields[fieldKey]
-        // Never set here is no edit: only clearing a value that was applied is one.
-        const hasLocal =
-          Object.hasOwn(exportedLocal.settings, fieldKey) &&
-          (appliedRec !== undefined ||
-            !isClearedSetting(fieldKey, exportedLocal.settings[fieldKey]))
-        const localChecksum = hasLocal
-          ? computeSyncChecksum(exportedLocal.settings[fieldKey])
-          : null
-        const pendingChecksum = computeSyncChecksum(pendingRec.value)
-        const appliedChecksum =
-          appliedRec && !appliedRec.deleted ? computeSyncChecksum(appliedRec.value) : null
-
-        if (localChecksum === pendingChecksum) {
-          // Local adapter already holds the pending remote winner (e.g. crash between apply and save).
-          resolvedWithoutReplay.push({ groupId, fieldKey, record: pendingRec })
-        } else if (localChecksum === appliedChecksum) {
-          // Local adapter still holds the unedited applied baseline -> replay the remote winner
-          // before reconciliation so it is never mistaken for a fresh local edit.
-          replaySettings[fieldKey] = settingToApply(
-            fieldKey,
-            exportedLocal.settings[fieldKey],
-            pendingRec.value,
-          )
-          replayTargets.push({ groupId, fieldKey, record: pendingRec })
-        } else if (mergesSetting(fieldKey) && hasLocal && pendingRec.value !== '') {
-          // Edited without having seen the waiting value: a text keeps both for the user to choose,
-          // and entries are merged in, which the reconciliation that follows takes for the edit.
-          const current = exportedLocal.settings[fieldKey]
-          if (typeof current === 'string' && current !== '') {
-            draftState.lamport = Math.max(draftState.lamport, pendingRec.lamport) + 1
-            const record: SettingRecord = {
-              value: current,
-              lamport: draftState.lamport,
-              updatedAt: this.now(),
-              deviceId: this.options.deviceId,
-              merges: true,
-            }
-            resolvedWithoutReplay.push({ groupId, fieldKey, record })
-            conflicting.push({ groupId, key: fieldKey, entry: [] })
-          } else {
-            const merged = mergeSettingValue(
-              fieldKey,
-              appliedRec?.value,
-              current,
-              pendingRec.value,
-              true,
-              this.heldEntries(draftState).get(fieldKey),
-            )
-            conflicting.push(
-              ...merged.conflicts.map((entry) => ({ groupId, key: fieldKey, entry })),
-            )
-            replaySettings[fieldKey] = settingToApply(fieldKey, current, merged.value)
-            replayTargets.push({ groupId, fieldKey, record: pendingRec })
-          }
-        } else {
-          // User genuinely edited the setting after the failed apply -> advance baseline and
-          // lamport to the pending remote winner so reconciliation mints a newer user edit.
-          resolvedWithoutReplay.push({ groupId, fieldKey, record: pendingRec })
-        }
-      }
-    }
-
-    if (replayTargets.length === 0 && resolvedWithoutReplay.length === 0) {
-      return { rawLocal, exportedLocal }
-    }
-
-    if (replayTargets.length > 0) {
-      if (this.disposed) return { rawLocal, exportedLocal }
-      await this.backUpSettings(replaySettings, this.now())
-      await this.options.adapter.applyRemoteChanges({
-        settings: replaySettings,
-        upserts: [],
-        deletes: [],
-      })
-    }
-
-    const commitResolved = (targetState: PersistedSyncState): void => {
-      for (const item of [...resolvedWithoutReplay, ...replayTargets]) {
-        const group = targetState.settingsGroups[item.groupId]
-        if (!group) continue
-        group.fields[item.fieldKey] = structuredClone(item.record)
-        targetState.lamport = Math.max(targetState.lamport, item.record.lamport)
-        if (group.pendingApplyFields) {
-          delete group.pendingApplyFields[item.fieldKey]
-          if (Object.keys(group.pendingApplyFields).length === 0) {
-            delete group.pendingApplyFields
-          }
-        }
-      }
-    }
-
-    // Commit recovered baselines to both draft and persisted state immediately so a later network
-    // error during pull cannot re-replay an already-applied value over a subsequent user edit.
-    commitResolved(draftState)
-    commitResolved(this.state)
-    for (const { groupId, ...conflict } of conflicting) {
-      const open = this.openSettingConflicts(draftState, groupId)
-      this.trackSettingConflicts(draftState, groupId, [...open, conflict], this.now())
-    }
-    if (conflicting.length > 0) this.state.conflicts = structuredClone(draftState.conflicts)
-    await this.saveState(masterKey)
-
-    if (replayTargets.length > 0 && !this.disposed) {
-      const refreshedRaw = await this.options.adapter.readLocalInput()
-      return {
-        rawLocal: refreshedRaw,
-        exportedLocal: exportPortableWorkspace(refreshedRaw, this.providerOptions),
-      }
-    }
-    return { rawLocal, exportedLocal }
+  ): Promise<{ applied: boolean; failed: ReadonlyMap<string, string> }> {
+    if (!this.enabledDomains.has('settings')) return { applied: false, failed: new Map() }
+    return recoverPendingSettings<PersistedSyncState>(
+      {
+        deviceId: this.options.deviceId,
+        now: this.now,
+        stopped: () => this.disposed,
+        heldEntries: (state) => this.heldEntries(state),
+        openConflicts: (state, groupId) => this.openSettingConflicts(state, groupId),
+        trackConflicts: (...args) => void this.trackSettingConflicts(...args),
+        apply: async (next) => {
+          await this.backUpSettings(next, this.now())
+          await this.options.adapter.applyRemoteChanges({
+            settings: next,
+            upserts: [],
+            deletes: [],
+          })
+        },
+        save: () => this.saveState(masterKey),
+      },
+      draftState,
+      this.state,
+      settings,
+    )
   }
 
   private async applyPendingSettingsGroup(groupId: string, masterKey: Uint8Array): Promise<void> {
@@ -4967,7 +4858,7 @@ export class ConfigSyncManager {
         lamport,
         deletedAt: deletion.updatedAt || now,
         deviceId: 'remote',
-        baseChecksum: entry.record.baseChecksum,
+        baseChecksum: deletedChecksum(entry, deletion.revision),
       }),
       this.unsyncedKeyOwners(rawBefore, this.state).has(key),
       now,

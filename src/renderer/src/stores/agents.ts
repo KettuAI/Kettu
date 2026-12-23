@@ -240,8 +240,13 @@ export function createAgentsStore(
       )
     },
     async cancelTask(agentId) {
-      set((state) => ({ taskErrors: without(state.taskErrors, agentId) }))
       const harness = harnessOf(agentId)
+      // The task is the harness's, whichever of its agents asked for it.
+      set((state) => ({
+        taskErrors: Object.fromEntries(
+          Object.entries(state.taskErrors).filter(([id]) => harnessOf(id as AgentId) !== harness),
+        ),
+      }))
       const existing = cancellingTasks.get(harness)
       if (existing) {
         await existing
@@ -755,6 +760,16 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   deveco: 'DevEco Code',
   plugin: 'Plugins',
   'fake-agent': 'Fake agent',
+}
+
+/** What is kept by agent for a task of its harness, whichever of the harness's agents asked for it. */
+export function ofHarness<T>(
+  byAgent: Partial<Record<AgentId, T>>,
+  harness: HarnessId,
+): T | undefined {
+  if (byAgent[harness] !== undefined) return byAgent[harness]
+  const id = (Object.keys(byAgent) as AgentId[]).find((key) => harnessOf(key) === harness)
+  return id && byAgent[id]
 }
 
 /** Registered agents, including those from older hosts that do not report registration. */

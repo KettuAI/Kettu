@@ -1687,6 +1687,10 @@ export class CodexConnection implements AgentConnection {
     return this.modelsRead
   }
 
+  async refreshModels(): Promise<void> {
+    await this.readModels({ force: true })
+  }
+
   /** Reads the models again in the background once the list held is old, for the next thread. */
   private rereadModels(): void {
     if (this.modelsReadAt === null || Date.now() - this.modelsReadAt < MODELS_REREAD_MS) return

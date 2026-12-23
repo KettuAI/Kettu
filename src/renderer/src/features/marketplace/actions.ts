@@ -14,6 +14,7 @@ import {
 import {
   MCP_RUN_DEFAULTS,
   displayTitle,
+  ADD_CANCELLED,
   skillTitle,
   githubSkillUpdateUrl,
   serverName,
@@ -287,6 +288,17 @@ export function goesTo(agents: AgentChoice, agentId: AgentId): boolean {
   return agents === 'all' || agents.includes(agentId)
 }
 
+/** Whether an install failed because the user stopped it, which needs no word of its own. */
+function cancelled(error: unknown): boolean {
+  const { data } = error as { data?: { reason?: unknown } }
+  return data?.reason === ADD_CANCELLED
+}
+
+/** Stops the download of a catalog skill being installed or updated. */
+export function cancelSkillInstall(scope: HostScope, id: string): void {
+  scope.request('market.cancelAddSkill', { id }).catch((e: unknown) => warn(errorMessage(e)))
+}
+
 /**
  * Adds a skill for `agents`: the host copies its files, then Kettu keeps it. `busyId` marks the
  * row or listing that asked. True once it is kept.
@@ -323,7 +335,7 @@ export async function installSkill(
     return true
   } catch (e) {
     options?.onError?.(errorMessage(e))
-    if (!options?.silentError) {
+    if (!options?.silentError && !cancelled(e)) {
       warnRetry(
         t('toast.skillFailed', { error: errorMessage(e) }),
         () => void installSkill(scope, source, agents, busyId, options),
@@ -712,6 +724,7 @@ export async function updateManagedSkill(
     }
     return 'updated'
   } catch (e) {
+    if (cancelled(e)) return 'skipped'
     warnRetry(
       t('toast.updateFailed', { name: kept.displayName ?? kept.name, error: errorMessage(e) }),
       () => void updateManagedSkill(scope, kept),

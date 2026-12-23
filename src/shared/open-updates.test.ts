@@ -455,7 +455,7 @@ describe('collectLocalPendingUpdates (#6761)', () => {
       status: null,
       statuses: [
         makeHarnessWithOffer('codex', 'codex'),
-        // Non-default agent sharing a harness should be ignored.
+        // Another agent of the same harness adds no second entry.
         makeHarnessWithOffer('codex~work' as AgentId, 'codex', { isDefault: false }),
         // Unregistered default agent should be ignored.
         makeHarnessWithOffer('claude-code', 'claude-code', { registered: false }),
@@ -482,6 +482,22 @@ describe('collectLocalPendingUpdates (#6761)', () => {
 
     expect(result.activeHarnessIds).toEqual(['codex', 'opencode', 'cursor', 'devin'])
     expect(result.skippedHarnessIds).toEqual(['cline'])
+  })
+
+  it('collects the update of a harness whose default agent is off (#10128)', () => {
+    const local = collectLocalPendingUpdates({
+      status: null,
+      statuses: [
+        makeHarnessWithOffer('codex', 'codex', { registered: false }),
+        makeHarnessWithOffer('codex~1' as AgentId, 'codex', { isDefault: false }),
+        makeHarnessWithOffer('codex~2' as AgentId, 'codex', { isDefault: false }),
+      ],
+    })
+    expect(local.activeHarnessIds).toEqual(['codex'])
+    expect(resolveOpenUpdatesPlan(makePlanInput({ local }))).toMatchObject({
+      section: 'updates',
+      row: fleetHarnessRowId(null, 'codex~1' as AgentId),
+    })
   })
 
   it('detects active and dismissed offline browser extension updates', () => {
