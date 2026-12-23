@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Toggle } from '@base-ui/react/toggle'
 import { ToggleGroup } from '@base-ui/react/toggle-group'
 import {
@@ -165,6 +165,14 @@ function StyleThumbnail({ style }: { style: EffortStyle }) {
   )
 }
 
+/** The preview's levels, named as agents name them: level names are never translated. */
+const PREVIEW_LEVELS: readonly EffortItem[] = [
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+  { id: 'xhigh', label: 'Xhigh' },
+]
+
 export function EffortStyleSection() {
   const { t } = useTranslation('settings')
   const { t: tc } = useTranslation('composer')
@@ -176,25 +184,15 @@ export function EffortStyleSection() {
   const activeStyle: EffortStyle =
     normalizeEffortStyle(storedStyle) ?? DEFAULT_SETTINGS.appearance.effortStyle
 
-  const previewLevels = useMemo<EffortItem[]>(
-    () => [
-      { id: 'low', label: tc('controls.effortLevels.low') },
-      { id: 'medium', label: tc('controls.effortLevels.medium') },
-      { id: 'high', label: tc('controls.effortLevels.high') },
-      { id: 'extra', label: tc('controls.effortLevels.xhigh') },
-    ],
-    [tc],
-  )
-
-  const [previewEffort, setPreviewEffort] = useState('extra')
+  const [previewEffort, setPreviewEffort] = useState('xhigh')
   const [previewFast, setPreviewFast] = useState(false)
 
   const previewIdx = Math.max(
     0,
-    previewLevels.findIndex((lv) => lv.id === previewEffort),
+    PREVIEW_LEVELS.findIndex((lv) => lv.id === previewEffort),
   )
-  const previewGlowRank = effortGlow ? effortGlowRank(previewIdx, previewLevels) : 0
-  const activeLevelLabel = previewLevels[previewIdx]?.label ?? previewLevels[3]!.label
+  const previewGlowRank = effortGlow ? effortGlowRank(previewIdx, PREVIEW_LEVELS) : 0
+  const activeLevelLabel = PREVIEW_LEVELS[previewIdx]?.label ?? PREVIEW_LEVELS[3]!.label
 
   return (
     <div className="k-ef-set">
@@ -236,7 +234,7 @@ export function EffortStyleSection() {
 
               <div className="k-ef-set__settings">
                 <EffortControl
-                  levels={previewLevels}
+                  levels={PREVIEW_LEVELS}
                   value={previewEffort}
                   onChange={setPreviewEffort}
                   label={t('appearance.effortStyle.previewEffortLabel')}

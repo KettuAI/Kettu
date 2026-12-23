@@ -271,8 +271,12 @@ export class PluginPrograms extends ProgramKeeper<Program> {
     wanted()
     const marked = { ...env, ...this.marker(pluginId) }
     const owner = this.owners.get(pluginId)
+    const held = words ? await this.held(pluginId) : null
+    wanted()
+    // The file is closed with its owner, and its number may stand for another by now.
+    if (this.owners.get(pluginId) !== owner) throw new Error('The plugin was stopped')
     const { child, root } = words
-      ? await this.launch(words, request.cwd, marked)
+      ? await this.launch(words, request.cwd, marked, held)
       : await openApp(request.command, {
           env: marked,
           control: this.deps.control,
@@ -306,18 +310,19 @@ export class PluginPrograms extends ProgramKeeper<Program> {
     words: { file: string; args: string[]; windowsVerbatimArguments: boolean },
     cwd: string,
     env: Env,
+    held: number | null,
   ): Promise<{ child: ProgramChild; root: ProcessId }> {
     const child = spawn(words.file, words.args, {
       cwd,
       env,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe', ...(held === null ? [] : [held])],
       // A group of its own on macOS and Linux, so that all of it can be signalled.
       detached: this.deps.platform !== 'win32',
       windowsHide: true,
       windowsVerbatimArguments: words.windowsVerbatimArguments,
     })
     // A program that closes its input early makes the write fail, which is no error of the plugin's.
-    child.stdin.on('error', () => {})
+    child.stdin?.on('error', () => {})
     const { pid } = child
     if (pid === undefined) {
       const error = await new Promise<NodeJS.ErrnoException>((resolve) =>
