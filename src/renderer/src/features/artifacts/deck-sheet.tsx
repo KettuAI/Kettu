@@ -239,7 +239,7 @@ export function DeckSheet({
   const [zoomAsked, setZoomAsked] = useState<number | null>(null)
   // The slide keeps clear of the contents card as it stood when the slide was last fitted, so
   // opening or closing the card moves nothing; the right card it always makes room for.
-  const fittedFor = `${room.width}:${room.height}:${zoomAsked}`
+  const fittedFor = `${room.width}:${room.height}:${zoomAsked}:${leftCard !== null}`
   const [fitted, setFitted] = useState({ for: fittedFor, left: shellInsets.left })
   if (fitted.for !== fittedFor) setFitted({ for: fittedFor, left: shellInsets.left })
   const insets = useMemo(
@@ -1289,7 +1289,7 @@ function DeckGrid({
                     aria-label={t('canvas.presentFrom')}
                     onClick={() => onPresent(slide.number)}
                   >
-                    <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={1.9} />
+                    <HugeiconsIcon icon={PlayIcon} size={16} strokeWidth={1.9} />
                   </button>
                   {onAsk && agent && (
                     <button

@@ -143,7 +143,7 @@ export function OutlineCard({
             setQuery('')
           }}
         >
-          <HugeiconsIcon icon={Search01Icon} size={14} strokeWidth={1.9} />
+          <HugeiconsIcon icon={Search01Icon} size={16} strokeWidth={1.9} />
         </button>
       </ViewerSlot>
       <ViewerSlot slot="left">

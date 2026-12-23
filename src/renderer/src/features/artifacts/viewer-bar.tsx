@@ -110,7 +110,7 @@ export interface BarProps {
   /** Who is here, and the same as menu items for a bar too narrow for faces. */
   presence: ReactNode
   presenceItems: MenuItem[]
-  /** The session to talk to about it, in the main area only. */
+  /** Goes to the session it is from, in the main area only; an item of More. */
   onChat: (() => void) | null
   onPresent: (() => void) | null
   /** Shows it in the main area's viewer, from the side panel only. */
@@ -178,6 +178,7 @@ function Bar(props: BarProps) {
       : []),
     ...(roomy ? [] : presenceItems),
     ...(roomy ? [] : slotItems(actions, presenceItems.length > 0)),
+    ...(onChat ? [{ label: t('viewer.chat'), icon: Message01Icon, onSelect: onChat }] : []),
     ...(onOpenMain
       ? [{ label: t('viewer.openInMain'), icon: SquareArrowExpand01Icon, onSelect: onOpenMain }]
       : []),
@@ -185,7 +186,7 @@ function Bar(props: BarProps) {
   const versionWords = version
     ? version.of !== null
       ? t('viewer.versionEarlier', { version: version.number, head: version.of })
-      : tier === 'wide' && version.at !== null
+      : labelled && version.at !== null
         ? `${t('viewer.version', { version: version.number })} · ${longAgo(version.at, now)}`
         : t('viewer.version', { version: version.number })
     : null
@@ -310,7 +311,7 @@ function Bar(props: BarProps) {
               </TooltipTrigger>
               <TooltipContent>
                 {version.unseen ??
-                  (version.at !== null && tier !== 'wide'
+                  (version.at !== null && !labelled
                     ? `${t('viewer.history')} · ${longAgo(version.at, now)}`
                     : t('viewer.history'))}
               </TooltipContent>
@@ -323,7 +324,6 @@ function Bar(props: BarProps) {
         {segment}
         <div className="avs-bar__right">
           {tier === 'wide' && faces}
-          {onChat && <BarButton icon={Message01Icon} label={t('viewer.chat')} onClick={onChat} />}
           {onPresent && !tight && (
             <BarButton
               icon={PlayIcon}

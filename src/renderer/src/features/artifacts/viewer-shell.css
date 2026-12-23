@@ -137,7 +137,7 @@
 .avs-foot__end {
   grid-column: 3;
   display: flex;
-  justify-content: flex-end;
+  justify-self: end;
 }
 .avs-pill__in,
 .avs-dock {

@@ -2158,7 +2158,7 @@ function FrameActs({
         title={t('canvas.presentFrom')}
         onClick={() => actions.present(frame)}
       >
-        <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={1.9} />
+        <HugeiconsIcon icon={PlayIcon} size={16} strokeWidth={1.9} />
       </button>
       <button
         type="button"
@@ -2167,7 +2167,7 @@ function FrameActs({
         title={t('frame.copyLink')}
         onClick={copyLink}
       >
-        <HugeiconsIcon icon={Link01Icon} size={14} strokeWidth={1.9} />
+        <HugeiconsIcon icon={Link01Icon} size={16} strokeWidth={1.9} />
       </button>
       {more.length > 0 && (
         <Dropdown
@@ -2184,7 +2184,7 @@ function FrameActs({
               aria-expanded={open}
               onClick={toggle}
             >
-              <HugeiconsIcon icon={MoreHorizontalIcon} size={14} strokeWidth={1.9} />
+              <HugeiconsIcon icon={MoreHorizontalIcon} size={16} strokeWidth={1.9} />
             </button>
           )}
         />
@@ -2215,7 +2215,7 @@ function BarAct({
       title={label}
       onClick={onClick}
     >
-      {icon && <HugeiconsIcon icon={icon} size={14} strokeWidth={1.9} />}
+      {icon && <HugeiconsIcon icon={icon} size={16} strokeWidth={1.9} />}
       {children}
     </button>
   )

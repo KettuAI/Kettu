@@ -11,14 +11,15 @@
 .avs[data-full] {
   --avs-bar: round(40px * var(--ui-scale), 2px);
   --avs-ctl: round(28px * var(--ui-scale), 2px);
-  --avs-r: var(--radius-lg);
+  --avs-r: calc(var(--radius) * 4 / 3);
   --avs-r-in: var(--radius);
 }
 .avs-top {
   flex: none;
   height: var(--avs-bar);
   padding: 0 calc((var(--avs-bar) - var(--avs-ctl)) / 2);
-  border-bottom: var(--hairline) solid var(--border-subtle);
+  /* Drawn inside, not a border: one would centre the buttons half a pixel up. */
+  box-shadow: inset 0 calc(var(--hairline) * -1) 0 var(--border-subtle);
 }
 /* In the window's corner the bar is the title row, as high as the window's own buttons need. */
 .avs-top:has(> :is([data-corner-space], [data-caption-space])) {
@@ -27,15 +28,18 @@
 .avs-bar {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
   align-items: center;
   gap: 8px;
   width: round(down, 100%, 2px);
   min-width: 0;
   height: 100%;
 }
+/* Under 480 px the place needs the room more than the modes need the middle. */
+.avs[data-tight] .avs-bar {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
 .avs[data-tier='wide'] .avs-bar {
-  grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
   gap: 12px;
 }
 .avs-bar__left,
@@ -170,6 +174,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  width: calc-size(max-content, round(up, size, 2px));
   height: var(--avs-ctl);
   padding: 0 8px 0 4px;
   border-radius: var(--avs-r);
@@ -237,6 +242,7 @@ button.avs-bar__switch:hover,
   flex: 0 1 auto;
 }
 .avs-btn.avs-place__btn {
+  flex: 0 1 auto;
   gap: 5px;
   min-width: 0;
   max-width: round(down, 280px * var(--ui-scale), 2px);
@@ -304,7 +310,9 @@ button.avs-bar__switch:hover,
   -webkit-app-region: no-drag;
 }
 .avs-seg .avs-seg__track {
+  gap: 2px;
   height: var(--avs-ctl);
+  padding: 2px;
   border-radius: var(--avs-r);
 }
 .avs-seg :is(.avs-seg__part, [data-slot='segmented-thumb']) {

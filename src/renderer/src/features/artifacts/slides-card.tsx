@@ -201,7 +201,7 @@ export function SlidesCard({
           aria-label={t('deck.edit.add')}
           onClick={() => editing.onAdd(count)}
         >
-          <HugeiconsIcon icon={Add01Icon} size={15} strokeWidth={1.9} />
+          <HugeiconsIcon icon={Add01Icon} size={16} strokeWidth={1.9} />
           <span>{t('deck.edit.addShort')}</span>
         </button>
       )}

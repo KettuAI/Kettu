@@ -18,6 +18,8 @@ import { EDGE, useShell } from './viewer-shell-context'
 
 /** The gap kept between the tools and the zoom beside them. */
 const ZOOM_GAP = 8
+/** A hairline between two groups, with its margins and the gap after it. */
+const RULE = 10
 
 /** One tool at the foot. */
 export interface DockTool {
@@ -57,6 +59,7 @@ export function ViewerDock({
   const widths = useRef(new Map<string, number>())
   const [folded, setFolded] = useState<readonly string[]>([])
   const zoom = targets.zoom
+  const groups = new Set(all.map((tool) => tool.group)).size
   const ids = all.map((tool) => `${tool.id}${tool.more ? '' : '!'}`).join(' ')
 
   useLayoutEffect(() => {
@@ -83,7 +86,7 @@ export function ViewerDock({
             return { id, width: widths.current.get(id) ?? 0, stays }
           }),
         room: width - 2 * (EDGE + side),
-        rest: rest + 16,
+        rest: rest + groups * RULE + 8,
         more: el.offsetHeight + 16,
       })
       setFolded((was) => (was.join(' ') === next.join(' ') ? was : next))
@@ -93,7 +96,7 @@ export function ViewerDock({
     observer.observe(el)
     if (zoom) observer.observe(zoom)
     return () => observer.disconnect()
-  }, [width, ids, zoom])
+  }, [width, ids, groups, zoom])
 
   const shown = all.filter((tool) => !folded.includes(tool.id))
   const less = all.filter((tool) => folded.includes(tool.id))

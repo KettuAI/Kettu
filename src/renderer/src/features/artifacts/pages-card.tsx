@@ -241,7 +241,7 @@ export function PagesCard({
             setQuery('')
           }}
         >
-          <HugeiconsIcon icon={Search01Icon} size={14} strokeWidth={1.9} />
+          <HugeiconsIcon icon={Search01Icon} size={16} strokeWidth={1.9} />
         </button>
       </ViewerSlot>
       <div className="k-pages">

@@ -777,7 +777,7 @@ export function WorkbookSheet({
                 showSheet(sheets.length)
               }}
             >
-              <Icon icon={Add01Icon} size={15} />
+              <Icon icon={Add01Icon} size={16} />
             </button>
           )}
           {sheets.map((name, i) =>
@@ -965,7 +965,7 @@ function FormulaBar({
         }}
       />
       <span className="awb-fx" aria-hidden>
-        <Icon icon={FunctionIcon} size={15} />
+        <Icon icon={FunctionIcon} size={16} />
       </span>
       <textarea
         className="awb-formula"
@@ -1011,7 +1011,7 @@ function FormulaBar({
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => onTall(!tall)}
       >
-        <Icon icon={ArrowDown01Icon} size={14} />
+        <Icon icon={ArrowDown01Icon} size={12} />
       </button>
     </div>
   )

@@ -72,7 +72,7 @@ export function SaveChip({
   if (save.state === 'failed') {
     return (
       <span className="k-vt-save" data-state="failed" role="alert" title={save.error}>
-        <Icon icon={Alert02Icon} size={14} />
+        <Icon icon={Alert02Icon} size={16} />
         {save.text ?? t('edit.notSaved')}
         {save.retry !== false && (
           <Button variant="ghost" size="sm" onClick={onRetry}>
@@ -109,7 +109,7 @@ export function SaveChip({
           {save.state === 'pending' ? (
             <span aria-hidden className="k-vt-save__dot" />
           ) : (
-            <Icon icon={save.state === 'undone' ? Undo02Icon : CheckmarkCircle02Icon} size={14} />
+            <Icon icon={save.state === 'undone' ? Undo02Icon : CheckmarkCircle02Icon} size={16} />
           )}
           {compact ? <span className="sr-only">{text}</span> : text}
         </motion.span>
@@ -138,7 +138,7 @@ export function UndoButton({ onUndo }: { onUndo: (() => void) | null }) {
       onClick={() => onUndo?.()}
       className="k-vt-icon"
     >
-      <Icon icon={Undo02Icon} size={15} />
+      <Icon icon={Undo02Icon} size={16} />
     </button>
   )
 }
