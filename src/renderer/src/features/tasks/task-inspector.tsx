@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Cancel01Icon,
@@ -53,10 +53,17 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import {
+  clearHandoffNote,
+  readHandoffNote,
+  setHandoffNote,
+  useHandoffNote,
+} from '@renderer/stores/handoff-notes'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { taskPanel } from '@renderer/stores/view'
 import { updateTask } from './actions'
+import { CardRoomContext, useZoneRoom } from './card-room'
 import { DeliverableRows } from './deliverables'
 import {
   latestRound,
@@ -310,9 +317,23 @@ function StepActionZone({
       round.state === 'queued')
   if (!hasStepNeed && !isLiveCollab) return null
   return (
-    <div className="flex max-h-[46%] shrink-0 flex-col gap-2.5 overflow-y-auto border-b border-(--border-subtle) bg-(--bg-app) px-3 py-2.5">
+    <PinnedCards>
       {hasStepNeed && <StepNeedCards view={view} stepId={step.id} />}
       {isLiveCollab && <CollabCompleteBar view={view} step={step} round={round} />}
+    </PinnedCards>
+  )
+}
+
+/** The cards above the conversation, each fitted to the zone; several scroll past one another. */
+function PinnedCards({ children }: { children: ReactNode }) {
+  const { ref, max, room } = useZoneRoom()
+  return (
+    <div
+      ref={ref}
+      style={{ maxHeight: max }}
+      className="flex shrink-0 flex-col gap-2.5 overflow-y-auto border-b border-(--border-subtle) bg-(--bg-app) px-3 py-2.5"
+    >
+      <CardRoomContext value={room}>{children}</CardRoomContext>
     </div>
   )
 }
@@ -328,15 +349,12 @@ function CollabCompleteBar({
   round: RoundView
 }) {
   const { t } = useTranslation('tasks')
-  const [note, setNote] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { note, busy, error } = useHandoffNote(view.id, round.id)
   const multiOutcome = step.outcomes.length > 1
 
   const complete = async (outcome?: string) => {
-    if (busy) return
-    setBusy(true)
-    setError(null)
+    if (readHandoffNote(view.id, round.id).busy) return
+    setHandoffNote(view.id, round.id, { busy: true, error: null })
     try {
       await useTasksStore.getState().request(taskHost(view.id), () =>
         host('tasks.completeStep', {
@@ -347,11 +365,9 @@ function CollabCompleteBar({
           ...(note.trim() ? { note: note.trim() } : {}),
         }),
       )
-      setNote('')
+      clearHandoffNote(view.id, round.id)
     } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setBusy(false)
+      setHandoffNote(view.id, round.id, { busy: false, error: errorMessage(reason) })
     }
   }
 
@@ -367,7 +383,7 @@ function CollabCompleteBar({
         value={note}
         disabled={busy}
         placeholder={t('workbench.collabNotePlaceholder')}
-        onChange={(e) => setNote(e.target.value)}
+        onChange={(e) => setHandoffNote(view.id, round.id, { note: e.target.value })}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return
           if (e.key === 'Enter' && !multiOutcome) {
