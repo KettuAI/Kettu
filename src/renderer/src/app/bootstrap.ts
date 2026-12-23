@@ -48,6 +48,7 @@ import {
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
+import { initScreenWindows } from '@renderer/stores/screen-windows'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
@@ -1124,6 +1125,7 @@ export function bootstrap(): Promise<unknown> {
   // What the desktop app's main does for its windows; the web client has none of it.
   if (!isWeb) {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
+    initScreenWindows()
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
     const knowsRemoteHost = (id: string) =>

@@ -22,7 +22,6 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button, css as buttonCss, type ButtonProps } from '@renderer/components/affect/button'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { ThemedBadge } from '@renderer/components/ui/badge'
 import { Bar } from '@renderer/components/ui/bar'
@@ -41,6 +40,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { LoadingDots } from './loading'
 
 export { LoadingDots, Skel, type SkelShape } from './loading'
+export { Segmented } from './segmented'
 
 /** A field's label above it, as the Cloudflare account and a custom proxy take them. */
 export const FIELD_LABEL = 'k-field'
@@ -145,49 +145,6 @@ export function SettingSwitch({
       disabled={disabled}
       render={<button {...control} data-checked={checked ? '' : undefined} />}
       fallback={drawn}
-    />
-  )
-}
-
-/** affectUI's Segmented Control; defaults to `lg` (32 px) like the selects beside it. */
-export function Segmented<T extends string | number>({
-  label,
-  value,
-  options,
-  onChange,
-  disabled,
-  size = 'lg',
-  fullWidth,
-  className,
-}: {
-  label: string
-  value: T
-  options: { value: T; label: string; icon?: ReactNode; disabled?: boolean }[]
-  onChange: (value: T) => void
-  disabled?: boolean
-  size?: 'sm' | 'md' | 'lg'
-  fullWidth?: boolean
-  className?: string
-}) {
-  return (
-    <SegmentedControl
-      size={size}
-      variant="tray"
-      fullWidth={fullWidth}
-      className={className}
-      aria-label={label}
-      disabled={disabled}
-      value={String(value)}
-      options={options.map((o) => ({
-        value: String(o.value),
-        label: o.label,
-        icon: o.icon,
-        disabled: o.disabled,
-      }))}
-      onChange={(next) => {
-        const picked = options.find((o) => String(o.value) === next)
-        if (picked && picked.value !== value) onChange(picked.value)
-      }}
     />
   )
 }

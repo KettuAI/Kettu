@@ -255,6 +255,8 @@ export function useKeyboardShortcuts(): void {
     const client = window.kettu.client
     const onKeyDown = (event: KeyboardEvent, fromBrowserPage = false) => {
       if (event.defaultPrevented) return
+      // Another computer's screen takes every key while it captures them, the app's shortcuts too.
+      if (closestMatch(event.target, '[data-captures-keys]')) return
       if (event.isComposing || event.keyCode === 229) {
         // The input method has had the key by now, so preventing it leaves the composition be.
         if (keepHistoryKey(event, platform)) event.preventDefault()

@@ -44,6 +44,8 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
+import { useScreenWindow } from '@renderer/stores/screen-window-list'
+import { showScreenWindow } from '@renderer/stores/screen-windows'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace, openRemoteDesktop } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -597,6 +599,7 @@ function DesktopHostRow({
     !away && isHostOnCommunityRelay(host, relayNodes, mainRelayOrigin(relayNodes))
   const sessionAlive = session !== null && isRemoteDesktopSessionAlive(session.phase)
   const isPaused = session?.phase === 'paused'
+  const ownWindow = useScreenWindow(host.id)?.taken === true
 
   const ready = Boolean(
     !away && status?.supported && status.installed && status.enabled && status.permissionsReady,
@@ -623,36 +626,44 @@ function DesktopHostRow({
       ? `${metaParts.join(' · ')} · ${t('hub.hosts.p2pHint')}`
       : metaParts.join(' · ')
 
-  const badge = isPaused
-    ? { label: t('hub.state.paused'), tone: 'success' as const }
-    : sessionAlive
-      ? { label: t('hub.state.live'), tone: 'success' as const }
-      : status?.agentOperator
-        ? {
-            label: status.agentOperator.sourceHostName
-              ? t('hub.state.remoteAgentActive', {
-                  host: status.agentOperator.sourceHostName,
-                  agent: status.agentOperator.agentName,
-                })
-              : t('hub.state.agentActive', { agent: status.agentOperator.agentName }),
-            tone: 'attention' as const,
-          }
-        : !away && ready && communityRelayOnly
-          ? { label: t('hub.state.p2pNeeded'), tone: 'warning' as const }
-          : !away && ready
-            ? { label: t('hub.state.ready'), tone: 'neutral' as const }
-            : null
+  const badge = ownWindow
+    ? { label: t('hub.state.ownWindow'), tone: 'success' as const }
+    : isPaused
+      ? { label: t('hub.state.paused'), tone: 'success' as const }
+      : sessionAlive
+        ? { label: t('hub.state.live'), tone: 'success' as const }
+        : status?.agentOperator
+          ? {
+              label: status.agentOperator.sourceHostName
+                ? t('hub.state.remoteAgentActive', {
+                    host: status.agentOperator.sourceHostName,
+                    agent: status.agentOperator.agentName,
+                  })
+                : t('hub.state.agentActive', { agent: status.agentOperator.agentName }),
+              tone: 'attention' as const,
+            }
+          : !away && ready && communityRelayOnly
+            ? { label: t('hub.state.p2pNeeded'), tone: 'warning' as const }
+            : !away && ready
+              ? { label: t('hub.state.ready'), tone: 'neutral' as const }
+              : null
 
-  const actionLabel = isPaused
-    ? t('hub.actions.resume')
-    : sessionAlive
-      ? t('hub.actions.return')
-      : communityRelayOnly
-        ? t('hub.actions.connectP2p')
-        : t('hub.actions.connect')
+  const actionLabel = ownWindow
+    ? t('viewer.ownWindow.show')
+    : isPaused
+      ? t('hub.actions.resume')
+      : sessionAlive
+        ? t('hub.actions.return')
+        : communityRelayOnly
+          ? t('hub.actions.connectP2p')
+          : t('hub.actions.connect')
 
-  const canOpen = ready || sessionAlive
-  const canRetry = unknown && !away && !sessionAlive
+  const canOpen = ready || sessionAlive || ownWindow
+  const canRetry = unknown && !away && !sessionAlive && !ownWindow
+  const open = (): void => {
+    if (ownWindow) showScreenWindow(host.id)
+    else openRemoteDesktop(host.id, host.name)
+  }
 
   return (
     <div
@@ -662,7 +673,7 @@ function DesktopHostRow({
         away && 'k-rd-hub__row--dimmed',
       )}
       onClick={() => {
-        if (canOpen) openRemoteDesktop(host.id, host.name)
+        if (canOpen) open()
       }}
     >
       <span className="k-rd-hub__tile" aria-hidden>
@@ -691,12 +702,12 @@ function DesktopHostRow({
       <div className="k-rd-hub__row-end" onClick={(e) => e.stopPropagation()}>
         <Button
           size="sm"
-          variant={isPaused || sessionAlive ? 'primary' : 'secondary'}
+          variant={isPaused || sessionAlive || ownWindow ? 'primary' : 'secondary'}
           disabled={!canOpen && !canRetry}
           title={!canOpen && unavailableHint ? unavailableHint : undefined}
           onClick={() => {
             if (canRetry) void refreshRemoteDesktopHostStatus(host.id)
-            else openRemoteDesktop(host.id, host.name)
+            else open()
           }}
         >
           {away ? t('hub.state.offline') : canRetry ? t('common:actions.retry') : actionLabel}

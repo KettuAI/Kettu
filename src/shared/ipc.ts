@@ -155,6 +155,7 @@ import type {
   RemoteDesktopBinaryViewerOpenParams,
   RemoteDesktopRemoteMethod,
 } from './remote-desktop'
+import type { ScreenHandover, ScreenWindowState } from './screen-window'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type {
   ThemePackageExportOptions,
@@ -345,6 +346,8 @@ export type AppCommand =
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
   | { kind: 'report-problem'; span?: { from: number; to: number } }
+  /** A computer's screen comes back from the window of its own that shows it. */
+  | { kind: 'show-screen'; handover: ScreenHandover }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
   /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
@@ -451,6 +454,9 @@ export type AppIconBundleStatus =
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
+  'screen-windows:list': { args: []; result: ScreenWindowState[] }
+  /** What the calling window, one that shows a computer's screen, is to show. */
+  'screen-window:target': { args: []; result: ScreenHandover | null }
   'app:get-info': { args: []; result: AppInfo }
   /** Whether the user is at the computer and the calling window is the one they look at. */
   'app:user-at-window': { args: []; result: boolean }
@@ -1233,6 +1239,10 @@ export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['
 
 /** Events main sends to the renderer, keyed by channel name. */
 export interface IpcEventContract {
+  /** The windows that each show one computer's screen. */
+  'screen-windows:changed': ScreenWindowState[]
+  /** To such a window: the main window wants its screen. */
+  'screen-window:asked-back': null
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState
@@ -1340,6 +1350,15 @@ export interface IpcSendContract {
     hostId: string,
     params?: RemoteDesktopBinaryViewerOpenParams,
   ]
+  /** Opens a computer's screen in a window of its own, or shows the one it has. */
+  'screen-window:open': [handover: ScreenHandover]
+  'screen-window:focus': [hostId: string]
+  'screen-window:ask-back': [hostId: string]
+  'screen-window:close': [hostId: string]
+  /** From such a window's own page. */
+  'screen-window:taken': []
+  'screen-window:give-back': [handover: ScreenHandover]
+  'screen-window:close-own': []
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
@@ -2340,4 +2359,15 @@ export interface KettuApi {
   }
   /** Local Remote Desktop host controls and permission probes (`sh.kettu.remote-desktop`). */
   remoteDesktop: RemoteDesktopApi
+  /** Computers' screens in windows of their own, which only the desktop app has. */
+  screenWindows?: {
+    list(): Promise<ScreenWindowState[]>
+    onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
+    /** Opens a window for the computer, or shows the one it has. */
+    open(handover: ScreenHandover): void
+    focus(hostId: string): void
+    /** Has the window hand its screen back, which comes as a `show-screen` command. */
+    askBack(hostId: string): void
+    close(hostId: string): void
+  }
 }

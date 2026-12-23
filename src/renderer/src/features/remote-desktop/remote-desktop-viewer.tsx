@@ -17,19 +17,22 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   type WheelEvent,
 } from 'react'
 import {
   Alert02Icon,
-  ArrowLeft01Icon,
   ComputerIcon,
   EyeIcon,
+  FullScreenIcon,
   InformationCircleIcon,
   KeyboardIcon,
+  MinimizeScreenIcon,
   MoreHorizontalIcon,
   SquareLock02Icon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
   fitRemoteDesktopViewport,
@@ -42,8 +45,6 @@ import {
   type RemoteDesktopRouteKind,
   type RemoteDesktopSize,
 } from '@shared/remote-desktop'
-import { isLocalHost } from '@shared/remote/address'
-import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import {
@@ -57,12 +58,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { LoadingDots, Segmented } from '@renderer/features/settings/controls'
-import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
+import { LoadingDots } from '@renderer/features/settings/loading'
+import { Segmented } from '@renderer/features/settings/segmented'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
-import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
-import { useHostsStore } from '@renderer/stores/hosts'
 import {
   attachRemoteDesktopViewer,
   changeRemoteDesktopQuality,
@@ -79,15 +78,27 @@ import {
   takeOverRemoteDesktopSession,
   toggleRemoteDesktopReadOnly,
   useRemoteDesktopSessionsStore,
+  type RemoteDesktopAttachOptions,
 } from '@renderer/stores/remote-desktop-sessions'
-import { useWebHostStore } from '@renderer/stores/web-host'
-import { openRemoteDesktopHub } from '@renderer/stores/view'
 import { useViewerBarFold } from './viewer-bar-fold'
+import { useViewerFullscreen } from './viewer-fullscreen'
 import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
   hostId: string | null
-  hostName?: string
+  /** The computer's name, in the bar and the messages. */
+  name: string
+  /** How the computer is reached, until the connection says. */
+  routeKind: RemoteDesktopRouteKind
+  /** What the bar holds before the name and at its end: the way back, room for the window's own. */
+  barStart?: ReactNode
+  barEnd?: ReactNode
+  /** Whether the bar starts in the window's top left corner. */
+  cornered?: boolean
+  /** Moves the screen to a window of its own, or back from it. */
+  move?: { icon: IconSvgElement; label: string; disabled?: boolean; run: () => void }
+  /** How to connect, when this viewer is the one that does. */
+  attach?: RemoteDesktopAttachOptions
 }
 
 const THUMBNAIL_MAX_WIDTH = 480
@@ -245,40 +256,23 @@ function p2pReasonCopyKey(reason: string | undefined): P2pReasonCopyKey {
   }
 }
 
-export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerProps) {
+/**
+ * A computer's screen with its bar, for the main window's page and for a window of its own. It asks
+ * nothing of the app around it, which a window of its own does not load.
+ */
+export function RemoteDesktopViewer({
+  hostId,
+  name: displayName,
+  routeKind: fallbackRouteKind,
+  barStart,
+  barEnd,
+  cornered = false,
+  move,
+  attach,
+}: RemoteDesktopViewerProps) {
   const { t } = useTranslation('remoteDesktop')
-  const cornered = useCornered()
-  const captioned = useCaptioned()
   const sessionKey = remoteDesktopSessionKey(hostId)
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey] ?? null)
-
-  const desktopHost = useHostsStore((s) =>
-    hostId ? (s.status?.hosts?.find((h) => h.id === hostId) ?? null) : null,
-  )
-  const webHost = useWebHostStore((s) => (hostId === null ? s.host : null))
-
-  const displayName = hostName || desktopHost?.name || webHost?.name || t('title')
-  const fallbackRouteKind: RemoteDesktopRouteKind = useMemo(() => {
-    if (hostId !== null) {
-      if (desktopHost?.ssh) return 'ssh'
-      if (desktopHost?.connection.state === 'online') {
-        if ('peer' in desktopHost.connection) return 'p2p'
-        if ('address' in desktopHost.connection) {
-          return isLocalHost(desktopHost.connection.address.host) ? 'lan-direct' : 'direct'
-        }
-        return desktopHost.connection.own ? 'own-relay' : 'relay'
-      }
-      return 'relay'
-    }
-    if (webHost?.connection.state === 'online') {
-      if ('peer' in webHost.connection) return 'p2p'
-      if ('address' in webHost.connection) {
-        return isLocalHost(webHost.connection.address.host) ? 'lan-direct' : 'direct'
-      }
-      return webHost.connection.own ? 'own-relay' : 'relay'
-    }
-    return 'local'
-  }, [hostId, desktopHost, webHost])
 
   const webCodecsAvailable = useMemo(() => supportsWebCodecs(), [])
   const [stageSize, setStageSize] = useState<RemoteDesktopSize | null>(null)
@@ -287,6 +281,9 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const [moreOpen, setMoreOpen] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [localCursorVisible, setLocalCursorVisible] = useState(false)
+  const pageRef = useRef<HTMLDivElement | null>(null)
+  const fullscreen = useViewerFullscreen(pageRef)
+  const attachRef = useRef(attach)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
@@ -401,7 +398,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }
-    attachRemoteDesktopViewer(hostId, displayName, sink)
+    attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
     return () => {
       if (moveRafRef.current !== null) {
@@ -648,6 +645,9 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     [hostId],
   )
 
+  // Full screen, there is nothing of this app's to use a shortcut on but the bar.
+  const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       const intercept = sendRemoteDesktopKeyEvent(
@@ -662,14 +662,14 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           isComposing: event.nativeEvent.isComposing,
           keyCode: event.keyCode,
         },
-        { captureShortcuts },
+        { captureShortcuts: capturing },
       )
       if (intercept) {
         event.preventDefault()
         event.stopPropagation()
       }
     },
-    [captureShortcuts, hostId],
+    [capturing, hostId],
   )
 
   const handleKeyUp = useCallback(
@@ -686,10 +686,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           isComposing: event.nativeEvent.isComposing,
           keyCode: event.keyCode,
         },
-        { captureShortcuts },
+        { captureShortcuts: capturing },
       )
     },
-    [captureShortcuts, hostId],
+    [capturing, hostId],
   )
 
   const handleStageBlur = useCallback(
@@ -732,11 +732,6 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     },
     [hostId],
   )
-
-  // Return to the Remote Desktop hub without disconnecting (unmount suspends with video.pause).
-  const handleBackToHub = useCallback(() => {
-    backTo({ kind: 'remote-desktop-hub' }, () => openRemoteDesktopHub({ forceList: true }))
-  }, [])
 
   const handleDisconnect = useCallback(() => {
     disconnectRemoteDesktopSession(hostId, 'user')
@@ -857,9 +852,17 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     { value: 'crisp', label: t('viewer.quality.crisp') },
     { value: 'native', label: t('viewer.quality.native') },
   ]
+  const barHidden = fullscreen.active && !fullscreen.barShown && !hudOpen && !moreOpen
   const { barRef, folded } = useViewerBarFold(
-    [displayName, statsLabel, displays.length, cornered, captioned].join('|'),
+    [displayName, statsLabel, displays.length, cornered, fullscreen.active].join('|'),
   )
+  const fullscreenLabel = t(fullscreen.active ? 'viewer.exitFullscreen' : 'viewer.fullscreen')
+  const toggleFullscreen = (): void => {
+    releaseRemoteDesktopInputs(hostId)
+    setMoreOpen(false)
+    void fullscreen.toggle()
+    focusInputSink()
+  }
   const showLocalCursor =
     phase === 'live' && hasFirstFrame && !cursorIncluded && (cursor.visible || localCursorVisible)
   const isRestrictedError =
@@ -875,30 +878,29 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           : t('viewer.waitingFrame')
 
   return (
-    <div data-kettu-region="remote-desktop" className="k-rd-page">
+    <div
+      ref={pageRef}
+      data-kettu-region="remote-desktop"
+      data-fullscreen={fullscreen.active || undefined}
+      className="k-rd-page"
+    >
+      {fullscreen.active && (
+        <div className="k-rd-edge" aria-hidden {...fullscreen.edge}>
+          <span />
+        </div>
+      )}
       <header
         ref={barRef}
         data-fold={folded.join(' ')}
         data-kettu-region="topbar"
-        data-corner-head=""
-        className={cn('k-rd-header app-region-drag', SHEET_HEAD)}
-        data-cornered={cornered || undefined}
+        data-corner-head={fullscreen.active ? undefined : ''}
+        className={cn('k-rd-header', !fullscreen.active && ['app-region-drag', SHEET_HEAD])}
+        data-cornered={(cornered && !fullscreen.active) || undefined}
+        data-hidden={barHidden || undefined}
+        {...fullscreen.bar}
       >
-        {cornered && <CornerControlsSpace />}
+        {!fullscreen.active && barStart}
         <div className="k-rd-header__left app-region-no-drag">
-          <button
-            type="button"
-            className="k-rd-back-pill"
-            aria-label={t('viewer.backToHubHint')}
-            title={t('viewer.backToHubHint')}
-            onClick={handleBackToHub}
-          >
-            <Icon icon={ArrowLeft01Icon} size={14} />
-            <span>{t('title')}</span>
-          </button>
-          <span className="k-rd-crumb-sep" aria-hidden>
-            /
-          </span>
           <span className="k-rd-host-name">{displayName}</span>
           <div ref={hudWrapRef} className="k-rd-stats-wrap">
             <button
@@ -1015,6 +1017,31 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             <span>{t('viewer.readOnly')}</span>
           </button>
 
+          {move && (
+            <button
+              type="button"
+              className="k-rd-toggle-btn k-rd-bar-icon"
+              aria-label={move.label}
+              title={move.label}
+              disabled={move.disabled}
+              onClick={move.run}
+            >
+              <Icon icon={move.icon} size={14} />
+            </button>
+          )}
+
+          {fullscreen.available && (
+            <button
+              type="button"
+              className="k-rd-toggle-btn k-rd-bar-icon"
+              aria-label={fullscreenLabel}
+              title={fullscreenLabel}
+              onClick={toggleFullscreen}
+            >
+              <Icon icon={fullscreen.active ? MinimizeScreenIcon : FullScreenIcon} size={14} />
+            </button>
+          )}
+
           <button
             type="button"
             className="k-rd-disconnect"
@@ -1091,7 +1118,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        {captioned && <CaptionSpace />}
+        {!fullscreen.active && barEnd}
       </header>
 
       <div className="k-rd-banners">
@@ -1162,6 +1189,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         ref={stageRef}
         className="k-rd-stage"
         tabIndex={-1}
+        data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onBlur={handleStageBlur}

@@ -53,8 +53,8 @@ const PluginPage = lazyPart(() => import('@renderer/features/slots/plugin-page')
 const RemoteDesktopHub = lazyPart(
   () => import('@renderer/features/remote-desktop/remote-desktop-hub'),
 )
-const RemoteDesktopViewer = lazyPart(
-  () => import('@renderer/features/remote-desktop/remote-desktop-viewer'),
+const RemoteDesktopPage = lazyPart(
+  () => import('@renderer/features/remote-desktop/remote-desktop-page'),
 )
 
 function mainResetKey(main: MainView): string {
@@ -391,7 +391,7 @@ function MainAreaContent() {
     return (
       <PageSheet>
         <PartBoundary>
-          <RemoteDesktopViewer
+          <RemoteDesktopPage
             key={main.hostId ?? 'self'}
             hostId={main.hostId}
             hostName={main.hostName}
