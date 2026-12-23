@@ -324,12 +324,19 @@ describe('live external log watcher and turn-end log sync (#8436)', () => {
 
       const dayStart = Date.UTC(2026, 11, 20, 0, 0, 0)
       const dayEnd = Date.UTC(2026, 11, 21, 0, 0, 0)
-      const deadline = Date.now() + 10_000
+      const deadline = Date.now() + 30_000
+      // macOS can drop what happens in a folder just as its watch begins, so a CLI that goes on
+      // writing is what is told of for sure.
+      let writeAgainAt = Date.now() + 5_000
       let foundInput = 0
       while (Date.now() < deadline) {
         const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
         foundInput = summary.days.find((d) => d.agentId === 'claude-code')?.input ?? 0
         if (foundInput === 777 && changeCount > 0) break
+        if (Date.now() >= writeAgainAt) {
+          writeAgainAt = Date.now() + 5_000
+          writeClaudeTranscript(claudeDir, 'live-sess', 'live-msg-1', 777, 88)
+        }
         await new Promise((resolve) => setTimeout(resolve, 60))
       }
       expect(foundInput).toBe(777)
@@ -337,7 +344,7 @@ describe('live external log watcher and turn-end log sync (#8436)', () => {
     } finally {
       await manager.close()
     }
-  })
+  }, 40_000)
 
   it('schedules a debounced log sync when record() writes a Kettu turn under fromComputer', async () => {
     const home = tempDir()
