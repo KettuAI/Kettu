@@ -969,12 +969,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       )
     }
     try {
-      // Together, so the Bots come up in their groups rather than move into them.
-      const [list] = await Promise.all([
-        hostAt(hostId, 'bots.list', undefined),
-        loadBotGroups(hostId),
-      ])
+      const list = await hostAt(hostId, 'bots.list', undefined)
       get().receiveBotList(list, hostId)
+      // The list never waits for its groups: the remembered ones show until these come.
+      void loadBotGroups(hostId)
       return { ok: true }
     } catch (error) {
       const message = errorMessage(error)

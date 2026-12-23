@@ -1709,6 +1709,23 @@ describe('createValidators', () => {
         ids: Array.from({ length: 101 }, (_, i) => `g-${i}`),
       }),
     )
+
+    expect(posix['bots.createGroup']({ name: ' Ops ', botIds: [' bot-a '], extra: 1 })).toEqual({
+      name: 'Ops',
+      botIds: ['bot-a'],
+    })
+    rejects(() => posix['bots.createGroup']({ name: ' ' }))
+    rejects(() => posix['bots.createGroup']({ name: 'Ops', botIds: [''] }))
+    rejects(() => posix['bots.renameGroup']({ id: 'bad id', name: 'Ops' }))
+    rejects(() => posix['bots.deleteGroup']({ id: '' }))
+    rejects(() => posix['bots.reorderGroups']({ ids: ['bad id'] }))
+    expect(posix['bots.setGroup']({ botId: 'bot-a', groupId: null, extra: 1 })).toEqual({
+      botId: 'bot-a',
+      groupId: null,
+    })
+    rejects(() => posix['bots.setGroup']({ botId: 'bot-a' }))
+    rejects(() => posix['bots.setGroup']({ botId: '', groupId: 'g1' }))
+
     rejects(() => update({ path: '/a', scripts: 'pnpm dev' }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'bad id', name: 'A', command: 'ls' }] }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'a', name: 'A', command: 'ls\u202e' }] }))

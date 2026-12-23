@@ -1,5 +1,6 @@
 // The sidebar's Bot groups of this computer and of every host, each kept where its Bots live. The
-// last ones heard of a host are remembered, so its Bots stay in their groups while it is offline.
+// last ones heard of are remembered, so the Bots come up in their groups at launch and stay in them
+// while their host is offline.
 
 import { create } from 'zustand'
 import {
@@ -32,10 +33,8 @@ function remembered(): Record<string, BotGroupsState> {
 export const useBotGroupsStore = create<BotGroupsStore>(() => ({ byHost: remembered() }))
 
 useBotGroupsStore.subscribe(({ byHost }) => {
-  const others = Object.entries(byHost).filter(
-    ([hostId, state]) => hostId !== '' && state.groups.length > 0,
-  )
-  writeJson(KEY, Object.fromEntries(others))
+  const grouped = Object.entries(byHost).filter(([, state]) => state.groups.length > 0)
+  writeJson(KEY, Object.fromEntries(grouped))
 })
 
 export function botGroupsOf(hostId: string | null): BotGroupsState | undefined {
