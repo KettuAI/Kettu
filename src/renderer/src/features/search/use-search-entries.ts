@@ -36,7 +36,7 @@ import { artifactHost, errorMessage, hostAt, routineHost } from '@renderer/lib/h
 import { hostSupportsArchivedLazy, useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
-import { isAway, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
+import { useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   loadPluginSurfaces,
@@ -59,7 +59,8 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { sidebarPageForSearchAction } from '@shared/sidebar-nav-hidden'
-import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
+import { useMissingSearchActions } from '@renderer/features/slots/own-slots'
+import { useSlotHosts } from '@renderer/features/slots/use-slot-hosts'
 import { useGitHubStarStore } from '@renderer/stores/github-star'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -711,7 +712,7 @@ function useWorkflowEntries(): SearchEntry[] {
   const hostName = useHostName()
   const namesHosts = useNamesHosts()
   const byHost = useWorkflowsStore((s) => s.byHost)
-  const hostIds = usePluginHostIds()
+  const hostIds = useSlotHosts()
   const named = namesHosts && only === undefined
 
   useEffect(() => {
@@ -879,7 +880,7 @@ function useActionEntries(): SearchEntry[] {
   const starred = useGitHubStarStore((s) => s.state?.starred ?? false)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const sidebarHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden)
-  const remoteDesktopAvailable = useRemoteDesktopAvailability().available
+  const missing = useMissingSearchActions().join(' ')
   const hasEnglish = useHasEnglish()
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
@@ -893,7 +894,7 @@ function useActionEntries(): SearchEntry[] {
       !(isWeb && action === 'openProject') &&
       !(action === 'restartSession' && (!restart || restart.state === 'running')) &&
       !(starred && action === 'starKettu') &&
-      !(!remoteDesktopAvailable && action === 'openRemoteDesktop')
+      !missing.split(' ').includes(action)
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {
       const title =
         action === 'restartSession' && restart?.state === 'waiting'
@@ -924,22 +925,11 @@ function useActionEntries(): SearchEntry[] {
           : {}),
       }
     })
-  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable, hasEnglish, front, restart])
-}
-
-/** The hosts Search reads plugins from: the narrowed host, or every reachable shown host. */
-function usePluginHostIds(): (string | null)[] {
-  const others = useOtherHosts()
-  const hosts = useWindowHosts()
-  return useMemo<(string | null)[]>(() => {
-    if (hosts.length === 1) return hosts
-    const awayIds = new Set(others.filter((host) => isAway(host.connection)).map((host) => host.id))
-    return hosts.filter((hostId) => hostId === null || !awayIds.has(hostId))
-  }, [hosts, others])
+  }, [overrides, sidebarHidden, t, starred, missing, hasEnglish, front, restart])
 }
 
 /**
- * The actions the plugins that are on declare, on each host the window shows that is reachable.
+ * The pages and actions of the plugins that are on, on each host the window shows that is reachable.
  * The hosts are read when Search opens, and a plugin changing is told by the host.
  */
 function usePluginActionEntries(): SearchEntry[] {
@@ -948,7 +938,7 @@ function usePluginActionEntries(): SearchEntry[] {
   const hostName = useHostName()
   const namesHosts = useNamesHosts()
   const byHost = usePluginSurfacesStore((s) => s.byHost)
-  const hostIds = usePluginHostIds()
+  const hostIds = useSlotHosts()
   useEffect(() => {
     for (const hostId of hostIds) {
       if (!byHost[hostId ?? '']) void loadPluginSurfaces(hostId)
@@ -964,26 +954,47 @@ function usePluginActionEntries(): SearchEntry[] {
             namesHosts && only === undefined
               ? `${pluginTitle} \u00b7 ${hostName(hostId)}`
               : pluginTitle
-          return plugin.actions.map((action): SearchEntry => {
+          const own = {
+            kind: 'pluginAction' as const,
+            at: 0,
+            hostId,
+            pluginId: plugin.pluginId,
+            plugin: { name: plugin.name, title: group, icon: plugin.icon },
+          }
+          const pages = (byHost[hostId ?? '']?.slots['sidebar.page'] ?? [])
+            .filter((source) => source.plugin.pluginId === plugin.pluginId)
+            .map(({ decl }): SearchEntry => {
+              const title = languageText(decl.title, language.language)
+              return {
+                ...own,
+                key: `pluginPage:${hostId ?? ''}/${plugin.pluginId}/${decl.id}`,
+                title,
+                meta: decl.description ? languageText(decl.description, language.language) : null,
+                trailing: t('search.pluginPage'),
+                haystack: haystackOf(title, pluginTitle),
+                actionId: decl.id,
+                viewId: decl.view!,
+                icon:
+                  decl.icon ?? plugin.views.find((view) => view.id === decl.view)?.icon ?? 'list',
+              }
+            })
+          const actions = plugin.actions.map((action): SearchEntry => {
             const title = languageText(action.title, language.language) || action.id
             const description = action.description
               ? languageText(action.description, language.language)
               : null
             return {
-              kind: 'pluginAction',
+              ...own,
               key: `pluginAction:${hostId ?? ''}/${plugin.pluginId}/${action.id}`,
               title,
               meta: description,
               trailing: t('search.pluginAction'),
               haystack: haystackOf(title, description, pluginTitle),
-              at: 0,
-              hostId,
-              pluginId: plugin.pluginId,
               actionId: action.id,
               icon: action.icon ?? null,
-              plugin: { name: plugin.name, title: group, icon: plugin.icon },
             }
           })
+          return [...pages, ...actions]
         }),
       ),
     [hostIds, byHost, language.language, namesHosts, only, hostName, t],
@@ -1040,7 +1051,7 @@ function usePluginSettingEntries(): SearchEntry[] {
   const hostName = useHostName()
   const namesHosts = useNamesHosts()
   const byHost = usePluginSurfacesStore((s) => s.byHost)
-  const hostIds = usePluginHostIds()
+  const hostIds = useSlotHosts()
   useEffect(() => {
     for (const hostId of hostIds) {
       if (!byHost[hostId ?? '']) void loadPluginSurfaces(hostId)

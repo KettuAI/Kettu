@@ -954,6 +954,7 @@ export type ThemeFileError =
   | ({ code: 'css-import' } & ThemeErrorLocation)
   | ({ code: 'css-at-rule'; rule: string } & ThemeErrorLocation)
   | ({ code: 'css-url' } & ThemeErrorLocation)
+  /** Only from hosts before 0.1.98, which refused text in `content`. */
   | ({ code: 'css-content' } & ThemeErrorLocation)
 
 export interface ThemeAssetRef {
@@ -1019,6 +1020,8 @@ export interface InstalledTheme {
   componentProblems?: ThemeComponentProblem[]
   /** Validated relative paths of assets in `assets/`. */
   assets?: string[]
+  /** How often its files changed on disk since Kettu first read them; clients then read them anew. */
+  edits?: number
 }
 
 export type ThemeLoadFailure =

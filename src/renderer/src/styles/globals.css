@@ -34,6 +34,17 @@
   * {
     @apply border-border outline-focus;
   }
+  /* An approval or a sign-in reads the same wherever it stands, in a reply's prose or in a page. */
+  .kettu-trust {
+    min-width: 0;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--ui-size);
+    font-weight: var(--weight-normal);
+    font-feature-settings: var(--ui-features);
+    line-height: 1.4;
+    user-select: none;
+  }
   /* A sheet cuts its content at the title row, above its card, so what comes first on the card is
      cut to the card's rounded top, or its background, scroll fade or picture would square the
      corners. It is in this layer so that a scroller there keeps its own overflow. A sheet below
@@ -950,29 +961,23 @@ span[data-slot='spinner'] {
   & .k-load-menu__value[data-wait]::before,
   & .k-ef-glow[data-rank='3'] .k-ef-glow__orb,
   & .ctl-light__spin,
-  & .kp-spin,
   & .kp-load::after,
   & .kp-device-state > span[data-live],
   & .kp-cph__live i,
   & .ks-genui__wait-dot,
-  & .kb-icon-spin,
   & .kb-trail-btn--autofix.is-fixing,
   & .kb-proj__name-track,
   & .fa-tag__dots i,
   & .kd-writer-dots,
   & .tray-skel,
-  & .kr-spin,
-  & .k-u__sync[data-turning] svg,
   & .rn-sk i,
   & .ksi-kc__btn[data-pick]::after,
   & .kco-tuck__dot,
-  & .kpv-refresh[data-busy] .kpv-turn,
   & .kob-wires path,
   & .k-vt-save__dot,
   & .k-art:hover .k-art__glow i,
   & .k-vs-band::after,
   & .k-vs-pulse,
-  & .mx-spin,
   & .ks-jump[data-mark='waiting'] circle[data-cell='4'],
   & .ui-gf-bleed {
     animation-play-state: paused !important;

@@ -1,0 +1,28 @@
+<div class="card">
+  <div class="who" k-action="profile">
+    <k-part class="picture" name="picture" />
+    <span class="text">
+      <span class="name"><b>{name}</b><i k-if="plan" data-paid="{paid}">{plan}</i></span>
+      <span class="line">{line}</span>
+    </span>
+    <k-icon class="go" name="ArrowUpRight01" size="14" />
+  </div>
+  <k-each of="groups" as="group">
+    <div class="group" data-note="{group.note}">
+      <p k-if="group.note">{group.note}</p>
+      <k-each of="group.entries" as="entry">
+        <button class="entry" k-action="{entry.id}" data-look="{entry.look}">
+          <k-part class="icon" name="{entry.id}" size="16" />
+          <span class="label">{entry.label}</span>
+          <span class="value" k-if="entry.used" data-level="{entry.level}"
+            >{entry.used}<small k-if="entry.limit"> / {entry.limit}</small></span
+          >
+          <span class="faint" k-if="entry.unread">—</span>
+          <span class="faint" k-if="entry.detail || entry.shortcut"
+            >{entry.detail || entry.shortcut}</span
+          >
+        </button>
+      </k-each>
+    </div>
+  </k-each>
+</div>

@@ -958,6 +958,10 @@ export interface ToastAnchorInput {
   toastWidth?: number
   /** Extra horizontal safety margin so close `x` buttons never sit beside approval buttons. */
   safetyGap?: number
+  /** The edge a theme puts toasts at, which an elevated trust card there still turns round. */
+  prefer?: 'top' | 'bottom'
+  /** The side of the area a theme puts them at. */
+  align?: 'left' | 'center' | 'right'
 }
 
 export interface ToastAnchorLayout {
@@ -991,6 +995,7 @@ function expandBox(box: RectBox, padX: number, padY: number): RectBox {
 // jump-to-latest button own the bottom of the area and never move them. A toast steps under a
 // ceiling such as the find bar it would overlap, and falls back to bottom-center above the floor
 // only while an elevated inline trust card occupies the top toast zone and the bottom one is clear.
+// A theme may prefer the bottom, which then falls back to the top in the same way.
 export function resolveToastAnchorLayout({
   area,
   floorTop,
@@ -1002,6 +1007,8 @@ export function resolveToastAnchorLayout({
   bottomReserve = 128,
   toastWidth = 356,
   safetyGap = 24,
+  prefer = 'top',
+  align = 'center',
 }: ToastAnchorInput): ToastAnchorLayout {
   const clearance = Math.max(0, area.bottom - floorTop)
   const minHeight = Math.min(area.height, 160)
@@ -1009,9 +1016,15 @@ export function resolveToastAnchorLayout({
   const bottomAnchorTop = area.top + boxHeight
 
   const effectiveWidth = Math.max(0, Math.min(toastWidth, area.width - 24))
-  const centerX = area.left + area.width / 2
-  const toastLeft = centerX - effectiveWidth / 2
-  const toastRight = centerX + effectiveWidth / 2
+  const spare = area.width - effectiveWidth
+  const toastLeft =
+    area.left +
+    (align === 'left'
+      ? Math.min(toastInset, spare)
+      : align === 'right'
+        ? Math.max(0, spare - toastInset)
+        : spare / 2)
+  const toastRight = toastLeft + effectiveWidth
 
   const lowestTop = area.top + Math.max(0, area.height - 64)
   let topAnchorTop = area.top + Math.min(topAnchorOffset, Math.max(0, area.height - 64))
@@ -1050,7 +1063,7 @@ export function resolveToastAnchorLayout({
     if (boxesOverlap(rect, guardedTop)) topBlocked = true
   }
 
-  if (topBlocked && !bottomBlocked) {
+  if (prefer === 'bottom' ? !bottomBlocked || topBlocked : topBlocked && !bottomBlocked) {
     return {
       placement: 'bottom',
       anchorTop: bottomAnchorTop,

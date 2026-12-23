@@ -1,0 +1,20 @@
+.k-bar,
+.busy {
+  display: block;
+  height: var(--bar-height, 4px);
+  border-radius: 99px;
+  background: var(--bar-track, var(--bg-subtle));
+}
+.k-bar {
+  --k-color: var(--bar-fill, var(--control-on));
+}
+.busy {
+  width: 33%;
+  background: var(--bar-fill, var(--control-on));
+  animation: breathe 2s ease-in-out infinite;
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.5;
+  }
+}

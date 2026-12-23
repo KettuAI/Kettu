@@ -312,6 +312,10 @@ describe('network.download', () => {
     expect(pluginCallWaitMs('network.fetch', ['https://x'])).toBe(30_000)
     expect(pluginCallWaitMs('network.fetch', ['https://x', { timeoutMs: 40_000 }])).toBe(45_000)
     expect(pluginCallWaitMs('storage.get', ['k', { timeoutMs: 60_000 }])).toBe(30_000)
+    expect(pluginCallWaitMs('process.run', [{ command: 'ls' }])).toBe(75_000)
+    expect(pluginCallWaitMs('process.run', [{ timeoutMs: 600_000 }])).toBe(615_000)
+    expect(pluginCallWaitMs('process.run', [{ timeoutMs: Infinity }])).toBe(615_000)
+    expect(pluginCallWaitMs('git.push', [])).toBe(300_000)
   })
 })
 
@@ -323,7 +327,7 @@ describe('files through the plugin API', () => {
       colorMode: () => null,
       sessions: {},
       own: {},
-      channels: { answer: async () => null },
+      channels: { answer: () => '' },
       files,
       binaryTransport: okTransport(bytes(6, 9)).transport,
       bots: {

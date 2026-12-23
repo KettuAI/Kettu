@@ -29,6 +29,7 @@ import {
 import { resolveMarketplaceTargetHosts } from '@shared/marketplace-multi-host'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
 import { nativePluginLocaleText } from '@shared/native-plugins'
+import { recallText } from '@shared/plugin-recalls'
 import { missingSettings, pluginState } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
 import { showToast } from '@renderer/components/ui/toast'
@@ -39,13 +40,14 @@ import { agentName } from '@renderer/stores/agents'
 import { cachedHostScopeOf, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { useThemesStore } from '@renderer/stores/themes'
-import { useViewStore } from '@renderer/stores/view'
+import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { useHostName, useWindowHosts } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { failureId, useInstallFailures, type InstallFailure } from './computer-failures'
 import { useComputerThings, type ThingRead } from './computer-things'
+import { itemKey } from './model'
 import { readScope, useMarketplaceScopeInfo } from './multi-host'
-import { useNativePluginsStore } from './native-plugin-hooks'
+import { nativePluginItemKey, useNativePluginsStore } from './native-plugin-hooks'
 import { openMarketInbox, useMarketInboxStore } from './needs-inbox-store'
 import { pluginTitle } from './plugin-model'
 import { awaitsApproval, workflowName } from './workflow-model'
@@ -301,7 +303,14 @@ function formatBlockingToastCopy(
   const useSingleName = count === 1 && multiComputer && singleHost.length > 0
 
   let title: string
-  if (item.category === 'sign-in') {
+  if (item.category === 'recalled') {
+    title =
+      count > 1
+        ? tm('recall.toastMany', { name: item.name, count })
+        : useSingleName
+          ? tm('recall.toastOneHost', { name: item.name, host: singleHost })
+          : tm('recall.toast', { name: item.name })
+  } else if (item.category === 'sign-in') {
     title =
       count > 1
         ? tm('inbox.toast.signInMany', { name: item.name, count })
@@ -325,7 +334,7 @@ function formatBlockingToastCopy(
   }
 
   const description =
-    item.notInstalled && item.reason
+    (item.notInstalled || item.category === 'recalled') && item.reason
       ? item.reason
       : count > 1
         ? tm('inbox.toast.agentsCantUseMany')
@@ -334,6 +343,13 @@ function formatBlockingToastCopy(
           : tm('inbox.toast.agentsCantUse')
 
   return { title, description }
+}
+
+/** Where a reminder leads: the thing's own page when it names one, or Installed. */
+function openToastItem(thing: InboxThing): void {
+  const lead = thing.occurrences.find((occurrence) => occurrence.item)
+  if (!lead?.item) return openMarketInbox()
+  openMarketplace({ item: lead.item, tab: 'installed', hostId: lead.hostId })
 }
 
 /**
@@ -424,7 +440,21 @@ function readCachedBlockingAndWaiting(
         const pState = pluginState(plugin)
         const isError = plugin.enabled && pState === 'error'
         const missing = plugin.enabled && missingSettings(plugin).length > 0
-        if (isError) {
+        if (plugin.recall?.stopped) {
+          occurrences.push({
+            thingKey: key,
+            hostId: computer.id,
+            hostName: computer.name,
+            kind: 'plugins',
+            name,
+            meta: '',
+            why: 'recalled',
+            category: 'recalled',
+            notInstalled: false,
+            reason: recallText(plugin.recall.reason, locale),
+            item: itemKey({ kind: 'plugin', id: plugin.id }),
+          })
+        } else if (isError) {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -542,7 +572,21 @@ function readCachedBlockingAndWaiting(
         if (record.installState === 'not-installed') continue
         const key = `native:${record.id}`
         here.add(key)
-        if (record.runState.state === 'failed') {
+        if (record.recall?.stopped) {
+          occurrences.push({
+            thingKey: key,
+            hostId: computer.id,
+            hostName: computer.name,
+            kind: 'plugins',
+            name: nativePluginLocaleText(record.manifest, locale).title,
+            meta: '',
+            why: 'recalled',
+            category: 'recalled',
+            notInstalled: false,
+            reason: recallText(record.recall.reason, locale),
+            item: nativePluginItemKey(record.id),
+          })
+        } else if (record.runState.state === 'failed') {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -808,7 +852,7 @@ export function useMarketInboxMonitor(): void {
       title,
       {
         label: tm('inbox.toast.goToIt'),
-        onClick: () => openMarketInbox(),
+        onClick: () => openToastItem(candidate),
       },
       {
         tone: 'warning',

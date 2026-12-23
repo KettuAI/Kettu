@@ -47,6 +47,20 @@
 .kettu-account .ui-pmc__divider {
   background: var(--border-default);
 }
+/* The same picture where a theme draws the menu: it fills the place the template gives it. */
+.kettu-account-picture,
+.kettu-account-picture > * {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.kettu-account-picture > .kettu-account__avatar {
+  display: grid;
+  place-items: center;
+  background: var(--shell-accent-soft);
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+}
 /* The plan, right after the account's name. */
 .kettu-account__plan {
   flex: none;
@@ -299,6 +313,13 @@
 .kettu-frame .ui-as-side__foot .ui-as-user > :is(img, .ui-as-user__initials) {
   width: 22px;
   height: 22px;
+}
+/* The picture alone, in an account row the theme draws. */
+.kettu-user-picture > :is(img, .ui-as-user__initials) {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
 }
 /* The cards over the account row (features/sidebar/app-sidebar.tsx) lay out as the foot's own
    children. The rail's rule hides this box, and the cards inside go with it: the elevated update

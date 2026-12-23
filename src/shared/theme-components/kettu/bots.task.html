@@ -1,0 +1,21 @@
+<span class="mark" data-state="{state}"><k-part name="mark" /></span>
+<div class="text">
+  <div class="line">
+    <b title="{title}">{title}</b>
+    <span class="end" k-if="!full"><i class="dot" k-if="working && time"></i>{time}</span>
+  </div>
+  <p k-if="full && detail">{detail}</p>
+  <div class="slot" data-offers="{kind != 'handoff'}">
+    <div class="facts">
+      <span class="badge" k-if="status && waiting">{status}</span>
+      <span k-if="full && time">{time}</span>
+      <span class="lead" k-if="!full && detail && !(kind == 'session' && working && branch)"
+        >{detail}</span
+      >
+      <span k-if="kind == 'handoff' && status">{status}</span>
+      <span k-if="project">{project}</span>
+      <code k-if="branch && !full && kind == 'session' && (working || !detail)">{branch}</code>
+    </div>
+    <div class="actions"><k-part name="actions" /></div>
+  </div>
+</div>

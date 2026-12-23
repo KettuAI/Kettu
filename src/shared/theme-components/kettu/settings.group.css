@@ -1,0 +1,48 @@
+.head {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 36px;
+}
+.head[data-first='true'] {
+  margin-top: 28px;
+}
+.text {
+  flex: 1;
+  min-width: 0;
+}
+.title {
+  color: var(--strong);
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(20px * var(--ui-scale));
+}
+.description {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+}
+.card {
+  margin-top: 12px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+.card[data-first='true'] {
+  margin-top: 24px;
+}
+.rows,
+.note {
+  display: flex;
+  flex-direction: column;
+}
+@container ui-as-main (max-width: 600px) {
+  .head {
+    flex-wrap: wrap;
+  }
+  .text {
+    flex-basis: 100%;
+  }
+}

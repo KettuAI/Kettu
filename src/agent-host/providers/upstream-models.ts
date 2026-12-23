@@ -138,6 +138,10 @@ export function mergeUpstreamModels(
       base.contextWindow = match.contextWindow
       delete base.contextFilled
     }
+    // A preset's own price list and what the user typed stand.
+    if (match.price && (base.price === null || (base.source === 'synced' && !base.userModified))) {
+      base.price = { ...match.price }
+    }
     if (untouched && ticked(base.id)) base.enabled = true
     nextModels.push(withPublicContext(base))
   }
@@ -160,7 +164,7 @@ export function mergeUpstreamModels(
           ? { reasoningLevels: [...discovered.reasoningLevels] }
           : {}),
         ...(discovered.protocols !== undefined ? { protocols: [...discovered.protocols] } : {}),
-        price: null,
+        price: discovered.price ? { ...discovered.price } : null,
         enabled: ticked(discovered.id),
         // The first listing is the catalog itself, not news about it.
         ...(first ? {} : { isNew: true, newSince: options.now }),

@@ -36,6 +36,7 @@ import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Bar } from '@renderer/components/ui/bar'
 import { toast } from '@renderer/components/ui/toast'
 import { identityOf, type Identity } from '@renderer/features/account/model'
 import { bytes, count, monthDay } from '@renderer/lib/format'
@@ -1001,13 +1002,11 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
                   <Stat
                     label={t('publishFlow.listings.storage')}
                     below={
-                      <span className="pf-meter" aria-hidden="true">
-                        <i
-                          style={{
-                            width: `${Math.max(2, Math.min(100, (storage.bytes / storage.limit) * 100))}%`,
-                          }}
-                        />
-                      </span>
+                      <Bar
+                        className="pf-meter"
+                        value={(storage.bytes / storage.limit) * 100}
+                        least={2}
+                      />
                     }
                   >
                     {bytes(storage.bytes)}{' '}

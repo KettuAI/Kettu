@@ -188,6 +188,7 @@ describe('marketplace-inbox merging, deduplication, and counting', () => {
 
     expect(countByCategory(merged)).toEqual({
       all: 4,
+      recalled: 0,
       'sign-in': 1,
       'not-installed': 1,
       review: 1,
@@ -322,6 +323,7 @@ describe('marketplace-inbox merging, deduplication, and counting', () => {
     ])
     expect(countByCategory(merged)).toEqual({
       all: 2,
+      recalled: 0,
       'sign-in': 1,
       'not-installed': 0,
       review: 1,
@@ -331,6 +333,7 @@ describe('marketplace-inbox merging, deduplication, and counting', () => {
     // By computer category counts reflect each computer occurrence's own category.
     expect(countOccurrencesByCategory(merged)).toEqual({
       all: 6,
+      recalled: 0,
       'sign-in': 1,
       'not-installed': 1,
       review: 2,
@@ -416,6 +419,7 @@ describe('marketplace-inbox merging, deduplication, and counting', () => {
     )
     expect(countOccurrencesByCategory(active)).toEqual({
       all: 2,
+      recalled: 0,
       'sign-in': 0,
       'not-installed': 0,
       review: 1,

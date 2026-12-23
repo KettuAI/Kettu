@@ -16,6 +16,7 @@ import { translate, type HostMessage } from '../i18n'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCallName, AutoFixCalls } from '../autofix/calls'
+import type { BotRecordCall, BotRecordCallName, BotRecordCalls } from '../bots/records/calls'
 import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
@@ -789,6 +790,14 @@ export class ThreadStore {
     return AUTOFIX_READ_OPS.has(name)
       ? this.readDomain(['autofix'], request)
       : this.domainWrite('autofix', request)
+  }
+
+  /** A call on the Bots' chats, requests and webhook calls, in a database of their own. */
+  bots<K extends BotRecordCallName>(
+    name: K,
+    params: BotRecordCalls[K]['params'],
+  ): Promise<BotRecordCalls[K]['result']> {
+    return this.request({ op: 'bots', call: { name, params } as BotRecordCall })
   }
 
   /** Settles once every request made so far is answered, whatever the answer. */

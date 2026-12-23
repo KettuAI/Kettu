@@ -11,7 +11,7 @@ export function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean 
  * no extra turn. When bound to a registered project, routes project-specific facts to
  * `layer: "project"` and keeps only cross-project Bot preferences, responsibilities, and user
  * communication habits in `layer: "bot"`; otherwise keeps the default `layer: "bot"` guidance.
- * Outside work read other people's text, so its `layer: "bot"` writes wait for the user's card.
+ * Outside work that may only read has its `layer: "bot"` writes wait for the user's card.
  */
 export function botMemoryOnFinish(external: boolean, hasProject: boolean): string {
   if (!hasProject) {
@@ -21,7 +21,8 @@ export function botMemoryOnFinish(external: boolean, hasProject: boolean): strin
       'bot, or update the entry that already covers it; skip it when nothing new was learned, and ' +
       'never save secrets or the details of this one job. ' +
       (external
-        ? 'This work came from outside, so each write is shown to the user as a card and saved only once they accept.'
+        ? 'This work came from outside: while it may only read, each write is shown to the user as ' +
+          'a card and saved only once they accept; above that it is saved at once and the user can undo it.'
         : 'The write is saved at once; the user sees it in the thread and can undo it.')
     )
   }
@@ -34,9 +35,9 @@ export function botMemoryOnFinish(external: boolean, hasProject: boolean): strin
     'communication habits. Skip it when nothing new was learned, and never save secrets or the ' +
     'details of this one job. ' +
     (external
-      ? 'This work came from outside, so each write to layer "bot" is shown to the user as a card ' +
-        'and saved only once they accept; writes to layer "project" are saved at once and can be ' +
-        'undone from the thread.'
+      ? 'This work came from outside: while it may only read, each write to layer "bot" is shown ' +
+        'to the user as a card and saved only once they accept; above that, and to layer ' +
+        '"project", writes are saved at once and can be undone from the thread.'
       : 'The write is saved at once; the user sees it in the thread and can undo it.')
   )
 }

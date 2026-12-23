@@ -82,6 +82,8 @@ import {
   PERMISSION_GATE_VARIABLE,
   PERMISSION_MODES_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
+  TOOL_CHECK_TITLE,
+  TOOL_CHECK_VARIABLE,
   PERMISSION_TITLE,
   PLAN_CHECK_TITLE,
   PROJECT_TRUST_VARIABLE,
@@ -397,6 +399,8 @@ interface Session {
   grants: PiSessionGrants
   /** Active permission gate requests awaiting user input, keyed by Pi request id. */
   pendingGates: Map<string, PendingGate>
+  /** Tool calls the user approved when a plugin had them asked, until the gate lets them pass. */
+  approvedTools: Set<string>
   model: PiModel | null
   level: string
   models: PiModel[]
@@ -836,6 +840,7 @@ export class PiConnection implements AgentConnection {
       prePlanMode,
       grants: new PiSessionGrants(this.platform),
       pendingGates: new Map(),
+      approvedTools: new Set(),
       model: null,
       level: 'off',
       models: [],
@@ -1815,6 +1820,7 @@ export class PiConnection implements AgentConnection {
         extra[PERMISSION_ENFORCED_VARIABLE] = '1'
         if (session.mode !== null) extra[PERMISSION_MODES_VARIABLE] = '1'
         extra[PERMISSION_NONCE_VARIABLE] = nonce
+        if (this.context.toolPlugins?.()) extra[TOOL_CHECK_VARIABLE] = '1'
         extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
           piAutoAllowTools(session.options.mcpServers ?? []),
         )
@@ -1852,6 +1858,15 @@ export class PiConnection implements AgentConnection {
             extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
               piAutoAllowTools(session.options.mcpServers ?? []),
             )
+          }
+          if (
+            !session.hidden &&
+            this.since(EXTENSION_SINCE) &&
+            this.context.toolPlugins?.() === true
+          ) {
+            permissionNonce ??= randomBytes(32).toString('hex')
+            extra[PERMISSION_NONCE_VARIABLE] = permissionNonce
+            extra[TOOL_CHECK_VARIABLE] = '1'
           }
           if (session.options.projectTrusted === true) {
             extra[PROJECT_TRUST_VARIABLE] = 'yes'
@@ -3204,6 +3219,10 @@ export class PiConnection implements AgentConnection {
           void this.handleExitPlan(session, proc, request)
           return true
         }
+        if (request.method === 'input' && request.title === TOOL_CHECK_TITLE) {
+          void this.showToPlugins(session, proc, request)
+          return true
+        }
         if (request.method === 'confirm' && request.title === PERMISSION_TITLE) {
           void this.handlePermissionGate(session, proc, request)
           return true
@@ -3323,6 +3342,58 @@ export class PiConnection implements AgentConnection {
   }
 
   /**
+   * Shows a tool Pi is about to run to the plugins that may stop it, and answers with why it must
+   * not run, or with nothing. One the user was asked about and approved passes the permission gate
+   * where the mode would ask about it again.
+   */
+  private async showToPlugins(session: Session, proc: Proc, request: PiUiRequest): Promise<void> {
+    const payload = parsePermissionGatePayload(request.placeholder)
+    const target = this.targets.get(session.id)
+    const goesOn = (): void => proc.rpc.answer(request.id, { cancelled: true })
+    if (
+      proc.permissionNonce === null ||
+      session.hidden ||
+      session.collected !== null ||
+      session.proc !== proc ||
+      proc.stopping ||
+      !payload ||
+      !sameNonce(proc.permissionNonce, payload.nonce) ||
+      !target?.beforeTool ||
+      !target.hasToolPlugins?.()
+    ) {
+      goesOn()
+      return
+    }
+    const abort = new AbortController()
+    const dialog = { abort, proc, answered: false }
+    session.dialogs.set(request.id, dialog)
+    try {
+      const permission = await buildPiPermission(payload, session.cwd, {
+        homeDir: this.homeDir(),
+        platform: this.platform,
+      })
+      const answer = await target.beforeTool(
+        this.buildPiPermissionRequest(target, request.id, payload, permission, permission.options),
+        abort.signal,
+      )
+      if (dialog.answered) return
+      dialog.answered = true
+      if (answer && 'stop' in answer) proc.rpc.answer(request.id, { value: answer.stop })
+      else {
+        if (answer && payload.toolCallId) session.approvedTools.add(payload.toolCallId)
+        goesOn()
+      }
+    } catch {
+      if (dialog.answered) return
+      dialog.answered = true
+      // A plugin that fails lets the tool go on; this is a check that was cut off.
+      proc.rpc.answer(request.id, { value: 'Kettu could not finish checking this tool call' })
+    } finally {
+      session.dialogs.delete(request.id)
+    }
+  }
+
+  /**
    * Handles a tool permission gate request from Kettu's Pi extension (`tool_call` hook).
    * Validates the per-process nonce, evaluates Kettu's active permission mode (`default`,
    * `accept-edits`, `auto`, `full-access`), resolves canonical tool locations, and routes any
@@ -3380,6 +3451,12 @@ export class PiConnection implements AgentConnection {
           permission,
           this.policyContext(session, policyMode, homeDir),
         )
+        const approved = session.approvedTools.delete(payload.toolCallId)
+        if (decision.action === 'ask' && approved) {
+          dialogEntry.answered = true
+          proc.rpc.answer(request.id, { confirmed: true })
+          return
+        }
         if (decision.action === 'allow') {
           let confirmed = true
           if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {

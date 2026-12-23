@@ -1168,6 +1168,9 @@ describe('isThreadEntry', () => {
     expect(isThreadEntry({ ...botTargetAccess, registerProjectOnly: false })).toBe(false)
     expect(isThreadEntry({ ...botTargetAccess, unregisterProjectOnly: true })).toBe(true)
     expect(isThreadEntry({ ...botTargetAccess, unregisterProjectOnly: false })).toBe(false)
+    const handoff = { botId: 'bot-2', name: 'Ops', handle: 'ops', text: 'Restart staging' }
+    expect(isThreadEntry({ ...botTargetAccess, handoff })).toBe(true)
+    expect(isThreadEntry({ ...botTargetAccess, handoff: { ...handoff, text: 1 } })).toBe(false)
     expect(
       isThreadEntry({
         ...botTargetAccess,

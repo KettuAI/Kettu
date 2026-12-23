@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next'
 import type { MarketServer } from '@shared/marketplace'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { Bar } from '@renderer/components/ui/bar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostName } from '@renderer/stores/window-host'
@@ -282,9 +283,7 @@ export function McpConnectionStage({
             <code className="mx-conn-device__code" data-selectable="">
               {userCode}
             </code>
-            <div className="mx-conn-device__bar" aria-hidden="true">
-              <div className="mx-conn-device__fill" style={{ width: `${pct}%` }} />
-            </div>
+            <Bar className="mx-conn-device__bar" value={pct} />
             {countdown && (
               <span className="mx-conn-stage__meta">
                 {t('connect.stage.expiresIn', { time: countdown })}

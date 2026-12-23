@@ -10,8 +10,9 @@ import { errorMessage } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
 import { splitName } from './levels'
 import { splitChoiceName } from './model-list'
-import { modelOption, type Notice } from './use-out-of-credit'
+import { modelOption, type Notice as CreditNotice } from './use-out-of-credit'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { Notice } from './notice'
 
 /** The strip at the top of the composer's box after a turn the provider refused for want of credit. */
 export function OutOfCreditStrip({
@@ -21,7 +22,7 @@ export function OutOfCreditStrip({
   onSwitchModel,
 }: {
   sessionId: string
-  notice: Notice
+  notice: CreditNotice
   config: readonly ConfigOption[]
   onSwitchModel: () => void
 }) {
@@ -43,26 +44,48 @@ export function OutOfCreditStrip({
   }
 
   return (
-    <motion.div
-      exit={fadeExit}
-      className="kettu-credit flex w-full animate-in flex-wrap items-center gap-x-2.5 gap-y-1.5 fade-in animation-duration-(--duration-fast)"
+    <Notice
+      kind="out-of-credit"
+      place="box"
+      tone="warning"
+      icon={Wallet01Icon}
+      title={name ? t('outOfCredit.strip', { model: name }) : t('outOfCredit.stripNoModel')}
+      error={error}
+      busy={sending}
+      buttons={[
+        {
+          id: 'retry',
+          label: t('common:actions.retry'),
+          main: true,
+          disabled: sending,
+          onPress: retry,
+        },
+        ...(option
+          ? [{ id: 'switch-model', label: t('outOfCredit.switchModel'), onPress: onSwitchModel }]
+          : []),
+      ]}
     >
-      <Glyph icon={Wallet01Icon} className="size-4 shrink-0 text-warning" />
-      <div className="min-w-0 flex-[1_1_12rem] text-primary">
-        <p>{name ? t('outOfCredit.strip', { model: name }) : t('outOfCredit.stripNoModel')}</p>
-        {error && <p className="text-xs text-danger">{error}</p>}
-      </div>
-      <div className="ml-auto flex shrink-0 gap-1.5">
-        <Button size="xs" variant="outline" disabled={sending} onClick={retry}>
-          {sending ? <Spinner className="size-3" /> : <Glyph icon={RefreshIcon} />}
-          {t('common:actions.retry')}
-        </Button>
-        {option && (
-          <Button size="xs" variant="outline" onClick={onSwitchModel}>
-            {t('outOfCredit.switchModel')}
+      <motion.div
+        exit={fadeExit}
+        className="kettu-credit flex w-full animate-in flex-wrap items-center gap-x-2.5 gap-y-1.5 fade-in animation-duration-(--duration-fast)"
+      >
+        <Glyph icon={Wallet01Icon} className="size-4 shrink-0 text-warning" />
+        <div className="min-w-0 flex-[1_1_12rem] text-primary">
+          <p>{name ? t('outOfCredit.strip', { model: name }) : t('outOfCredit.stripNoModel')}</p>
+          {error && <p className="text-xs text-danger">{error}</p>}
+        </div>
+        <div className="ml-auto flex shrink-0 gap-1.5">
+          <Button size="xs" variant="outline" disabled={sending} onClick={retry}>
+            {sending ? <Spinner className="size-3" /> : <Glyph icon={RefreshIcon} />}
+            {t('common:actions.retry')}
           </Button>
-        )}
-      </div>
-    </motion.div>
+          {option && (
+            <Button size="xs" variant="outline" onClick={onSwitchModel}>
+              {t('outOfCredit.switchModel')}
+            </Button>
+          )}
+        </div>
+      </motion.div>
+    </Notice>
   )
 }

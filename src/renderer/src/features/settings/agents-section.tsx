@@ -28,6 +28,7 @@ import {
   usesModelProviders,
   type AgentReadiness,
 } from '@renderer/features/agents/readiness'
+import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
 import { exhaustedSecondaryText } from '@renderer/lib/format'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
@@ -134,13 +135,17 @@ export function AgentListItem({
   const sources = useAgentProviderConfig(hostId, status.id)
   const { providers: hostProviders, config: providerConfig } = sources
   const dot = useScopedDot(status)
+  const pluginName = usePluginName(status.plugin?.id ?? '', status.plugin?.name ?? '')
   const hasOthers = useHasOtherAgents(status)
   const now = useNow()
   const ready = readiness(status)
   const officialDisabled = officialSourceOff(sources, status)
-  const usableProviders = officialDisabled
-    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
-    : []
+  // Without an account it runs on the providers that are on for it, as it does with its own off.
+  const usableProviders =
+    officialDisabled || ready.kind === 'sign-in'
+      ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
+      : []
+  const onlyProviders = officialDisabled || usableProviders.length > 0
   const reading = useAgentReads(status, { skipAccount: officialDisabled })
   const account = status.account?.kind === 'none' ? null : status.account
   const planReadings = usePlanReadings()
@@ -157,18 +162,20 @@ export function AgentListItem({
   // The plan follows the email; without one, the plan or sign-in method is the account itself.
   const plan = !blocked && email && label ? joinPlanTier(label, account?.tier) : ''
   const line =
-    officialDisabled && !blocked
+    onlyProviders && !blocked
       ? usableProviders.length > 0
         ? t('agents.modelProviders.onlyApiLine', {
             names: formatNameList(usableProviders.map((u) => u.provider.name)),
           })
         : t(sourcesLine(sources))
-      : [identity?.text, plan].filter(Boolean).join(' · ')
+      : [status.plugin && t('agents.fromPlugin', { plugin: pluginName }), identity?.text, plan]
+          .filter(Boolean)
+          .join(' · ')
   const secondaryNote =
     !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
       : null
-  const end: ReactNode = officialDisabled ? (
+  const end: ReactNode = onlyProviders ? (
     sources.loaded && usableProviders.length === 0 && !blocked ? (
       <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null

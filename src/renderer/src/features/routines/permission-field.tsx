@@ -30,6 +30,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { pageGlide } from '@renderer/lib/row-glide'
@@ -240,10 +241,10 @@ export function PermissionField({
                   appendRoot(draftPath)
                 }}
               >
-                <input
+                <SheetInput
                   autoFocus
                   type="text"
-                  className="ui-sg-input k-mono k-roots__input"
+                  className="k-mono k-roots__input"
                   value={draftPath}
                   placeholder={t('permission.readRoots.pathPlaceholder')}
                   aria-label={t('permission.readRoots.name')}

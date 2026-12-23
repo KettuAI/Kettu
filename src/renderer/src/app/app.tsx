@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
+import { useInspectingStore } from '@renderer/features/theme-components/inspecting'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { MenuLook } from '@renderer/components/ui/menu-look'
 import { AnimatePresence } from 'motion/react'
@@ -120,6 +121,7 @@ const Onboarding = lazyPart(() => import('@renderer/features/onboarding/onboardi
 // What an install of a harness brings, shown before it runs; loaded once an Install first opens it.
 const InstallWindow = lazyPart(() => import('@renderer/features/settings/install-window'))
 // Global modals and drag overlays stay out of the startup bundle until first triggered.
+const ComponentInspector = lazyPart(() => import('@renderer/features/theme-components/inspector'))
 const UpdateDialog = lazyPart(() =>
   import('@renderer/features/updates/update-dialog').then((m) => ({ default: m.UpdateDialog })),
 )
@@ -284,6 +286,7 @@ export function App() {
   const sshSignInMounted = useMountedOnce(useSshSignInStore((s) => s.requests.length > 0))
   const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
+  const inspecting = useInspectingStore((s) => s.on)
   const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
   const releaseNotesMounted = useMountedOnce(useUpdatesStore((s) => s.releaseNotesTarget !== null))
   const browserExtUpdateMounted = useMountedOnce(
@@ -423,6 +426,11 @@ export function App() {
         </AnimatePresence>
         <LaunchCover onExitComplete={handleLaunchCoverExitComplete} />
         <QuitConfirm />
+        {inspecting && (
+          <PartBoundary>
+            <ComponentInspector />
+          </PartBoundary>
+        )}
         {updateDialogMounted && (
           <PartBoundary>
             <UpdateDialog />

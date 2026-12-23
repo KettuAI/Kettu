@@ -5,6 +5,8 @@ import { harnessOf, type AgentId } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
 import { useAgentDot } from './use-agent-dot'
 import { AGENT_MARKS, type AgentMarkModule } from './marks'
+import { PluginAgentIcon } from './plugin-agent-icon'
+import { usePluginAgentIcon } from './use-plugin-agent-icon'
 
 interface AgentMarkProps {
   agent: AgentId
@@ -113,8 +115,11 @@ export function AgentMark({
   const icon = resolveAgentMark(id)
   const own = useAgentDot(id, hostId)
   const color = dot === undefined ? own : dot
+  const pluginIcon = usePluginAgentIcon(id, hostId)
   const Body = icon?.Body
-  const mark = (
+  const mark = pluginIcon ? (
+    <PluginAgentIcon src={pluginIcon} size={size} mono={mono} className={color ? '' : className} />
+  ) : (
     <svg
       width={size}
       height={size}

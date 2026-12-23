@@ -72,6 +72,8 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { guardArtifactLeave } from '@renderer/features/artifacts/unsaved'
@@ -363,8 +365,8 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
       if (tab.kind === 'plugin') {
         // A plugin that is gone has no name to give, so the tab goes by its view's id.
         const surface = surfaces.plugins.find((plugin) => plugin.pluginId === tab.pluginId)
-        const pane = surface?.panes.find((view) => view.id === tab.viewId)
-        const name = (pane && languageText(pane.title, i18n.language)) || tab.viewId
+        const view = surface?.views.find((item) => item.id === tab.viewId)
+        const name = (view && languageText(view.title, i18n.language)) || tab.viewId
         return {
           ...item,
           name,
@@ -1300,6 +1302,7 @@ function SurfaceTab({
   const button = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef(false)
   const renameAfterMenu = useRef(false)
+  const themed = useThemeComponent('panel.tab')
   const { ref, handleRef, isDragging } = useSortable({ id: item.key, index, disabled: editing })
   // The tab's button is the drag handle, so a press on the close button never starts a drag.
   const setButton = useCallback(
@@ -1347,6 +1350,51 @@ function SurfaceTab({
   const hasCloseMenuActions =
     !surfaceLocked || !!onCloseOthers || !!onCloseRight || !!onCloseAllTerminals
 
+  const tab = (
+    <button
+      ref={setButton}
+      type="button"
+      role="tab"
+      aria-selected={item.selected}
+      title={item.title}
+      onClick={onSelect}
+      onDoubleClick={(event) => {
+        if (!terminal) keepDoc(panel, item.key)
+        else if (!readOnly) startRename(pressPoint(event))
+      }}
+      onAuxClick={(event) => event.button === 1 && onClose()}
+      className="kp-stab__btn"
+      style={editing ? { visibility: 'hidden' } : undefined}
+    >
+      <span className="kp-stab__icon">
+        <TabMark icon={item.icon} control={item.control} />
+        {(item.dot || item.needs > 0) && (
+          <span aria-hidden className="kp-stab__badge" data-tone={item.dot?.tone ?? 'fox'} />
+        )}
+      </span>
+      <span className="kp-stab__name">
+        {item.name}
+        {item.note && <span className="kp-stab__note"> {item.note}</span>}
+      </span>
+      {item.code !== null && (
+        <span className="kp-stab__code" data-failed={item.code !== 0 || undefined}>
+          {item.code}
+        </span>
+      )}
+      {item.needs > 0 && <span className="kp-stab__needs">{item.needs}</span>}
+      {item.dot && (
+        <span
+          role="img"
+          aria-label={item.dot.label}
+          data-kettu-slot="status-dot"
+          data-status={item.dot.tone === 'live' ? 'live' : 'active'}
+          className="kp-stab__dot"
+          data-tone={item.dot.tone}
+        />
+      )}
+    </button>
+  )
+
   return (
     <ContextMenu
       disabled={editing || (!hasTopMenuActions && !hasCloseMenuActions)}
@@ -1360,7 +1408,7 @@ function SurfaceTab({
       <ContextMenuTrigger
         ref={ref}
         data-kettu-slot="tab"
-        className="kp-stab"
+        className={themed ? 'kp-stab-place' : 'kp-stab'}
         data-kind={item.kind}
         data-selected={item.selected || undefined}
         data-control={item.control ?? undefined}
@@ -1370,48 +1418,35 @@ function SurfaceTab({
         data-preview={item.preview || undefined}
       >
         {/* Stays mounted while renaming, hidden under the input, so the tab keeps its width. */}
-        <button
-          ref={setButton}
-          type="button"
-          role="tab"
-          aria-selected={item.selected}
-          title={item.title}
-          onClick={onSelect}
-          onDoubleClick={(event) => {
-            if (!terminal) keepDoc(panel, item.key)
-            else if (!readOnly) startRename(pressPoint(event))
-          }}
-          onAuxClick={(event) => event.button === 1 && onClose()}
-          className="kp-stab__btn"
-          style={editing ? { visibility: 'hidden' } : undefined}
-        >
-          <span className="kp-stab__icon">
-            <TabMark icon={item.icon} control={item.control} />
-            {(item.dot || item.needs > 0) && (
-              <span aria-hidden className="kp-stab__badge" data-tone={item.dot?.tone ?? 'fox'} />
-            )}
-          </span>
-          <span className="kp-stab__name">
-            {item.name}
-            {item.note && <span className="kp-stab__note"> {item.note}</span>}
-          </span>
-          {item.code !== null && (
-            <span className="kp-stab__code" data-failed={item.code !== 0 || undefined}>
-              {item.code}
-            </span>
-          )}
-          {item.needs > 0 && <span className="kp-stab__needs">{item.needs}</span>}
-          {item.dot && (
-            <span
-              role="img"
-              aria-label={item.dot.label}
-              data-kettu-slot="status-dot"
-              data-status={item.dot.tone === 'live' ? 'live' : 'active'}
-              className="kp-stab__dot"
-              data-tone={item.dot.tone}
-            />
-          )}
-        </button>
+        {themed ? (
+          <ThemedControl
+            of={themed}
+            control={tab}
+            holds
+            roving
+            data={{
+              kind: item.kind,
+              name: item.name,
+              note: item.note || undefined,
+              selected: item.selected,
+              preview: item.preview,
+              dim: item.dim,
+              dragging: isDragging,
+              control: item.control ?? undefined,
+              code: item.code === null ? undefined : String(item.code),
+              failed: item.code !== null && item.code !== 0,
+              needs: item.needs > 0 ? String(item.needs) : undefined,
+              tone: item.dot?.tone,
+              mark: item.dot?.label,
+              canClose: !surfaceLocked && !editing,
+              closeLabel,
+            }}
+            actions={{ close: surfaceLocked ? null : onClose }}
+            parts={{ icon: <TabMark icon={item.icon} control={item.control} /> }}
+          />
+        ) : (
+          tab
+        )}
         {editing ? (
           <TabNameInput
             caretAt={caretAt}
@@ -1419,7 +1454,7 @@ function SurfaceTab({
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
-        ) : !surfaceLocked ? (
+        ) : !surfaceLocked && !themed ? (
           <button
             type="button"
             aria-label={closeLabel}

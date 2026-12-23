@@ -8,13 +8,11 @@
   grid-template-columns: calc(30px * var(--ui-scale)) auto;
 }
 :is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__bar {
+  --bar-fill: var(--usage-blue);
   width: 36px;
 }
-:is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__bar > .bg-limit-ok {
-  --k-level: var(--usage-blue);
-}
-:is(.kettu-settings, .kettu-sd) .k-load-col[data-kind='memory'] .k-meter__bar > .bg-limit-ok {
-  --k-level: var(--agent-violet);
+:is(.kettu-settings, .kettu-sd) .k-load-col[data-kind='memory'] .k-meter__bar {
+  --bar-fill: var(--agent-violet);
 }
 :is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__value {
   min-width: 34px;
@@ -28,7 +26,7 @@
   gap: calc(2px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
   min-width: 0;
 }
-:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has(.ui-ss-badge)) {
+:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has([data-kettu-slot='badge'])) {
   flex-wrap: nowrap;
 }
 :is(.kettu-settings, .kettu-sd) .k-host-title > .k-name {
@@ -43,15 +41,16 @@
   max-width: 100%;
 }
 /* A badge wider than the name column ends in an ellipsis rather than run into the row's end. */
-:is(.kettu-settings, .kettu-sd) .k-host-title__tail:not(:has(> .ui-ss-badge ~ .ui-ss-badge)) {
+:is(.kettu-settings, .kettu-sd)
+  .k-host-title__tail:not(:has(> [data-kettu-slot='badge'] ~ [data-kettu-slot='badge'])) {
   flex-wrap: nowrap;
 }
-:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge {
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > [data-kettu-slot='badge'] {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
 }
-:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge > span {
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > [data-kettu-slot='badge'] > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -82,7 +81,9 @@
 :is(.kettu-settings, .kettu-sd) .k-host-title__tail:empty {
   display: none;
 }
-:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has(.ui-ss-badge)) > .k-host-title__tail {
+:is(.kettu-settings, .kettu-sd)
+  .k-host-title:not(:has([data-kettu-slot='badge']))
+  > .k-host-title__tail {
   flex: none;
 }
 /* Compact list-row rename trigger: keeps the 20px title rhythm and stays hidden until row hover/focus. */
@@ -287,30 +288,15 @@
   color: var(--muted);
 }
 :is(.kettu-settings, .kettu-sd) .k-load-bar {
-  display: block;
-  height: 4px;
+  --bar-track: var(--chip);
+  --bar-fill: var(--muted);
   margin-top: auto;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
-  background: var(--chip);
 }
 :is(.kettu-settings, .kettu-sd) .k-load-tile > .k-load-bar {
   margin-top: 14px;
 }
-:is(.kettu-settings, .kettu-sd) .k-load-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--k-bar, var(--muted));
-}
 :is(.kettu-settings, .kettu-sd) .k-load-bar[data-tone='memory'] {
-  --k-bar: var(--agent-violet);
-}
-:is(.kettu-settings, .kettu-sd) .k-load-bar[data-tone='warn'] {
-  --k-bar: var(--limit-warn);
-}
-:is(.kettu-settings, .kettu-sd) .k-load-bar[data-tone='bad'] {
-  --k-bar: var(--limit-bad);
+  --bar-fill: var(--agent-violet);
 }
 :is(.kettu-settings, .kettu-sd) .k-load-spark {
   position: absolute;

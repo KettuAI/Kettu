@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
+import { useHeaderChip } from './header-chip'
 import {
   fetchSessionBranches,
   formatBranchTime,
@@ -60,6 +61,7 @@ export function BranchNavigator({
   const { t } = useTranslation('session')
   const ownState = useBranchNavigatorState(summary, session, archived, providedState === undefined)
   const branchState = providedState ?? ownState
+  const chip = useHeaderChip()
   const [open, setOpen] = useState(false)
 
   if (!branchState.supported) return null
@@ -78,7 +80,7 @@ export function BranchNavigator({
         <TooltipTrigger
           render={
             <PopoverTrigger
-              render={
+              render={chip(
                 <button
                   type="button"
                   aria-label={blocked !== null ? t('branches.triggerLocked') : tooltipText}
@@ -97,8 +99,17 @@ export function BranchNavigator({
                       </span>
                     </>
                   )}
-                </button>
-              }
+                </button>,
+                {
+                  id: 'branches',
+                  label: tooltipText,
+                  tone: blocked !== null ? 'locked' : undefined,
+                  count: hasBranches ? String(branchCount) : undefined,
+                },
+                (size = 14) => (
+                  <Icon icon={GitBranchIcon} size={size} />
+                ),
+              )}
             />
           }
         />

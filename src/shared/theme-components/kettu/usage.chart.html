@@ -1,0 +1,58 @@
+<div class="head">
+  <h3>{title}</h3>
+  <div class="legend">
+    <k-each of="agents" as="agent">
+      <span k-if="agents.length > 1" k-action="{agent.id}" aria-pressed="{!agent.hidden}"
+        ><i style="background: {agent.color}"></i>{agent.name} <b>{agent.value}</b></span
+      >
+      <span k-if="agents.length == 1"
+        ><i style="background: {agent.color}"></i>{agent.name} <b>{agent.value}</b></span
+      >
+    </k-each>
+    <span class="mean" k-if="averageLabel" data-dashed="{average > 0}"><i></i>{averageLabel}</span>
+  </div>
+</div>
+<p k-if="empty">{note}</p>
+<div class="plot" k-if="!empty">
+  <div class="scale">
+    <k-each of="scale" as="line"><span>{line.text}</span></k-each>
+  </div>
+  <div class="field">
+    <k-each of="scale" as="line"><div class="line" style="bottom: {line.at * 100}%"></div></k-each>
+    <k-each of="bars" as="bar">
+      <div
+        class="slot"
+        data-weekend="{bar.weekend}"
+        data-now="{bar.now}"
+        title="{bar.label}: {bar.value}"
+      >
+        <div
+          class="stack"
+          data-hour="{unit == 'hour'}"
+          style="height: {(bar.total / ceiling) * 100}%"
+        >
+          <k-each of="bar.agents" as="agent">
+            <i style="flex-grow: {agent.share}; background: {agent.color}"></i>
+          </k-each>
+        </div>
+        <i class="usual" k-if="!average" style="bottom: {(bar.usual / ceiling) * 100}%"></i>
+        <b
+          class="peak"
+          k-if="bar.peak"
+          data-beside="{bar.now && nowText && nowAt < 0.9}"
+          style="bottom: {(bar.total / ceiling) * 100}%"
+          >{bar.value}</b
+        >
+        <span class="axis" k-if="bar.axis">{bar.axis}</span>
+      </div>
+    </k-each>
+    <div class="average" k-if="average" style="bottom: {(average / ceiling) * 100}%"></div>
+    <div class="now" k-if="nowText" data-start="{nowAt < 0.1}" style="left: {nowAt * 100}%">
+      <span>{nowText}</span>
+    </div>
+  </div>
+</div>
+<div class="facts" k-if="facts.length > 0">
+  <k-each of="facts" as="fact"><span>{fact}</span></k-each>
+  <span class="weekends" k-if="weekends"><i></i>{weekends}</span>
+</div>

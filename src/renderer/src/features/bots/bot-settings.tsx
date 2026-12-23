@@ -24,25 +24,15 @@ import {
   Edit02Icon,
   Folder02Icon,
   InboxIcon,
-  Key01Icon,
-  MessageMultiple01Icon,
-  Note01Icon,
   Notification01Icon,
   PauseCircleIcon,
-  PencilEdit02Icon,
   PieChartIcon,
   Robot01Icon,
   ServerStack01Icon,
-  Settings02Icon,
   Shield01Icon,
-  ShieldUserIcon,
   SparklesIcon,
   SquareLock01Icon,
-  SquareLock02Icon,
   TimeScheduleIcon,
-  UserGroupIcon,
-  UserIcon,
-  UserLock01Icon,
   UserSquareIcon,
   ZapIcon,
 } from '@hugeicons/core-free-icons'
@@ -155,7 +145,8 @@ import {
 } from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
-import { ChannelEntryPage, ChannelEntryRows, Fact, PlainRow, Section } from './channel-entries'
+import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
+import { Fact, PlainRow, Section } from './entry-rows'
 import { HeldGrants } from './held-grants'
 import { isPrivateEntry, usesChannel } from './channel-view'
 import { DeleteBotDialog } from './delete-bot-dialog'
@@ -163,13 +154,9 @@ import { AddGrantRow, GrantRow } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
 import { SshAuditRow, SshGrantRow } from './ssh-grant-rows'
 import { BotRoutinePage, BotRoutineRows, NewBotRoutinePage } from './routine-entries'
-import {
-  NewWebhookPage,
-  WebhookPage,
-  WebhookRows,
-  WebhookSecretDialog,
-  type MadeSecret,
-} from './webhook-entries'
+import { NewWebhookPage, WebhookRows, WebhookSecretDialog } from './webhook-entries'
+import { WebhookPage } from './webhook-page'
+import type { MadeSecret } from './webhook-view'
 import './bot-pages.css'
 
 const PAGE_ICON: Record<BotSettingsPageId, IconSvgElement> = {
@@ -182,7 +169,6 @@ const PAGE_ICON: Record<BotSettingsPageId, IconSvgElement> = {
   webhooks: ZapIcon,
   routines: TimeScheduleIcon,
   bots: Robot01Icon,
-  fences: SquareLock02Icon,
   notifications: Notification01Icon,
   limits: PieChartIcon,
   computer: ComputerIcon,
@@ -192,7 +178,7 @@ const PAGE_ICON: Record<BotSettingsPageId, IconSvgElement> = {
 type EntryView =
   | { kind: 'list' }
   | { kind: 'channel'; key: string }
-  | { kind: 'hook'; id: string }
+  | { kind: 'hook'; id: string; created?: boolean }
   | { kind: 'new-hook' }
   | { kind: 'routine'; id: string }
   | { kind: 'new-routine' }
@@ -317,7 +303,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               <WebhookPage
                 bot={bot}
                 hookId={entryView.id}
-                homeName={homeName}
+                created={entryView.created}
                 onBack={backToList}
                 onSecret={setMadeSecret}
               />
@@ -325,10 +311,9 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
             {entryView.kind === 'new-hook' && (
               <NewWebhookPage
                 bot={bot}
-                homeName={homeName}
                 onBack={backToList}
-                onCreated={(next) => {
-                  setEntryView({ kind: 'list' })
+                onCreated={(id, next) => {
+                  setEntryView({ kind: 'hook', id, created: true })
                   setMadeSecret(next)
                 }}
               />
@@ -383,7 +368,6 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
       />
     ),
     bots: () => <OtherBotsPage bot={bot} />,
-    fences: () => <FencesPage bot={bot} />,
     notifications: () => <NotificationsSection bot={bot} />,
     limits: () => <LimitsSection bot={bot} />,
     computer: () => (
@@ -1126,7 +1110,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
         entryId: ask.entryId,
         decision,
         ...(decision === 'decline' || !requestedPath
-          ? {}
+          ? ask.handoff && { projectMode: 'all_projects' as const, projectPaths: [] }
           : {
               projectMode: 'selected_projects' as const,
               projectPaths: [requestedPath],
@@ -1154,17 +1138,19 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
         : t('targetAccess.askWrite')
   const title = ask.ssh
     ? t('sshAccess.askRow', { name })
-    : ask.unregisterProjectOnly
-      ? ask.projectName
-        ? t('targetAccess.askRowUnregisterProject', { name })
-        : t('targetAccess.askRowUnregisterProjects', {
-            count: ask.unregisterProjectCount ?? 1,
-          })
-      : ask.registerProjectOnly
-        ? t('targetAccess.askRowRegisterProject', { name })
-        : isFolderMigration
-          ? t('targetAccess.askRowMigrateProject', { name })
-          : t('targetAccess.askRow', { what, name })
+    : ask.handoff
+      ? t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
+      : ask.unregisterProjectOnly
+        ? ask.projectName
+          ? t('targetAccess.askRowUnregisterProject', { name })
+          : t('targetAccess.askRowUnregisterProjects', {
+              count: ask.unregisterProjectCount ?? 1,
+            })
+        : ask.registerProjectOnly
+          ? t('targetAccess.askRowRegisterProject', { name })
+          : isFolderMigration
+            ? t('targetAccess.askRowMigrateProject', { name })
+            : t('targetAccess.askRow', { what, name })
   const meta = [
     ...(isFolderMigration && ask.existingFolderGrantLevel
       ? [
@@ -1195,6 +1181,15 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
             </SetButton>
             <SetButton variant="ghost" disabled={busy} onClick={() => void answerSsh('decline')}>
               {t('targetAccess.decline')}
+            </SetButton>
+          </>
+        ) : ask.handoff ? (
+          <>
+            <SetButton disabled={busy} onClick={() => void answerTarget('allow_once')}>
+              {t('targetAccess.handoffAllow')}
+            </SetButton>
+            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
+              {t('targetAccess.handoffDecline')}
             </SetButton>
           </>
         ) : canAnswerTarget && ask.unregisterProjectOnly ? (
@@ -1745,59 +1740,6 @@ function OtherBotsPage({ bot }: { bot: BotView }) {
           })}
         </Section>
       )}
-    </>
-  )
-}
-
-/** Who reaches how far, by who called it: facts, no switches. */
-const CALLERS = [
-  { key: 'you', icon: UserIcon, level: 'grants' },
-  { key: 'routines', icon: TimeScheduleIcon, level: 'grants' },
-  { key: 'channels', icon: BubbleChatIcon, level: 'read' },
-  { key: 'webhooks', icon: ZapIcon, level: 'read' },
-  { key: 'bots', icon: Robot01Icon, level: 'handoff' },
-] as const
-
-/** The rules every piece of outside work follows, with no switch for any of them. */
-const FENCES = [
-  { key: 'onlyYou', icon: UserLock01Icon },
-  { key: 'dataNotOrders', icon: Note01Icon },
-  { key: 'ownChat', icon: MessageMultiple01Icon },
-  { key: 'approveInKettu', icon: ShieldUserIcon },
-  { key: 'memoryAsks', icon: PencilEdit02Icon },
-  { key: 'newGroupAsks', icon: UserGroupIcon },
-  { key: 'notKettu', icon: Settings02Icon },
-  { key: 'noSecrets', icon: Key01Icon },
-] as const
-
-/** Guardrails: how far each caller reaches, and the fixed rules for outside work. */
-function FencesPage({ bot }: { bot: BotView }) {
-  const { t } = useTranslation('bots')
-  const name = bot.name
-  return (
-    <>
-      <Section label={t('fences.whoTitle')} foot={t('fences.whoNote')}>
-        {CALLERS.map((caller) => (
-          <PlainRow
-            key={caller.key}
-            lead={<Icon icon={caller.icon} size={16} />}
-            name={t(`fences.who.${caller.key}`, { name })}
-            line={t(`fences.whoHint.${caller.key}`, { name, handle: bot.handle })}
-          >
-            <Fact>{t(`fences.whoLevel.${caller.level}`)}</Fact>
-          </PlainRow>
-        ))}
-      </Section>
-      <Section label={t('fences.rulesTitle')} foot={t('fences.rulesNote')}>
-        {FENCES.map((rule) => (
-          <PlainRow
-            key={rule.key}
-            lead={<Icon icon={rule.icon} size={16} />}
-            name={t(`fences.rules.${rule.key}`)}
-            line={t(`fences.rulesHint.${rule.key}`, { name })}
-          />
-        ))}
-      </Section>
     </>
   )
 }

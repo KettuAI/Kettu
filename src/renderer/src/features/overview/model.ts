@@ -283,7 +283,10 @@ function resolveBotMainByWorkId(
     if (!isBotRequestAwaitingApproval(req) || !req.sessionId) continue
     const bot = bots?.[req.botId]
     const targetMain = req.escalatedSessionId ?? (bot ? botRequestChatSession(bot, req) : null)
-    if (targetMain) map.set(req.sessionId, targetMain)
+    // A webhook's work asks in its own session, whatever else the Bot's chats wait for.
+    const asksItself = req.source.kind === 'webhook' ? req.sessionId : null
+    const asksIn = targetMain ?? asksItself
+    if (asksIn) map.set(req.sessionId, asksIn)
   }
   return map
 }

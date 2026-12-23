@@ -8,6 +8,7 @@ import type { HostMessage } from '../i18n'
 import type { RoutineCall } from '../routines/calls'
 import type { TaskCall } from '../workflow/model'
 import type { AutoFixCall } from '../autofix/calls'
+import type { BotRecordCall } from '../bots/records/calls'
 import type { ThreadEntry } from '@shared/thread'
 import type {
   ImageMode,
@@ -120,6 +121,8 @@ export type ThreadRequest =
   | { id: number; op: 'routine'; call: RoutineCall }
   | { id: number; op: 'task'; call: TaskCall }
   | { id: number; op: 'autofix'; call: AutoFixCall }
+  // The Bots' own database, answered whether or not the threads' opened.
+  | { id: number; op: 'bots'; call: BotRecordCall }
   | { id: number; op: 'closeSearchReader' }
   | { id: number; op: 'setSearchExcluded'; sessionIds: string[] }
   | { id: number; op: 'excludeSearchSessions'; sessionIds: string[] }

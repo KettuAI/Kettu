@@ -57,6 +57,8 @@ export type ToastOptions = {
   duration?: number;
   /** Replaces the status icon */
   icon?: ReactNode;
+  /** What it is about beyond its type, for a drawing of the app's own */
+  tone?: "warning";
   /** Sends the toast to the <Toaster id="…"> with this id instead of the default one */
   toaster?: string;
   /** Called when the toast closes – by its timer, a swipe, Esc, the close button or toast.dismiss() */
@@ -101,7 +103,28 @@ export type ToasterProps = {
   closeLabel?: string;
   /** Marks the compact toast stack as an active overlay layer for native browser-view coverage checks */
   overlayLayer?: boolean;
+  /** Draws a toast's card in the app's own way; what a swipe, Esc, the timer and the stack do stays */
+  draw?: (toast: ToastView) => ReactNode;
   className?: string;
+};
+
+/** What a drawing of the app's own is given of a toast */
+export type ToastView = {
+  type: ToastType;
+  tone?: "warning";
+  title: ReactNode;
+  description?: ReactNode;
+  icon: ReactNode;
+  actions: readonly { label: string; icon?: ReactNode; run: () => void }[];
+  close: () => void;
+  /** Peeks out behind the newest one, so only its edge shows */
+  behind: boolean;
+  /** How long it stays in ms; undefined while it stays until it is closed */
+  duration?: number;
+  /** The line that runs down with its timer */
+  timer: ReactNode;
+  /** The toaster's own drawing, for when the other one fails */
+  fallback: ReactNode;
 };
 
 type ToastData = {
@@ -113,6 +136,7 @@ type ToastData = {
   secondaryAction?: ToastAction;
   duration?: number;
   icon?: ReactNode;
+  tone?: "warning";
   toaster?: string;
   onDismiss?: (id: ToastId) => void;
   /** Goes up with every update – restarts the timer and crossfades the text */
@@ -241,6 +265,18 @@ const keyOf = (t: ToastData) => String(t.id);
 const msOf = (n?: number) => (typeof n === "number" && (n === Infinity || (Number.isFinite(n) && n >= 0)) ? n : undefined);
 const hasText = (n: ReactNode) => n != null && n !== "" && n !== false;
 
+/** Runs a toast's action and closes the toast, unless the action keeps it open */
+function runAction(t: ToastData, action: ToastAction): void {
+  let kept = false;
+  const event = {
+    preventDefault: () => {
+      kept = true;
+    },
+  };
+  action.onClick(event as ReactMouseEvent<HTMLButtonElement>);
+  if (!kept) dismiss(t.id);
+}
+
 function ToastItem({
   t,
   layout,
@@ -250,6 +286,7 @@ function ToastItem({
   hairline,
   closeButton,
   closeLabel,
+  draw,
   onHeight,
 }: {
   t: ToastData;
@@ -261,6 +298,7 @@ function ToastItem({
   hairline: boolean;
   closeButton: boolean;
   closeLabel: string;
+  draw?: (toast: ToastView) => ReactNode;
   onHeight: (key: string, height: number) => void;
 }) {
   const [mounted, setMounted] = useState(false);
@@ -274,6 +312,7 @@ function ToastItem({
   const drag = useRef<{ pointer: number; x: number; y: number; axis: "x" | "y" | null; samples: { v: number; at: number }[] } | null>(null);
   const dragged = useRef(false);
   const removing = !!t.removing;
+  const drawnBehind = !!draw && layout.behind;
   // A custom icon that fails to load falls back to the status icon
   const [iconFailed, setIconFailed] = useState(false);
   useEffect(() => setIconFailed(false), [t.icon]);
@@ -288,13 +327,15 @@ function ToastItem({
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (!el) return;
+    // A card of the app's own takes the front one's height while it is behind, which is not its own
+    if (drawnBehind) return;
     const key = keyOf(t);
     const report = () => onHeight(key, el.offsetHeight);
     report();
     const ro = new ResizeObserver(report);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [drawnBehind, !!draw]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // New text: the old one stays on top for a moment and fades out while the new one fades in
   useLayoutEffect(() => {
@@ -327,7 +368,7 @@ function ToastItem({
   /* Swipe: sideways in both directions, or out over the near edge; anything else rubber-bands back */
   const onPointerDown = (e: ReactPointerEvent<HTMLLIElement>) => {
     if (e.button !== 0 || removing) return;
-    if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return;
+    if ((e.target as HTMLElement).closest("button, a, input, textarea, select, [role='button']")) return;
     drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, axis: null, samples: [] };
     dragged.current = false;
   };
@@ -388,6 +429,126 @@ function ToastItem({
   const custom = !iconFailed && t.icon != null && t.type !== "loading";
   const icon = custom ? t.icon : t.type === "default" ? null : <StatusIcon />;
 
+  const content = (
+    <>
+      {icon && (
+        <span className="ui-ts__icon" data-type={custom ? "custom" : t.type} onErrorCapture={() => setIconFailed(true)}>
+          {icon}
+        </span>
+      )}
+      <div className="ui-ts__text">
+        <div className="ui-ts__copy" key={t.version} data-changed={t.version > 0 || undefined}>
+          {hasText(t.title) && (
+            <div className="ui-ts__title" dir="auto">
+              {t.title}
+            </div>
+          )}
+          {hasText(t.description) && (
+            <div className="ui-ts__desc" dir="auto">
+              {t.description}
+            </div>
+          )}
+        </div>
+        {ghost && (
+          <div className="ui-ts__copy ui-ts__ghost" key={`ghost-${ghost.version}`} aria-hidden="true">
+            {hasText(ghost.title) && (
+              <div className="ui-ts__title" dir="auto">
+                {ghost.title}
+              </div>
+            )}
+            {hasText(ghost.description) && (
+              <div className="ui-ts__desc" dir="auto">
+                {ghost.description}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      {(t.action || t.secondaryAction) && (
+        <div
+          className="ui-ts__actions"
+          data-multi-action={t.action && t.secondaryAction ? "" : undefined}
+        >
+          {t.action && (
+            <button
+              type="button"
+              className="ui-ts__action"
+              title={typeof t.action.label === "string" ? t.action.label : undefined}
+              onClick={(e) => {
+                t.action!.onClick(e);
+                if (!e.defaultPrevented) dismiss(t.id);
+              }}
+            >
+              {t.action.icon && (
+                <span className="ui-ts__action-icon" aria-hidden="true">
+                  {t.action.icon}
+                </span>
+              )}
+              <span className="ui-ts__action-label" dir="auto">
+                {t.action.label}
+              </span>
+            </button>
+          )}
+          {t.secondaryAction && (
+            <button
+              type="button"
+              className="ui-ts__action"
+              title={
+                typeof t.secondaryAction.label === "string"
+                  ? t.secondaryAction.label
+                  : undefined
+              }
+              onClick={(e) => {
+                t.secondaryAction!.onClick(e);
+                if (!e.defaultPrevented) dismiss(t.id);
+              }}
+            >
+              {t.secondaryAction.icon && (
+                <span className="ui-ts__action-icon" aria-hidden="true">
+                  {t.secondaryAction.icon}
+                </span>
+              )}
+              <span className="ui-ts__action-label" dir="auto">
+                {t.secondaryAction.label}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+      {closeButton && (
+        <button type="button" className="ui-ts__close" aria-label={closeLabel} onClick={() => dismiss(t.id)}>
+          <CloseGlyph />
+        </button>
+      )}
+    </>
+  );
+  const line = hairline && timed && (
+    <span
+      key={t.version}
+      className="ui-ts__timer"
+      aria-hidden="true"
+      style={{ animationDuration: `${duration}ms`, animationPlayState: running ? "running" : "paused" }}
+    />
+  );
+  const actions = [t.action, t.secondaryAction].filter((action) => action !== undefined);
+  const drawn = draw?.({
+    type: t.type,
+    tone: t.tone,
+    title: t.title,
+    description: t.description,
+    icon: icon && (
+      <span className="ui-ts__icon" data-type={custom ? "custom" : t.type} onErrorCapture={() => setIconFailed(true)}>
+        {icon}
+      </span>
+    ),
+    actions: actions.map((action) => ({ label: action.label, icon: action.icon, run: () => runAction(t, action) })),
+    close: () => dismiss(t.id),
+    behind: layout.behind,
+    duration: timed ? duration : undefined,
+    timer: line,
+    fallback: <div className="ui-ts__content">{content}</div>,
+  });
+
   return (
     <li
       className="ui-ts__toast"
@@ -418,105 +579,16 @@ function ToastItem({
     >
       <div ref={swipeRef} className="ui-ts__swipe">
         <div className="ui-ts__card">
-          <div ref={contentRef} className="ui-ts__content">
-            {icon && (
-              <span className="ui-ts__icon" data-type={custom ? "custom" : t.type} onErrorCapture={() => setIconFailed(true)}>
-                {icon}
-              </span>
-            )}
-            <div className="ui-ts__text">
-              <div className="ui-ts__copy" key={t.version} data-changed={t.version > 0 || undefined}>
-                {hasText(t.title) && (
-                  <div className="ui-ts__title" dir="auto">
-                    {t.title}
-                  </div>
-                )}
-                {hasText(t.description) && (
-                  <div className="ui-ts__desc" dir="auto">
-                    {t.description}
-                  </div>
-                )}
-              </div>
-              {ghost && (
-                <div className="ui-ts__copy ui-ts__ghost" key={`ghost-${ghost.version}`} aria-hidden="true">
-                  {hasText(ghost.title) && (
-                    <div className="ui-ts__title" dir="auto">
-                      {ghost.title}
-                    </div>
-                  )}
-                  {hasText(ghost.description) && (
-                    <div className="ui-ts__desc" dir="auto">
-                      {ghost.description}
-                    </div>
-                  )}
-                </div>
-              )}
+          {drawn ? (
+            <div ref={contentRef} className="ui-ts__drawn">
+              {drawn}
             </div>
-            {(t.action || t.secondaryAction) && (
-              <div
-                className="ui-ts__actions"
-                data-multi-action={t.action && t.secondaryAction ? "" : undefined}
-              >
-                {t.action && (
-                  <button
-                    type="button"
-                    className="ui-ts__action"
-                    title={typeof t.action.label === "string" ? t.action.label : undefined}
-                    onClick={(e) => {
-                      t.action!.onClick(e);
-                      if (!e.defaultPrevented) dismiss(t.id);
-                    }}
-                  >
-                    {t.action.icon && (
-                      <span className="ui-ts__action-icon" aria-hidden="true">
-                        {t.action.icon}
-                      </span>
-                    )}
-                    <span className="ui-ts__action-label" dir="auto">
-                      {t.action.label}
-                    </span>
-                  </button>
-                )}
-                {t.secondaryAction && (
-                  <button
-                    type="button"
-                    className="ui-ts__action"
-                    title={
-                      typeof t.secondaryAction.label === "string"
-                        ? t.secondaryAction.label
-                        : undefined
-                    }
-                    onClick={(e) => {
-                      t.secondaryAction!.onClick(e);
-                      if (!e.defaultPrevented) dismiss(t.id);
-                    }}
-                  >
-                    {t.secondaryAction.icon && (
-                      <span className="ui-ts__action-icon" aria-hidden="true">
-                        {t.secondaryAction.icon}
-                      </span>
-                    )}
-                    <span className="ui-ts__action-label" dir="auto">
-                      {t.secondaryAction.label}
-                    </span>
-                  </button>
-                )}
-              </div>
-            )}
-            {closeButton && (
-              <button type="button" className="ui-ts__close" aria-label={closeLabel} onClick={() => dismiss(t.id)}>
-                <CloseGlyph />
-              </button>
-            )}
-          </div>
-          {hairline && timed && (
-            <span
-              key={t.version}
-              className="ui-ts__timer"
-              aria-hidden="true"
-              style={{ animationDuration: `${duration}ms`, animationPlayState: running ? "running" : "paused" }}
-            />
+          ) : (
+            <div ref={contentRef} className="ui-ts__content">
+              {content}
+            </div>
           )}
+          {!drawn && line}
         </div>
       </div>
     </li>
@@ -548,6 +620,7 @@ export function Toaster({
   label = "Notifications",
   closeLabel = "Dismiss notification",
   overlayLayer = false,
+  draw,
   className,
 }: ToasterProps) {
   const all = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
@@ -622,7 +695,10 @@ export function Toaster({
       if (announced.current.get(key) === t.version) return;
       announced.current.set(key, t.version);
       const node = Array.from(section.querySelectorAll<HTMLElement>("[data-toast-id]")).find((el) => el.dataset.toastId === key);
-      const text = node?.querySelector(".ui-ts__copy:not(.ui-ts__ghost)")?.textContent?.trim();
+      const own = node?.querySelector(".ui-ts__copy:not(.ui-ts__ghost)")?.textContent;
+      // What a drawing of the app's own leaves out is read all the same
+      const words = [t.title, t.description].filter((part) => typeof part === "string").join(" ");
+      const text = (own ?? words).trim();
       if (!text) return;
       // A trailing no-break space that alternates makes the same message count as new
       const set = t.type === "error" ? setAssertive : setPolite;
@@ -768,6 +844,7 @@ export function Toaster({
             hairline={hairline}
             closeButton={closeButton}
             closeLabel={closeLabel}
+            draw={draw}
             onHeight={onHeight}
           />
         ))}
@@ -862,6 +939,13 @@ export const css = /* css */ `
 /* Toasts behind the front one only show their edge */
 .ui-ts__toast[data-behind] .ui-ts__content,
 .ui-ts__toast[data-behind] .ui-ts__timer { opacity: 0; }
+
+/* A card of the app's own brings its surface; behind the front one it takes that one's height */
+.ui-ts .ui-ts__card:has(> .ui-ts__drawn > [data-kc]) { overflow: visible; border-radius: 0; outline: none; background: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.ui-ts__toast:focus-visible .ui-ts__drawn > [data-kc] { outline: 2px solid var(--ui-ts-focus); outline-offset: 2px; }
+.ui-ts__toast[data-behind] .ui-ts__drawn, .ui-ts__toast[data-behind] .ui-ts__drawn > [data-kc] { height: 100%; }
+.ui-ts__toast[data-behind] .ui-ts__drawn > [data-kc] > * { opacity: 0; }
+.ui-ts__drawn .ui-ts__timer { position: static; display: block; width: 100%; }
 
 .ui-ts__text { position: relative; flex: 1; min-width: 0; }
 .ui-ts__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ui-ts-ink); font-weight: 500; line-height: calc(20px * var(--ui-scale)); overflow-wrap: anywhere; }

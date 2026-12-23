@@ -2,6 +2,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } f
 import { LinkSquare02Icon, PlayIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { Bar } from '@renderer/components/ui/bar'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { useIsLocallyOpenablePath } from '@renderer/features/files/wsl-local'
 import { bytes as formatBytes, clock, duration } from '@renderer/lib/format'
@@ -172,12 +173,10 @@ export const LocalVideo = memo(function LocalVideo({
             </button>
             <span className="pointer-events-none absolute inset-x-3 bottom-2.5 flex items-center gap-2.5 text-caption text-(color:--media-foreground) tabular">
               <span>{clock(time)}</span>
-              <span aria-hidden className="h-0.75 flex-1 rounded-full bg-(--media-track)">
-                <span
-                  className="block h-full rounded-full bg-(--media-foreground)"
-                  style={{ width: length ? `${Math.min(100, (time / length) * 100)}%` : 0 }}
-                />
-              </span>
+              <Bar
+                className="flex-1 [--bar-fill:var(--media-foreground)] [--bar-height:--spacing(0.75)] [--bar-track:var(--media-track)]"
+                value={length ? (time / length) * 100 : 0}
+              />
               {length !== null && <span>{clock(length)}</span>}
               <button
                 type="button"

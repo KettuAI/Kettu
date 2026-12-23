@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next'
 import type { CatalogServer, MarketConnection, MarketServer } from '@shared/marketplace'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostName } from '@renderer/stores/window-host'
@@ -113,7 +114,7 @@ function ConnectPanel({
       <div className="k-mkt-connect" role="status">
         <b>{t('connect.title', { name })}</b>
         <span className="k-mkt-connect__wait">
-          <span className="ui-as-spinner" aria-hidden />
+          <RingSpinner aria-hidden className="size-3.5" />
           {onHost
             ? t('connect.browserWaitingOnHost', { host: hostLabel })
             : t('connect.browserWaiting')}
@@ -167,7 +168,7 @@ function ConnectPanel({
           <CopyButton text={userCode} label={t('connect.copyCode')} />
         </div>
         <span className="k-mkt-connect__wait">
-          <span className="ui-as-spinner" aria-hidden />
+          <RingSpinner aria-hidden className="size-3.5" />
           {t('connect.deviceWaiting', { service: name })}
         </span>
         <div className="k-mkt-connect__actions">
@@ -333,7 +334,7 @@ export function ConnectButton({
           variant={variant ?? (big ? 'primary' : 'secondary')}
           aria-label={t('row.action', { action: t('row.connect'), name: server.title })}
           aria-expanded={open}
-          icon={busy ? <span className="ui-as-spinner" aria-hidden /> : undefined}
+          icon={busy ? <RingSpinner aria-hidden className="size-3.5" /> : undefined}
           onClick={() => setOpen(!open)}
         >
           {busy ? t('row.connecting') : (label ?? t('row.connect'))}
@@ -421,7 +422,7 @@ export function ConnectionControls({
             size="sm"
             variant="secondary"
             className={connection?.state === 'needs-reconnect' ? 'k-mkt-attention' : undefined}
-            icon={busy ? <span className="ui-as-spinner" aria-hidden /> : undefined}
+            icon={busy ? <RingSpinner aria-hidden className="size-3.5" /> : undefined}
             aria-expanded={open}
             onClick={() => (busy ? setOpen(!open) : reconnect())}
           >

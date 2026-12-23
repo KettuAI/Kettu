@@ -47,6 +47,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
+import { MarketCardPart } from './item-parts'
 import { PublisherField } from './market-card'
 import { matchesText } from './model'
 import { avatarPackReady, chooseBotAvatar } from './ready'
@@ -372,85 +373,103 @@ export function CommunityAvatarPackCard({
   const displayDescription = communityDescription(item, i18n.language)
   const showStateDots = Boolean(installedPack) || stateCount > 1
 
+  const facts = t('appearance.packFacts', { avatars: sampleCount, states: stateCount })
+  const stage = (
+    <div className="mx-ap-card__stage">
+      <div className="mx-ap-card__strip">
+        {installedPack
+          ? installedPack.avatars
+              .slice(0, 4)
+              .map((av) => (
+                <PackAvatarThumb
+                  key={av.id}
+                  pack={installedPack}
+                  avatar={av}
+                  state={previewState}
+                  size={46}
+                  hostId={hostId}
+                />
+              ))
+          : (summary?.sample ?? [])
+              .slice(0, 4)
+              .map((av) => (
+                <CommunitySampleThumb
+                  key={av.id}
+                  sample={av}
+                  previews={item.avatarPackPreviews?.[av.id]}
+                  state={previewState}
+                  size={46}
+                  hostId={hostId}
+                />
+              ))}
+      </div>
+      {showStateDots && (
+        <div className="mx-ap-card__states">
+          <StateDotsBar value={previewState} onChange={setPreviewState} compact />
+        </div>
+      )}
+    </div>
+  )
+  const button = installedPack ? (
+    <GetPill
+      state="use"
+      label={t('appearance.useInBots')}
+      ariaLabel={`${t('appearance.useInBots')} ${displayName}`}
+      onClick={onOpenInstalled}
+    />
+  ) : (
+    <GetPill
+      state={busy ? 'busy' : 'install'}
+      label={busy ? t('row.installing') : t('row.install')}
+      ariaLabel={`${busy ? t('row.installing') : t('row.install')} ${displayName}`}
+      onClick={onInstall}
+    />
+  )
+
   return (
-    <article data-kettu-slot="marketplace-card" className="mx-ap-card">
-      <div className="mx-ap-card__stage">
-        <div className="mx-ap-card__strip">
-          {installedPack
-            ? installedPack.avatars
-                .slice(0, 4)
-                .map((av) => (
-                  <PackAvatarThumb
-                    key={av.id}
-                    pack={installedPack}
-                    avatar={av}
-                    state={previewState}
-                    size={46}
-                    hostId={hostId}
-                  />
-                ))
-            : (summary?.sample ?? [])
-                .slice(0, 4)
-                .map((av) => (
-                  <CommunitySampleThumb
-                    key={av.id}
-                    sample={av}
-                    previews={item.avatarPackPreviews?.[av.id]}
-                    state={previewState}
-                    size={46}
-                    hostId={hostId}
-                  />
-                ))}
-        </div>
-        {showStateDots && (
-          <div className="mx-ap-card__states">
-            <StateDotsBar value={previewState} onChange={setPreviewState} compact />
+    <MarketCardPart
+      kind="avatarPack"
+      kindName={null}
+      name={displayName}
+      publisher={formatPublisherLabel(item.handle, item.official)}
+      verified={item.official}
+      description={displayDescription || null}
+      fact={facts}
+      picture={stage}
+      action={button}
+    >
+      <article data-kettu-slot="marketplace-card" className="mx-ap-card">
+        {stage}
+        <div className="mx-ap-card__body">
+          <div className="mx-ap-card__head">
+            <span
+              className="mx-ap-card__title"
+              title={displayName}
+              style={{ cursor: 'default', textDecoration: 'none' }}
+            >
+              {displayName}
+            </span>
+            {button}
           </div>
-        )}
-      </div>
-      <div className="mx-ap-card__body">
-        <div className="mx-ap-card__head">
-          <span
-            className="mx-ap-card__title"
-            title={displayName}
-            style={{ cursor: 'default', textDecoration: 'none' }}
-          >
-            {displayName}
-          </span>
-          {installedPack ? (
-            <GetPill
-              state="use"
-              label={t('appearance.useInBots')}
-              ariaLabel={`${t('appearance.useInBots')} ${displayName}`}
-              onClick={onOpenInstalled}
-            />
-          ) : (
-            <GetPill
-              state={busy ? 'busy' : 'install'}
-              label={busy ? t('row.installing') : t('row.install')}
-              ariaLabel={`${busy ? t('row.installing') : t('row.install')} ${displayName}`}
-              onClick={onInstall}
-            />
+          {displayDescription && (
+            <div className="mx-ap-card__desc" title={displayDescription}>
+              {displayDescription}
+            </div>
           )}
-        </div>
-        {displayDescription && (
-          <div className="mx-ap-card__desc" title={displayDescription}>
-            {displayDescription}
+          <div className="mx-ap-card__meta">
+            <span>
+              <PublisherField
+                name={formatPublisherLabel(item.handle, item.official)}
+                verified={item.official}
+                size={12}
+              />
+              {' · '}
+              {facts}
+            </span>
           </div>
-        )}
-        <div className="mx-ap-card__meta">
-          <span>
-            <PublisherField
-              name={formatPublisherLabel(item.handle, item.official)}
-              verified={item.official}
-              size={12}
-            />
-            {' · '}
-            {t('appearance.packFacts', { avatars: sampleCount, states: stateCount })}
-          </span>
         </div>
-      </div>
-    </article>
+      </article>
+    </MarketCardPart>
   )
 }
 

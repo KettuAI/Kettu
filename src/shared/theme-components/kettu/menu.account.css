@@ -1,0 +1,141 @@
+.card {
+  max-height: calc(100dvh - 115px);
+  padding: 4px;
+  overflow-y: auto;
+  border-radius: var(--radius-card);
+  background: var(--popover);
+  box-shadow: var(--menu-ring);
+  color: var(--text-primary);
+  font-size: var(--ui-size);
+}
+.who,
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.who {
+  padding: 6px 8px;
+}
+.who[data-kc-action]:hover,
+.who:focus-visible,
+.entry:hover,
+.entry:focus-visible {
+  outline: none;
+  background: var(--bg-selected);
+}
+.picture {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  border-radius: 50%;
+}
+.text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+b,
+.line,
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+b {
+  font-weight: 500;
+}
+i {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--bg-selected);
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-style: normal;
+  font-weight: 500;
+  line-height: calc(17px * var(--ui-scale));
+}
+i[data-paid='true'] {
+  color: var(--control-on);
+}
+.line {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+.go {
+  color: var(--text-tertiary);
+  opacity: 0;
+}
+.who[data-kc-action]:hover .go {
+  opacity: 1;
+}
+.group {
+  margin: 4px -4px 0;
+  padding: 4px 4px 0;
+  border-top: 0.5px solid var(--border-default);
+}
+/* A line of its own belongs to who is above it. */
+.group[data-note] {
+  margin-top: 0;
+  border-top: 0;
+}
+.entry {
+  height: var(--sidebar-row-height);
+  padding: 0 8px;
+}
+.icon {
+  flex: none;
+  width: 16px;
+  color: var(--icon-default);
+}
+.label {
+  flex: 1;
+}
+p {
+  margin: 0;
+  padding: 0 8px 10px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.value {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.value[data-level='high'] {
+  color: var(--warning);
+}
+.value[data-level='full'] {
+  color: var(--danger);
+}
+.faint,
+small {
+  color: var(--text-disabled);
+  font-size: inherit;
+}
+.entry[data-look] {
+  justify-content: center;
+  background: var(--bg-selected);
+}
+.entry[data-look] .label {
+  flex: none;
+}
+.entry[data-look='primary'] {
+  background: var(--shell-accent-soft);
+  color: var(--control-on);
+  font-weight: 500;
+}

@@ -134,16 +134,16 @@ export function syncWindowTranslucencyAttr(theme: Theme | null): void {
  * Writes the theme into its marked style element in <head> and <html>; the built-in theme clears both.
  * `data-installed-theme` tells tokens.css and affect.css to draw what the built-in theme keeps in
  * its own values from the theme's tokens instead, so the built-in theme's tweaks set it only when
- * they change the palette.
+ * they change the palette, and so does an installed theme without colors or CSS.
  */
-export function applyThemeStyle(themeId: string | null, theme: Theme | null): void {
+export function applyThemeStyle(themeId: string | null, theme: Theme | null, hasCss = false): void {
   ensureStyleOrder()
   const nextCss = themeCss(theme)
   if (tokenElement && tokenElement.textContent !== nextCss) {
     tokenElement.textContent = nextCss
   }
   const root = document.documentElement
-  root.toggleAttribute('data-installed-theme', themeReplacesPalette(themeId, theme))
+  root.toggleAttribute('data-installed-theme', themeReplacesPalette(themeId, theme, hasCss))
   for (const [name, face] of themeFontAttributes(theme)) {
     if (face) root.setAttribute(name, face)
     else root.removeAttribute(name)

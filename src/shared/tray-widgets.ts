@@ -1,5 +1,8 @@
 // The menu bar panel's customizable 4-column widgets: their kinds, allowed sizes, defaults,
-// presets, and validation helpers shared across main, preload and renderer.
+// presets, and validation helpers shared across main, preload and renderer. A plugin's tile stands
+// among them under the name of its entry, once the user put it there.
+
+import { isPluginSlotKey, type PluginSlotKey } from './plugin-slot-key'
 
 export const TRAY_WIDGET_KINDS = [
   'new-session',
@@ -15,7 +18,8 @@ export const TRAY_WIDGET_KINDS = [
   'routines',
 ] as const
 
-export type TrayWidgetKind = (typeof TRAY_WIDGET_KINDS)[number]
+export type KettuTrayWidgetKind = (typeof TRAY_WIDGET_KINDS)[number]
+export type TrayWidgetKind = KettuTrayWidgetKind | PluginSlotKey
 
 export const TRAY_WIDGET_SIZES = ['1x1', '2x1', '4x1', '2x2', '4x2', '4x2-bars'] as const
 
@@ -28,13 +32,13 @@ export interface TrayWidgetItem {
 
 export interface TrayWidgetMeta {
   kind: TrayWidgetKind
-  group: 'action' | 'switch' | 'data'
+  group: 'action' | 'switch' | 'data' | 'plugin'
   sizes: readonly TrayWidgetSize[]
   defaultSize: TrayWidgetSize
 }
 
 /** Allowed sizes and default size for every widget kind in the menu bar panel. */
-export const TRAY_WIDGET_CATALOG: readonly TrayWidgetMeta[] = [
+export const TRAY_WIDGET_CATALOG: readonly (TrayWidgetMeta & { kind: KettuTrayWidgetKind })[] = [
   { kind: 'new-session', group: 'action', sizes: ['4x1', '2x1', '1x1'], defaultSize: '4x1' },
   { kind: 'open-kettu', group: 'action', sizes: ['2x1', '1x1'], defaultSize: '2x1' },
   { kind: 'pages', group: 'action', sizes: ['4x1'], defaultSize: '4x1' },
@@ -52,8 +56,13 @@ const CATALOG_BY_KIND = new Map<TrayWidgetKind, TrayWidgetMeta>(
   TRAY_WIDGET_CATALOG.map((meta) => [meta.kind, meta]),
 )
 
+/** A tile of any plugin: one line, or the whole width for a longer one. */
+export function pluginWidgetMeta(kind: PluginSlotKey): TrayWidgetMeta {
+  return { kind, group: 'plugin', sizes: ['2x1', '4x1'], defaultSize: '2x1' }
+}
+
 export function widgetMetaOf(kind: TrayWidgetKind): TrayWidgetMeta {
-  return CATALOG_BY_KIND.get(kind)!
+  return isPluginSlotKey(kind) ? pluginWidgetMeta(kind) : CATALOG_BY_KIND.get(kind)!
 }
 
 export type TrayPresetId = 'balanced' | 'compact' | 'power'
@@ -94,7 +103,10 @@ export function cloneTrayWidgets(items: readonly TrayWidgetItem[]): TrayWidgetIt
 }
 
 export function isTrayWidgetKind(value: unknown): value is TrayWidgetKind {
-  return typeof value === 'string' && CATALOG_BY_KIND.has(value as TrayWidgetKind)
+  return (
+    (typeof value === 'string' && CATALOG_BY_KIND.has(value as KettuTrayWidgetKind)) ||
+    isPluginSlotKey(value)
+  )
 }
 
 export function isTrayWidgetItem(value: unknown): value is TrayWidgetItem {
@@ -102,13 +114,13 @@ export function isTrayWidgetItem(value: unknown): value is TrayWidgetItem {
   const record = value as Record<string, unknown>
   if (Object.keys(record).length !== 2) return false
   if (!isTrayWidgetKind(record.kind)) return false
-  const meta = CATALOG_BY_KIND.get(record.kind)!
+  const meta = widgetMetaOf(record.kind)
   return typeof record.size === 'string' && (meta.sizes as readonly string[]).includes(record.size)
 }
 
 /** Strict check for IPC and settings patches: each widget kind appears at most once. */
 export function isTrayWidgetList(value: unknown): value is TrayWidgetItem[] {
-  if (!Array.isArray(value) || value.length > TRAY_WIDGET_KINDS.length) return false
+  if (!Array.isArray(value)) return false
   const seen = new Set<TrayWidgetKind>()
   for (const entry of value) {
     if (!isTrayWidgetItem(entry) || seen.has(entry.kind)) return false
@@ -129,7 +141,7 @@ export function readTrayWidgets(value: unknown): TrayWidgetItem[] {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
     const record = entry as Record<string, unknown>
     if (!isTrayWidgetKind(record.kind) || seen.has(record.kind)) continue
-    const meta = CATALOG_BY_KIND.get(record.kind)!
+    const meta = widgetMetaOf(record.kind)
     const size =
       typeof record.size === 'string' && (meta.sizes as readonly string[]).includes(record.size)
         ? (record.size as TrayWidgetSize)

@@ -1,7 +1,7 @@
 // The level that what comes from outside runs at, with real sessions and Bots together: a webhook
-// call with a key joins the open work only while that work's session is as the webhook opened it,
-// and work of a webhook or a channel that waited, was cut off or goes on runs at the level its
-// entry has then.
+// call with a key goes on in its session at the level its webhook has then, whatever the owner made
+// of that session, and work of a webhook or a channel that waited, was cut off or goes on runs at
+// the level its entry has then.
 
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -10,10 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import {
-  BOT_WEBHOOK_HTTP_STATUS,
   botChats,
+  type Bot,
   type BotGrant,
-  type BotGrantLevel,
   type BotRemoteCall,
   type BotRequest,
   type BotWebhookInput,
@@ -24,12 +23,14 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import type { InstalledBotChannel } from '../plugins/service'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
+import type { InboundAnswer } from './channel-inbound'
 import type { ChannelInboundMessage } from './channels/types'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { signWebhookBody, webhookAckFrame } from './webhooks'
@@ -42,6 +43,26 @@ const MODES: Partial<Record<AgentId, string[]>> = {
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
 }
 const CHANNEL = 'plugin:chat:main'
+const FROM_MEMBER = { kind: 'channel', channelKey: CHANNEL, role: 'member', access: 'act' } as const
+/** A channel where people who are not the owner are members. */
+const CHAT_CHANNEL: InstalledBotChannel = {
+  channelKey: CHANNEL,
+  pluginId: 'chat',
+  pluginName: 'chat-bot',
+  pluginTitle: 'Chat',
+  pluginIcon: null,
+  channel: {
+    id: 'main',
+    title: { en: 'Chat' },
+    capabilities: { direct: true, group: true, pairing: true },
+    roles: [
+      { id: 'member', title: { en: 'Member' }, default: 'ask' },
+      { id: 'lead', title: { en: 'Lead' }, default: 'act' },
+    ],
+  },
+  permissions: ['bots.bridge'],
+  missingRequiredSettings: [],
+}
 const OUTDATED = 'Nothing was sent. Update Kettu on Far to 0.1.43 or later.'
 const TOLD_OUTDATED = 'Kettu on the other computer is too old, so the message was not delivered.'
 /** What only Kettu shows: the computer's name, its version and its folders. */
@@ -143,6 +164,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     interrupted: summary.interrupted ?? null,
     agentId: summary.agentId,
     ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
+    outsideTurns: true as const,
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
   })
@@ -201,7 +223,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
     botChatLevel: (botId, sessionId) => bots.chatLevel(botId, sessionId),
     botChatCeiling: (botId, sessionId) => bots.chatCeiling(botId, sessionId),
-    botWorkCeiling: (sessionId, options) => bots.workCeiling(sessionId, options),
+    botTurnCeiling: (sessionId, sender) => bots.turnCeiling(sessionId, sender),
   } as ConstructorParameters<typeof SessionManager>[0])
 
   const secrets = new Map<string, string>()
@@ -211,6 +233,8 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     outsideOnly: true,
     dispatched: 0,
     offline: false,
+    /** Whether its Kettu runs each turn at its message's own level. */
+    outsideTurns: true,
     /** Its Kettu cannot take who a message comes from. */
     outdated: false,
     /** Its session has nothing left to do. */
@@ -246,6 +270,11 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     isSessionRunning: (id) => sessions.isSessionWorking(id),
     botRefOf: (id) => sessions.botRefOf(id),
     starterRank: (id) => (sessions.has(id) ? sessions.starterRank(id) : null),
+    turnLevel: (id) => sessions.turnLevel(id),
+    turnRole: (id) => sessions.turnRole(id),
+    chatTurn: (id) => sessions.chatTurn(id),
+    respondWorkPermission: (id, requestId, answer, device) =>
+      sessions.respondFromBot(id, requestId, answer, device),
     workState: (id) => (sessions.has(id) ? stateOf(sessions.summary(id)) : null),
     upsertReceiptJob: () => {},
     addHandoffEntry: () => null,
@@ -264,6 +293,11 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     emit: () => {},
     log: () => {},
     reportDebounceMs: 1,
+    channelPlugins: {
+      installedChannels: () => [CHAT_CHANNEL],
+      deliver: async () => {},
+      hook: async () => [],
+    },
     webhooks: {
       secret: (id: string) => secrets.get(id) ?? 'whsec_test',
       setSecret: async (id: string, secret: string | null) => {
@@ -299,6 +333,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
             workPending: !far.idle,
             agentId,
             ...(own ? { outsideOnly: true } : {}),
+            ...(far.outsideTurns ? { outsideTurns: true } : {}),
           },
         }
       }
@@ -349,7 +384,12 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     (await bots.workOf(botId)).sort((a, b) => a.createdAt - b.createdAt)
   let messages = 0
   /** A message from someone in a channel: a group of the Bot's own, or a thread of a shared app. */
-  const say = (botId: string, text: string, place: 'group' | 'thread') => {
+  const say = async (botId: string, text: string, place: 'group' | 'thread', role = 'member') => {
+    const inside = bots as unknown as {
+      channels: { roleLevel(bot: Bot, channelKey: string, chatId: string, role: string): string }
+      channelInbound: { take(m: ChannelInboundMessage): Promise<InboundAnswer> }
+    }
+    const level = inside.channels.roleLevel(await bots.get(botId), CHANNEL, 'room-1', role)
     const n = `${Date.now()}-${++messages}`
     const message: ChannelInboundMessage = {
       botId,
@@ -365,17 +405,13 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
       deliveryId: n,
       senderId: 'someone',
       senderLabel: 'Someone',
+      role,
+      access: level === 'full' ? 'act' : 'ask',
       isDirect: false,
       text,
       ...(place === 'thread' ? { scope: 'team/app' } : {}),
     }
-    return (
-      bots as unknown as {
-        handleExternalInbound(
-          m: ChannelInboundMessage,
-        ): Promise<{ accepted: boolean; reply?: string; reason?: string }>
-      }
-    ).handleExternalInbound(message)
+    return inside.channelInbound.take(message)
   }
   return {
     sessions,
@@ -441,6 +477,22 @@ async function widen(h: Host, sessionId: string, mode = 'agent-full-access') {
   await h.sessions.setConfigOption(sessionId, 'mode', mode)
 }
 
+/** The first session of the paired computer ends its turn. */
+async function endFar(h: Host, botId: string) {
+  h.far.idle = true
+  await h.bots.onRemoteEvent({
+    kind: 'session_update',
+    hostId: 'far',
+    sessionId: 'far-1',
+    status: 'ready',
+    permissionCount: 0,
+    workPending: false,
+    lastTurnEndedAt: Date.now(),
+    lastTurnReason: 'end_turn',
+  })
+  await vi.waitFor(async () => expect((await h.work(botId))[0]!.status).toBe('delivered'))
+}
+
 /** A command the agent asks about in the running turn `text` started. */
 function ask(h: Host, text: string, plan?: string) {
   const turn = h.turns.find((item) => item.text.includes(text))!
@@ -476,7 +528,7 @@ function ask(h: Host, text: string, plan?: string) {
 const ONE = '"step":"one"'
 const TWO = '"step":"two"'
 
-describe('a later call with the key of open work', { timeout: 30_000 }, () => {
+describe('a later call with the same key', { timeout: 30_000 }, () => {
   /** A webhook in the project whose first call is being worked on. */
   async function working(h: Host, hook: Partial<BotWebhookInput> = {}, agentId?: AgentId) {
     const made = await botWithHook(h, { ...inProject(), ...hook }, agentId ? { agentId } : {})
@@ -486,13 +538,13 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
     return { ...made, sessionId: first!.sessionId! }
   }
 
-  it('joins the running session while it is as the webhook opened it', async () => {
+  it('goes on in the session after its turn', async () => {
     const h = await startHost()
     const { botId, webhookId } = await working(h)
     await h.call(webhookId, { step: 'two' }, KEY)
-    expect(await h.work(botId)).toHaveLength(1)
     h.endTurn(ONE)
     await h.reached(TWO)
+    expect(await h.work(botId)).toHaveLength(1)
     expect(h.modesFor(TWO)).toEqual(['read-only'])
   })
 
@@ -501,19 +553,19 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
     ['codex', 'agent', 'read-only'],
     ['opencode', 'build', 'plan'],
   ] as const)(
-    'runs in a session of its own once the owner put the running one in another mode (%s, %s)',
+    'keeps its own level in the session the owner put in another mode (%s, %s)',
     async (agentId, mode, own) => {
       const h = await startHost(agentId)
       const { botId, webhookId, sessionId } = await working(h, {}, agentId)
       expect(h.modesFor(ONE)).toEqual([own])
+      expect(h.sessions.summary(sessionId).botOutsideTurns).toBe(true)
       await widen(h, sessionId, mode)
       await h.call(webhookId, { step: 'two' }, KEY)
       h.endTurn(ONE)
       await h.reached(TWO)
       expect(h.modesFor(TWO)).toEqual([own])
-      // The next one goes on in the new session, not in the owner's.
-      await h.call(webhookId, { step: 'three' }, KEY)
-      expect(await h.work(botId)).toHaveLength(2)
+      expect(await h.work(botId)).toHaveLength(1)
+      h.endTurn(TWO)
       // What the owner writes there still runs as they chose.
       await h.sessions.queue(sessionId, [{ type: 'text', text: 'my own message' }], 'port')
       await h.reached('my own message')
@@ -522,10 +574,10 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
   )
 
   it.each([
-    ['its mode is changed', 'mode', 2],
-    ['something is allowed for good', 'always', 2],
-    ['a command is allowed once', 'once', 1],
-  ] as const)('asked for a permission: %s', async (_name, how, sessions) => {
+    ['its mode is changed', 'mode'],
+    ['something is allowed for good', 'always'],
+    ['a command is allowed once', 'once'],
+  ] as const)('goes on in a session that asked for a permission: %s', async (_name, how) => {
     const h = await startHost()
     const { botId, webhookId, sessionId } = await working(h)
     ask(h, ONE)
@@ -537,10 +589,13 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
       await h.sessions.respond(sessionId, permission.requestId, { optionId: how })
     }
     await h.call(webhookId, { step: 'two' }, KEY)
-    expect(await h.work(botId)).toHaveLength(sessions)
+    h.endTurn(ONE)
+    await h.reached(TWO)
+    expect(await h.work(botId)).toHaveLength(1)
+    expect(h.modesFor(TWO)).toEqual(['read-only'])
   })
 
-  it('opens a session after the work ended, whatever its mode is now', async () => {
+  it('goes on after the work ended, whatever mode the owner set since', async () => {
     const h = await startHost()
     const { botId, webhookId, sessionId } = await working(h)
     h.endTurn(ONE)
@@ -548,29 +603,18 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
     await widen(h, sessionId)
     await h.call(webhookId, { step: 'two' }, KEY)
     await h.reached(TWO)
+    expect(await h.work(botId)).toHaveLength(1)
     expect(h.modesFor(TWO)).toEqual(['read-only'])
-  })
-
-  it('keeps its own level when the owner changes the session while it waits there', async () => {
-    const h = await startHost()
-    const { webhookId, sessionId } = await working(h)
-    await h.call(webhookId, { step: 'two' }, KEY)
-    await widen(h, sessionId)
-    await h.sessions.queue(sessionId, [{ type: 'text', text: 'my own message' }], 'port')
-    h.endTurn(ONE)
-    await h.reached(TWO)
-    expect(h.modesFor(TWO)).toEqual(['read-only'])
-    h.endTurn(TWO)
-    await h.reached('my own message')
-    expect(h.modesFor('my own message')).toEqual(['agent-full-access'])
   })
 
   it.each([
-    [true, 1],
-    [false, 2],
-  ])('on a paired computer, joins only a session told to be unchanged: %s', async (own, count) => {
+    ['a changed session', true, false, 1],
+    ['an unchanged session of an older Kettu', false, true, 1],
+    ['a changed session of an older Kettu, which would run it wider', false, false, 2],
+  ])('on a paired computer: %s', async (_name, outsideTurns, own, count) => {
     const h = await startHost()
-    const { webhookId } = await botWithHook(
+    h.far.outsideTurns = outsideTurns
+    const { botId, webhookId } = await botWithHook(
       h,
       { project: { hostId: 'far', path: '/srv/api', name: 'api' } },
       { grants: [grant('full', 'far')] },
@@ -578,6 +622,7 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
     await h.call(webhookId, { step: 'one' }, KEY)
     expect(h.far.dispatched).toBe(1)
     h.far.outsideOnly = own
+    await endFar(h, botId)
     await h.call(webhookId, { step: 'two' }, KEY)
     expect(h.far.dispatched).toBe(count)
   })
@@ -607,16 +652,18 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
     },
   )
 
-  it.each(['grant', 'webhook'])('opens a session once the %s is lowered', async (what) => {
+  it.each(['grant', 'webhook'])('goes on lower once the %s is lowered', async (what) => {
     const h = await startHost()
     const { botId, webhookId } = await working(h, { maxLevel: 'full' })
     if (what === 'grant') await h.bots.update(botId, { grants: [grant('read')] })
     else await h.bots.updateWebhook(botId, webhookId, { maxLevel: 'read' })
     await h.call(webhookId, { step: 'two' }, KEY)
-    expect((await h.work(botId)).map((item) => item.level)).toEqual(['full', 'read'])
+    await h.reached(TWO)
+    expect((await h.work(botId)).map((item) => item.level)).toEqual(['read'])
+    expect(h.modesFor(TWO)).toEqual(['read-only'])
   })
 
-  it('opens a session once the open one holds a one-time grant', async () => {
+  it('takes back what was allowed just once before it goes on', async () => {
     const h = await startHost()
     const { botId, webhookId, sessionId } = await working(h)
     await h.bots.applyTargetAccessGrant({
@@ -630,7 +677,10 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
     } as never)
     expect(h.bots.getTemporaryGrants(botId, sessionId)).toHaveLength(1)
     await h.call(webhookId, { step: 'two' }, KEY)
-    expect(await h.work(botId)).toHaveLength(2)
+    h.endTurn(ONE)
+    await h.reached(TWO)
+    expect(await h.work(botId)).toHaveLength(1)
+    expect(h.bots.getTemporaryGrants(botId, sessionId)).toEqual([])
   })
 
   it.each(['before', 'while waiting', 'after'])(
@@ -651,6 +701,7 @@ describe('a later call with the key of open work', { timeout: 30_000 }, () => {
         await h.call(webhookId, { step: 'two', sessionKey: 'k1' })
       }
       await h.reached(TWO)
+      expect(await h.work(botId)).toHaveLength(1)
       expect(h.modesFor(TWO)).toEqual(['read-only'])
     },
   )
@@ -674,8 +725,12 @@ describe('a call waiting for its turn', { timeout: 30_000 }, () => {
     const told = /level="([^"]*)"/.exec(work.prompt)?.[1]
     return { level: work.level, told, mode: h.modesFor(TWO)[0] }
   }
-  const READ = { level: 'read', told: 'read-only', mode: 'read-only' }
-  const FULL = { level: 'full', told: 'full access', mode: 'agent-full-access' }
+  const READ = {
+    level: 'read',
+    told: expect.stringContaining('waits for the owner') as string,
+    mode: 'read-only',
+  }
+  const FULL = { level: 'full', told: 'acts without asking', mode: 'agent-full-access' }
 
   it.each([
     ['in the Bot folder', {}, {}],
@@ -736,8 +791,8 @@ describe('a call waiting for its turn', { timeout: 30_000 }, () => {
   })
 })
 
-describe('a webhook that changes while the open session is looked at', { timeout: 30_000 }, () => {
-  /** A call with the key of work that is open on a paired computer, during whose look `change` runs. */
+describe('a webhook that changes while its session is looked at', { timeout: 30_000 }, () => {
+  /** A call with the key of a session on a paired computer, during whose look `change` runs. */
   async function during(h: Host, change: (botId: string, webhookId: string) => Promise<unknown>) {
     const made = await botWithHook(
       h,
@@ -745,40 +800,54 @@ describe('a webhook that changes while the open session is looked at', { timeout
       { grants: [grant('full', 'far')] },
     )
     await h.call(made.webhookId, { step: 'one' }, KEY)
+    await endFar(h, made.botId)
     h.far.onProbe = async () => {
       h.far.onProbe = null
       await change(made.botId, made.webhookId)
     }
     const answer = await h.call(made.webhookId, { step: 'two' }, KEY)
-    expect(h.remoteCalls.some((call) => call.kind === 'send_session')).toBe(false)
-    return { ...made, answer }
+    return { ...made, answer, sent: h.remoteCalls.find((call) => call.kind === 'send_session') }
   }
 
-  it('opens a session at the level it was lowered to', async () => {
+  it('goes on at the level it was lowered to', async () => {
     const h = await startHost()
-    const { botId, answer } = await during(h, (bot, hook) =>
+    const { botId, answer, sent } = await during(h, (bot, hook) =>
       h.bots.updateWebhook(bot, hook, { maxLevel: 'read' }),
     )
     expect(answer).toEqual({ status: 'accepted' })
+    expect(sent).toMatchObject({ from: { outside: true, bot: { level: 'read' } } })
+    expect((await h.work(botId)).map((item) => item.level)).toEqual(['read'])
+  })
+
+  it('opens a session at that level on an older Kettu', async () => {
+    const h = await startHost()
+    h.far.outsideTurns = false
+    const { botId, answer, sent } = await during(h, (bot, hook) =>
+      h.bots.updateWebhook(bot, hook, { maxLevel: 'read' }),
+    )
+    expect(answer).toEqual({ status: 'accepted' })
+    expect(sent).toBeUndefined()
     const work = await h.work(botId)
     expect(work.map((item) => item.level)).toEqual(['full', 'read'])
-    expect(work[1]!.prompt).toContain('level="read-only"')
+    expect(work[1]!.prompt).toContain('level="asks first')
   })
 
   it('turns the call down once it is off', async () => {
     const h = await startHost()
-    const { botId, answer } = await during(h, (bot, hook) =>
+    const { botId, answer, sent } = await during(h, (bot, hook) =>
       h.bots.updateWebhook(bot, hook, { enabled: false }),
     )
     expect(answer).toMatchObject({ status: 'rejected' })
+    expect(sent).toBeUndefined()
     expect((await h.calls(botId))[0]).toMatchObject({ status: 'rejected', cause: 'off' })
     expect(await h.work(botId)).toHaveLength(1)
   })
 
   it('turns the call down once it is removed', async () => {
     const h = await startHost()
-    const { botId, answer } = await during(h, (bot, hook) => h.bots.removeWebhook(bot, hook))
+    const { botId, answer, sent } = await during(h, (bot, hook) => h.bots.removeWebhook(bot, hook))
     expect(answer).toMatchObject({ status: 'rejected' })
+    expect(sent).toBeUndefined()
     expect(await h.work(botId)).toHaveLength(1)
   })
 })
@@ -791,44 +860,16 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
   }
   const NOT_RUN = { status: 'accepted', cause: 'no_mode' }
 
-  /** The owner changes the session, whose agent no longer has the webhook's mode. */
+  /** The session's agent goes to full access by itself and no longer has the webhook's mode. */
   async function widenPast(h: Host, sessionId: string) {
     h.modes.splice(0, 1)
-    await widen(h, sessionId)
+    h.sessions.setBotWorkVisibility(sessionId, 'project')
+    await (
+      h.sessions as unknown as {
+        setConfigOptionInternal(id: string, option: string, to: string, opts: object): Promise<void>
+      }
+    ).setConfigOptionInternal(sessionId, 'mode', CODEX_FULL, { remember: false })
   }
-
-  it('says so in the list and at the callback address, once', async () => {
-    const h = await startHost()
-    const { botId, webhookId } = await botWithHook(h, { ...inProject(), callbackUrl })
-    await h.call(webhookId, { step: 'one' }, KEY)
-    await h.reached(ONE)
-    const sessionId = (await h.work(botId))[0]!.sessionId!
-    await h.call(webhookId, { step: 'two' }, KEY)
-    const [two, one] = await h.calls(botId)
-    expect(two).toMatchObject({ status: 'accepted', outcome: 'joined' })
-    await widenPast(h, sessionId)
-    await h.sessions.queue(sessionId, [{ type: 'text', text: 'my own message' }], 'port')
-    h.endTurn(ONE)
-    await h.reached('my own message')
-    await vi.waitFor(async () =>
-      expect((await h.calls(botId))[0]).toMatchObject({ ...NOT_RUN, callback: 'sent' }),
-    )
-    const [after, first] = await h.calls(botId)
-    expect(after).not.toHaveProperty('outcome')
-    expect(first).toMatchObject({ id: one!.id, outcome: 'opened' })
-    h.endTurn('my own message')
-    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
-    await vi.waitFor(async () => expect((await h.work(botId))[0]!.status).toBe('delivered'))
-    expect(h.modesFor(TWO)).toEqual([])
-    await vi.waitFor(() => expect(h.posts).toHaveLength(2))
-    expect(h.posts.filter((post) => post.deliveryId === two!.id)).toEqual([
-      expect.objectContaining({
-        status: 'failed',
-        key: 'deploy-7',
-        error: expect.stringContaining('no mode narrow enough'),
-      }),
-    ])
-  })
 
   it('ends the work that waited for that very call as failed', async () => {
     const h = await startHost()
@@ -862,6 +903,7 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
     const h = await startHost()
     const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
     await h.call(webhookId, { step: 'one' }, KEY)
+    await endFar(h, botId)
     await h.call(webhookId, { step: 'two' }, KEY)
     const two = (await h.calls(botId))[0]!
     const sent = h.remoteCalls.find((call) => call.kind === 'send_session')
@@ -880,7 +922,9 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
     await vi.waitFor(async () =>
       expect((await h.calls(botId))[0]).toMatchObject({ ...NOT_RUN, callback: 'sent' }),
     )
-    expect(h.posts.map((post) => post.deliveryId)).toEqual([two.id])
+    expect(h.posts.filter((post) => post.deliveryId === two.id)).toEqual([
+      expect.objectContaining({ status: 'failed', key: 'deploy-7' }),
+    ])
   })
 
   it.each(['running', 'idle'])(
@@ -927,41 +971,32 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
     },
   )
 
-  it('asks the caller to try again while the computer of the open session is offline', async () => {
+  it('waits while the computer of its session is offline', async () => {
     const h = await startHost()
     const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
     await h.call(webhookId, { step: 'one' }, KEY)
+    await endFar(h, botId)
     h.far.offline = true
-    const answer = await h.call(webhookId, { step: 'two' }, KEY)
-    // The connector answers this one with `Retry-After`; it takes no status it does not know.
-    expect(JSON.parse(webhookAckFrame('wh_1', answer))).toEqual({
-      type: 'webhook_ack',
-      deliveryId: 'wh_1',
-      status: 'rate_limited',
-    })
-    expect(BOT_WEBHOOK_HTTP_STATUS[answer.status]).toBe(429)
-    expect((await h.calls(botId))[0]).toMatchObject({
-      status: 'rate_limited',
-      cause: 'host_offline',
-    })
-    expect(await h.work(botId)).toHaveLength(1)
-    expect(h.posts).toEqual([])
-    h.far.offline = false
     expect(await h.call(webhookId, { step: 'two' }, KEY)).toEqual({ status: 'accepted' })
+    expect((await h.calls(botId))[0]).not.toHaveProperty('outcome')
+    h.far.offline = false
+    await h.bots.onRemoteEvent({ kind: 'host_online', hostId: 'far', hostName: 'Far' })
+    await h.bots.webhookSessionsSettled()
     expect((await h.calls(botId))[0]).toMatchObject({ outcome: 'joined' })
+    expect(await h.work(botId)).toHaveLength(1)
   })
 
   it('says so when that is known only after the caller had its answer', async () => {
     const h = await startHost()
     const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
     await h.call(webhookId, { step: 'one' }, KEY)
+    await endFar(h, botId)
     let known = () => {}
     const looked = vi.fn()
     h.far.onProbe = () => {
       looked()
       return new Promise<void>((resolve) => (known = resolve))
     }
-    h.far.offline = true
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const answer = h.call(webhookId, { step: 'two' }, KEY)
@@ -971,24 +1006,23 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
     } finally {
       vi.useRealTimers()
     }
+    await h.bots.updateWebhook(botId, webhookId, { enabled: false })
     known()
     await vi.waitFor(async () =>
       expect((await h.calls(botId))[0]).toMatchObject({
         status: 'accepted',
-        cause: 'host_offline',
+        cause: 'off',
         callback: 'sent',
       }),
     )
-    expect(h.posts).toEqual([
-      expect.objectContaining({ status: 'failed', error: 'The other computer is offline.' }),
-    ])
+    expect(h.posts.at(-1)).toMatchObject({ status: 'failed', key: 'deploy-7' })
   })
 })
 
-/** A Bot whose channel takes messages up to `maxLevel`. */
+/** A Bot whose channel lets its members go as far as `level`. */
 async function botOnChannel(
   h: Host,
-  maxLevel: BotGrantLevel,
+  level: 'read' | 'full',
   more: { grants?: BotGrant[]; agentId?: AgentId; maxConcurrent?: number } = {},
 ) {
   const bot = await h.bots.create({
@@ -1000,7 +1034,10 @@ async function botOnChannel(
   if (more.maxConcurrent !== undefined) {
     await h.bots.update(bot.id, { limits: { ...bot.limits, maxConcurrent: more.maxConcurrent } })
   }
-  await h.bots.bindChannel(bot.id, CHANNEL, { enabled: true, maxLevel })
+  await h.bots.bindChannel(bot.id, CHANNEL, {
+    enabled: true,
+    access: { member: level === 'full' ? 'act' : 'ask' },
+  })
   if ((await h.bots.get(bot.id))?.grantHolds?.length) {
     await h.bots.confirmGrant(bot.id, { kind: 'channel', channelKey: CHANNEL })
   }
@@ -1021,9 +1058,11 @@ interface Resumes {
 
 const LOWER = {
   'on the channel': (h: Host, botId: string) =>
-    h.bots.bindChannel(botId, CHANNEL, { maxLevel: 'read' }),
+    h.bots.bindChannel(botId, CHANNEL, { access: { owner: 'ask', member: 'ask' } }),
   'with the Bot': (h: Host, botId: string) =>
-    h.bots.update(botId, { channels: { [CHANNEL]: { enabled: true, maxLevel: 'read' } } }),
+    h.bots.update(botId, {
+      channels: { [CHANNEL]: { enabled: true, access: { owner: 'ask', member: 'ask' } } },
+    }),
   'on the project': (h: Host, botId: string) => h.bots.update(botId, { grants: [grant('read')] }),
 }
 const LOWERED = Object.entries(LOWER)
@@ -1199,7 +1238,7 @@ describe('a later message in a thread', { timeout: 30_000 }, () => {
     await h.say(botId, 'second', 'thread')
     await h.reached('second')
     expect(h.modesFor('second')).toEqual(['read-only'])
-    expect(new Set((await h.work(botId)).map((item) => item.sessionId)).size).toBe(2)
+    expect(new Set((await h.work(botId)).map((item) => item.sessionId)).size).toBe(1)
   })
 
   it.each(LOWERED)('runs at the level lowered %s while it waited', async (_where, lower) => {
@@ -1285,18 +1324,21 @@ describe('a later message in a thread whose session the owner changed', { timeou
     })
   }
 
-  it('never joins the turn of the owner', async () => {
+  it('waits for the helpers the turn of the owner started', async () => {
     const h = await startHost('codex', true)
     const { botId, sessionId } = await widened(h, { idle: true })
     expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
     await h.say(botId, 'second', 'thread')
     const { live } = h.sessions as unknown as { live: Map<string, { thread: LiveThread }> }
     live.get(sessionId)!.thread.session.waitingBackground = true
+    const inside = h.sessions as unknown as { workingSubagents(live: unknown): unknown[] }
+    const helpers = vi.spyOn(inside, 'workingSubagents').mockReturnValue([{}])
     await h.say(botId, 'third', 'thread')
     await (
       h.sessions as unknown as { drainWaitingQueue(live: unknown): Promise<void> }
     ).drainWaitingQueue(live.get(sessionId))
     expect(h.modesFor('second')).toEqual([])
+    helpers.mockRestore()
     h.endTurn('my own message')
     await h.reached('second')
     h.endTurn('second')
@@ -1388,7 +1430,7 @@ describe('a later message in a thread whose session the owner changed', { timeou
     expect(h.modesFor('third')).toEqual([])
   })
 
-  it('stays in a narrower mode the owner chose', async () => {
+  it('keeps its own level where the owner chose a narrower mode for themselves', async () => {
     const h = await startHost()
     const botId = await botOnChannel(h, 'full')
     await h.say(botId, 'first', 'thread')
@@ -1398,7 +1440,10 @@ describe('a later message in a thread whose session the owner changed', { timeou
     await h.say(botId, 'second', 'thread')
     h.endTurn('first')
     await h.reached('second')
-    expect(h.modesFor('second')).toEqual(['read-only'])
+    expect(h.modesFor('second')).toEqual([CODEX_FULL])
+    h.endTurn('second')
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    expect(await mine(h, sessionId)).toEqual(['read-only'])
   })
 })
 
@@ -1518,6 +1563,142 @@ describe('channel work waiting for its turn', { timeout: 30_000 }, () => {
   })
 })
 
+describe('a job someone outside had handed to another Bot', { timeout: 30_000 }, () => {
+  /** It waits there behind the owner's work, handed on by a group's chat or a thread's work. */
+  async function handedOn(h: Host, place: 'group' | 'thread') {
+    const botId = await botOnChannel(h, 'full')
+    const other = await h.bots.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'codex',
+      grants: [grant('full')],
+    })
+    await h.bots.update(other.id, { limits: { ...other.limits, maxConcurrent: 1 } })
+    await h.bots.dispatch({
+      botId: other.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'busy',
+      prompt: 'busy',
+    } as never)
+    await h.reached('busy')
+    await h.say(botId, 'first', place)
+    await h.reached('first')
+    const chat = (await h.bots.get(botId)).chats!.find((item) => item.kind === 'channel')
+    const sessionId = place === 'group' ? chat!.sessionId! : (await h.work(botId))[0]!.sessionId!
+    await h.bots.handoff({ botId: other.id, sessionId, text: 'second' })
+    expect((await h.work(other.id)).map((item) => item.status)).toEqual(['running', 'queued'])
+    return botId
+  }
+
+  it.each(['group', 'thread'] as const)('starts at the level lowered in a %s', async (place) => {
+    const h = await startHost()
+    const botId = await handedOn(h, place)
+    await h.bots.bindChannel(botId, CHANNEL, { access: { member: 'ask' } })
+    h.endTurn('busy')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['read-only'])
+  })
+
+  it.each(['group', 'thread'] as const)('keeps the level a %s still has', async (place) => {
+    const h = await startHost()
+    await handedOn(h, place)
+    h.endTurn('busy')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual([CODEX_FULL])
+  })
+})
+
+describe('a turn of someone who may only ask, in work of the owner', { timeout: 30_000 }, () => {
+  /** The owner's own work at Full access, in the Bot's folder, once a member wrote into it. */
+  async function askedIn(h: Host) {
+    const { id: botId } = await h.bots.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'codex',
+      chatLevel: 'full',
+      grants: [grant('full'), { kind: 'ssh', serverId: 'srv-1', level: 'exec' } as never],
+    })
+    const job = { targetHostId: null, projectPath: '', workspace: true, title: 'mine' }
+    const { id, sessionId } = await h.bots.dispatch({ botId, ...job, prompt: 'mine' } as never)
+    await h.reached('mine')
+    expect(h.modesFor('mine')).toEqual([CODEX_FULL])
+    const bot = { id: botId, name: 'Ops', level: 'full' as const }
+    await h.bots.sendToWorkSession(id, 'second', {
+      from: { sessionId: '', title: 'Ops', outside: true, bot, access: 'ask', role: 'member' },
+    })
+    h.endTurn('mine')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['read-only'])
+    return { botId, sessionId: sessionId!, requestId: id }
+  }
+
+  it('waits for the owner before it changes anything', async () => {
+    const h = await startHost()
+    const { sessionId } = await askedIn(h)
+    ask(h, 'second')
+    const [snapshot] = h.sessions.pendingWorkPermissions(sessionId)
+    await h.bots.onWorkPermissionRequested(snapshot!)
+    expect(h.sessions.summary(sessionId).permissionCount).toBe(1)
+  })
+
+  it('reaches servers, projects and other Bots only as someone who may ask', async () => {
+    const h = await startHost()
+    const { botId, sessionId, requestId } = await askedIn(h)
+    const ref = { botId, role: 'work' as const, requestId }
+    expect(h.bots.sshGrantsFor(ref, sessionId).canExec).toBe(false)
+    expect(h.bots.folderWorkLevel(sessionId, botId)).toBe('read')
+    expect(h.bots.folderDispatchLevel(sessionId)).toBe('read')
+    const project = { hostId: null, projectPath: repo }
+    expect(h.bots.userSessionLevel(botId, sessionId, ref, project)).toBe('read')
+    const child = await h.bots.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: repo,
+      parentSessionId: sessionId,
+      title: 'child',
+      prompt: 'child',
+    } as never)
+    expect(child).toMatchObject({ level: 'read', source: { access: 'ask', role: 'member' } })
+    const other = await h.bots.create({ name: 'Dev', handle: 'dev', agentId: 'codex' })
+    await expect(h.bots.handoff({ botId: other.id, sessionId, text: 'take this' })).rejects.toThrow(
+      'the user has to allow handing it on',
+    )
+  })
+})
+
+describe('a message of someone who may do more in the same thread', { timeout: 30_000 }, () => {
+  it('leaves the running work, and its answer, to whoever asked for it', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'read', { grants: [] })
+    await h.bots.bindChannel(botId, CHANNEL, { access: { member: 'ask', lead: 'act' } })
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    await h.say(botId, 'second', 'thread', 'lead')
+    await h.reached('second')
+    expect((await h.work(botId)).map((item) => [item.level, item.source.role])).toEqual([
+      ['read', 'member'],
+      ['full', 'lead'],
+    ])
+    expect(h.modesFor('second')).toEqual([CODEX_FULL])
+  })
+})
+
+describe('lowering a role while its work runs', { timeout: 30_000 }, () => {
+  it('holds the running work to it at once', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const [{ sessionId }] = (await h.work(botId)) as [BotRequest]
+    expect((await h.sessions.toolMode(sessionId!))?.id).toBe(CODEX_FULL)
+    await h.bots.bindChannel(botId, CHANNEL, { access: { member: 'ask' } })
+    expect((await h.sessions.toolMode(sessionId!))?.id).toBe('read-only')
+    expect((await h.work(botId))[0]!.level).toBe('read')
+  })
+})
+
 describe('work a restart cut off', { timeout: 30_000 }, () => {
   /** What the work goes on in once a restart that followed `change` is over. */
   async function carriedOn(
@@ -1634,7 +1815,7 @@ describe('work a restart cut off', { timeout: 30_000 }, () => {
       projectPath: '/srv/api',
       title: 'first',
       prompt: 'first',
-      source: { kind: 'channel', channelKey: CHANNEL, threadId: 'topic-1' },
+      source: { ...FROM_MEMBER, threadId: 'topic-1' },
     } as never)
     const [work] = await before.work(botId)
     expect(work).toMatchObject({ status: 'running', level: 'full' })
@@ -1667,12 +1848,12 @@ describe('work a restart cut off', { timeout: 30_000 }, () => {
 describe('a message to a computer whose Kettu is too old for it', { timeout: 30_000 }, () => {
   type Source = BotRequest['source']
   const OWNER_SOURCE = { kind: 'main' } as Source
-  const CHANNEL_SOURCE = { kind: 'channel', channelKey: CHANNEL, threadId: 'topic-1' } as Source
+  const CHANNEL_SOURCE = { ...FROM_MEMBER, chatId: 'room-1', threadId: 'topic-1' } as Source
 
   /** Work that runs on that computer. */
   async function onFar(
     source: Source,
-    replyMode?: 'kettu_only' | 'review_first',
+    replyMode?: 'auto' | 'kettu_only' | 'review_first',
     agentId: AgentId = 'codex',
   ) {
     const h = await startHost(agentId)
@@ -1721,9 +1902,9 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
   )
 
   it.each([
-    ['open work', {}, KEY],
-    ['the session of its key', { sessionKey: 'k1' }, {}],
-  ])('tells the caller of a webhook that joins %s', async (_what, key, headers) => {
+    ['X-Kettu-Key', {}, KEY],
+    ['sessionKey', { sessionKey: 'k1' }, {}],
+  ])('tells the caller of a webhook that goes on by its %s', async (_what, key, headers) => {
     const h = await startHost()
     const { botId, webhookId } = await botWithHook(
       h,
@@ -1733,13 +1914,7 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
     expect(await h.call(webhookId, { step: 'one', ...key }, headers)).toEqual({
       status: 'accepted',
     })
-    if ('sessionKey' in key) {
-      const { id } = (await h.work(botId))[0]!
-      const request = (h.bots as unknown as Resumes).requests.get(id)!
-      request.status = 'delivered'
-      request.endedAt = Date.now()
-      h.far.idle = true
-    }
+    await endFar(h, botId)
     h.far.outdated = true
     const answer = await h.call(webhookId, { step: 'two', ...key }, headers)
     expect(answer).toEqual({ status: 'rejected', reason: TOLD_OUTDATED })
@@ -1802,21 +1977,24 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
   }
 
   it.each([
-    ['auto', 1],
-    ['kettu_only', 0],
-    ['review_first', 0],
-  ] as const)('names no computer to a channel whose work fails, %s', async (mode, count) => {
-    const source = { ...CHANNEL_SOURCE, chatId: 'room-1' } as Source
-    const { h, botId, manager, request } = await onFar(source, mode === 'auto' ? undefined : mode)
-    const replies = leaving(h)
-    await manager.resumeReleased(await h.bots.get(botId), request)
-    expect((await h.work(botId))[0]).toMatchObject({ status: 'failed', error: OUTDATED })
-    await vi.waitFor(() => expect(replies).toHaveBeenCalledTimes(count))
-    for (const [, reply] of replies.mock.calls) {
-      expect(reply).toMatchObject({ body: TOLD_OUTDATED, status: 'failed' })
-      expect(JSON.stringify(reply)).not.toMatch(PRIVATE)
-    }
-  })
+    ['auto', 'ask', 1],
+    ['kettu_only', 'act', 0],
+    ['review_first', 'ask', 1],
+  ] as const)(
+    'names no computer to a channel whose work fails, %s %s',
+    async (mode, access, count) => {
+      const source = { ...CHANNEL_SOURCE, access } as Source
+      const { h, botId, manager, request } = await onFar(source, mode)
+      const replies = leaving(h)
+      await manager.resumeReleased(await h.bots.get(botId), request)
+      expect((await h.work(botId))[0]).toMatchObject({ status: 'failed', error: OUTDATED })
+      await vi.waitFor(() => expect(replies).toHaveBeenCalledTimes(count))
+      for (const [, reply] of replies.mock.calls) {
+        expect(reply).toMatchObject({ body: TOLD_OUTDATED, status: 'failed' })
+        expect(JSON.stringify(reply)).not.toMatch(PRIVATE)
+      }
+    },
+  )
 
   /** A webhook with a callback address whose work runs on that computer. */
   async function hooked(h: Host) {

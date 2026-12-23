@@ -208,6 +208,14 @@ type PageView =
   | { kind: 'remote-desktop-hub' }
   // Built-in desktop & web Remote Desktop viewer targeting a paired host (or connected host on web).
   | { kind: 'remote-desktop'; hostId: string | null; hostName?: string }
+  // A view of a plugin on a page of its own; `hostId` is the computer the plugin is on.
+  | {
+      kind: 'plugin-page'
+      hostId: string | null
+      pluginId: string
+      viewId: string
+      params?: PluginViewParams
+    }
 
 /** A session as a place to return to. */
 export type SessionView = Extract<PaneView, { kind: 'session' }>
@@ -1989,7 +1997,7 @@ export function registerOpenAgainListener(listener: OpenAgainListener): void {
   openAgainListener = listener
 }
 
-function guardViewChange(
+export function guardViewChange(
   proceed: () => void,
   options?: { leavesSettings?: boolean; leavesMain?: boolean },
 ): boolean {
@@ -5573,6 +5581,8 @@ export function viewKey(view: HistoryView): string {
       return 'remote-desktop-hub'
     case 'remote-desktop':
       return `remote-desktop:${view.hostId ?? 'self'}`
+    case 'plugin-page':
+      return `plugin-page:${view.hostId ?? ''}/${view.pluginId}/${view.viewId}`
     default:
       return view.kind
   }

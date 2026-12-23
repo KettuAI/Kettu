@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { countSwarmActivity } from '@shared/swarm'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useHeaderChip } from '@renderer/features/session/header-chip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -26,6 +27,7 @@ export const SwarmHeaderChip = memo(function SwarmHeaderChip({
   onToggle?: () => void
 }) {
   const { t } = useTranslation('session')
+  const chip = useHeaderChip()
   const ctx = useSwarmContext(sessionId)
   const { approvals } = useSwarmApprovals(ctx.coordinatorSessionId, ctx.snapshot)
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
@@ -50,7 +52,7 @@ export const SwarmHeaderChip = memo(function SwarmHeaderChip({
   return (
     <Tooltip>
       <TooltipTrigger
-        render={
+        render={chip(
           <button
             type="button"
             className="ksw-header-chip app-region-no-drag"
@@ -59,8 +61,24 @@ export const SwarmHeaderChip = memo(function SwarmHeaderChip({
             aria-pressed={swarmOpen}
             aria-label={tip}
             onClick={onToggle ?? ctx.toggleSwarmPane}
-          />
-        }
+          />,
+          {
+            id: 'swarm',
+            label: tip,
+            pressed: swarmOpen,
+            tone: needsYouCount > 0 ? 'needs' : workingCount > 0 ? 'running' : 'done',
+            text:
+              [
+                workingCount > 0 && t('swarm.headerChip.working', { count: workingCount }),
+                needsYouCount > 0 && t('swarm.headerChip.needsYou', { count: needsYouCount }),
+              ]
+                .filter(Boolean)
+                .join(' · ') || t('swarm.headerChip.done'),
+          },
+          (size = 13) => (
+            <Glyph icon={SWARM_ICON} size={size} />
+          ),
+        )}
       >
         <Glyph icon={SWARM_ICON} size={13} className="shrink-0" />
         {workingCount > 0 && needsYouCount > 0 ? (

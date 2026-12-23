@@ -1,0 +1,12 @@
+<k-part name="icon" class="icon" data-id="{id}" data-tone="{tone}" />
+<span
+  class="words"
+  data-id="{id}"
+  data-tone="{tone}"
+  data-room="{room}"
+  k-if="text && (id != 'plan' || (room != 'narrow' && room != 'xs'))"
+  >{text}</span
+>
+<span class="count" data-id="{id}" k-if="count && (id != 'plan' || room != 'xs')" aria-hidden="true"
+  >{count}</span
+>

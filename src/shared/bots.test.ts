@@ -234,7 +234,7 @@ describe('resolveBotEmptyPermissionMode', () => {
       }),
     ).toBe('acceptEdits')
 
-    // Channel DM and external group chats NEVER inherit agentStartMode.
+    // Chats on a channel never inherit agentStartMode; a mode the owner picks there is theirs alone.
     expect(
       resolveBotEmptyPermissionMode({
         agentId: 'claude-code',
@@ -257,7 +257,7 @@ describe('resolveBotEmptyPermissionMode', () => {
         agentStartMode: 'bypassPermissions',
         fallbackValue: 'bypassPermissions',
       }),
-    ).toBe('default')
+    ).toBe('bypassPermissions')
   })
 
   it('aligns Codex and Pi gated harnesses with backend asking & inherited modes', () => {

@@ -33,6 +33,7 @@ import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { PAGE_TITLE, PageHead } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { Pill } from '@renderer/features/settings/controls'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -420,13 +421,11 @@ function ExampleCard({ id, index }: { id: RoutineExampleId; index: number }) {
       <b>{example.name}</b>
       <p>{example.prompt}</p>
       <span className="k-rex__badges">
-        <span className="ui-ss-badge">
+        <Pill>
           <Icon icon={Calendar03Icon} size={12} />
           {scheduleWords(example.schedule)}
-        </span>
-        <span className="ui-ss-badge">
-          {example.scope.web ? t('examples.web', { level }) : level}
-        </span>
+        </Pill>
+        <Pill>{example.scope.web ? t('examples.web', { level }) : level}</Pill>
       </span>
       <span aria-hidden className="k-rex__use">
         {t('examples.use')} <Icon icon={ArrowRight01Icon} size={13} />

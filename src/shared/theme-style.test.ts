@@ -52,8 +52,10 @@ describe('themeReplacesPalette', () => {
     )
   })
 
-  it('follows every installed theme, and nothing while none shows', () => {
-    expect(themeReplacesPalette('aurora', themeWith({}))).toBe(true)
+  it('follows an installed theme that sets colors or has CSS, and nothing while none shows', () => {
+    expect(themeReplacesPalette('aurora', themeWith({ 'text-primary': '#102030' }))).toBe(true)
+    expect(themeReplacesPalette('aurora', themeWith({}), true)).toBe(true)
+    expect(themeReplacesPalette('aurora', themeWith({}))).toBe(false)
     expect(themeReplacesPalette(BUILTIN_THEME_ID, null)).toBe(false)
   })
 })

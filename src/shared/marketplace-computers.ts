@@ -133,16 +133,17 @@ export function summarizePresence(
   return { installed, total, state }
 }
 
-export type ThingState = 'ok' | 'off' | 'update' | 'review' | 'failed' | 'sign-in' | 'setup'
+export type ThingState = 'ok' | 'off' | 'update' | AttentionState
 
 /**
  * The states that need the person, as opposed to a routine update or a switch turned off. A
- * review is an update, or a change of tools, that waits for the person to look at it.
+ * review is an update, or a change of tools, that waits for the person to look at it. `recalled` is
+ * a plugin Kettu turned off because it is malicious.
  */
-export type AttentionState = 'failed' | 'sign-in' | 'setup' | 'review'
+export type AttentionState = 'recalled' | 'failed' | 'sign-in' | 'setup' | 'review'
 
 export function isAttention(state: ThingState): state is AttentionState {
-  return state === 'failed' || state === 'sign-in' || state === 'setup' || state === 'review'
+  return state !== 'ok' && state !== 'off' && state !== 'update'
 }
 
 /** What one computer has of an item, as the item page's list of computers shows it. */

@@ -50,6 +50,7 @@ import {
   type ProjectDropPlan,
   type ProjectGroupStatusCounts,
 } from '@shared/project-groups'
+import { pressesInside } from '@renderer/components/tab-sensors'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -88,6 +89,7 @@ import { RowHostName } from './row-host-name'
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const projectGroupSensors = [
   PointerSensor.configure({
+    preventActivation: pressesInside,
     activationConstraints: (event, source) => {
       const constraints =
         typeof pointerDefaults === 'function' ? pointerDefaults(event, source) : pointerDefaults

@@ -8,6 +8,7 @@ import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as preferencesCss } from '@renderer/components/affect/settings-preferences'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
+import { SettingSwitch } from '@renderer/features/settings/controls'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import './routines.css'
 
@@ -71,19 +72,13 @@ export function Toggle({
   onChange: (on: boolean) => void
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      data-kettu-slot="switch"
-      aria-checked={on}
-      aria-label={label}
+    <SettingSwitch
+      alone
+      checked={on}
+      label={label}
       disabled={disabled}
       tabIndex={tabIndex}
-      className="ui-ss-switch"
-      onClick={(event) => {
-        event.stopPropagation()
-        onChange(!on)
-      }}
+      onChange={onChange}
     />
   )
 }

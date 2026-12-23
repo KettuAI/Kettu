@@ -158,7 +158,7 @@ import {
 import { firstLine } from '@shared/outline'
 import {
   evaluatePreSendAccountSwitch,
-  selectLimitBackupAccount,
+  limitBackupAccounts,
   type LimitBackupAccountCandidate,
   type PreSendAccountSwitchDecision,
   type PreSendAccountSwitchReason,
@@ -200,8 +200,9 @@ import {
   type UpdateResumeSession,
 } from '@shared/update-resume'
 import type { BackgroundWork, BusyCounts, BusySession } from '@shared/host-control'
-import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/plugins'
+import { isPluginStarter, type PluginHookEvent } from '@shared/plugins'
 import { isExternalStarter } from '@shared/external-mcp'
+import { pluginOfCaller, pluginOfStarter } from '@shared/plugin-caller'
 import {
   BOT_MAX_AUTHORIZED_ROOTS,
   BOT_SPACE_ADD_MAX_BYTES,
@@ -307,7 +308,6 @@ import {
   type PageWindow,
   type Patch,
   type PatchBatch,
-  type PluginAttached,
   type PendingInterSessionTask,
   type PendingSessionProvider,
   type PermissionOption,
@@ -408,7 +408,12 @@ import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
-import { chatTurnOrigin, quotedDataBlock, type ChatTurnOrigin } from './bots/channel-chats'
+import {
+  chatTurnOrigin,
+  quotedDataBlock,
+  senderBlock,
+  type ChatTurnOrigin,
+} from './bots/channel-chats'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -457,7 +462,7 @@ import {
   type Attachments,
 } from './attachments'
 import type { ExitInfo } from './agent-process'
-import { agentError } from './agent-manager/errors'
+import { agentError, agentGone } from './agent-manager/errors'
 import type { AgentRuntime } from './agent-manager/deps'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
@@ -599,6 +604,7 @@ import {
   safeUnrankedModeFrom,
   startableModes,
   startedCeiling,
+  heldCeiling,
   startedMode,
   starterRank,
   STARTED_MAX,
@@ -628,12 +634,6 @@ import type {
 } from './workflow/engine'
 import { workflowOptionsFromConfig } from './workflow/host-agents'
 import { recordStepFiles, stepFilesOutside } from './workflow/step-paths'
-import {
-  attachmentText,
-  denialAnswer,
-  requestFacts,
-  type PluginAttachment,
-} from './plugin-runtime/hooks'
 import {
   askingModeForScope,
   isOutsideStepAllowedPaths as checkOutsideStepAllowedPaths,
@@ -798,6 +798,7 @@ import {
   stampWaiting,
   leftEntryOf,
   type Turn,
+  type StartedModeAsk,
   type StartedModeHold,
   botPreparedKey,
   type OriginTarget,
@@ -840,6 +841,7 @@ import {
   FOLLOW_UNFOCUSED_MS,
   CREATE_REQUEST_DEDUPE_MAX,
   PI_PERMISSION_MODES_CHANGED_REASON,
+  TOOL_PLUGINS_CHANGED_REASON,
   RESTART_CHECK_MS,
   ACCOUNT_CHANGED_REASON,
   PER_SESSION_IDLE_HARNESSES,
@@ -989,13 +991,23 @@ import {
 } from './sessions/usage-values'
 import { patchFlushPolicy } from './sessions/patch-flush'
 import {
+  asWritten,
+  PluginMessages,
+  type HeldMessage,
+  type Offered,
+  type SentMessage,
+} from './sessions/plugin-messages'
+import { PluginRequests } from './sessions/plugin-requests'
+import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
+import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
+import { PluginSteering } from './sessions/plugin-steering'
+import {
   opensWithSlash,
   steerRequeueContent,
   notQueued,
   HELD_UNQUEUED_TTL_MS,
   restoreQueueIndex,
   promptAttachmentIds,
-  opensWithCommand,
   queuedAttachments,
 } from './sessions/prompt-queue'
 import { planProgress } from './sessions/plan-progress'
@@ -1010,6 +1022,7 @@ import {
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
+import { mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
@@ -1022,6 +1035,12 @@ import { SessionWorktrees } from './sessions/session-worktrees'
 import { RequestCards } from './sessions/request-cards'
 import { GenUiCards } from './sessions/genui-cards'
 import { ThreadPages } from './sessions/thread-pages'
+import {
+  addTurnTools,
+  notePeakContext,
+  PluginSessions,
+  turnUsageOf,
+} from './sessions/plugin-sessions'
 import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
 
@@ -1037,6 +1056,15 @@ export interface BotMainSessionPrepareParams {
   mode?: string | null
   outside?: true
   autoTitle?: boolean
+}
+
+/** A session that starts on another account than the one asked for, and why. */
+interface CreateSwitch {
+  fromAgentId: AgentId
+  fromName: string
+  backup: SelectedLimitBackupAccount
+  why:
+    { reason: PreSendAccountSwitchReason; limit: LastTurnLimit | null; preSend: true } | PluginRoute
 }
 
 /** Resolved launch parameters for a Bot main/sibling chat, shared by prepare and create/adopt. */
@@ -1421,6 +1449,13 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  private readonly outsideTurns: OutsideTurns
+  /** What plugins do with sessions. */
+  readonly steering: PluginSteering
+  private readonly pluginRequests: PluginRequests
+  readonly pluginRouting: PluginRouting
+  private toolPlugins = false
+  readonly pluginMessages: PluginMessages
   private readonly botLevels: BotLevels
   private readonly imports: SessionImports
   private readonly decisions: DecisionCards
@@ -1431,6 +1466,8 @@ export class SessionManager {
   private readonly requestCards: RequestCards
   private readonly genUiCards: GenUiCards
   private readonly threadPages: ThreadPages
+  /** The sessions plugins may know of, and what they are told as those change. */
+  readonly pluginSessions: PluginSessions
   private readonly archivedList: ArchivedList
   private readonly commandLists: CommandLists
 
@@ -1613,6 +1650,16 @@ export class SessionManager {
       titleOf: (live) => this.titleOf(live),
       stopWaiting: (live) => this.stopWaiting(live),
     })
+    this.pluginSessions = new PluginSessions({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      summary: (sessionId) => this.summary(sessionId),
+      isArchived: (record) => this.isArchived(record),
+      botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
+      find: (sessionId, query) => this.find(sessionId, query),
+      historyEntries: (sessionId) => this.historyEntries(sessionId),
+    })
     this.threadPages = new ThreadPages({
       deps: this.deps,
       records: this.records,
@@ -1728,6 +1775,29 @@ export class SessionManager {
       refuseHeld: (agentId, acpSessionId, configDir) =>
         this.refuseHeld(agentId, acpSessionId, configDir),
     })
+    this.outsideTurns = new OutsideTurns({
+      levelPlan: (agentId, level) => this.botChatLevelPlan(agentId, level),
+      ceiling: (live, sender) => this.deps.botTurnCeiling?.(live.id, sender) ?? null,
+      setMode: (sessionId, optionId, mode) =>
+        this.setConfigOptionInternal(sessionId, optionId, mode, {
+          remember: false,
+          fromBotLevel: true,
+          beforePrompt: true,
+        }),
+      restoreMode: (live) => this.restoreBotMode(live),
+      hasBackgroundWork: (live) => this.hasRealBackgroundWork(live),
+      hasHelpers: (live) => this.workingSubagents(live).length > 0,
+      helpersOf: (live) => this.workingSubagents(live).map(({ child }) => child.id),
+      showNextMode: (live, optionId, mode) => this.showNextMode(live, optionId, mode),
+      drain: (live) =>
+        queueMicrotask(() => {
+          if (this.isLiveCurrent(live.id, live) && canSend(live.thread.session.status)) {
+            this.drainNextAfterTurn(live)
+          }
+        }),
+      persist: (live) => this.persist(live),
+      log: (message) => this.deps.diagnostics.log('warn', message),
+    })
     this.botLevels = new BotLevels({
       deps: this.deps,
       live: this.live,
@@ -1786,6 +1856,56 @@ export class SessionManager {
             ),
           ],
         }),
+    })
+    this.steering = new PluginSteering({
+      deps: this.deps,
+      live: this.live,
+      records: this.records,
+      summary: (sessionId) => this.summary(sessionId),
+      rememberedModelOptions: (agentId) => this.rememberedModelOptions(agentId),
+      allowsAgentFullAccess: (agentId) => this.allowsAgentFullAccess(agentId),
+      starterRank: (sessionId) => this.starterRank(sessionId),
+      create: (params) => this.create(params),
+      sendFromTool: (...args) => this.sendFromTool(...args),
+      stopFromTool: (sessionId) => this.stopFromTool(sessionId),
+      switchAgentFromTool: (sessionId, params) => this.switchAgentFromTool(sessionId, params),
+      fork: (sessionId, entryId) => this.fork(sessionId, entryId),
+      delete: (sessionId) => this.delete(sessionId),
+      saveRecord: (sessionId) => this.saveRecord(sessionId),
+      resumeInterrupted: (sessionId) => this.resumeInterrupted(sessionId),
+      resumeQueue: (sessionId) => this.resumeQueue(sessionId),
+      unqueue: (sessionId, itemId) => this.unqueue(sessionId, itemId),
+      returnToComposer: (live, content) => this.returnToComposer(live, content, null),
+      syncPendingInterSessionView: (live) => this.syncPendingInterSessionView(live),
+      persist: (live) => this.persist(live),
+      touch: (sessionId) => this.touch(sessionId),
+    })
+    this.pluginRequests = new PluginRequests({
+      deps: this.deps,
+      live: this.live,
+      records: this.records,
+      summary: (sessionId) => this.summary(sessionId),
+      applyOutput: (live, output) => this.applyOutput(live, output),
+      emit: (live, patches) => this.emit(live, patches),
+      nextId: (live) => this.nextId(live),
+      touch: (sessionId) => this.touch(sessionId),
+      isHeld: (live) => this.outsideTurns.isHeld(live),
+      ask: (live, request, signal) => this.requestPermission(live, request, signal),
+    })
+    this.pluginRouting = new PluginRouting({
+      deps: this.deps,
+      running: (agentId) => this.activeTurnCount(agentId),
+    })
+    this.pluginMessages = new PluginMessages({
+      deps: this.deps,
+      summary: (sessionId) => this.summary(sessionId),
+      revive: (sessionId) => this.revive(sessionId),
+      expanded: async (live, content) => {
+        const { agentId } = live.record
+        const own = live.thread.session.commands
+        return (await this.commandContent(agentId, live.record, own, content)).content
+      },
+      queue: (sessionId, content, portId) => this.queue(sessionId, content, portId),
     })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
@@ -2027,7 +2147,7 @@ export class SessionManager {
   title(sessionId: string): string | null | undefined {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return undefined
+    if (!record) return this.pluginName(sessionId) ?? undefined
     return (
       record.customTitle ??
       this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
@@ -2503,6 +2623,9 @@ export class SessionManager {
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.botResumedAt !== undefined ? { botResumedAt: record.botResumedAt } : {}),
       ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+      ...(record.origin === 'bot_work' && record.bot?.sourceKind === 'webhook'
+        ? { botOutsideTurns: true as const }
+        : {}),
       ...(record.botDroppedCalls ? { botDroppedCalls: [...record.botDroppedCalls] } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(session?.swarm
@@ -3407,6 +3530,7 @@ export class SessionManager {
     if (!prev || !sameSummaryValue(prev, summary)) {
       if (live) this.flushPatches(live)
       this.lastSummaries.set(sessionId, snapshotSummaryForDiff(summary))
+      this.pluginSessions.changed(prev, summary)
       this.updateBusy(sessionId)
       if (live?.prepared) {
         this.deps.events.summary(summary, [live.prepared.portId])
@@ -3632,6 +3756,7 @@ export class SessionManager {
         if (nextReq === null || nextReq === undefined) {
           patch = { ...patch, changes: { ...patch.changes, turnCache: null } }
         } else {
+          if (live.turn) notePeakContext(live.turn, nextReq)
           const nextTurnCache = patchTurnCache(
             live.thread.session.turnCache,
             nextReq,
@@ -3798,6 +3923,7 @@ export class SessionManager {
         }
       }
     }
+    this.pluginSessions.patched(live, normalized)
     live.queue.push(normalized)
     return true
   }
@@ -7189,6 +7315,9 @@ export class SessionManager {
     const { agentId } = record
     const { scope, mode: wanted } = this.botChatLevelPlan(agentId, level)
     let live = this.live.get(sessionId)
+    if (live && this.outsideTurns.keepOwn(live, scope, wanted)) {
+      return this.outsideTurns.lower(live)
+    }
     if (live) {
       live.routineScope = scope
       live.routineMode = null
@@ -7211,8 +7340,10 @@ export class SessionManager {
   }
 
   /** Lowers a group's chat that goes further than its channel lets it now; fails when it cannot be. */
-  capBotChat(sessionId: string): Promise<void> {
-    return this.botLevels.capChat(sessionId)
+  async capBotChat(sessionId: string): Promise<void> {
+    await this.botLevels.capChat(sessionId)
+    const live = this.live.get(sessionId)
+    if (live) await this.outsideTurns.lower(live)
   }
 
   /** Lowers a Bot's work session before its work goes on; false when its agent cannot be. */
@@ -7808,6 +7939,9 @@ export class SessionManager {
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
+      'turnLevel',
+      'turnRole',
+      'botTurnRestore',
       'continued',
       'queue',
       'rewound',
@@ -7936,6 +8070,9 @@ export class SessionManager {
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
+      'turnLevel',
+      'turnRole',
+      'botTurnRestore',
       'continued',
       'queue',
       'rewound',
@@ -8242,43 +8379,34 @@ export class SessionManager {
     if (level !== 'full') live.routineScope = scopeOfLevel(level)
   }
 
-  private promptFrom(content: UserContent[], from: FromSession, kettu?: true): QueuedPrompt {
-    return { id: randomUUID(), content, at: this.now(), from, ...(kettu ? { kettu } : {}) }
-  }
-
   /**
-   * Starts a call from outside in a session that goes further than it may: the turn runs at the
-   * call's level and the session's mode comes back after it. False when it may start like any prompt.
-   * With no mode narrow enough it never runs: `fresh`, straight from its sender, it is turned
-   * down, and one that waited in the queue is noted as dropped.
+   * Turns down a message from outside whose level the session's agent cannot be held to, since it
+   * has no mode that asks first: `fresh`, straight from its sender, by saying so; one that waited
+   * in the queue is noted as dropped.
    */
-  private startCallAtItsLevel(live: Live, item: QueuedPrompt, fresh = false): boolean {
-    const level = this.botLevels.callLevel(live, item.from)
-    if (level === null) return false
-    const plan = this.botTurnPlan(live, level)
-    if (plan?.mode === null) return false
-    if (plan === null) {
-      if (fresh) {
-        throw new HostError(
-          'conflict',
-          'The session was changed since it opened, and its agent has no mode narrow enough.',
-          { reason: 'no_mode' },
-        )
-      }
-      this.deps.diagnostics.log(
-        'warn',
-        `Dropped a call from outside to session ${live.id}: its agent has no mode narrow enough.`,
+  private refuseUnheld(live: Live, item: LevelPrompt, fresh = false): boolean {
+    // Whoever else sent one that waited is told by its turn, which then fails.
+    const told = fresh
+      ? item.channel !== undefined || item.from?.outside === true
+      : item.from?.webhookCall !== undefined
+    if (!told || !this.outsideTurns.refuses(live, item)) return false
+    if (fresh) {
+      throw new HostError(
+        'conflict',
+        'The session was changed since it opened, and its agent has no mode narrow enough.',
+        { reason: 'no_mode' },
       )
-      this.noteDroppedCall(live, item)
-      this.drainQueue(live)
-      return true
     }
-    void this.startBotTurn(live, item, plan)
+    this.deps.diagnostics.log(
+      'warn',
+      `Dropped a webhook's call to session ${live.id}: its agent has no mode narrow enough.`,
+    )
+    this.noteDroppedCall(live, item)
     return true
   }
 
   /** Keeps which webhook call will not run, for the Bot to say so in its list of calls. */
-  private noteDroppedCall(live: Live, item: QueuedPrompt): void {
+  private noteDroppedCall(live: Live, item: LevelPrompt): void {
     const call = item.from?.webhookCall
     if (!call || live.record.bot?.sourceKind !== 'webhook') return
     const { botDroppedCalls: before = [] } = live.record
@@ -8293,6 +8421,27 @@ export class SessionManager {
     delete live.record.botOutsideOnly
     if (live.saved) this.save(live)
     this.touch(live.id)
+  }
+
+  /**
+   * The level a message from outside runs at in the session now; `own` in a turn of the owner's in
+   * a chat other people write in, and null where nothing tells.
+   */
+  turnLevel(sessionId: string): BotGrantLevel | 'own' | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    return (
+      this.outsideTurns.levelOf(live) ??
+      (live.record.turnLevel === 'own' ? live.record.turnLevel : null)
+    )
+  }
+
+  /**
+   * The role of whoever the turn that runs at `turnLevel` answers, also where the thread no longer
+   * tells: after a restart, or once Kettu carried it on.
+   */
+  turnRole(sessionId: string): string | undefined {
+    return this.live.get(sessionId)?.outsideTurn?.sender.role
   }
 
   /** Who set off the session's last turn; a subagent's work belongs to its session's turn. */
@@ -8313,7 +8462,18 @@ export class SessionManager {
 
   /** `from` with that mark kept, since the sender may be in another turn when it is delivered. */
   private withOrigin(from: FromSession): FromSession {
-    return from.outside !== true && this.isFromOutside(from) ? { ...from, outside: true } : from
+    const marked: FromSession =
+      from.outside !== true && this.isFromOutside(from) ? { ...from, outside: true } : from
+    // What its own turn may do goes with what it hands on; a report is no request.
+    const sender = marked.ended || marked.access ? undefined : this.live.get(marked.sessionId)
+    const level = sender && this.outsideTurns.levelOf(sender)
+    if (!level) return marked
+    const { bot } = marked
+    return {
+      ...marked,
+      access: level === 'full' ? 'act' : 'ask',
+      ...(bot ? { bot: { ...bot, level: minGrantLevel(level, bot.level) } } : {}),
+    }
   }
 
   /** Whether a session originated from an external/unattended Bot trigger (requires memory confirmation). */
@@ -8471,7 +8631,13 @@ export class SessionManager {
   sessionTitle(sessionId: string): string | null {
     const record = this.records.get(sessionId)
     const title = record && this.effectiveRecordTitle(record)?.trim()
-    return title ? title : null
+    return title || this.pluginName(sessionId)
+  }
+
+  /** The title of the plugin that acts where a session usually does; null for anything else. */
+  private pluginName(id: string): string | null {
+    const pluginId = pluginOfCaller(id) ?? pluginOfStarter(id)
+    return pluginId === null ? null : (this.deps.plugins?.title(pluginId) ?? 'A plugin')
   }
 
   /** Counts local work sessions currently owned by the given Bot. */
@@ -8504,6 +8670,12 @@ export class SessionManager {
       if (isWorkingSessionStatus(live.thread.session.status)) return true
     }
     return false
+  }
+
+  /** Whether the user marked a session unread and has not opened it since. */
+  isMarkedUnread(sessionId: string): boolean {
+    const record = this.records.get(sessionId)
+    return record !== undefined && this.markedUnread(record)
   }
 
   /** Returns whether a local session currently has an active turn running. */
@@ -8679,6 +8851,7 @@ export class SessionManager {
    * 允许本机窗口、已配对远程设备及跨会话/跨主机调度发起的回合，仅拦截无活跃回合或外部不可信渠道触发的隔离会话。
    */
   computerRefusal(sessionId: string): string | null {
+    if (pluginOfCaller(sessionId) !== null) return null
     const live = this.live.get(sessionId)
     if (!live?.turn) return 'Computer use works only during a turn the user sent.'
     if (this.isExternalBotSession(sessionId)) {
@@ -10390,11 +10563,10 @@ export class SessionManager {
       }),
       apply: (output) => this.applyOutput(live, output),
       requestPermission: (request, signal) => this.requestPermission(live, request, signal),
-      hasPermissionPlugins: () =>
-        Boolean(
-          this.deps.plugins?.wants('session.permissionRequested') && live.record.origin === 'user',
-        ),
-      checkPermissionPlugin: (request, signal) => this.checkPermissionPlugin(live, request, signal),
+      hasPermissionPlugins: () => this.pluginRequests.listening(live),
+      checkPermissionPlugin: (request, signal) => this.pluginRequests.check(live, request, signal),
+      hasToolPlugins: () => this.pluginRequests.watching(live),
+      beforeTool: (request, signal) => this.pluginRequests.beforeTool(live, request, signal),
       send: (text, options) => this.sendForUser(live, text, options),
       requeue: (items) => this.requeue(live, items),
       startMode: () => startModeIn(this.deps.settings(), record.agentId) ?? null,
@@ -10528,6 +10700,7 @@ export class SessionManager {
       routineTurnEnded: false,
       routineUserTakenOver: false,
       botTurn: false,
+      outsideTurn: null,
       startedMode: null,
       taskPermission: record.permissionPolicy ? { ...record.permissionPolicy } : null,
       ...(record.stepAllowedPaths && record.stepAllowedPaths.length > 0
@@ -10903,15 +11076,15 @@ export class SessionManager {
       modeOptionId(record.agentId) ?? ''
     ]
     const agentMode =
-      hold.scope === 'same-scope' && hold.starter === null
+      hold.byPlugin || (hold.scope === 'same-scope' && hold.starter === null)
         ? harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
           ? (configured ?? hold.wanted ?? 'full-access')
           : (configured ??
             (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
             defaultMode(harness))
         : (configured ?? defaultMode(harness))
-    const ceiling = hold.ceiling ?? startedCeiling(hold.starter, harness, agentMode, hold.scope)
-    const inherits = hold.scope === 'same-scope' && hold.starter !== null
+    const ceiling = hold.ceiling ?? heldCeiling(hold, harness, agentMode)
+    const inherits = hold.scope === 'same-scope' && hold.starter !== null && !hold.byPlugin
     const fallback = inherits ? inheritedMode(harness, ceiling, { allowFullAccess }) : agentMode
     const effective = startedMode(harness, hold.wanted ?? fallback, ceiling, { allowFullAccess })
     return workflowPermissionForRank(modeRank(harness, effective) ?? 1)
@@ -12191,6 +12364,7 @@ export class SessionManager {
     this.persist(live)
     if (added) {
       this.writeIndexNow()
+      this.pluginSessions.added(live)
       this.tellPlugins(live, 'session.started')
     }
     this.syncRunningSnapshot()
@@ -12206,10 +12380,11 @@ export class SessionManager {
     event: PluginHookEvent,
     payload?: Record<string, unknown>,
     content?: Record<string, unknown>,
+    extra?: Readonly<Record<string, Record<string, unknown>>>,
   ): void {
     const plugins = this.deps.plugins
     if (!plugins?.wants(event) || live.replaying || live.record.origin !== 'user') return
-    plugins.emit(event, this.summary(live.id), payload, content)
+    plugins.emit(event, this.summary(live.id), payload, content, extra)
   }
 
   /** For a session new to the index, which a host that dies within the debounce would lose. */
@@ -13034,6 +13209,7 @@ export class SessionManager {
         info.stateKnown = true
         info.stopReason = state.stopReason
         changes.updatedAt = now
+        this.helperEnded(child)
         if (state.error) {
           changes.status = 'failed'
           changes.error = state.error
@@ -13744,7 +13920,7 @@ export class SessionManager {
       /** The session whose agent started it through the session tools. */
       startedBy?: string
       /** What the mode of a session an agent starts is held to. */
-      startedMode?: { starter: ModeRank | null; wanted: string | null }
+      startedMode?: StartedModeAsk
       /** Server-side host identity of the parent session when started across hosts. */
       parentHostId?: string
       /** Server-side host identity where the child session will execute. */
@@ -13793,6 +13969,8 @@ export class SessionManager {
       startedOutside?: boolean
       /** The client's id of this start: a retry with it gets the same session. */
       requestId?: string
+      /** The user took the agent that was set rather than picking one, so a plugin may route it. */
+      routable?: true
     },
     portId?: string,
   ): Promise<SessionSummary> {
@@ -13848,12 +14026,16 @@ export class SessionManager {
       // Another computer's session that keeps no link to its starter counts as one that does.
       ((params.from?.hostId !== undefined && !params.bot) ||
         (starterId !== undefined && this.cameThroughChannel(starterId)))
-    const preSendSwitch = this.resolveCreatePreSendSwitch(params)
+    const preSendSwitch =
+      this.resolveCreatePreSendSwitch(params) ??
+      (params.routable && this.pluginRouting.due(params.preparedId ?? '')
+        ? await this.routeCreate(params)
+        : null)
     if (preSendSwitch) {
       params = {
         ...params,
         agentId: preSendSwitch.backup.agentId,
-        options: preSendSwitch.mergedOptions,
+        options: { ...(params.options ?? {}), ...preSendSwitch.backup.options },
         preparedId: undefined,
       }
     }
@@ -14268,6 +14450,7 @@ export class SessionManager {
       if (
         params.startedBy !== undefined &&
         live.startedMode.scope === 'same-scope' &&
+        !live.startedMode.byPlugin &&
         !isRanked(harnessOf(params.agentId)) &&
         live.startedMode.starter !== null
       ) {
@@ -14290,15 +14473,12 @@ export class SessionManager {
       }
     }
     if (preSendSwitch) {
-      this.limitRelayChain.set(
-        live.id,
-        new Set<AgentId>([preSendSwitch.fromAgentId, preSendSwitch.backup.agentId]),
-      )
-      this.emitAccountAutoSwitchNotice(live, preSendSwitch.fromName, preSendSwitch.backup, {
-        reason: preSendSwitch.decision.reason,
-        limit: preSendSwitch.limit,
-        preSend: true,
-      })
+      const { fromAgentId, fromName, backup, why } = preSendSwitch
+      if ('pluginId' in why) this.emitRouteNotice(live, backup, why)
+      else {
+        this.limitRelayChain.set(live.id, new Set<AgentId>([fromAgentId, backup.agentId]))
+        this.emitAccountAutoSwitchNotice(live, fromName, backup, why)
+      }
     }
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
@@ -17736,7 +17916,7 @@ export class SessionManager {
       parentId?: string
       startedBy?: string
       modeStarterId?: string
-      startedMode: { starter: ModeRank | null; wanted: string | null }
+      startedMode: StartedModeAsk
       parentHostId?: string
       targetHostId?: string
     },
@@ -17747,6 +17927,14 @@ export class SessionManager {
       starterId !== undefined && !isPluginStarter(starterId) && !isExternalStarter(starterId)
         ? (this.live.get(starterId)?.record ?? this.records.get(starterId))
         : undefined
+    if (
+      starterId !== undefined &&
+      isPluginStarter(starterId) &&
+      params.startedMode.toAuto !== true
+    ) {
+      const { starter, wanted } = params.startedMode
+      return { starter, wanted, scope: 'same-scope', ceiling: null, byPlugin: true }
+    }
     const parentHostId = params.parentHostId ?? (starterRecord ? this.hostId : null)
     const targetHostId = params.targetHostId ?? this.hostId
     const parentMatches =
@@ -17848,14 +18036,14 @@ export class SessionManager {
       startModeIn(this.deps.settings(), agentId) ??
       (typeof own === 'string' ? own : defaultMode(harness))
     const agentMode =
-      hold.scope === 'same-scope' && hold.starter === null
+      hold.byPlugin || (hold.scope === 'same-scope' && hold.starter === null)
         ? (startModeIn(this.deps.settings(), agentId) ??
           (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
           (typeof own === 'string' ? own : defaultMode(harness)))
         : configuredOrDefault
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
-    hold.ceiling = startedCeiling(hold.starter, harness, agentMode, hold.scope)
-    const inherits = hold.scope === 'same-scope' && hold.starter !== null
+    hold.ceiling = heldCeiling(hold, harness, agentMode)
+    const inherits = hold.scope === 'same-scope' && hold.starter !== null && !hold.byPlugin
     const fallback = inherits
       ? inheritedMode(harness, hold.ceiling, { allowFullAccess })
       : agentMode
@@ -19222,6 +19410,28 @@ export class SessionManager {
    * recycle idle interactive Pi sessions so the next prompt starts with the updated setting.
    */
   piPermissionModesChanged(enabled: boolean): void {
+    this.recyclePi(PI_PERMISSION_MODES_CHANGED_REASON, (live) => {
+      if (enabled || !live.thread.session.config.some((option) => option.category === 'mode'))
+        return
+      this.update(live, {
+        config: live.thread.session.config.filter((option) => option.category !== 'mode'),
+      })
+    })
+  }
+
+  /** Sends a message plugins changed again, as the user wrote it. */
+  async sendOriginal(sessionId: string, entryId: string, portId?: string): Promise<void> {
+    this.assertUserWritable(sessionId)
+    await this.pluginMessages.sendOriginal(sessionId, entryId, portId)
+  }
+
+  /** A Pi session shows its tools to plugins only when one looked at them as its process started. */
+  toolPluginsChanged(watched: boolean): void {
+    if (watched && !this.toolPlugins) this.recyclePi(TOOL_PLUGINS_CHANGED_REASON)
+    this.toolPlugins = watched
+  }
+
+  private recyclePi(reason: string, first?: (live: Live) => void): void {
     for (const live of [...this.live.values()]) {
       if (harnessOf(live.record.agentId) !== 'pi') continue
       if (live.prepared) {
@@ -19236,16 +19446,12 @@ export class SessionManager {
       ) {
         continue
       }
-      if (!enabled && live.thread.session.config.some((option) => option.category === 'mode')) {
-        this.update(live, {
-          config: live.thread.session.config.filter((option) => option.category !== 'mode'),
-        })
-      }
+      first?.(live)
       if (live.saved && this.holdReason(live) === null) {
         live.releaseAfterIdle = null
-        this.release(live, PI_PERMISSION_MODES_CHANGED_REASON)
+        this.release(live, reason)
       } else if (live.saved) {
-        live.releaseAfterIdle = PI_PERMISSION_MODES_CHANGED_REASON
+        live.releaseAfterIdle = reason
       }
     }
   }
@@ -20054,6 +20260,17 @@ export class SessionManager {
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
     if (live.startedMode) {
       const hold = live.startedMode
+      if (hold.byPlugin) {
+        const remembered =
+          optionId !== null ? this.deps.options?.rememberedOf(agentId)?.[optionId] : undefined
+        const own =
+          startModeIn(this.deps.settings(), agentId) ??
+          (typeof remembered === 'string' ? remembered : null) ??
+          (await this.deps.agents.defaultMode?.(agentId, cwd)) ??
+          defaultMode('codex')
+        const ceiling = hold.ceiling ?? heldCeiling(hold, 'codex', own)
+        return startedMode('codex', hold.wanted ?? own, ceiling, { allowFullAccess })
+      }
       if (hold.scope === 'same-scope' && hold.starter !== null) {
         const ceiling = hold.ceiling ?? hold.starter
         const desired = hold.wanted ?? inheritedMode('codex', ceiling, { allowFullAccess })
@@ -20842,17 +21059,20 @@ export class SessionManager {
           }
           this.clearReturnedForRetry(sessionId, failure.content)
           if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
+          // Sent again as the message it was, so it keeps who wrote it and what they may do.
+          const failed = failure.entryId ? live.thread.byId[failure.entryId] : undefined
+          const sent = failed?.kind === 'user' ? failed : undefined
           this.sendPrompt(
             live,
             failure.content,
-            undefined,
+            sent?.from,
             portId,
-            undefined,
-            undefined,
-            undefined,
+            sent?.device,
+            sent?.approval,
+            sent?.kettu,
             failure.interSession || undefined,
             undefined,
-            undefined,
+            sent?.channel,
             options?.recoverGoneWorktree,
           )
           return true
@@ -21914,6 +22134,7 @@ export class SessionManager {
     this.deps.agents.sessionActivityChanged?.(from.record.agentId)
     const live = this.rootOf(from)
     if (!live) return
+    this.outsideTurns.settle(live)
     this.restartSoon(live)
     this.showStillRunning(live)
     if (live.releaseTimer) {
@@ -24860,7 +25081,7 @@ export class SessionManager {
 
   private assertRegistered(sessionId: string): void {
     const { agentId } = this.recordOf(sessionId)
-    if (!this.deps.agents.has(agentId)) throw new HostError('agent_unavailable', t('agent.removed'))
+    if (!this.deps.agents.has(agentId)) throw agentGone(agentId)
     this.deps.agents.assertEnabled(agentId)
   }
 
@@ -25003,7 +25224,7 @@ export class SessionManager {
         heldLive = live
         heldLive.promptSubmitHolds += 1
       }
-      if (this.restartHoldsTurns(live)) {
+      if (this.restartHoldsTurns(live) || this.outsideTurns.waitsForHelpers(live, {})) {
         await this.queue(sessionId, content, portId, device, undefined, { language })
         return
       }
@@ -26816,31 +27037,39 @@ export class SessionManager {
 
   /**
    * The session's turns as the history tool reads them, numbered over the whole thread;
-   * `forFile` writes them for an exported file.
+   * `forFile` writes them for an exported file, and `tools` adds each turn's tool calls.
    */
-  async historyTurns(sessionId: string, forFile = false): Promise<RenderedTurn[]> {
-    const turnsOf = (entries: readonly ThreadEntry[], record: SessionRecord): RenderedTurn[] =>
-      threadTurns(
-        entries,
-        this.firstAgentOf(record),
-        (id) => this.deps.agents.name(id),
-        undefined,
-        undefined,
-        forFile,
-      )
+  async historyTurns(sessionId: string, forFile = false, tools = false): Promise<RenderedTurn[]> {
+    const { record, entries } = await this.historyEntries(sessionId)
+    const turns = threadTurns(
+      entries,
+      this.firstAgentOf(record),
+      (id) => this.deps.agents.name(id),
+      undefined,
+      undefined,
+      forFile,
+    )
+    if (tools) addTurnTools(turns, entries)
+    return turns
+  }
+
+  /** Every entry of the session, read without reviving it where the thread store has them. */
+  private async historyEntries(
+    sessionId: string,
+  ): Promise<{ record: SessionRecord; entries: readonly ThreadEntry[] }> {
     if (!this.live.has(sessionId)) {
       const record = this.recordOf(sessionId)
       const entries = await this.storedHistory(record)
-      if (entries) return turnsOf(entries, record)
+      if (entries) return { record, entries }
     }
     const live = await this.revive(sessionId)
     if (this.leftOut(live) > 0) {
       await this.flushed(live)
       const entries = await this.storedHistory(live.record)
-      if (entries) return turnsOf(entries, live.record)
+      if (entries) return { record: live.record, entries }
       await this.ensureWhole(live)
     }
-    return turnsOf(threadEntries(live.thread), live.record)
+    return { record: live.record, entries: threadEntries(live.thread) }
   }
 
   /**
@@ -26851,14 +27080,15 @@ export class SessionManager {
     sessionId: string,
     before: number | undefined,
     limit: number,
+    tools = false,
   ): Promise<HistoryPage> {
     const live = this.live.get(sessionId)
     if (!live || this.leftOut(live) > 0) {
       if (live) await this.flushed(live)
-      const page = await this.storedHistoryPage(this.recordOf(sessionId), before, limit)
+      const page = await this.storedHistoryPage(this.recordOf(sessionId), before, limit, tools)
       if (page) return page
     }
-    const all = await this.historyTurns(sessionId)
+    const all = await this.historyTurns(sessionId, false, tools)
     return { turns: historyPage(all, before, limit), total: all.length }
   }
 
@@ -26867,6 +27097,7 @@ export class SessionManager {
     record: SessionRecord,
     before: number | undefined,
     limit: number,
+    tools: boolean,
   ): Promise<HistoryPage | null> {
     const store = this.deps.threads
     if (!store || !hasReadableStoredThread(record)) return null
@@ -26898,10 +27129,9 @@ export class SessionManager {
     const entries = (splitLinks(raw) ?? raw).map((entry) => settled(entry, now))
     const agentId = stored.agentId ?? this.firstAgentOf(record)
     const offset = stored.first - 1
-    const turns = threadTurns(entries, agentId, (id) => this.deps.agents.name(id)).map((turn) => ({
-      ...turn,
-      number: turn.number + offset,
-    }))
+    const turns = threadTurns(entries, agentId, (id) => this.deps.agents.name(id))
+    if (tools) addTurnTools(turns, entries)
+    for (const turn of turns) turn.number += offset
     return { turns, total: stored.total }
   }
 
@@ -27073,6 +27303,11 @@ export class SessionManager {
       if (item.type === 'text') bytes += Buffer.byteLength(item.text, 'utf8')
       if (item.type !== 'ref' || item.ref.kind !== 'attachment') return item
       const store = this.deps.attachments
+      // Sent before: the thread keeps what it was, and its record is gone.
+      if (item.ref.attachment.sent) {
+        bytes += promptShare(item.ref.attachment)
+        return item
+      }
       if (!store) throw invalidParams(t('session.noAttachments'))
       const attachment = store.view(item.ref.attachment.id)
       bytes += promptShare(attachment)
@@ -27412,7 +27647,7 @@ export class SessionManager {
       allowRecoverGoneWorktree: options?.kettu !== true && options?.from === undefined,
     })
     const kettu = options?.kettu === true ? (true as const) : undefined
-    const from = options?.from
+    const from = options?.from && this.withOrigin(options.from)
     const language = options?.language
     const channel = options?.channel
     if (!kettu && !from) {
@@ -27510,12 +27745,10 @@ export class SessionManager {
         !this.waitsForWorktree(live) &&
         (isAutoReport
           ? live.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(live)
-          : queue.length === 0 || queuePaused)
+          : queue.length === 0 || queuePaused) &&
+        !this.outsideTurns.waitsForHelpers(live, { from, channel, kettu })
       ) {
-        const call = from && this.promptFrom(content, from, kettu)
-        if (call && this.startCallAtItsLevel(live, call, true)) {
-          return { itemId: null }
-        }
+        this.refuseUnheld(live, { from, channel }, true)
         // At once: another prompt waiting on the same revive must see this turn running.
         this.sendPrompt(
           live,
@@ -27543,7 +27776,7 @@ export class SessionManager {
         id: randomUUID(),
         content,
         at: this.now(),
-        ...(from ? { from: this.withOrigin(from) } : {}),
+        ...(from ? { from } : {}),
         ...(device ? { device } : {}),
         ...(comments ? { comments } : {}),
         ...(kettu ? { kettu } : {}),
@@ -27559,12 +27792,7 @@ export class SessionManager {
       }
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
-      if (
-        queue.length === 0 &&
-        !queuePaused &&
-        this.canAutoSteer(live) &&
-        !this.botLevels.isCallHeldLower(live, from)
-      ) {
+      if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
         return await this.tryAutoSteer(live, item, portId, language)
       }
       if (!kettu && !from) {
@@ -27607,13 +27835,16 @@ export class SessionManager {
     }
   }
 
-  /** Appends the escaped, data-only quoted channel message block after the user's own blocks. */
-  private appendQuotedChannelBlock(
-    wire: PromptBlock[],
-    channel: FromChannel | undefined,
-  ): PromptBlock[] {
-    if (!channel?.quoted) return wire
-    return [...wire, { type: 'text', text: quotedDataBlock(channel.quoted) }]
+  /** A channel message as the agent gets it: who wrote it first, and what it replied to last. */
+  private withChannelBlocks(wire: PromptBlock[], channel: FromChannel | undefined): PromptBlock[] {
+    if (!channel) return wire
+    return [
+      ...(channel.direct || !channel.role
+        ? []
+        : [{ type: 'text' as const, text: senderBlock(channel) }]),
+      ...wire,
+      ...(channel.quoted ? [{ type: 'text' as const, text: quotedDataBlock(channel.quoted) }] : []),
+    ]
   }
 
   /**
@@ -27691,6 +27922,8 @@ export class SessionManager {
           ? await this.botMainContextFor(live.id, live.record)
           : null
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+      if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
+      if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
@@ -27702,7 +27935,7 @@ export class SessionManager {
       if (botMentionGuidance) {
         steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
       }
-      steerWire = this.appendQuotedChannelBlock(steerWire, item.channel)
+      steerWire = this.withChannelBlocks(steerWire, item.channel)
       const requeueContent = steerRequeueContent(resolved.shown)
       const outcome = await live.connection.steer(
         live.record.acpSessionId,
@@ -28154,7 +28387,7 @@ export class SessionManager {
       live.turn.autoCompact !== undefined ||
       this.hasActiveCompaction(live) ||
       this.hasUnsteerableBlockingWait(live) ||
-      this.botLevels.isCallHeldLower(live, item.from)
+      !this.outsideTurns.mayJoin(live, item)
     ) {
       const { queue } = live.thread.session
       this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
@@ -28176,7 +28409,17 @@ export class SessionManager {
     const run = (async (): Promise<'steered' | 'promptRequired' | 'cancelled'> => {
       try {
         const fromWaiting = live.thread.session.waitingBackground === true
-        const resolved = await this.resolveAttachments(live, item.content)
+        const offered = this.pluginMessages.offers(live, item)
+          ? await this.pluginMessages.offer(live, item)
+          : null
+        if (!stillQueued()) return 'cancelled'
+        if (offered && 'held' in offered) {
+          this.removeQueuedItem(live, itemId, true)
+          this.returnToComposer(live, item.content, null)
+          this.noteHeld(live, offered.held)
+          return 'cancelled'
+        }
+        const resolved = await this.resolveAttachments(live, offered?.content ?? item.content)
         if (!stillQueued()) return 'cancelled'
         const isUserMessage = !item.approval && !item.kettu && !item.from
         const mentionHandles = opensWithSlash(resolved.wire)
@@ -28202,10 +28445,13 @@ export class SessionManager {
           this.removeQueuedItem(live, itemId, true)
           return 'cancelled'
         }
+        const joins = await this.outsideTurns.join(live, item)
+        if (!stillQueued()) return 'cancelled'
         if (!live.turn || live.turn.ended || !live.connection) {
           throw new HostError('busy', t('session.noTurn'))
         }
         if (
+          !joins ||
           live.turn.promptDispatched === false ||
           live.turn.autoCompact !== undefined ||
           this.hasActiveCompaction(live) ||
@@ -28232,7 +28478,9 @@ export class SessionManager {
         if (botMentionGuidance) {
           steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
         }
-        steerWire = this.appendQuotedChannelBlock(steerWire, item.channel)
+        const added = this.pluginMessages.fitting(steerWire, offered?.attached ?? [])
+        if (added) steerWire = [...steerWire, ...added.blocks]
+        steerWire = this.withChannelBlocks(steerWire, item.channel)
         const requeueContent = steerRequeueContent(resolved.shown)
         let outcome
         try {
@@ -28267,6 +28515,8 @@ export class SessionManager {
           ...(item.approval ? { approval: item.approval } : {}),
           ...(item.kettu ? { kettu: item.kettu } : {}),
           ...(item.channel ? { channel: item.channel } : {}),
+          ...(offered?.rewritten ? { rewritten: offered.rewritten } : {}),
+          ...(added ? { attached: added.attached } : {}),
         }
         this.emit(live, [{ op: 'entry.add', entry: steered }])
         this.keepOrigin(live, steered)
@@ -28285,7 +28535,9 @@ export class SessionManager {
           live.turn.entryId = steered.id
           this.recordTurnReportEntry(live, live.turn, steered.id)
           live.turn.content = resolved.shown
-          live.turn.written = resolved.written
+          live.turn.written = offered?.rewritten
+            ? asWritten(resolved.written, offered.rewritten)
+            : resolved.written
           live.turn.segmentStartedAt = now
           live.turn.settledByWait = false
           live.turn.notifiedByWait = false
@@ -28496,7 +28748,9 @@ export class SessionManager {
     ) {
       return
     }
-    if (this.evaluatePreSendSwitchForLive(live) !== null) {
+    // The answer sends what waits, once it is there.
+    if (this.pluginRouting.waiting(live.id)) return
+    if (this.evaluatePreSendSwitchForLive(live) !== null || this.routesNext(live)) {
       void this.runPreSendSwitchAndDrainQueue(live, chosen)
       return
     }
@@ -28525,6 +28779,13 @@ export class SessionManager {
       this.persist(live)
       return
     }
+    if (this.outsideTurns.waitsForHelpers(live, next)) {
+      if (dropped.length > 0) {
+        this.update(live, { queue: [next, ...rest] })
+        this.persist(live)
+      }
+      return
+    }
     if (
       !isCompactCommand(next.content) &&
       isContextWindowFull(live.thread.session.usage) &&
@@ -28546,7 +28807,10 @@ export class SessionManager {
     const meta = live.kettuQueued.get(next.id)
     live.kettuQueued.delete(next.id)
     meta?.onDelivered?.()
-    if (this.startCallAtItsLevel(live, next)) return
+    if (this.refuseUnheld(live, next)) {
+      this.drainQueue(live)
+      return
+    }
     this.sendPrompt(
       live,
       next.content,
@@ -28592,6 +28856,7 @@ export class SessionManager {
       recoverGoneWorktree,
       retryNoticeId,
     )
+    this.pluginRouting.turnStarted(live.id)
     this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
       kinds: ['report', 'failed'],
       excludeTurnId: turn.turnId,
@@ -28739,6 +29004,7 @@ export class SessionManager {
       ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
     })
     if (byAgent) this.armModelWait(live, turn)
+    this.outsideTurns.opened(live, turn)
     this.persist(live)
     if (clearedInterrupted) this.writeIndexNow()
     this.syncRunningSnapshot()
@@ -29281,6 +29547,9 @@ export class SessionManager {
         delete record.startedBy
         delete record.remoteStartedBy
         delete record.turnOrigin
+        delete record.turnLevel
+        delete record.turnRole
+        delete record.botTurnRestore
         delete record.queue
         delete record.rewound
         delete record.noForkRewind
@@ -29438,6 +29707,9 @@ export class SessionManager {
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
     delete forkRecord.turnOrigin
+    delete forkRecord.turnLevel
+    delete forkRecord.turnRole
+    delete forkRecord.botTurnRestore
     delete forkRecord.routine
     delete forkRecord.task
     delete forkRecord.stepAllowedPaths
@@ -29600,6 +29872,9 @@ export class SessionManager {
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
+      'turnLevel',
+      'turnRole',
+      'botTurnRestore',
       'continued',
       'queue',
       'rewound',
@@ -29736,6 +30011,9 @@ export class SessionManager {
         'startedBy',
         'remoteStartedBy',
         'turnOrigin',
+        'turnLevel',
+        'turnRole',
+        'botTurnRestore',
         'continued',
         'queue',
         'rewound',
@@ -30234,6 +30512,9 @@ export class SessionManager {
     } else if (cancelledEarly) {
       return
     }
+    const forPlugins = this.offeredEntry(live, turn)
+    const offered = forPlugins ? await this.offerToPlugins(live, turn, forPlugins) : null
+    if (offered === false || (forPlugins && cancelledBeforePrompt())) return
     let attempt = 0
     let prePromptEvicted = false
     let agyPoisonRetries = 0
@@ -30369,13 +30650,24 @@ export class SessionManager {
         return
       }
       if (cancelledBeforePrompt()) return
+      if (live.outsideTurn || live.record.botTurnRestore) {
+        const unheld = await this.outsideTurns.apply(live)
+        if (cancelledBeforePrompt()) return
+        if (unheld) {
+          this.failTurn(live, turn, unheld)
+          return
+        }
+        connection = live.connection ?? connection
+      }
       try {
         const resolved = await this.resolveAttachments(live, turn.content)
         if (cancelledBeforePrompt()) return
         if (!promptPrepared) {
           promptPrepared = true
           // A message given back goes to a composer, which sends an image with its bytes.
-          turn.written = resolved.written
+          turn.written = offered?.rewritten
+            ? asWritten(resolved.written, offered.rewritten)
+            : resolved.written
           if (resolved.ids.length > 0) {
             const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
             if (entry?.kind === 'user') {
@@ -30442,13 +30734,22 @@ export class SessionManager {
         }
         if (!pluginAttachmentsLoaded) {
           pluginAttachmentsLoaded = true
-          cachedPluginAttachments = await this.pluginAttachments(live, turn, resolved.wire)
+          const added =
+            opening?.kind === 'user'
+              ? await this.pluginMessages.attachments(live, opening, resolved.wire, offered)
+              : null
+          if (added && opening && !turn.ended) {
+            cachedPluginAttachments = added.blocks
+            this.emit(live, [
+              { op: 'entry.update', id: opening.id, changes: { attached: added.attached } },
+            ])
+          }
         }
         if (cancelledBeforePrompt()) return
         if (cachedPluginAttachments.length > 0) wire = [...wire, ...cachedPluginAttachments]
         // Someone else's message the owner replied to in a chat channel goes as data after theirs.
         if (opening?.kind === 'user') {
-          wire = this.appendQuotedChannelBlock(wire, opening.channel)
+          wire = this.withChannelBlocks(wire, opening.channel)
         }
         if (cancelledBeforePrompt()) return
         if (turn.ready) {
@@ -30807,75 +31108,73 @@ export class SessionManager {
     }
   }
 
+  /** The turn's message, when plugins that may change it are shown it first. */
+  private offeredEntry(live: Live, turn: Turn): SentMessage | null {
+    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+    return entry?.kind === 'user' &&
+      turn.interSession === false &&
+      turn.autoCompact === undefined &&
+      !turn.byAgent &&
+      this.pluginMessages.offers(live, entry)
+      ? entry
+      : null
+  }
+
   /**
-   * What plugins attach to the message of a turn, as blocks after what the user wrote, which is
-   * left as it is; the message shows what each plugin attached. Only a message the user wrote is
-   * offered, and not one that is a command of the agent's own.
+   * Shows the turn's message to the plugins that may change it, before anything of it goes. The
+   * thread and the agent get the text they made of it, and a turn that fails gives the user back
+   * what they wrote. False once a plugin held the message, which ended the turn.
    */
-  private async pluginAttachments(
+  private async offerToPlugins(
     live: Live,
     turn: Turn,
-    wire: readonly PromptBlock[],
-  ): Promise<PromptBlock[]> {
-    const plugins = this.deps.plugins
-    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
-    if (
-      !plugins ||
-      live.record.origin !== 'user' ||
-      entry?.kind !== 'user' ||
-      entry.approval ||
-      entry.kettu ||
-      entry.from
-    ) {
-      return []
+    entry: SentMessage,
+  ): Promise<Offered | null | false> {
+    const offered = await this.pluginMessages.offer(live, entry)
+    if (!offered || turn.ended || live.turn !== turn) return null
+    if ('held' in offered) {
+      this.holdTurn(live, turn, offered.held)
+      return false
     }
-    const mentioned = entry.content.flatMap((item) =>
-      item.type === 'ref' && item.ref.kind === 'plugin' ? [item.ref] : [],
-    )
-    // Agent control commands are not offered to the hooks, while skill and task-bearing slash
-    // invocations still are; anything the user explicitly mentioned always goes.
-    const hooked =
-      plugins.wants('session.beforeSend') && !opensWithCommand(wire, live.thread.session.commands)
-    if (!hooked && mentioned.length === 0) return []
-    const text = wire.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n\n')
-    const summary = this.summary(live.id)
-    const [chosen, hooks] = await Promise.all([
-      mentioned.length > 0 ? plugins.mentions(summary, mentioned) : [],
-      hooked ? plugins.attachments(summary, text) : [],
-    ])
-    const given = [...chosen, ...hooks]
-    if (given.length === 0 || turn.ended) return []
-    // What the message already holds counts toward the prompt's limit; what does not fit is left out.
-    let bytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
-    const blocks: PromptBlock[] = []
-    const kept: PluginAttachment[] = []
-    for (const item of given) {
-      const block: PromptBlock = { type: 'text', text: attachmentText(item) }
-      bytes += blockBytes(block)
-      if (bytes > PROMPT_BYTES) break
-      blocks.push(block)
-      kept.push(item)
+    if (offered.rewritten) {
+      const changes = { content: offered.content, rewritten: offered.rewritten }
+      turn.content = offered.content
+      this.emit(live, [{ op: 'entry.update', id: entry.id, changes }])
+      this.keepOrigin(live, { ...entry, ...changes })
     }
-    if (kept.length === 0) return []
-    const byPlugin = new Map<string, PluginAttached>()
-    for (const item of kept) {
-      const group = byPlugin.get(item.pluginId) ?? {
-        pluginId: item.pluginId,
-        plugin: item.plugin,
-        items: [],
-      }
-      group.items.push({
-        ...(item.title === undefined ? {} : { title: item.title }),
-        text: item.text,
-        ...(item.failed === undefined ? {} : { failed: item.failed }),
-        ...(item.detail === undefined ? {} : { detail: item.detail }),
-      })
-      byPlugin.set(item.pluginId, group)
+    return offered
+  }
+
+  /** Ends a turn a plugin held before its message went: the message leaves the thread for the composer. */
+  private holdTurn(live: Live, turn: Turn, held: HeldMessage['held']): void {
+    const { entryId } = turn
+    this.giveBack(live, turn)
+    this.endTurn(live, turn, 'cancelled', null)
+    if (live.turn === null && entryId !== null && entryId in live.thread.byId) {
+      const cutPos = live.positions.get(entryId)
+      this.emit(live, [{ op: 'thread.truncate', id: entryId }])
+      if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
+      delete live.record.lastTurn
     }
+    this.noteHeld(live, held)
+  }
+
+  private noteHeld(live: Live, held: HeldMessage['held']): void {
     this.emit(live, [
-      { op: 'entry.update', id: entry.id, changes: { attached: [...byPlugin.values()] } },
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: 'warning',
+          title: t('notice.pluginHeld', { plugin: held.plugin }),
+          description: held.reason,
+          after: agentEntryBefore(live.thread),
+        },
+      },
     ])
-    return blocks
+    this.persist(live)
+    this.touch(live.id)
   }
 
   /**
@@ -32006,9 +32305,13 @@ export class SessionManager {
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
       const durationMs = Math.max(0, this.now() - turn.startedAt)
+      const spent = turnUsageOf(live, turn, usage, this.deps.agents)
       queueMicrotask(() => {
         // A turn that ended in an error has no stop reason.
-        this.tellPlugins(live, 'session.turnEnded', { outcome: stopReason ?? 'error', durationMs })
+        const payload = { outcome: stopReason ?? 'error', durationMs }
+        this.tellPlugins(live, 'session.turnEnded', payload, undefined, {
+          'usage.read': { usage: spent },
+        })
       })
     }
     for (const ended of turn.ends.splice(0)) ended()
@@ -32067,7 +32370,10 @@ export class SessionManager {
     }
     live.activity.clear()
     this.clearPermissions(live, 'cancelled', true)
-    if (first) this.endBotTurn(live)
+    if (first) {
+      this.outsideTurns.ended(live)
+      this.endBotTurn(live)
+    }
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
     const byAgent = live.archiveAfterTurn
     if (byAgent !== null) {
@@ -32336,15 +32642,24 @@ export class SessionManager {
     config: readonly ConfigOption[] | undefined,
     heldOutside: boolean,
   ): SelectedLimitBackupAccount | null {
-    if (this.stopped || this.deps.settings().autoSwitchAccountOnLimit !== true) return null
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return null
-    if (this.isArchived(record) || record.provider || heldOutside) return null
-    if (record.worktree && isWorktreeUnreadable(record.worktree)) return null
-    if (this.autoSwitchingLimit.has(record.id)) return null
-    if (typeof this.deps.agents.statuses !== 'function') return null
+    return this.standInAccounts(record, config, heldOutside)[0] ?? null
+  }
+
+  /** The accounts that may take a session over now, the best first. */
+  private standInAccounts(
+    record: SessionRecord,
+    config: readonly ConfigOption[] | undefined,
+    heldOutside: boolean,
+  ): SelectedLimitBackupAccount[] {
+    if (this.stopped || this.deps.settings().autoSwitchAccountOnLimit !== true) return []
+    if (record.origin === 'subagent' || record.origin === 'bot_work') return []
+    if (this.isArchived(record) || record.provider || heldOutside) return []
+    if (record.worktree && isWorktreeUnreadable(record.worktree)) return []
+    if (this.autoSwitchingLimit.has(record.id)) return []
+    if (typeof this.deps.agents.statuses !== 'function') return []
 
     const tried = this.limitRelayChain.get(record.id)
-    if (tried && tried.size >= MAX_LIMIT_AUTO_SWITCHES) return null
+    if (tried && tried.size >= MAX_LIMIT_AUTO_SWITCHES) return []
     const excludeAgentIds = new Set<AgentId>(tried ?? [])
     excludeAgentIds.add(record.agentId)
 
@@ -32354,7 +32669,7 @@ export class SessionManager {
           taskHooks.allowsAutoFallback!(record.id, agentId, model)
       : null
     const candidates = this.backupAccountCandidates(checkTaskPool)
-    const selected = selectLimitBackupAccount({
+    const accounts = limitBackupAccounts({
       currentAgentId: record.agentId,
       sourceConfig: config,
       summaryModel: record.model,
@@ -32362,30 +32677,22 @@ export class SessionManager {
       now: this.now(),
       excludeAgentIds,
     })
-    if (selected && checkTaskPool && !checkTaskPool(selected.agentId, selected.modelValue)) {
-      return null
-    }
-    return selected
+    return checkTaskPool
+      ? accounts.filter((one) => checkTaskPool(one.agentId, one.modelValue))
+      : accounts
   }
 
   /**
-   * Evaluates pre-send backup switching for `sessions.create` when a prompt is about to run on an
-   * official account that is already exhausted, disabled, or credential-revoked.
+   * The accounts that may stand in for the one `sessions.create` is about to run a prompt on, the
+   * best first, with what it would run there; null when none may.
    */
-  private resolveCreatePreSendSwitch(params: {
+  private createStandIns(params: {
     agentId: AgentId
     options?: Record<string, string | boolean>
     provider?: SessionProviderView | null
     prompt?: UserContent[]
     bot?: BotSessionRef
-  }): {
-    fromAgentId: AgentId
-    fromName: string
-    backup: SelectedLimitBackupAccount
-    decision: PreSendAccountSwitchDecision
-    limit: LastTurnLimit | null
-    mergedOptions: Record<string, string | boolean>
-  } | null {
+  }): { model: ConfigOption | undefined; accounts: () => SelectedLimitBackupAccount[] } | null {
     if (this.stopped || this.deps.settings().autoSwitchAccountOnLimit !== true) return null
     if (!params.prompt || params.prompt.length === 0) return null
     if (params.bot !== undefined) return null
@@ -32413,39 +32720,66 @@ export class SessionManager {
       typeof mergedStart.model === 'string' && mergedStart.model.trim() !== ''
         ? mergedStart.model.trim()
         : null
-    const model = this.modelOptionOf(sourceConfig, explicitModel)
+    return {
+      model: this.modelOptionOf(sourceConfig, explicitModel),
+      accounts: () =>
+        limitBackupAccounts({
+          currentAgentId: params.agentId,
+          sourceConfig,
+          summaryModel: explicitModel,
+          candidates: this.backupAccountCandidates(),
+          now: this.now(),
+          excludeAgentIds: new Set<AgentId>([params.agentId]),
+        }),
+    }
+  }
+
+  /**
+   * Evaluates pre-send backup switching for `sessions.create` when a prompt is about to run on an
+   * official account that is already exhausted, disabled, or credential-revoked.
+   */
+  private resolveCreatePreSendSwitch(
+    params: Pick<
+      Parameters<SessionManager['create']>[0],
+      'agentId' | 'options' | 'provider' | 'prompt' | 'bot'
+    >,
+  ): CreateSwitch | null {
+    const found = this.createStandIns(params)
+    if (!found) return null
     const currentStatus = this.deps.agents.status(params.agentId)
     const decision = evaluatePreSendAccountSwitch({
       registered: true,
       disabled: this.deps.agents.isDisabled?.(params.agentId) === true,
       status: currentStatus,
-      model,
+      model: found.model,
       now: this.now(),
     })
-    if (!decision) return null
-
-    const backup = selectLimitBackupAccount({
-      currentAgentId: params.agentId,
-      sourceConfig,
-      summaryModel: explicitModel,
-      candidates: this.backupAccountCandidates(),
-      now: this.now(),
-      excludeAgentIds: new Set<AgentId>([params.agentId]),
-    })
+    const backup = decision && found.accounts()[0]
     if (!backup) return null
-
-    const mergedOptions: Record<string, string | boolean> = {
-      ...(params.options ?? {}),
-      ...backup.options,
-    }
     return {
       fromAgentId: params.agentId,
       fromName: this.deps.agents.name(params.agentId),
       backup,
-      decision,
-      limit: decision.limit ? lastTurnLimit(currentStatus, decision.limit) : null,
-      mergedOptions,
+      why: {
+        reason: decision.reason,
+        limit: decision.limit ? lastTurnLimit(currentStatus, decision.limit) : null,
+        preSend: true,
+      },
     }
+  }
+
+  /** The account a plugin chose for a session of the user's own that is about to start. */
+  private async routeCreate(
+    params: Parameters<SessionManager['create']>[0],
+  ): Promise<CreateSwitch | null> {
+    const found = this.createStandIns(params)
+    if (!found) return null
+    const { agentId } = params
+    const model = typeof found.model?.value === 'string' ? found.model.value : null
+    const routed = await this.pluginRouting.choose(null, { agentId, model }, found.accounts())
+    if (!routed || !this.deps.agents.has(routed.backup.agentId)) return null
+    const fromName = this.deps.agents.name(agentId)
+    return { fromAgentId: agentId, fromName, backup: routed.backup, why: routed.route }
   }
 
   /**
@@ -32455,7 +32789,7 @@ export class SessionManager {
   private assertRegisteredOrPreSendRescuable(sessionId: string): void {
     const record = this.recordOf(sessionId)
     if (!this.deps.agents.has(record.agentId)) {
-      throw new HostError('agent_unavailable', t('agent.removed'))
+      throw agentGone(record.agentId)
     }
     if (
       typeof this.deps.agents.isDisabled !== 'function' ||
@@ -32550,43 +32884,25 @@ export class SessionManager {
     switched: true
     fromAgentId: AgentId
     toAgentId: AgentId
-    reason: PreSendAccountSwitchReason
   } | null> {
     const sessionId = live.id
-    if (
-      this.stopped ||
-      this.deps.settings().autoSwitchAccountOnLimit !== true ||
-      this.autoSwitchingLimit.has(sessionId) ||
-      !this.isLiveCurrent(sessionId, live) ||
-      live.closing ||
-      live.removing ||
-      live.turn ||
-      live.opening ||
-      this.hasActiveTransition(live) ||
-      this.isTeardownPending(sessionId) ||
-      this.blockingWaitingCount(live) > 0
-    ) {
-      return null
-    }
-    const status = live.thread.session.status
-    if (!canSend(status) && status !== 'auth_required' && status !== 'failed') {
-      return null
-    }
+    if (!this.mayPreSendSwitch(live)) return null
     const evaluated = this.evaluatePreSendSwitchForLive(live)
-    if (!evaluated) return null
+    const routed = this.pluginRouting.due(sessionId) ? await this.routeLive(live) : null
+    const backup = routed?.backup ?? evaluated?.backup
+    if (!backup || (routed && !this.mayPreSendSwitch(live))) return null
 
-    const { decision, backup } = evaluated
     const fromAgentId = live.record.agentId
     const fromName = this.deps.agents.name(fromAgentId)
-    const limit = decision.limit
-      ? lastTurnLimit(this.deps.agents.status(fromAgentId), decision.limit)
-      : null
 
     this.autoSwitchingLimit.add(sessionId)
-    const chain = this.limitRelayChain.get(sessionId) ?? new Set<AgentId>()
-    chain.add(fromAgentId)
-    chain.add(backup.agentId)
-    this.limitRelayChain.set(sessionId, chain)
+    // A plugin's choice is no relay from a used-up account, so it leaves that chain as it is.
+    if (!routed) {
+      const chain = this.limitRelayChain.get(sessionId) ?? new Set<AgentId>()
+      chain.add(fromAgentId)
+      chain.add(backup.agentId)
+      this.limitRelayChain.set(sessionId, chain)
+    }
     const activeHandoff = this.beginHandoff(live)
     let handedOver = false
     try {
@@ -32608,11 +32924,15 @@ export class SessionManager {
           throw new HostError('busy', 'pre-send auto-switch interrupted during rewind')
         }
       }
-      this.emitAccountAutoSwitchNotice(live, fromName, backup, {
-        reason: decision.reason,
-        limit,
-        preSend: true,
-      })
+      if (routed) this.emitRouteNotice(live, backup, routed.route)
+      else if (evaluated) {
+        const { reason, limit } = evaluated.decision
+        this.emitAccountAutoSwitchNotice(live, fromName, backup, {
+          reason,
+          limit: limit ? lastTurnLimit(this.deps.agents.status(fromAgentId), limit) : null,
+          preSend: true,
+        })
+      }
       await this.handOver(live, backup.agentId, backup.options, false, null, activeHandoff)
       if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
         throw new HostError('busy', 'pre-send auto-switch interrupted during handoff')
@@ -32622,12 +32942,12 @@ export class SessionManager {
       delete live.record.cancelledLimit
       this.nonLimitFailedTurns.delete(sessionId)
       handedOver = true
-      return { switched: true, fromAgentId, toAgentId: backup.agentId, reason: decision.reason }
+      return { switched: true, fromAgentId, toAgentId: backup.agentId }
     } catch (error) {
       const detail = sanitizeModelRetryError((error as Error)?.message ?? String(error))
       this.deps.diagnostics.log(
         'warn',
-        `Pre-send auto-switch for session ${sessionId} (${fromAgentId} -> ${backup.agentId}, ${decision.reason}) failed: ${detail || 'unknown error'}`,
+        `Pre-send auto-switch for session ${sessionId} (${fromAgentId} -> ${backup.agentId}, ${routed ? routed.route.pluginId : evaluated?.decision.reason}) failed: ${detail || 'unknown error'}`,
       )
       if (!handedOver && this.isLiveCurrent(sessionId, live) && !live.turn && !live.closing) {
         this.emit(live, [
@@ -32669,11 +32989,71 @@ export class SessionManager {
     }
   }
 
+  /** Whether a session may change accounts before its next message: idle, with nothing under way. */
+  private mayPreSendSwitch(live: Live): boolean {
+    const { status } = live.thread.session
+    return (
+      !this.stopped &&
+      this.deps.settings().autoSwitchAccountOnLimit === true &&
+      !this.autoSwitchingLimit.has(live.id) &&
+      this.isLiveCurrent(live.id, live) &&
+      !live.closing &&
+      !live.removing &&
+      !live.turn &&
+      !live.opening &&
+      !this.hasActiveTransition(live) &&
+      !this.isTeardownPending(live.id) &&
+      this.blockingWaitingCount(live) === 0 &&
+      (canSend(status) || status === 'auth_required' || status === 'failed')
+    )
+  }
+
+  /** Whether a plugin is to be asked about the message that is next in the queue. */
+  private routesNext(live: Live): boolean {
+    return (
+      live.record.origin === 'user' &&
+      this.pluginRouting.due(live.id) &&
+      this.mayPreSendSwitch(live)
+    )
+  }
+
+  /** The account a plugin chose for the session's next turn, among the ones that may stand in. */
+  private async routeLive(live: Live): Promise<RoutedAccount | null> {
+    const { record } = live
+    const { config, heldOutside } = live.thread.session
+    if (record.origin !== 'user' || !this.deps.agents.has(record.agentId)) return null
+    const known = config.length > 0 ? config : this.deps.options?.get(record.agentId)?.config
+    const model = this.modelOptionOf(known ?? [], record.model)
+    return this.pluginRouting.choose(
+      this.summary(live.id),
+      { agentId: record.agentId, model: typeof model?.value === 'string' ? model.value : null },
+      this.standInAccounts(record, known, heldOutside === true),
+    )
+  }
+
+  /** Says in the thread which plugin sent the turn to another account, and why. */
+  private emitRouteNotice(live: Live, to: SelectedLimitBackupAccount, route: PluginRoute): void {
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: 'info',
+          title: t('notice.pluginRouted', { plugin: route.plugin, to: to.name }),
+          description: route.reason,
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+  }
+
   /** Performs pre-send backup switching for a queued prompt before draining the session queue. */
   private async runPreSendSwitchAndDrainQueue(live: Live, chosen: boolean): Promise<void> {
     try {
+      const routing = this.routesNext(live)
       const switched = await this.tryPreSendAutoSwitch(live)
-      if (switched && this.isLiveCurrent(live.id, live)) {
+      if ((switched || routing) && this.isLiveCurrent(live.id, live)) {
         this.drainQueue(live, chosen)
       }
     } catch {
@@ -34775,13 +35155,18 @@ export class SessionManager {
     if (turn.entryId === null) return
     const sent = live.thread.byId[turn.entryId]
     if (sent?.kind === 'user' && (sent.kettu || sent.approval || sent.from)) return
-    const held = new Set(this.deps.attachments?.held(attachmentIds(turn.written)) ?? [])
-    const content = turn.written.filter(
+    this.returnToComposer(live, turn.written, turn.portId)
+  }
+
+  /** Hands what the user wrote back to the session's composer, in the window it came from. */
+  private returnToComposer(live: Live, written: readonly UserContent[], from: string | null): void {
+    const held = new Set(this.deps.attachments?.held(attachmentIds(written)) ?? [])
+    const content = written.filter(
       (item) =>
         item.type !== 'ref' || item.ref.kind !== 'attachment' || held.has(item.ref.attachment.id),
     )
     // The sender takes it back while it is there; once it has gone, whoever asks next.
-    const sender = turn.portId !== null && this.deps.portOpen(turn.portId) ? turn.portId : null
+    const sender = from !== null && this.deps.portOpen(from) ? from : null
     this.returned.push({
       sessionId: live.id,
       content,
@@ -35087,7 +35472,9 @@ export class SessionManager {
           throw this.rewindAbortedError(sessionId, live)
         }
       }
-      const content = await this.composerCopy(live, entry.content)
+      // One plugins changed is edited as the user wrote it.
+      const typed = entry.rewritten ? asWritten(entry.content, entry.rewritten) : entry.content
+      const content = await this.composerCopy(live, typed)
       if (!this.isLiveCurrent(sessionId, live) || this.isArchived(live.record)) {
         const copiedIds = attachmentIds(content)
         if (copiedIds.length > 0) void this.deps.attachments?.release(copiedIds)
@@ -37158,109 +37545,12 @@ export class SessionManager {
     if (live.turn && !live.turn.ended) this.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.
     if (live.closing || live.turn?.cancelRequested) return Promise.resolve('cancelled')
-    return this.pluginCheck(live, request, signal) ?? this.askPermission(live, request, signal)
-  }
-
-  /**
-   * 仅执行插件的 `session.permissionRequested` 预检钩子（PLUG-7）：
-   * - 未安装监听插件、非用户会话或非工具授权请求时直接返回 null；
-   * - 若插件拒绝，确保工具条目可见并追加 `plugin_denial` 条目后返回拒绝答复；
-   * - 若插件未拒绝，返回 null 交由调用方继续处理（自动放行或展示审批卡）。
-   */
-  private checkPermissionPlugin(
-    live: Live,
-    request: PermissionRequest,
-    signal: AbortSignal,
-  ): Promise<PermissionAnswer | null> {
-    const plugins = this.deps.plugins
-    const deny = request.options.find((option) => option.kind === 'reject_once')
-    if (
-      !plugins?.wants('session.permissionRequested') ||
-      live.record.origin !== 'user' ||
-      request.questions ||
-      request.plan !== undefined ||
-      request.elicitation ||
-      !deny
-    ) {
-      return Promise.resolve(null)
+    if (request.pluginChecked || !this.pluginRequests.listening(live)) {
+      return this.askPermission(live, request, signal)
     }
-    const existing = live.thread.byId[request.toolEntryId]
-    const added = request.output.patches.find(
-      (patch): patch is Extract<typeof patch, { op: 'entry.add' }> =>
-        patch.op === 'entry.add' && patch.entry.id === request.toolEntryId,
-    )?.entry
-    const updated = request.output.patches.find(
-      (patch): patch is Extract<typeof patch, { op: 'entry.update' }> =>
-        patch.op === 'entry.update' && patch.id === request.toolEntryId,
-    )?.changes
-    const base = existing ?? added
-    const tool =
-      base?.kind === 'tool'
-        ? updated
-          ? ({ ...base, ...(updated as Partial<ToolEntry>) } as ToolEntry)
-          : base
-        : undefined
-    const facts = requestFacts(tool)
-    return plugins.check(this.summary(live.id), facts).then((denial) => {
-      if (signal.aborted) throw signal.reason
-      if (live.closing || live.turn?.cancelRequested) return 'cancelled'
-      if (!denial) return null
-      if (!live.thread.byId[request.toolEntryId]) this.applyOutput(live, request.output)
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: request.toolEntryId,
-          changes: {
-            permission: null,
-            permissionResult: { optionId: deny.id, kind: 'reject_once' },
-          },
-        },
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'plugin_denial',
-            id: this.nextId(live),
-            pluginId: denial.pluginId,
-            plugin: denial.plugin,
-            request: facts.command ?? facts.tool,
-            reason: denial.reason,
-            after: agentEntryBefore(live.thread),
-          },
-        },
-      ])
-      this.touch(live.id)
-      // The agent hears who denied it and why, where its option takes a note.
-      return denialAnswer(deny, denial)
-    })
-  }
-
-  /**
-   * Lets the plugins that hold `requests.check` look at a request to use a tool before anything
-   * else answers or shows it; one of them may deny it and none can allow it. Null when no plugin
-   * would look, so the request goes on at once. A question, a plan or a request of an MCP server
-   * asks for no authorization, so it is not checked.
-   */
-  private pluginCheck(
-    live: Live,
-    request: PermissionRequest,
-    signal: AbortSignal,
-  ): Promise<PermissionAnswer> | null {
-    const plugins = this.deps.plugins
-    const deny = request.options.find((option) => option.kind === 'reject_once')
-    if (
-      request.pluginChecked ||
-      !plugins?.wants('session.permissionRequested') ||
-      live.record.origin !== 'user' ||
-      request.questions ||
-      request.plan !== undefined ||
-      request.elicitation ||
-      !deny
-    ) {
-      return null
-    }
-    return this.checkPermissionPlugin(live, request, signal).then(
-      (denied) => denied ?? this.askPermission(live, request, signal),
-    )
+    return this.pluginRequests
+      .check(live, request, signal)
+      .then((denied) => denied ?? this.askPermission(live, request, signal))
   }
 
   /**
@@ -37405,6 +37695,7 @@ export class SessionManager {
       !request.elicitation &&
       !request.questions &&
       !request.nonBlocking &&
+      !request.askedByPlugin &&
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
     // Full access auto-approves every plain tool permission request across all harnesses without
     // blocking on risk/destructive heuristics (questions, plans, and MCP elicitations still wait).
@@ -37571,8 +37862,11 @@ export class SessionManager {
     // Workflow step sessions (and policy-governed unranked sub/remote sessions) apply their
     // unified permission level before prompting the user.
     const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
+    const held = this.outsideTurns.isHeld(live)
     const hasPolicyGate =
       !blockedByStepPaths &&
+      !held &&
+      !request.askedByPlugin &&
       live.routineScope === null &&
       !this.autoFixSessions.has(live.id) &&
       (live.record.origin === 'task' ||
@@ -37675,6 +37969,7 @@ export class SessionManager {
         ))
     if (
       !blockedByStepPaths &&
+      !held &&
       live.sessionAlwaysAllow &&
       !request.mustAsk &&
       live.routineScope === null &&
@@ -37738,6 +38033,9 @@ export class SessionManager {
       this.touch(live.id)
       return Promise.resolve(deny ? { optionId: deny.id } : 'cancelled')
     }
+    // Nothing answered it so far, so it is the user's, unless a plugin they let approve did.
+    const approvedByPlugin = this.pluginRequests.approval(live, request)
+    if (approvedByPlugin) return Promise.resolve(approvedByPlugin)
     const requestId = `${this.requestPrefix}${++this.requestCounter}`
     const { elicitation } = request
     const plan = request.plan === undefined ? null : planRevision(live.thread, request.toolEntryId)
@@ -38352,7 +38650,8 @@ export class SessionManager {
     if (sessionAllow?.action.kind === 'mode') {
       const { optionId: modeOptionId, value: targetMode } = sessionAllow.action
       const fallbackAllowOnceId = sessionAllow.allowOnceId
-      return this.setConfigOptionInternal(live.id, modeOptionId, targetMode, { remember: false })
+      const opts = { remember: false, byOwner: true } as const
+      return this.setConfigOptionInternal(live.id, modeOptionId, targetMode, opts)
         .then(() => {
           if (isFullAccessMode(targetMode)) live.startedMode = null
         })
@@ -38737,7 +39036,10 @@ export class SessionManager {
         this.noteOwnerWidened(live)
       }
     }
-    await this.setConfigOptionInternal(sessionId, optionId, value, { remember: true })
+    await this.setConfigOptionInternal(sessionId, optionId, value, {
+      remember: true,
+      byOwner: true,
+    })
     this.noteModeChosen(sessionId, optionId)
   }
 
@@ -38756,7 +39058,15 @@ export class SessionManager {
     sessionId: string,
     optionId: string,
     value: string | boolean,
-    opts: { remember: boolean; fromBotLevel?: boolean; fromPendingSwitch?: boolean },
+    opts: {
+      remember: boolean
+      fromBotLevel?: boolean
+      fromPendingSwitch?: boolean
+      /** A turn is open but its prompt has not gone out, so the agent itself is idle. */
+      beforePrompt?: true
+      /** The owner picked it, for what they write themselves. */
+      byOwner?: true
+    },
   ): Promise<void> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
@@ -38865,6 +39175,7 @@ export class SessionManager {
       }
       if (
         option.idleOnly &&
+        !opts.beforePrompt &&
         (live.turn || (status !== 'ready' && status !== 'closed' && !canRecoverModel))
       ) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
@@ -38880,6 +39191,19 @@ export class SessionManager {
         if (!botModeAllowedByCeiling(live.record.agentId, value, ceiling)) {
           throw new HostError('forbidden', t('bot.channel.levelAboveCeiling'))
         }
+      }
+      if (
+        opts.byOwner &&
+        typeof value === 'string' &&
+        this.outsideTurns.chooseOwn(live, optionId, value)
+      ) {
+        live.routineMode = null
+        if (live.record.botWorkPermission) delete live.record.botWorkPermission
+        live.record.botModeChosen = true
+        if (live.saved) this.save(live)
+        this.touch(live.id)
+        if (opts.remember) this.rememberOption(live, option, value, live.thread.session.config)
+        return
       }
       if (
         harnessOf(live.record.agentId) === 'antigravity' &&
@@ -39279,6 +39603,10 @@ export class SessionManager {
         ) {
           live.routineScope = null
           live.routineMode = null
+          if (live.outsideTurn) {
+            live.outsideTurn.before = live.outsideTurn.applied = null
+            delete live.record.botTurnRestore
+          }
           if (live.record.botWorkPermission) delete live.record.botWorkPermission
           if (!live.record.botModeChosen) {
             live.record.botModeChosen = true
@@ -39287,7 +39615,13 @@ export class SessionManager {
         }
         // 当模式成功切到完全访问（或已挂起切到完全访问）时，立即放行本会话及其原生子代理中
         // 正阻塞等待确认的普通非 destructive 工具权限请求，跳过 destructive 高危卡片留待用户手动确认。
-        if (option.category === 'mode' && typeof value === 'string' && isFullAccessMode(value)) {
+        // One set for a turn of someone else's leaves what earlier work asked to its own answer.
+        if (
+          option.category === 'mode' &&
+          typeof value === 'string' &&
+          isFullAccessMode(value) &&
+          !opts.beforePrompt
+        ) {
           const updated = live.thread.session.config.find((o) => o.id === optionId)
           const activeOrPendingFull =
             (typeof updated?.value === 'string' && isFullAccessMode(updated.value)) ||
@@ -39937,6 +40271,7 @@ export class SessionManager {
   rename(sessionId: string, title: string | null): void {
     const record = this.recordOf(sessionId)
     const hadCustomTitle = record.customTitle !== undefined
+    this.pluginSessions.keep(sessionId, this.lastSummaries.has(sessionId))
     const previousTaskTitle = record.origin === 'task' ? record.title : null
     this.titles.bumpTitleMutation(sessionId)
     const value = title?.trim().replace(/\s+/g, ' ') || null
@@ -40118,6 +40453,7 @@ export class SessionManager {
       else delete record.leftSubSessions
       delete record.pinnedAt
       delete record.pinScope
+      this.pluginSessions.keep(record.id, this.lastSummaries.has(record.id))
       record.archivedAt = this.now()
       this.syncRecordWaitingDecision(record)
       this.syncSessionBusy(record.id)
@@ -40790,9 +41126,16 @@ export class SessionManager {
    * The session's permission mode on the shared 1..4 scale and whether it plans. A live mode
    * decides; the policy the session started with stands in only before there is one, or as
    * `policyHoldsBesideMode` says. Before an attach, a stored plan mode comes first and the stored
-   * mode can only narrow the policy. Null rank when none of them says.
+   * mode can only narrow the policy. Null rank when none of them says. A turn someone outside set
+   * off, its helpers included, never has more than that turn's level.
    */
   private modeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
+    const { rank, planning } = this.ownModeRankOf(sessionId)
+    const live = this.live.get(sessionId)
+    return { rank: this.outsideTurns.capRank(live && this.rootOf(live), rank), planning }
+  }
+
+  private ownModeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
     const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
     const harness = harnessOf(record.agentId)
@@ -40846,9 +41189,11 @@ export class SessionManager {
    * Antigravity/Pi/omp/Grok auto) while Strict permissions is off and no channel or external Bot
    * work drives the turn; `ask` for everything else, unknown ids and plan mode included.
    * Unranked harnesses only tell Full access from the rest. In Full access a turn that someone
-   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on.
+   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on. A plugin's
+   * call is let through: the user agreed to the permission it needed when they installed the plugin.
    */
   accessTier(sessionId: string): AccessTier {
+    if (pluginOfCaller(sessionId) !== null) return 'full'
     if (!this.live.has(sessionId) && !this.records.has(sessionId)) return 'ask'
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return 'ask'
@@ -40883,12 +41228,13 @@ export class SessionManager {
   } {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
     if (!record) {
+      const plugin = pluginOfCaller(sessionId) !== null
       return {
-        mode: 'unknown',
-        tier: 'ask',
-        unattended: true,
+        mode: plugin ? 'full_access' : 'unknown',
+        tier: this.accessTier(sessionId),
+        unattended: !plugin,
         outside: false,
-        agentName: 'Agent',
+        agentName: this.agentName(sessionId) || 'Agent',
       }
     }
     const agentName = this.deps.agents.name(record.agentId)
@@ -40914,6 +41260,7 @@ export class SessionManager {
    * persisted task permission policy when no live ranked mode is active.
    */
   surfaceAccessOf(sessionId: string): { fullAccess: boolean; planning: boolean } {
+    if (pluginOfCaller(sessionId) !== null) return { fullAccess: true, planning: false }
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return { fullAccess: false, planning: true }
     return { fullAccess: rank === FULL_ACCESS_RANK, planning: false }
@@ -41056,7 +41403,7 @@ export class SessionManager {
   /** A session's agent's display name, for the notice an archive leaves. */
   agentName(sessionId: string): string {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    return record ? this.deps.agents.name(record.agentId) : ''
+    return record ? this.deps.agents.name(record.agentId) : (this.pluginName(sessionId) ?? '')
   }
 
   /** The session's agent now, null for a session Kettu does not hold. */
@@ -41677,7 +42024,7 @@ export class SessionManager {
       externalTitle?: string
     },
   ): Promise<string> {
-    if (isExternalStarter(callerId)) {
+    if (isExternalStarter(callerId) || isPluginStarter(callerId)) {
       if (params.detach === true) {
         throw invalidParams('detach: true is not allowed for external MCP callers')
       }
@@ -41697,13 +42044,21 @@ export class SessionManager {
         resolvedTarget = resolved.projectPath
         if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
       }
-      const from: FromSession = {
-        sessionId: callerId,
-        title: params.externalTitle ?? 'External MCP',
-        report: false,
-      }
+      const plugin = pluginOfStarter(callerId)
+      const starter: ReturnType<PluginSteering['started']> =
+        plugin !== null
+          ? this.steering.started(plugin, params.agentId, params.mode ?? null)
+          : {
+              startedBy: callerId,
+              startedMode: { starter: null, wanted: params.mode ?? null },
+              from: {
+                sessionId: callerId,
+                title: params.externalTitle ?? 'External MCP',
+                report: false,
+              },
+            }
       const options = {
-        ...this.startModeOf(params.agentId),
+        ...(plugin === null ? this.startModeOf(params.agentId) : {}),
         ...this.rememberedModelOptions(params.agentId),
         ...params.options,
       }
@@ -41713,11 +42068,9 @@ export class SessionManager {
         ...(existingWorktree ? { existingWorktree } : {}),
         options,
         prompt: [{ type: 'text', text: params.prompt }],
-        startedBy: callerId,
-        startedMode: { starter: null, wanted: params.mode ?? null },
+        ...starter,
         parentHostId: this.hostId,
         targetHostId,
-        from,
         ...(params.worktree && !existingWorktree
           ? {
               worktree: {
@@ -42074,41 +42427,6 @@ export class SessionManager {
     return { entryId: entry.id }
   }
 
-  /**
-   * Starts a top-level session for a plugin in `projectPath`, or in a scratch folder of its own
-   * when that is null. As for a session an agent starts, its mode is held to Auto at most and
-   * never full access, and it is marked as started by the plugin.
-   */
-  async startFromPlugin(
-    pluginId: string,
-    params: {
-      prompt: string
-      projectPath: string | null
-      agentId: AgentId
-      mode?: string
-      title?: string
-    },
-  ): Promise<string> {
-    const summary = await this.create({
-      agentId: params.agentId,
-      projectPath: params.projectPath,
-      options: this.rememberedModelOptions(params.agentId),
-      prompt: [{ type: 'text', text: params.prompt }],
-      startedBy: pluginStarter(pluginId),
-      startedMode: { starter: null, wanted: params.mode ?? null },
-      ...(params.title === undefined ? {} : { title: params.title }),
-    })
-    return summary.id
-  }
-
-  /** Prompts a session the plugin started, as an agent's message to one it started goes. */
-  async sendFromPlugin(pluginId: string, sessionId: string, text: string): Promise<ToolDelivery> {
-    if (this.recordOf(sessionId).startedBy !== pluginStarter(pluginId)) {
-      throw new HostError('restricted', 'The plugin can message only the sessions it started')
-    }
-    return this.sendFromTool(sessionId, text, undefined, false)
-  }
-
   /** Returns a shallow copy of pending inter-session messages/reports for diagnostics and tests. */
   pendingInterSessionOf(sessionId: string): readonly QueuedPrompt[] {
     const live = this.live.get(sessionId)
@@ -42258,7 +42576,7 @@ export class SessionManager {
     if (!first.from?.ended) return [first]
     const batch: QueuedPrompt[] = []
     for (const item of pending) {
-      if (!item.from?.ended) break
+      if (!item.from?.ended || !mayShareTurn(live.record, first, item)) break
       batch.push(item)
     }
     return batch
@@ -42342,7 +42660,7 @@ export class SessionManager {
       return false
     }
     const batch = this.takeInterSessionBatch(live)
-    if (batch.length === 0) return false
+    if (batch.length === 0 || this.outsideTurns.waitsForHelpers(live, batch[0]!)) return false
     if (isContextWindowFull(live.thread.session.usage) && this.canAutoCompact(live)) {
       this.startAutoCompact(live, { chosenInterSession: true })
       return true
@@ -42353,15 +42671,14 @@ export class SessionManager {
     // carrying `from.bot` for attribution must not trigger user-session mode clamping.
     const needsBotClamp =
       bot !== undefined &&
-      (this.botLevels.isCallHeldLower(live, batch[0]!.from) ||
-        !(
-          live.record.origin === 'bot_work' &&
-          live.record.bot?.botId === bot.id &&
-          this.isBotWorkReadOnly(live.id)
-        ))
-    const level = this.botLevels.callLevel(live, batch[0]!.from) ?? bot?.level
-    const plan = needsBotClamp && level ? this.botTurnPlan(live, level) : null
-    if (needsBotClamp && plan === null) {
+      this.outsideTurns.levelFor(live, batch[0]!) === null &&
+      !(
+        live.record.origin === 'bot_work' &&
+        live.record.bot?.botId === bot.id &&
+        this.isBotWorkReadOnly(live.id)
+      )
+    const plan = needsBotClamp ? this.botTurnPlan(live, bot.level) : null
+    if (needsBotClamp ? plan === null : this.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
       this.syncPendingInterSessionView(live)
@@ -42458,6 +42775,7 @@ export class SessionManager {
       this.dirtyBotContextSessions.has(live.id)
         ? await this.botMainContextFor(live.id, live.record)
         : null
+    if (!(await this.outsideTurns.join(live, batch[0]!))) return 'promptRequired'
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
@@ -42610,13 +42928,14 @@ export class SessionManager {
     const firstBot = batch[0]?.from?.bot
     const waitsForOwnBotTurn =
       firstBot !== undefined &&
-      (this.botLevels.isCallHeldLower(live, batch[0]!.from) ||
-        !(
-          live.record.origin === 'bot_work' &&
-          live.record.bot?.botId === firstBot.id &&
-          this.isBotWorkReadOnly(live.id)
-        ))
+      this.outsideTurns.levelFor(live, batch[0]!) === null &&
+      !(
+        live.record.origin === 'bot_work' &&
+        live.record.bot?.botId === firstBot.id &&
+        this.isBotWorkReadOnly(live.id)
+      )
     if (batch.length === 0 || waitsForOwnBotTurn) return
+    if (!this.outsideTurns.mayJoin(live, batch[0]!)) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'
     try {
@@ -42683,11 +43002,12 @@ export class SessionManager {
     if (live.record.worktree?.removed === 'branch') {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
-    const effectiveFrom =
+    const givenFrom =
       from ??
       (live.record.origin === 'bot_work' && live.record.bot
         ? this.botWorkFromSession(live.record.bot)
         : undefined)
+    const effectiveFrom = givenFrom && this.withOrigin(givenFrom)
     if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
     const { status } = live.thread.session
     const working = status === 'running' || status === 'awaiting_permission'
@@ -42699,14 +43019,10 @@ export class SessionManager {
       canSend(status) &&
       !busyTransition &&
       !this.waitsForWorktree(live) &&
-      live.pendingInterSession.length === 0
+      live.pendingInterSession.length === 0 &&
+      !this.outsideTurns.waitsForHelpers(live, { from: effectiveFrom })
     ) {
-      if (
-        effectiveFrom &&
-        this.startCallAtItsLevel(live, this.promptFrom(content, effectiveFrom), true)
-      ) {
-        return { delivered: 'sent' }
-      }
+      this.refuseUnheld(live, { from: effectiveFrom }, true)
       this.sendPrompt(
         live,
         content,
@@ -42735,7 +43051,7 @@ export class SessionManager {
       return { delivered: 'queued' }
     }
     // Working session: try direct steering on the independent inter-session channel first.
-    if (this.canSteerInterSession(live) && !this.botLevels.isCallHeldLower(live, effectiveFrom)) {
+    if (this.canSteerInterSession(live) && this.outsideTurns.mayJoin(live, item)) {
       this.enqueueInterSession(live, item, now)
       live.deliveringInterSession = true
       let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
@@ -42814,6 +43130,10 @@ export class SessionManager {
     label: "a session's" | "a Bot's",
     priorReason?: string,
   ): Promise<ToolDelivery> {
+    // Stopping the turn would take the question from the user, which no plugin may answer.
+    if (item.from?.plugin && this.blockingWaitingCount(live) > 0) {
+      return { delivered: 'queued', reason: "it waits for the user's answer" }
+    }
     if (!live.turn || live.turn.ended) {
       if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
@@ -43053,6 +43373,18 @@ export class SessionManager {
     }
   }
 
+  /** Shows which mode the session goes on in after its turn; null for none but the one it is in. */
+  private showNextMode(live: Live, optionId: string, mode: string | null): void {
+    const { config } = live.thread.session
+    const option = config.find((item) => item.id === optionId)
+    if (!option || (option.pending?.value ?? null) === mode) return
+    const next: ConfigOption = { ...option }
+    delete next.pending
+    if (mode !== null) next.pending = { value: mode, wait: 'turn' }
+    this.update(live, { config: config.map((item) => (item === option ? next : item)) })
+    this.touch(live.id)
+  }
+
   /**
    * Puts back the user's mode a Bot's turn lowered, unless the user changed it since: at that
    * turn's end, or before the user's next prompt when a restart cut the turn off.
@@ -43060,8 +43392,9 @@ export class SessionManager {
   private async restoreBotMode(live: Live): Promise<void> {
     const restore = live.record.botTurnRestore
     // Another Bot turn is being set up or runs: its own end puts the mode back.
-    if (!restore || live.botTurn || live.deliveringInterSession) return
+    if (!restore || live.botTurn || live.outsideTurn || live.deliveringInterSession) return
     const forget = () => {
+      this.showNextMode(live, restore.optionId, null)
       if (live.record.botTurnRestore !== restore) return
       delete live.record.botTurnRestore
       this.persist(live)
@@ -43787,6 +44120,14 @@ export class SessionManager {
     return false
   }
 
+  /** What waited for a subagent to end goes, once its new state is kept. */
+  private helperEnded(child: Live): void {
+    queueMicrotask(() => {
+      const root = this.rootOf(child)
+      if (root && root !== child) this.outsideTurns.settle(root)
+    })
+  }
+
   /**
    * Idempotently converges an interrupted/orphaned live native subagent to a settled terminal state:
    * closes any `pending`/`in_progress` tool calls and streaming entries, records a `cancelled`
@@ -43856,6 +44197,7 @@ export class SessionManager {
     })
     this.persist(child)
     this.touch(child.id)
+    this.helperEnded(child)
     this.syncRunningSnapshot()
     if (options.notifyEnded && startedAt !== null) {
       this.deps.events.subagentEnded?.(child.id)
@@ -44740,6 +45082,7 @@ export class SessionManager {
         await this.deps.projects.add(projectPath)
       }
     }
+    this.pluginSessions.keep(record.id, this.lastSummaries.has(record.id))
     delete record.archivedAt
     record.unarchivedAt = this.now()
     this.syncRecordWaitingDecision(record)
@@ -45322,6 +45665,7 @@ export class SessionManager {
         this.clearContinueTimer(item.id)
         this.continueRetries.delete(item.id)
         this.limitRelayChain.delete(item.id)
+        this.pluginRouting.turnStarted(item.id)
         this.autoSwitchingLimit.delete(item.id)
         this.nonLimitFailedTurns.delete(item.id)
       }
@@ -45461,6 +45805,7 @@ export class SessionManager {
     this.serializedRecords.delete(sessionId)
     this.dirtySerializedIds.delete(sessionId)
     this.lastSummaries.delete(sessionId)
+    this.pluginSessions.removed(sessionId)
     this.missing.delete(sessionId)
     this.watchers.delete(sessionId)
     this.seqs.delete(sessionId)
@@ -45644,6 +45989,7 @@ export class SessionManager {
       this.clearContinueTimer(record.id)
       this.continueRetries.delete(record.id)
       this.limitRelayChain.delete(record.id)
+      this.pluginRouting.turnStarted(record.id)
       this.autoSwitchingLimit.delete(record.id)
       this.nonLimitFailedTurns.delete(record.id)
     }

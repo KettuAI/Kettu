@@ -31,6 +31,8 @@ export interface ProvidersSectionState {
   retrying: ProvidersRetryState | null
   keyTarget: ModelProvider | null
   addState: ProvidersAddDialogState
+  /** The provider added last, whose row lights up for a moment. */
+  justAddedId: string | null
 }
 
 export const CLOSED_ADD_PROVIDER_STATE: ProvidersAddDialogState = {
@@ -54,6 +56,7 @@ export function createProvidersSectionState(hostId: string | null): ProvidersSec
     retrying: null,
     keyTarget: null,
     addState: CLOSED_ADD_PROVIDER_STATE,
+    justAddedId: null,
   }
 }
 
@@ -99,6 +102,7 @@ export function syncProvidersSectionState(
       retrying: null,
       keyTarget: null,
       addState: CLOSED_ADD_PROVIDER_STATE,
+      justAddedId: null,
     }
   }
   if (!active && (state.addState.open || state.keyTarget !== null || state.importing !== null)) {
@@ -108,6 +112,7 @@ export function syncProvidersSectionState(
       importing: null,
       keyTarget: null,
       addState: CLOSED_ADD_PROVIDER_STATE,
+      justAddedId: null,
     }
   }
   return state
@@ -161,6 +166,15 @@ export function setKeyDialogTarget(
   if (!isProvidersHostTargetMatch(state, target)) return state
   if (state.keyTarget === provider) return state
   return { ...state, keyTarget: provider }
+}
+
+export function setJustAddedProvider(
+  state: ProvidersSectionState,
+  target: ProvidersHostTarget,
+  providerId: string,
+): ProvidersSectionState {
+  if (!isProvidersHostTargetMatch(state, target)) return state
+  return { ...state, justAddedId: providerId }
 }
 
 export function setImportDialogTarget(

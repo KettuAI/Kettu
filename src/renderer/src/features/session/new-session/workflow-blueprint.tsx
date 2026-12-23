@@ -49,6 +49,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { Ring } from '@renderer/components/ui/ring'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   headOf,
@@ -131,42 +132,14 @@ function EffortArcIcon({ level }: { level: string }) {
         : norm.includes('xhigh') || norm.includes('max') || norm.includes('ultra')
           ? 1
           : 0.8
-  const r = 5.1
-  const fullArc = 2 * Math.PI * r * 0.72
-  const activeArc = fullArc * pct
   return (
-    <svg
-      width="12.5"
-      height="12.5"
-      viewBox="0 0 14 14"
-      aria-hidden="true"
-      className="shrink-0 text-current"
-    >
-      <circle
-        cx="7"
-        cy="7"
-        r={r}
-        fill="none"
-        stroke="currentColor"
-        strokeOpacity="0.22"
-        strokeWidth="1.6"
-        strokeDasharray={`${fullArc.toFixed(1)} 24`}
-        strokeLinecap="round"
-        transform="rotate(140 7 7)"
-      />
-      <circle
-        cx="7"
-        cy="7"
-        r={r}
-        fill="none"
-        stroke="currentColor"
-        strokeOpacity="0.88"
-        strokeWidth="1.6"
-        strokeDasharray={`${activeArc.toFixed(1)} 40`}
-        strokeLinecap="round"
-        transform="rotate(140 7 7)"
-      />
-    </svg>
+    <Ring
+      value={pct}
+      size={10.6}
+      width={1.4}
+      open={0.28}
+      className="m-[0.95px] [--ring-fill:color-mix(in_srgb,currentColor_88%,transparent)] [--ring-track:color-mix(in_srgb,currentColor_22%,transparent)]"
+    />
   )
 }
 

@@ -7,6 +7,7 @@ import path from 'node:path'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import { pluginProvider } from '@shared/plugin-additions'
 import { providerNewModels } from '@shared/provider-new-models'
 import {
   PROVIDER_ID_RE,
@@ -345,6 +346,13 @@ function keptHeaderAddresses(
 function headersReentered(current: Record<string, string>, next: Record<string, string>): boolean {
   const kept = Object.entries(next).filter(([name, value]) => isSensitiveHeader(name, value))
   return kept.length > 0 && kept.every(([name, value]) => current[name] !== value)
+}
+
+/** Why a provider that is not there any more cannot be used. */
+export function providerGoneError(providerId: string): Error {
+  return pluginProvider(providerId)
+    ? new HostError('unavailable', t('modelProviders.pluginGone'))
+    : new Error(`Provider ${providerId} not found`)
 }
 
 export function unconfirmedKeyError(name: string): HostError {
@@ -1140,7 +1148,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       id,
       name: input.name,
       icon: input.icon ?? preset?.icon ?? (isLocal ? 'local' : 'custom'),
-      kind: isLocal ? 'local' : preset ? 'preset' : 'custom',
+      kind: pluginProvider(id) ? 'plugin' : isLocal ? 'local' : preset ? 'preset' : 'custom',
       presetId: preset ? preset.id : (input.presetId ?? null),
       ...(resolvedRoute
         ? { routeId: resolvedRoute.id }

@@ -2,8 +2,40 @@ import { Checkbox as CheckboxPrimitive } from '@base-ui/react/checkbox'
 import { cn } from 'cn'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { Themed } from '@renderer/features/theme-components/themed'
+import { useUiPart } from './ui-part'
 
-function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
+function Checkbox(props: CheckboxPrimitive.Root.Props) {
+  const of = useUiPart('ui.checkbox')
+  if (!of) return <KettuCheckbox {...props} />
+  const { className, checked, indeterminate, disabled = false } = props
+  return (
+    <Themed
+      of={of}
+      data={{
+        state: indeterminate ? 'mixed' : checked ? 'on' : 'off',
+        disabled,
+        invalid: props['aria-invalid'] === true || props['aria-invalid'] === 'true',
+      }}
+      fallback={<KettuCheckbox {...props} />}
+      root={{
+        render: (
+          <CheckboxPrimitive.Root
+            data-slot="checkbox"
+            data-kettu-slot="checkbox"
+            {...props}
+            className={cn(
+              'relative flex size-4 shrink-0 items-center justify-center rounded-sm outline-none focus-ring after:absolute after:-inset-x-3 after:-inset-y-2',
+              typeof className === 'string' && className,
+            )}
+          />
+        ),
+      }}
+    />
+  )
+}
+
+function KettuCheckbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
   return (
     <CheckboxPrimitive.Root
       data-slot="checkbox"

@@ -934,12 +934,91 @@ const noRawErrorText = {
   },
 }
 
+/** The words of a class list as far as they are written out: strings, templates, `cn(…)`, a choice. */
+/** @param {any} node @returns {string} */
+function writtenClasses(node) {
+  switch (node?.type) {
+    case 'Literal':
+      return typeof node.value === 'string' ? node.value : ''
+    case 'JSXExpressionContainer':
+      return writtenClasses(node.expression)
+    case 'TemplateLiteral':
+      return [
+        ...node.quasis.map((/** @type {any} */ part) => part.value.cooked),
+        ...node.expressions.map(writtenClasses),
+      ].join(' ')
+    case 'ConditionalExpression':
+      return `${writtenClasses(node.consequent)} ${writtenClasses(node.alternate)}`
+    case 'LogicalExpression':
+      return writtenClasses(node.right)
+    case 'CallExpression':
+      return node.arguments.map(writtenClasses).join(' ')
+    default:
+      return ''
+  }
+}
+
+/** One ring, bar, spinner and segmented control for the whole app, so a theme changes all of them. */
+/** @type {import('eslint').Rule.RuleModule} */
+const sharedParts = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      ring: 'A ring that fills is Ring or StepRing from @renderer/components/ui/ring, so it looks the same everywhere and a theme can redraw it.',
+      bar: 'A bar that fills is Bar from @renderer/components/ui/bar, so it looks the same everywhere and a theme can redraw it.',
+      spinner:
+        'A spinner is Spinner or RingSpinner from @renderer/components/ui/spinner, and a refresh icon that turns is RefreshIcon from @renderer/components/refresh-icon, so they look the same everywhere and a theme can redraw them.',
+      segmented:
+        'A choice between segments is SegmentedControl from @renderer/components/affect/segmented-control, or from @renderer/components/segmented-control where segments wrap or have tooltips, so it looks the same everywhere and a theme can redraw it.',
+    },
+  },
+  create(context) {
+    return {
+      /** @param {any} node */
+      JSXOpeningElement(node) {
+        if (node.name.type !== 'JSXIdentifier' || !/^[a-z]/.test(node.name.name)) return
+        /** @param {string} name */
+        const attribute = (name) =>
+          node.attributes.find((/** @type {any} */ item) => item.name?.name === name)?.value
+        /** @param {string} name */
+        const word = (name) => {
+          const value = attribute(name)
+          return value?.type === 'Literal' ? value.value : undefined
+        }
+        const dash = attribute('strokeDasharray')
+        // The parts of a donut chart start where the one before ends, by an offset.
+        if (
+          node.name.name === 'circle' &&
+          dash?.type === 'JSXExpressionContainer' &&
+          dash.expression.type !== 'Literal' &&
+          !attribute('strokeDashoffset')
+        ) {
+          context.report({ node, messageId: 'ring' })
+        }
+        if (word('role') === 'progressbar') context.report({ node, messageId: 'bar' })
+        const classes = writtenClasses(attribute('className'))
+        if (/(?:^|[\s:])animate-spin(?:\s|$)/.test(classes)) {
+          context.report({ node, messageId: 'spinner' })
+        }
+        if (
+          /^(?:radiogroup|tablist|group)$/.test(word('role') ?? '') &&
+          /(?:^|[\s_-])seg(?:s|ment(?:s|ed)?)?(?:[\s_-]|$)/.test(classes)
+        ) {
+          context.report({ node, messageId: 'segmented' })
+        }
+      },
+    }
+  },
+}
+
 export const rules = {
   'no-color-literals': noColorLiterals,
   'no-unstable-store-selector': noUnstableStoreSelector,
   'no-hook-as-state': noHookAsState,
   'no-unguarded-window-contents': noUnguardedWindowContents,
   'no-raw-error-text': noRawErrorText,
+  'shared-parts': sharedParts,
 }
 
 export default { meta: { name: 'kettu' }, rules }

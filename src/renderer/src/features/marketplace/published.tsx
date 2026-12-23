@@ -16,6 +16,7 @@ import type { MineListing } from '@shared/market-publish'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import { isWeb } from '@renderer/lib/platform'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -54,7 +55,11 @@ export function PublishedSignedOut() {
       <section className="mk4-acct-sec">
         <div className="mk4-acct" data-signing={signingIn ? '' : undefined}>
           <span className="mk4-acct__av" aria-hidden="true">
-            {signingIn ? <span className="mk4-spin" /> : <Icon icon={UserIcon} size={18} />}
+            {signingIn ? (
+              <RingSpinner className="size-[15px] border-[1.8px] border-current/25 border-t-current" />
+            ) : (
+              <Icon icon={UserIcon} size={18} />
+            )}
           </span>
           <div className="mk4-acct__body">
             <b>

@@ -14,7 +14,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { readThemeMix } from '@shared/theme-mix'
+import { isComponentPack, packInUse, readThemeMix } from '@shared/theme-mix'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
   BUILTIN_THEME_ID,
@@ -50,6 +50,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
+  chooseTheme,
   loadLocalThemes,
   localThemesPushVersion,
   syncLocalThemesAfterMutation,
@@ -61,6 +62,7 @@ import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
 import { itemKey, matchesText, updateFor } from './model'
 import { glideListRows } from './list-glide'
+import { ComponentPackPreview, ThemeComponentsMix } from './theme-components'
 import { ThemeGalleryPreview } from './theme-gallery'
 import { useListingCover, useThemePreviewImages } from './theme-preview-image'
 
@@ -182,7 +184,8 @@ export function InstalledThemesSection({
   /** Theme ids currently lifted into Needs you so each theme appears at most once. */
   liftedIds?: ReadonlySet<string>
 }) {
-  const { t } = useTranslation(['marketplace', 'settings', 'common'])
+  const { t } = useTranslation(['marketplace', 'settings', 'common', 'components'])
+  const picks = useSettingsStore((s) => s.settings.appearance.themeComponents)
   const locale = currentLocale()
   const scope = useHostScope()
   const catalogOff = useMarketplaceCatalogOffHere()
@@ -204,7 +207,7 @@ export function InstalledThemesSection({
   const applyColorTheme = async (id: string) => {
     setNotice(null)
     try {
-      await useSettingsStore.getState().update({ appearance: { colorTheme: id } })
+      await chooseTheme(id)
     } catch (error) {
       setNotice({ kind: 'error', message: errorMessage(error) })
     }
@@ -398,7 +401,9 @@ export function InstalledThemesSection({
                     ? 'GitHub'
                     : t('settings:appearance.theme.file'),
               publisherVerified,
-              factOverride: undefined as string | undefined,
+              factOverride: isComponentPack(item)
+                ? t('components:choose.count', { count: item.components!.length })
+                : undefined,
               version: item.marketplace?.version ?? null,
               description: resolveThemeLocalizedText(item.theme.description, locale) || null,
               updateVersion:
@@ -448,7 +453,10 @@ export function InstalledThemesSection({
                     publisherName={card.publisherName}
                     publisherVerified={card.publisherVerified}
                     factOverride={card.factOverride}
-                    active={false}
+                    pack={card.item && isComponentPack(card.item) ? card.item : null}
+                    active={
+                      !!card.item && isComponentPack(card.item) && packInUse(card.item, picks)
+                    }
                     updateVersion={card.updateVersion}
                     updating={busyId === card.id}
                     onOpen={() => openThemeHome(card.id)}
@@ -464,6 +472,7 @@ export function InstalledThemesSection({
       })()}
 
       {!compact && <ThemeMixSection installed={installed} />}
+      {!compact && <ThemeComponentsMix installed={installed} />}
 
       <ReplaceDialog
         conflict={conflict}
@@ -586,6 +595,7 @@ export function ThemeCard({
   publisherName,
   publisherVerified = false,
   factOverride,
+  pack = null,
   active,
   updateVersion = null,
   updating = false,
@@ -602,6 +612,8 @@ export function ThemeCard({
   publisherName: string
   publisherVerified?: boolean
   factOverride?: string
+  /** Set for a theme that brings components alone: the card shows one of them. */
+  pack?: InstalledTheme | null
   active: boolean
   updateVersion?: string | null
   updating?: boolean
@@ -636,7 +648,11 @@ export function ThemeCard({
       onClick={onOpen}
       onKeyDown={onKeyDown}
     >
-      <ThemeGalleryPreview images={previewImages} modes={modes} fullTheme={theme} />
+      {pack ? (
+        <ComponentPackPreview item={pack} />
+      ) : (
+        <ThemeGalleryPreview images={previewImages} modes={modes} fullTheme={theme} />
+      )}
       <div className="mk4-tc__b">
         <div className="mk4-tc__id">
           <div className="mk4-tc__n" title={name}>

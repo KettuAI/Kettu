@@ -1,6 +1,32 @@
 import { Button as ButtonPrimitive } from '@base-ui/react/button'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from 'cn'
+import { ThemedButton } from './themed-button'
+import { useUiPart, wordsOf } from './ui-part'
+
+const SIZES = {
+  default:
+    'h-(--button-height) gap-1.5 px-3.5 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
+  xs: "h-(--control-height-sm) gap-1 rounded-md px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
+  sm: "h-(--control-height) gap-1.5 px-2.75 text-control in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
+  lg: 'h-(--control-height-lg) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
+  // 28 px, 13 px label, --radius corners: the shared button size for dialog footers.
+  md: "h-(--control-height) min-w-14 gap-1.5 rounded-lg px-3 text-ui leading-none has-data-[icon=inline-end]:pr-2.5 has-data-[icon=inline-start]:pl-2.5 [&_svg:not([class*='size-'])]:size-4",
+  // Compact inline card/bar action buttons outside dialogs.
+  dialog:
+    'h-6.5 gap-1.25 rounded-(--button-radius-sm) px-2.25 text-hint has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*=size-])]:size-3.5',
+  compact:
+    "h-control gap-1.5 px-2.5 text-control has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-4",
+  // Icon buttons hover on the option tile's corner.
+  'icon-compact': "size-(--control-height) rounded-tile [&_svg:not([class*='size-'])]:size-5",
+  icon: 'size-(--button-height) rounded-tile',
+  'icon-xs':
+    "size-(--control-height-sm) rounded-md in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
+  // The base variant's 16 px icon in the 24 px box, for a message's quiet actions.
+  'icon-message': 'size-(--control-height-sm) rounded-md',
+  'icon-sm': 'size-(--control-height) rounded-tile in-data-[slot=button-group]:rounded-lg',
+  'icon-lg': 'size-(--control-height-lg) rounded-tile',
+}
 
 const variants = cva(
   "group/button inline-flex shrink-0 items-center justify-center rounded-(--button-radius) text-ui font-(weight:--button-font-weight) whitespace-nowrap transition-[color,background-color,border-color,text-decoration-color,box-shadow,opacity,transform,scale] outline-none select-none focus-ring active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
@@ -28,29 +54,7 @@ const variants = cva(
         quiet:
           'text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground aria-pressed:bg-pressed aria-pressed:text-foreground aria-pressed:shadow-sunk aria-pressed:hover:bg-pressed-hover',
       },
-      size: {
-        default:
-          'h-(--button-height) gap-1.5 px-3.5 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
-        xs: "h-(--control-height-sm) gap-1 rounded-md px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-(--control-height) gap-1.5 px-2.75 text-control in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
-        lg: 'h-(--control-height-lg) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
-        // 28 px, 13 px label, --radius corners: the shared button size for dialog footers.
-        md: "h-(--control-height) min-w-14 gap-1.5 rounded-lg px-3 text-ui leading-none has-data-[icon=inline-end]:pr-2.5 has-data-[icon=inline-start]:pl-2.5 [&_svg:not([class*='size-'])]:size-4",
-        // Compact inline card/bar action buttons outside dialogs.
-        dialog:
-          'h-6.5 gap-1.25 rounded-(--button-radius-sm) px-2.25 text-hint has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*=size-])]:size-3.5',
-        compact:
-          "h-control gap-1.5 px-2.5 text-control has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-4",
-        // Icon buttons hover on the option tile's corner.
-        'icon-compact': "size-(--control-height) rounded-tile [&_svg:not([class*='size-'])]:size-5",
-        icon: 'size-(--button-height) rounded-tile',
-        'icon-xs':
-          "size-(--control-height-sm) rounded-md in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
-        // The base variant's 16 px icon in the 24 px box, for a message's quiet actions.
-        'icon-message': 'size-(--control-height-sm) rounded-md',
-        'icon-sm': 'size-(--control-height) rounded-tile in-data-[slot=button-group]:rounded-lg',
-        'icon-lg': 'size-(--control-height-lg) rounded-tile',
-      },
+      size: SIZES,
     },
     defaultVariants: {
       variant: 'default',
@@ -59,12 +63,71 @@ const variants = cva(
   },
 )
 
-function Button({
-  className,
-  variant = 'default',
-  size = 'default',
-  ...props
-}: ButtonPrimitive.Props & VariantProps<typeof variants>) {
+type ButtonProps = ButtonPrimitive.Props & VariantProps<typeof variants>
+
+function Button(props: ButtonProps) {
+  const of = useUiPart('ui.button')
+  if (!of) return <KettuButton {...props} />
+  const { className, variant, size, children, ...rest } = props
+  return (
+    <ThemedButton
+      of={of}
+      data={{
+        variant: VARIANT[variant ?? 'default'],
+        size: HEIGHT[size ?? 'default'],
+        label: wordsOf(children),
+        iconOnly: size?.startsWith('icon') ?? false,
+        danger:
+          (variant ?? '').startsWith('destructive') ||
+          (typeof className === 'string' && /\btext-(?:danger|destructive)\b/.test(className)),
+        disabled: props.disabled ?? false,
+        // The page shows its own spinner among what is in the button.
+        busy: false,
+        on: isOn(props['aria-pressed']),
+        open: isOn(props['aria-expanded']),
+      }}
+      sizing={SIZES[size ?? 'default']}
+      className={typeof className === 'string' ? className : undefined}
+      render={<ButtonPrimitive {...rest} />}
+      fallback={<KettuButton {...props} />}
+    >
+      {children}
+    </ThemedButton>
+  )
+}
+
+/** The variants and sizes by the names a theme knows them by. */
+const VARIANT = {
+  default: 'primary',
+  outline: 'outline',
+  secondary: 'secondary',
+  ghost: 'ghost',
+  destructive: 'danger',
+  'destructive-outline': 'danger-outline',
+  'destructive-tint': 'danger-tint',
+  link: 'link',
+  quiet: 'quiet',
+} as const
+const HEIGHT = {
+  default: 'md',
+  xs: 'xs',
+  sm: 'sm',
+  lg: 'lg',
+  md: 'sm',
+  dialog: 'sm',
+  compact: 'sm',
+  'icon-compact': 'sm',
+  icon: 'md',
+  'icon-xs': 'xs',
+  'icon-message': 'xs',
+  'icon-sm': 'sm',
+  'icon-lg': 'lg',
+} as const
+
+const isOn = (value: unknown): boolean | undefined =>
+  value === undefined || value === null ? undefined : value === true || value === 'true'
+
+function KettuButton({ className, variant = 'default', size = 'default', ...props }: ButtonProps) {
   return (
     <ButtonPrimitive
       data-slot="button"

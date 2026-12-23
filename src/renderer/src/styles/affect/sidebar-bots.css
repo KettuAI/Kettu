@@ -302,6 +302,9 @@
 .kettu-bot-row[data-expandable] .kettu-bot-row__sub {
   padding-right: 60px;
 }
+.kettu-bot-row[data-expandable='wide'] .kettu-bot-row__sub {
+  padding-right: 80px;
+}
 /* A fixed hint after the handle: what does not fit wraps onto a second line that stays hidden,
    so it drops as a whole instead of clipping mid-word; only the first part ever truncates. */
 .kettu-bot-row__sub[data-fit] {

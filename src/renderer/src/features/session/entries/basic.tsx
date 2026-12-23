@@ -38,6 +38,9 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { AIAnswer, type AnswerSource } from '@renderer/components/affect/ai-answer'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { dayTime } from '@renderer/features/routines/model'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { press } from '@renderer/features/theme-components/press'
+import { Themed } from '@renderer/features/theme-components/themed'
 import { PANEL } from './helpers'
 import { cn } from '@renderer/lib/utils'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
@@ -68,6 +71,7 @@ import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { WorkflowApprovedNotice } from './workflow-approved-notice'
 import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
+import { RewrittenNote } from './plugin-marks'
 import { ChannelSource } from './channel-source'
 import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
@@ -82,6 +86,8 @@ import {
   KettuResumeDivider,
   ReportLine,
 } from './session-origin'
+import { ThemedReply } from './themed-reply'
+import { ThemedUser } from './themed-user'
 import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { ThoughtSummaryView } from './thought-translation'
@@ -97,6 +103,7 @@ export const UserEntry = memo(function UserEntry({
   entryId,
   endId,
 }: EntryProps & { endId?: string }) {
+  const themed = useThemeComponent('thread.user')
   const entry = useEntry(sessionId, entryId, 'user')
   const end = useEntry(sessionId, endId ?? '', 'turn_end')
   const animation = useEntryAnimation(sessionId, entryId)
@@ -175,62 +182,99 @@ export const UserEntry = memo(function UserEntry({
         }
       : null
   const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
-  return (
+  const channel = entry.channel && (
+    <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
+  )
+  const sent = attachments.length > 0 && (
+    <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />
+  )
+  const words = runNotice ? (
+    <ReplyRunChip terminalId={runNotice.terminalId} command={runNotice.command} />
+  ) : (
+    <UserContentView content={rest} sessionId={sessionId} entryId={entryId} />
+  )
+  // What comes in a card of its own instead of the bubble.
+  const card =
+    rest.length === 0 ? null : entry.from ? (
+      // A prompt sent by another session's agent or Bot: right-aligned quoted card with sender header.
+      <FromSessionCard from={entry.from} sessionId={sessionId}>
+        <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
+      </FromSessionCard>
+    ) : fallbackBot ? (
+      <FromBotCard bot={fallbackBot} sessionId={sessionId}>
+        <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
+      </FromBotCard>
+    ) : entry.kettu ? (
+      <KettuCard>
+        <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
+      </KettuCard>
+    ) : genuiNotice ? (
+      <GenUiActionRow notice={genuiNotice} />
+    ) : null
+  const notes = (
+    <>
+      {command && !externalInput && <SentCommandNote command={command} />}
+      {entry.rewritten && (
+        <RewrittenNote
+          sessionId={sessionId}
+          entryId={entryId}
+          rewritten={entry.rewritten}
+          content={rest}
+        />
+      )}
+      {entry.attached?.map((attached) => (
+        <AttachedNote key={attached.pluginId} attached={attached} />
+      ))}
+      {first && routine && <RoutineSent routine={routine} />}
+    </>
+  )
+  const actions = (
+    <UserActions
+      sessionId={sessionId}
+      entryId={entryId}
+      content={entry.content}
+      at={entry.at}
+      device={entry.device}
+      steered={entry.steered}
+      notice={runNotice !== null || genuiNotice !== null}
+      end={end}
+    />
+  )
+  const own = (
     <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
-      {entry.channel && (
-        <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
-      )}
-      {attachments.length > 0 && (
-        <div className="flex w-full justify-end pb-1">
-          <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />
-        </div>
-      )}
+      {channel}
+      {sent && <div className="flex w-full justify-end pb-1">{sent}</div>}
       {/* A message of attachments alone has no bubble. */}
-      {rest.length > 0 &&
-        (entry.from ? (
-          // A prompt sent by another session's agent or Bot: right-aligned quoted card with sender header.
-          <FromSessionCard from={entry.from} sessionId={sessionId}>
-            <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
-          </FromSessionCard>
-        ) : fallbackBot ? (
-          <FromBotCard bot={fallbackBot} sessionId={sessionId}>
-            <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
-          </FromBotCard>
-        ) : entry.kettu ? (
-          <KettuCard>
-            <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
-          </KettuCard>
-        ) : genuiNotice ? (
-          <GenUiActionRow notice={genuiNotice} />
-        ) : (
+      {card ??
+        (rest.length > 0 && (
           <div
             data-kettu-slot="message-user-bubble"
             className="ks-user__bubble"
             data-run-notice={runNotice ? '' : undefined}
           >
-            {runNotice ? (
-              <ReplyRunChip terminalId={runNotice.terminalId} command={runNotice.command} />
-            ) : (
-              <UserContentView content={rest} sessionId={sessionId} entryId={entryId} />
-            )}
+            {words}
           </div>
         ))}
-      {command && !externalInput && <SentCommandNote command={command} />}
-      {entry.attached?.map((attached) => (
-        <AttachedNote key={attached.pluginId} attached={attached} />
-      ))}
-      {first && routine && <RoutineSent routine={routine} />}
-      <UserActions
-        sessionId={sessionId}
-        entryId={entryId}
-        content={entry.content}
-        at={entry.at}
-        device={entry.device}
-        steered={entry.steered}
-        notice={runNotice !== null || genuiNotice !== null}
-        end={end}
-      />
+      {notes}
+      {actions}
     </div>
+  )
+  if (!themed) return own
+  return (
+    <ThemedUser
+      of={themed}
+      sessionId={sessionId}
+      entry={entry}
+      end={end ? [end.stopReason, end.durationMs] : null}
+      card={card !== null}
+      message={card ?? (rest.length > 0 && words)}
+      attachments={sent}
+      notes={notes}
+      channel={channel}
+      actions={actions}
+      animation={animation}
+      fallback={own}
+    />
   )
 })
 
@@ -267,6 +311,7 @@ const NO_SOURCES: AnswerSource[] = []
  */
 export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: EntryProps) {
   const { t } = useTranslation('session')
+  const themed = useThemeComponent('thread.reply')
   const entry = useEntry(sessionId, entryId, 'agent')
   const animation = useEntryAnimation(sessionId, entryId)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) === entryId)
@@ -292,14 +337,14 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
     )
   }
   const writingLabel = t('thread.phase.writing', { count: 1 })
-  return (
-    <div
-      data-kettu-slot="message-agent"
-      className={cn('ks-answer min-w-0', animation)}
-      data-selectable=""
-      data-agent-message=""
-      data-entry-id={entryId}
-    >
+  const own = {
+    'data-kettu-slot': 'message-agent',
+    'data-selectable': '',
+    'data-agent-message': '',
+    'data-entry-id': entryId,
+  }
+  const message = (
+    <>
       <AIAnswer
         sources={NO_SOURCES}
         answer=""
@@ -352,7 +397,24 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
           </div>
         </SessionIdContext>
       )}
+    </>
+  )
+  const drawn = (
+    <div {...own} className={cn('ks-answer min-w-0', animation)}>
+      {message}
     </div>
+  )
+  if (!themed) return drawn
+  return (
+    <ThemedReply
+      of={themed}
+      sessionId={sessionId}
+      writing={writing}
+      at={entry.at}
+      message={<div className="k-block ks-answer min-w-0">{message}</div>}
+      root={{ ...own, className: animation }}
+      fallback={drawn}
+    />
   )
 })
 
@@ -580,12 +642,20 @@ function compactionKey(status: keyof typeof COMPACTION_KEY, trigger: string | un
  */
 export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryId }: EntryProps) {
   const { t } = useTranslation('session')
+  const themed = useThemeComponent('thread.compaction')
   const entry = useEntry(sessionId, entryId, 'compaction')
   const animation = useEntryAnimation(sessionId, entryId)
   const [open, setOpen] = useState(false)
   if (!entry) return null
   const running = entry.status === 'in_progress'
   const expandable = !running && !!entry.summary
+  const summary = (
+    <Markdown
+      markdown={entry.summary}
+      textLineage={entryTextLineage(entry)}
+      className="markdown-muted"
+    />
+  )
   const label = (
     <>
       <MarkerIcon className="grid size-3.5 place-items-center">
@@ -605,7 +675,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
       </MarkerContent>
     </>
   )
-  return (
+  const own = (
     <Collapsible open={expandable && open} onOpenChange={setOpen} className={animation}>
       <Marker variant="separator" className="text-xs">
         {/* One element in every state, so the wording swaps in place when the compaction ends. */}
@@ -632,14 +702,42 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
           <div className="mb-1 text-[calc(10px*var(--ui-scale))] leading-4 font-medium tracking-[0.5px] uppercase">
             {t('compaction.summary')}
           </div>
-          <Markdown
-            markdown={entry.summary}
-            textLineage={entryTextLineage(entry)}
-            className="markdown-muted"
-          />
+          {summary}
         </div>
       </CollapsibleContent>
     </Collapsible>
+  )
+  if (!themed) return own
+  const said = t(`compaction.${compactionKey(entry.status, entry.trigger)}`)
+  return (
+    <Themed
+      of={themed}
+      data={{
+        state: entry.status,
+        label: said,
+        more: expandable,
+        open: expandable && open,
+        heading: t('compaction.summary'),
+      }}
+      actions={{
+        more: expandable
+          ? press({
+              label: said,
+              onPress: () => setOpen(!open),
+              more: { 'aria-expanded': open },
+            })
+          : null,
+      }}
+      parts={{
+        summary: expandable && open && (
+          <div className="k-block" data-selectable="">
+            {summary}
+          </div>
+        ),
+      }}
+      root={{ className: animation }}
+      fallback={own}
+    />
   )
 })
 

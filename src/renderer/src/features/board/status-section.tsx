@@ -351,7 +351,7 @@ export const BoardStatusRow = memo(function BoardStatusRow({
           <PaneIcon
             icon={classified.icon}
             size={13}
-            spin={classified.spin ? 'kb-icon-spin' : undefined}
+            spin={classified.spin ? 'animate-spin' : undefined}
           />
         }
         iconTone={markTone}

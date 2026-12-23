@@ -466,6 +466,8 @@ export interface ProviderDiscoveredModel {
   reasoning?: boolean
   reasoningLevels?: readonly ModelReasoningLevel[]
   protocols?: readonly ProviderProtocol[]
+  /** What the provider charges, when its listing says so. */
+  price?: ModelPrice
 }
 
 export type ProviderTestOutcome =

@@ -23,8 +23,10 @@ import {
   type Expression,
   type TemplateScope,
 } from '@shared/theme-components/expression'
+import { trustedText } from '@shared/theme-components/trust'
 import type { Mixed, TemplateElement, TemplateNode } from '@shared/theme-components/template'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
+import { useTrustSurface } from '@renderer/components/ui/protected-surface-context'
 import { useDark } from '@renderer/hooks/use-dark'
 import { useFold } from './fold'
 import { FORMATS } from './formats'
@@ -38,12 +40,17 @@ interface Drawing {
   actionOf: ThemedViewProps['actionOf']
   parts: NonNullable<ThemedViewProps['parts']>
   partOf: ThemedViewProps['partOf']
+  /** In an approval or a sign-in, where every word is Kettu's: the template's own are left out. */
+  trust: boolean
+  roving: boolean
 }
 
 const NO_ACTIONS = {}
 const NO_PARTS = {}
 /** Attributes that name an element of the same template by its id. */
 const REFERENCE = /^aria-(?:labelledby|describedby|controls|owns|activedescendant|details)$/
+/** Attributes whose text is shown or read out. */
+const READ_OUT = /^(?:title|alt|aria-(?:label|description|roledescription|valuetext|placeholder))$/
 /** SVG attributes that may point at a shape of the same template, and at nothing else. */
 const PAINT = new Set(['fill', 'stroke', 'clip-path', 'mask'])
 
@@ -61,7 +68,9 @@ function propsOf(
   drawing: Drawing,
 ): Record<string, unknown> {
   const props: Record<string, unknown> = {}
-  for (const [name, raw] of Object.entries(node.attributes)) {
+  for (const [name, given] of Object.entries(node.attributes)) {
+    const raw = drawing.trust && READ_OUT.test(name) ? trustedText(given) : given
+    if (raw === null) continue
     const value = valueOf(raw, scope)
     // A missing value leaves the attribute off, and a flag reads as it does in the template.
     if (value === undefined || value === null) continue
@@ -89,11 +98,17 @@ const isOwn = (event: MouseEvent | KeyboardEvent): boolean =>
   event.target instanceof Element &&
   event.target.closest('[data-kc-action]') === event.currentTarget
 
-function withAction(element: ReactElement, name: string, action: ThemedAction): ReactNode {
+function withAction(
+  element: ReactElement,
+  name: string,
+  action: ThemedAction,
+  roving: boolean,
+): ReactNode {
   const native = element.type === 'button'
   const marked = cloneElement(element as ReactElement<Record<string, unknown>>, {
     'data-kc-action': name,
     ...(native ? { type: 'button' } : {}),
+    ...(roving ? { tabIndex: -1 } : {}),
   })
   if (typeof action !== 'function') {
     return <Fragment key={element.key}>{action.trigger({ element: marked, native })}</Fragment>
@@ -106,7 +121,7 @@ function withAction(element: ReactElement, name: string, action: ThemedAction): 
       ? {}
       : {
           role: (element.props as { role?: string }).role ?? 'button',
-          tabIndex: 0,
+          tabIndex: roving ? -1 : 0,
           onKeyDown: (event: KeyboardEvent) => {
             if ((event.key !== 'Enter' && event.key !== ' ') || !isOwn(event)) return
             event.preventDefault()
@@ -119,7 +134,8 @@ function withAction(element: ReactElement, name: string, action: ThemedAction): 
 function draw(nodes: readonly TemplateNode[], scope: TemplateScope, drawing: Drawing): ReactNode[] {
   return nodes.map((node, index) => {
     if (node.type === 'text') {
-      return <Fragment key={index}>{text(valueOf(node.value, scope))}</Fragment>
+      const value = drawing.trust ? trustedText(node.value) : node.value
+      return value === null ? null : <Fragment key={index}>{text(valueOf(value, scope))}</Fragment>
     }
     if (node.when && !evaluate(node.when, scope, FORMATS)) return null
     if (node.tag === 'k-each') {
@@ -152,7 +168,7 @@ function draw(nodes: readonly TemplateNode[], scope: TemplateScope, drawing: Dra
     const action = Object.hasOwn(drawing.actions, name)
       ? drawing.actions[name]
       : drawing.actionOf?.(name)
-    return action ? withAction(element, name, action) : element
+    return action ? withAction(element, name, action, drawing.roving) : element
   })
 }
 
@@ -228,21 +244,23 @@ function Tree({
   actionOf,
   parts = NO_PARTS,
   partOf,
+  roving = false,
 }: ThemedViewProps) {
   const { i18n } = useTranslation()
   const mode = useDark() ? 'dark' : 'light'
+  const trust = useTrustSurface() !== null
   const id = `${useId().replace(/[^\w-]/g, '')}-`
   return draw(
     of.template.children,
     { ...data, lang: i18n.language, mode },
-    { of, id, actions, actionOf, parts, partOf },
+    { of, id, actions, actionOf, parts, partOf, trust, roving },
   )
 }
 
 /** The element around a template, which its style sheet is kept to, and what it draws. */
 export function ComponentView(props: ThemedViewProps) {
   const { of, root, fallback } = props
-  const { ref, className, render, ...rest } = root ?? {}
+  const { ref, className, render, around, ...rest } = root ?? {}
   const Root = (render?.type ?? 'div') as ElementType
   const given = (render?.props ?? {}) as { ref?: Ref<HTMLElement>; className?: string }
   const givenRef = given.ref
@@ -272,7 +290,7 @@ export function ComponentView(props: ThemedViewProps) {
         data-kc-by={of.by}
         data-mode={mode}
       >
-        <Tree {...props} />
+        {around ? around(<Tree {...props} />) : <Tree {...props} />}
       </Root>
     </ErrorBoundary>
   )
