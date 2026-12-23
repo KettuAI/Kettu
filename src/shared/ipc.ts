@@ -456,7 +456,8 @@ export type AppIconBundleStatus =
   'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
-export interface IpcInvokeContract extends screens.ScreenWindowInvokes, SharingPageInvokes, CrashInvokes {
+export interface IpcInvokeContract
+  extends screens.ScreenWindowInvokes, SharingPageInvokes, CrashInvokes {
   'app:get-info': { args: []; result: AppInfo }
   /** Whether the user is at the computer and the calling window is the one they look at. */
   'app:user-at-window': { args: []; result: boolean }

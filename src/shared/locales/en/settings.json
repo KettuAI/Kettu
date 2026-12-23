@@ -1603,6 +1603,12 @@
       "delete": "Delete records",
       "deleted": "Detailed records deleted"
     },
+    "hardwareAcceleration": {
+      "name": "Hardware acceleration",
+      "description": "Draws Kettu with the graphics card. Turn it off if the window flickers, goes blank or Kettu closes by itself. Takes effect after a restart.",
+      "keywords": "gpu graphics card hardware acceleration flicker blank black screen crash rendering",
+      "restart": "Restart"
+    },
     "debugMode": {
       "name": "Debug mode",
       "description": "Opens debugging ports on this computer for one run, so a developer can look into Kettu while it works.",
@@ -1712,6 +1718,7 @@
     },
     "groups": {
       "network": "Network",
+      "graphics": "Graphics",
       "data": "Diagnostics and data",
       "storage": "Storage",
       "danger": "Danger zone"
