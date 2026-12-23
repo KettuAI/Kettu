@@ -21,6 +21,7 @@ import type {
   TerminalParams,
   TerminalResult,
 } from '@shared/terminal-host'
+import { hostDownReason, qualifyFolder, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import { i18n } from './i18n'
 import { readJson, writeJson } from './storage'
@@ -633,7 +634,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
         (key === 'cwd' && method === 'sessions.previewImportable') ||
         (key === 'project' && method.startsWith('memory.')) ||
         ((key === 'folderPath' || key === 'filePath') && method === 'attachments.add') ||
-        ((key === 'path' || key === 'before') && isProjectCall(method)) ||
+        ((key === 'path' || key === 'before' || key === 'to') && isProjectCall(method)) ||
         (key === 'repositoryPath' &&
           (method === 'worktrees.addRepository' || method === 'projects.addRepository')))
     ) {
@@ -739,6 +740,10 @@ export function fromHost(
     if (typeof added.repositoryPath === 'string' && hostOfPath(added.repositoryPath) === null) {
       added.repositoryPath = onHost(hostId, added.repositoryPath)
     }
+  }
+  if (method === 'projects.checkFolder') qualifyFolder(hostId, result)
+  if (method === 'projects.changeFolder' || method === 'projects.folderChange') {
+    qualifyFolderChange(hostId, result)
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.importBatch' && result && typeof result === 'object') {
@@ -855,6 +860,7 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
     return event
   }
   if (event.type === 'projects.changed') qualifyProjects(hostId, event.projects)
+  if (event.type === 'projects.folderChangeChanged') qualifyFolderChange(hostId, event.change)
   if (event.type === 'routine.changed') qualifyRoutines(hostId, event.routine)
   if (
     event.type === 'projects.deepScanProgress' &&
@@ -1936,7 +1942,9 @@ export function reloadAppWindow(): void {
 export function errorMessage(error: unknown): string {
   // The preload cannot translate, so its one error a user meets is worded here.
   if (errorCode(error) === 'window_revoked') return i18n.t('errors.windowRevoked')
-  if (errorCode(error) === 'host_restarted') return i18n.t('errors.hostRestarted')
+  if (errorCode(error) === 'host_restarted') {
+    return hostDownReason(error) ?? i18n.t('errors.hostRestarted')
+  }
   if (errorCode(error) === 'host_offline') return i18n.t('errors.hostOffline')
   if (errorCode(error) === 'timeout') return i18n.t('errors.hostTimeout')
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')

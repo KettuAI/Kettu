@@ -757,6 +757,10 @@ export function sessionsValidators(
     },
     'sessions.retry': (params) => {
       const o = fields(params)
+      if (o.startOver !== undefined && typeof o.startOver !== 'boolean') {
+        throw invalidParams('startOver must be a boolean')
+      }
+      if (o.startOver === true) return { sessionId: sessionId(o), startOver: true }
       if (o.switchAgent === undefined) return { sessionId: sessionId(o) }
       const sw = fields(o.switchAgent)
       if (sw.summarize !== undefined && typeof sw.summarize !== 'boolean') {

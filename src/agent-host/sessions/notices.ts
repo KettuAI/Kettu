@@ -8,6 +8,7 @@ import {
   type SessionStatus,
   type StopReason,
 } from '@shared/thread'
+import type { HarnessId } from '@shared/agents'
 import { isAgyExplicitAuthRejection, isAgyTransientNetworkError } from '../antigravity-token'
 import { isTransientOrProxyNetworkError } from '../proxy-health'
 import { AgentRequestError } from '../connection'
@@ -25,6 +26,18 @@ const RESOURCE_NOT_FOUND = -32002
 export function unknownSession(error: AgentRequestError): boolean {
   return error.code === RESOURCE_NOT_FOUND
 }
+
+/** What stands for the agent's answer when the user chose to go on without its session. */
+export function startedOver(sessionId: string): AgentRequestError {
+  return new AgentRequestError(
+    'agent_error',
+    t('agentRun.noSession', { id: sessionId }),
+    RESOURCE_NOT_FOUND,
+  )
+}
+
+/** Agents that take a session up with its first message, so attaching does not show they have it. */
+export const RESUMES_AT_PROMPT: ReadonlySet<HarnessId> = new Set(['claude-code', 'zcode'])
 
 /** Pi exited before completing its RPC startup handshake while resuming an existing session. */
 export function isPiResumeStartExit(error: unknown): boolean {

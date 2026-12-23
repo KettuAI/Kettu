@@ -1,7 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Platform } from '@shared/platform'
+import type { ProjectFolderMove } from '@shared/project-move'
+import { beginFolderChange } from '../../agent-host/host/folder-change'
+import { requestMove } from '../../agent-host/project-move/move'
 import { BrowserOrigins, BrowserOriginStore } from './origins'
 
 describe('BrowserOrigins strictPermissions gating', () => {
@@ -49,6 +53,90 @@ describe('BrowserOrigins strictPermissions gating', () => {
     origins.close('sess-1')
     strict = false
     expect(origins.needsAsking('sess-1', 'https://example.com/docs')).toBe(false)
+  })
+
+  it('keeps the allowed sites of a project that got another folder', async () => {
+    const store = await BrowserOriginStore.load(tmpDir)
+    store.add('/a/proj', 'https://one.example')
+    store.add('/a/proj/web', 'https://two.example')
+    store.add('/a/proj-2', 'https://three.example')
+    store.add('/b/new', 'https://left.example')
+    const moves = [{ id: '1', from: '/a/proj', to: '/b/new', at: 1 }]
+    store.projectsMoved(moves, 'linux')
+    const moved = store.list()
+    expect(moved).toEqual([
+      { projectPath: '/a/proj-2', origins: ['https://three.example'] },
+      { projectPath: '/b/new', origins: ['https://left.example', 'https://one.example'] },
+      { projectPath: '/b/new/web', origins: ['https://two.example'] },
+    ])
+    // The host names its moves at each start.
+    store.projectsMoved(moves, 'linux')
+    expect(store.list()).toEqual(moved)
+    await store.flush()
+    expect((await BrowserOriginStore.load(tmpDir)).list()).toEqual(moved)
+  })
+
+  it("stores a project's sites under its new folder once the host has changed it", async () => {
+    const root = await realpath(tmpDir)
+    const [from, to] = [path.join(root, 'app'), path.join(root, 'app-old')]
+    const file = path.join(root, 'state', 'browser-origins.json')
+    const platform = process.platform as Platform
+    await mkdir(to)
+    await mkdir(path.dirname(file))
+    await writeFile(
+      path.join(root, 'state', 'projects.json'),
+      JSON.stringify({ version: 1, projects: [{ path: from, name: 'app' }] }),
+    )
+    const store = await BrowserOriginStore.load(root)
+    store.add(from, 'https://one.example')
+    store.add(path.join(from, 'web'), 'https://two.example')
+    await store.flush()
+
+    // As the app does it: the host changes its own files, then names the change to this process.
+    await requestMove(root, { id: '1', from, to, at: 1 })
+    const begin = async (): Promise<void> => {
+      await beginFolderChange({
+        userDataPath: root,
+        platform,
+        settings: { locale: 'en', marketplace: { mcp: [], skills: [] } },
+        send: (message: { type: string; moves?: ProjectFolderMove[] }) => {
+          if (message.type === 'host:project-moves') store.projectsMoved(message.moves!, platform)
+        },
+      } as unknown as Parameters<typeof beginFolderChange>[0])
+    }
+    await begin()
+    await begin() // Every later start names it again.
+    // Asked for in the new folder, with nothing left to ask again.
+    const origins = new BrowserOrigins(store, {
+      asked: () => {},
+      settled: () => {},
+      changed: () => {},
+    })
+    origins.setProject('s', to)
+    expect(origins.needsAsking('s', 'https://one.example/page')).toBe(false)
+    await store.flush()
+    expect(JSON.parse(await readFile(file, 'utf8')).projects).toEqual({
+      [to]: ['https://one.example'],
+      [path.join(to, 'web')]: ['https://two.example'],
+    })
+  })
+
+  it('leaves the sites of a project that took the old folder, however often it starts', async () => {
+    const P = { id: '1', from: '/w/app', to: '/w/app-old', at: 1 }
+    const D = { id: '2', from: '/w/app-new', to: '/w/app', at: 2 }
+    let store = await BrowserOriginStore.load(tmpDir)
+    store.add('/w/app', 'https://p.example')
+    store.add('/w/app-new', 'https://d.example')
+    store.projectsMoved([P], 'linux')
+    for (let start = 0; start < 3; start++) {
+      await store.flush()
+      store = await BrowserOriginStore.load(tmpDir)
+      store.projectsMoved([P, D], 'linux')
+      expect(store.list()).toEqual([
+        { projectPath: '/w/app', origins: ['https://d.example'] },
+        { projectPath: '/w/app-old', origins: ['https://p.example'] },
+      ])
+    }
   })
 
   it('cancelTab settles only the closed tab prompt while preserving other live tabs and session allowances', async () => {

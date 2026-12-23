@@ -600,6 +600,8 @@ export interface ProjectsFile {
   pinnedSessionSort?: PinnedSessionSortMode
   pinnedSessionOrder?: string[]
   pinnedProjectOrder?: string[]
+  /** The moves on other hosts that `pinnedProjectOrder` has followed, by id. */
+  followedMoves?: string[]
 }
 
 /** How many opened pull requests a session keeps; the oldest go first. */
@@ -734,6 +736,8 @@ export interface SessionRecord {
   worktree?: WorktreeRecord
   /** A worktree its agent made for a subagent, which Kettu shows and never removes. */
   agentWorktree?: { path: string; branch: string | null }
+  /** Its project was given another folder, and its agent has not taken the session up there yet. */
+  folderMoved?: true
   /**
    * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
    * takes them no other way; cleared when that session's context is compacted, so the next prompt
@@ -1362,6 +1366,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
   const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
   const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
+  const followedMoves = Array.isArray(data.followedMoves) ? data.followedMoves.filter(isString) : []
   return {
     version: 1,
     projects,
@@ -1376,6 +1381,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       : {}),
     ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
     ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
+    ...(followedMoves.length > 0 ? { followedMoves } : {}),
   }
 }
 
@@ -2194,6 +2200,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...carryOf(item.carry),
       ...worktreeOf(item.worktree),
       ...agentWorktreeOf(item.agentWorktree),
+      ...(item.folderMoved === true ? { folderMoved: true as const } : {}),
       ...(isString(item.memorySentTo) && item.memorySentTo !== ''
         ? { memorySentTo: item.memorySentTo }
         : {}),

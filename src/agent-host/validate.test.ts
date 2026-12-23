@@ -1759,6 +1759,14 @@ describe('createValidators', () => {
     ).toEqual({ path: '/a', repositoryPath: '/a/packages/nested/repo' })
     rejects(() => posix['projects.addRepository']({ path: '/a', repositoryPath: 'relative' }))
     rejects(() => windows['projects.addRepository']({ path: 'C:\\a', repositoryPath: '/posix' }))
+
+    for (const method of ['projects.checkFolder', 'projects.changeFolder'] as const) {
+      expect(posix[method]({ path: '/a', to: '/b' })).toEqual({ path: '/a', to: '/b' })
+      rejects(() => posix[method]({ path: '/a' }))
+      rejects(() => posix[method]({ path: '/a', to: 'relative' }))
+      rejects(() => posix[method]({ path: 'relative', to: '/b' }))
+      rejects(() => windows[method]({ path: 'C:\\a', to: '/posix' }))
+    }
   })
 
   it('keeps optional fields out when absent', () => {
@@ -1943,6 +1951,8 @@ describe('createValidators', () => {
   it('checks sessions.retry with and without optional switchAgent', () => {
     const retry = posix['sessions.retry']
     expect(retry({ sessionId: 's', extra: 1 })).toEqual({ sessionId: 's' })
+    expect(retry({ sessionId: 's', startOver: true })).toEqual({ sessionId: 's', startOver: true })
+    expect(() => retry({ sessionId: 's', startOver: 'yes' })).toThrow()
     expect(
       retry({
         sessionId: 's',

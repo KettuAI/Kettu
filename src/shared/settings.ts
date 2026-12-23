@@ -277,6 +277,8 @@ export interface SettingsFile {
   startedSessionsLimitsVersion?: 1
   /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
   usageLogsVersion?: 1
+  /** The changes of a project's folder the settings have followed, by id. */
+  projectMoves?: string[]
   initialSetup: InitialSetup
   general: {
     language: LanguageSetting

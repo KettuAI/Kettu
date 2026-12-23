@@ -562,6 +562,9 @@ export const HOST_METHODS_CLOSED = {
     'projects.deepScan',
     'projects.cancelDeepScan',
     'projects.touch',
+    'projects.checkFolder',
+    'projects.folderChange',
+    'projects.followMoves',
     'sessions.prepare',
     'sessions.discard',
     'sessions.registerImportConfigDir',
@@ -678,6 +681,8 @@ export const HOST_METHODS_CLOSED = {
     'migration.apply',
   ],
   trust: [
+    'projects.changeFolder',
+    'projects.cancelFolderChange',
     'market.answerMcpChange',
     'market.undoMcpChange',
     'market.answerExtensionChange',

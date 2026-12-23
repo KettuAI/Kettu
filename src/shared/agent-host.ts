@@ -312,6 +312,9 @@ export {
   type ProjectGroup,
 } from './project-groups'
 import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
+import type { NoProject } from './no-project'
+export type { NoProject } from './no-project'
+import type { ProjectFolderChange, ProjectFolderCheck, ProjectFolderMove } from './project-move'
 export type {
   DetectedProjectIcon,
   ProjectIcon,
@@ -1707,26 +1710,6 @@ export interface ProjectAddRepositoryResult {
   alreadyPresent: boolean
 }
 
-/** The sidebar's No project group, which holds the sessions started without a project. */
-export interface NoProject {
-  pinnedAt: number | null
-  /** Most recent scratch conversation activity timestamp (ms), including archived sessions. */
-  lastActivityAt?: number
-  /** How the No project group's sessions are ordered; absent on older hosts. */
-  sessionSort?: SessionSortMode
-  /** Ordered row IDs kept for the No project group's `custom` sort. */
-  sessionOrder?: string[]
-  /** How the Pinned group's sessions and tasks are ordered; absent on older hosts. */
-  pinnedSessionSort?: PinnedSessionSortMode
-  /** Ordered row IDs kept for the Pinned group's `custom` sort. */
-  pinnedSessionOrder?: string[]
-  /**
-   * Ordered pinned folder keys (project paths or No project keys) once the user reorders the
-   * Pinned group; null until reordered, absent on older hosts that cannot reorder pinned projects.
-   */
-  pinnedProjectOrder?: string[] | null
-}
-
 export type SessionAttention = 'none' | 'permission' | 'unread' | 'error'
 
 /**
@@ -2899,6 +2882,15 @@ export interface HostContract extends PluginContract {
     params: { path: string; repositoryPath: string }
     result: ProjectAddRepositoryResult
   }
+  // Whether the project can have the folder `to` in place of its own, and what would follow it.
+  'projects.checkFolder': { params: { path: string; to: string }; result: ProjectFolderCheck }
+  // Gives the project the folder `to`: waits for the work on this host to end, taking no new work,
+  // then starts the host again with everything moved, or with everything as it was.
+  'projects.changeFolder': { params: { path: string; to: string }; result: ProjectFolderChange }
+  // The change under way on this host and how the last one ended.
+  'projects.folderChange': { params: void; result: ProjectFolderChange }
+  // Stops the wait; `cancelled` is false once the change is being made.
+  'projects.cancelFolderChange': { params: void; result: { cancelled: boolean } }
   'projects.remove': { params: { path: string }; result: void }
   'projects.archive': { params: { path: string }; result: Project }
   'projects.unarchive': { params: { path: string }; result: Project }
@@ -2920,6 +2912,11 @@ export interface HostContract extends PluginContract {
   'projects.reorderGroups': { params: { ids: string[] }; result: ProjectGroup[] }
   // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
   'projects.setPinnedOrder': { params: { order: string[] }; result: void }
+  /**
+   * Moves made on another host, with their folders as this computer names them, for the order of
+   * pinned projects it keeps. Each is made once, whichever window or device tells of it.
+   */
+  'projects.followMoves': { params: { moves: ProjectFolderMove[] }; result: void }
   // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
   // sorts its sessions and tasks, optionally saving a custom row order.
   'projects.setSessionSort': {
@@ -3828,7 +3825,8 @@ export interface HostContract extends PluginContract {
     result: TaskLogResult
   }
   'sessions.retry': {
-    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams }
+    // `startOver` goes on in a new conversation of the agent, where the error offers it.
+    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams; startOver?: boolean }
     result: void
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
@@ -5429,6 +5427,10 @@ export const HOST_METHODS = [
   'projects.deepScan',
   'projects.cancelDeepScan',
   'projects.addRepository',
+  'projects.checkFolder',
+  'projects.changeFolder',
+  'projects.folderChange',
+  'projects.cancelFolderChange',
   'projects.remove',
   'projects.archive',
   'projects.unarchive',
@@ -5441,6 +5443,7 @@ export const HOST_METHODS = [
   'projects.deleteGroup',
   'projects.reorderGroups',
   'projects.setPinnedOrder',
+  'projects.followMoves',
   'projects.setSessionSort',
   'projects.noProject',
   'projects.worktreeSettings',
@@ -6013,6 +6016,7 @@ export type HostEvent =
       projectGroups?: ProjectGroup[]
     }
   | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
+  | { type: 'projects.folderChangeChanged'; change: ProjectFolderChange }
   | { type: 'environment.changed'; info: EnvironmentInfo }
   | { type: 'proxy.healthChanged'; status: ProxyHealthStatus }
   | { type: 'git.changed'; status: GitStatus }

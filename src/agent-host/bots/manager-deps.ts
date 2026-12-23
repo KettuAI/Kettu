@@ -458,6 +458,8 @@ export interface BotWebhookDeps {
 }
 
 export interface BotManagerDeps {
+  /** Whether no work may start now, as while a project's folder is changed; it then queues. */
+  runsHeld?(): boolean
   userDataPath: string
   /** The Bots' database in the thread worker; one in this process when absent. */
   records?: BotRecordStore

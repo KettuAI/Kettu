@@ -414,6 +414,15 @@ describe('Cline host sessions', () => {
     })
   })
 
+  it('says whether a session to resume is not there or could not be read', async () => {
+    expect(await setup(world()).open({ resume: true })).toMatchObject({ missing: 'none' })
+    const row = { sessionId: 's1', provider: 'anthropic', model: 'model-b', cwd: '/work/app' }
+    expect(await setup(world({ rows: { s1: row } })).open({ resume: true })).toMatchObject({
+      missing: 'unread',
+    })
+    expect(await setup(world()).open()).not.toHaveProperty('missing')
+  })
+
   it('lets safe tools run, asks for the others, and remembers an answer for the session', async () => {
     const answers = [{ approved: true }, { approved: true, always: true }, { approved: false }]
     const { open, prompt, asked, w, sessionCores } = setup(world(), () => answers.shift())

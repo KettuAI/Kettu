@@ -1,4 +1,5 @@
 import { compareVersions, VERSION } from './market-publish'
+import { PROJECT_FOLDER_CHANGE_SINCE } from './project-move'
 
 /** First host version that implements `projects.worktreeSettings` and `projects.setWorktreeSettings`. */
 export const WORKTREE_SETTINGS_SINCE = '0.0.38'
@@ -20,6 +21,11 @@ export function hostImportsToNoProject(version: string | null | undefined): bool
   return hostIsSince(version, NO_PROJECT_IMPORT_SINCE)
 }
 
+/** Whether a host reporting `version` can give a project another folder. */
+export function hostChangesProjectFolder(version: string | null | undefined): boolean {
+  return hostIsSince(version, PROJECT_FOLDER_CHANGE_SINCE)
+}
+
 /** Whether a host reporting `version` is at `since` or later; an unknown version counts as new. */
 export function hostIsSince(version: string | null | undefined, since: string): boolean {
   if (!version) return true
@@ -38,6 +44,7 @@ export type ProjectMenuItem =
   | 'archiveFinished'
   | 'showArchived'
   | 'settings'
+  | 'changeFolder'
   | 'archive'
   | 'remove'
 
@@ -62,6 +69,8 @@ export interface ProjectMenuContext {
   gone: boolean
   /** Whether the project's remote host is offline / unreachable. */
   away: boolean
+  /** Whether the project's host is of a version that can change its folder; true when left out. */
+  canChangeFolder?: boolean
 }
 
 /**
@@ -74,7 +83,7 @@ export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] 
     [...(ctx.canPin ? (['pin'] as const) : []), ...(ctx.canGroup ? (['group'] as const) : [])],
     ['openWith', 'importSessions'],
     [...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []), 'showArchived'],
-    ['settings', ...(ctx.canArchive ? (['archive'] as const) : []), 'remove'],
+    ['settings', 'changeFolder', ...(ctx.canArchive ? (['archive'] as const) : []), 'remove'],
   ]
   return groups.filter((group) => group.length > 0)
 }
@@ -102,7 +111,7 @@ export function projectOpenWithItems(
  */
 export function isProjectMenuItemDisabled(
   item: ProjectMenuItem | ProjectOpenWithItem,
-  ctx: Pick<ProjectMenuContext, 'gone' | 'away'>,
+  ctx: Pick<ProjectMenuContext, 'gone' | 'away' | 'canChangeFolder'>,
 ): boolean {
   switch (item) {
     case 'copyPath':
@@ -115,6 +124,9 @@ export function isProjectMenuItemDisabled(
     case 'showInFileManager':
     case 'openInEditor':
       return ctx.gone || ctx.away
+    // A missing folder is what it is for.
+    case 'changeFolder':
+      return ctx.away || ctx.canChangeFolder === false
     case 'settings':
     case 'pin':
     case 'group':

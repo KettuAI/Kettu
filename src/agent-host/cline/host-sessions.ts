@@ -407,10 +407,14 @@ export class Host {
     }
     let messages: SdkMessage[] = []
     let row: { provider: string; model: string } | undefined
+    let missing: OpenResult['missing']
     if (params.resume) {
       const store = await this.store()
-      row = await store.get(params.sessionId).catch(() => undefined)
-      messages = await store.readMessages(params.sessionId).catch(() => [])
+      let unread = false
+      const failed = (): undefined => void (unread = true)
+      row = (await store.get(params.sessionId).catch(failed)) ?? undefined
+      messages = (await store.readMessages(params.sessionId).catch(failed)) ?? []
+      if (messages.length === 0) missing = unread || row ? 'unread' : 'none'
     }
     // A session on a model API reads none of Cline's providers, signed in or not.
     const api = params.modelApi ?? null
@@ -459,7 +463,8 @@ export class Host {
       modelApi: api,
     }
     this.sessions.set(session.id, session)
-    return this.opened(session, messages.length > 0)
+    const result = await this.opened(session, messages.length > 0)
+    return missing ? { ...result, missing } : result
   }
 
   private async opened(session: Session, stored: boolean): Promise<OpenResult> {

@@ -1331,6 +1331,8 @@
     "loading": "Loading the conversation…"
   },
   "failed": {
+    "startOver": "Continue in a new conversation",
+    "startOverHint": "The agent starts a new conversation and is given the saved one. Try Retry first: it keeps the agent’s own context.",
     "reportProblem": "Report a problem",
     "install": "Install…",
     "installing": "Installing…",
