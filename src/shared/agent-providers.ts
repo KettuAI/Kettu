@@ -990,6 +990,29 @@ export function moveProviderRefs<T>(value: T, fromId: string, toId: string): T {
   return visit(value) as T
 }
 
+/** How much of a binding is the user's own: all of it, settings on one added by default, or none. */
+function ownChoice(binding: AgentProviderBinding): number {
+  if (!binding.auto) return 2
+  const { mainModel, fastModel, subagentModel, contextWindow, convert, terminal } = binding
+  const set = mainModel || fastModel || subagentModel || contextWindow || terminal?.enabled
+  return set || convert !== undefined ? 1 : 0
+}
+
+/**
+ * Leaves one binding for each provider id, the user's own rather than one added by default, where
+ * it stood. Providers that only share a name or an address are different ones and all stay.
+ */
+export function mergeProviderBindings(
+  bindings: readonly AgentProviderBinding[],
+): AgentProviderBinding[] {
+  const kept = new Map<string, AgentProviderBinding>()
+  for (const binding of bindings) {
+    const other = kept.get(binding.providerId)
+    if (!other || ownChoice(binding) > ownChoice(other)) kept.set(binding.providerId, binding)
+  }
+  return bindings.filter((binding) => kept.get(binding.providerId) === binding)
+}
+
 const HERMES_KETTU_MODEL_PREFIX = 'custom:kettu:'
 /** The one model in the config of a Kimi Code process that runs on a model provider. */
 export const KIMI_KETTU_MODEL = 'kettu-model'
