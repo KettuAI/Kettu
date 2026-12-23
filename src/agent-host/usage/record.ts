@@ -64,8 +64,11 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
   const recorded = [...rows.values()].filter(
     (row) => row.input + row.output + (row.reasoning ?? 0) + row.cacheRead + row.cacheWrite > 0,
   )
-  // The page counts turns by one row each; the models of a turn share its time and key prefix.
-  if (recorded[0]) recorded[0].turn = 1
+  // The page counts turns by one row each, and the turns of a model by its own row in each.
+  recorded.forEach((row, i) => {
+    row.turn = i === 0 ? 1 : 0
+    row.modelTurn = 1
+  })
   return recorded
 }
 
@@ -90,7 +93,7 @@ export function recordHidden(
     tokens: turn.tokens,
     models: turn.models ?? [],
     model: turn.model,
-  }).map((row) => ({ ...row, turn: 0 }))
+  }).map((row) => ({ ...row, turn: 0, modelTurn: 0 }))
 }
 
 /**
