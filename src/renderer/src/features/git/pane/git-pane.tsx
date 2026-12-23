@@ -546,6 +546,8 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   pr={pr}
                   gh={gh}
                   glab={glab}
+                  files={files}
+                  changesError={changes.error}
                   panel={panel}
                   onHandOff={handOff}
                 />
