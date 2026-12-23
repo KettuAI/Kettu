@@ -1163,7 +1163,7 @@ export interface HostAdminContract {
   /** How many people look at the artifact's page on Kettu now; null when nobody can say. */
   'sharing.visitors': { params: { id: string }; result: number | null }
   'sharing.unpublish': { params: { id: string }; result: SharingResult }
-  /** Since 0.1.101, with `unlinked` in the status: a page no artifact is known to have. */
+  /** Since 0.1.102, with `unlinked` in the status: a page no artifact is known to have. */
   'sharing.openPage': { params: { ref: string }; result: SharingOpenResult }
   'sharing.stopPage': { params: { ref: string }; result: SharingResult }
   'sharing.setAuto': { params: { enabled: boolean }; result: SharingResult }

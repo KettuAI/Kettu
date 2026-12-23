@@ -119,7 +119,7 @@ export interface PublishedArtifact {
   /**
    * A change to who can open the page, its code or its being online got no answer, so `access` and
    * `code` may be out of date: the widest level the page may have. Absent once the service has said
-   * again, and from hosts older than 0.1.101.
+   * again, and from hosts older than 0.1.102.
    */
   unconfirmed?: ShareAccess
 }
@@ -201,7 +201,7 @@ export interface SharingStatus {
   cloudflare: CloudflareAccount | null
   published: PublishedArtifact[]
   auto: AutoPublish
-  /** Absent when there are none, and from hosts older than 0.1.101. */
+  /** Absent when there are none, and from hosts older than 0.1.102. */
   unanswered?: UnansweredArtifact[]
   /** The signed-in Kettu account's, as last listed; absent as `unanswered` is. */
   unlinked?: UnlinkedPage[]
@@ -246,7 +246,7 @@ export type SharingResult =
       message: string | null
       /**
        * Changing or stopping a page failed and it is certainly as it was before. Without it nobody
-       * can say, as when the host itself did not answer or is older than 0.1.101.
+       * can say, as when the host itself did not answer or is older than 0.1.102.
        */
       unchanged?: true
     }
