@@ -123,7 +123,9 @@ export function generationSpeed(sample: SpeedSample): number | null {
   const ms = streamedMs(sample)
   const tokens = sample.streamedTokens
   if (ms === null || tokens === undefined || tokens < SPEED_MIN_TOKENS) return null
-  return tokensPerSecond(tokens, ms)
+  const rate = tokensPerSecond(tokens, ms)
+  // Slower than with the wait in it: the hidden thinking did not all come before the first output.
+  return rate < tokensPerSecond(sample.tokens, sample.ms) ? null : rate
 }
 
 /**

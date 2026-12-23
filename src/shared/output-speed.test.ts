@@ -66,6 +66,8 @@ describe('output speed', () => {
     expect(generationSpeed(timeRequest(1_000, 0, null, 10_000, 0)!)).toBeNull()
     expect(generationSpeed(timeRequest(1_000, 0, 7_000, 10_000)!)).toBeNull()
     expect(generationSpeed(timeRequest(1_000, 0, 9_990, 10_000, 0)!)).toBeNull()
+    // Hidden thinking that the short wait cannot have held.
+    expect(generationSpeed(timeRequest(1_000, 0, 10, 10_000, 300)!)).toBeNull()
     // Too little left after the thinking.
     expect(generationSpeed(timeRequest(1_000, 0, 7_000, 10_000, 980)!)).toBeNull()
   })
