@@ -37,6 +37,10 @@ const fake = vi.hoisted(() => {
     inBoot: 0,
     /** The wait for a simulator's boot fails, as `simctl bootstatus` does when it times out. */
     bootFails: false,
+    /** `simctl boot` itself, or the emulator's start, fails. */
+    startFails: false,
+    /** The Android SDK has no emulator. */
+    noEmulator: false,
     /** Physical iOS probe result and optional agent action failure for host tests. */
     physicalProbeResult: { ok: true } as
       | { ok: true }
@@ -108,7 +112,7 @@ vi.mock('./discovery', () => ({
     return {
       xcrun: '/usr/bin/xcrun',
       adb: '/sdk/adb',
-      emulator: '/sdk/emulator/emulator',
+      emulator: fake.noEmulator ? null : '/sdk/emulator/emulator',
     }
   },
   listSimulators: async () => {
@@ -139,6 +143,7 @@ vi.mock('./ios-simulator', () => ({
   IosSimulatorDriver: class {},
   // Answers as simctl does: false when the simulator was already booted.
   bootSimulator: async (_xcrun: string, udid: string) => {
+    if (fake.startFails) throw new Error('Command failed: simctl boot')
     const device = fake.devices.find((found) => found.target === udid)
     const wasBooted = fake.bootedMeanwhile || device?.state === 'booted'
     if (device) device.state = 'booted'
@@ -210,6 +215,7 @@ vi.mock('./agent', () => {
 
 vi.mock('./android', () => ({
   bootEmulator: async (_emulator: string, _adb: string, avd: string) => {
+    if (fake.startFails) throw new Error('The emulator did not start')
     fake.boots.push(avd)
     if (fake.booting) {
       fake.inBoot += 1
@@ -439,6 +445,8 @@ beforeEach(async () => {
   fake.bootFails = false
   fake.physicalProbeResult = { ok: true }
   fake.physicalActionError = null
+  fake.startFails = false
+  fake.noEmulator = false
   fake.findToolsCalls = 0
   fake.findToolsPending = null
   fake.findToolsError = null
@@ -838,22 +846,13 @@ describe('simulators the host booted', () => {
     expect(fake.shutdowns).toEqual([SIMULATOR.target])
   })
 
-  it('shuts one down whose boot did not finish once its tab is closed, then or later', async () => {
+  it('shuts one down once whose boot did not finish after its tab closed', async () => {
     fake.bootFails = true
     const devices = manager()
     const { opening, booted } = await openWhileBooting(devices)
     await devices.close(SIMULATOR.id, 's1', false)
     booted()
     expect(await opening).toBeInstanceOf(DeviceError)
-    expect(fake.shutdowns).toEqual([SIMULATOR.target])
-
-    fake.shutdowns = []
-    fake.devices.find((device) => device.id === SIMULATOR.id)!.state = 'shutdown'
-    await devices.list()
-    expect(await devices.open(SIMULATOR.id, 's1').catch((error: unknown) => error)).toBeInstanceOf(
-      DeviceError,
-    )
-    await devices.close(SIMULATOR.id, 's1', false)
     expect(fake.shutdowns).toEqual([SIMULATOR.target])
   })
 
@@ -870,6 +869,124 @@ describe('simulators the host booted', () => {
 
     await devices.close(SIMULATOR.id, 's1', false)
     expect(fake.shutdowns).toEqual([SIMULATOR.target])
+  })
+})
+
+describe('devices that did not open (#9845)', () => {
+  const saved = async (): Promise<Record<string, string>> => {
+    const file = path.join(dataDir, 'state', 'device-leases.json')
+    const text = await readFile(file, 'utf8').catch(() => '{"leases":{}}')
+    return (JSON.parse(text) as { leases: Record<string, string> }).leases
+  }
+
+  /** The device is nobody's for every client and on disk, and another session can open it. */
+  async function expectFree(devices: DeviceManager, id: string): Promise<void> {
+    expect(devices.holder(id)).toBeNull()
+    const lists = events.flatMap(({ event }) =>
+      event.type === 'devices.changed' ? [event.devices] : [],
+    )
+    expect(lists.at(-1)!.find((device) => device.id === id)).toMatchObject({
+      sessionId: null,
+      state: 'shutdown',
+    })
+    fake.startFails = fake.bootFails = fake.noEmulator = false
+    expect(await devices.open(id, 's2')).toMatchObject({ sessionId: 's2', state: 'booted' })
+  }
+
+  it('leaves an emulator to nobody when the SDK has no emulator program', async () => {
+    fake.noEmulator = true
+    const devices = manager()
+    await expect(devices.open(AVD.id, 's1')).rejects.toMatchObject({ code: 'unavailable' })
+    await expectFree(devices, AVD.id)
+  })
+
+  it.each([
+    ['simulator', SIMULATOR.id],
+    ['emulator', AVD.id],
+  ])('frees the %s when it does not start', async (_, id) => {
+    fake.startFails = true
+    const devices = manager()
+    await expect(devices.open(id, 's1')).rejects.toMatchObject({ code: 'unavailable' })
+    await expectFree(devices, id)
+  })
+
+  it('shuts a simulator down whose boot timed out, and leaves it to nobody', async () => {
+    fake.bootFails = true
+    const devices = manager()
+    await expect(devices.open(SIMULATOR.id, 's1')).rejects.toMatchObject({ code: 'unavailable' })
+    expect(fake.shutdowns).toEqual([SIMULATOR.target])
+    expect(devices.info(SIMULATOR.id)!.bootedByHost).toBe(false)
+    await expectFree(devices, SIMULATOR.id)
+  })
+
+  it('frees one that moved to another session while its boot failed', async () => {
+    fake.bootFails = true
+    let booted!: () => void
+    fake.booting = new Promise<void>((resolve) => (booted = resolve))
+    const devices = manager()
+    const opening = devices.open(SIMULATOR.id, 's1').catch((error: unknown) => error)
+    await vi.waitFor(() => expect(fake.inBoot).toBe(1))
+    await devices.move(SIMULATOR.id, 's3')
+    booted()
+    expect(await opening).toBeInstanceOf(DeviceError)
+    await expectFree(devices, SIMULATOR.id)
+  })
+
+  it('saves a device as held only once it is up', async () => {
+    let booted!: () => void
+    fake.booting = new Promise<void>((resolve) => (booted = resolve))
+    const devices = manager()
+    const opening = devices.open(SIMULATOR.id, 's1')
+    await vi.waitFor(() => expect(fake.inBoot).toBe(1))
+    await devices.open(USERS_SIMULATOR.id, 's1')
+    await vi.waitFor(async () => expect(await saved()).toEqual({ [USERS_SIMULATOR.id]: 's1' }))
+    booted()
+    await opening
+    await vi.waitFor(async () =>
+      expect(await saved()).toEqual({ [USERS_SIMULATOR.id]: 's1', [SIMULATOR.id]: 's1' }),
+    )
+  })
+
+  it('lets go at startup of what an earlier version left held and not running', async () => {
+    const phone = 'ios:00008150-000000000000001C'
+    const gone = 'android:emulator-5580'
+    await mkdir(path.join(dataDir, 'state'), { recursive: true })
+    await writeFile(
+      path.join(dataDir, 'state', 'device-leases.json'),
+      JSON.stringify({
+        leases: {
+          [SIMULATOR.id]: 's1',
+          [AVD.id]: 's1',
+          [gone]: 's1',
+          [USERS_SIMULATOR.id]: 's1',
+          [phone]: 's2',
+        },
+        booted: {},
+      }),
+    )
+    const devices = manager()
+    // The session's four places were all taken; two of them are free again.
+    expect(await devices.open(EMULATOR.id, 's1')).toMatchObject({ sessionId: 's1' })
+    expect(devices.holder(SIMULATOR.id)).toBeNull()
+    expect(devices.holder(AVD.id)).toBeNull()
+    // adb may be slow to list a running emulator, so one listing without it is not enough.
+    expect(devices.holder(gone)).toBe('s1')
+    const later = Date.now() + 5_000
+    vi.spyOn(Date, 'now').mockReturnValue(later)
+    await devices.list().finally(() => vi.mocked(Date.now).mockRestore())
+    expect(devices.holder(gone)).toBeNull()
+    const kept = { [USERS_SIMULATOR.id]: 's1', [EMULATOR.id]: 's1', [phone]: 's2' }
+    await vi.waitFor(async () => expect(await saved()).toEqual(kept))
+  })
+
+  it('keeps what an earlier run left held while the devices cannot be listed', async () => {
+    let devices = manager()
+    await devices.open(SIMULATOR.id, 's1')
+    devices = await restart(devices)
+    fake.simulatorsError = new Error('simctl failed')
+    await devices.list()
+    await devices.list()
+    expect(devices.holder(SIMULATOR.id)).toBe('s1')
   })
 })
 

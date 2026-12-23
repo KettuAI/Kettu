@@ -54,7 +54,7 @@
       "control": "里面有控制字符",
       "invisible": "里面有不可见字符"
     },
-    "noBracketedPaste": "这个 Shell 不支持括号粘贴，没法把代码的多行一次送进去"
+    "noMultiline": "{{shell}} 不能把多行代码作为一个整体运行。可以复制后逐行运行。"
   },
   "devices": {
     "notAllowed": "这台电脑不允许设备使用它的移动设备",
@@ -106,6 +106,7 @@
     "officialRelayRestricted": "赞助中继池与主中继不支持远程桌面视频传输。请改用 P2P 直连、局域网/VPN 直连、优质中继池或自建 kettu-relay。"
   },
   "push": {
+    "stillRunning_other": "本轮已回复，还有 {{count}} 个后台任务 · {{body}}",
     "deviceRequestTitle": "{{device}} 想连接 {{host}}",
     "deviceRequestBody": "打开核对验证码并添加。",
     "deviceJoinedTitle": "{{device}} 已加入 {{host}}",

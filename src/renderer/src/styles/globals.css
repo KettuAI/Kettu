@@ -1881,15 +1881,18 @@ span[data-slot='spinner'] {
     [data-return-item],
     [data-popover-open],
     [data-elevated-open],
+    /* Skipped as a whole while off-screen. What is skipped inside it counts as near only once it
+       shows, since the item clips it, so its estimated height would change in view. */
+    [data-slot='message-scroller-item']:not([data-thread-tail]),
     .kettu-protected-root
   )
   .markdown
   > .markdown-chunk[data-chunk-contain] {
   content-visibility: visible;
 }
-/* A reply shown as JSON takes its block's real height at once: Streamdown's estimate until the first
-   paint would change the height a second time. */
-.markdown[data-bare-json] [data-streamdown='code-block'] {
+/* A code block takes its real height at once, for the same reason: Streamdown skips it at an
+   estimated 200 px until it shows. */
+.markdown [data-streamdown='code-block'] {
   content-visibility: visible !important;
 }
 
@@ -2462,6 +2465,10 @@ body > div[id^='dkettu-mermaid-'] {
 
 /* Why the last run failed, or that the agent could not be told, under the bar. */
 .command-bar-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   margin: 0;
   padding: 8px 14px 10px;
   box-shadow: inset 0 var(--hairline) 0 var(--border-default);
@@ -2534,7 +2541,7 @@ body > div[id^='dkettu-mermaid-'] {
 .command-run:is([data-state='ended'], [data-state='gone']) {
   padding-bottom: 0;
 }
-.command-run[data-state='password'] {
+.command-run:is([data-state='held'], [data-state='password']) {
   background: color-mix(in srgb, var(--thread-fox) 8%, transparent);
   box-shadow: inset 0 var(--hairline) 0 color-mix(in srgb, var(--thread-fox) 24%, transparent);
 }
@@ -2591,7 +2598,7 @@ body > div[id^='dkettu-mermaid-'] {
 .command-run[data-failed] .command-run-state :is(b, svg) {
   color: var(--danger);
 }
-.command-run[data-state='password'] .command-run-state {
+.command-run:is([data-state='held'], [data-state='password']) .command-run-state {
   color: var(--attention);
   & b {
     color: var(--attention);
@@ -2720,7 +2727,7 @@ body > div[id^='dkettu-mermaid-'] {
   white-space: pre;
   text-overflow: ellipsis;
 }
-.command-run[data-state='password'] .command-run-tail {
+.command-run:is([data-state='held'], [data-state='password']) .command-run-tail {
   color: var(--attention);
 }
 

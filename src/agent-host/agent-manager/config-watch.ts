@@ -33,6 +33,7 @@ import type {
   GenericOptionsCheck,
 } from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
+import { CursorModels } from './cursor-models'
 import { ModelLists, retryWait } from './model-lists'
 import { MAX_CONCURRENT_STALE_OPTIONS_READS, OPENCODE_WATCH_DEBOUNCE_MS } from './timings'
 import type { UsageLimits } from './limits'
@@ -69,6 +70,7 @@ export class ConfigWatch {
   readonly openCodeWatchers = new Map<AgentId, () => void>()
 
   readonly lists: ModelLists
+  readonly cursor: CursorModels
   /** Agents whose stale options are read once their turn comes. */
   private readonly staleSlots = new Set<Slot>()
   private staleReads = 0
@@ -79,6 +81,12 @@ export class ConfigWatch {
       timings: host.timings,
       hooks: () => host.hooks(),
       programOf: async (slot) => (await this.computeGenericOptionsFingerprint(slot)).fingerprint,
+    })
+    this.cursor = new CursorModels({
+      lists: this.lists,
+      reportsDir: host.deps.reportsDir,
+      hooks: () => host.hooks(),
+      list: (...args) => host.usageLimits.listCursorModels(...args),
     })
   }
 
@@ -292,7 +300,7 @@ export class ConfigWatch {
    */
   async hasStaleConfigOptions(agentId: AgentId, folder?: string): Promise<boolean> {
     const slot = this.host.slots.get(agentId)
-    if (!slot || slot.def.id === 'cursor') return false
+    if (!slot) return false
     if (
       !this.host.has(agentId) ||
       this.host.stopped() ||
@@ -303,6 +311,12 @@ export class ConfigWatch {
       return false
     }
     if (slot.state === 'failed') return false
+    if (slot.def.id === 'cursor') {
+      if (!this.host.hooks().optionsKnown(agentId)) return false
+      if (slot.h.detection === null) await this.host.detectAll()
+      if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
+      return await this.cursor.due(slot)
+    }
     if (slot.def.id === 'hermes') {
       return await this.host.usageLimits.hasStaleHermesConfig(slot)
     }
@@ -382,10 +396,7 @@ export class ConfigWatch {
     const slot = this.host.slots.get(agentId)
     if (!slot || !this.host.has(agentId)) throw notFound(`agent ${agentId}`)
     const meta = () => this.host.hooks().optionsMeta?.(agentId) ?? null
-    // Cursor's CLI names models alone, by other ids, so it never replaces what a session answered.
-    if (slot.def.id === 'cursor' && meta()?.config?.some(({ category }) => category !== 'model')) {
-      return 'unread'
-    }
+    const asked = Date.now()
     await slot.firstOptionsRun?.catch(() => {})
     // The user may have updated the program since it was last looked at.
     await this.host.detect(slot.h)
@@ -399,6 +410,7 @@ export class ConfigWatch {
       return 'later'
     }
     if ((meta()?.observedAt ?? 0) > before) return 'read'
+    if (slot.def.id === 'cursor' && this.cursor.comparedSince(slot, asked)) return 'read'
     // These name their models in a file, which was looked at and has not changed.
     const inFile = slot.def.id === 'hermes' || slot.def.id === 'zcode'
     return inFile && this.host.hooks().optionsKnown(agentId) ? 'read' : 'unread'
@@ -411,7 +423,7 @@ export class ConfigWatch {
   async refreshStaleConfigOptions(): Promise<void> {
     if (this.host.stopped()) return
     for (const slot of this.host.slots.values()) {
-      if (slot.def.id === 'cursor' || !this.host.has(slot.id)) continue
+      if (!this.host.has(slot.id)) continue
       if (slot.optionsRun || slot.firstOptionsRun || this.staleSlots.has(slot)) continue
       const isGeneric = this.host.usesGenericOptionsFreshness(slot)
       if (isGeneric) {
@@ -481,7 +493,11 @@ export class ConfigWatch {
   /** 在观测到最新会话选项后记录当前外部配置指纹，并持久化到 agent-options.json。 */
   async noteOptionsObserved(agentId: AgentId, folder?: string): Promise<void> {
     const slot = this.host.slots.get(agentId)
-    if (!slot || slot.def.id === 'cursor') return
+    if (!slot) return
+    if (slot.def.id === 'cursor') {
+      this.lists.observed(slot, await this.lists.check(slot))
+      return
+    }
     if (this.host.usesGenericOptionsFreshness(slot)) {
       const hasModel = this.host.hooks().optionsMeta?.(slot.id)?.hasModelOption !== false
       await this.recordGenericOptionsObserved(slot, null, hasModel)

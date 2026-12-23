@@ -179,6 +179,7 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
+import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
 import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
@@ -455,7 +456,8 @@ export type AppIconBundleStatus =
   'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
-export interface IpcInvokeContract extends screens.ScreenWindowInvokes, SharingPageInvokes {
+export interface IpcInvokeContract
+  extends screens.ScreenWindowInvokes, SharingPageInvokes, CrashInvokes {
   'app:get-info': { args: []; result: AppInfo }
   /** Whether the user is at the computer and the calling window is the one they look at. */
   'app:user-at-window': { args: []; result: boolean }
@@ -592,9 +594,6 @@ export interface IpcInvokeContract extends screens.ScreenWindowInvokes, SharingP
   'report:submit': { args: [id: string]; result: ReportSubmitResult }
   'report:recording': { args: []; result: ReportRecording | null }
   'report:record': { args: [on: boolean]; result: ReportRecording | null }
-  // When the last run ended unexpectedly, until the notice of it is dismissed.
-  'report:crash-notice': { args: []; result: number | null }
-  'report:dismiss-crash-notice': { args: []; result: void }
   'shell:show-data-folder': { args: []; result: void }
   'shell:show-item': { args: [path: string, withinRoot?: string]; result: void }
   'shell:locate-item': { args: [path: string]; result: void }
@@ -1331,7 +1330,7 @@ export interface RemotePairingEvent {
 }
 
 /** Messages the renderer sends to main without waiting for an answer. */
-export interface IpcSendContract extends screens.ScreenWindowSends {
+export interface IpcSendContract extends screens.ScreenWindowSends, CrashSends {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
@@ -1994,6 +1993,7 @@ export interface KettuApi {
     crashNotice(): Promise<number | null>
     dismissCrashNotice(): Promise<void>
   }
+  graphics: GraphicsApi
   diagnostics: {
     /** Deletes the detailed records; refused while they are on. */
     clearVerbose(): Promise<void>

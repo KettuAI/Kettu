@@ -91,7 +91,7 @@
   flex-direction: column;
   gap: 10px;
   width: calc(296px * var(--ui-scale));
-  padding: 0 14px 12px;
+  padding: 12px 14px;
   border-radius: calc(var(--radius-card) * 1.5);
   font-size: var(--text-small);
 }
@@ -103,7 +103,7 @@
 }
 @keyframes kettu-host-card-grow {
   from {
-    clip-path: inset(0 0 calc(100% - 26px) 0 round 8px);
+    clip-path: inset(0 0 calc(100% - 38px) 0 round 8px);
   }
   to {
     clip-path: inset(0 0 0 0 round 12px);
@@ -117,11 +117,6 @@
   gap: 6px;
   min-width: 0;
   color: var(--shell-muted);
-}
-.kettu-host-card__where {
-  height: calc(26px * var(--ui-scale));
-  margin-right: -4px;
-  margin-left: -4px;
 }
 :is(.kettu-host-where, .kettu-host-tag__where, .kettu-host-card__where) > svg {
   flex: none;

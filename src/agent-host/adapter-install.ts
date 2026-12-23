@@ -12,6 +12,7 @@ import { needsShell, type Env } from './find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
 import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
+import { redactCredentialsInText } from './proxy-resolve'
 import { TextRing } from './ring'
 import {
   DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
@@ -449,8 +450,10 @@ export function runNpm(options: NpmOptions): Promise<NpmRun> {
 export function npmFailure(output: TextRing): string {
   const lines = output.lastLines(40)
   const errors = lines.filter((line) => /^npm (error|ERR!)/.test(line))
-  if (errors.length > 0) return errors.slice(-3).join(' ')
-  return failureLine(output.lastLines(Infinity)) ?? lines.slice(-3).join(' ')
+  if (errors.length > 0) return redactCredentialsInText(errors.slice(-3).join(' '))
+  return redactCredentialsInText(
+    failureLine(output.lastLines(Infinity)) ?? lines.slice(-3).join(' '),
+  )
 }
 
 /** Why a run did not succeed, or null when it exited with 0; the tool's part stays in English. */

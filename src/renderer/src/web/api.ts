@@ -971,6 +971,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onChanged: (listener) =>
         adminEvent('diagnostics.changed', (event) => listener(event.status.debug)),
     },
+    // The browser draws this client; Kettu's own graphics belong to the desktop app.
+    graphics: {
+      get: async () => ({ acceleration: true, active: true, crashedLastRun: false }),
+      setAcceleration: () => unsupported('change hardware acceleration'),
+      dismissNotice: async () => {},
+      restart: () => unsupported('restart Kettu'),
+      reportLoad: () => {},
+    },
     report: webReports(admin, {
       diagnosticsStatus: () => readDiagnostics(),
       onDiagnosticsChanged: (listener) =>
@@ -1652,6 +1660,7 @@ function openWebRemoteDesktopBinaryViewer(
         ? { mapPrimaryModifier: params.mapPrimaryModifier }
         : {}),
       ...(typeof params?.localCursor === 'boolean' ? { localCursor: params.localCursor } : {}),
+      ...(params?.clipboard === true ? { clipboard: true } : {}),
     }
 
     let openedControl: Awaited<ReturnType<WebDataLane['openStream']>>

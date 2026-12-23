@@ -1,5 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 import { describe, expect, it, vi } from 'vitest'
+import { INLINE_IMAGE_MAX_BYTES } from '@shared/inline-image'
 import { TABLE_MATH_PIPE_MASK } from '@shared/markdown-table-math'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { previewImagePath, previewImageReadTargets } from '@renderer/features/files/file-refs'
@@ -847,9 +848,11 @@ describe('Markdown preview local image query and fragment handling (#7325)', () 
     const collected = collectReaderImages(read.content)
     const targets = previewImageReadTargets(collected, posixPreview)
     expect(targets.size).toBe(0)
-    expect(collectImageNodeSrcs(withGrantedReaderImages(read.content, new Map()))).toEqual(
-      collected.map(() => null),
-    )
+    // Only the picture the file itself carries is drawn.
+    expect(collectImageNodeSrcs(withGrantedReaderImages(read.content, new Map()))).toEqual([
+      ...collected.slice(1).map(() => null),
+      'data:image/png;base64,iVBORw0KGgo=',
+    ])
   })
 
   it('resolves HTML <img> and <picture><source> query/fragment URLs while leaving external URLs intact', () => {
@@ -905,13 +908,97 @@ describe('Markdown preview local image query and fragment handling (#7325)', () 
     )
 
     const imgs = root!.querySelectorAll('img')
-    expect(imgs).toHaveLength(2)
-    expect(imgs[0]!.getAttribute('src')).toBe('kettu-media://grant/dark-1x')
-    expect(imgs[1]!.getAttribute('src')).toBe('kettu-media://grant/encoded')
+    expect(imgs.map((img) => img.getAttribute('src') ?? img.src)).toEqual([
+      'kettu-media://grant/dark-1x',
+      'kettu-media://grant/encoded',
+      'data:image/png;base64,iVBORw0KGgo=',
+    ])
 
     const remoteBadges = root!.querySelectorAll('span[data-remote-image]')
     expect(remoteBadges).toHaveLength(1)
     expect(remoteBadges[0]!.title).toBe('https://example.com/badge.svg?label=ok#top')
+  })
+})
+
+describe('pictures written into a previewed Markdown file (#9987)', () => {
+  const data = (type: string, body = 'iVBORw0KGgo='): string => `data:image/${type};base64,${body}`
+  const large = data('png', 'A'.repeat(INLINE_IMAGE_MAX_BYTES * 1.4))
+  const preview = (html: string): MockElement | null =>
+    buildSafeHtmlBlock(html, new Map(), {
+      doc: createMockDocument(),
+      tooLarge: 'too large',
+    }) as unknown as MockElement | null
+  const sources = (html: string): string[] =>
+    (preview(html)?.querySelectorAll('img') ?? []).map((img) => img.getAttribute('src') ?? img.src)
+
+  it.each(['png', 'jpeg', 'jpg', 'gif', 'webp'])('draws %s', (type) => {
+    expect(sources(`<p><img src="${data(type)}" alt="a"></p>`)).toEqual([data(type)])
+    const read = codec.readForView(`![a](${data(type)})`, hasHtmlImages)
+    expect(collectImageNodeSrcs(withGrantedReaderImages(read.content, new Map()))).toEqual([
+      data(type),
+    ])
+  })
+
+  it.each([
+    data('svg+xml'),
+    data('avif'),
+    data('png,x'),
+    'data:image/svg+xml,<svg/>',
+    'data:image/png,raw',
+    'data:text/html;base64,PGI+',
+    'data:image/png;base64,<b>',
+  ])('leaves out %s', (src) => {
+    expect(sources(`<p>x<img src='${src}' alt="a"></p>`)).toEqual([])
+    const node = { type: 'doc', content: [{ type: 'image', attrs: { src } }] }
+    expect(collectImageNodeSrcs(withGrantedReaderImages(node, new Map()))).toEqual([null])
+  })
+
+  it('leaves out inline data everywhere else', () => {
+    const png = data('png')
+    for (const html of [
+      `<p>x<a href="${png}">link</a></p>`,
+      `<p>x<picture><source srcset="${png}"></picture></p>`,
+      `<p>x<video src="${png}" poster="${png}"></video></p>`,
+      `<p>x<input type="image" src="${png}"><embed src="${png}"></p>`,
+      `<p>x<object data="${png}"></object><iframe src="${png}"></iframe></p>`,
+      `<p>x<svg><image href="${png}"/></svg></p>`,
+      `<blockquote cite="${png}" style="background:url(${png})">x</blockquote>`,
+      `<table background="${png}"><tr><td background="${png}">x</td></tr></table>`,
+    ]) {
+      const all = collectAllElements(preview(html)!)
+      const written = all.flatMap((el) => [
+        ...el.attrs.values(),
+        ...Object.values(el.dataset),
+        ...Object.values(el.style),
+        el.src,
+      ])
+      expect(
+        written.filter((value) => String(value ?? '').includes('data:image')),
+        html,
+      ).toEqual([])
+    }
+  })
+
+  it('says so of one past the size limit, and shows the words of a broken one', () => {
+    expect(sources(`<p><img src="${large}" alt="Chart"></p>`)).toEqual([])
+    expect(preview(`<p><img src="${large}" alt="Chart"></p>`)!.textContent).toBe(
+      'Chart · too large',
+    )
+    const node = {
+      type: 'doc',
+      content: [
+        { type: 'image', attrs: { src: large, alt: 'Chart' } },
+        { type: 'image', attrs: { src: data('png'), alt: 'Broken' } },
+      ],
+    }
+    const shown = withGrantedReaderImages(node, new Map(), {
+      tooLarge: 'too large',
+      failed: new Set([data('png')]),
+    })
+    expect(shown.content?.map((block) => block.content?.[0]?.text)).toEqual([
+      'Chart · too large',
+      'Broken',
+    ])
   })
 })
 

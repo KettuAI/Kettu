@@ -16,6 +16,7 @@ import {
 import { onAppEvent } from '@renderer/app/events'
 import { IconAction } from '@renderer/components/copy-action'
 import { isMac } from '@renderer/lib/platform'
+import { FindFolds } from './markdown-find-folds'
 import {
   buildDomMarkdownFindIndex,
   buildDomMarkdownFindMatches,
@@ -66,6 +67,7 @@ export function MarkdownFindBar({
   const indexRef = useRef<DomMarkdownFindIndex | null>(null)
   const rangesRef = useRef<Range[]>([])
   const activeIndexRef = useRef(-1)
+  const [folds] = useState(() => new FindFolds())
   const openRef = useRef(false)
   const queryRef = useRef('')
   const lastReaderKeyRef = useRef(readerKey)
@@ -104,6 +106,7 @@ export function MarkdownFindBar({
         rangesRef.current = []
         activeIndexRef.current = -1
         clearFileFindMarks(ownerRef.current)
+        folds.restore()
         setSummary(EMPTY_SUMMARY)
         return
       }
@@ -120,17 +123,19 @@ export function MarkdownFindBar({
       activeIndexRef.current = nextIndex
       setSummary({ total: result.ranges.length, capped: result.capped, activeIndex: nextIndex })
       setFileFindMarks(ownerRef.current, result.ranges, nextIndex)
+      folds.show(result.ranges[nextIndex] ?? null, root, !options.scroll)
       if (options.scroll && nextIndex >= 0) {
         scrollRangeIntoView(result.ranges[nextIndex], 'instant')
       }
     },
-    [contentRef, scrollRangeIntoView],
+    [contentRef, folds, scrollRangeIntoView],
   )
 
   const close = useCallback(() => {
     openRef.current = false
     queryRef.current = ''
     clearFileFindMarks(ownerRef.current)
+    folds.restore()
     indexRef.current = null
     rangesRef.current = []
     activeIndexRef.current = -1
@@ -145,7 +150,7 @@ export function MarkdownFindBar({
     } else {
       viewport?.focus({ preventScroll: true })
     }
-  }, [viewportRef])
+  }, [folds, viewportRef])
 
   // Open or refocus on Mod+F routed to this MarkdownReader instance.
   useEffect(
@@ -223,6 +228,14 @@ export function MarkdownFindBar({
     }
   }, [open, contentRef, readerKey, runSearch])
 
+  // A fold the user opens or closes while finding is theirs from then on.
+  useEffect(() => {
+    if (!open) return
+    const root = contentRef.current
+    root?.addEventListener('click', folds.onClick)
+    return () => root?.removeEventListener('click', folds.onClick)
+  }, [open, contentRef, readerKey, folds])
+
   // Clear highlights on unmount (switching to Edit mode, closing tab, or closing panel).
   useEffect(() => {
     const owner = ownerRef.current
@@ -241,9 +254,10 @@ export function MarkdownFindBar({
       activeIndexRef.current = nextIndex
       setSummary((prev) => ({ ...prev, activeIndex: nextIndex }))
       setFileFindMarks(ownerRef.current, ranges, nextIndex)
+      if (contentRef.current) folds.show(ranges[nextIndex] ?? null, contentRef.current)
       scrollRangeIntoView(ranges[nextIndex], 'smooth')
     },
-    [scrollRangeIntoView],
+    [contentRef, folds, scrollRangeIntoView],
   )
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {

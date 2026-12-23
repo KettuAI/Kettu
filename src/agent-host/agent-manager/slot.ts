@@ -396,7 +396,7 @@ export class Slot {
   claudeIdleFlush: Promise<void> | null = null
   /** The program the running process was started from. */
   runtimeProgram: string | null = null
-  /** Until when a model list that could not be read is not read again, for the program below. */
+  /** Until when a model list that gave nothing or was only compared is not read again. */
   modelListHeldUntil = 0
   modelListHeldFor: string | null = null
   /** How many reads of its stale options in a row gave nothing. */

@@ -26,7 +26,7 @@ export function TopologyCard() {
     Math.min(computers.length, 5),
     3,
   )
-  const height = 90 + rows * 48 + 20
+  const height = 104 + rows * 48 + 20
   return (
     <RowGroup rowId="topology" label={t('remote.topology.group')}>
       <div className="topo-card" style={{ ['--topo-card-height' as string]: `${height}px` }}>

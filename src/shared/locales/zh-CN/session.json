@@ -1905,6 +1905,10 @@
     },
     "resume": "继续",
     "continuePrompt": "继续",
+    "emptyReply": {
+      "title": "智能体没有返回内容。",
+      "hostTooOld": "那台电脑上的 Kettu 版本太旧，无法重新发送，请先在那边更新。"
+    },
     "outOfCredit": {
       "details": "详情",
       "copy": "复制原始信息"
@@ -2071,6 +2075,7 @@
     "columns_other": "{{count}} 列"
   },
   "command": {
+    "copied": "已复制",
     "run": "运行",
     "more": "更多运行方式",
     "runNote": "在新终端里运行，{{agent}} 看着输出接着做",
@@ -2084,6 +2089,7 @@
     "runAgain": "再运行",
     "state": {
       "running": "运行中",
+      "held": "还没开始：Shell 可能在等你回答",
       "password": "等你输入密码",
       "ended": "已结束",
       "shellExited": "Shell 已退出，退出码 {{code}}",

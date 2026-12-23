@@ -95,6 +95,7 @@ import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effort-control'
 import { effortGlowRank } from '@renderer/features/agents/effort-rank'
 import { ModelRefreshButton } from '@renderer/features/agents/model-refresh'
+import { effortUnavailableNote } from '@renderer/features/agents/effort-note'
 import { useModelNotes } from '@renderer/features/agents/use-model-notes'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-picker-head'
@@ -1837,6 +1838,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         (harnessOf(shownId) === 'claude-code' ||
           Object.keys(shownOptions?.levels ?? {}).length > 0))),
   )
+  const effortNote = effortUnsupported
+    ? effortUnavailableNote(t, shownHarnessId, shownPreviewProvider, shownOptions)
+    : undefined
 
   const handleEffortChange = (next: string) => {
     if (!shownId) return
@@ -2730,10 +2734,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           effortHint={
             isBotMode ? undefined : t('controls.effortHint', { shortcut: formatShortcut('Alt+E') })
           }
-          effortUnavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
-          effortUnavailableHint={
-            effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
-          }
+          effortUnavailable={effortNote?.text}
+          effortUnavailableHint={effortNote?.hint}
           effortSlot={
             !isRolesView &&
             !reading &&
@@ -2745,10 +2747,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 onChange={handleEffortChange}
                 label={names.effort}
                 style={effortStyle}
-                unavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
-                unavailableHint={
-                  effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
-                }
+                unavailable={effortNote?.text}
+                unavailableHint={effortNote?.hint}
                 disabled={
                   viewingCurrent && shownEffortOpt ? lockedNow(shownEffortOpt, running) : false
                 }

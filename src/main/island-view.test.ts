@@ -828,8 +828,49 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
       row: 'mac-mini/remote-1',
       kind: 'error',
     })
+    expect(emittedOnPop[1]).not.toHaveProperty('label')
+
+    // 7. A turn that left background tasks says it has replied, as its system notification does.
+    bridge.remoteAttention('mac-mini', {
+      kind: 'turn-ended',
+      sessionId: 'remote-1',
+      title: 'Session',
+      body: 'Started the build.',
+      backgroundTasks: 2,
+    })
+    expect(helper.sent.at(-1)).toMatchObject({
+      type: 'pop',
+      label: 'Replied',
+      body: 'Replied, 2 background tasks still running \u00b7 Started the build.',
+    })
 
     remoteInitial = []
     bridge.quit()
+  })
+})
+
+describe('Dynamic Island while background tasks go on (#9931)', () => {
+  const replied = (overrides: Partial<SessionSummary> = {}) =>
+    makeSession('bg', {
+      attention: 'unread',
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+      ...overrides,
+    })
+  const statusOf = (summary: SessionSummary) => {
+    const { view } = buildView([makeHost([summary])], NOW)
+    const row = view.rows.find((one) => one.sessionId === 'bg')
+    return { status: row?.status, line: row?.line, running: view.summary.running }
+  }
+
+  it('waits for them neither done nor running, and is done once they end', () => {
+    setLocale('en')
+    const waiting = { status: 'idle', line: 'Waiting on background tasks', running: 0 }
+    expect(statusOf(replied())).toEqual(waiting)
+    expect(statusOf(replied({ status: 'running', phase: 'waiting_background' }))).toEqual(waiting)
+    expect(statusOf(replied({ stillRunning: null }))).toMatchObject({ status: 'unread' })
+    expect(statusOf(replied({ status: 'running', phase: 'working' }))).toMatchObject({
+      status: 'running',
+      running: 1,
+    })
   })
 })

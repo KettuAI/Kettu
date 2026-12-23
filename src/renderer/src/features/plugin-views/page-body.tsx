@@ -81,7 +81,7 @@ const TEXT_PARTS: MarkdownProps['components'] = {
 
 const Words = memo(function Words({ block }: { block: PluginTextBlock }) {
   return (
-    <div className="kpv-text" data-muted={block.muted || undefined}>
+    <div className="kpv-text" data-muted={block.muted || undefined} data-selectable="">
       <Markdown markdown={block.text} className="kpv-prose" components={TEXT_PARTS} />
     </div>
   )
@@ -108,7 +108,7 @@ const Code = memo(function Code({ block }: { block: PluginCodeBlock }) {
     }),
     [language, title],
   )
-  return <Markdown markdown={markdown} className="kpv-code" components={parts} />
+  return <Markdown markdown={markdown} className="kpv-code select-text" components={parts} />
 })
 
 function Heading({ block }: { block: PluginHeadingBlock }) {
@@ -117,10 +117,10 @@ function Heading({ block }: { block: PluginHeadingBlock }) {
     <div className="kpv-heading" data-level={block.level}>
       <Tag>
         <ViewGlyph icon={block.icon} size={block.level === 1 ? 18 : 16} />
-        <span>{block.text}</span>
+        <span data-selectable="">{block.text}</span>
         <Badges badges={block.badges} />
       </Tag>
-      {block.description && <p>{block.description}</p>}
+      {block.description && <p data-selectable="">{block.description}</p>}
     </div>
   )
 }
@@ -135,6 +135,7 @@ function Stats({ block }: { block: PluginStatsBlock }) {
   return (
     <dl
       className="kpv-stats"
+      data-selectable=""
       data-four={block.items.length === 4 || undefined}
       style={{ '--kpv-most': tilesInARow(block.items.length) } as CSSProperties}
     >
@@ -202,7 +203,7 @@ function ProgressLine({
   bar: ReactNode
 }) {
   return (
-    <div className="kpv-panel kpv-progress">
+    <div className="kpv-panel kpv-progress" data-selectable="">
       <div className="kpv-progress__head">
         <span>{block.label}</span>
         <b className="kpv-num">{figure}</b>
@@ -230,10 +231,10 @@ function Fields({ block }: { block: PluginFieldsBlock }) {
     <section className="kpv-panel" aria-label={block.title}>
       {block.title && (
         <header className="kpv-panel__head">
-          <h3>{block.title}</h3>
+          <h3 data-selectable="">{block.title}</h3>
         </header>
       )}
-      <dl className="kpv-facts kpv-panel__facts">
+      <dl className="kpv-facts kpv-panel__facts" data-selectable="">
         {block.items.map((item, i) => (
           <Fragment key={i}>
             <dt>{item.label}</dt>
@@ -270,10 +271,10 @@ function Picture({ block }: { block: PluginImageBlock }) {
         <div className="kpv-figure__none" role="img" aria-label={alt}>
           <Glyph icon={Image01Icon} size={18} />
           <span>{t('image')}</span>
-          <small>{alt}</small>
+          <small data-selectable="">{alt}</small>
         </div>
       )}
-      {caption && <figcaption>{caption}</figcaption>}
+      {caption && <figcaption data-selectable="">{caption}</figcaption>}
     </figure>
   )
 }
@@ -304,9 +305,11 @@ function Notice({ block, handle }: BlockProps<PluginNoticeBlock>) {
     // Part of the page rather than news, so a screen reader reads it in its turn.
     <Alert variant={NOTICE_LOOK[block.tone]} role="note">
       <HugeiconsIcon icon={NOTICE_ICON[block.tone]} strokeWidth={1.9} aria-hidden />
-      {block.title && <AlertTitle>{block.title}</AlertTitle>}
+      {block.title && <AlertTitle data-selectable="">{block.title}</AlertTitle>}
       {block.text && (
-        <AlertDescription className="whitespace-pre-line">{block.text}</AlertDescription>
+        <AlertDescription className="whitespace-pre-line" data-selectable="">
+          {block.text}
+        </AlertDescription>
       )}
       {block.actions && (
         <div className="kpv-buttons col-start-2 mt-2">
@@ -379,7 +382,11 @@ function PageForm({ block, handle }: BlockProps<PluginFormBlock>) {
   const [sent, setSent] = useState(0)
   return (
     <section className="kpv-section" aria-label={block.title}>
-      {block.title && <h3 className="kpv-section__title">{block.title}</h3>}
+      {block.title && (
+        <h3 className="kpv-section__title" data-selectable="">
+          {block.title}
+        </h3>
+      )}
       <PluginForm
         key={sent}
         fields={block.fields}
@@ -428,8 +435,10 @@ function Nothing({ block, handle }: BlockProps<PluginEmptyBlock>) {
             <Glyph icon={VIEW_ICONS[block.icon]} size={20} />
           </EmptyMedia>
         )}
-        <EmptyTitle>{block.title}</EmptyTitle>
-        {block.description && <EmptyDescription>{block.description}</EmptyDescription>}
+        <EmptyTitle data-selectable="">{block.title}</EmptyTitle>
+        {block.description && (
+          <EmptyDescription data-selectable="">{block.description}</EmptyDescription>
+        )}
       </EmptyHeader>
       {block.actions && (
         <EmptyContent className="flex-row flex-wrap justify-center">
@@ -459,7 +468,7 @@ const Block = memo(function Block({ block, handle }: BlockProps<PluginPageBlock>
         <section className="kpv-panel" aria-label={block.title}>
           {block.title && (
             <header className="kpv-panel__head" data-line="">
-              <h3>{block.title}</h3>
+              <h3 data-selectable="">{block.title}</h3>
             </header>
           )}
           <ListRows

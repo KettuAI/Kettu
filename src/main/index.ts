@@ -184,6 +184,7 @@ import {
   registerSignInIpc,
   registerTrayIpc,
 } from './ipc'
+import { closePortWithPage } from './page-cleanup'
 import { configurePageRecovery } from './page-recovery'
 import { hasPageRecoveryFlag } from '@shared/page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
@@ -331,6 +332,7 @@ import {
   watchConsole,
   watchProcesses,
 } from './app-log'
+import { startGraphics } from './graphics'
 import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './windows-session-end'
 import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
 import { settingsPatchForLog, writeReport } from '@shared/log/report-bundle'
@@ -397,6 +399,7 @@ if (devUserData) {
   app.setPath('userData', devUserData)
   log.info(`Development run: data in ${devUserData}`)
 }
+startGraphics()
 
 /**
  * Has the main window's page load over the app's scheme, once what it kept under its file's address
@@ -3595,7 +3598,7 @@ async function start(): Promise<void> {
       const { port1, port2 } = new MessageChannelMain()
       remoteDesktop.connectLocalPort(portChannelOf(port1))
       sender.postMessage('remote-desktop:port', null, [port2])
-      sender.once('destroyed', () => port1.close())
+      closePortWithPage(sender, port1)
     },
     screenWindows: new ScreenWindows({ systemLocale }),
     artifacts,

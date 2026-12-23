@@ -2,6 +2,7 @@
 // as one line the way the thread names it, and attachments by their names. Tool output, thoughts
 // and Kettu's own records stay out.
 
+import { emptyReplyPrompt } from '@shared/empty-reply'
 import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
 import {
   kettuEventFrom,
@@ -25,6 +26,8 @@ export interface ExportWords {
   video: string
   subagent: string
   startedSession: (title: string | null) => string
+  /** In place of a reply that was empty. */
+  emptyReply: string
   failed: string
   cancelled: string
   /** Between a tool's name and what it acts on, as the thread writes it. */
@@ -138,6 +141,10 @@ function stepText(entry: ToolEntry, context: ExportContext): string {
 export function exportItems(entries: readonly ThreadEntry[], context: ExportContext): ExportItem[] {
   const { words } = context
   const items: ExportItem[] = []
+  const thread = {
+    order: entries.map((entry) => entry.id),
+    byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+  }
   for (const entry of entries) {
     switch (entry.kind) {
       case 'user': {
@@ -167,6 +174,10 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
         if (text) items.push({ kind: 'reply', text })
         break
       }
+      case 'turn_end':
+        if (emptyReplyPrompt(thread, entry.id))
+          items.push({ kind: 'reply', text: words.emptyReply })
+        break
       case 'tool':
         items.push({ kind: 'step', text: stepText(entry, context) })
         break

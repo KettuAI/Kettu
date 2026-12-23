@@ -112,6 +112,8 @@ export interface AgentTerminal {
   name: string | null
   namedBy: 'user' | 'agent' | null
   busy: boolean
+  /** Its command is not typed yet: the shell is not at its first prompt and may ask something. */
+  held?: true
   exitCode: number | null
   /** Its program waits for the user to type a password. */
   password: boolean

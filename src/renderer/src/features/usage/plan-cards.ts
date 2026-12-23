@@ -1,3 +1,4 @@
+import { accountBalanceRead, accountBalances, walletTotals } from '@shared/account-balances'
 import type { AgentStatus, LimitsErrorAction, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { MergedQuotaProvenance, ReconciledExternalCard } from '@shared/external-quotas'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -6,6 +7,7 @@ import {
   mergedAccountTitle,
   planAccountKeys,
   workspaceNames,
+  workspaceUsageKey,
   type PlanAccountKeys,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
@@ -29,6 +31,7 @@ import {
   accountKey,
   newerResets,
   newestLimits,
+  newestProviders,
   ownKey,
   readAtOf,
   resetsOf,
@@ -120,7 +123,11 @@ export interface UsageCard {
   /** Windows reporting an amount without a percentage (e.g. remaining-only windows). */
   unmeasured?: PlanLimit[]
   balances?: ProviderBalance[]
+  /** The sums to say before `balances`, for an account paid from several wallets. */
+  totals?: { amount: number; currency: string }[]
   state: CardState
+  /** Set with `notYet` when the agent was read and none of its providers has plan usage. */
+  noPlanUsage?: true
   /** When its windows were last read; null when they never were. */
   readAt: number | null
   /** The computers shown that it is on, in their order. */
@@ -241,8 +248,9 @@ function sameListedAgent(a: AgentStatus, b: AgentStatus): boolean {
 /**
  * A card per account that reports plan limits, in the computers' order and their agents': an
  * account is one card however many computers and agents it is signed in on, with its newest
- * reading in `readings`; what cannot be told to be one account stays each computer's own, and
- * OpenCode's go by provider, named without the "OpenCode" its mark shows. Agents with usage that
+ * reading in `readings`; what cannot be told to be one account stays each computer's own.
+ * OpenCode's go by provider, named without the "OpenCode" its mark shows, and are one card on
+ * several computers only for one workspace by OpenCode's own id. Agents with usage that
  * report none are split into genuinely unsupported (`unreported`) and manually turned off in
  * Settings (`limitsOff`), omitting any agent already represented in `cards`.
  */
@@ -261,6 +269,8 @@ export function usageCards(
   // Unidentified cards keyed by their disambiguation group (harness, or opencode provider) so we
   // can mark cards that appear on more than one shown host with an explicit host label.
   const unidentifiedGroups: { card: UsageCard; group: string }[] = []
+  // The cards of OpenCode workspaces, by the workspace's usage.
+  const workspaceCards = new Map<string, { card: UsageCard; group: string }>()
   const accountPlaces = collectAccountPlaces(hosts)
   const keys = planAccountKeys(hosts.flatMap(({ agents }) => agents))
   const accountByCardKey = new Map<string, string>()
@@ -281,11 +291,17 @@ export function usageCards(
       if (agent.officialDisabled === true) continue
       const place = { hostId, agentId: agent.id, agentName: agent.name }
       // A provider with only a balance, such as DeepSeek's, shows it in Settings, not as a card.
-      const providers = (agent.providers ?? []).filter(
+      const providers = newestProviders(readings, agent).filter(
         (provider) => (provider.usage?.limits.length ?? 0) > 0 || provider.usage?.state === 'error',
       )
       if (agent.harnessId === 'opencode' && providers.length > 0) {
         for (const provider of providers) {
+          const workspace = workspaceUsageKey(provider)
+          const merged = workspace === null ? undefined : workspaceCards.get(workspace)
+          if (merged) {
+            merged.card.places.push(place)
+            continue
+          }
           const limits = provider.usage!.limits
           const rings = cardRings(limits, now)
           const unmeasured = limits.filter((l) => l.usedPercent === null && l.amount !== undefined)
@@ -316,16 +332,21 @@ export function usageCards(
               : {}),
           }
           cards.push(card)
-          unidentifiedGroups.push({ card, group: `${agent.harnessId}:${provider.id}` })
+          const group = `${agent.harnessId}:${provider.id}`
+          if (workspace === null) unidentifiedGroups.push({ card, group })
+          else workspaceCards.set(workspace, { card, group })
         }
         continue
       }
       const account = keys.of(agent)
       const limits = newestLimits(readings, agent)
-      const balances = agent.balances ?? []
+      const balances = accountBalances(agent)
+      const balanceRead = accountBalanceRead(agent)
+      const balanceError = balanceRead?.error ?? null
       const shown =
         limits.length > 0 ||
         balances.length > 0 ||
+        balanceError !== null ||
         agent.limitsPending === true ||
         usedHere.includes(agent.id)
       if (!shown) continue
@@ -334,6 +355,7 @@ export function usageCards(
       if (
         limits.length === 0 &&
         balances.length === 0 &&
+        balanceError === null &&
         (perRequest || !agent.capabilities.reports)
       ) {
         if (!perRequest && isLimitsOff(agent)) {
@@ -362,14 +384,15 @@ export function usageCards(
           ? rings.length > 0 || unmeasured.length > 0 || balances.length > 0
             ? 'ready'
             : 'reading'
-          : read === 'failed' || Boolean(agent.limitsError)
+          : read === 'failed' || Boolean(agent.limitsError) || balanceError !== null
             ? 'failed'
             : rings.length > 0 || unmeasured.length > 0 || balances.length > 0
               ? 'ready'
               : agent.limitsPending
                 ? 'reading'
                 : 'notYet'
-      const limitsError = state === 'failed' ? (localError ?? agent.limitsError ?? null) : null
+      const limitsError =
+        state === 'failed' ? (localError ?? agent.limitsError ?? balanceError) : null
       const limitsErrorAction =
         state === 'failed' &&
         agent.limitsErrorAction &&
@@ -386,12 +409,17 @@ export function usageCards(
         email: account === null ? null : (agent.account?.email ?? null),
         accountId: account === null ? null : (agent.account?.id ?? null),
         plan: signedIn ? joinPlanTier(signedIn.label, signedIn.tier) : null,
-        tier: planTier(agent.account),
+        // An account that only holds money has no plan to name.
+        tier: agent.balance ? null : planTier(agent.account),
         rings,
         ...(unmeasured.length > 0 ? { unmeasured } : {}),
         balances,
+        ...(balanceRead ? { totals: walletTotals(balances) } : {}),
         state,
-        readAt: readAtOf(limits),
+        ...(state === 'notYet' && agent.providers?.some((provider) => provider.usage !== null)
+          ? { noPlanUsage: true as const }
+          : {}),
+        readAt: readAtOf(limits) ?? balanceRead?.readAt ?? null,
         places: [place],
         resets: resetsOf(agent, hostId),
         showHostLabel: false,
@@ -410,9 +438,7 @@ export function usageCards(
       if (collected && collected.length > 0) card.places = collected
       for (const sibling of agentsByAccount.get(account) ?? []) {
         card.resets = newerResets(card.resets, resetsOf(sibling.agent, sibling.hostId))
-        if ((card.balances?.length ?? 0) === 0 && (sibling.agent.balances?.length ?? 0) > 0) {
-          card.balances = sibling.agent.balances
-        }
+        if ((card.balances?.length ?? 0) === 0) card.balances = accountBalances(sibling.agent)
         if (card.state === 'failed') {
           if (!card.limitsError && sibling.agent.limitsError) {
             card.limitsError = sibling.agent.limitsError
@@ -451,6 +477,9 @@ export function usageCards(
   }
   for (const { card, group } of unidentifiedGroups) {
     addGroupHost(group, card.hostId)
+  }
+  for (const { card, group } of workspaceCards.values()) {
+    for (const place of card.places) addGroupHost(group, place.hostId)
   }
   for (const card of cards) {
     if (!accountByCardKey.has(card.key)) continue

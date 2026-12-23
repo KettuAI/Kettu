@@ -18,8 +18,9 @@ function isBotEffortCompatibleOnTarget(
   if (model !== null) {
     const decoded = decodeProviderModelChoice(model)
     if (decoded !== null) {
+      if (modelHasNoLevels(targetOptions?.noLevels, model)) return false
       if (modelHasNoLevels(targetOptions?.noLevels, decoded.modelId)) return false
-      const known = targetOptions?.levels?.[decoded.modelId]
+      const known = targetOptions?.levels?.[model] ?? targetOptions?.levels?.[decoded.modelId]
       if (hasUsableEffortChoices(known)) return isConfigValue(known, effort)
       return true
     }

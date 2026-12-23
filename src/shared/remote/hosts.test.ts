@@ -170,6 +170,14 @@ describe('parseKnownHost with an SSH route', () => {
     }
   })
 
+  it('keeps the device id a host connects as and rejects malformed ones', () => {
+    const named = { ...host, deviceId: 'ab'.repeat(16) }
+    expect(parseKnownHost(named)).toEqual(named)
+    for (const bad of ['', 'not an id', 7, null]) {
+      expect(parseKnownHost({ ...host, deviceId: bad })).toBeNull()
+    }
+  })
+
   it('keeps a valid systemName and rejects malformed ones', () => {
     expect(parseKnownHost({ ...host, systemName: 'AmigoerdeMac-Mini.local' })).toEqual({
       ...host,

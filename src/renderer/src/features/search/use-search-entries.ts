@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { ConversationHit, Project, SessionSummary } from '@shared/agent-host'
+import type { ArchivedSessionItem, ConversationHit, SessionSummary } from '@shared/agent-host'
 import { runRestartOption, useRestartOption } from '@renderer/features/sidebar/restart-model'
 import { focusedPane } from '@renderer/features/split/layout'
 import { useViewStore } from '@renderer/stores/view'
 import {
   botHandleTag,
   buildBotSearchHaystack,
+  buildSessionSearchText,
   buildTaskSearchHaystack,
   HostSearchController,
   isSessionSearchable,
@@ -17,6 +18,7 @@ import {
   projectHostSearchSnapshot,
   type HostSearchFailure,
 } from '@shared/global-search'
+import { isBotWorkProjectVisible } from '@shared/bots'
 import { foldBulk, queryWords } from '@shared/search-fold'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { artifactKind, recency } from '@renderer/features/artifacts/model'
@@ -83,43 +85,52 @@ const ACTION_SHORTCUT: Partial<Record<SearchAction, ShortcutAction>> = {
   toggleSidebar: 'toggleSidebar',
 }
 
-/** Whether a session is archived itself, under an archived parent, or inside an archived project. */
-function isArchivedSession(
-  summary: SessionSummary,
-  byId: Record<string, SessionSummary>,
-  projects: readonly Project[],
-): boolean {
-  return sessionArchived(byId, summary.id) || isSessionInArchivedProject(summary, projects)
-}
-
 /**
- * Sessions Search can find: no subagents, no prepared or missing sessions, and nothing archived
- * unless `includeArchived` is explicitly turned on.
+ * The one rule for which sessions Search shows, whether found by title or by what was said, and in
+ * every count: no subagents, no private Bot work, no prepared or missing sessions, and nothing
+ * archived unless `includeArchived` is on. Null for a session it leaves out. `knownArchived` is for
+ * one its host lists as archived.
  */
-function findable(
+function useSessionRule(): (
   summary: SessionSummary,
-  byId: Record<string, SessionSummary>,
-  projects: readonly Project[],
-  includeArchived = false,
-): boolean {
-  return isSessionSearchable({
-    origin: summary.origin,
-    prepared: summary.prepared,
-    missing: summary.missing,
-    empty: summary.empty,
-    archived: isArchivedSession(summary, byId, projects),
-    includeArchived,
-  })
+  includeArchived: boolean,
+  knownArchived?: boolean,
+) => { archived: boolean } | null {
+  const byId = useSessionsStore((s) => s.byId)
+  const botsById = useBotsStore((s) => s.byId)
+  const projects = useProjectsStore(useShallow((s) => s.projects))
+  const shows = useShowsHost()
+  return useCallback(
+    (summary, includeArchived, knownArchived = false) => {
+      if (!shows(hostOfSession(summary))) return null
+      const archived =
+        knownArchived ||
+        sessionArchived(byId, summary.id) ||
+        isSessionInArchivedProject(summary, projects)
+      const searchable = isSessionSearchable({
+        origin: summary.origin,
+        bot: summary.bot,
+        botConfig: summary.bot?.botId ? botsById[summary.bot.botId] : undefined,
+        prepared: summary.prepared,
+        missing: summary.missing,
+        empty: summary.empty,
+        archived,
+        includeArchived,
+      })
+      return searchable ? { archived } : null
+    },
+    [byId, botsById, projects, shows],
+  )
 }
 
 /** Everything Search can find, across the window's stores. */
 export function useSearchEntries(options?: {
   includeArchived?: boolean
-  lazyArchived?: readonly SessionSummary[]
+  lazyArchived?: readonly ArchivedSessionItem[]
 }): SearchEntry[] {
   const includeArchived = options?.includeArchived === true
-  const lazyArchived = options?.lazyArchived ?? EMPTY_SUMMARIES
-  const sessions = useSessionEntries(includeArchived, lazyArchived)
+  const lazyArchived = options?.lazyArchived ?? NO_ITEMS
+  const sessions = useSessionEntries(includeArchived ? 'all' : 'active', lazyArchived)
   const bots = useBotEntries()
   const tasks = useTaskEntries()
   const workflows = useWorkflowEntries()
@@ -214,10 +225,11 @@ const ARCHIVED_SEARCH_DEBOUNCE_MS = 120
 const ARCHIVED_SEARCH_SLOW_MS = 150
 const ARCHIVED_SEARCH_WAITING_MS = 1_500
 const ARCHIVED_SEARCH_LIMIT = 100
-const EMPTY_SUMMARIES: readonly SessionSummary[] = []
+const NO_ITEMS: readonly ArchivedSessionItem[] = []
+const NO_ENTRIES: SearchEntry[] = []
 
 export interface LazyArchivedSessions {
-  summaries: SessionSummary[]
+  items: readonly ArchivedSessionItem[]
   loading: boolean
   slow: boolean
   waiting: (string | null)[]
@@ -266,7 +278,7 @@ export function useLazyArchivedSessions(
   const unknown = t('hosts.unknown')
   const [controller] = useState(
     () =>
-      new HostSearchController<SessionSummary[]>({
+      new HostSearchController<ArchivedSessionItem[]>({
         slowMs: ARCHIVED_SEARCH_SLOW_MS,
         waitingMs: ARCHIVED_SEARCH_WAITING_MS,
       }),
@@ -304,7 +316,7 @@ export function useLazyArchivedSessions(
           limit: ARCHIVED_SEARCH_LIMIT,
           includeDescendants: true,
           ...(scopedQuery ? { query: scopedQuery } : {}),
-        }).then((page) => ({ result: page.items.map((item) => item.summary) }))
+        }).then((page) => ({ result: page.items }))
       },
       formatError: errorMessage,
     })
@@ -332,10 +344,10 @@ export function useLazyArchivedSessions(
 
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const view = projectHostSearchSnapshot(snapshot, { active, contextKey })
-  const summaries = useMemo(() => view.results.flat(), [view.results])
+  const items = useMemo(() => view.results.flat(), [view.results])
 
   return {
-    summaries: active ? summaries : [],
+    items: active ? items : NO_ITEMS,
     loading: view.searching,
     slow: view.slow,
     waiting: view.waiting,
@@ -344,112 +356,131 @@ export function useLazyArchivedSessions(
   }
 }
 
+/**
+ * The title of a sub-session's parent, `fromHost` being what the host said it is. Private Bot work
+ * is not named.
+ */
+function useParentTitle(): (summary: SessionSummary, fromHost: string | null) => string | null {
+  const byId = useSessionsStore((s) => s.byId)
+  const botsById = useBotsStore((s) => s.byId)
+  return useCallback(
+    (summary, fromHost) => {
+      const parent = summary.parentId ? byId[summary.parentId] : undefined
+      if (!parent) return fromHost
+      const bot = parent.bot?.botId ? botsById[parent.bot.botId] : undefined
+      if (parent.origin === 'bot_work' && !isBotWorkProjectVisible(parent, bot)) return null
+      return sessionTitle(parent)
+    },
+    [byId, botsById],
+  )
+}
+
 interface CachedSessionSearchEntry {
   lineOf: ReturnType<typeof useSessionLine>
-  isArchivedRow: boolean
+  archived: boolean
+  parentTitle: string | null
   trailing: string
   entry: SearchEntry
 }
 
 const sessionEntryCache = new WeakMap<SessionSummary, CachedSessionSearchEntry>()
 
+/** The sessions of the window and those hosts sent on demand; `none` spares the work. */
 function useSessionEntries(
-  includeArchived: boolean,
-  lazyArchived: readonly SessionSummary[],
+  which: 'active' | 'archived' | 'all' | 'none',
+  lazyArchived: readonly ArchivedSessionItem[],
 ): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const byId = useSessionsStore((s) => s.byId)
-  const botsById = useBotsStore((s) => s.byId)
-  const projects = useProjectsStore(useShallow((s) => s.projects))
   const lineOf = useSessionLine()
-  const shows = useShowsHost()
+  const ruleOf = useSessionRule()
+  const parentTitleOf = useParentTitle()
 
   return useMemo(() => {
+    if (which === 'none') return NO_ENTRIES
+    const includeArchived = which !== 'active'
     const archivedTag = t('search.archivedTag')
     const out: SearchEntry[] = []
     const seen = new Set<string>()
-    const pushSummary = (summary: SessionSummary, forceArchived: boolean) => {
-      if (seen.has(summary.id) || !shows(hostOfSession(summary))) return
-      const archived = forceArchived || isArchivedSession(summary, byId, projects)
-      if (
-        !isSessionSearchable({
-          origin: summary.origin,
-          bot: summary.bot,
-          botConfig: summary.bot?.botId ? botsById[summary.bot.botId] : undefined,
-          prepared: summary.prepared,
-          missing: summary.missing,
-          empty: summary.empty,
-          archived,
-          includeArchived,
-        })
-      ) {
-        return
-      }
+    const hostParents = new Map(lazyArchived.map((item) => [item.summary.id, item.parentTitle]))
+    const pushSummary = (summary: SessionSummary, knownArchived: boolean) => {
+      if (seen.has(summary.id)) return
+      const shown = ruleOf(summary, includeArchived, knownArchived)
+      if (!shown) return
       seen.add(summary.id)
-      const isArchivedRow = includeArchived && archived
+      const { archived } = shown
+      if (which === 'archived' && !archived) return
+      const parentTitle = archived
+        ? parentTitleOf(summary, hostParents.get(summary.id) ?? null)
+        : null
       const age = shortAgo(summary.updatedAt)
-      const trailing = isArchivedRow ? `${archivedTag} \u00b7 ${age}` : age
+      const trailing = archived ? `${archivedTag} \u00b7 ${age}` : age
       const cached = sessionEntryCache.get(summary)
-      if (cached && cached.lineOf === lineOf && cached.isArchivedRow === isArchivedRow) {
+      if (
+        cached &&
+        cached.lineOf === lineOf &&
+        cached.archived === archived &&
+        cached.parentTitle === parentTitle
+      ) {
         if (cached.trailing === trailing) {
           out.push(cached.entry)
           return
         }
         const refreshed: SearchEntry = { ...cached.entry, trailing }
-        sessionEntryCache.set(summary, {
-          lineOf,
-          isArchivedRow,
-          trailing,
-          entry: refreshed,
-        })
+        sessionEntryCache.set(summary, { ...cached, trailing, entry: refreshed })
         out.push(refreshed)
         return
       }
       const { title, project, host, meta } = lineOf(summary)
-      const hostId = hostOfSession(summary)
       const entry: SearchEntry = {
         kind: 'session',
         key: `session:${summary.id}`,
         title,
         meta,
         trailing,
-        haystack: haystackOf(title, project, host, summary.branch, summary.description),
+        ...buildSessionSearchText({
+          title,
+          project,
+          host,
+          branch: summary.branch,
+          description: summary.description,
+          archived: archived ? { parentTitle, bot: summary.bot } : null,
+        }),
         primary: haystackOf(title),
         at: summary.updatedAt,
         sessionId: summary.id,
         projectPath: summary.projectPath,
         agentId: summary.agentId,
-        hostId,
-        ...(isArchivedRow ? { archived: true, summary } : {}),
+        hostId: hostOfSession(summary),
+        ...(archived ? { archived: true, summary } : {}),
       }
-      sessionEntryCache.set(summary, { lineOf, isArchivedRow, trailing, entry })
+      sessionEntryCache.set(summary, { lineOf, archived, parentTitle, trailing, entry })
       out.push(entry)
     }
     for (const summary of Object.values(byId)) pushSummary(summary, false)
     if (includeArchived) {
-      for (const summary of lazyArchived) pushSummary(summary, true)
+      for (const { summary } of lazyArchived) pushSummary(summary, true)
     }
     return out
-  }, [byId, botsById, lazyArchived, projects, lineOf, shows, includeArchived, t])
+  }, [which, byId, lazyArchived, lineOf, ruleOf, parentTitleOf, t])
 }
 
 /**
  * Counts archived sessions matching `query` while the archived filter is off, so an empty search
- * result can offer a direct one-click toggle into archived history.
+ * result can offer a direct one-click toggle into archived history. It reads the page of each host
+ * that the list then shows, rather than the host's total, which holds private Bot work too.
  */
 export function useArchivedSessionMatchCount(query: string, enabled: boolean): number {
   const { t } = useTranslation('sidebar')
-  const byId = useSessionsStore((s) => s.byId)
-  const botsById = useBotsStore((s) => s.byId)
-  const projects = useProjectsStore(useShallow((s) => s.projects))
-  const lineOf = useSessionLine()
-  const shows = useShowsHost()
   const lazyHosts = useArchivedLazyHostIds()
   const others = useOtherHosts()
   const only = useOnlyHost()
   const thisComputer = t('hosts.thisComputer')
   const unknown = t('hosts.unknown')
-  const [lazyState, setLazyState] = useState<{ key: string; count: number }>({ key: '', count: 0 })
+  const [lazyState, setLazyState] = useState<{
+    key: string
+    items: readonly ArchivedSessionItem[]
+  }>({ key: '', items: NO_ITEMS })
   const hostsKey = lazyHosts.map((id) => id ?? '').join('\0')
   const trimmed = query.trim()
   const countKey = `${hostsKey}\0${trimmed}`
@@ -470,17 +501,15 @@ export function useArchivedSessionMatchCount(query: string, enabled: boolean): n
         lazyHosts.map((hostId) => {
           const scopedQuery = hostScopedQuery(trimmed, labelFor(hostId))
           return hostAt(hostId, 'sessions.listArchived', {
-            limit: 1,
+            limit: ARCHIVED_SEARCH_LIMIT,
             includeDescendants: true,
             ...(scopedQuery ? { query: scopedQuery } : {}),
           })
-            .then((page) => page.total)
-            .catch(() => 0)
+            .then((page) => page.items)
+            .catch(() => NO_ITEMS)
         }),
-      ).then((counts) => {
-        if (!cancelled) {
-          setLazyState({ key: countKey, count: counts.reduce((sum, n) => sum + n, 0) })
-        }
+      ).then((pages) => {
+        if (!cancelled) setLazyState({ key: countKey, items: pages.flat() })
       })
     }, ARCHIVED_SEARCH_DEBOUNCE_MS)
     return () => {
@@ -490,44 +519,15 @@ export function useArchivedSessionMatchCount(query: string, enabled: boolean): n
     // eslint-disable-next-line react-hooks/exhaustive-deps -- hostsKey tracks the stable host list
   }, [enabled, trimmed, hostsKey, countKey, others, only, thisComputer, unknown])
 
-  const inMemoryCount = useMemo(() => {
-    if (!enabled) return 0
+  const entries = useSessionEntries(
+    enabled ? 'archived' : 'none',
+    lazyState.key === countKey ? lazyState.items : NO_ITEMS,
+  )
+  return useMemo(() => {
     const words = queryWords(query)
     if (words.length === 0) return 0
-    const lazyHostSet = new Set(lazyHosts)
-    let count = 0
-    for (const summary of Object.values(byId)) {
-      const hostId = hostOfSession(summary)
-      if (!shows(hostId)) continue
-      const ownArchived = sessionArchived(byId, summary.id)
-      // Capable hosts already count individually-archived sessions via `sessions.listArchived`.
-      if (lazyHostSet.has(hostId) && ownArchived) continue
-      const archived = ownArchived || isSessionInArchivedProject(summary, projects)
-      if (!archived) continue
-      if (
-        !isSessionSearchable({
-          origin: summary.origin,
-          bot: summary.bot,
-          botConfig: summary.bot?.botId ? botsById[summary.bot.botId] : undefined,
-          prepared: summary.prepared,
-          missing: summary.missing,
-          empty: summary.empty,
-          archived: true,
-          includeArchived: true,
-        })
-      ) {
-        continue
-      }
-      const { title, project, host } = lineOf(summary)
-      const haystack = haystackOf(title, project, host, summary.branch, summary.description)
-      if (matchesSearchWords(haystack, words)) count++
-    }
-    return count
-  }, [enabled, query, byId, botsById, projects, lineOf, shows, lazyHosts])
-
-  const lazyCount =
-    enabled && lazyHosts.length > 0 && lazyState.key === countKey ? lazyState.count : 0
-  return enabled ? inMemoryCount + lazyCount : 0
+    return entries.filter((entry) => matchesSearchWords(entry.haystack, words)).length
+  }, [entries, query])
 }
 
 /** Created Bots across shown hosts, matched by name, @handle, bio/description and host. */
@@ -596,29 +596,16 @@ export function useConversationEntries(
 ): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const byId = useSessionsStore((s) => s.byId)
-  const projects = useProjectsStore(useShallow((s) => s.projects))
   const lineOf = useSessionLine()
-  const shows = useShowsHost()
+  const ruleOf = useSessionRule()
   return useMemo(() => {
     const archivedTag = t('search.archivedTag')
     return hits.flatMap((hit): SearchEntry[] => {
       const summary = byId[hit.sessionId] ?? hit.summary
-      if (!summary || !shows(hostOfSession(summary))) return []
-      const archived = hit.archived === true || isArchivedSession(summary, byId, projects)
-      if (
-        !isSessionSearchable({
-          origin: summary.origin,
-          prepared: summary.prepared,
-          missing: summary.missing,
-          empty: summary.empty,
-          archived,
-          includeArchived,
-        })
-      ) {
-        return []
-      }
+      const shown = summary && ruleOf(summary, includeArchived, hit.archived === true)
+      if (!summary || !shown) return []
+      const { archived } = shown
       const { title, meta } = lineOf(summary)
-      const isArchivedRow = includeArchived && archived
       const matches = hit.matches ?? 1
       const age = shortAgo(summary.updatedAt)
       return [
@@ -628,7 +615,7 @@ export function useConversationEntries(
           title,
           // The number of messages is told only when it is more than the one shown.
           meta: matches > 1 ? `${meta} · ${t('search.matches', { count: matches })}` : meta,
-          trailing: isArchivedRow ? `${archivedTag} \u00b7 ${age}` : age,
+          trailing: archived ? `${archivedTag} \u00b7 ${age}` : age,
           haystack: '',
           at: summary.updatedAt,
           sessionId: summary.id,
@@ -638,11 +625,11 @@ export function useConversationEntries(
           entryId: hit.entryId,
           pos: hit.pos,
           snippet: hit.snippet,
-          ...(isArchivedRow ? { archived: true, summary } : {}),
+          ...(archived ? { archived: true, summary } : {}),
         },
       ]
     })
-  }, [hits, byId, projects, lineOf, shows, includeArchived, t])
+  }, [hits, byId, lineOf, ruleOf, includeArchived, t])
 }
 
 function useTaskEntries(): SearchEntry[] {
@@ -822,11 +809,12 @@ function useProjectEntries(): SearchEntry[] {
   const others = useOtherHosts()
   const unknown = t('hosts.unknown')
   const shows = useShowsHost()
+  const ruleOf = useSessionRule()
 
   return useMemo(() => {
     const counts = new Map<string, number>()
     for (const summary of Object.values(byId)) {
-      if (findable(summary, byId, projects) && !summary.scratch) {
+      if (!summary.scratch && ruleOf(summary, false)) {
         const owner = findProjectForSession(projects, summary)?.path ?? summary.projectPath
         counts.set(owner, (counts.get(owner) ?? 0) + 1)
       }
@@ -855,7 +843,7 @@ function useProjectEntries(): SearchEntry[] {
           ...(isProjectRepository(project) ? { repo: true } : {}),
         }
       })
-  }, [projects, byId, others, unknown, t, shows])
+  }, [projects, byId, others, unknown, t, shows, ruleOf])
 }
 
 /** The one host the window is narrowed to, null being this computer; undefined for every host. */

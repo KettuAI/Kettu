@@ -144,6 +144,7 @@
     "searchedScope": "Searched {{scope}} only. Press Tab to search more.",
     "includeArchived": "Include archived",
     "archivedTag": "Archived",
+    "subSessionOf": "Sub-session of “{{title}}”",
     "tryIncludeArchived": "Search archived sessions",
     "archivedMatches_one": "{{count}} match in archived sessions",
     "archivedMatches_other": "{{count}} matches in archived sessions",
@@ -162,6 +163,7 @@
     "loading": "Loading…",
     "loadingArchived": "Loading archived sessions…",
     "searching": "Searching conversations…",
+    "searchingPlugins": "Plugins are searching…",
     "minChars": "Type at least 2 characters to search conversations.",
     "failed": "Could not search conversations",
     "failedOnHosts": "Could not search conversations on {{hosts}}",
@@ -714,7 +716,8 @@
     "video": "Video",
     "subagent": "Sub-agent",
     "startedSession": "Started {{title}}",
-    "startedSessionMissing": "Started a session"
+    "startedSessionMissing": "Started a session",
+    "emptyReply": "The agent returned nothing."
   },
   "work": {
     "turn": "Current turn",

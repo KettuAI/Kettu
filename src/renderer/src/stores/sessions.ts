@@ -4289,7 +4289,8 @@ function isFrontVisibleInSidebar(
 
 /**
  * The list's one Tab stop: the row in front while the list shows it, a session's, a task's or a
- * step's; otherwise the first group header, then no stop at all while the list has no rows.
+ * step's; otherwise the first pinned row or group header, then no stop at all while the list has
+ * no rows.
  */
 export function sidebarTabStop(
   view: SidebarView,
@@ -4393,7 +4394,7 @@ export function sidebarTabStop(
           })),
     )
   // With per-host pins under host headings, each host's heading takes the stop for its pins;
-  // otherwise the pins have no heading, so their first folder takes it.
+  // otherwise the pins have no heading, so their first folder takes it, or without one their first row.
   if (!pinsUnderHost(view) && hasPins(hosts)) {
     const folder = pinnedFolders(visibleProjects, noProjects, hosts).find((entry) =>
       entry.project ? !hasFilters || projectHasRows(entry.project) : noProjectHasRows(entry.hostId),
@@ -4401,6 +4402,24 @@ export function sidebarTabStop(
     if (folder) {
       return { kind: 'group', key: folder.project?.path ?? noProjectGroup(folder.hostId) }
     }
+    const row = sortedSidebarRows(
+      pinnedTree(byId).filter(shown),
+      pinnedTasks(tasks).filter(shownTask),
+      pinnedSessionSort(noProjects),
+      pinnedSessionOrder(noProjects),
+      'bottom',
+    ).find((entry) => {
+      const host =
+        entry.kind === 'session'
+          ? hostOfSession(entry.node.summary)
+          : entry.kind === 'task'
+            ? hostOfPath(entry.task.projectPath)
+            : null
+      return (
+        !hasFilters || matchesSidebarStatusFilters(entry, statusFilters, { away: isHostAway(host) })
+      )
+    })
+    if (row) return { kind: 'session', id: row.id }
   }
   let firstStopKey: string | undefined
   for (const hostId of hosts) {
