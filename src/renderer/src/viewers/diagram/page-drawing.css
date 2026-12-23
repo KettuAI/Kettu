@@ -6,27 +6,29 @@
   font-family: var(--font-sans);
   font-size: 13px;
 }
-.kdg [data-color] {
-  --kdg-line: color-mix(in srgb, var(--kdg-ink) 62%, var(--bg-surface));
-  --kdg-fill: color-mix(in srgb, var(--kdg-ink) 13%, var(--bg-surface));
-}
 .kdg [data-color='gray'] {
-  --kdg-ink: var(--text-tertiary);
+  --kdg-line: var(--diagram-gray-line);
+  --kdg-fill: var(--diagram-gray-fill);
 }
 .kdg [data-color='blue'] {
-  --kdg-ink: var(--diagram-blue);
+  --kdg-line: var(--diagram-blue-line);
+  --kdg-fill: var(--diagram-blue-fill);
 }
 .kdg [data-color='green'] {
-  --kdg-ink: var(--diagram-green);
+  --kdg-line: var(--diagram-green-line);
+  --kdg-fill: var(--diagram-green-fill);
 }
 .kdg [data-color='amber'] {
-  --kdg-ink: var(--diagram-amber);
+  --kdg-line: var(--diagram-amber-line);
+  --kdg-fill: var(--diagram-amber-fill);
 }
 .kdg [data-color='red'] {
-  --kdg-ink: var(--diagram-red);
+  --kdg-line: var(--diagram-red-line);
+  --kdg-fill: var(--diagram-red-fill);
 }
 .kdg [data-color='violet'] {
-  --kdg-ink: var(--diagram-violet);
+  --kdg-line: var(--diagram-violet-line);
+  --kdg-fill: var(--diagram-violet-fill);
 }
 .kdg text {
   fill: var(--text-primary);
@@ -81,7 +83,10 @@
   fill: transparent;
 }
 .kdg-node[data-shape='text'] text {
-  fill: var(--kdg-ink, var(--text-secondary));
+  fill: var(--text-secondary);
+}
+.kdg-node[data-shape='text'][data-color] text {
+  fill: var(--kdg-line);
 }
 
 .kdg-label path {

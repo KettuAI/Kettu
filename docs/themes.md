@@ -365,6 +365,25 @@ Each kind's `-tint` and `-glow` variables derive automatically from its primary 
 | `kind-sheet`    | `#1f7a4d`     | `#74cf9c`    | `success`                     |
 | `kind-diagram`  | `#a8386b`     | `#ef93b8`    | `ansi-red`                    |
 
+#### Diagram Artifacts
+
+The colors a diagram's nodes, lanes and edges are named by. The defaults are those of an exported picture, in `src/shared/diagram/palette.ts`. Other parts of a diagram take the Mermaid tokens above.
+
+| Token                 | Light Default | Dark Default | Palette Fallback when Omitted                                     |
+| --------------------- | ------------- | ------------ | ----------------------------------------------------------------- |
+| `diagram-gray-fill`   | `#f1f2f4`     | `#2b2c30`    | `color-mix(in srgb, var(--text-tertiary) 13%, var(--bg-surface))` |
+| `diagram-gray-line`   | `#a4a8b0`     | `#6c6f77`    | `color-mix(in srgb, var(--text-tertiary) 62%, var(--bg-surface))` |
+| `diagram-blue-fill`   | `#e8effb`     | `#1d2a40`    | `color-mix(in srgb, var(--ansi-blue) 13%, var(--bg-surface))`     |
+| `diagram-blue-line`   | `#7fa5e6`     | `#4f78bd`    | `color-mix(in srgb, var(--ansi-blue) 62%, var(--bg-surface))`     |
+| `diagram-green-fill`  | `#e6f2eb`     | `#1b3126`    | `color-mix(in srgb, var(--ansi-green) 13%, var(--bg-surface))`    |
+| `diagram-green-line`  | `#74b494`     | `#458a67`    | `color-mix(in srgb, var(--ansi-green) 62%, var(--bg-surface))`    |
+| `diagram-amber-fill`  | `#faf1dd`     | `#352b17`    | `color-mix(in srgb, var(--ansi-yellow) 13%, var(--bg-surface))`   |
+| `diagram-amber-line`  | `#d3a94c`     | `#957431`    | `color-mix(in srgb, var(--ansi-yellow) 62%, var(--bg-surface))`   |
+| `diagram-red-fill`    | `#f9e9e6`     | `#3a2320`    | `color-mix(in srgb, var(--ansi-red) 13%, var(--bg-surface))`      |
+| `diagram-red-line`    | `#d98c80`     | `#a85d52`    | `color-mix(in srgb, var(--ansi-red) 62%, var(--bg-surface))`      |
+| `diagram-violet-fill` | `#f0ebfa`     | `#2b2440`    | `color-mix(in srgb, var(--ansi-magenta) 13%, var(--bg-surface))`  |
+| `diagram-violet-line` | `#a78fdd`     | `#7a62b5`    | `color-mix(in srgb, var(--ansi-magenta) 62%, var(--bg-surface))`  |
+
 #### Bot Avatar Palettes
 
 Each palette's `-bg` and `-fg` backing/monogram tokens derive automatically from its `-paper` token.
