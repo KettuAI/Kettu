@@ -16,7 +16,6 @@ import {
   formatHookFailureMarkdown,
   formatHookFailureTitle,
 } from '@shared/hook-failure'
-import { canonicalClaudeModel } from '@shared/agents'
 import { kettuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -76,6 +75,7 @@ import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import type { ResolvedContextWindow } from './compact-window'
+import { claudeModelName } from './model-rows'
 import { ThinkingTokens } from './thinking-tokens'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
@@ -286,15 +286,6 @@ interface StreamLane {
   messageId: string | null
   entryIds: Partial<Record<'agent' | 'thought', string>>
   streamed: Set<'agent' | 'thought'>
-}
-
-/** A model id as Anthropic writes the name, such as `Opus 5.6`; another id stays as it is. */
-function claudeModelName(id: string): string {
-  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(canonicalClaudeModel(id))
-  if (!match) return id
-  const [, family, major, minor] = match
-  const version = minor === undefined ? major : `${major}.${minor}`
-  return `${family!.charAt(0).toUpperCase()}${family!.slice(1)} ${version}`
 }
 
 /** Why safeguards refused, in Kettu's words, then in the API's when it explains itself. */

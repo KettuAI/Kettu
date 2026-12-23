@@ -1068,7 +1068,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         (syncingOptions || !cacheRead || !firstRead || firstRead.reading))),
   )
 
-  const shownModelOpt = shownConfig.find(isModelOption)
+  // On a model provider the session's own list names the provider's model in place of the agent's,
+  // so the agent's rows come from what it offers without one.
+  const shownModelOpt =
+    (viewingCurrent && effectiveActiveProvider
+      ? ownOptions?.config.find(isModelOption)
+      : undefined) ?? shownConfig.find(isModelOption)
   const rawShownEffortOpt = isBotMode
     ? botPickerLevelsOn(
         shownOptions,
