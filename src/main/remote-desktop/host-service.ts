@@ -2,6 +2,7 @@
 // transport (RPC + raw binary Data Lane) for Kettu Remote Desktop (`sh.kettu.remote-desktop`).
 
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   ComputerScreenCallError,
   parseComputerScreenCall,
@@ -271,6 +272,11 @@ const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500,
 // The Windows helper reports display changes every 3 s, so an empty list that outlives one report is
 // not just a display mode switch.
 const NO_ACTIVE_DISPLAY_CONFIRM_MS = 3_500
+/**
+ * How long input waits after a paste. An app may take a moment to act on the shortcut, and would
+ * take an Enter that comes with it first.
+ */
+const PASTED_MS = 100
 const DISPLAY_ASLEEP_NOTICE_MESSAGE = 'Host display is asleep and could not be woken.'
 const NO_ACTIVE_DISPLAY_NOTICE_MESSAGE = 'No active display is available on the host computer.'
 
@@ -3910,6 +3916,7 @@ export class RemoteDesktopHostService {
     for (const event of input) {
       await viewer.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
     }
+    if (came.kept) await delay(PASTED_MS)
   }
 
   private get pasteModifier(): RemoteDesktopModifier {
