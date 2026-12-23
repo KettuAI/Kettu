@@ -69,6 +69,8 @@ export interface RemoteDesktopSessionSnapshot {
   cursorIncluded: boolean
   cursor: RemoteDesktopCursorState
   notice: { code: RemoteDesktopNoticeCode; message: string } | null
+  /** The computer is locked: with pictures of it still coming, or with none since. */
+  locked: 'pictured' | 'dark' | null
   closedReason: RemoteDesktopCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number
@@ -150,6 +152,8 @@ interface ManagedSession {
   jpegBusy: boolean
   lastKeyframeReqAt: number
   asleep: DisplayAsleep | null
+  /** When the notice that the computer is locked came. */
+  lockedAt: number
   /** The smallest gap seen between a picture's capture and its arrival, each on its own clock. */
   captureOffsetUs: number | null
   lastCaptureUs: number
@@ -174,6 +178,8 @@ export interface RemoteDesktopSessionsState {
 const KEYFRAME_REQUEST_THROTTLE_MS = 300
 /** By then, pictures sent before a `display_asleep` notice have arrived. */
 const ASLEEP_STALE_PICTURE_US = 3_000_000
+/** By then, pictures sent before the computer was locked have arrived and are drawn. */
+const LOCKED_STALE_PICTURE_MS = 3_000
 const RTT_PING_INTERVAL_MS = 2_000
 const CONNECT_TIMEOUT_MS = 30_000
 const P2P_AUTO_RECONNECT_DELAYS_MS = [1_500, 3_000, 6_000] as const
@@ -242,6 +248,7 @@ function createEmptySnapshot(
     cursorIncluded: true,
     cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
     notice: null,
+    locked: null,
     closedReason: null,
     viewerError: null,
     fps: 0,
@@ -552,6 +559,12 @@ function recordPacketStats(entry: ManagedSession, bytes: number, isKey: boolean)
 }
 
 function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, message: string): void {
+  // Apart from the other notices: a display can fall asleep, and wake, while the computer is locked.
+  if (code === 'screen_locked' || code === 'screen_unlocked') {
+    if (code === 'screen_locked') entry.lockedAt = transport.monotonicMs()
+    commitSnapshot(entry, { locked: code === 'screen_locked' ? 'dark' : null })
+    return
+  }
   const shown = entry.snapshot.notice
   const notice = remoteDesktopNoticeAfter(shown, { code, message })
   if (notice === shown) return
@@ -631,6 +644,9 @@ function recordFrameMetrics(
   commitSnapshot(entry, {
     hasFirstFrame: true,
     ...(awake ? { notice: null } : {}),
+    ...(entry.snapshot.locked === 'dark' && now - entry.lockedAt > LOCKED_STALE_PICTURE_MS
+      ? { locked: 'pictured' as const }
+      : {}),
     fps,
     decodeMs,
     resolution,
@@ -859,6 +875,7 @@ function startConnection(
       codec: requestedCodec,
       hasFirstFrame: false,
       notice: null,
+      locked: null,
       closedReason: null,
       viewerError: null,
       fps: 0,
@@ -1294,6 +1311,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     jpegBusy: false,
     lastKeyframeReqAt: 0,
     asleep: null,
+    lockedAt: 0,
     captureOffsetUs: null,
     lastCaptureUs: 0,
     pingSeq: 1,

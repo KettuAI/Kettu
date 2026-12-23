@@ -84,6 +84,7 @@ import {
   type MacDisplayPowerState,
 } from './display-wake'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
+import { ScreenLockNotices } from './screen-lock-notices'
 
 /** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
 export interface RemoteDesktopCaller {
@@ -138,6 +139,8 @@ export interface RemoteDesktopHostServiceDeps {
   onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
+  /** Whether the OS session is locked now. */
+  isScreenLocked?: () => Promise<boolean>
   /** Injectable macOS display wake callback used when 0 active displays are reported. */
   wakeDisplay?: DisplayWaker
   /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
@@ -389,6 +392,7 @@ export class RemoteDesktopHostService {
   private unsubBridgeState: (() => void) | null = null
   private unsubBridgeRunState: (() => void) | null = null
   private disposed = false
+  private readonly screenLock: ScreenLockNotices<ViewerRecord>
 
   constructor(private readonly deps: RemoteDesktopHostServiceDeps) {
     this.platform = deps.platform ?? process.platform
@@ -406,6 +410,12 @@ export class RemoteDesktopHostService {
         this.syncIndicator()
         this.broadcastStatus()
       },
+    })
+    this.screenLock = new ScreenLockNotices({
+      isScreenLocked: deps.isScreenLocked,
+      viewers: () => [...this.viewers.values()],
+      notice: (viewer, code, message) => this.emitNoticeToViewer(viewer, code, message),
+      rejectFrameWaiters: (viewerId, message) => this.rejectAgentFrameWaiters(viewerId, message),
     })
 
     if (deps.bridge) {
@@ -2510,6 +2520,8 @@ export class RemoteDesktopHostService {
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
           })
+          // The helper is ready before it captures anything, so this holds with no picture too.
+          void this.screenLock.connected(viewer)
           break
 
         case 'displays.changed':
@@ -3879,6 +3891,11 @@ export class RemoteDesktopHostService {
     if (!this.noActiveDisplayTimer) return
     clearTimeout(this.noActiveDisplayTimer)
     this.noActiveDisplayTimer = null
+  }
+
+  /** The OS session was locked, or unlocked. */
+  onScreenLockChanged(locked: boolean): void {
+    if (!this.disposed) this.screenLock.changed(locked)
   }
 
   private emitNoticeToViewer(
