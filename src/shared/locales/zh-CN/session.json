@@ -38,6 +38,7 @@
     "move_other": "移动了 {{count}} 个文件",
     "moveNamed": "移动了 {{names}}",
     "moveMore": "移动了 {{names}} 及另外 {{more}} 个文件",
+    "done": "已完成 {{done}} 项",
     "failed": "{{failed}} 项失败"
   },
   "turnCollapse": {

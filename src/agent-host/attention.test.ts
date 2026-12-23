@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { attentionSoundScenario } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
-import { shouldSuppressBotWorkAttention, turnEndedSoundScenario } from './attention'
+import type { ThreadState } from '@shared/thread'
+import { replySummary, shouldSuppressBotWorkAttention, turnEndedSoundScenario } from './attention'
 
 describe('bot_work notification filtering and sound routing (#5503)', () => {
   it('routes bot_work finished-turn sound scenario to subtask (default muted) instead of bot', () => {
@@ -59,5 +60,22 @@ describe('bot_work notification filtering and sound routing (#5503)', () => {
     expect(shouldSuppressBotWorkAttention('turn-ended', false, false)).toBe(false)
     expect(shouldSuppressBotWorkAttention('error', false, false)).toBe(false)
     expect(shouldSuppressBotWorkAttention('permission', false, false)).toBe(false)
+  })
+})
+
+describe('replySummary', () => {
+  const replied = (markdown: string) =>
+    ({
+      order: ['reply'],
+      byId: { reply: { kind: 'agent', id: 'reply', markdown, attachments: [], streaming: false } },
+    }) as unknown as ThreadState
+
+  it('says the reply without its Markdown, and keeps the symbols its code holds', () => {
+    expect(
+      replySummary(replied('## Result\n\n**已完成 `@research` 的 `ROLE.md` 初始化**\n\nMore.')),
+    ).toBe('已完成 @research 的 ROLE.md 初始化')
+    expect(replySummary(replied('Formats `*.ts` and `*.js` with `snake_case` in 2 * 3 * 4'))).toBe(
+      'Formats *.ts and *.js with snake_case in 2 * 3 * 4',
+    )
   })
 })

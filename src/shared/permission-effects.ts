@@ -18,6 +18,7 @@ import {
   type WorkflowPermissionMode,
 } from './permission-modes'
 import { askingModeForScope, type PermissionScope } from './routines'
+import type { InstalledKettuPlugin } from './plugins'
 import type { AgentId, ConfigOption } from './thread'
 
 /** Which files the agent can change. */
@@ -85,6 +86,49 @@ export interface PermissionEffect {
   ownRules?: true
   /** Whether Kettu also lets a Bot's session change the folders the Bot may write to. */
   botFolders?: true
+}
+
+/** The effects that wait for a yes, which a plugin's rules may give in place of the user. */
+export const PLUGIN_APPROVED = {
+  files: ['readOnly', 'approval'],
+  commands: ['approval', 'approvalMost'],
+  network: ['approval', 'commands', 'sandbox'],
+} as const satisfies {
+  files: readonly FilesEffect[]
+  commands: readonly CommandsEffect[]
+  network: readonly NetworkEffect[]
+}
+
+type PluginApproved = typeof PLUGIN_APPROVED
+type Line = keyof PluginApproved
+type EffectText<L extends Line> =
+  `${L}.${PermissionEffect[L]}` | `pluginApproval.${L}.${PluginApproved[L][number]}`
+
+/**
+ * The text of one line of an explanation, in the `permissions` catalog. `plugins` is whether a
+ * plugin's rules may approve in the user's place.
+ */
+export function effectText<L extends Line>(
+  line: L,
+  effect: PermissionEffect,
+  plugins: boolean,
+): EffectText<L> {
+  const code = effect[line]
+  const waits = (PLUGIN_APPROVED[line] as readonly string[]).includes(code)
+  return (plugins && waits ? `pluginApproval.${line}.${code}` : `${line}.${code}`) as EffectText<L>
+}
+
+/**
+ * Whether the user let the rules of one of a host's plugins approve for them. It holds only in the
+ * user's own sessions: a Bot's, a routine's and a workflow step's requests go to no plugin.
+ */
+export function pluginsApprove(
+  plugins: readonly Pick<InstalledKettuPlugin, 'enabled' | 'contents' | 'controls'>[],
+): boolean {
+  return plugins.some(
+    ({ enabled, contents, controls }) =>
+      enabled && contents.permissions.includes('requests.decide') && controls?.approves === true,
+  )
 }
 
 const FULL: PermissionEffect = { files: 'any', commands: 'any', network: 'any', asks: 'never' }

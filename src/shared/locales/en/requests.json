@@ -10,6 +10,7 @@
     "cline": "Cline's session file",
     "antigravity": "Antigravity's session file",
     "pi": "Pi's session file",
+    "omp": "OMP's session file",
     "acp": "messages since Kettu started"
   },
   "totals": {
@@ -126,6 +127,11 @@
     "groups_other": "Messages · {{count}}",
     "grouped": "grouped by kind",
     "raw": "JSON-RPC as Kettu exchanged it",
+    "cut": "partial",
+    "dropped_one": "The first message of this turn is no longer kept. The counts and messages here leave it out.",
+    "dropped_other": "The first {{count}} messages of this turn are no longer kept. The counts and messages here leave them out.",
+    "summaryLatest_one": "Latest turn · earlier ones no longer kept",
+    "summaryLatest_other": "Latest {{count}} turns · earlier ones no longer kept",
     "summary_one": "{{count}} turn · messages since Kettu started",
     "summary_other": "{{count}} turns · messages since Kettu started"
   }

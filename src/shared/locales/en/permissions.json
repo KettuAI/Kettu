@@ -36,6 +36,21 @@
     "any": "Can use the network.",
     "agent": "Network use is decided by this agent."
   },
+  "pluginApproval": {
+    "files": {
+      "readOnly": "Reads only. It changes a file only after you or a plugin’s rules approve.",
+      "approval": "Changes files after you or a plugin’s rules approve."
+    },
+    "commands": {
+      "approval": "Runs commands after you or a plugin’s rules approve.",
+      "approvalMost": "Runs commands after you or a plugin’s rules approve, except those the agent treats as safe."
+    },
+    "network": {
+      "approval": "Uses the network after you or a plugin’s rules approve.",
+      "commands": "Commands can use the network. Reading web pages waits until you or a plugin’s rules approve.",
+      "sandbox": "Commands use the network after you or a plugin’s rules approve. Its own web search is decided by the agent."
+    }
+  },
   "asks": {
     "label": "Asks you",
     "never": "Never asks for permission.",
