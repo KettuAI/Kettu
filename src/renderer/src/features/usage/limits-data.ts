@@ -106,11 +106,14 @@ export function limitWindows(
   view: LimitView,
   t: T,
   factsOf: (limit: PlanLimit) => LimitFacts = () => ({}),
+  named?: PlanLimit,
 ): Pick<Data, 'windows' | 'groups' | 'tightest'> {
   const read = limits.filter((limit) => limit.usedPercent !== null)
   const draw = (limit: PlanLimit) => limitWindow(limit, now, view, t, factsOf(limit))
   const tightest =
-    selectActiveModelLimit(read, now) ?? read.toSorted((a, b) => b.usedPercent! - a.usedPercent!)[0]
+    named ??
+    selectActiveModelLimit(read, now) ??
+    read.toSorted((a, b) => b.usedPercent! - a.usedPercent!)[0]
   return {
     windows: read.map(draw),
     groups: groupPlanLimits(read, holding).map((group) => ({

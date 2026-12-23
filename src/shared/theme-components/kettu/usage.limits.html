@@ -1,4 +1,26 @@
-<div class="{place}" data-state="{state}">
+<div class="cell" k-if="panel == '4x2'">
+  <k-part name="rings" />
+  <div class="stand">
+    <span class="who">{name}</span>
+    <b data-level="{tightest.level}">{summary}</b>
+    <span class="quiet" k-if="tightest && !tightest.reached">{tightest.label}</span>
+  </div>
+</div>
+<div class="row" k-if="panel == '4x2-bars'">
+  <div class="top">
+    <k-part name="mark" size="11" />
+    <span class="who">{name}</span>
+    <k-space />
+    <span class="quiet" k-if="tightest && !tightest.reached">{tightest.label}</span>
+    <b data-level="{tightest.level}">{summary}</b>
+  </div>
+  <k-bar value="{tightest.shown / 100}" height="3" level="{tightest.level}" />
+</div>
+<div class="mini" k-if="panel == '4x1'">
+  <k-part name="rings" />
+  <b data-level="{tightest.level}">{summary}</b>
+</div>
+<div class="{place}" k-if="!panel" data-state="{state}">
   <div class="head">
     <k-part k-if="place != 'composer'" name="mark" size="16" />
     <b class="name">{place == 'composer' ? title : name}</b>

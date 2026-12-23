@@ -6,6 +6,7 @@ import { PAGES_COMPONENTS } from './catalog/pages'
 import { SETTINGS_COMPONENTS } from './catalog/settings'
 import { SIDEBAR_COMPONENTS } from './catalog/sidebar'
 import { THREAD_COMPONENTS } from './catalog/thread'
+import { TRAY_COMPONENTS } from './catalog/tray'
 import { UI_COMPONENTS } from './catalog/ui'
 import { WINDOW_COMPONENTS } from './catalog/window'
 import { TEMPLATE_FORMATS, type TemplateFormat } from './expression'
@@ -53,6 +54,7 @@ const AREAS: readonly (readonly [string, Readonly<Record<string, ComponentSpec>>
   ['Sidebar', SIDEBAR_COMPONENTS],
   ['Window', WINDOW_COMPONENTS],
   ['Pages', PAGES_COMPONENTS],
+  ['Menu bar panel', TRAY_COMPONENTS],
   ['Settings, dialogs and menus', SETTINGS_COMPONENTS],
   ['Small parts used everywhere', UI_COMPONENTS],
 ]
