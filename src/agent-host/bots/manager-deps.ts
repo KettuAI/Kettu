@@ -315,8 +315,8 @@ export interface BotSessionBridge {
     hostId: string,
     leaving: LeavingBotChats,
   ): Promise<string[] | void>
-  /** The chats kept here for Bots that moved away, given back when one returns. */
-  movedChats?(): Pick<MovedBotChats, 'list' | 'giveBack'>
+  /** The chats and work kept here for Bots that moved away, given back when one returns. */
+  movedChats?(): Pick<MovedBotChats, 'list' | 'giveBack' | 'workAway' | 'takeWorkBack'>
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
   /** Whether the session came through a channel, itself or through the sessions that started it. */

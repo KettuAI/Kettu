@@ -1,7 +1,8 @@
 // The chats of a Bot that lives on another computer now: they stay here, archived and read-only,
-// until the user deletes them or the Bot comes back.
+// until the user deletes them or the Bot comes back. Its work sessions stay too, and name the
+// computer the Bot lives on.
 
-import type { BotChat } from '@shared/bots'
+import type { BotChat, BotSessionRef } from '@shared/bots'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
@@ -23,6 +24,14 @@ export interface KeptBotChat {
   isDefault: boolean
 }
 
+/** A work session here whose Bot lives, or lived, on another computer. */
+export interface AwayBotWork {
+  botId: string
+  sessionId: string
+  /** The job of the Bot it was started for. */
+  requestId: string
+}
+
 /** What it needs of the session manager. */
 export interface MovedBotChatsHost {
   readonly deps: SessionManagerDeps
@@ -36,6 +45,7 @@ export interface MovedBotChatsHost {
   restoreBotChat(sessionId: string): Promise<void>
   saveIndex(dirtyIds: readonly string[]): void
   touch(sessionId: string): void
+  update(live: Live, changes: { bot: BotSessionRef }): void
 }
 
 /** Refuses what would change a chat whose Bot is on another computer. */
@@ -157,5 +167,43 @@ export class MovedBotChats {
       }
     }
     return closed
+  }
+
+  private setWorkHome(record: SessionRecord, homeHostId: string | null): void {
+    if (!record.bot) return
+    const bot: BotSessionRef = { ...record.bot, homeHostId }
+    record.bot = bot
+    const live = this.host.live.get(record.id)
+    if (live) {
+      live.record.bot = bot
+      this.host.update(live, { bot })
+    }
+    this.host.touch(record.id)
+  }
+
+  /** Points the work sessions of a Bot that leaves at its new home. */
+  sendWorkAway(botId: string, hostId: string): void {
+    const work = this.host.botRecords(botId).filter((record) => record.origin === 'bot_work')
+    for (const record of work) this.setWorkHome(record, hostId)
+    if (work.length > 0) this.host.saveIndex(work.map((record) => record.id))
+  }
+
+  /** The work sessions here that name another computer as their Bot's home. */
+  workAway(): AwayBotWork[] {
+    const out: AwayBotWork[] = []
+    for (const { id, origin, bot } of this.host.records.values()) {
+      if (origin !== 'bot_work' || typeof bot?.homeHostId !== 'string' || !bot.requestId) continue
+      out.push({ botId: bot.botId, sessionId: id, requestId: bot.requestId })
+    }
+    return out
+  }
+
+  /** Makes these work sessions the ones of a Bot that lives on this computer. */
+  takeWorkBack(sessionIds: readonly string[]): void {
+    for (const id of sessionIds) {
+      const record = this.host.records.get(id)
+      if (record) this.setWorkHome(record, null)
+    }
+    if (sessionIds.length > 0) this.host.saveIndex(sessionIds)
   }
 }

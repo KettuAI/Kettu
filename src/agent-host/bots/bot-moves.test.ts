@@ -13,6 +13,7 @@ import {
   type BotMoveBundle,
   type BotRemoteAnswer,
   type BotRemoteCall,
+  type BotRequest,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentManager } from '../agents'
@@ -24,6 +25,7 @@ import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
+import { BotStorage } from './storage'
 
 const BOT = 'bot-moving01'
 const KEPT = ['chat-main', 'chat-old', 'chat-topic']
@@ -153,6 +155,7 @@ async function start(name: string, other: string): Promise<Computer> {
       return cut ? cut(keep) : keep()
     },
     movedChats: () => sessions.movedChats,
+    syncBotIdentity: (id, identity) => void sessions.syncBotIdentity(id, identity),
     countBotWorkSessions: (id) => sessions.countBotWorkSessions(id),
     isSessionRunning: () => false,
     shownChanged: () => {},
@@ -445,5 +448,156 @@ describe('moving a Bot to another computer', () => {
     await studio.sessions.delete('chat-old')
     studio = await restart(studio, 'laptop')
     expect(chatsOn(studio)).toEqual(['chat-main', 'chat-topic'])
+  })
+})
+
+describe('the work sessions of a Bot that moves (#9919)', () => {
+  let computers: Record<string, Computer>
+
+  /** The session of a job done on the studio computer. */
+  const work = (id: string, requestId: string, over: Partial<SessionRecord['bot'] & object> = {}) =>
+    record(id, {
+      origin: 'bot_work',
+      projectPath: path.join(root, 'app'),
+      bot: {
+        botId: BOT,
+        role: 'work',
+        requestId,
+        homeHostId: null,
+        botName: 'Mover',
+        botHandle: 'mover',
+        ...over,
+      },
+    })
+
+  const request = (id: string, sessionId: string) =>
+    ({
+      id,
+      botId: BOT,
+      title: id,
+      prompt: 'Work',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'studio',
+      targetPlatform: 'darwin',
+      projectPath: path.join(root, 'app'),
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'write', web: true },
+      worktree: false,
+      branch: null,
+      sessionId,
+      status: 'delivered',
+      summary: 'Done',
+      error: null,
+      dedupKey: null,
+      createdAt: 10,
+      updatedAt: 20,
+      startedAt: 10,
+      endedAt: 20,
+      archivedAt: null,
+    }) as unknown as BotRequest
+
+  beforeEach(async () => {
+    const seeded = await studioWithBot()
+    await quit(seeded)
+    const file = sessionsFile(seeded.dir, () => {})
+    const { sessions } = await file.load()
+    file.save({
+      version: 1,
+      sessions: [
+        ...sessions,
+        work('work-own', 'req-own'),
+        // A copy of the Bot on another computer, which has the same id, sent this one.
+        work('work-copy', 'req-copy', { homeHostId: 'office' }),
+        work('work-other', 'req-other', { botId: 'bot-another', homeHostId: 'laptop' }),
+      ],
+    })
+    await file.flush()
+    const storage = new BotStorage(seeded.dir, () => {})
+    await storage.saveRequests([request('req-own', 'work-own')], [])
+    await storage.records.close()
+
+    computers = {
+      studio: await start('studio', 'laptop'),
+      laptop: await start('laptop', 'attic'),
+      attic: await start('attic', 'studio'),
+    }
+    deliver = to()
+  })
+
+  /** Hands a Bot over; a computer knows the sender by its device id, not by its host id. */
+  const to = () => async (bundle: BotMoveBundle) => {
+    try {
+      const from = Object.values(computers).find((item) => item.name !== bundle.toHostId)!
+      await computers[bundle.toHostId]!.bots.moveIn(bundle, `device-${from.name}`)
+      return { ok: true, data: null } as BotRemoteAnswer
+    } catch (error) {
+      return { ok: false, message: (error as Error).message } as BotRemoteAnswer
+    }
+  }
+
+  /** `laptop` sees `attic` next, so the way home from there is set per test. */
+  const reach = async (name: string, other: string) => {
+    computers[name] = await restart(computers[name]!, other)
+  }
+
+  const homeOf = (id: string) => computers.studio!.sessions.botRefOf(id)?.homeHostId
+
+  async function expectHome(): Promise<void> {
+    const { bots, sessions } = computers.studio!
+    expect(homeOf('work-own')).toBeNull()
+    expect(sessions.isRemoteBotWork('work-own')).toBe(false)
+    const [own] = (await bots.workOf(BOT)).filter((item) => item.id === 'req-own')
+    expect(own).toMatchObject({ sessionId: 'work-own', targetHostId: null })
+    await bots.update(BOT, { name: 'Renamed' })
+    expect(sessions.botRefOf('work-own')?.botName).toBe('Renamed')
+    expect(sessions.isRemoteBotWork('work-copy')).toBe(true)
+    expect(sessions.botRefOf('work-copy')?.botName).toBe('Mover')
+    expect(homeOf('work-other')).toBe('laptop')
+  }
+
+  it('belong to it again once it is back, under the name it has by then', async () => {
+    await computers.studio!.bots.moveHome(BOT, 'laptop')
+    expect(homeOf('work-own')).toBe('laptop')
+    await computers.laptop!.bots.update(BOT, { name: 'Traveller' })
+    await reach('laptop', 'studio')
+    await computers.laptop!.bots.moveHome(BOT, 'studio')
+    expect(computers.studio!.sessions.botRefOf('work-own')?.botName).toBe('Traveller')
+    await expectHome()
+    await reach('studio', 'laptop')
+    expect(homeOf('work-own')).toBeNull()
+  })
+
+  it('belong to it again when it comes back from a third computer', async () => {
+    await computers.studio!.bots.moveHome(BOT, 'laptop')
+    await computers.laptop!.bots.moveHome(BOT, 'attic')
+    expect(homeOf('work-own')).toBe('laptop')
+    await computers.attic!.bots.moveHome(BOT, 'studio')
+    await expectHome()
+  })
+
+  it('belong to it again after a stop in the middle of moving back', async () => {
+    await computers.studio!.bots.moveHome(BOT, 'laptop')
+    await reach('laptop', 'studio')
+    vi.spyOn(computers.studio!.sessions.movedChats, 'takeWorkBack').mockImplementation(() => {
+      throw new Error('Kettu stopped')
+    })
+    await computers.laptop!.bots.moveHome(BOT, 'studio')
+    expect(homeOf('work-own')).toBe('laptop')
+    await reach('studio', 'laptop')
+    await expectHome()
+  })
+
+  it('stay with the other computer until a move back that failed is tried again', async () => {
+    await computers.studio!.bots.moveHome(BOT, 'laptop')
+    await reach('laptop', 'studio')
+    const { storage } = computers.studio!.bots as unknown as { storage: BotStorage }
+    vi.spyOn(storage, 'saveRole').mockRejectedValueOnce(new Error('Disk is full'))
+    await expect(computers.laptop!.bots.moveHome(BOT, 'studio')).rejects.toThrow('Disk is full')
+    expect(homeOf('work-own')).toBe('laptop')
+    await computers.laptop!.bots.moveHome(BOT, 'studio')
+    await expectHome()
   })
 })

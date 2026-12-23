@@ -968,7 +968,7 @@ export class BotManager {
     }
     this.restoreRuntime(runtime, webhookCalls)
     this.loaded = true
-    await this.moves.bringChatsBack()
+    await this.moves.bringBack()
     if (this.disposed) return
     await this.reconcileMainSessions()
     if (this.disposed) return
@@ -5168,7 +5168,7 @@ export class BotManager {
     })
     this.bots.set(created.id, created)
     if (syncedRole.snapshot) this.roles.set(created.id, syncedRole.snapshot)
-    await this.moves.bringChatsBack(created.id)
+    await this.moves.bringBack(created.id)
     await this.emitBotChanged(this.bots.get(created.id) ?? created)
     return { status: 'created' }
   }
