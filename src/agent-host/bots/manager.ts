@@ -9936,6 +9936,7 @@ export class BotManager {
       this.isRequestFromHandoff(parent) ||
       source?.kind === 'handoff'
     const trail = this.handoffTrailForRequest(activeSlot, parent)
+    const madeAt = this.requests.madeAt(now)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -9978,8 +9979,8 @@ export class BotManager {
       summary: null,
       error: null,
       dedupKey: params.dedupKey ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: madeAt,
+      updatedAt: madeAt,
       startedAt: null,
       endedAt: null,
       archivedAt: null,
@@ -10354,6 +10355,7 @@ export class BotManager {
           ...(served.origin === 'owner' ? {} : { handoffOrigin: served.origin }),
         }
       : this.handoffTrailForRequest(activeSlot, undefined)
+    const madeAt = this.requests.madeAt(now)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -10386,8 +10388,8 @@ export class BotManager {
       summary: null,
       error: null,
       dedupKey: params.dedupKey ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: madeAt,
+      updatedAt: madeAt,
       startedAt: null,
       endedAt: null,
       archivedAt: null,
@@ -12585,7 +12587,7 @@ export class BotManager {
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
     return [...this.requests.values()]
       .filter((r) => r.botId === botId)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
   }
 
   /**
