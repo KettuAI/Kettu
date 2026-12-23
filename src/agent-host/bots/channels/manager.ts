@@ -273,7 +273,8 @@ export interface BotChannelManagerDeps {
     message: ChannelInboundMessage,
   ) => Promise<{ accepted: boolean; reply?: string; reason?: string }>
   /** Returns a concise live status string for `/status`. */
-  onStatusCommand: (botId: string) => string
+  /** `toOwner` where the owner alone reads the answer. */
+  onStatusCommand: (botId: string, toOwner: boolean) => string
   /** Stops the running turn of the chat a `/stop` came from. */
   onStopCommand: (botId: string, where: ChannelCommandPlace) => Promise<string>
   /** A group started or stopped asking the owner to let it in, which the Bot's needs-you count shows. */
@@ -3122,7 +3123,8 @@ export class BotChannelManager {
     if (m.role !== BOT_OWNER_ROLE && m.access !== 'act') return null
     const meta = { botId: bot.id, channelKey, chatId: m.chatId, dedupId: m.dedupId }
     if (cmd?.kind === 'status') {
-      const statusText = this.deps.onStatusCommand(bot.id)
+      const toOwner = m.isDirect && m.role === BOT_OWNER_ROLE
+      const statusText = this.deps.onStatusCommand(bot.id, toOwner)
       commitDedup?.()
       await this.sendInboundReply(
         reply,

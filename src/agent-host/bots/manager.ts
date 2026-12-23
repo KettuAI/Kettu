@@ -164,6 +164,7 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
+import { isEmptyTurn } from '@shared/empty-reply'
 import {
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
@@ -870,7 +871,7 @@ export class BotManager {
         )
       },
       onAuthorizedMessage: (msg) => this.channelInbound.take(msg),
-      onStatusCommand: (botId) => this.formatStatusCommand(botId),
+      onStatusCommand: (botId, toOwner) => this.formatStatusCommand(botId, toOwner),
       onStopCommand: (botId, where) => this.channelInbound.stop(botId, where),
       onGroupsChanged: (botId) => {
         const bot = this.bots.get(botId)
@@ -14394,7 +14395,7 @@ export class BotManager {
   // External channel inbound routing & replies (D10)
   // ---------------------------------------------------------------------------
 
-  private formatStatusCommand(botId: string): string {
+  private formatStatusCommand(botId: string, toOwner: boolean): string {
     const bot = this.bots.get(botId)
     if (!bot) return t('bot.channel.reply.status.gone')
     const now = this.now()
@@ -14431,7 +14432,8 @@ export class BotManager {
         active++
       }
     }
-    waiting += this.channelReplies.waitingCount(botId)
+    // Others in the chat are not to learn that a reply was held.
+    if (toOwner) waiting += this.channelReplies.waitingCount(botId)
     let chatsRunning = 0
     for (const sessionId of this.openChatSessions(bot)) {
       if (this.deps.sessions.isSessionRunning(sessionId)) chatsRunning++
@@ -14595,6 +14597,7 @@ export class BotManager {
       save: () => this.saveRuntimeSoon(),
       chatOf: (sessionId) => this.findBotChatBySession(sessionId),
       workOf: (sessionId) => this.workRequestOf(sessionId),
+      workEmpty: (request) => this.workEmpty(request),
       noticeSession: async (bot, request) =>
         this.chatSessionOfRequest(bot, request) ??
         (await this.ensureMainSession(bot.id).catch(() => null)),
@@ -17374,6 +17377,18 @@ export class BotManager {
       // Ignore read failures and keep summary empty.
     }
     return null
+  }
+
+  /** Whether the turn that ended the work gave nothing; false where that cannot be told. */
+  private async workEmpty({ sessionId, targetHostId: hostId }: BotRequest): Promise<boolean> {
+    if (!sessionId) return false
+    try {
+      if (hostId === null) return (await this.deps.sessions.endedEmpty?.(sessionId)) ?? false
+      const res = await this.callRemote({ kind: 'read_session_reply', hostId, sessionId })
+      return res.ok && isEmptyTurn(res.data)
+    } catch {
+      return false
+    }
   }
 
   private syncMainDispatchCard(bot: Bot, request: BotRequest): void {

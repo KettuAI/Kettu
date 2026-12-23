@@ -8,9 +8,11 @@ import {
   type ThreadEntry,
 } from '@shared/thread'
 import type { ChannelRoutineResult } from '@shared/from-channel'
+import { endedEmpty } from '@shared/empty-reply'
 import { BOT_OWNER_ROLE, type BotAskedIn, type BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotChannelBinding } from '@shared/bots'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
+import { latestTurnReply } from '../carried-context'
 
 /**
  * What started a chat's latest turn: a message from its channel, which the reply answers; a report
@@ -21,6 +23,14 @@ export type ChatTurnOrigin =
   | { kind: 'channel'; channel: FromChannel; text: string; at: number | null }
   | ({ kind: 'report'; at: number | null } & ReplyAsker)
   | { kind: 'kettu'; at: number | null }
+
+/** What started a chat session's latest turn, and how it ended so far. */
+export interface ChatTurn {
+  origin: ChatTurnOrigin
+  reply: string | null
+  /** Whether it ended with nothing from the agent, rather than after work without words. */
+  empty?: boolean
+}
 
 /** Whoever asked, as far as the way back of their answer follows from it. */
 export interface ReplyAsker {
@@ -70,6 +80,12 @@ export function chatTurnOrigin(entries: readonly ThreadEntry[]): ChatTurnOrigin 
     }
   }
   return { kind: 'kettu', at: opening.at ?? null }
+}
+
+/** The latest turn in `entries`; null when none has started. */
+export function chatTurnOf(entries: readonly ThreadEntry[]): ChatTurn | null {
+  const origin = chatTurnOrigin(entries)
+  return origin && { origin, reply: latestTurnReply(entries), empty: endedEmpty(entries) }
 }
 
 /**
