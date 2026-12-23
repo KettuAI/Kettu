@@ -277,6 +277,7 @@
     "creditsNote": "Used-up windows draw from credits first",
     "creditsOutWaiting": "Credits ran out too; waiting for reset",
     "failedLastReadKept": "Last read {{ago}}; figures above are from then",
+    "noPlanUsage": "None of its connected providers reports plan usage.",
     "notYetLong": "No plan usage reported yet. It will appear after this agent sends its next request.",
     "remainingOnly": "{{amount}} left",
     "cardsLabel": "Plan quota by account",
