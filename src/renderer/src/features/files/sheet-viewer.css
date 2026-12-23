@@ -126,6 +126,24 @@
   text-align: center;
 }
 
+/* Where a chart the preview cannot draw lies. */
+.kp-sheet__unread {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  padding: 12px;
+  color: var(--text-secondary);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.kp-sheet__unread strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
 /* The labels stick to the edges from zero-sized bars, whose children lie at their own places. */
 .kp-sheet__bar {
   position: sticky;

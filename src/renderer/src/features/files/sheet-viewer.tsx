@@ -48,6 +48,7 @@ import {
   indexAt,
   makeAxis,
   mergesIn,
+  rowCells,
   cellText,
   scaleSheetSize,
   sheetZoomMetrics,
@@ -321,6 +322,7 @@ function SheetGrid({
   zoom: number
   onWheelZoom: (deltaY: number, deltaMode: number) => boolean
 }) {
+  const { t } = useTranslation('files')
   const box = useRef<HTMLDivElement>(null)
   const [drawn, setDrawn] = useState<Drawn | null>(null)
   const pendingAnchor = useRef<{ x: number; y: number } | null>(null)
@@ -497,19 +499,16 @@ function SheetGrid({
           {r + 1}
         </div>,
       )
-      let next = r < sheet.rows ? firstCellFrom(sheet, r, c0) : 0
+      const from = r < sheet.rows ? firstCellFrom(sheet, r, c0) : 0
       const end = r < sheet.rows ? sheet.rowStart[r + 1]! : 0
-      for (let c = c0; c <= c1; c++) {
-        const width = sizeOf(cols, c)
-        if (width === 0) continue
-        const held = next < end && sheet.cellCol[next] === c ? next++ : -1
+      for (const { col: c, cell: held } of rowCells(cols, sheet.cellCol, from, end, c0, c1)) {
         if (merges.some((m) => r >= m[0] && r <= m[2] && c >= m[1] && c <= m[3])) continue
         cells.push(
           <div
             key={`${r}:${c}`}
             className="kp-sheet__cell"
             data-kind={held < 0 ? undefined : sheet.cellKind[held]}
-            style={{ left: headWidth + startOf(cols, c), top, width, height }}
+            style={{ left: headWidth + startOf(cols, c), top, width: sizeOf(cols, c), height }}
           >
             {held < 0 ? null : cellText(sheet, held)}
           </div>,
@@ -517,6 +516,9 @@ function SheetGrid({
       }
     }
     for (const [r, c, r2, c2] of merges) {
+      const width = startOf(cols, c2 + 1) - startOf(cols, c)
+      const height = startOf(rows, r2 + 1) - startOf(rows, r)
+      if (width === 0 || height === 0) continue
       const text = textAt(sheet, r, c)
       const index = r < sheet.rows ? firstCellFrom(sheet, r, c) : 0
       cells.push(
@@ -527,8 +529,8 @@ function SheetGrid({
           style={{
             left: headWidth + startOf(cols, c),
             top: headHeight + startOf(rows, r),
-            width: startOf(cols, c2 + 1) - startOf(cols, c),
-            height: startOf(rows, r2 + 1) - startOf(rows, r),
+            width,
+            height,
           }}
         >
           {text}
@@ -564,7 +566,8 @@ function SheetGrid({
       >
         <div className="kp-sheet__cells">
           {cells}
-          {sheet.charts.map(({ chart, data, row, col }, i) => {
+          {sheet.charts.map((shown, i) => {
+            const { chart, row, col } = shown
             const width = scaleSheetSize(chart.width ?? CHART_WIDTH, metrics.zoom)
             const height = scaleSheetSize(chart.height ?? CHART_HEIGHT, metrics.zoom)
             return (
@@ -578,14 +581,21 @@ function SheetGrid({
                   height,
                 }}
               >
-                <SheetChartView
-                  type={chart.type}
-                  title={chart.title}
-                  legend={chartLegend(chart, data.series.length)}
-                  data={data}
-                  width={width}
-                  height={height}
-                />
+                {shown.data ? (
+                  <SheetChartView
+                    type={shown.chart.type}
+                    title={chart.title}
+                    legend={chartLegend(shown.chart, shown.data.series.length)}
+                    data={shown.data}
+                    width={width}
+                    height={height}
+                  />
+                ) : (
+                  <figcaption className="kp-sheet__unread">
+                    {chart.title && <strong>{chart.title}</strong>}
+                    {t('preview.sheetChartUnread')}
+                  </figcaption>
+                )}
               </figure>
             )
           })}

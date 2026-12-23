@@ -66,6 +66,7 @@ import type {
   StoredMessage,
   StreamEvent,
   SystemMessage,
+  ThinkingTokensMessage,
   ToolResultBlock,
   ToolUseBlock,
   ToolUseSummaryMessage,
@@ -75,6 +76,7 @@ import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import type { ResolvedContextWindow } from './compact-window'
+import { ThinkingTokens } from './thinking-tokens'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
 /** When a main-thread request went out and started its output, and its output tokens. */
@@ -386,6 +388,7 @@ export class ClaudeMapper {
   private readonly failedHooks = new Map<string, { entryId: string; count: number }>()
   /** A refusal no other model took over, until the message that says what to do about it. */
   private refusal: { entryId: string | null; reasons: string[] } | null = null
+  private readonly thinking: ThinkingTokens
 
   constructor(
     /** The session's own id, Claude Code's. */
@@ -398,7 +401,9 @@ export class ClaudeMapper {
     }),
     /** The folder Claude Code keeps its Plan mode plans in, outside the project; null if unknown. */
     private readonly plans: string | null = null,
-  ) {}
+  ) {
+    this.thinking = new ThinkingTokens(sessionId, (id) => this.running.has(id))
+  }
 
   /** The session a message belongs to: a subagent's, or this one. */
   private route(message: { agent_id?: string; parent_tool_use_id?: string | null }): string {
@@ -409,6 +414,16 @@ export class ClaudeMapper {
 
   /** What one live message adds to the sessions it belongs to; null for one Kettu does not know. */
   live(message: SdkMessage): Delivery[] | null {
+    const ended = this.thinking.follow(message, this.route(message as StreamEvent))
+    const deliveries = this.mapped(message)
+    return ended.length > 0 ? [...ended, ...(deliveries ?? [])] : deliveries
+  }
+
+  private thinkingTokens(message: ThinkingTokensMessage): Delivery[] {
+    return this.thinking.estimate(message, this.route(message))
+  }
+
+  private mapped(message: SdkMessage): Delivery[] | null {
     switch (message.type) {
       case 'stream_event':
         return this.streamEvent(message as StreamEvent)
@@ -1417,6 +1432,8 @@ export class ClaudeMapper {
           },
         ]
       }
+      case 'thinking_tokens':
+        return this.thinkingTokens(message as ThinkingTokensMessage)
       case 'init':
         // A process that just started sends its first request now, not when the turn began.
         this.lastSentAt = Date.now()

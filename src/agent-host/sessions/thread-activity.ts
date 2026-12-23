@@ -278,6 +278,9 @@ export function hasTurnStreamActivity(
       case 'interruptibleWait':
         if (effect.active) return true
         break
+      case 'thinking':
+        if (effect.heard) return true
+        break
       default:
         break
     }

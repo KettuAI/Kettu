@@ -82,7 +82,7 @@ describe('Bot blank chat prepare warm-up and adoption (#7744)', () => {
     })
     expect(mainSent.sessionId).toBe(mainPrep.preparedId)
     expect(threadStarts).toBe(1)
-    expect(turnStarts).toBe(1)
+    await vi.waitFor(() => expect(turnStarts).toBe(1))
 
     // 2. Open `+ New chat` sibling chat, pre-warm it, and verify sendChat adopts it cleanly.
     const { chatId: siblingChatId } = await window.request('bots.newChat', { botId: botA.id })
@@ -101,7 +101,7 @@ describe('Bot blank chat prepare warm-up and adoption (#7744)', () => {
     })
     expect(siblingSent.sessionId).toBe(siblingPrep.preparedId)
     expect(threadStarts).toBe(2)
-    expect(turnStarts).toBe(2)
+    await vi.waitFor(() => expect(turnStarts).toBe(2))
 
     // 3. In-flight adoption: bots.sendMain arrives while bots.prepareChat is still awaiting thread/start.
     holdNextThreadStart = true
@@ -125,7 +125,7 @@ describe('Bot blank chat prepare warm-up and adoption (#7744)', () => {
     expect(sendAnswer.sessionId).toBeTruthy()
     // Reused the single in-flight thread/start instead of spawning a second cold start.
     expect(threadStarts).toBe(3)
-    expect(turnStarts).toBe(3)
+    await vi.waitFor(() => expect(turnStarts).toBe(3))
 
     // 4. Isolation: prepared session for Bot A is NEVER adopted by Bot B or regular sessions.create.
     const botC = await window.request('bots.create', {
