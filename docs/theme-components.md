@@ -3126,7 +3126,7 @@ To start from:
     <button k-action="{state == 'failed' ? 'retry' : 'open'}">{button}</button>
   </div>
 
-  <span class="progress" k-if="progress != null" data-tone="{tone}">
+  <span class="progress" k-if="progress >= 0" data-tone="{tone}">
     <i style="width: {progress}%"></i>
   </span>
 </div>
