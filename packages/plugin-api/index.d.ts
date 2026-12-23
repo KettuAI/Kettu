@@ -506,7 +506,13 @@ export interface SyncBackendPutRequest {
   domain: string
   itemId: string
   generation: number
+  /** The version this write replaces; null when the item must not exist yet. */
   expectedEtag: string | null
+  /**
+   * From Kettu 0.1.100: set when the item must not exist yet. A live item is a conflict, one that
+   * was deleted is not. Pass the condition on to the server where it takes one.
+   */
+  ifNoneMatch?: '*'
   schemaVersion: number
   ciphertextBase64: string
   deviceId?: string
@@ -529,7 +535,19 @@ export interface SyncBackendDeleteRequest {
 /** 删除单个密文对象结果（成功或 ETag 乐观锁冲突）。 */
 export type SyncBackendDeleteResult =
   | { ok: true; revision: number; etag: string; tombstoneExpiresAt: number }
-  | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
+  | {
+      ok: false
+      conflict: true
+      currentEtag: string
+      currentRevision: number
+      /**
+       * From Kettu 0.1.100: why nothing was deleted. Earlier versions take every reason for
+       * `etag_mismatch`, and without one Kettu reads the item and the vault's status to find out.
+       */
+      reason?: 'etag_mismatch' | 'not_found' | 'vault_generation_mismatch'
+      /** The generation the vault has now, with `vault_generation_mismatch`. */
+      currentGeneration?: number
+    }
 
 /** 重置远端加密库结果（`sync.resetVault` 返回值，递增代次）。 */
 export interface SyncBackendResetResult {
