@@ -8,6 +8,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { splitPrompt } from '@shared/prompt-blocks'
 import type { PluginRewritten } from '@shared/thread-plugins'
 import type { UserContent } from '@shared/thread'
+import { wordDiff } from '@shared/word-diff'
 import { toast } from '@renderer/components/ui/toast'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
@@ -15,7 +16,6 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { wordDiff } from '@renderer/viewers/document/word-diff'
 
 /** Opens a plugin's page on the session's host, at `row` when there is one; Back returns here. */
 function openPluginOf(sessionId: string, pluginId: string, row?: string): void {

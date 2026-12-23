@@ -18,6 +18,7 @@ import type { ComputerFacts, OtherComputerItem } from '@shared/marketplace-compu
 import { summarizeListDescription } from '@shared/marketplace-discover'
 import { partitionNeedsYou, type NeedsYouCandidate } from '@shared/marketplace-installed'
 import type { MarketServer } from '@shared/marketplace'
+import { changedCount } from '@shared/mcp-insight'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
 import {
   nativePluginLocaleText,
@@ -592,7 +593,7 @@ function HostInstalledView({
 
       const changes = toolChangesMap[server.id]
       if (changes) {
-        const count = changes.added.length + changes.changed.length + changes.removed.length
+        const count = changedCount(changes)
         candidates.push({
           itemKey: `mcp:${server.id}`,
           kind: 'mcp',

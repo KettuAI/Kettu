@@ -20,8 +20,8 @@ import {
   type NodeView,
   type ViewMutationRecord,
 } from '@tiptap/pm/view'
+import { wordDiff } from '@shared/word-diff'
 import { drawTex, renderTex } from '@renderer/features/session/markdown/tex'
-import { wordDiff } from './word-diff'
 import { plainLines } from './agent-cursor'
 import { isMathCodeLanguage } from './schema'
 
