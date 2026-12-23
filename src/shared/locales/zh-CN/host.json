@@ -340,6 +340,15 @@
       "description": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。\n{{detail}}",
       "descriptionNoDetail": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。"
     },
+    "providerChanged": {
+      "provider": "从这里起使用 {{provider}}",
+      "own": "从这里起使用 {{agent}} 自己的登录"
+    },
+    "choiceRefused": {
+      "title": "未能把{{option}}切换为 {{value}}",
+      "description": "{{reason}} 会话继续使用 {{current}}。",
+      "notOffered": "智能体不提供这个选项。"
+    },
     "pendingModelSwitchFailed": {
       "title": "未能切换到预约的模型",
       "description": "{{detail}}。为避免按旧模型继续发送，排队消息已暂停。"
@@ -2711,6 +2720,11 @@
       "exited": "Kilo 服务在读取资料前就退出了",
       "refused": "读取 Kilo 资料时返回了 {{status}}",
       "timedOut": "读取 Kilo 资料超时"
+    },
+    "kiro": {
+      "notSignedIn": "没有找到 Kiro CLI 的登录。请先运行一次 Kiro CLI 完成登录，再重新读取",
+      "expired": "Kiro CLI 的登录已过期。请先运行一次 Kiro CLI 更新登录，再重新读取",
+      "refused": "Kiro 没有接受这个登录。请先运行一次 Kiro CLI 更新登录，再重新读取"
     },
     "auggieFailed": "读取 Auggie 账号状态失败",
     "rpc": {

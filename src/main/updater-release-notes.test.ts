@@ -155,7 +155,7 @@ describe('release notes across versions (#10062)', () => {
   const versionsOf = (range: { releases: { version: string }[] }): string[] =>
     range.releases.map((item) => item.version)
 
-  it('reads a list as large as the real one, and only the page it needs', async () => {
+  it('reads a list as large as the real one, up to a page with nothing newer', async () => {
     list = releases(97, 38)
     expect(JSON.stringify(list.slice(0, 30)).length).toBeGreaterThan(2 * MIB)
     const range = await createUpdater().releaseNotesRange('0.1.97', { fromVersion: '0.1.94' })
@@ -163,7 +163,7 @@ describe('release notes across versions (#10062)', () => {
     expect(versionsOf(range)).toEqual(patches(97, 95))
     expect(range.partial).toBeUndefined()
     expect(range.truncated).toBeUndefined()
-    expect(pages).toEqual([1])
+    expect(pages).toEqual([1, 2])
     expect(mirrorCalls).toEqual([])
   })
 
@@ -194,7 +194,43 @@ describe('release notes across versions (#10062)', () => {
     const range = await createUpdater().releaseNotesRange('0.1.97', { fromVersion: '0.1.80' })
     expect(versionsOf(range)).toEqual(patches(97, 81))
     expect(range.partial).toBeUndefined()
-    expect(pages).toEqual([1, 2])
+    expect(pages).toEqual([1, 2, 3])
+  })
+
+  it('reads on past an older version or a prerelease published in between (#10314)', async () => {
+    for (const between of [
+      release('0.1.50'),
+      release('0.1.85-rc.1', { prerelease: true }),
+      release('0.1.80'),
+    ]) {
+      pages = []
+      list = [...releases(99, 97), between, ...releases(96, 70)]
+      const range = await createUpdater().releaseNotesRange('0.1.99', { fromVersion: '0.1.85' })
+      expect(versionsOf(range)).toEqual(patches(99, 86))
+      expect(range.partial).toBeUndefined()
+      expect(range.truncated).toBeUndefined()
+      expect(pages).toEqual([1, 2, 3])
+    }
+  })
+
+  it('does not take an older version for the end when a later page fails (#10314)', async () => {
+    list = [...releases(99, 97), release('0.1.50'), ...releases(96, 70)]
+    intercept = (page) => (page === 2 ? new Response('', { status: 502 }) : null)
+    const range = await createUpdater().releaseNotesRange('0.1.99', { fromVersion: '0.1.85' })
+    expect(versionsOf(range)).toEqual(patches(99, 91))
+    expect(range).toMatchObject({ partial: true, missing: patches(90, 86) })
+  })
+
+  it('takes notes too long for the list from the mirror, or names the version (#10314)', async () => {
+    const long = 'x'.repeat(2 * MIB)
+    list = releases(97, 70).map((item) =>
+      ['v0.1.95', 'v0.1.93', 'v0.1.80'].includes(item.tag_name) ? { ...item, body: long } : item,
+    )
+    mirror = new Set(['0.1.95'])
+    const range = await createUpdater().releaseNotesRange('0.1.97', { fromVersion: '0.1.90' })
+    expect(versionsOf(range)).toEqual(patches(97, 91).filter((version) => version !== '0.1.93'))
+    expect(range.releases[2]?.body).toBe('Mirror notes of 0.1.95')
+    expect(range).toMatchObject({ partial: true, missing: ['0.1.93'] })
   })
 
   it('stops after six pages without the start version and says older ones are left out', async () => {
@@ -221,7 +257,7 @@ describe('release notes across versions (#10062)', () => {
     const deleted = await createUpdater().releaseNotesRange('0.1.97', { fromVersion: '0.1.94' })
     expect(versionsOf(deleted)).toEqual(patches(97, 95))
     expect(deleted.partial).toBeUndefined()
-    expect(pages).toEqual([1])
+    expect(pages).toEqual([1, 2])
 
     pages = []
     list = [
@@ -235,7 +271,9 @@ describe('release notes across versions (#10062)', () => {
       fromVersion: '0.1.95-beta.2',
     })
     expect(versionsOf(beta)).toEqual(patches(97, 95))
-    expect(pages).toEqual([1])
+    expect(beta.truncated).toBeUndefined()
+    // Prereleases say nothing about how far a stable update has been read.
+    expect(pages).toEqual([1, 2, 3, 4])
   })
 
   it('stops at a start version that GitHub still marks as a prerelease', async () => {
@@ -243,7 +281,7 @@ describe('release notes across versions (#10062)', () => {
       ['v0.1.88', 'v0.1.87'].includes(item.tag_name) ? { ...item, prerelease: true } : item,
     )
     await createUpdater().releaseNotesRange('0.1.97', { fromVersion: '0.1.88' })
-    expect(pages).toEqual([1])
+    expect(pages).toEqual([1, 2])
   })
 
   it('leaves out drafts and prereleases on a page and still pages on', async () => {
@@ -256,7 +294,7 @@ describe('release notes across versions (#10062)', () => {
     const range = await createUpdater().releaseNotesRange('0.1.97', { fromVersion: '0.1.85' })
     expect(versionsOf(range)).toEqual(patches(97, 86))
     expect(range.partial).toBeUndefined()
-    expect(pages).toEqual([1, 2])
+    expect(pages).toEqual([1, 2, 3])
   })
 
   it('keeps a version once when a release is published between two pages', async () => {
