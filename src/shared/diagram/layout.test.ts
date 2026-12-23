@@ -32,22 +32,24 @@ function meet(a: Box, b: Box): boolean {
 function expectClean(source: DiagramPage): void {
   const placed = placeNodes(source).nodes
   const solid = placed.filter((n) => n.shape !== 'lane')
+  // Gathered and checked once: an assertion for each pair of a full page takes most of the time.
+  const wrong: string[] = []
   solid.forEach((a, i) => {
-    expect([a.x, a.y, a.w, a.h].every(Number.isInteger)).toBe(true)
-    for (const b of solid.slice(i + 1)) {
-      expect(meet(a, b), `${a.id} meets ${b.id}`).toBe(false)
-    }
+    if (![a.x, a.y, a.w, a.h].every(Number.isInteger)) wrong.push(`${a.id} is off the grid`)
+    for (const b of solid.slice(i + 1)) if (meet(a, b)) wrong.push(`${a.id} meets ${b.id}`)
     const lane = placed.find((n) => n.id === a.lane)
     if (!lane) return
     const inside =
       a.x >= lane.x && a.y >= lane.y && a.x + a.w <= lane.x + lane.w && a.y + a.h <= lane.y + lane.h
-    expect(inside, `${a.id} is out of ${lane.id}`).toBe(true)
+    if (!inside) wrong.push(`${a.id} is out of ${lane.id}`)
   })
+  expect(wrong).toEqual([])
 }
 
 /** No edge runs through a node that is not one of its ends. */
 function expectClearEdges(source: DiagramPage): void {
   const placed = placeNodes(source)
+  const wrong: string[] = []
   for (const edge of drawPage(placed).edges) {
     if (edge.curved) continue
     edge.points.forEach((b, i) => {
@@ -63,10 +65,11 @@ function expectClearEdges(source: DiagramPage): void {
         if (other.shape === 'lane' || other.id === edge.edge.from || other.id === edge.edge.to) {
           continue
         }
-        expect(meet(line, other), `${edge.key} runs through ${other.id}`).toBe(false)
+        if (meet(line, other)) wrong.push(`${edge.key} runs through ${other.id}`)
       }
     })
   }
+  expect(wrong).toEqual([])
 }
 
 const lanes = (direction: Direction): DiagramPage =>
