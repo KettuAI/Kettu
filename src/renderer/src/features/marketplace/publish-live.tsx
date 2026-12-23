@@ -64,9 +64,9 @@ export function PublishLiveDialog({
             {held
               ? t('marketplace:publishFlow.live.heldTitle', { name: result.name })
               : t(
-                  byLink
-                    ? 'marketplace:publishFlow.live.linkTitle'
-                    : 'marketplace:publishFlow.live.title',
+                  result.visibility === 'public'
+                    ? 'marketplace:publishFlow.live.title'
+                    : 'marketplace:publishFlow.live.linkTitle',
                   { name: result.name },
                 )}
           </h2>
