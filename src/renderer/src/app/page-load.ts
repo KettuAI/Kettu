@@ -24,8 +24,9 @@ function currentLoad(): PageLoad {
     entries += count
     longestSession = Math.max(longestSession, count)
   }
+  const images = document.querySelectorAll('img')
   let pixels = 0
-  for (const image of document.images) pixels += image.naturalWidth * image.naturalHeight
+  for (const image of images) pixels += image.naturalWidth * image.naturalHeight
   // Chromium's own, which the DOM types leave out.
   const { memory } = performance as Performance & { memory?: { usedJSHeapSize: number } }
   return {
@@ -36,7 +37,7 @@ function currentLoad(): PageLoad {
     entries,
     panes: allPanes(view.layout).length,
     openTerminals: Object.keys(useTerminalsStore.getState().byId).length,
-    images: document.images.length,
+    images: images.length,
     imageMegapixels: Math.round(pixels / 1e6),
     heapMb: Math.round((memory?.usedJSHeapSize ?? 0) / 1024 / 1024),
   }
