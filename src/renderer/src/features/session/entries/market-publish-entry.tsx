@@ -14,6 +14,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ListingVisibility } from '@shared/market-publish'
+import { listedSystems } from '@shared/plugin-native'
 import type { MarketPublishAsk as Ask, MarketPublishEntry as Entry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -194,7 +195,9 @@ function Facts({
                   { defaultValue: group.label },
                 )}{' '}
                 <span className="ks-pub-mono">
-                  {group.items.join(group.label === 'steps' ? ' → ' : ', ')}
+                  {(group.label === 'native' ? listedSystems(group.items) : group.items).join(
+                    group.label === 'steps' ? ' → ' : ', ',
+                  )}
                 </span>
               </span>
             ))}

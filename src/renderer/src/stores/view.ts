@@ -108,7 +108,7 @@ import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desk
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
-import { isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
+import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
@@ -4098,9 +4098,23 @@ export function setSidebarView(sidebarView: SidebarView): void {
 
 /** Toggles the sidebar body between the Activity view and the project list. */
 export function toggleSidebarActivity(): void {
+  // Out of sight, the sidebar opens on Activity whatever it showed before.
+  if (!sidebarInView(useViewStore.getState(), isNarrowWindow())) {
+    setSidebarView('activity')
+    setSidebarPanelOpen(true)
+    return
+  }
   useViewStore.setState((s) => ({
     sidebarView: s.sidebarView === 'activity' ? 'projects' : 'activity',
   }))
+}
+
+/** Whether the sidebar's list is on screen: shown for good, floating, or as a narrow window's drawer. */
+export function sidebarInView(
+  s: Pick<ViewStore, 'sidebarCollapsed' | 'sidebarDrawer' | 'sidebarPeek'>,
+  narrow: boolean,
+): boolean {
+  return narrow ? s.sidebarDrawer : !s.sidebarCollapsed || s.sidebarPeek !== null
 }
 
 /** The panes with `panel` set to `pane`, or closed when null; the last changed comes last. */

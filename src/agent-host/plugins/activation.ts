@@ -2,6 +2,7 @@
 
 import { BACKGROUND_TRIGGER } from '@shared/plugin-background'
 import { PROVIDES_TRIGGER } from '@shared/plugin-names'
+import { NATIVE_START_TRIGGER } from '@shared/plugin-native'
 import { NOTIFICATION_TRIGGER } from '@shared/plugin-system'
 import { quotaSourceTrigger } from '@shared/external-quotas'
 import { botChannelTrigger } from '@shared/plugin-bot-channels'
@@ -34,6 +35,7 @@ export function activationOf(contents: PluginContents): string[] {
     ...(permissions.includes('remote.stream') ? [PLUGIN_REMOTE_MESSAGE_EVENT] : []),
     ...(permissions.includes('background') ? [BACKGROUND_TRIGGER] : []),
     ...(contents.provides ? [PROVIDES_TRIGGER] : []),
+    ...(contents.programs ? [NATIVE_START_TRIGGER] : []),
     ...(permissions.includes('system.notify') ? [NOTIFICATION_TRIGGER] : []),
   ]
 }

@@ -71,6 +71,7 @@ import {
   openWorkflowEditor,
   type MarketplaceTab,
 } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { compareVersions } from '@shared/market-publish'
 import { settledVersion } from '@shared/marketplace-updates'
 import { cleanItemCopy } from '@shared/marketplace-item'
@@ -1384,6 +1385,7 @@ function PinLabel({ pick }: { pick: StepPick }) {
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[pick.agentId])
   const { providers } = useHostModelProviders(hostId)
   const names = pinNames(entry, pick, providers)
+  const levelName = useLevelName()
   const hostName = pick.host
     ? (others.find((h) => h.id === pick.host || h.name === pick.host)?.name ?? pick.host)
     : null
@@ -1393,7 +1395,11 @@ function PinLabel({ pick }: { pick: StepPick }) {
       <span className="k-workflow-agent__model">
         {names.model ? splitName(names.model)[1] : agentName(pick.agentId, hostId)}
       </span>
-      {names.effort && <span className="k-workflow-agent__effort">{names.effort}</span>}
+      {names.effort && (
+        <span className="k-workflow-agent__effort">
+          {levelName(pick.effort ?? names.effort, names.effort)}
+        </span>
+      )}
       {hostName && <span className="k-workflow-agent__effort">@{hostName}</span>}
     </span>
   )

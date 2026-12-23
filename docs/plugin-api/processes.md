@@ -120,7 +120,7 @@ kettu.on('process.exit', async ({ id, exitCode }) => {
 
 ## When a program ends
 
-- **With the plugin.** Turned off, updated, removed, crashed, or Kettu quits: everything it started ends, first asked and then killed after about two seconds. That holds for what those programs started, also when it moved to the background or into a session of its own.
+- **With the plugin.** Turned off, updated, removed, crashed, or Kettu quits: everything it started ends, first asked and then killed after about two seconds. That holds for what those programs started, also when it moved to the background or into a session of its own; [Limits](#limits) names what is not found.
 - **With its parent.** When a program exits, what it left running beside itself is ended. Only something that detached itself, such as an app opened with `open`, goes on, until the plugin stops.
 
 A script that is loaded again starts with no programs. Start what you need when it loads.
@@ -130,7 +130,8 @@ A script that is loaded again starts with no programs. Start what you need when 
 - `process.run` keeps the last 262,144 characters of each stream. For more, write to a file, or use `process.start` and read as it comes.
 - There is no terminal behind a program: one that asks for a password or draws on the screen does not work.
 - Output is given as text, read as UTF-8 and on Windows also by the system's own encoding. Let a program write anything else to a file.
-- On Windows, what a program left running after it exited itself is not found when the plugin stops.
+- On Windows, what a program left running after it exited itself is not found when the plugin stops. On macOS that is so for a program of macOS itself, such as `/bin/sleep`, that Node.js or Python started detached before it exited. Do not leave anything like that behind.
+- On macOS and Linux a program starts with one more open file, number 3, by which Kettu finds it and what it starts again. Leave it alone.
 
 ## Mistakes to avoid
 

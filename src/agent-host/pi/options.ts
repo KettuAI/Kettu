@@ -3,7 +3,7 @@
 // and names are the ones Kettu's stored sessions and remembered choices already hold.
 
 import type { ModelProvider } from '@shared/agent-host'
-import { carriedEffort } from '@shared/effort'
+import { carriedEffort, formatEffortLabel } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type { PiModel } from './protocol'
@@ -68,7 +68,7 @@ function thinkingOption(levels: readonly string[], value: string): ConfigOption 
     category: 'thought_level',
     type: 'select',
     value,
-    choices: levels.map((level) => ({ value: level, name: `Thinking: ${level}` })),
+    choices: levels.map((level) => ({ value: level, name: formatEffortLabel(level) ?? level })),
   }
 }
 

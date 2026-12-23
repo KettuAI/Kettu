@@ -66,6 +66,7 @@ import {
   readText,
   sha256,
   type BuiltinLayer,
+  type DeletedEntry,
 } from './builtin-driver'
 import {
   ClaudeMemoryCache,
@@ -1081,6 +1082,11 @@ export class MemoryService {
   /** The scope's entries, newest updated first (or matching `options` when supplied). */
   async list(scope: MemoryScope, options?: MemoryListOptions): Promise<MemoryEntry[]> {
     return (await this.listPage(scope, options)).items
+  }
+
+  /** The scope's builtin entries that were deleted here, which cloud sync may delete elsewhere. */
+  async deletions(scope: MemoryScope): Promise<DeletedEntry[]> {
+    return this.builtin.deletions(this.builtin.layerFor(await this.toDriverScope(scope, false)))
   }
 
   async get(scope: MemoryScope, id: string): Promise<MemoryEntry | null> {

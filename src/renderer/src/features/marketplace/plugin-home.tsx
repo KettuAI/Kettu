@@ -102,16 +102,19 @@ import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugi
 import {
   addedRows,
   contentsRows,
+  heldWords,
   mergeTemplateRows,
   missingWords,
   permissionRows,
   pluginDescription,
   pluginTitle,
   SCRIPT_ICON,
+  scriptPermissions,
   settingRow,
 } from './plugin-model'
 import { PluginControlsSection } from './plugin-controls'
 import { PluginNeedsSection } from './plugin-needs'
+import { PluginProgramBanner, PluginProgramSection } from './plugin-program'
 import { PluginRecallPanel } from './plugin-recall-panel'
 import { PluginChannelSection, PluginSettingCards } from './plugin-settings'
 import {
@@ -847,7 +850,7 @@ function PluginBody({
     templateKey && loadedTemplates?.key === templateKey ? loadedTemplates.items : []
   const missing = missingSettings(plugin)
   const attention = plugin.enabled && missing.length > 0
-  const permissions = permissionRows(contents.permissions)
+  const permissions = permissionRows(scriptPermissions(contents))
   const resolveOpenItem = (row: ReturnType<typeof contentsRows>[number]): (() => void) | null => {
     if (row.kind === 'skill' && row.name) {
       const id = pluginItemId(plugin.id, row.name)
@@ -954,6 +957,7 @@ function PluginBody({
             </div>
           </section>
         )}
+        <PluginProgramSection plugin={plugin} />
         <PluginActivitySection plugin={plugin} />
         {contents.warnings.length > 0 && (
           <p className="k-mkt-section-note k-plug-devnote" data-selectable="">
@@ -1268,16 +1272,14 @@ export function PluginHome({
         </div>
       )}
 
+      <PluginProgramBanner plugin={plugin} />
+
       {plugin.held && (
         <div className="k-plug-banner" role="status">
           <Icon icon={Alert02Icon} size={16} />
           <span>
-            <b>
-              {plugin.held.version
-                ? t('plugin.row.asksForMore', { version: plugin.held.version })
-                : t('plugin.row.asksForMoreNoVersion')}
-            </b>
-            <small>{t('plugin.row.asksNote')}</small>
+            <b>{heldWords(plugin).title}</b>
+            <small>{heldWords(plugin).note}</small>
           </span>
           <Button size="md" variant="secondary" onClick={() => setUpdating(true)}>
             {t('plugin.row.viewUpdate')}

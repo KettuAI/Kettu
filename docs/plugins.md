@@ -1,23 +1,23 @@
 # Kettu Plugin Developer Guide
 
-This reference documents Kettu's plugin architecture, package format, manifest contract, permission model, QuickJS sandbox quotas, declarative UI primitives, pluggable backends, and Tier 3 native plugin boundaries.
+This reference documents Kettu's plugin architecture, package format, manifest contract, permission model, QuickJS sandbox quotas, declarative UI primitives, pluggable backends, and programs that run outside the sandbox.
 
 - TypeScript definitions for plugin scripts and manifests live in [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) and `files.d.ts` beside it (MIT-licensed so plugin repositories may copy them directly).
 - What each part of the API does, with an example for every call and event, is under [`docs/plugin-api/`](./plugin-api/README.md).
-- A minimal working example lives in [`packages/plugin-api/sample/`](../packages/plugin-api/sample/), and a Bot channel in [`packages/plugin-api/sample-channel/`](../packages/plugin-api/sample-channel/).
+- A minimal working example lives in [`packages/plugin-api/sample/`](../packages/plugin-api/sample/), a Bot channel in [`packages/plugin-api/sample-channel/`](../packages/plugin-api/sample-channel/), and a plugin with a program of its own in [`packages/plugin-api/sample-native/`](../packages/plugin-api/sample-native/).
 - Theme tokens and DOM selectors for bundled themes are documented in [`docs/themes.md`](./themes.md).
 
 ## 1. Plugin Tiers
 
 Kettu organizes extensions into three runtime tiers with strict isolation boundaries:
 
-| Tier   | Runtime                     | Distribution                         | Capabilities                                                                                           |
-| ------ | --------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| Tier 1 | Declarative (no script)     | Marketplace, GitHub, or local folder | Skills, MCP servers (`mcp.json`), commands, roles, Workflows, themes, and artifact templates           |
-| Tier 2 | QuickJS WebAssembly sandbox | Marketplace, GitHub, or local folder | Everything in Tier 1 plus a single JS script with explicit opt-in permissions and `kettu.*` API        |
-| Tier 3 | Signed native helper binary | Official signed release channel      | OS-native integrations (e.g., macOS Dynamic Island, Remote Desktop) over stdio JSON + local stream bus |
+| Tier   | Runtime                     | Distribution                         | Capabilities                                                                                                                                                                                                                                                                         |
+| ------ | --------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Tier 1 | Declarative (no script)     | Marketplace, GitHub, or local folder | Skills, MCP servers (`mcp.json`), commands, roles, Workflows, themes, and artifact templates                                                                                                                                                                                         |
+| Tier 2 | QuickJS WebAssembly sandbox | Marketplace, GitHub, or local folder | Everything in Tier 1 plus a single JS script with explicit opt-in permissions and `kettu.*` API                                                                                                                                                                                      |
+| Tier 3 | A native program            | Marketplace, GitHub, or local folder | Everything above plus [a program of the plugin's own](./plugin-api/native.md) that runs as the user, outside the sandbox, and talks to the plugin's script. Kettu's own native plugins (Dynamic Island, Remote Desktop) come over [a channel of their own](#9-tier-3-native-plugins) |
 
-Every Tier 1 and Tier 2 plugin uses the [Agent Plugins](https://agent-plugins.org/) package layout, with Kettu-specific declarations under `extensions["sh.kettu"]` and assets under `sh.kettu/`. Portable `hooks.json` / `hooks/` files from other tools are detected and ignored (never executed).
+Every plugin but Kettu's own native ones uses the [Agent Plugins](https://agent-plugins.org/) package layout, with Kettu-specific declarations under `extensions["sh.kettu"]` and assets under `sh.kettu/`. Portable `hooks.json` / `hooks/` files from other tools are detected and ignored (never executed).
 
 ## 2. Package Layout
 
@@ -99,7 +99,7 @@ my-plugin/
 | `botChannels`   | Yes               | `bots.bridge`     | Bidirectional Bot chat channels (`botChannel.*`)                                                                                                                             |
 | `syncBackend`   | Yes               | None              | Pluggable E2EE cloud sync storage backend (`sync.*`)                                                                                                                         |
 | `memoryBackend` | Yes               | None              | Pluggable memory storage backend (`memory.*`)                                                                                                                                |
-| `native`        | No                | —                 | Tier 3 native integration declaration (boolean or descriptor object)                                                                                                         |
+| `native`        | No                | `native`          | The plugin's own programs, one for each system, and when they start ([a program of your own](plugin-api/native.md)); any other form is one of Kettu's own plugins            |
 
 ### Localized Settings Example
 
@@ -189,6 +189,7 @@ The same table, with every call and event and the texts the user sees, is in [`p
 | `process.run`                       | high    | [Programs](./plugin-api/processes.md): `process.run`, `process.start`, `process.write`, `process.kill`, `process.list`, `process.output` and `process.exit`                                                                                                           |
 | `git.read`                          | caution | [Git](./plugin-api/git.md): `git.status`, `git.branches`, `git.changes`, `git.diff`, `git.log`, `git.pullRequest` and `git.changed`                                                                                                                                   |
 | `git.write`                         | high    | [Git](./plugin-api/git.md): `git.commit`, `git.push`, `git.pull`, `git.fetch`, `git.switch`, `git.createBranch`, `git.discard`, `git.stash`, `git.createPullRequest`, `git.mergePullRequest`                                                                          |
+| `native`                            | high    | [A program of your own](./plugin-api/native.md): `native.start`, `native.stop`, `native.send`, `native.message` and `native.exited`, for the programs under `native.programs`                                                                                         |
 
 ### Update Approval Gate
 
@@ -197,17 +198,17 @@ Background safe auto-updates (`updates.autoUpdateSafeExtensions`) only install r
 - Introduces a `script` where none was installed before;
 - Requests any permission not granted to the installed version;
 - Adds any `mcp.json` server, or modifies an existing server's transport, `command`, `args`, `env`, `cwd`, `url`, `headers`, or referenced bundled executable/script file contents;
-- Introduces or modifies a `native` declaration (`extensions["sh.kettu"].native`, `native.json`, `sh.kettu/native.json`, or bundled native binaries).
+- Introduces or modifies a `native` declaration (`extensions["sh.kettu"].native`, `native.json`, `sh.kettu/native.json`, or bundled native binaries). Another file for a program is such a change, whatever system it is for.
 
 When the user approves a held update, Kettu re-verifies the fetched package's permissions, server digests, and native digest before applying (TOCTOU guard) and refuses the install if the upstream revision changed since review.
 
 ### Activity, Reports, and Recalls
 
-Kettu records what a plugin does through it and shows the record to the user on the plugin's page, under **What it did**: the hosts it connects to and the bytes sent and received, the sessions it starts or messages, and the permission requests it answers. An entry holds the target, a count, totals, and the first and last time, never the contents of a request, a URL's path or query, or a secret. The record stays on the user's computer with the plugin's data and goes with it on uninstall. Only the user can clear it; no call reads or clears it. What a program that Kettu starts for a plugin does by itself, such as a stdio MCP server, is not in the record.
+Kettu records what a plugin does through it and shows the record to the user on the plugin's page, under **What it did**: the hosts it connects to and the bytes sent and received, the sessions it starts or messages, and the permission requests it answers. An entry holds the target, a count, totals, and the first and last time, never the contents of a request, a URL's path or query, or a secret. The record stays on the user's computer with the plugin's data and goes with it on uninstall. Only the user can clear it; no call reads or clears it. What a program that Kettu starts for a plugin does by itself, such as a stdio MCP server or the plugin's own program, is not in the record.
 
 Users can report any installed plugin, including one added from GitHub or a folder, and may attach a shortened form of that record.
 
-A plugin confirmed to be malicious is recalled. Kettu then stops its script, MCP servers, and native helper on every computer that has it, tells the user why, and refuses to install or turn it on unless the user confirms knowing the risk. A recall deletes nothing, and one that is withdrawn turns back on what was on before. A recall names a Marketplace listing (optionally a version range), a GitHub repository, or the SHA-256 fingerprint of a package, computed by `packageFingerprint` in [`src/shared/plugin-recalls.ts`](../src/shared/plugin-recalls.ts).
+A plugin confirmed to be malicious is recalled. Kettu then turns it off on every computer that has it, tells the user why, and refuses to install or turn it on unless the user confirms knowing the risk. Its script and MCP servers stop, and the programs it started end, also those that detached themselves; one that takes no notice is killed after about two seconds. This cannot be complete: a program that ran as the user may have cleared every mark Kettu finds it by, or have had the system start another one, now or at the next login. So for a plugin that could run programs the notice also asks the user to restart the computer and to check what opens at login. A recall deletes nothing, and one that is withdrawn turns back on what was on before. A recall names a Marketplace listing (optionally a version range), a GitHub repository, or the SHA-256 fingerprint of a package, computed by `packageFingerprint` in [`src/shared/plugin-recalls.ts`](../src/shared/plugin-recalls.ts).
 
 ## 5. QuickJS Sandbox Runtime and Quotas
 
@@ -475,7 +476,9 @@ Declare one or more chat integrations under `botChannels` with capabilities (`di
 
 ## 9. Tier 3 Native Plugins
 
-Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for example, hardware-accelerated screen capture/input or macOS notch overlays). Because native binaries run outside the WASM sandbox, **Tier 3 native plugins are currently distributed exclusively through Kettu's official signed release channel** rather than arbitrary third-party installs:
+Any plugin can bring a program of its own with the permission `native` and `native.programs` in its manifest. Kettu downloads it from a GitHub release, checks its SHA-256, starts and stops it with the plugin, and passes JSON lines between it and the plugin's script. [A program of your own](./plugin-api/native.md) is the page on it.
+
+Kettu's own native plugins, such as hardware-accelerated screen capture and the overlay around the macOS notch, need more than that: a stream for frames and rights of their own in the host. They have another manifest form (`native: true`, or an object without `programs`), which the Marketplace takes from nobody else, and come over Kettu's signed release channel:
 
 - Release channel manifests are verified with Kettu's Ed25519 release signing keys, and every downloaded binary is verified by SHA-256 before activation.
 - Helper processes spawn with a minimal sanitized environment (no user shell env, agent credentials, or cloud tokens), communicate control frames over bounded `<= 1 MiB` stdio JSON lines, and use per-launch `0600` Unix domain sockets / Windows named pipes authenticated by a 32-byte one-time token for binary streaming.

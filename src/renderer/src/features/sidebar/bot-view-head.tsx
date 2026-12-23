@@ -94,7 +94,7 @@ export function useBotViewHead({
     headerContextMenu: menu,
     foldedSummary:
       entries.length > 0 ? (
-        <BotFoldAvatars entries={entries} size={20} interactive onMore={onUnfold} />
+        <BotFoldAvatars entries={entries} size={24} interactive onMore={onUnfold} />
       ) : null,
     menuOpen: moreOpen || addOpen,
   }

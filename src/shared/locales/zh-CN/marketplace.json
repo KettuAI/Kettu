@@ -584,6 +584,10 @@
         "name": "运行程序",
         "description": "在这台电脑上运行任何程序和命令。你能做的它都能做，包括读取存着登录信息的文件；Kettu 只看得到它启动了什么。"
       },
+      "native": {
+        "name": "带自己的程序",
+        "description": "在这台电脑上以你的身份运行它自己的程序。你能做的它都能做，包括读取存着登录信息的文件；这里的权限管不住它，Kettu 也看不到它做了什么。"
+      },
       "terminal": {
         "name": "使用终端",
         "description": "在 Kettu 里打开终端，输入内容，读取显示的结果。"
@@ -696,6 +700,44 @@
         "name": "网络",
         "description": "通过 https 连接任何匹配 {{domain}} 的域名。"
       }
+    },
+    "program": {
+      "heading": "它自己的程序",
+      "from": "{{name}}，来自 {{repository}}",
+      "fromNone": "来自 {{repository}}",
+      "built": "由 GitHub 上的 {{workflow}} 用提交 {{commit}} 构建。",
+      "builtOwn": "由 {{workflow}} 用提交 {{commit}} 构建，但用的是作者自己的机器，作者能改动构建出来的东西。",
+      "unbuilt": "Kettu 会核对它就是插件写明的那个文件，但不知道它是怎么构建的。",
+      "folder": "插件文件夹里的 {{path}}。",
+      "fromFolder": "来自插件的文件夹",
+      "seeBuild": "查看构建",
+      "seeSource": "查看源码",
+      "mac": {
+        "title": "第一次打开前，macOS 会检查它",
+        "both": "Apple 检查过的应用，macOS 会问你一次；没检查过的会被拦下，要在「系统设置 › 隐私与安全性」里允许。",
+        "asks": "Apple 检查过这个应用，macOS 会问你一次。",
+        "refuses": "Apple 没有检查过这个应用，macOS 会拦下它。要允许它，打开「系统设置 › 隐私与安全性」，点它旁边的「仍要打开」。"
+      },
+      "bar": {
+        "system": "它的程序不能在这台电脑上运行",
+        "systemNote": "它只有 {{systems}} 的版本。在这里只能用插件的其他内容。",
+        "screen": "它的程序需要屏幕",
+        "screenNote": "这台电脑上的 Kettu 没有桌面应用，所以程序不会在这里启动。"
+      },
+      "state": {
+        "stopped": "未运行",
+        "starting": "正在启动",
+        "running": "运行中",
+        "down": "已停止",
+        "failed": "启动失败"
+      },
+      "auto": "随插件启动，关掉插件就退出。",
+      "demand": "插件的脚本需要时才启动。",
+      "downTitle": "{{name}} 总是自己退出",
+      "failedTitle": "{{name}} 没能启动",
+      "startAgain": "重新启动",
+      "downloading": "正在下载 {{name}}，{{size}}。",
+      "startFailed": "没能启动 {{name}} 的程序：{{error}}"
     },
     "install": {
       "title": "安装 {{name}}",
@@ -879,6 +921,8 @@
       "titleNoVersion": "更新 {{name}}",
       "line": "从 {{version}} 更新，并要求更多权限",
       "lineNoVersion": "它要求的权限比现在这个版本多",
+      "lineProgram": "从 {{version}} 更新，并带来新的程序",
+      "lineProgramNoVersion": "它带来了新的程序",
       "newIn": "{{version}} 新增",
       "newInNoVersion": "这次更新新增",
       "nowScript": "现在会运行脚本",
@@ -886,6 +930,8 @@
       "changedServer": "更改 MCP 服务器 {{name}}",
       "native": "新增或更改原生扩展声明",
       "nativeNote": "声明了原生可执行文件或宿主机原生扩展能力。",
+      "program": "带来新的程序",
+      "programNote": "更新时 Kettu 会下载这台电脑要用的那一个。它以你的身份运行，你能做的它都能做。",
       "unchanged": "没有变化的权限",
       "unchangedCount_other": "{{count}} 项权限",
       "stay": "留在当前版本",
@@ -947,6 +993,9 @@
       "asksForMore": "{{version}} 要求更多权限",
       "asksForMoreNoVersion": "有一个更新要求更多权限",
       "asksNote": "它需要已安装版本没有的权限，更新之前什么都不会变。",
+      "newProgram": "{{version}} 带来新的程序",
+      "newProgramNoVersion": "有一个更新带来新的程序",
+      "newProgramNote": "它以你的身份在 Kettu 的沙箱外运行，更新之前什么都不会变。",
       "viewUpdate": "查看更新",
       "items_other": "{{count}} 项内容",
       "devNote": "从 {{path}} 添加。改动在重新载入后生效。",
@@ -992,6 +1041,7 @@
       "needsSetup": "需要设置",
       "off": "已关",
       "error": "出错",
+      "program": "程序已停止",
       "needs": "需要 {{what}}",
       "recalled": "已召回"
     },
@@ -2842,6 +2892,8 @@
       "instructionsOnlyDetail": "不运行代码，也不请求工具权限。",
       "runsInSandbox": "运行在 Kettu 沙箱中",
       "programsOutsideSandbox": "会在 Kettu 沙箱之外运行程序",
+      "ownProgram": "运行它自己的程序",
+      "scriptInSandbox": "它的脚本运行在 Kettu 沙箱中",
       "sandboxDomains": "仅可访问 {{domains}}，无法连接其他地址。"
     },
     "skill": {
@@ -2882,7 +2934,8 @@
       "roles": "角色",
       "workflows": "工作流",
       "themes": "主题",
-      "templates": "模板"
+      "templates": "模板",
+      "native": "自己的程序"
     },
     "common": {
       "done": "完成"
@@ -3725,7 +3778,8 @@
       "thisComputer": "在这台电脑运行",
       "publisherServers": "在 {{publisher}} 服务器运行",
       "sandbox": "在 Kettu 沙箱中运行",
-      "noScript": "不运行脚本"
+      "noScript": "不运行脚本",
+      "program": "在沙箱外运行"
     },
     "signIn": {
       "device": "{{name}} · 一次性验证码",
@@ -5314,6 +5368,7 @@
     "advice": "卸载它。如果给过它密钥或密码，也一并更换。",
     "adviceKeys": "卸载它，再更换你给过它的：{{keys}}。",
     "adviceAndKeys": "{{advice}}你给过它：{{keys}}。",
+    "leftover": "它启动过的程序可能躲过了 Kettu。请重启电脑，并检查开机启动项。",
     "seeActivity": "看它做过什么",
     "view": "查看原因",
     "turnOn": "仍然打开",

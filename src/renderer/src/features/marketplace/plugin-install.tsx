@@ -11,6 +11,7 @@ import {
   ClipboardIcon,
   Clock01Icon,
   CloudUploadIcon,
+  ComputerTerminal01Icon,
   DashboardSpeed02Icon,
   GlobeIcon,
   InformationCircleIcon,
@@ -30,6 +31,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { isFolderProgram, NATIVE_PERMISSION, programName } from '@shared/plugin-native'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   shouldLandAfterPluginInstall,
@@ -61,6 +63,7 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
+import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
@@ -84,12 +87,16 @@ import {
   RUNS_PROGRAMS,
   SCRIPT_ICON,
   githubShort,
+  holdsProgram,
+  holdsProgramOnly,
   isGithubAddress,
   permissionRows,
   pluginTitle,
+  scriptPermissions,
   type PermissionRow,
   type PluginItemKind,
 } from './plugin-model'
+import { programRows, type ProgramRow } from './plugin-program-rows'
 import { kettuPluginSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
@@ -226,6 +233,27 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
           : t(row.descriptionKey as 'plugin.permission.tools.description', {
               domain: row.domain ?? undefined,
             })
+      }
+    />
+  )
+}
+
+/** What is told of a plugin's own program; one built where its author could change it is marked. */
+export function ProgramLine({ row }: { row: ProgramRow }) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <Line
+      icon={row.icon}
+      title={row.title}
+      note={row.note}
+      end={row.end}
+      tag={
+        row.caution && (
+          <span className="mx-risk" data-tone="warn">
+            <Icon icon={Alert02Icon} size={12} />
+            <span>{t('plugin.risk.caution')}</span>
+          </span>
+        )
       }
     />
   )
@@ -465,11 +493,28 @@ function ConnectsLines({ contents }: { contents: PluginContents }) {
   )
 }
 
+/** The program of its own the package brings, which no permission of the script holds back. */
+function ProgramLines({ plan }: { plan: PluginPlan }) {
+  const { t } = useTranslation('marketplace')
+  const native = plan.contents.programs
+  if (!native || !plan.program) return null
+  return (
+    <Group heading={t('plugin.program.heading')}>
+      {permissionRows([NATIVE_PERMISSION]).map((row) => (
+        <PermissionLine key={row.permission} row={row} />
+      ))}
+      {programRows(t, { ...plan.program, native, firstStart: 'both' }).map((row) => (
+        <ProgramLine key={row.key} row={row} />
+      ))}
+    </Group>
+  )
+}
+
 /** Everything a package brings: what it adds, where it connects and what its script may do. */
 function PackageLines({ plan }: { plan: PluginPlan }) {
   const { t } = useTranslation('marketplace')
   const { contents } = plan
-  const rows = permissionRows(contents.permissions)
+  const rows = permissionRows(scriptPermissions(contents))
   return (
     <>
       <AddsLines contents={contents} />
@@ -489,6 +534,7 @@ function PackageLines({ plan }: { plan: PluginPlan }) {
           )}
         </Group>
       )}
+      <ProgramLines plan={plan} />
       {contents.hooks && (
         <p className="k-plug-quiet">
           <Icon icon={InformationCircleIcon} size={13} />
@@ -645,6 +691,9 @@ function ConsentHeader({
   )
 }
 
+/** Shows why an install failed on a card longer than its window, where that is below the fold. */
+const intoView = (box: HTMLElement | null): void => box?.scrollIntoView({ block: 'nearest' })
+
 /** The one card an install asks for: what it adds, where it connects, what its script may do. */
 export function PluginConsent({
   plan,
@@ -691,6 +740,12 @@ export function PluginConsent({
   useEffect(() => {
     stayRef.current = stay
   }, [stay])
+  // What is downloaded once Install is clicked.
+  const downloads = [plan, ...(plan.requires ?? []).map((needed) => needed.plan)].flatMap((each) =>
+    each?.program?.bar === null && each.program.own && !isFolderProgram(each.program.own)
+      ? [each.program.own]
+      : [],
+  )
   const targetHostLabel =
     hasMultipleComputers || scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
   const ownByline = useByline(plan, meta, targetHostLabel)
@@ -778,7 +833,7 @@ export function PluginConsent({
           <PackageLines plan={plan} />
           {plan.requires && <NeededPlugins requires={plan.requires} />}
           {error && (
-            <div className="mx-errbox" role="alert">
+            <div ref={intoView} className="mx-errbox" role="alert">
               <span className="mx-errbox__ic" aria-hidden="true">
                 <Icon icon={Alert02Icon} size={16} />
               </span>
@@ -791,17 +846,27 @@ export function PluginConsent({
         </div>
         <div className="mx-sheet-foot">
           <span className="mx-sheet-foot__note">
-            <Icon icon={contents.script ? Shield01Icon : InformationCircleIcon} size={14} />
+            <Icon
+              icon={contents.script || contents.programs ? Shield01Icon : InformationCircleIcon}
+              size={14}
+            />
             <span>
-              {count > 1 && (plan.recall || queued)
-                ? t('plugin.needs.install', { count })
-                : t(
-                    !contents.script
-                      ? 'installSheet.plugin.noScriptRuns'
-                      : contents.permissions.includes(RUNS_PROGRAMS)
+              {busy && downloads.length > 0
+                ? t('plugin.program.downloading', {
+                    name: new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
+                      downloads.map(programName),
+                    ),
+                    size: storageBytes(downloads.reduce((sum, { size }) => sum + size, 0)),
+                  })
+                : count > 1 && (plan.recall || queued)
+                  ? t('plugin.needs.install', { count })
+                  : t(
+                      contents.programs || contents.permissions.includes(RUNS_PROGRAMS)
                         ? 'installSheet.plugin.programsOutsideSandbox'
-                        : 'installSheet.plugin.runsInSandbox',
-                  )}
+                        : contents.script
+                          ? 'installSheet.plugin.runsInSandbox'
+                          : 'installSheet.plugin.noScriptRuns',
+                    )}
             </span>
           </span>
           <div className="mx-sheet-foot__acts">
@@ -877,9 +942,12 @@ export function PluginUpdateDialog({
   const unchangedRows = permissionRows(unchanged)
   const nowScript = held.script && plugin.contents.script === null
   const addedServers = held.servers ?? []
-  const addedNative = held.native === true
+  // The other form of `native` is one of Kettu's own plugins.
+  const newProgram = holdsProgram(plugin)
+  const addedNative = held.native === true && !newProgram
   const hasAddedDetails =
-    addedRows.length > 0 || nowScript || addedServers.length > 0 || addedNative
+    addedRows.length > 0 || nowScript || addedServers.length > 0 || addedNative || newProgram
+  const onlyProgram = holdsProgramOnly(plugin)
   const run = async (which: 'apply' | 'skip') => {
     setBusy(which)
     setError(null)
@@ -913,8 +981,14 @@ export function PluginUpdateDialog({
           }
           line={
             current
-              ? t('plugin.update.line', { version: current })
-              : t('plugin.update.lineNoVersion')
+              ? t(onlyProgram ? 'plugin.update.lineProgram' : 'plugin.update.line', {
+                  version: current,
+                })
+              : t(
+                  onlyProgram
+                    ? 'plugin.update.lineProgramNoVersion'
+                    : 'plugin.update.lineNoVersion',
+                )
           }
         />
         <SettingsDialogBody className="k-plug-body">
@@ -963,6 +1037,15 @@ export function PluginUpdateDialog({
                 tag={<span className="k-plug-high">{t('plugin.risk.high')}</span>}
                 title={t('plugin.update.native')}
                 note={t('plugin.update.nativeNote')}
+              />
+            )}
+            {newProgram && (
+              <Line
+                icon={ComputerTerminal01Icon}
+                risk="high"
+                tag={<span className="k-plug-high">{t('plugin.risk.high')}</span>}
+                title={t('plugin.update.program')}
+                note={t('plugin.update.programNote')}
               />
             )}
             {addedRows.map((row) => (

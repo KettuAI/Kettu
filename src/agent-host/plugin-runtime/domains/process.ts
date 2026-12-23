@@ -37,33 +37,44 @@ export type ProcessDomainParts = Pick<
   | 'log'
 >
 
+interface ProgramTimings {
+  graceMs?: number
+  firstNoteMs?: number
+}
+
+/** Runs programs for plugins with the host's environment and its record of what it started. */
+export function pluginPrograms(
+  parts: () => Pick<
+    PluginHostParts,
+    'platform' | 'userDataPath' | 'processes' | 'env' | 'pluginHost' | 'tell' | 'log'
+  >,
+  timings: ProgramTimings = {},
+): PluginPrograms {
+  const { platform, processes, userDataPath } = parts()
+  return new PluginPrograms({
+    platform,
+    control: processes.control,
+    trees: processes,
+    env: async () => {
+      await parts().env.ready()
+      return parts().env.agentEnv()
+    },
+    tell: (pluginId, name, payload) => parts().tell(pluginId, name, payload),
+    loaded: (pluginId) => parts().pluginHost.loaded(pluginId),
+    log: (level, message) => parts().log(level, message),
+    marks: path.join(userDataPath, 'state', 'plugin-programs'),
+    ...timings,
+  })
+}
+
 export function processDomain(
   parts: () => ProcessDomainParts,
-  settings: { graceMs?: number; firstNoteMs?: number } = {},
+  timings: ProgramTimings = {},
 ): PluginDomain {
   const stops = new PluginStops((pluginId) => parts().pluginHost.loaded(pluginId))
   let made: { base: PlaceEngine; programs: PluginPrograms } | null = null
-  const engine = (): { base: PlaceEngine; programs: PluginPrograms } => {
-    if (made) return made
-    const { platform, processes } = parts()
-    made = {
-      base: placeEngine(parts),
-      programs: new PluginPrograms({
-        platform,
-        control: processes.control,
-        trees: processes,
-        env: async () => {
-          await parts().env.ready()
-          return parts().env.agentEnv()
-        },
-        tell: (pluginId, name, payload) => parts().tell(pluginId, name, payload),
-        loaded: (pluginId) => parts().pluginHost.loaded(pluginId),
-        log: (level, message) => parts().log(level, message),
-        ...settings,
-      }),
-    }
-    return made
-  }
+  const engine = (): { base: PlaceEngine; programs: PluginPrograms } =>
+    (made ??= { base: placeEngine(parts), programs: pluginPrograms(parts, timings) })
 
   /** The folder a program runs in: `cwd`, the project's or session's, or the plugin's own. */
   const folderOf = async (pluginId: string, o: Readonly<Args>): Promise<string> => {
@@ -153,6 +164,9 @@ export function processDomain(
 
   return {
     calls,
+    start: async () => {
+      void engine().programs.endLeft()
+    },
     stopped: (pluginId) => {
       stops.stopped(pluginId)
       void made?.programs.stopped(pluginId)

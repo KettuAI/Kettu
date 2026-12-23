@@ -59,6 +59,8 @@ export interface EffortAppearanceMenuProps {
   onStyleChange: (style: EffortStyle) => void
   effortGlow: boolean
   onGlowChange: (on: boolean) => void
+  /** Absent where the interface's language has no names of its own for the levels. */
+  translated?: { on: boolean; onChange: (on: boolean) => void }
   onOpenSettings: () => void
 }
 
@@ -410,6 +412,14 @@ export function EffortControl({
         >
           {tSettings('appearance.effortGlow.name')}
         </ContextMenuCheckboxItem>
+        {appearanceMenu.translated && (
+          <ContextMenuCheckboxItem
+            checked={appearanceMenu.translated.on}
+            onCheckedChange={appearanceMenu.translated.onChange}
+          >
+            {tSettings('appearance.effortTranslated.name')}
+          </ContextMenuCheckboxItem>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onClick={appearanceMenu.onOpenSettings}>
           <MenuGlyph icon={Settings02Icon} />

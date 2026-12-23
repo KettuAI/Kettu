@@ -1226,6 +1226,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'effortGlow', (file) => file.appearance.effortGlow),
   },
+  'appearance.effort-translated': {
+    section: 'appearance',
+    row: 'effort-translated',
+    group: 'appearance.groups.modelPicker',
+    name: 'appearance.effortTranslated.name',
+    description: 'appearance.effortTranslated.description',
+    keywords: 'appearance.effortTranslated.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'effortTranslated', (file) => file.appearance.effortTranslated),
+  },
   'appearance.zoom': {
     section: 'appearance',
     row: 'zoom',
