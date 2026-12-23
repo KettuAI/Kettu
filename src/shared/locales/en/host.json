@@ -2881,6 +2881,7 @@
     },
     "webhook": {
       "notTaken": "This address takes no calls right now.",
+      "removed": "This webhook was removed.",
       "failedTitle": "“{{name}}” was not done",
       "waitingTitle": "“{{name}}” needs you",
       "changeWaits": "“{{title}}” made a change. Decide whether to merge it.",

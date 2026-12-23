@@ -2864,6 +2864,7 @@
     },
     "webhook": {
       "notTaken": "这个地址现在不接收调用。",
+      "removed": "Webhook 已删除。",
       "failedTitle": "「{{name}}」没做成",
       "waitingTitle": "「{{name}}」等你决定",
       "changeWaits": "「{{title}}」改好了，要不要合并等你决定。",

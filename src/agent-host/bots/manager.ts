@@ -426,6 +426,7 @@ import {
   outsideWorkError,
   remoteError,
   setWorkError,
+  webhookRemoved,
   workErrorCause,
 } from './outside-reasons'
 import { RoutineResults } from './routine-results'
@@ -13469,6 +13470,8 @@ export class BotManager {
     const at = call.receivedAt > 0 ? call.receivedAt : this.now()
     // The list keeps a cause it can say in the user's language, not the caller's English text.
     const record = (answer: WebhookAnswer, routed?: RoutedWebhookCall) => {
+      // Removed meanwhile, with its calls.
+      if (!this.findWebhook(hook.id)) return
       // Accepted for want of time, and then turned down after all.
       const late =
         answer.status === 'accepted' && routed !== undefined && routed.answer.status !== 'accepted'
@@ -13684,7 +13687,7 @@ export class BotManager {
   private webhookNow(botId: string, webhookId: string): { bot: Bot; hook: BotWebhook } {
     const bot = this.bots.get(botId)
     const hook = bot?.webhooks?.find((item) => item.id === webhookId)
-    if (!bot || !hook) throw invalidParams('No webhook entry has this address.')
+    if (!bot || !hook) throw webhookRemoved()
     if (!hook.enabled) {
       throw new HostError('restricted', `${hook.name} is off.`, { reason: 'off' })
     }
