@@ -116,11 +116,17 @@ export class PluginRequests {
     }
     const tool = toolOf(live, request)
     const facts = requestFacts(tool)
+    const { turn, connection } = live
     const verdict = await plugins.check(this.host.summary(live.id), facts, {
       approve: tool !== undefined && this.mayApprove(live, request, tool),
     })
     if (signal.aborted) throw signal.reason
     if (live.closing || live.turn?.cancelRequested) return 'cancelled'
+    // Nothing waits for the answer once the session let go of its agent or the asking turn ended.
+    if (this.host.live.get(live.id) !== live || live.connection !== connection) {
+      return 'cancelled'
+    }
+    if (turn && live.turn !== turn && !request.nonBlocking) return 'cancelled'
     if (!verdict) return null
     if ('allow' in verdict) {
       const kept = this.approved.get(live) ?? new Map()
