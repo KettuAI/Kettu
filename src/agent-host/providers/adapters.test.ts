@@ -10,7 +10,7 @@ import {
   supportsTerminalProviderConfig,
 } from '@shared/agent-providers'
 import type { HarnessId } from '@shared/thread'
-import type { ModelProvider } from '@shared/providers'
+import type { ModelProvider, ModelReasoningLevel } from '@shared/providers'
 import { compactWindows, contextWindow } from '../claude/compact-window'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import {
@@ -2407,6 +2407,29 @@ describe('Claude models on the Anthropic protocol of Pi', () => {
       launch('omp', ['claude-opus-5-6']).env.KETTU_MODEL_PROVIDERS!,
     ) as { models: unknown[] }[]
     expect(extension!.models).toEqual(launch('pi', ['claude-opus-5-6']).piProvider!.models)
+  })
+
+  it('names the levels the user listed to OMP in its own field, and never to Pi', () => {
+    const modelOf = (
+      harnessId: 'omp' | 'pi',
+      fields: Partial<ModelProvider['models'][number]> = {},
+    ): Record<string, unknown> => {
+      const provider = claudeProvider(['house-model'])
+      Object.assign(provider.models[0]!, fields)
+      const spec = launch(harnessId, ['house-model'], 'chat', { provider })
+      if (harnessId === 'pi') return { ...spec.piProvider!.models[0] }
+      const [payload] = JSON.parse(spec.env.KETTU_MODEL_PROVIDERS!) as {
+        models: Record<string, unknown>[]
+      }[]
+      return payload!.models[0]!
+    }
+    const listed = { reasoningLevels: ['none', 'low', 'xhigh', 'max'] as ModelReasoningLevel[] }
+    expect(modelOf('omp', listed).thinking).toEqual({ efforts: ['low', 'xhigh', 'max'] })
+    expect(modelOf('pi', listed)).not.toHaveProperty('thinking')
+    expect(modelOf('omp')).toEqual(modelOf('pi'))
+    expect(modelOf('omp', { ...listed, reasoning: false })).not.toHaveProperty('thinking')
+    // OMP takes no empty list.
+    expect(modelOf('omp', { reasoningLevels: ['none'] })).not.toHaveProperty('thinking')
   })
 
   it("keeps the user's own compat field by field in models.json and in sessions", async () => {

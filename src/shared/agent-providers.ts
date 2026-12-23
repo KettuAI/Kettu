@@ -1273,7 +1273,7 @@ export function providerModelEffortLevels(
         })
         if (levels.length > 0) return levels
       }
-      return [...PI_DEFAULT_EFFORT_LEVELS]
+      return [...(harnessId === 'omp' ? PI_EFFORT_LEVELS : PI_DEFAULT_EFFORT_LEVELS)]
     }
     case 'opencode':
     case 'kilo': {

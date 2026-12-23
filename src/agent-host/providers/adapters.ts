@@ -709,8 +709,14 @@ function buildKiloLaunch(params: {
 
 const EXTENSION_KEY_VARIABLE = 'KETTU_PROVIDER_KEY'
 
-type ExtensionProviderPayload = Omit<PiRegisteredProviderPayload, 'api'> & {
+type ExtensionModel = PiRegisteredProviderPayload['models'][number] & {
+  /** The levels the user listed, which OMP takes in place of Pi's `thinkingLevelMap`. */
+  thinking?: { efforts: string[] }
+}
+
+type ExtensionProviderPayload = Omit<PiRegisteredProviderPayload, 'api' | 'models'> & {
   api: PiRegisteredProviderPayload['api'] | 'google-generative-ai'
+  models: ExtensionModel[]
 }
 
 /**
@@ -733,11 +739,15 @@ function buildExtensionLaunch(params: {
     provider.models.length > 0
       ? provider.models
       : [{ id: model, name: model, contextWindow: contextWindow ?? undefined }]
-  const models = listed.map((m) => buildPiModelEntry(m, model, contextWindow, protocol))
+  const entryOf = (m: Parameters<typeof buildPiModelEntry>[0]): ExtensionModel => {
+    const entry = buildPiModelEntry(m, model, contextWindow, protocol)
+    if (!m.reasoningLevels?.length) return entry
+    const efforts = providerModelEffortLevels('omp', m).filter((level) => level !== 'off')
+    return efforts.length > 0 ? { ...entry, thinking: { efforts } } : entry
+  }
+  const models = listed.map(entryOf)
   if (!models.some((m) => m.id === model)) {
-    models.unshift(
-      buildPiModelEntry({ id: model, name: model, contextWindow }, model, contextWindow, protocol),
-    )
+    models.unshift(entryOf({ id: model, name: model, contextWindow }))
   }
   const keyed = params.token !== null && provider.authKind !== 'none'
   const headers: Record<string, string> = { ...params.customHeaders }
