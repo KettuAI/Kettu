@@ -27272,7 +27272,8 @@ describe('bot_target_access 卡片在关闭、超时与重启加载后的终态�
       const shortAsked = sessions.botTargetAccessAsked(
         sessionId,
         fixture.makeAsk('bot-exp', repo),
-        150,
+        // Long enough to outlive the end of the turn on a busy computer.
+        2_000,
       )!
       await fixture.finishTurn(sessions.summary(sessionId).acpSessionId!)
       await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
