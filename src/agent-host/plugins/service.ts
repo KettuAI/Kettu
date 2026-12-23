@@ -7,7 +7,7 @@
 // plugin host runs a script, from what `scripts` lists.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentId } from '@shared/agents'
 import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
@@ -58,6 +58,11 @@ import {
 } from '@shared/plugin-bot-channels'
 import type { PluginSlotDecl } from '@shared/plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
+import {
+  isFolderProgram,
+  type InstalledProgramStatus,
+  type ProgramFirstStart,
+} from '@shared/plugin-native'
 import type { Platform } from '@shared/platform'
 import type { ListEdit } from '@shared/settings'
 import { HostError, notFound } from '../errors'
@@ -76,6 +81,7 @@ import {
 } from '../marketplace/tarball'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
+import type { NativePlugin } from '../plugin-runtime/native-programs'
 import { addedAccess, computePackageAccessDigests } from './access'
 import { activationOf } from './activation'
 import { PluginExtensions } from './added'
@@ -107,12 +113,16 @@ import {
   type PackageFile,
   type PluginPackage,
 } from './package'
+import { folderPaths } from './native-manifest'
+import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { fingerprintOf, RecallHold, type RecallSource } from './recall-hold'
 import {
   emptyPluginsFile,
+  foldersOf,
   newRecord,
   parsePendingRemoval,
   sanitizePendingRemovals,
+  type KeptProgram,
   type PluginAccessDigests,
   type PluginRecord,
   type PluginsFile,
@@ -129,6 +139,8 @@ const PLAN_MS = 15 * 60_000
 const MAX_PLANS = 4
 const FIRST_CHECK_MS = 60_000
 export const UPDATE_CHECK_MS = 6 * 60 * 60_000
+/** The most programs one change fetches: its own, and those of the plugins it installs with it. */
+const MAX_FETCHES = 10
 const PARTIAL = '.partial-'
 const RM_DIR = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
 const PENDING_REMOVAL_RETRY_MS = 5_000
@@ -209,6 +221,11 @@ export interface PluginsDeps {
   removeDir?(dir: string): Promise<void>
   /** The recalls of malicious plugins, which installing and turning on ask first. */
   recalls?: RecallSource
+  /** Whether the desktop app runs the host, on whose computer a program can show itself. */
+  desktop?: boolean
+  arch?: string
+  /** What the plugin's own program does now; null for one that brings none or is off. */
+  program?(pluginId: string): Pick<InstalledProgramStatus, 'state' | 'problem'> | null
 }
 
 /** A channel of a plugin that is on, with the notice kinds the user sends to it. */
@@ -256,6 +273,8 @@ interface Fetched {
   pkg: PluginPackage
   revision: string | null
   origin: string | null
+  /** Its programs as the listing gives them, with the build each came from. */
+  listed?: MarketListing['native']
 }
 
 interface Plan extends Fetched {
@@ -280,6 +299,15 @@ function taken(
     )
     return other ? [{ name: skill.name, from: other.origin }] : []
   })
+}
+
+/** A package from anywhere but a folder, whose programs are files of a release. */
+function readPublished(files: readonly PackageFile[], appVersion: string): PluginPackage {
+  const pkg = readPackage(files, appVersion)
+  if (pkg.contents.programs?.programs.some(isFolderProgram)) {
+    throw refusal(t('plugins.nativePathPublished'))
+  }
+  return pkg
 }
 
 function sourceKey(source: PluginSource, platform: Platform): string {
@@ -337,10 +365,21 @@ export class PluginsService {
   /** What the plugins' scripts add while they run. */
   readonly extensions: PluginExtensions
   private readonly synced: PluginSync<Fetched>
+  private readonly shelf: ProgramShelf
 
   constructor(private readonly deps: PluginsDeps) {
     this.now = deps.now ?? Date.now
     this.platform = deps.platform ?? (process.platform as Platform)
+    this.shelf = new ProgramShelf({
+      root: this.root,
+      computer: {
+        platform: this.platform,
+        arch: deps.arch ?? process.arch,
+        desktop: deps.desktop === true,
+      },
+      fetch: deps.fetch ?? fetch,
+      log: deps.log,
+    })
     this.recalls = new RecallHold(deps.recalls ?? null, {
       files: (record) => readPackageFolder(this.packageDir(record)),
       turnOff: (record) => {
@@ -544,6 +583,123 @@ export class PluginsService {
           ]
         : [],
     )
+  }
+
+  /** The plugins that are on and bring a program, whether or not it runs on this computer. */
+  nativePlugins(): NativePlugin[] {
+    return Object.values(this.data?.plugins ?? {}).flatMap(({ id, enabled, dir, contents }) =>
+      enabled && contents.programs
+        ? [
+            {
+              id,
+              revision: dir,
+              start: contents.programs.start,
+              script: contents.script !== null,
+              bar: this.shelf.bar(contents.programs),
+            },
+          ]
+        : [],
+    )
+  }
+
+  /**
+   * The program of a plugin that is on, once all of it was found to be what was checked when it
+   * was downloaded. One that is not is downloaded again, by the hash the user agreed to.
+   */
+  async readyProgram(id: string): Promise<{ file: string; app: boolean; cwd: string }> {
+    const cwd = this.dataDir(id)
+    const find = async (): Promise<{ file: string; app: boolean } | null> => {
+      const record = await this.record(id)
+      const { programs } = record.contents
+      if (!record.enabled || !programs) throw notFound(t('plugins.notFound'))
+      return this.shelf.ready(programs, this.folderOf(id), record.program)
+    }
+    const found = await find()
+    if (found) return { ...found, cwd }
+    const record = await this.record(id)
+    // Its author changes it in the folder, and the user agreed to what was there at the time.
+    if (this.shelf.fromFolder(record.contents.programs)) {
+      throw new HostError('conflict', t('plugins.program.changed'))
+    }
+    this.deps.log('warn', `The program of ${id} is not what was checked; it is downloaded again`)
+    await this.withProgram(async () => {
+      const current = await this.record(id)
+      const left = current.program
+      const had = [left, current.previous?.program]
+      current.program = (await this.takeProgram(current, had)) ?? undefined
+      this.save()
+      await this.dropPrograms(current, [left])
+    })
+    const again = await find()
+    if (!again) throw new HostError('unavailable', t('plugins.program.notWritten'))
+    return { ...again, cwd }
+  }
+
+  /** What macOS does when the plugin's program is first opened; null once it has run. */
+  programFirstStart(id: string): ProgramFirstStart | null {
+    return this.data?.plugins[id]?.program?.firstStart ?? null
+  }
+
+  programRan(id: string): void {
+    const program = this.data?.plugins[id]?.program
+    if (!program?.firstStart) return
+    program.firstStart = null
+    this.save()
+  }
+
+  /** The program for a version of the plugin; throws `ProgramNeeded` when it must be fetched. */
+  private takeProgram(
+    record: Pick<PluginRecord, 'id' | 'source' | 'contents'>,
+    had: readonly (KeptProgram | null | undefined)[],
+  ): Promise<KeptProgram | null> {
+    return this.shelf.take(...this.wantedProgram(record), had)
+  }
+
+  /** The programs a version brings, the plugin's folder, and the one it is being written in. */
+  private wantedProgram({
+    id,
+    source,
+    contents,
+  }: Pick<PluginRecord, 'id' | 'source' | 'contents'>): [
+    PluginRecord['contents']['programs'],
+    string,
+    string | null,
+  ] {
+    return [contents.programs, this.folderOf(id), source.kind === 'local' ? source.path : null]
+  }
+
+  /** Removes programs that neither the version in place nor the one before needs. */
+  private async dropPrograms(
+    record: PluginRecord,
+    left: readonly (KeptProgram | null | undefined)[],
+  ): Promise<void> {
+    const file = await this.load()
+    const needed = [record.program?.dir, record.previous?.program?.dir]
+    for (const dir of new Set(left.map((program) => program?.dir))) {
+      if (dir && !needed.includes(dir)) await this.removePackageDirLocked(record.id, dir, file)
+    }
+  }
+
+  /**
+   * Makes a change in turn, and again after a program it needs was fetched: a download can take
+   * minutes, in which every other change goes on, a recall first of all.
+   */
+  private async withProgram<T>(change: () => Promise<T>): Promise<T> {
+    const fetched: ProgramNeeded[] = []
+    try {
+      for (;;) {
+        try {
+          return await this.queued(change)
+        } catch (error) {
+          if (!(error instanceof ProgramNeeded) || fetched.length >= MAX_FETCHES) throw error
+          fetched.push(error)
+          await this.shelf.fetch(error)
+        }
+      }
+    } finally {
+      // One that no change took is of no use any more.
+      for (const needed of fetched) await this.shelf.release(needed)
+    }
   }
 
   /**
@@ -988,6 +1144,7 @@ export class PluginsService {
     }
     this.plans.set(token, { ...fetched, source, at: this.now(), of })
     const { skills } = await this.deps.settings()
+    const { programs } = fetched.pkg.contents
     return {
       token,
       source,
@@ -997,6 +1154,7 @@ export class PluginsService {
       blocked: null,
       skipped: taken(id, fetched.pkg.contents.skills, skills),
       recall: this.recalls.named({ ...fetched, source }, file.plugins[id]?.recallsAccepted),
+      ...(programs ? { program: this.shelf.planned(programs, fetched.listed) } : {}),
     }
   }
 
@@ -1017,26 +1175,36 @@ export class PluginsService {
     acceptRecall?: string,
     required: readonly string[] = [],
   ): Promise<InstalledKettuPlugin> {
-    return this.queued(async () => {
-      this.held(token)
-      for (const each of required)
-        if (this.held(each).of !== token) throw notFound(t('plugins.noPlan'))
-      for (const each of [...required].reverse()) await this.installHeld(each)
-      const plugin = await this.installHeld(token, acceptRecall)
+    const asked = this.now()
+    return this.withProgram(async () => {
+      this.held(token, asked)
+      for (const each of required) {
+        if (this.held(each, asked).of !== token) throw notFound(t('plugins.noPlan'))
+      }
+      const needed = [...required].reverse()
+      // Every program is here before the first plugin changes: one that fails leaves all as it was.
+      for (const each of needed) await this.expectProgram(this.held(each, asked))
+      if (needed.length > 0) await this.expectProgram(this.held(token, asked), acceptRecall)
+      for (const each of needed) await this.installHeld(each, asked)
+      const plugin = await this.installHeld(token, asked, acceptRecall)
       this.discard(token)
       return plugin
     })
   }
 
-  private held(token: string): Plan {
+  private held(token: string, at: number): Plan {
     const plan = this.plans.get(token)
-    if (plan && this.now() - plan.at < PLAN_MS) return plan
+    if (plan && at - plan.at < PLAN_MS) return plan
     this.discard(token)
     throw notFound(t('plugins.noPlan'))
   }
 
-  private async installHeld(token: string, acceptRecall?: string): Promise<InstalledKettuPlugin> {
-    const plan = this.held(token)
+  private async installHeld(
+    token: string,
+    asked: number,
+    acceptRecall?: string,
+  ): Promise<InstalledKettuPlugin> {
+    const plan = this.held(token, asked)
     const id = pluginId(plan.source, this.platform)
     const file = await this.load()
     // Installed again while its Undo waits: the kept folder is its folder again.
@@ -1056,6 +1224,18 @@ export class PluginsService {
       this.deps.count?.(plan.source.id, record.revision, before ? 'update' : 'install')
     }
     return this.installed(record)
+  }
+
+  /** Throws `ProgramNeeded` while the program of a package that may be installed is not here. */
+  private async expectProgram(plan: Plan, acceptRecall?: string): Promise<void> {
+    const { source } = plan
+    const id = pluginId(source, this.platform)
+    const before = (await this.load()).plugins[id]
+    await this.refuseRecalled(source, plan, before, acceptRecall)
+    await this.shelf.expect(...this.wantedProgram({ id, source, contents: plan.pkg.contents }), [
+      before?.program,
+      before?.previous?.program,
+    ])
   }
 
   /**
@@ -1194,9 +1374,7 @@ export class PluginsService {
           continue
         }
         const record = file.plugins[target.id]
-        if (record && (record.dir === target.dir || record.previous?.dir === target.dir)) {
-          continue
-        }
+        if (record && foldersOf(record).includes(target.dir)) continue
         try {
           await this.removeDir(this.packageDir({ id: target.id, dir: target.dir }))
         } catch (error) {
@@ -1306,9 +1484,17 @@ export class PluginsService {
    * was stopped, and this host does not stop it for that again.
    */
   setEnabled(id: string, enabled: boolean, acceptRecall?: string): Promise<InstalledKettuPlugin> {
-    return this.queued(async () => {
+    return this.withProgram(async () => {
       const record = await this.record(id)
-      if (enabled) await this.recalls.agree(record, acceptRecall)
+      if (enabled) {
+        await this.recalls.agree(record, acceptRecall)
+        const left = record.program
+        // One from a folder stays what the user agreed to until the plugin is reloaded.
+        if (!this.shelf.fromFolder(record.contents.programs)) {
+          record.program = (await this.takeProgram(record, [left])) ?? undefined
+          await this.dropPrograms(record, [left])
+        }
+      }
       const changed = await this.setEnabledLocked(record, enabled)
       if (changed) this.save()
       return this.installed(record)
@@ -1381,7 +1567,7 @@ export class PluginsService {
 
   /** Installs or changes a plugin as another computer of the user's has it. */
   syncUpsert(item: HostSyncPluginItem): Promise<PluginSyncResult> {
-    return this.queued(() => this.synced.upsert(item))
+    return this.withProgram(() => this.synced.upsert(item))
   }
 
   /** Uninstalls a plugin the user removed on another computer. */
@@ -1391,7 +1577,7 @@ export class PluginsService {
 
   /** Copies a development plugin's folder again, as it is now, in place of the copy installed. */
   reload(id: string): Promise<InstalledKettuPlugin> {
-    return this.queued(async () => {
+    return this.withProgram(async () => {
       const record = await this.record(id)
       if (!record.development) throw new HostError('invalid_params', t('plugins.notDevelopment'))
       const fetched = await this.fetch(record.source)
@@ -1404,8 +1590,9 @@ export class PluginsService {
    * A newer version is installed, and the one before kept to roll back to; one that adds a
    * script or asks for more permissions waits for the user instead, with what it adds.
    */
-  checkUpdates(only?: string): Promise<InstalledKettuPlugin[]> {
-    return this.queued(async () => {
+  async checkUpdates(only?: string): Promise<InstalledKettuPlugin[]> {
+    const waiting: { id: string; needed: ProgramNeeded }[] = []
+    const plugins = await this.queued(async () => {
       const file = await this.load()
       const records = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
       for (const record of records) {
@@ -1414,18 +1601,45 @@ export class PluginsService {
           await this.update(record, false)
           record.updateError = null
         } catch (error) {
-          record.updateError = (error as Error).message
-          this.deps.log('warn', `Could not update the plugin ${record.id}: ${logText(error)}`)
+          if (error instanceof ProgramNeeded) waiting.push({ id: record.id, needed: error })
+          else this.notUpdated(record, error)
         }
       }
       if (records.length > 0) this.save()
       return this.list()
     })
+    for (const { id, needed } of waiting) {
+      try {
+        await this.shelf.fetch(needed)
+        await this.withProgram(async () => {
+          const record = (await this.load()).plugins[id]
+          if (!record) return
+          await this.update(record, false)
+          record.updateError = null
+          this.save()
+        })
+      } catch (error) {
+        await this.queued(async () => {
+          const record = (await this.load()).plugins[id]
+          if (!record) return
+          this.notUpdated(record, error)
+          this.save()
+        })
+      } finally {
+        await this.shelf.release(needed)
+      }
+    }
+    return waiting.length > 0 ? this.list() : plugins
+  }
+
+  private notUpdated(record: PluginRecord, error: unknown): void {
+    record.updateError = (error as Error).message
+    this.deps.log('warn', `Could not update the plugin ${record.id}: ${logText(error)}`)
   }
 
   /** Installs the update that waits (either permission-held or manual-available), once confirmed. */
   applyUpdate(id: string): Promise<InstalledKettuPlugin> {
-    return this.queued(async () => {
+    return this.withProgram(async () => {
       const record = await this.record(id)
       if (!record.held && !record.availableUpdate)
         throw new HostError('conflict', t('plugins.noUpdate'))
@@ -1492,9 +1706,15 @@ export class PluginsService {
       const dir = this.packageDir({ id, dir: previous.dir })
       const pkg = readPackage(await readPackageFolder(dir), this.deps.appVersion)
       await this.recalls.refuse({ ...previous, source: record.source, pkg }, record.recallsAccepted)
-      const left = { dir: record.dir, revision: record.revision, contents: record.contents }
+      const left = {
+        dir: record.dir,
+        revision: record.revision,
+        contents: record.contents,
+        program: record.program,
+      }
       await this.apply(record, pkg, previous.dir)
       recheckApproval(record, left.contents.permissions)
+      record.program = previous.program
       record.revision = previous.revision
       record.previous = null
       record.declined = left.revision
@@ -1504,6 +1724,7 @@ export class PluginsService {
       await this.recalls.settle(record)
       this.save()
       await this.removePackageDirLocked(id, left.dir, file)
+      await this.dropPrograms(record, [left.program])
       return this.installed(record)
     })
   }
@@ -1621,6 +1842,18 @@ export class PluginsService {
     return head.commit !== record.revision && head.commit !== record.declined
   }
 
+  /** Refuses a package a recall names, but for the recalls the user said yes to, which it gives. */
+  private async refuseRecalled(
+    source: PluginSource,
+    fetched: Fetched,
+    before: PluginRecord | undefined,
+    acceptRecall?: string,
+  ): Promise<string[]> {
+    const accepted = [...(before?.recallsAccepted ?? []), ...(acceptRecall ? [acceptRecall] : [])]
+    await this.recalls.refuse({ ...fetched, source }, accepted)
+    return accepted
+  }
+
   /**
    * Writes a fetched package as the plugin's version in place and brings its items in line.
    * With `keep`, the version before stays on disk to roll back to; a failure leaves the plugin
@@ -1635,8 +1868,7 @@ export class PluginsService {
     automatic = false,
     acceptRecall?: string,
   ): Promise<PluginRecord> {
-    const accepted = [...(before?.recallsAccepted ?? []), ...(acceptRecall ? [acceptRecall] : [])]
-    await this.recalls.refuse({ ...fetched, source }, accepted)
+    const accepted = await this.refuseRecalled(source, fetched, before, acceptRecall)
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
     if (!before && file.pendingRemovals?.includes(id)) {
@@ -1653,13 +1885,27 @@ export class PluginsService {
         )
       }
     }
+    // Before anything changes: a version whose program is not here yet leaves the one before be.
+    const had = [before?.program, before?.previous?.program]
+    const { contents } = fetched.pkg
+    const program = await this.takeProgram({ id, source, contents }, had)
     const dir = `v-${randomBytes(6).toString('hex')}`
-    await this.writePackage(this.packageDir({ id, dir }), fetched.pkg.files)
-    const record = before ?? newRecord(id, source, dir, fetched.pkg.contents, this.now())
+    try {
+      await this.writePackage(this.packageDir({ id, dir }), fetched.pkg.files)
+    } catch (error) {
+      if (program && !had.includes(program)) {
+        await this.removePackageDirLocked(id, program.dir, file)
+      }
+      throw error
+    }
+    const record = before ?? newRecord(id, source, dir, contents, this.now())
     try {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
       await this.undo(record, was)
+      if (before && program && !had.includes(program)) {
+        await this.removePackageDirLocked(id, program.dir, file)
+      }
       try {
         await this.removeDir(this.packageDir({ id, dir }))
       } catch (cleanupError) {
@@ -1677,10 +1923,12 @@ export class PluginsService {
           version: was.contents.version,
           revision: record.revision,
           ...(automatic ? { automatic: true } : {}),
+          ...(before?.program ? { program: before.program } : {}),
         }
       : null
     const stale = record.previous?.dir
     record.previous = keep && old ? old : null
+    record.program = program ?? undefined
     record.revision = fetched.revision
     record.origin = fetched.origin
     record.held = null
@@ -1708,6 +1956,7 @@ export class PluginsService {
         await this.removePackageDirLocked(id, gone, file)
       }
     }
+    await this.dropPrograms(record, had)
     return record
   }
 
@@ -1894,16 +2143,20 @@ export class PluginsService {
       if (!info?.isDirectory()) {
         throw notFound(t('marketSkills.notFolder', { folder: source.path }))
       }
-      const files = await readPackageFolder(source.path, PACKAGE_LIMITS, true)
+      // Its programs are no part of the package, and may be larger than one.
+      const manifest = await readFile(path.join(source.path, MANIFEST_FILE), 'utf8').catch(() => '')
+      const skip = folderPaths(manifest)
+      const files = await readPackageFolder(source.path, PACKAGE_LIMITS, true, skip)
       return { pkg: readPackage(files, this.deps.appVersion), revision: null, origin: null }
     }
     if (source.kind === 'kettu') {
       const { listing, files } = await this.deps.kettu(source.id)
       const copied = files.map((file) => ({ ...file, mode: modeOf(file.data) }))
       return {
-        pkg: readPackage(copied, this.deps.appVersion),
+        pkg: readPublished(copied, this.deps.appVersion),
         revision: listing.version,
         origin: `@${listing.handle}/${listing.slug}`,
+        listed: listing.native,
       }
     }
     const github = githubSource(source.url)
@@ -1918,7 +2171,7 @@ export class PluginsService {
       // A link in the package's folder refuses it, so nothing is followed out of it.
       const files = folderFiles(tarball, github.path, PACKAGE_LIMITS)
       return {
-        pkg: readPackage(files, this.deps.appVersion),
+        pkg: readPublished(files, this.deps.appVersion),
         revision: tarball.commit ?? createHash('sha256').update(gz).digest('hex').slice(0, 40),
         origin: null,
       }
@@ -1958,6 +2211,7 @@ export class PluginsService {
   }
 
   private installed(record: PluginRecord): InstalledKettuPlugin {
+    const { programs } = record.contents
     return {
       id: record.id,
       source: record.source,
@@ -2016,6 +2270,9 @@ export class PluginsService {
         ? { activeMemoryLayers: this.deps.activeMemoryLayers?.(record.id) ?? [] }
         : {}),
       recall: this.recalls.view(record),
+      ...(programs
+        ? { program: this.shelf.status(programs, record.program, this.deps.program?.(record.id)) }
+        : {}),
       ...(record.fingerprint ? { fingerprint: record.fingerprint } : {}),
     }
   }

@@ -43,6 +43,7 @@ import {
 } from '@shared/plugin-background'
 import { isAgentId, type AgentId } from '@shared/agents'
 import { SKILL_NAME } from '@shared/marketplace'
+import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
 import { JsonFile, type LogFn, type Migration } from '../storage'
 import {
@@ -59,6 +60,7 @@ import {
   parseViews,
 } from './manifest'
 import { addedOf, type AddedExtensions } from './added'
+import { parsePrograms, type ProgramArchive } from './native-manifest'
 import { parseSlots, type SlotContext } from './slots'
 import { safePackagePath } from './package'
 import { parseRequires } from './manifest-background'
@@ -71,6 +73,8 @@ export const PLUGINS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 
 /** A folder of a plugin's own folder that holds one version of the package. */
 export const VERSION_DIR = /^v-[0-9a-f]{12}$/
+/** A folder of a plugin's own folder that holds its program. */
+export const PROGRAM_DIR = /^p-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const MAX_TEXT = 4_096
@@ -82,6 +86,18 @@ const MAX_ITEMS = 500
 export interface PluginAccessDigests {
   servers: Record<string, string>
   native: string | null
+}
+
+/** A plugin's program in its folder. */
+export interface KeptProgram {
+  dir: string
+  /** The SHA-256 of the file it was downloaded as; null for one copied from a folder. */
+  sha256: string | null
+  archive: ProgramArchive | null
+  /** `programHash` of what was unpacked from the checked file. */
+  hash: string
+  /** What macOS does the first time it is opened; null elsewhere and once it has run. */
+  firstStart: ProgramFirstStart | null
 }
 
 export interface PluginRecord {
@@ -98,6 +114,8 @@ export interface PluginRecord {
   /** The folder under the plugin's own that holds the package in place. */
   dir: string
   contents: PluginContents
+  /** The program of the version in place that runs on this computer; absent when it has none. */
+  program?: KeptProgram
   /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
   accessDigests?: PluginAccessDigests
   /** `packageFingerprint` of the package in place; absent from older files until it is needed. */
@@ -118,6 +136,7 @@ export interface PluginRecord {
     version: string | null
     revision: string | null
     automatic?: boolean
+    program?: KeptProgram
   } | null
   held: PluginHeldUpdate | null
   availableUpdate?: PluginAvailableUpdate | null
@@ -187,7 +206,7 @@ export interface PluginsFile {
   version: 1
   plugins: Record<string, PluginRecord>
   /**
-   * Uninstalled plugin ids (`<id>`) or stale version folders (`<id>/<versionDir>`) whose removal
+   * Uninstalled plugin ids (`<id>`) or stale version and program folders (`<id>/<dir>`) whose removal
    * failed (e.g. due to a file lock) and awaits retry cleanup.
    */
   pendingRemovals?: string[]
@@ -203,8 +222,16 @@ export function parsePendingRemoval(entry: string): PendingRemovalTarget | null 
   if (slash <= 0 || entry.indexOf('/', slash + 1) !== -1) return null
   const id = entry.slice(0, slash)
   const dir = entry.slice(slash + 1)
-  if (!PLUGIN_ID.test(id) || !VERSION_DIR.test(dir)) return null
+  if (!PLUGIN_ID.test(id) || !(VERSION_DIR.test(dir) || PROGRAM_DIR.test(dir))) return null
   return { kind: 'version', id, dir }
+}
+
+/** The folders a plugin needs: its version in place and the one before, each with its program. */
+export function foldersOf(record: PluginRecord): string[] {
+  const { previous } = record
+  return [record.dir, record.program?.dir, previous?.dir, previous?.program?.dir].filter(
+    (dir) => dir !== undefined,
+  )
 }
 
 /**
@@ -233,7 +260,7 @@ export function sanitizePendingRemovals(
     } else {
       if (wholePlugins.has(target.id)) continue
       const record = plugins[target.id]
-      if (record && (record.dir === target.dir || record.previous?.dir === target.dir)) continue
+      if (record && foldersOf(record).includes(target.dir)) continue
     }
     seen.add(item)
     out.push(item)
@@ -403,6 +430,34 @@ function quotaSourceOf(value: unknown): PluginContents['quotaSource'] {
   }
 }
 
+/** The programs a stored package declares; none when they no longer read. */
+function programsOf(value: unknown): PluginContents['programs'] {
+  if (!isRecord(value) || !Array.isArray(value.programs)) return undefined
+  // Without a file inside an archive it is kept as null, which a manifest leaves out.
+  const programs = value.programs.map((program: unknown) =>
+    isRecord(program) && program.run === null ? { ...program, run: undefined } : program,
+  )
+  try {
+    return parsePrograms({ ...value, programs }, 'native', []) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+function keptProgramOf(value: unknown): KeptProgram | null {
+  if (!isRecord(value) || typeof value.dir !== 'string' || !PROGRAM_DIR.test(value.dir)) return null
+  const { sha256, archive, hash, firstStart } = value
+  if (typeof hash !== 'string' || !SHA256_HEX.test(hash)) return null
+  if (sha256 !== null && (typeof sha256 !== 'string' || !SHA256_HEX.test(sha256))) return null
+  return {
+    dir: value.dir,
+    sha256,
+    archive: archive === 'zip' || archive === 'tar.gz' ? archive : null,
+    hash,
+    firstStart: firstStart === 'asks' || firstStart === 'refuses' ? firstStart : null,
+  }
+}
+
 function tagsOf(value: unknown): string[] {
   try {
     return parseTags(value ?? undefined, 'tags')
@@ -487,6 +542,7 @@ function contentsOf(value: unknown): PluginContents | null {
   const locales = localesOf(value.locales)
   const tools = toolsOf(value.tools)
   const views = viewsOf(value.views)
+  const programs = programsOf(value.programs)
   return {
     name: value.name,
     title: text(value.title, 200) && value.title !== '' ? value.title : value.name,
@@ -502,6 +558,7 @@ function contentsOf(value: unknown): PluginContents | null {
     ...(tags.length > 0 ? { tags } : {}),
     ...(locales ? { locales } : {}),
     ...(value.native === true ? { native: true } : {}),
+    ...(programs ? { programs } : {}),
     kettu: nullableText(value.kettu),
     icon: text(value.icon, MAX_ICON) && value.icon.startsWith('data:image/') ? value.icon : null,
     skills: items(value.skills, SKILL_NAME).map(({ name, description, path: folder }) => ({
@@ -732,6 +789,8 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
     if (!source || !contents || typeof raw.dir !== 'string' || !VERSION_DIR.test(raw.dir)) continue
     if (typeof raw.installedAt !== 'number' || typeof raw.updatedAt !== 'number') continue
     const kept = isRecord(raw.kept) ? raw.kept : {}
+    const program = keptProgramOf(raw.program)
+    const previousProgram = keptProgramOf(isRecord(raw.previous) ? raw.previous.program : null)
     const previous =
       isRecord(raw.previous) &&
       typeof raw.previous.dir === 'string' &&
@@ -742,6 +801,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             version: nullableText(raw.previous.version),
             revision: nullableText(raw.previous.revision),
             ...(raw.previous.automatic === true ? { automatic: true } : {}),
+            ...(previousProgram ? { program: previousProgram } : {}),
           }
         : null
     const recall = heldRecallOf(raw.recall)
@@ -757,6 +817,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       origin: nullableText(raw.origin),
       dir: raw.dir,
       contents,
+      ...(program ? { program } : {}),
       ...(accessDigestsOf(raw.accessDigests)
         ? { accessDigests: accessDigestsOf(raw.accessDigests) }
         : {}),

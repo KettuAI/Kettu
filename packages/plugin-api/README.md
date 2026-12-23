@@ -78,7 +78,9 @@ test('writes the changelog after the tests pass', async () => {
 ```
 
 `plugin.files.change(at, text)` changes a file as the user would, and `plugin.programs` holds what
-`process.start` started, each with `output(text)` and `exit(code)` to speak for it.
+`process.start` started, each with `output(text)` and `exit(code)` to speak for it. `plugin.native`
+stands in for the plugin's own program: `start()` starts it as Kettu does, `sent` is what the script
+told it, and `say(message)` and `exit(how)` speak for it.
 
 A plugin script runs in its own sandbox on the host with one global, `kettu`: `kettu.call(name,
 ...args)` resolves with a call's result and `kettu.on(name, listener)` listens to an event. Nothing
@@ -130,6 +132,7 @@ a page on each part, with examples.
 | `process.run`                       | high    | `process.run`, `process.start`, `process.write`, `process.kill`, `process.list`, `process.output` and `process.exit`                                                                                                                             |
 | `git.read`                          | caution | `git.status`, `git.branches`, `git.changes`, `git.diff`, `git.log`, `git.pullRequest` and `git.changed`                                                                                                                                          |
 | `git.write`                         | high    | `git.commit`, `git.push`, `git.pull`, `git.fetch`, `git.switch`, `git.createBranch`, `git.discard`, `git.stash`, `git.createPullRequest`, `git.mergePullRequest`                                                                                 |
+| `native`                            | high    | A program of the plugin's own, named under `native.programs`: `native.start`, `native.stop`, `native.send`, `native.message` and `native.exited`                                                                                                 |
 
 ## Tools, settings and storage
 
@@ -427,6 +430,10 @@ for as long as Kettu lists it.
 
 `sample/` is a complete plugin: a manifest and a script that counts the sessions that work and
 posts the count to a webhook. `pnpm typecheck` checks its script against `index.d.ts`.
+
+`sample-native/` brings a program of its own: a menu bar item for macOS, built with `build.sh`, that
+shows the sessions that work and answers a permission request. The page on it is
+[`docs/plugin-api/native.md`](../../docs/plugin-api/native.md).
 
 ## License
 

@@ -161,9 +161,16 @@ describe('a folder or a file the user chose', () => {
     await put('.config', 'app', 'mine.txt')
     await put('app', '.git', 'config')
     await put('data', 'state', 'settings.json')
+    // The plugin's own program, in place and before.
+    const installed = ['data', 'marketplace', 'kettu-plugins']
+    const program = await put(...installed, 'p', 'p-0123456789ab', 'pulse')
+    await put(...installed, '.programs', 'waiting', 'pulse')
     for (const [folder, file] of [
       [path.dirname(key), 'id_ed25519'],
       [data, 'state/settings.json'],
+      [data, 'marketplace/kettu-plugins/p/p-0123456789ab/pulse'],
+      [path.dirname(program), 'pulse'],
+      [path.join(home, ...installed), '.programs/waiting/pulse'],
       // A session's own folder is open to the session, not as a choice.
       [scratch, 'note.md'],
       [path.join(project, '.git'), 'config'],
@@ -181,8 +188,13 @@ describe('a folder or a file the user chose', () => {
       recursive: true,
     })
     expect(entries.map((entry) => entry.path)).toEqual(['app/mine.txt'])
-    await choose('words', key)
-    await expect(both('files.read', { setting: 'words' })).rejects.toThrow(/not open/)
+    for (const file of [key, program]) {
+      await choose('words', file)
+      await expect(both('files.read', { setting: 'words' }), file).rejects.toThrow(/not open/)
+      const write = both('files.write', { setting: 'words', text: 'x' })
+      await expect(write, file).rejects.toThrow(/not open/)
+      expect(await readFile(file, 'utf8')).toBe('key')
+    }
   })
 
   it('stops watching once the setting holds something else', async () => {

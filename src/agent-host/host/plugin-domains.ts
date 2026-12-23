@@ -29,6 +29,7 @@ import { filesDomain } from '../plugin-runtime/domains/files'
 import { gitDomain } from '../plugin-runtime/domains/git'
 import { listenDomain } from '../plugin-runtime/domains/listen'
 import { modelsDomain } from '../plugin-runtime/domains/models'
+import { nativeDomain } from '../plugin-runtime/domains/native'
 import { pluginCallsDomain } from '../plugin-runtime/domains/plugin-calls'
 import { processDomain } from '../plugin-runtime/domains/process'
 import { sessionControlDomain } from '../plugin-runtime/domains/session-control'
@@ -40,6 +41,7 @@ import type { PluginBadgeBoard } from '../plugin-runtime/badges'
 import type { PluginHostClient } from '../plugin-runtime/client'
 import type { PluginFiles } from '../plugin-runtime/files'
 import type { HttpOpener } from '../plugin-runtime/http-open'
+import type { NativePrograms } from '../plugin-runtime/native-programs'
 import type { PluginProjectRefs } from '../plugin-runtime/project-refs'
 import type { PluginSessionInfos } from '../plugin-runtime/session-info'
 import type { SessionStarts } from '../plugin-runtime/session-starts'
@@ -84,6 +86,8 @@ export interface PluginHostParts {
   hostFs: HostFsService
   hub: PortHub
   memory: MemoryService
+  /** The programs plugins bring. */
+  native: NativePrograms
   pluginHost: PluginHostClient
   plugins: PluginsService
   pluginViews: PluginViews
@@ -175,6 +179,7 @@ const DOMAINS: readonly DomainFactory[] = [
   workspaceDomain,
   filesDomain,
   processDomain,
+  nativeDomain,
   gitDomain,
   listenDomain,
   modelsDomain,
