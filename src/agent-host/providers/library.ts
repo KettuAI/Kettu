@@ -78,7 +78,8 @@ import {
 } from './manifest'
 import { agentModelsOf, knownModels, withPublicContext } from './model-facts'
 import { fetchProviderModels, testProviderConnection } from './probe'
-import { markOnlyTicked, mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
+import { markEdits, syncedModels } from './model-edits'
+import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
 
 const STORE_VERSION = 1
 /** How long a balance is not asked for again unless the user asks. */
@@ -1280,7 +1281,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         ...(patch.models !== undefined
           ? withProviderModels(
               cloneProvider(current),
-              markOnlyTicked(
+              markEdits(
                 keepPriceCleared(structuredClone([...patch.models]), current.models),
                 current.models,
               ),
@@ -1679,7 +1680,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           ...keptHeaderAddresses(current, endpoints),
           currency: typeof item.currency === 'string' ? item.currency : null,
           budget: item.budget ? { ...item.budget } : null,
-          models,
+          models: syncedModels(models, item, current.models),
           ...(item.modelsPicked === true ? { modelsPicked: true } : {}),
           balanceSpec: isLocal ? null : current.balanceSpec,
           balance: isLocal || connectionConfigChanged ? null : current.balance,
@@ -1729,7 +1730,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         balance: null,
         budget: item.budget ? { ...item.budget } : null,
         status: defaultStatus(),
-        models,
+        models: syncedModels(models, item, []),
         ...(item.modelsPicked === true ? { modelsPicked: true } : {}),
         createdAt: now,
         updatedAt: now,
