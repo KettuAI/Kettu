@@ -1178,7 +1178,10 @@ export class AgentProviderManager {
     })
   }
 
-  /** Updates a single provider binding's model roles, context window, terminal write, and conversion toggle. */
+  /**
+   * Updates the model roles, context window, terminal write and conversion toggle of a provider the
+   * agent uses. Rejects for one it does not use.
+   */
   updateBinding(
     agentId: AgentId,
     input: AgentProviderBindingUpdateInput,
@@ -1197,12 +1200,15 @@ export class AgentProviderManager {
 
     const current = this.getConfig(agentId)
     const existing = current.bindings.find((b) => b.providerId === input.providerId)
-    let nextTerminal = existing?.terminal
-    const nextConvert = input.convert !== undefined ? input.convert : existing?.convert
+    // Changing a setting never turns a provider on: the agent's switch, an import and the
+    // automatic binding do.
+    if (!existing) throw new Error(`Provider is not enabled for this agent: ${input.providerId}`)
+    let nextTerminal = existing.terminal
+    const nextConvert = input.convert !== undefined ? input.convert : existing.convert
 
     const fallbackModel = defaultProviderModelId(provider)
     const resolvedMainModel =
-      input.mainModel !== undefined ? input.mainModel.trim() : existing?.mainModel || fallbackModel
+      input.mainModel !== undefined ? input.mainModel.trim() : existing.mainModel || fallbackModel
 
     const updatedBase: AgentProviderBinding = {
       providerId: input.providerId,
@@ -1210,17 +1216,17 @@ export class AgentProviderManager {
       fastModel:
         input.fastModel !== undefined
           ? input.fastModel?.trim() || null
-          : (existing?.fastModel ?? null),
+          : (existing.fastModel ?? null),
       subagentModel:
         input.subagentModel !== undefined
           ? input.subagentModel?.trim() || null
-          : (existing?.subagentModel ?? null),
+          : (existing.subagentModel ?? null),
       contextWindow:
         input.contextWindow !== undefined
           ? typeof input.contextWindow === 'number' && input.contextWindow > 0
             ? input.contextWindow
             : null
-          : (existing?.contextWindow ?? null),
+          : (existing.contextWindow ?? null),
       ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
     }
 
@@ -1242,9 +1248,9 @@ export class AgentProviderManager {
           provider,
           updatedBase,
           effectiveRoute.protocol,
-          existing?.terminal,
+          existing.terminal,
         )
-      } else if (existing?.terminal?.enabled) {
+      } else if (existing.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, existing)
         nextTerminal = {
           enabled: false,
@@ -1253,16 +1259,16 @@ export class AgentProviderManager {
       } else {
         nextTerminal = {
           enabled: false,
-          backedUp: existing?.terminal?.backedUp,
+          backedUp: existing.terminal?.backedUp,
         }
       }
-    } else if (effectiveRoute.kind !== 'direct' && existing?.terminal?.enabled) {
+    } else if (effectiveRoute.kind !== 'direct' && existing.terminal?.enabled) {
       await this.disableTerminalForBinding(ctx, existing)
       nextTerminal = {
         enabled: false,
         backedUp: existing.terminal.backedUp,
       }
-    } else if (effectiveRoute.kind === 'direct' && existing?.terminal?.enabled) {
+    } else if (effectiveRoute.kind === 'direct' && existing.terminal?.enabled) {
       nextTerminal = await this.enableTerminalForBinding(
         ctx,
         provider,
@@ -1277,7 +1283,7 @@ export class AgentProviderManager {
       ...(nextTerminal ? { terminal: nextTerminal } : {}),
     }
 
-    const others = current.bindings.map((b) => {
+    const bindings = current.bindings.map((b) => {
       if (b.providerId === input.providerId) return nextBinding
       if (input.terminal?.enabled && b.terminal?.enabled) {
         return {
@@ -1287,7 +1293,6 @@ export class AgentProviderManager {
       }
       return b
     })
-    const bindings = existing ? others : [...others, nextBinding]
     let defaultSelection = current.defaultSelection
     if (
       defaultSelection?.kind === 'provider' &&
@@ -1315,7 +1320,7 @@ export class AgentProviderManager {
     if (
       ctx.harnessId === 'opencode' &&
       input.mainModel !== undefined &&
-      resolvedMainModel !== (existing?.mainModel ?? '')
+      resolvedMainModel !== (existing.mainModel ?? '')
     ) {
       await this.runOpenCodeCacheTask(agentId, async () => {
         this.clearOpenCodeSessionActiveModel(agentId, input.providerId)
