@@ -742,7 +742,7 @@ describe('work that goes on on a paired computer', { timeout: 30_000 }, () => {
     expect(sent()).toEqual([])
     const [work] = await h.work(botId)
     expect(work!.status).toBe('failed')
-    expect(work!.error).toContain('0.1.99')
+    expect(work!.error).toContain('0.1.98')
   })
 
   it("goes on as before for the owner's own work", async () => {
