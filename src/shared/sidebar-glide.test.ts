@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  glideFillBox,
   resetGlideFillBox,
   resetSidebarScrollForHostFilter,
   resolveGlideFillFallbackAction,
@@ -54,5 +55,45 @@ describe('sidebar glide fill & host filter scroll reset (#5875)', () => {
     expect(scroller.scrollTop).toBe(0)
 
     expect(resetSidebarScrollForHostFilter('__this__', null, null)).toBe(false)
+  })
+})
+
+describe('where a glide fill goes', () => {
+  const layout = (width: number, rest: object = {}) => ({
+    offsetWidth: width,
+    clientWidth: width,
+    clientLeft: 0,
+    clientTop: 0,
+    scrollLeft: 0,
+    scrollTop: 0,
+    ...rest,
+  })
+  const box = (left: number, top: number, width: number, height: number) => ({
+    left,
+    top,
+    width,
+    height,
+  })
+
+  it('never passes the edge of a list whose width is a fraction of a pixel (#10221)', () => {
+    // At 110% the list is 700.36 or 699.64 pixels wide, and `offsetWidth` says 700 for both.
+    for (const width of [700.36, 699.64]) {
+      const list = box(20, 10, width, 60)
+      const fill = glideFillBox(box(20, 40, width, 30), list, layout(700))
+      expect(fill.x).toBe(0)
+      expect(fill.y).toBe(30)
+      expect(fill.width).toBeLessThanOrEqual(Math.min(width, 700))
+      expect(fill.height).toBe(30)
+    }
+  })
+
+  it('covers a row wider than the list, and measures a scaled menu in its own pixels', () => {
+    const wide = glideFillBox(box(-80, 0, 900, 30), box(20, 0, 300, 60), {
+      ...layout(300),
+      scrollLeft: 100,
+    })
+    expect(wide).toEqual({ x: 0, y: 0, width: 900, height: 30 })
+    const menu = glideFillBox(box(105, 110, 90, 20), box(100, 100, 100, 100), layout(200))
+    expect(menu).toEqual({ x: 10, y: 20, width: 180, height: 40 })
   })
 })
