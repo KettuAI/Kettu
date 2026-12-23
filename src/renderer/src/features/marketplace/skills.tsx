@@ -6,6 +6,7 @@ import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
   Delete02Icon,
+  Download04Icon,
   File01Icon,
   File02Icon,
   Folder01Icon,
@@ -30,7 +31,7 @@ import {
   isAgentCardPicked,
   toggleAgentCardChoice,
 } from '@shared/marketplace-item'
-import { displayTitle, skillTitle } from '@shared/marketplace'
+import { LARGE_SKILL_BYTES, displayTitle, skillTitle } from '@shared/marketplace'
 import { thingKey } from '@shared/marketplace-computers'
 import { guessLanguage } from '@shared/listing-locale'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -43,7 +44,7 @@ import {
   useCloudOffHere,
   useMarketplaceCatalogOffHere,
 } from '@renderer/features/settings/use-cloud-off-here'
-import { bytes } from '@renderer/lib/format'
+import { bytes, storageBytes } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { resolveHostLabel } from '@renderer/stores/hosts'
@@ -584,6 +585,13 @@ function ManagedSkillListing({
     t,
   )
   const prompts = skillExamplePrompts(title, t)
+  const large =
+    entry?.size &&
+    entry.size.bytes >= LARGE_SKILL_BYTES &&
+    !entry.blocked &&
+    (!kept || updateInfo?.hasUpdate)
+      ? entry.size
+      : null
 
   const needs: NeedItem[] = [
     {
@@ -698,6 +706,15 @@ function ManagedSkillListing({
           <Icon icon={Alert02Icon} size={15} />
           <span className="mx-note__text">
             {t(kept ? 'skill.updateBlocked' : 'skill.blocked', { reason: entry.blocked })}
+          </span>
+        </div>
+      )}
+
+      {large && (
+        <div className="mx-note">
+          <Icon icon={Download04Icon} size={15} />
+          <span className="mx-note__text">
+            {t('skill.large', { size: storageBytes(large.bytes), count: large.files })}
           </span>
         </div>
       )}
