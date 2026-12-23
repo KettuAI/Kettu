@@ -24,6 +24,8 @@ interface CheckOptions {
   bearer?: string
   fetch?: typeof fetch
   publicFetch?: typeof fetch
+  /** The server is at the address on this computer that its plugin declares. */
+  declaredLocal?: boolean
   /** Every tool the server listed, once all pages were read. */
   listed?(tools: readonly unknown[]): void
 }
@@ -110,7 +112,7 @@ export async function checkMcp(
       const address = new URL(spec.url)
       if (options.bearer) values.Authorization = 'Bearer ' + options.bearer
       const requestInit = { headers: values }
-      const allowLocalFetch = allowsLocalMcpFetch(server)
+      const allowLocalFetch = allowsLocalMcpFetch(server, options.declaredLocal)
       const localFetch = options.fetch ?? fetch
       const publicFetch =
         options.publicFetch ??

@@ -47,7 +47,7 @@ my-plugin/
 `mcp.json` must match the schema version declared in `plugin.json` (`1.0.0` or `1.1.0`) and declare explicit server transports (`stdio`, `streamable-http`, or `sse`, up to 50 servers):
 
 - `stdio`: bare executable name on `PATH` or bundled path starting with `./` (must exist in the package; executable bit preserved). Supports `args` (up to 100), `env` (up to 60; `PLUGIN_ROOT` and `PLUGIN_DATA` are reserved and injected by Kettu), and `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` placeholder expansion.
-- `streamable-http` / `sse`: requires `https://` (or `http://` on loopback `localhost` / `127.x.x.x` / `[::1]`) without embedded credentials or URL fragments, plus optional `headers`.
+- `streamable-http` / `sse`: requires `https://` (or `http://` on loopback `localhost` / `127.x.x.x` / `[::1]`) without embedded credentials or URL fragments, plus optional `headers`. An address on this computer is reached from Kettu 0.1.99, and only at the host and port written here: a redirect is not followed, and OAuth sign-in is not available for it. Any other address has to be a public one.
 
 A value of `env` or `headers` may name one of the plugin's own `secret` settings as `{{secret:key}}`, such as `"Authorization": "Bearer {{secret:apiKey}}"` (from Kettu 0.1.99), or a variable of the user's environment as `${VARIABLE}`. Kettu keeps the name and fills in the value only when it starts or connects to the server; see [a server that needs a key](./plugin-api/extensions.md#a-server-that-needs-a-key).
 

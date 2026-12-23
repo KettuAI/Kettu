@@ -2241,6 +2241,7 @@
       "slot": "{{entry}} is left out: this Kettu has no place named {{slot}}.",
       "slotField": "{{entry}} has a field that does nothing where it’s placed, {{field}}. It’s ignored.",
       "slotWhen": "{{entry}} has a condition this Kettu doesn’t know, {{name}}. It’s ignored.",
+      "slotOf": "{{entry}} is left out: it’s another way to {{other}}, which was left out.",
       "slotIcon": "{{entry}} names an icon this Kettu doesn’t have. It’s left out.",
       "slotIconFile": "The icon {{path}} was left out: {{reason}}",
       "mentionsPermission": "The mention sources are left out: they need the permission prompt.attach, which the plugin doesn’t ask for.",

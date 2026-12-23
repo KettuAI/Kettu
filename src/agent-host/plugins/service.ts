@@ -95,6 +95,7 @@ import {
   recheckApproval,
 } from './controls'
 import { refusal } from './manifest'
+import { declaresLocalServer } from './local-servers'
 import { serverSpec } from './mcp'
 import { addressOf, requiredPlans, requirementsOf } from './requirements'
 import {
@@ -507,6 +508,11 @@ export class PluginsService {
   /** Whether a plugin is installed and on; its workflows cannot start a task while it is off. */
   on(id: string): boolean {
     return this.data?.plugins[id]?.enabled === true
+  }
+
+  /** Whether a kept MCP server is at the address on this computer that its plugin declares. */
+  declaresLocal(server: MarketServer): boolean {
+    return declaresLocalServer(server, this.data?.plugins ?? {})
   }
 
   /** The views of a plugin that is on and has a script; none otherwise. */
