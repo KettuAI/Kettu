@@ -999,6 +999,7 @@ import {
   suggestCacheHitRatio,
 } from './sessions/usage-values'
 import { patchFlushPolicy } from './sessions/patch-flush'
+import { endThinking, thinkingChange, thinks } from './sessions/thinking-estimate'
 import {
   asWritten,
   PluginMessages,
@@ -3851,7 +3852,7 @@ export class SessionManager {
     let activity = false
     let becameNonEmpty = false
     for (const rawPatch of patches) {
-      let patch = rawPatch
+      let patch = endThinking(live.thread.session, rawPatch)
       if (patch.op === 'entry.add') {
         if (!patch.entry || typeof patch.entry !== 'object') {
           this.deps.diagnostics.log('warn', `Session ${live.id}: skipped malformed entry.add patch`)
@@ -12685,7 +12686,7 @@ export class SessionManager {
       const cleared = this.noteModelActivity(live, live.turn, {
         deferTouch: true,
         skipBotWorkNotify: true,
-        step: latestResponseStep(live.thread, patches),
+        step: thinks(output.effects) ? 'output' : latestResponseStep(live.thread, patches),
       })
       if (cleared) {
         summaryRelevant = true
@@ -12999,6 +13000,11 @@ export class SessionManager {
       case 'modelRetry':
         this.recordModelRetry(live, effect)
         break
+      case 'thinking': {
+        const change = thinkingChange(live.thread.session, effect, !!live.turn?.cancelRequested)
+        if (change && !live.replaying) this.update(live, change)
+        break
+      }
       case 'interruptibleWait':
         if (effect.active) {
           live.interruptibleWaits.add(effect.id)
@@ -36640,6 +36646,7 @@ export class SessionManager {
     this.disarmSilentStall(turn)
     this.disarmModelWait(turn)
     if (live.thread.session.modelWait) this.setModelWait(live, null)
+    if (live.thread.session.thinkingTokens != null) this.update(live, { thinkingTokens: null })
     // Exclude user-cancelled turns from the persisted running snapshot immediately.
     this.syncRunningSnapshot()
     if (!live.connection || turn.promptDispatched === false) {

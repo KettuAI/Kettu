@@ -19,11 +19,13 @@ import { Themed } from '@renderer/features/theme-components/themed'
 import { SessionMenuItems } from '@renderer/features/sidebar/session-menu'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
-import { duration } from '@renderer/lib/format'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { duration, tokens } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { useRevealRequest, useRevealScroll } from '../reveal-subagent'
 import { SUBAGENT_ICON } from '../subagent/icon'
@@ -100,6 +102,10 @@ function SubagentBlock({
   useLoadSubagent(child, visible)
   const digest = useSubagentDigest(childId)
   const progress = useProgressOf(child, digest)
+  const tokenUnit = useTokenUnit()
+  const thinkingTokens = useThreadsStore(
+    (s) => s.replicas[childId]?.state?.session.thinkingTokens ?? 0,
+  )
   const parentConfig = useSessionView(child?.parentId ?? parentId)?.config
   const model = subagentModelName(parentConfig, digest?.model)
   // A theme's own button is in the root, without Kettu's.
@@ -135,6 +141,12 @@ function SubagentBlock({
         cancelled ? t('status.cancelled') : null,
         progress.tools === null ? null : t('subagent.tools', { count: progress.tools }),
         progress.elapsedMs === null ? null : duration(progress.elapsedMs),
+        running && thinkingTokens > 0
+          ? t('subagent.thinking', {
+              count: thinkingTokens,
+              tokens: tokens(thinkingTokens, tokenUnit),
+            })
+          : null,
       ]
         .filter(Boolean)
         .join(t('summary.separator'))

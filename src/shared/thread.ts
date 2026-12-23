@@ -301,6 +301,11 @@ export interface SessionView {
    * a retryable request/stream timeout. Cleared on new stream output, tool activity, or turn end.
    */
   modelWait?: TurnWaitState | null
+  /**
+   * Ephemeral: the agent's own estimate of the tokens in the thought it is in now, which starts
+   * over with each thought; null or absent when it is in none or sends no estimate. Never usage.
+   */
+  thinkingTokens?: number | null
   /** How fast the model writes; null after a turn whose requests could not be timed. */
   speed?: OutputSpeed | null
   /** Latest main-thread request, used for real cache hit rate and usage details. */
