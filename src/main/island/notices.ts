@@ -3,7 +3,7 @@
 // as everywhere on the island.
 
 import type { AgentStatus } from '@shared/agent-host'
-import { updateOffer } from '@shared/agent-update-offer'
+import { updateAgents, updateOffer } from '@shared/agent-update-offer'
 import {
   limitLevel,
   resetTimeText,
@@ -83,10 +83,8 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
   const offering: AgentStatus[] = []
   for (const state of ordered) {
     if (state.host?.offline) continue
-    for (const status of state.agents.values()) {
+    for (const status of updateAgents(state.agents.values())) {
       if (
-        !status.isDefault ||
-        status.disabled ||
         status.updateSkipped ||
         (status.task?.kind === 'update' && status.task.state === 'running') ||
         updateOffer(status) === null ||
