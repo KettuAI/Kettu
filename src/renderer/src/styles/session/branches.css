@@ -56,6 +56,22 @@
   line-height: calc(15px * var(--ui-scale));
   color: var(--danger);
 }
+/* Above the list a failed refresh left as it was */
+.ks-branch__stale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 12px;
+  border-bottom: calc(var(--border-width) * 0.5) solid var(--border-subtle);
+}
+.ks-branch__stale .ks-branch__error {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ks-branch__stale > button {
+  flex: none;
+}
 .ks-branch__state {
   display: flex;
   align-items: center;

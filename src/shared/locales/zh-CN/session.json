@@ -3257,6 +3257,7 @@
     "switching": "正在切换…",
     "retry": "重试",
     "loadFailed": "加载分支失败：{{error}}",
+    "refreshFailed": "没能更新，列表可能不是最新的：{{error}}",
     "switchFailed": "切换分支失败：{{error}}",
     "blockedRunning": "智能体运行中，暂时禁止切换分支。",
     "blockedStarting": "请等待会话启动完成后再切换分支。",

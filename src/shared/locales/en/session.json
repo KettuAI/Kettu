@@ -3400,6 +3400,7 @@
     "switching": "Switching…",
     "retry": "Retry",
     "loadFailed": "Could not load branches: {{error}}",
+    "refreshFailed": "Couldn’t refresh, so this list may be out of date: {{error}}",
     "switchFailed": "Could not switch branch: {{error}}",
     "blockedRunning": "Switching branches is disabled while the agent is running.",
     "blockedStarting": "Wait until the session finishes starting before switching branches.",

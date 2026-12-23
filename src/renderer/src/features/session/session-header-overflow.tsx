@@ -171,9 +171,7 @@ export function SessionHeaderOverflow({
             {subView === 'branch' && branchState.supported && (
               <BranchNavigatorPopoverContent
                 summary={summary}
-                initialData={branchState.data}
-                blocked={branchState.blocked}
-                onUpdated={branchState.setData}
+                state={branchState}
                 onClose={closeAll}
               />
             )}

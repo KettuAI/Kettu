@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { GlideList } from '@renderer/components/glide-list'
 import { Alert02Icon, GitBranchIcon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { SessionBranchesResult, SessionBranchNode, SessionSummary } from '@shared/agent-host'
+import type { SessionBranchNode, SessionSummary } from '@shared/agent-host'
 import type { SessionView } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
@@ -15,7 +15,6 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { useHeaderChip } from './header-chip'
 import {
-  fetchSessionBranches,
   formatBranchTime,
   switchSessionBranch,
   type BranchSwitchBlockReason,
@@ -66,7 +65,7 @@ export function BranchNavigator({
 
   if (!branchState.supported) return null
 
-  const { data, branchCount, hasBranches, blocked, setData } = branchState
+  const { branchCount, hasBranches, blocked } = branchState
   const tooltipText =
     blocked !== null
       ? blockedMessage(t, blocked)
@@ -123,9 +122,7 @@ export function BranchNavigator({
         {open && (
           <BranchNavigatorPopoverContent
             summary={summary}
-            initialData={data}
-            blocked={blocked}
-            onUpdated={setData}
+            state={branchState}
             onClose={() => setOpen(false)}
           />
         )}
@@ -134,64 +131,32 @@ export function BranchNavigator({
   )
 }
 
-/** Mounted only while open so fresh branch state is loaded on demand and errors stay scoped. */
+/** Mounted only while open: shows the top bar's branches, and reads them again as it opens. */
 export function BranchNavigatorPopoverContent({
   summary,
-  initialData,
-  blocked,
-  onUpdated,
+  state,
   onClose,
 }: {
   summary: Pick<SessionSummary, 'id' | 'projectPath'>
-  initialData: SessionBranchesResult | null
-  blocked: BranchSwitchBlockReason | null
-  onUpdated: (data: SessionBranchesResult) => void
+  state: BranchNavigatorState
   onClose: () => void
 }) {
   const { t } = useTranslation('session')
   const locale = currentLocale()
-  const [data, setData] = useState<SessionBranchesResult | null>(initialData)
-  const [loading, setLoading] = useState(initialData === null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { data, error: loadError, blocked, setData, refresh } = state
+  const [retrying, setRetrying] = useState(false)
   const [switchingId, setSwitchingId] = useState<string | null>(null)
   const [switchError, setSwitchError] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
-    setLoadError(null)
-    setLoading((prev) => prev || data === null)
-    try {
-      const next = await fetchSessionBranches(summary)
-      setData(next)
-      onUpdated(next)
-    } catch (error) {
-      setLoadError(errorMessage(error))
-    } finally {
-      setLoading(false)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by session identity
-  }, [summary.id, summary.projectPath, onUpdated])
-
   useEffect(() => {
-    let cancelled = false
-    void fetchSessionBranches(summary)
-      .then((next) => {
-        if (cancelled) return
-        setData(next)
-        setLoadError(null)
-        onUpdated(next)
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return
-        setLoadError(errorMessage(error))
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- fetch on mount / session change
-  }, [summary.id, summary.projectPath])
+    void refresh()
+  }, [refresh])
+
+  const retry = async () => {
+    setRetrying(true)
+    await refresh()
+    setRetrying(false)
+  }
 
   const handleSelect = async (node: SessionBranchNode) => {
     if (blocked !== null || switchingId !== null || node.isCurrent) return
@@ -200,7 +165,6 @@ export function BranchNavigatorPopoverContent({
     try {
       const next = await switchSessionBranch(summary, node.id)
       setData(next)
-      onUpdated(next)
       onClose()
     } catch (error) {
       setSwitchError(errorMessage(error))
@@ -211,6 +175,7 @@ export function BranchNavigatorPopoverContent({
 
   const blockedText = blocked !== null ? blockedMessage(t, blocked) : null
   const nodes = data?.nodes ?? []
+  const loading = retrying || (data === null && loadError === null)
 
   return (
     <div className="ks-branch" data-testid="session-branches-popover">
@@ -247,6 +212,25 @@ export function BranchNavigatorPopoverContent({
           </div>
         )}
       </div>
+      {loadError && nodes.length > 0 && (
+        <div className="ks-branch__stale" role="alert" data-testid="session-branches-stale">
+          <div className="ks-branch__error">
+            <span className="mt-0.5 grid shrink-0">
+              <Icon icon={Alert02Icon} size={13} />
+            </span>
+            <span>{t('branches.refreshFailed', { error: loadError })}</span>
+          </div>
+          <Button
+            variant="quiet"
+            size="compact"
+            disabled={retrying}
+            aria-busy={retrying}
+            onClick={() => void retry()}
+          >
+            {t('branches.retry')}
+          </Button>
+        </div>
+      )}
       {loading && nodes.length === 0 ? (
         <div className="ks-branch__state" data-testid="session-branches-loading">
           <Spinner className="size-3.5" />
@@ -260,7 +244,7 @@ export function BranchNavigatorPopoverContent({
             </span>
             <span>{t('branches.loadFailed', { error: loadError })}</span>
           </div>
-          <Button variant="quiet" size="compact" onClick={() => void load()}>
+          <Button variant="quiet" size="compact" onClick={() => void retry()}>
             {t('branches.retry')}
           </Button>
         </div>
