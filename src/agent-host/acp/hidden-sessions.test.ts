@@ -2,6 +2,7 @@
 
 import { agent, methods } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
+import { harnessOf } from '@shared/agents'
 import { AcpConnection, inProcessTransport } from './connection'
 import {
   hiddenRemoval,
@@ -145,5 +146,19 @@ describe('Devin unprompted hidden-session probing (#6684)', () => {
     } finally {
       connection.close()
     }
+  })
+})
+
+describe('an agent whose removal was not checked', () => {
+  it('opens a session only to read it, and only where session/delete is offered', () => {
+    for (const id of ['qoder', 'kimi', 'qoder~work'] as const) {
+      expect(hiddenRemoval(id, { closeSession: true, deleteSession: true })).toBe(
+        'delete-unprompted',
+      )
+      expect(hiddenRemoval(id, { closeSession: true, deleteSession: false })).toBeNull()
+      expect(removesHiddenSessionsForVersion(harnessOf(id), '1.2.3')).toBe(false)
+    }
+    // One that was checked on some versions alone stays with those.
+    expect(hiddenRemoval('junie', { closeSession: true, deleteSession: true }, '0.0.1')).toBeNull()
   })
 })

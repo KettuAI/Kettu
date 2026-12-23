@@ -33,7 +33,7 @@ import type {
   GenericOptionsCheck,
 } from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
-import { ModelLists } from './model-lists'
+import { ModelLists, retryWait } from './model-lists'
 import { MAX_CONCURRENT_STALE_OPTIONS_READS, OPENCODE_WATCH_DEBOUNCE_MS } from './timings'
 import type { UsageLimits } from './limits'
 
@@ -60,6 +60,7 @@ export interface ConfigWatchHost {
   refreshProviders(slot: Slot, force: boolean): Promise<void>
   chosenFolder(slot: Slot): string | null
   readZCodeSignIn(slot: Slot): Promise<void>
+  emit(slot: Slot): void
 }
 
 /** Noticing that an agent's own configuration changed, and restarting or reading it again. */
@@ -217,12 +218,42 @@ export class ConfigWatch {
     }
     if (
       slot.genericOptionsProbedAt > 0 &&
-      now - slot.genericOptionsProbedAt < this.host.timings.optionsStaleRetryMs &&
+      now - slot.genericOptionsProbedAt < retryWait(this.host.timings, slot.optionsFailures) &&
       slot.genericOptionsProbedFingerprint === fingerprint
     ) {
       return { fingerprint, stale: false }
     }
     return { fingerprint, stale: true }
+  }
+
+  /** A read of a generic agent's stale options gave nothing, so the next one waits. */
+  genericOptionsUnread(slot: Slot, fingerprint: string | null): void {
+    slot.optionsFailures++
+    slot.genericOptionsProbedAt = Date.now()
+    slot.genericOptionsProbedFingerprint = fingerprint
+  }
+
+  /** What kept its options from being read is over, as after a sign-in. */
+  forgetOptionsFailures(slot: Slot): void {
+    slot.optionsFailures = 0
+    slot.genericOptionsProbedAt = 0
+    slot.genericOptionsProbedFingerprint = null
+  }
+
+  /**
+   * The slot as it is before a start only for its kept options. The answer puts it back when that
+   * start failed: nobody asked for it, and `failed` keeps every later read and start away.
+   */
+  beforeOptionsStart(slot: Slot): () => void {
+    const { state, detail } = slot
+    const failures = [...slot.failures]
+    return () => {
+      if (slot.runtime || state === 'failed' || slot.state !== 'failed') return
+      slot.failures = failures
+      slot.state = slot.h.detection?.state ?? 'available'
+      slot.detail = detail
+      this.host.emit(slot)
+    }
   }
 
   async recordGenericOptionsObserved(
@@ -243,16 +274,14 @@ export class ConfigWatch {
         slot.genericOptionsFingerprint = fingerprint
         this.host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
       }
-      slot.genericOptionsProbedAt = 0
-      slot.genericOptionsProbedFingerprint = null
+      this.forgetOptionsFailures(slot)
     } else {
       if (fingerprint !== null && this.host.hooks().optionsKnown(slot.id)) {
         slot.genericOptionsFingerprint = fingerprint
         this.host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
       }
       // Throttle retries when a live probe still reports no model option.
-      slot.genericOptionsProbedAt = Date.now()
-      slot.genericOptionsProbedFingerprint = fingerprint
+      this.genericOptionsUnread(slot, fingerprint)
     }
     slot.genericOptionsUnsupportedFingerprint = null
   }

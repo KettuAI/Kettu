@@ -399,6 +399,8 @@ export class Slot {
   /** Until when a model list that could not be read is not read again, for the program below. */
   modelListHeldUntil = 0
   modelListHeldFor: string | null = null
+  /** How many reads of its stale options in a row gave nothing. */
+  optionsFailures = 0
   /** Last observed Hermes `config.yaml` mtime/size fingerprint reflected in cached options. */
   hermesConfigFingerprint: string | null = null
   /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */
