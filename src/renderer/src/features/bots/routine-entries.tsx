@@ -298,6 +298,8 @@ function RoutineStatePill({ routine }: { routine: RoutineView }) {
       return <Pill tone="neutral">{t('manage.routineStateQueued')}</Pill>
     case 'paused':
       return <Pill tone="warning">{t('manage.routineStatePaused')}</Pill>
+    case 'owed':
+      return <Pill tone="warning">{t('manage.routineStateWaiting')}</Pill>
     case 'done':
       return <Fact>{t('manage.routineStateDone')}</Fact>
     case 'off':
