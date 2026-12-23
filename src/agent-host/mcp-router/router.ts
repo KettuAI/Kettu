@@ -125,6 +125,11 @@ export interface RouterDeps {
   command(server: MarketServer): ServerCommand | string
   /** A remote server's fixed headers and filled inputs. */
   headers(server: MarketServer): Record<string, string>
+  /**
+   * Masks a server's keys as it has them now. What a process prints is masked with the keys it
+   * started with, since a changed key restarts it.
+   */
+  mask?(serverId: string): (text: string) => string
   /** Whether requests to it carry the user's sign-in, rather than none for an open server. */
   signsIn(server: MarketServer): boolean
   /** A fresh token of a server that signs in, or null when it is not connected. */
@@ -696,6 +701,7 @@ export class McpRouter {
       const where = await stat(folder).catch(() => null)
       if (this.closing || signal?.aborted) throw new Error('The server stopped')
       if (!where?.isDirectory()) throw new Error(`The folder ${folder} does not exist`)
+      const mask = this.deps.mask?.(serverId) ?? ((text: string) => text)
       let tail = ''
       if (!this.logs.includes(log)) this.logs.push(log)
       const transport = await startCommand(
@@ -705,11 +711,11 @@ export class McpRouter {
         { ...this.deps.processes, quitting: () => this.closing },
         (text) => {
           tail = (tail + text).slice(-MCP_STDERR_BYTES)
-          log.text = tail
+          log.text = mask(tail)
         },
         signal,
       )
-      return { transport, stderr: () => tail }
+      return { transport, stderr: () => mask(tail) }
     }
     const url = new URL(server.spec.url)
     const fetch = this.remoteFetch(server)
@@ -925,7 +931,8 @@ export class McpRouter {
     for (const log of [...this.logs]) {
       if (!servers.has(log.serverId)) this.logs.splice(this.logs.indexOf(log), 1)
     }
-    for (const id of [...this.failures.keys()]) if (!servers.has(id)) this.failures.delete(id)
+    for (const id of [...this.failures.keys()])
+      if (!servers.has(id) || changed.has(id)) this.failures.delete(id)
     for (const server of servers.values()) {
       const off = JSON.stringify(server.toolsOff ?? [])
       const seen = this.toolsOffSeen.get(server.id)
@@ -1031,7 +1038,7 @@ export class McpRouter {
     return out
   }
 
-  /** The stderr each instance of a server wrote, as it is: the caller masks it. */
+  /** The stderr each instance of a server wrote, without the keys it had. */
   logsOf(serverId?: string): McpServerLog[] {
     return this.logs
       .filter((log) => serverId === undefined || log.serverId === serverId)

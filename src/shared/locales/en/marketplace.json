@@ -3096,6 +3096,8 @@
       "signInNote": "Agents can't use {{name}} until you sign in again",
       "connError": "Connection error",
       "connErrorNote": "Kettu could not reach this server",
+      "waitingFor": "Waiting for {{what}}",
+      "waitingNote": "Agents can’t use {{name}} until you fill in {{what}} in the settings of {{plugin}}",
       "toolsChanged_one": "{{count}} tool changed",
       "toolsChanged_other": "{{count}} tools changed",
       "toolsChangedNote": "Agents won't see them until you review",

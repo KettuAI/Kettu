@@ -13,6 +13,7 @@ import {
   type SessionView,
 } from '@renderer/stores/view'
 import { itemKey } from './model'
+import { settingRow } from './plugin-model'
 
 /** What a way onto the page asks of it. */
 export interface PluginLanding {
@@ -89,6 +90,11 @@ export function openPluginPage(
   const { tab = 'installed', from, hostId, ...landing } = options
   if (landing.row || landing.setup) land(id, hostId, landing)
   show(id, tab, from, hostId)
+}
+
+/** Opens a plugin's page at a setting to fill in. */
+export function openPluginSetting(id: string, key: string): void {
+  openPluginPage(id, { row: settingRow(key) })
 }
 
 /**
