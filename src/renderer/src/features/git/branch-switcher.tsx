@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { useMemo, useState, type RefObject } from 'react'
 import type { TFunction } from 'i18next'
 import {
   Add01Icon,
@@ -14,7 +14,7 @@ import {
   resolveWorktreeBranchActions,
   type WorktreeBranchResolution,
 } from '@shared/existing-worktree'
-import type { BranchInfo, BranchList, GitStatus } from '@shared/git'
+import type { BranchInfo, GitStatus } from '@shared/git'
 import { openNewSessionInWorktree } from '@renderer/app/actions'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -35,7 +35,6 @@ import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
 import { glideRef } from '@renderer/lib/row-glide'
-import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -46,6 +45,7 @@ import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { runStep } from './steps'
 import { isBranchName, recentBranches, sameFolder } from './switcher-model'
+import { currentRepoKey, useBranches } from './use-git-data'
 
 // The New branch item's value, which no branch name can take.
 const NEW_BRANCH = '\0new-branch'
@@ -55,9 +55,9 @@ interface Group {
   items: string[]
 }
 
-type Loaded = { list: BranchList; error: null } | { list: null; error: string } | null
-
 interface PickedWorktreeBranch {
+  /** The repository the branch was picked in. */
+  repoKey: string
   branch: BranchInfo
   resolution: WorktreeBranchResolution
 }
@@ -91,33 +91,20 @@ export function BranchSwitcher({
   const { t } = useTranslation('git')
   const now = useNow()
   const { contains } = useComboboxFilter()
-  const [loaded, setLoaded] = useState<Loaded>(null)
   const [query, setQuery] = useState('')
-  const [pickedWorktree, setPickedWorktree] = useState<PickedWorktreeBranch | null>(null)
+  const [picked, setPickedWorktree] = useState<PickedWorktreeBranch | null>(null)
   const { projectPath } = status
+  const { data: list, error: loadError, key: repoKey } = useBranches(projectPath, open)
+  const loading = list === null && loadError === null
+  const pickedWorktree = picked?.repoKey === repoKey ? picked : null
   const hostId = hostOfPath(projectPath)
   const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
   const current = status.head.detached ? null : status.head.branch
   const { defaultBranch } = status
 
-  useEffect(() => {
-    if (!open) return
-    let live = true
-    host('git.branches', { projectPath }).then(
-      (list) => live && setLoaded({ list, error: null }),
-      (error: unknown) => live && setLoaded({ list: null, error: errorMessage(error) }),
-    )
-    return () => {
-      live = false
-    }
-  }, [open, projectPath])
-
-  const byName = useMemo(
-    () => new Map((loaded?.list?.branches ?? []).map((b) => [b.name, b])),
-    [loaded],
-  )
+  const byName = useMemo(() => new Map((list?.branches ?? []).map((b) => [b.name, b])), [list])
   const groups = useMemo((): Group[] => {
-    const branches = loaded?.list?.branches ?? []
+    const branches = list?.branches ?? []
     return [
       { value: 'session', items: current ? [current] : [] },
       {
@@ -128,9 +115,9 @@ export function BranchSwitcher({
           defaultBranch,
         ),
       },
-      { value: 'new', items: [NEW_BRANCH] },
+      { value: 'new', items: loading ? [] : [NEW_BRANCH] },
     ]
-  }, [loaded, current, defaultBranch])
+  }, [list, loading, current, defaultBranch])
 
   const typed = query.trim()
   const creates = typed !== '' && !byName.has(typed) && isBranchName(typed)
@@ -142,7 +129,8 @@ export function BranchSwitcher({
   }
 
   const choose = (value: string | null): void => {
-    if (!value) return
+    // What is picked was listed for `repoKey`, so it never runs in another repository.
+    if (!value || currentRepoKey(projectPath) !== repoKey) return
     if (value === NEW_BRANCH) {
       closeAll()
       if (creates) void runStep(projectPath, { kind: 'switch', branch: typed, create: true })
@@ -162,7 +150,7 @@ export function BranchSwitcher({
         hostSupportsExistingWorktree,
       })
       if (resolution.mode === 'actions') {
-        setPickedWorktree({ branch, resolution })
+        setPickedWorktree({ repoKey, branch, resolution })
         return
       }
       closeAll()
@@ -262,79 +250,81 @@ export function BranchSwitcher({
             </ComboboxInput>
             <ComboboxList className="max-h-[min(--spacing(90),calc(var(--available-height)---spacing(12)))] p-0">
               {(group: Group) =>
-                group.value === 'new' ? (
-                  <ComboboxGroup key={group.value} items={group.items}>
-                    <ComboboxSeparator className="mx-0.75 my-1.25" />
-                    <ComboboxCollection>
-                      {(value: string) => (
-                        <ComboboxItem key={value} value={value} className={ITEM}>
-                          <span className="flex w-4 justify-center text-secondary">
-                            <Glyph icon={Add01Icon} className="size-3.5" />
-                          </span>
-                          <span className="min-w-0 truncate">
-                            {creates
-                              ? t('switcher.create', { name: typed })
-                              : t('switcher.newBranch')}
-                          </span>
-                        </ComboboxItem>
-                      )}
-                    </ComboboxCollection>
-                  </ComboboxGroup>
-                ) : (
-                  group.items.length > 0 && (
-                    <ComboboxGroup key={group.value} items={group.items}>
-                      <ComboboxLabel className="h-6.5 text-small">
-                        {t(group.value === 'session' ? 'switcher.thisSession' : 'switcher.recent')}
-                      </ComboboxLabel>
-                      <ComboboxCollection>
-                        {(name: string) => {
-                          const branch = byName.get(name)
-                          const note = side(name)
-                          return (
-                            <ComboboxItem
-                              key={name}
-                              value={name}
-                              className={ITEM}
-                              title={branch?.worktree ?? undefined}
-                            >
-                              <span className="flex shrink-0 gap-2">
-                                <span className="flex w-4 justify-center text-primary">
-                                  {name === current && (
-                                    <Glyph icon={Tick02Icon} className="size-3" />
-                                  )}
-                                </span>
-                                <span className="flex w-4 justify-center text-secondary">
-                                  {branch?.worktree ? (
-                                    <Glyph icon={FolderLinksIcon} className="size-3.5" />
-                                  ) : (
-                                    <Glyph icon={GitBranchIcon} className="size-3.5" />
-                                  )}
-                                </span>
+                group.value === 'new'
+                  ? group.items.length > 0 && (
+                      <ComboboxGroup key={group.value} items={group.items}>
+                        <ComboboxSeparator className="mx-0.75 my-1.25" />
+                        <ComboboxCollection>
+                          {(value: string) => (
+                            <ComboboxItem key={value} value={value} className={ITEM}>
+                              <span className="flex w-4 justify-center text-secondary">
+                                <Glyph icon={Add01Icon} className="size-3.5" />
                               </span>
-                              <span className="min-w-0 truncate">{name}</span>
-                              {note && (
-                                <span className="ml-auto shrink-0 pl-4 text-hint text-tertiary tabular">
-                                  {note}
-                                </span>
-                              )}
+                              <span className="min-w-0 truncate">
+                                {creates
+                                  ? t('switcher.create', { name: typed })
+                                  : t('switcher.newBranch')}
+                              </span>
                             </ComboboxItem>
-                          )
-                        }}
-                      </ComboboxCollection>
-                    </ComboboxGroup>
-                  )
-                )
+                          )}
+                        </ComboboxCollection>
+                      </ComboboxGroup>
+                    )
+                  : group.items.length > 0 && (
+                      <ComboboxGroup key={group.value} items={group.items}>
+                        <ComboboxLabel className="h-6.5 text-small">
+                          {t(
+                            group.value === 'session' ? 'switcher.thisSession' : 'switcher.recent',
+                          )}
+                        </ComboboxLabel>
+                        <ComboboxCollection>
+                          {(name: string) => {
+                            const branch = byName.get(name)
+                            const note = side(name)
+                            return (
+                              <ComboboxItem
+                                key={name}
+                                value={name}
+                                className={ITEM}
+                                title={branch?.worktree ?? undefined}
+                              >
+                                <span className="flex shrink-0 gap-2">
+                                  <span className="flex w-4 justify-center text-primary">
+                                    {name === current && (
+                                      <Glyph icon={Tick02Icon} className="size-3" />
+                                    )}
+                                  </span>
+                                  <span className="flex w-4 justify-center text-secondary">
+                                    {branch?.worktree ? (
+                                      <Glyph icon={FolderLinksIcon} className="size-3.5" />
+                                    ) : (
+                                      <Glyph icon={GitBranchIcon} className="size-3.5" />
+                                    )}
+                                  </span>
+                                </span>
+                                <span className="min-w-0 truncate">{name}</span>
+                                {note && (
+                                  <span className="ml-auto shrink-0 pl-4 text-hint text-tertiary tabular">
+                                    {note}
+                                  </span>
+                                )}
+                              </ComboboxItem>
+                            )
+                          }}
+                        </ComboboxCollection>
+                      </ComboboxGroup>
+                    )
               }
             </ComboboxList>
-            {loaded === null && (
-              <div className="flex flex-col gap-2 px-2 py-2">
+            {loading && (
+              <div aria-busy="true" className="flex flex-col gap-2 px-2 py-2">
                 <Skeleton className="h-3 w-40" />
                 <Skeleton className="h-3 w-28" />
               </div>
             )}
-            {loaded?.error && (
-              <p className="px-2 py-1.5 text-small text-danger" title={loaded.error}>
-                {loaded.error.split('\n')[0]}
+            {loadError && (
+              <p className="px-2 py-1.5 text-small text-danger" title={loadError}>
+                {loadError.split('\n')[0]}
               </p>
             )}
           </Combobox>

@@ -633,6 +633,9 @@
 .mx-get:disabled {
   cursor: default;
 }
+.mx-get[data-state='install']:disabled {
+  color: var(--text-disabled);
+}
 .mx-get[data-state='busy'] {
   color: var(--thread-muted);
 }

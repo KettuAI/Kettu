@@ -221,12 +221,9 @@ export function mergeCollectionItem<T = unknown>(
 
     if (tombActive) {
       // The deletion only wins over the very content it deleted. A live item without a common
-      // ancestor was never part of that deletion, whatever the clocks say.
-      const liveUnchangedSinceBase =
-        live.checksum !== null &&
-        (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
-
-      if (liveUnchangedSinceBase) {
+      // ancestor was never part of that deletion, whatever the clocks say, and neither was one
+      // when the deletion does not tell what it deleted.
+      if (live.checksum !== null && live.checksum === tomb.baseChecksum) {
         return {
           winner: tomb === r ? 'remote' : 'local',
           record: {

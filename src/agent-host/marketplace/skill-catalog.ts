@@ -16,7 +16,10 @@ import type { RepositoryTree, TreeFile } from './github-tree'
 import {
   folderEntries,
   folderFiles,
+  limitMessage,
+  overLimit,
   type FolderLimits,
+  type OverLimit,
   type TarFile,
   type Tarball,
 } from './tarball'
@@ -130,11 +133,7 @@ export const SKILL_REPOSITORIES: readonly SkillRepositorySpec[] = [
   repo('vercel-labs/agent-browser', 'Vercel Labs', 'official', 'automation', ['skills'], {
     byFolder: true,
   }),
-  // Its main skill alone holds over 3,500 files and 110 MB, far past what a skill may have.
-  repo('Leonxlnx/taste-skill', 'Leonxlnx', 'community', 'design', ['skills'], {
-    byFolder: true,
-    skip: ['skills/taste-skill'],
-  }),
+  repo('Leonxlnx/taste-skill', 'Leonxlnx', 'community', 'design', ['skills'], { byFolder: true }),
   repo('tt-a1i/archify', 'tt-a1i', 'community', 'design', [''], { byFolder: true }),
   repo('pbakaus/impeccable', 'Paul Bakaus', 'community', 'design', ['plugin/skills'], {
     byFolder: true,
@@ -247,6 +246,8 @@ export interface CatalogEntry {
   path: string
   license: string | null
   allowedTools: string[]
+  /** The limit its folder is over: it is listed, but cannot be installed. */
+  over?: OverLimit
 }
 
 /** Whether a folder's path is a pattern's folder or inside it; `*` stands for any part of a name. */
@@ -442,6 +443,7 @@ export interface RepositorySkills {
 interface FoundSkill {
   dir: string
   files: TarFile[]
+  over?: OverLimit
   pending?: TreeFile[]
 }
 
@@ -499,7 +501,7 @@ function namedSkills(
 
   const nameOf = new Map([...named].map(([name, item]) => [item, name]))
   const skills = read.flatMap((item): RepositorySkill[] => {
-    const { dir, files, pending, text, description } = item
+    const { dir, files, over, pending, text, description } = item
     const name = nameOf.get(item)
     if (name === undefined) {
       const taken = item.names[0]!
@@ -516,15 +518,28 @@ function namedSkills(
       path: dir,
       license: skillLicense(text, files, repository),
       allowedTools: allowedTools(text),
+      ...(over && { over }),
     }
     return [{ entry, files, ...(pending && { pending }) }]
   })
   return { skills, left }
 }
 
+/** What the catalog shows a skill by: its SKILL.md and the license files beside it. */
+function shownFiles<F extends { path: string }>(
+  files: readonly F[],
+  limits: FolderLimits,
+  size: (file: F) => number,
+): F[] {
+  const shown = files.filter((file) => file.path === SKILL_FILE || LICENSE_FILE.test(file.path))
+  const over = overLimit(shown, limits, size)
+  if (over) throw new LocalizedError(limitMessage(over, limits))
+  return shown
+}
+
 /**
  * The skills of a repository's tarball: one for each SKILL.md under its listed folders, named as
- * `namedSkills` says.
+ * `namedSkills` says. One over the limits comes with the files it is shown by alone.
  */
 export function repositorySkills(
   tarball: Tarball,
@@ -536,7 +551,10 @@ export function repositorySkills(
   const left: RepositorySkills['left'] = []
   for (const dir of listedSkillDirs(tarball, spec)) {
     try {
-      found.push({ dir, files: folderFiles(tarball, dir, limits) })
+      const files = folderFiles(tarball, dir, null)
+      const size = (file: TarFile) => file.data.length
+      const over = overLimit(files, limits, size)
+      found.push(over ? { dir, files: shownFiles(files, limits, size), over } : { dir, files })
     } catch (error) {
       left.push({ path: dir, reason: logText(error) })
     }
@@ -546,7 +564,11 @@ export function repositorySkills(
 }
 
 /** The files of one folder of a repository's tree, refused as `folderFiles` refuses an archive's. */
-export function treeFolder(tree: RepositoryTree, folder: string, limits: FolderLimits): TreeFile[] {
+export function treeFolder(
+  tree: RepositoryTree,
+  folder: string,
+  limits: FolderLimits | null,
+): TreeFile[] {
   const unsafe = tree.unsafe.find((path) => folder === '' || path.startsWith(`${folder}/`))
   if (unsafe !== undefined) {
     throw new LocalizedError({ key: 'marketSkills.github.unsafePath', params: { path: unsafe } })
@@ -566,12 +588,13 @@ export async function treeSkills(
   before: NamesBefore = new Map(),
 ): Promise<RepositorySkills> {
   const left: RepositorySkills['left'] = []
-  const folders: { dir: string; files: TreeFile[]; first: TreeFile[] }[] = []
+  const folders: { dir: string; files: TreeFile[]; first: TreeFile[]; over?: OverLimit }[] = []
   for (const dir of listedSkillDirs(tree, spec)) {
     try {
-      const files = treeFolder(tree, dir, limits)
-      const first = files.filter((file) => file.path === SKILL_FILE || LICENSE_FILE.test(file.path))
-      folders.push({ dir, files, first })
+      const files = treeFolder(tree, dir, null)
+      const size = (file: TreeFile) => file.size
+      const over = overLimit(files, limits, size)
+      folders.push({ dir, files, first: shownFiles(files, limits, size), ...(over && { over }) })
     } catch (error) {
       left.push({ path: dir, reason: logText(error) })
     }
@@ -583,10 +606,10 @@ export async function treeSkills(
   const withData = (files: TreeFile[]): TarFile[] =>
     files.map(({ path, sha, mode }) => ({ path, mode, data: data.get(sha)! }))
   const repository = licenseFile(withData(top)) ?? spec.license ?? null
-  const found = folders.map(({ dir, files, first }) => ({
+  const found = folders.map(({ dir, files, first, over }) => ({
     dir,
     files: withData(first),
-    ...(first.length < files.length && { pending: files }),
+    ...(over ? { over } : first.length < files.length && { pending: files }),
   }))
   const named = namedSkills(found, repository, spec, before)
   return { skills: named.skills, left: [...left, ...named.left] }
