@@ -272,6 +272,10 @@
       "unknown": "Kettu could not check {{path}} for unsaved work, so it did not clean it up.",
       "turn": "This session went on after its work had ended, so Kettu did not clean up {{path}}."
     },
+    "sessionGone": {
+      "title": "{{agent}} no longer has this conversation",
+      "description": "It goes on in a new {{agent}} session, which gets the conversation saved here."
+    },
     "historyUnavailable": {
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."

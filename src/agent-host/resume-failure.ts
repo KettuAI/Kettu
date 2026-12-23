@@ -1,6 +1,6 @@
-// Why an agent did not go on with a session whose project was given another folder. Only an agent
-// that says it does not have the session may cost the session its context there; everything else
-// keeps it, and what cannot be told apart is left to the user.
+// Why an agent did not go on with a session. Only an agent that says it does not have the session
+// may cost the session its context; everything else keeps it. After the project got another folder,
+// what cannot be told apart is left to the user.
 
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { classifyTurnError } from '@shared/plan-limits'
@@ -86,4 +86,26 @@ export function resumeFailure(agentId: AgentId, sessionId: string, error: unknow
   }
   const says = SAYS_MISSING[harnessOf(agentId)] ?? acp
   return says({ text, code: request?.code ?? null, data, sessionId }) ? 'missing' : 'unclear'
+}
+
+/** Words that are only about a missing session, from an agent that does not name which. */
+const ONLY_NOT_FOUND =
+  /^\W*(?:internal error\W+)?(?:error\W+)?(?:acp )?(?:session|conversation|thread) (?:was )?not found\W*$/i
+/** ACP's "Resource not found: <uri>", of something that is not the session. */
+const OTHER_NOT_FOUND = /\bresource not found\s*:\s*(?!["'`(]*<id>)\S/i
+
+/**
+ * Whether the agent said it does not have the session it was to go on with, so that a new one may
+ * take its place. The code alone is enough unless it is about something else. OMP answers with an
+ * internal error and says it in words, which must name the session or say nothing more: a tool
+ * server the agent connects to meanwhile has sessions of its own.
+ */
+export function sessionGone(agentId: AgentId, sessionId: string, error: unknown): boolean {
+  if (!(error instanceof AgentRequestError)) return false
+  const failure = resumeFailure(agentId, sessionId, error)
+  if (failure === 'temporary') return false
+  const text = sessionId === '' ? error.message : error.message.replaceAll(sessionId, '<id>')
+  if (error.code === RESOURCE_NOT_FOUND) return failure === 'missing' || !OTHER_NOT_FOUND.test(text)
+  if (failure !== 'missing') return false
+  return text.includes('<id>') || mentions(error.data, sessionId) || ONLY_NOT_FOUND.test(text)
 }
