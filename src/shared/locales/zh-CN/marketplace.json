@@ -578,7 +578,7 @@
       },
       "filesAnywhere": {
         "name": "这台电脑上的任何文件",
-        "description": "项目之外的文件也能碰，只要你的账号能打开。"
+        "description": "项目之外的文件也能碰，只要你的账号能打开。Kettu 自己的数据和保存密钥、登录信息的地方除外。"
       },
       "processRun": {
         "name": "运行程序",
@@ -590,11 +590,11 @@
       },
       "gitRead": {
         "name": "查看 Git",
-        "description": "查看你项目的分支、改动、历史和 Pull Request。"
+        "description": "查看你项目的分支、改动过的文件内容、历史和 Pull Request。"
       },
       "gitWrite": {
         "name": "操作 Git",
-        "description": "以你的身份提交、推送、拉取、切换分支，创建和合并 Pull Request。"
+        "description": "以你的身份提交、推送、拉取、切换分支、丢弃改动，创建和合并 Pull Request。"
       },
       "systemNotify": {
         "name": "发送通知",
@@ -2771,6 +2771,7 @@
       "instructionsOnly": "仅包含提示指令",
       "instructionsOnlyDetail": "不运行代码，也不请求工具权限。",
       "runsInSandbox": "运行在 Kettu 沙箱中",
+      "programsOutsideSandbox": "会在 Kettu 沙箱之外运行程序",
       "sandboxDomains": "仅可访问 {{domains}}，无法连接其他地址。"
     },
     "skill": {
@@ -3903,6 +3904,7 @@
       "itAdds": "它会添加",
       "itsScriptCan": "它的脚本可以",
       "runsInSandbox": "运行在 Kettu 的沙箱中。",
+      "programsOutsideSandbox": "它运行的程序不受 Kettu 沙箱限制。",
       "noScriptRuns": "不会在这台电脑上运行任何脚本。",
       "connectDomainTitle": "连接到 {{domain}}",
       "connectDomainDetail": "仅通过 HTTPS 连接，不访问其他地址。",

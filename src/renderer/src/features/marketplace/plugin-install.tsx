@@ -74,6 +74,7 @@ import { RecallWarning } from './plugin-recall'
 import { pluginReady } from './ready'
 import {
   ITEM_ICON,
+  RUNS_PROGRAMS,
   SCRIPT_ICON,
   githubShort,
   isGithubAddress,
@@ -110,6 +111,7 @@ export function Line({
   title,
   note,
   risk,
+  alarming = false,
   tag,
   end,
 }: {
@@ -117,6 +119,8 @@ export function Line({
   title: ReactNode
   note?: ReactNode
   risk?: 'high' | 'caution'
+  /** Draws the sentence itself as a warning. */
+  alarming?: boolean
   tag?: ReactNode
   end?: ReactNode
 }) {
@@ -130,7 +134,11 @@ export function Line({
           <span>{title}</span>
           {tag}
         </div>
-        {note && <div className="mx-sheet-li__s">{note}</div>}
+        {note && (
+          <div className="mx-sheet-li__s" data-alarming={alarming || undefined}>
+            {note}
+          </div>
+        )}
       </div>
       {end && <span className="k-plug-line__end">{end}</span>}
     </div>
@@ -176,6 +184,7 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
     <Line
       icon={icon}
       risk={high ? 'high' : caution ? 'caution' : undefined}
+      alarming={row.permission === RUNS_PROGRAMS}
       title={
         row.domain
           ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
@@ -694,9 +703,11 @@ export function PluginConsent({
             <Icon icon={contents.script ? Shield01Icon : InformationCircleIcon} size={14} />
             <span>
               {t(
-                contents.script
-                  ? 'installSheet.plugin.runsInSandbox'
-                  : 'installSheet.plugin.noScriptRuns',
+                !contents.script
+                  ? 'installSheet.plugin.noScriptRuns'
+                  : contents.permissions.includes(RUNS_PROGRAMS)
+                    ? 'installSheet.plugin.programsOutsideSandbox'
+                    : 'installSheet.plugin.runsInSandbox',
               )}
             </span>
           </span>

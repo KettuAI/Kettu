@@ -258,6 +258,9 @@ export function addsRows(adds: PublishAdds[] | undefined): PluginItemRow[] {
   return rows
 }
 
+/** Lets a plugin do whatever the user can, outside the sandbox its script runs in. */
+export const RUNS_PROGRAMS = 'process.run'
+
 /** The permissions a script declares, the ones that ask for most last. */
 const RISK_ORDER: Record<PermissionRisk, number> = { normal: 0, caution: 1, high: 2 }
 
@@ -285,7 +288,12 @@ export function permissionRows(permissions: readonly string[]): PermissionRow[] 
           ]
         : []
     })
-    .sort((a, b) => RISK_ORDER[a.risk] - RISK_ORDER[b.risk])
+    .sort(
+      (a, b) =>
+        // Read first: beside it the others add little.
+        Number(b.permission === RUNS_PROGRAMS) - Number(a.permission === RUNS_PROGRAMS) ||
+        RISK_ORDER[a.risk] - RISK_ORDER[b.risk],
+    )
 }
 
 /** The plugin an item of the skills or MCP servers kept came with, by its kept id. */

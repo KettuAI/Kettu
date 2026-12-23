@@ -9,6 +9,7 @@ import apiTypes from '../../../packages/plugin-api/index.d.ts?raw'
 import apiLicense from '../../../packages/plugin-api/LICENSE?raw'
 import apiTestingTypes from '../../../packages/plugin-api/testing.d.ts?raw'
 import apiTesting from '../../../packages/plugin-api/testing.mjs?raw'
+import apiTestingComputer from '../../../packages/plugin-api/testing-computer.mjs?raw'
 import apiTestingSessions from '../../../packages/plugin-api/testing-sessions.mjs?raw'
 import agents from '../../../packages/plugin-api/template/AGENTS.md?raw'
 import jsconfig from '../../../packages/plugin-api/template/jsconfig.json?raw'
@@ -33,6 +34,7 @@ export function apiFilesOf(): TemplateFile[] {
     { path: `${API}/files.d.ts`, text: apiFiles },
     { path: `${API}/capabilities.json`, text: apiCapabilities },
     { path: `${API}/testing.mjs`, text: apiTesting },
+    { path: `${API}/testing-computer.mjs`, text: apiTestingComputer },
     { path: `${API}/testing-sessions.mjs`, text: apiTestingSessions },
     { path: `${API}/testing.d.ts`, text: apiTestingTypes },
     { path: `${API}/LICENSE`, text: apiLicense },

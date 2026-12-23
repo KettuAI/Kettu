@@ -11,5 +11,12 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "files": ["index.d.ts", "testing.d.ts", "testing.mjs", "testing-sessions.mjs", "testing.test.mjs"]
+  "files": [
+    "index.d.ts",
+    "testing.d.ts",
+    "testing.mjs",
+    "testing-computer.mjs",
+    "testing-sessions.mjs",
+    "testing.test.mjs"
+  ]
 }

@@ -3,8 +3,10 @@
 // host's managers through `PluginHostParts`, read when a call is made, since most of them are made
 // after the plugin host is.
 
+import os from 'node:os'
 import type { AgentId } from '@shared/agents'
 import type { AgentOptions } from '@shared/agent-host'
+import type { GitStatus } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import type { HostToMain } from '@shared/host-control'
@@ -13,12 +15,12 @@ import type { ArtifactService } from '../artifacts/service'
 import type { ArtifactStore } from '../artifacts/store'
 import type { BotManager } from '../bots/manager'
 import type { CommandsService } from '../commands/service'
-import type { Env } from '../find-command'
 import type { FilesService } from '../files'
 import type { GitServiceApi } from '../git/api'
 import type { HostFsService } from '../host-fs'
 import type { MemoryService } from '../memory/service'
 import type { PluginActivitySink } from '../plugin-runtime/activity'
+import type { AgentTrees } from '../agent-trees'
 import type { PluginDomain } from '../plugin-runtime/call'
 import { agentToolsDomain } from '../plugin-runtime/domains/agent-tools'
 import { backgroundDomain } from '../plugin-runtime/domains/background'
@@ -49,12 +51,15 @@ import type { ProviderLibrary } from '../providers/library'
 import type { RolesService } from '../roles/service'
 import type { RoutinesManager } from '../routines/manager'
 import type { SessionManager } from '../sessions'
+import type { EnvironmentService } from '../shell-env'
 import type { TaskEngine } from '../workflow/engine'
 import type { UsageManager } from '../usage/manager'
 import type { WorkflowLibrary } from '../workflow/library'
 
 export interface PluginHostParts {
   platform: Platform
+  /** The user's home folder. */
+  homeDir: string
   userDataPath: string
   settings: HostSettings
   updateSettings(next: HostSettings): Promise<void>
@@ -103,8 +108,27 @@ export interface PluginHostParts {
   /** Asks the process that runs the host, main or the daemon. */
   send(message: HostToMain): void
   /** The user's own environment, as an agent's process gets it: it may hold credentials. */
-  agentEnv(): Env
+  env: Pick<EnvironmentService, 'agentEnv' | 'ready'>
+  /** Lists and ends processes, and keeps the ones started for the next host to end after a crash. */
+  processes: AgentTrees
+  /** Text with the secrets Kettu knows and what looks like one masked. */
+  redact(text: string): string
   log(level: 'info' | 'warn', message: string): void
+}
+
+/** The parts that come from what started the host. */
+export function optionParts(options: {
+  platform: Platform
+  homeDir?: string
+  userDataPath: string
+  send(message: HostToMain): void
+}): Pick<PluginHostParts, 'platform' | 'homeDir' | 'userDataPath' | 'send'> {
+  return {
+    platform: options.platform,
+    homeDir: options.homeDir ?? os.homedir(),
+    userDataPath: options.userDataPath,
+    send: (message) => options.send(message),
+  }
 }
 
 /** One part of Kettu that plugins may use. */
@@ -129,24 +153,34 @@ const DOMAINS: readonly DomainFactory[] = [
 
 export interface PluginDomains extends PluginDomain {
   stopped(pluginId: string): void
-  dispose(): void
+  /** Resolves once every part has let go of what it holds. */
+  dispose(): Promise<void>
+  /** The Git service saw a repository it watches change. */
+  gitChanged(status: GitStatus): void
 }
 
 export function createPluginDomains(parts: () => PluginHostParts): PluginDomains {
   const domains = DOMAINS.map((create) => create(parts))
-  const each = (what: string, run: (domain: PluginDomain) => void): void => {
-    for (const domain of domains) {
-      try {
-        run(domain)
-      } catch (error) {
+  const each = (what: string, run: (domain: PluginDomain) => unknown): unknown[] =>
+    domains.map((domain) => {
+      const failed = (error: unknown): void =>
         parts().log('warn', `Could not ${what}: ${(error as Error).message}`)
+      try {
+        const done = run(domain)
+        return done instanceof Promise ? done.catch(failed) : done
+      } catch (error) {
+        failed(error)
+        return undefined
       }
-    }
-  }
+    })
   return {
     calls: Object.assign({}, ...domains.map((domain) => domain.calls)) as PluginDomain['calls'],
     stopped: (pluginId) =>
-      each(`clean up after ${pluginId}`, (domain) => domain.stopped?.(pluginId)),
-    dispose: () => each('stop a part of the plugin API', (domain) => domain.dispose?.()),
+      void each(`clean up after ${pluginId}`, (domain) => domain.stopped?.(pluginId)),
+    dispose: async () => {
+      await Promise.all(each('stop a part of the plugin API', (domain) => domain.dispose?.()))
+    },
+    gitChanged: (status) =>
+      void each('tell plugins of a repository', (domain) => domain.gitChanged?.(status)),
   }
 }

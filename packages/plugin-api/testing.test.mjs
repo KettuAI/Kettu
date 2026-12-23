@@ -382,6 +382,91 @@ test('create.mjs starts a plugin whose own test passes', () => {
   }
 })
 
+test('files, programs and Git work on a computer the test makes up', async () => {
+  const manifest = {
+    name: 'changelog',
+    extensions: {
+      'sh.kettu': {
+        permissions: ['files.read', 'files.write', 'process.run', 'git.read', 'git.write'],
+      },
+    },
+  }
+  const source = `
+    const app = { project: 'app' }
+    module.exports.seen = []
+    module.exports.release = async (version) => {
+      const file = { ...app, path: 'CHANGELOG.md' }
+      const { text, version: read } = await kettu.call('files.read', file)
+      const { stdout } = await kettu.call('process.run', { ...app, command: 'npm', args: ['test'] })
+      await kettu.call('files.write', { ...file, text: '## ' + version + '\\n' + text, version: read })
+      await kettu.call('git.commit', { ...app, message: 'Release ' + version })
+      return stdout
+    }
+    module.exports.serve = async () => {
+      await kettu.call('files.watch', app)
+      return kettu.call('process.start', { ...app, command: 'npm', args: ['start'] })
+    }
+    kettu.on('files.changed', ({ paths }) => { module.exports.seen.push(...paths) })
+    kettu.on('process.output', ({ text }) => { module.exports.seen.push(text) })
+    kettu.on('process.exit', ({ signal }) => { module.exports.seen.push(signal) })
+  `
+  const file = { project: 'app', path: 'CHANGELOG.md' }
+  const plugin = loadPluginFromSource(
+    { manifest, source },
+    {
+      files: { projects: { app: { 'CHANGELOG.md': 'old', 'src/a.ts': 'one\ntwo' } } },
+      processRun: ({ args }) => ({ stdout: `ran ${args?.[0]}` }),
+    },
+  )
+  const { release, serve, seen } = /** @type {any} */ (plugin.exports)
+  assert.equal(await release('2.0'), 'ran test')
+  assert.equal(plugin.files.text(file), '## 2.0\nold')
+  assert.deepEqual(plugin.gitCalls, [
+    { call: 'git.commit', options: { project: 'app', message: 'Release 2.0' } },
+  ])
+
+  const { id } = await serve()
+  await plugin.files.change(file, 'by hand')
+  await plugin.programs[0]?.output('ready')
+  await plugin.call('process.kill', { id })
+  assert.deepEqual([...seen], ['CHANGELOG.md', 'ready', 'SIGTERM'])
+  assert.deepEqual(await plugin.call('process.list'), [])
+
+  // The same refusals as in Kettu.
+  const write = (/** @type {object} */ options) =>
+    plugin.call('files.write', { ...file, text: 'x', ...options })
+  await assert.rejects(write({ version: 'old' }), /changed since/)
+  await assert.rejects(write({ mode: 'create' }), /already something/)
+  await assert.rejects(write({ path: '../x' }), /\.\./)
+  await assert.rejects(write({ path: '.git/config' }), /\.git/)
+  await assert.rejects(plugin.call('files.read', { path: '/etc/hosts' }), /files\.anywhere/)
+  assert.deepEqual(await plugin.call('files.search', { project: 'app', query: 'TWO' }), {
+    matches: [{ path: 'src/a.ts', line: 2, text: 'two' }],
+    nextCursor: null,
+    more: false,
+  })
+  const reader = loadPluginFromSource({
+    manifest: { name: 'reader', extensions: { 'sh.kettu': { permissions: ['files.read'] } } },
+    source,
+  })
+  await assert.rejects(reader.call('files.write', file), /"files.write"/)
+  await assert.rejects(reader.call('process.run', { command: 'ls' }), /"process.run"/)
+})
+
+test('every call of the plugin API has a stand-in', async () => {
+  const { calls } = JSON.parse(
+    readFileSync(path.join(import.meta.dirname, 'capabilities.json'), 'utf8'),
+  )
+  const plugin = loadPluginFromSource({
+    manifest: { name: 'empty', extensions: { 'sh.kettu': {} } },
+    source: '',
+  })
+  for (const call of Object.keys(calls)) {
+    const said = await plugin.call(call).then(String, String)
+    assert.doesNotMatch(said, /has no call/, call)
+  }
+})
+
 test('shows sessions, use and what Kettu holds only as the permissions allow', async () => {
   const source = {
     source: '',

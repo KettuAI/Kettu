@@ -581,7 +581,7 @@ export class PluginsService {
   }
 
   /** A plugin's own folder for what its servers write, which updates keep. */
-  private dataDir(id: string): string {
+  dataDir(id: string): string {
     return path.join(this.folderOf(id), 'data')
   }
 
