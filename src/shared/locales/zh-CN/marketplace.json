@@ -743,6 +743,7 @@
       "title": "安装 {{name}}",
       "replaceTitle": "替换 {{name}}",
       "fromFolder": "这台电脑上的文件夹",
+      "fromZip": "这台电脑上的 .zip 文件",
       "dev": "开发中",
       "failed": "无法安装：{{error}}",
       "skipsSkill": "会跳过技能 {{name}}：已经添加过同名的技能，来自 {{from}}。"
@@ -3208,7 +3209,7 @@
       "authorBanner": "你是这个仓库的作者？可以直接上架到市场，让所有用户一键安装并自动收更新。",
       "switchToPublish": "改为发布到市场 →",
       "localTitle": "选择本机文件夹或压缩包，自动识别扩展类型",
-      "localHint": "支持插件目录（plugin.json，自动开启 Dev 模式支持一键重载）、主题包（目录 / .zip / .json）、Skill 目录、.yaml 工作流与 .mcpb 包。",
+      "localHint": "支持插件（含 plugin.json 的目录，自动开启 Dev 模式支持一键重载；或 .zip）、主题包（目录 / .zip / .json）、Skill 目录、.yaml 工作流与 .mcpb 包。",
       "chooseFolder": "选择文件夹…",
       "chooseFile": "选择文件（.zip / .json / .yaml / .mcpb）…",
       "scanningLocal": "正在识别内容…",

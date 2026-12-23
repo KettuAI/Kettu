@@ -619,12 +619,12 @@ function useByline(plan: PluginPlan, meta: PluginMeta, where: string | null): st
       ? (meta.publisher ?? t('community.source'))
       : source.kind === 'github'
         ? githubShort(source.url)
-        : t('plugin.install.fromFolder')
+        : t(source.zip ? 'plugin.install.fromZip' : 'plugin.install.fromFolder')
   return [
     from,
     t('kind.plugin'),
     contents.version,
-    source.kind === 'local' ? t('plugin.install.dev') : null,
+    source.kind === 'local' && !source.zip ? t('plugin.install.dev') : null,
     where,
   ]
     .filter(Boolean)

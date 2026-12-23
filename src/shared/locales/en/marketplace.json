@@ -751,6 +751,7 @@
       "title": "Install {{name}}",
       "replaceTitle": "Replace {{name}}",
       "fromFolder": "A folder on this computer",
+      "fromZip": "A .zip file on this computer",
       "dev": "Dev",
       "failed": "Couldn’t install it: {{error}}",
       "skipsSkill": "Skips the skill {{name}}: a skill of that name is already added, from {{from}}."
@@ -3327,7 +3328,7 @@
       "authorBanner": "Are you the author of this repository? Publish it directly to the Marketplace so everyone can install it in one click.",
       "switchToPublish": "Publish to Marketplace →",
       "localTitle": "Choose a local folder or archive to detect automatically",
-      "localHint": "Supports plugin folders (plugin.json, auto Dev mode with 1-click reload), theme packages (folder / .zip / .json), Skill folders, .yaml workflows, and .mcpb bundles.",
+      "localHint": "Supports plugins (a folder with plugin.json, in Dev mode with 1-click reload, or a .zip), theme packages (folder / .zip / .json), Skill folders, .yaml workflows, and .mcpb bundles.",
       "chooseFolder": "Choose folder…",
       "chooseFile": "Choose file (.zip / .json / .yaml / .mcpb)…",
       "scanningLocal": "Inspecting path…",
