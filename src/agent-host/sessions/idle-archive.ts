@@ -39,7 +39,7 @@ export interface IdleArchiveContext {
   needsAttention(record: SessionRecord): boolean
 }
 
-function hasPendingState(record: SessionRecord): boolean {
+export function hasPendingState(record: SessionRecord): boolean {
   return (
     (record.queue?.length ?? 0) > 0 ||
     (record.pendingInterSession?.length ?? 0) > 0 ||

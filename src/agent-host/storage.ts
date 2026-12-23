@@ -1120,6 +1120,10 @@ function routineOf(value: unknown): Routine | null {
       : {}),
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
+    ...(value.keepAllRunSessions === true ? { keepAllRunSessions: true } : {}),
+    ...(isKeptRunSessions(value.waitingKeptRunSessions)
+      ? { waitingKeptRunSessions: value.waitingKeptRunSessions }
+      : {}),
     enabled: value.enabled,
     ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
     createdAt: value.createdAt,

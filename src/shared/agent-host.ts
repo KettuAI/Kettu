@@ -472,6 +472,7 @@ import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
 import type {
+  KeptRunSessions,
   PermissionScope,
   RoutineChanges,
   RoutineDraft,
@@ -3060,6 +3061,11 @@ export interface HostContract extends PluginContract {
     params: { routineId: string; before?: number }
     result: RunPage
   }
+  // How many sessions keeping only so many runs would delete now.
+  'routines.countRemoved': {
+    params: { routineId: string; keptRunSessions: KeptRunSessions }
+    result: { count: number }
+  }
   // The routine's page is shown: its ended runs count as seen.
   'routines.markSeen': { params: { routineId: string }; result: void }
   // Bots: persistent coordinators, external channels, and dispatch ledger.
@@ -4813,7 +4819,7 @@ export interface HostContract extends PluginContract {
     result: { dispatched: boolean }
   }
   // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
-  // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.99
+  // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.98
   // take no notice of it and answer everything, as every host does for a client that omits it.
   'agentInbox.list': {
     params: { status?: AgentInboxListStatus; limit?: number; page?: number; cursor?: string }
@@ -5585,6 +5591,7 @@ export const HOST_METHODS = [
   'routines.answerChange',
   'routines.cancelRun',
   'routines.runs',
+  'routines.countRemoved',
   'routines.markSeen',
   'bots.list',
   'bots.get',

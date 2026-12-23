@@ -933,7 +933,6 @@
     "routineTimeLimit": "单次超时",
     "routineTimeLimitHint": "运行到达此时长后自动中止（含等待批准耗时）。",
     "routineKeptRuns": "保留运行会话",
-    "routineKeptRunsHint": "更早的运行会话会被自动清理，摘要记录仍保留在历史中。",
     "routineCreate": "创建定时任务",
     "routineCancel": "取消",
     "routineRuns": "最近运行记录",

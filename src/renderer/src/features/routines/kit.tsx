@@ -90,6 +90,7 @@ export function Select<T extends string>({
   options,
   icon,
   width,
+  disabled,
   onChange,
 }: {
   label: string
@@ -97,6 +98,7 @@ export function Select<T extends string>({
   options: readonly { value: T; label: string }[]
   icon?: IconSvgElement
   width?: number
+  disabled?: boolean
   onChange: (value: T) => void
 }) {
   const picked = options.find((option) => option.value === value)
@@ -116,6 +118,7 @@ export function Select<T extends string>({
           data-kettu-slot="select"
           className="ui-ss-select ui-spf-lang k-select"
           style={width ? { width } : undefined}
+          disabled={disabled}
           aria-label={label}
           aria-haspopup="menu"
           aria-expanded={open}

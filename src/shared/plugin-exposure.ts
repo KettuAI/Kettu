@@ -73,6 +73,7 @@ export const HOST_METHODS_OPEN = {
     'projects.mcp',
     'routines.list',
     'routines.runs',
+    'routines.countRemoved',
     'bots.list',
     'bots.get',
     'bots.chats',
