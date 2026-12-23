@@ -16,6 +16,7 @@ import {
   type NotificationSoundPreset,
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
+import { pluginNoticeShown } from '@shared/plugin-notice-choices'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { sendCommand, sendEvent } from './events'
@@ -23,6 +24,7 @@ import { t } from './i18n'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { notificationSoundPlayer } from './notification-sound'
+import type { PluginNoticeWords } from './plugin-system'
 import { appFocused, currentWindow } from './window'
 
 const log = createLogger('notifications')
@@ -73,6 +75,18 @@ export function playScenarioSound(
     .catch(() => {
       void notificationSoundPlayer.play(preset)
     })
+}
+
+/** Plays a sound picked for one kind of notice, when Kettu's sounds are on and it is time for one. */
+function playOwnSound(
+  sound: NotificationSoundPreset,
+  settings: SettingsFile,
+  focused: boolean,
+): void {
+  const { sounds, ...rest } = settings.notifications
+  const own = { ...rest, sounds: { ...sounds, turnEnded: sound } }
+  const preset = resolveNotificationSound(own, 'turnEnded', { focused })
+  if (preset) void notificationSoundPlayer.play(preset)
 }
 
 /**
@@ -347,15 +361,18 @@ export function notifyNotice(
 
 /**
  * A plugin's notification, under its name, shown focused or not since nothing in the window says
- * it; null while the user keeps plugins' notifications away.
+ * it; null while the user keeps plugins' notifications, or those of its kind, away.
  */
 export function notifyPlugin(
-  words: { title: string; body: string; plugin: string },
+  words: PluginNoticeWords,
   settings: SettingsFile,
   done: { clicked(): void; closed(): void },
 ): Notification | null {
-  if (!settings.notifications.plugins) return null
-  playScenarioSound('turnEnded', settings, { focused: appFocused() })
+  const focused = appFocused()
+  const how = pluginNoticeShown(settings, words.kind, focused)
+  if (!how) return null
+  if (how.sound === undefined) playScenarioSound('turnEnded', settings, { focused })
+  else playOwnSound(how.sound, settings, focused)
   const { plugin, title, body } = words
   const notification = new Notification({
     title: t('notifications.fromPlugin', { plugin, title }),

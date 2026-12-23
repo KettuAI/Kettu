@@ -61,6 +61,8 @@ describe('the messages between the host and main', () => {
       ...notice,
       answers: true,
     })
+    const ofKind = { ...notice, answers: true, noticeKind: 'build-failed' }
+    expect(pluginSystemCall(ofKind)).toEqual(ofKind)
     expect(pluginSystemCall({ kind: 'open-url', url: 'https://example.com' })).toEqual({
       kind: 'open-url',
       url: 'https://example.com/',
@@ -74,6 +76,7 @@ describe('the messages between the host and main', () => {
       { ...notice, answers: true, pluginId: '../x' },
       { ...notice, answers: true, title: 'a'.repeat(121) },
       { ...notice, answers: true, title: '' },
+      { ...notice, answers: true, noticeKind: 'p0123456789ab/a' },
       { kind: 'open-url', url: 'file:///etc/passwd' },
       { kind: 'open-file', path: '/a' },
       { kind: 'clipboard-write', text: 1 },

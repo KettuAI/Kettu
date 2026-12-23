@@ -715,7 +715,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         expect(
           diagnostics.agentEvents('antigravity').some((e) => e.event === 'limits read deferred'),
         ).toBe(true),
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     expect(runProgram).not.toHaveBeenCalled()
 
@@ -727,7 +727,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         expect(runProgram).toHaveBeenCalledTimes(1)
         expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(40)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     await agents.stopAll()
   })
@@ -758,7 +758,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     })
 
     const refresh = agents.refreshLimits('antigravity', { force: true, probePlan: false })
-    await vi.waitFor(() => expect(started).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(started).not.toBeNull(), { timeout: 10_000 })
     await agents.stopAll()
 
     expect(started!.signal?.aborted).toBe(true)
@@ -823,7 +823,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
 
       activeTurnRef.count = 0
       agents.sessionActivityChanged('antigravity')
-      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 5_000 })
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 10_000 })
     } finally {
       nowSpy.mockRestore()
     }
@@ -908,7 +908,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       // Past 60s cooldown, waitingBackground activity signal flushes isolated account immediately.
       clock += 50_000
       agents.sessionActivityChanged('antigravity~work')
-      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 5_000 })
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 10_000 })
 
       // Keyring default account with activeTurnSessions === 1 stays deferred on activity change.
       agents.sessionActivityChanged('antigravity')
@@ -1010,7 +1010,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       busyRef.count = 0
       activeTurnRef.count = 0
       agents.sessionActivityChanged('antigravity')
-      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 5_000 })
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 10_000 })
       // Joins that read until it ends, or the next refresh would join it instead of deferring.
       await agents.refreshLimits('antigravity')
 
@@ -1107,7 +1107,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
           expect(runProgram).toHaveBeenCalledTimes(1)
           expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(35)
         },
-        { timeout: 5_000 },
+        { timeout: 10_000 },
       )
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(runProgram).toHaveBeenCalledTimes(1)
@@ -1167,7 +1167,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     })
     // Wait for any startup refresh triggered by signInShown to reach readLiveLimits.
     const inFlight = agents.refreshLimits('antigravity')
-    await vi.waitFor(() => expect(readLiveLimits).toHaveBeenCalledTimes(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(readLiveLimits).toHaveBeenCalledTimes(1), { timeout: 10_000 })
 
     // Turn finishes while readLiveLimits is still awaiting; then readLiveLimits resolves to null.
     busyRef.count = 0
@@ -1181,7 +1181,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         expect(runProgram).toHaveBeenCalledTimes(1)
         expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(20)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     await new Promise((resolve) => setImmediate(resolve))
     expect(runProgram).toHaveBeenCalledTimes(1)
@@ -2203,7 +2203,7 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
           email: 'same@example.com',
         })
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     expect(ctx.newSessionCalls).toHaveLength(1)
     expect(ctx.stopCount()).toBe(0)

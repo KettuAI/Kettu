@@ -995,6 +995,21 @@
       "description": "插件发出的通知，标题里会写明是哪个插件。",
       "keywords": "插件 扩展 通知 提醒 plugin"
     },
+    "pluginKinds": {
+      "name": "插件的各类通知",
+      "description": "每个插件会通知你哪些事。可以关掉某一类，或选择它的提示音和显示时机。",
+      "keywords": "插件 扩展 通知 类别 提示音 静音 后台 plugin",
+      "badge": "插件",
+      "how": "“{{kind}}”怎么显示",
+      "when": {
+        "always": "始终",
+        "alwaysHint": "Kettu 窗口位于前台时也显示。",
+        "background": "仅后台",
+        "backgroundHint": "仅在没有 Kettu 窗口位于前台时显示。"
+      },
+      "sound": "提示音",
+      "sameSound": "与“回合完成”相同"
+    },
     "sound": {
       "name": "播放提示音",
       "description": "为审批弹窗、回合完成、Bot、子任务与报错分别配置克制的短提示音，支持点击试听。",
@@ -5452,6 +5467,8 @@
       "selectNone": "全不选",
       "added": "已添加",
       "gitOnly": "只能用于 Git",
+      "nonAscii_other": "有 {{count}} 台没有列出：{{names}}。它们在 ~/.ssh/config 里的 Host 名含有中文等非英文字符。在 Host 那一行最前面加一个英文名，或者手动添加。",
+      "nameSeparator": "、",
       "group": "放进分组",
       "production": "标记为生产环境",
       "foot": "照终端里 ssh 的方式登录，不用填密码。加好后每台检测一次。",

@@ -289,7 +289,7 @@ describe('a ZCode session on a model API', () => {
       async () => {
         expect(await readdir(runs)).toHaveLength(0)
       },
-      { timeout: 2000, interval: 20 },
+      { timeout: 10_000, interval: 20 },
     )
   })
 

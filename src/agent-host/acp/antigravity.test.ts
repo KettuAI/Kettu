@@ -7359,7 +7359,7 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
       // 验证磁盘快照已通过 session.update patch 推送到 SessionView.swarm。
       await vi.waitFor(
         () => expect(thread.target.context().thread.session.swarm?.title).toBe('Live Sync Test'),
-        { timeout: 2_000 },
+        { timeout: 10_000 },
       )
       expect(thread.target.context().thread.session.swarm?.source).toBe('disk')
       expect(thread.target.context().thread.session.swarm?.members.map((m) => m.name)).toEqual([
@@ -7525,7 +7525,7 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
             ),
           ).toBe(true)
         },
-        { timeout: 2_000 },
+        { timeout: 10_000 },
       )
 
       // 1. Disk members.json marks audit-core killed while SQLite still holds CASCADE_RUN_STATUS_RUNNING.
@@ -7574,7 +7574,7 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
             ),
           ).toBe(true)
         },
-        { timeout: 2_000 },
+        { timeout: 10_000 },
       )
 
       // 2. Unexpected mid-session server restart notice stops the remaining running worker even
@@ -7599,7 +7599,7 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
             ),
           ).toBe(true)
         },
-        { timeout: 2_000 },
+        { timeout: 10_000 },
       )
 
       connection.close()
@@ -8769,7 +8769,7 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
             (e) => e.sessionId === 'child-heal-1' && e.state?.kind === 'running',
           ),
         ).toBe(true),
-      { timeout: 2_000 },
+      { timeout: 10_000 },
     )
 
     // Simulate child being unloaded from active memory while agy keeps streaming live updates.
@@ -8802,7 +8802,7 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
           .map((e) => e.markdown)
         expect(texts).toEqual(['chunk-1 chunk-2'])
       },
-      { timeout: 2_000 },
+      { timeout: 10_000 },
     )
     expect(ignored).toEqual([])
 

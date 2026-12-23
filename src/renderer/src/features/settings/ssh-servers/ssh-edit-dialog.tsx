@@ -183,9 +183,9 @@ function SshEditDialogBody({
   const [now] = useState(() => Date.now())
 
   const trimmedName = normalizeSshServerName(name)
-  const nameTaken = trimmedName
-    ? findSshServerNameConflict(servers, trimmedName, server.id)
-    : undefined
+  const nameTaken = findSshServerNameConflict(servers, trimmedName || server.alias, server.id)
+  // Two servers may already share a name: that is pointed out, and blocks no other change.
+  const nameKept = trimmedName === normalizeSshServerName(server.name)
   const portNum = Number(port)
   const host = address.trim()
   const user = username.trim()
@@ -250,7 +250,8 @@ function SshEditDialogBody({
   }
 
   const change = loginChange()
-  const canSave = !saving && addressOk && !duplicate && !nameTaken && change !== 'invalid'
+  const canSave =
+    !saving && addressOk && !duplicate && (!nameTaken || nameKept) && change !== 'invalid'
 
   const save = async (): Promise<void> => {
     if (change === 'invalid') return
@@ -546,7 +547,7 @@ function SshEditDialogBody({
             />
             {nameTaken ? (
               <small className="ss-field__error" role="alert">
-                {t('sshServers.addDialog.nameTaken', { name: trimmedName })}
+                {t('sshServers.addDialog.nameTaken', { name: trimmedName || server.alias })}
               </small>
             ) : (
               <small className="ss-field__hint">

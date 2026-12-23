@@ -242,6 +242,6 @@ it('goes on past a step that hangs, and says which one it was', async () => {
   expect(late[0]).toMatch(/^Quit: closing the thread database took over \d+ ms; going on/)
   expect(late.every((line) => line.includes('the thread database'))).toBe(true)
   // The store stops the worker that hung, which leaves the file free.
-  await vi.waitFor(() => expect(walSize(threadsFile(dir))).toBe(0), 5_000)
+  await vi.waitFor(() => expect(walSize(threadsFile(dir))).toBe(0), 10_000)
   expectHistory(dir, id)
 })

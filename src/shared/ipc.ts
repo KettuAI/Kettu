@@ -132,6 +132,7 @@ import type {
   SshBulkUpdatePatch,
   SshCredentialMeta,
   SshCredentialUpsertInput,
+  SshConfigDiscoveryResult,
   SshImportCandidate,
   SshKeyFileInspection,
   SshServerUpsertInput,
@@ -783,7 +784,7 @@ export interface IpcInvokeContract {
   'ssh-vault:delete-credential': { args: [id: string]; result: SshVaultSnapshot }
   'ssh-vault:discover-config': {
     args: []
-    result: { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+    result: SshConfigDiscoveryResult
   }
   'ssh-vault:import-servers': {
     args: [candidates: SshImportCandidate[], options?: SshBatchImportOptions]
@@ -1619,9 +1620,7 @@ export interface KettuApi {
     trustHostKeys(entries: SshTrustHostKeyEntry[]): Promise<SshVaultSnapshot>
     upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta>
     deleteCredential(id: string): Promise<SshVaultSnapshot>
-    discoverConfig(): Promise<
-      { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
-    >
+    discoverConfig(): Promise<SshConfigDiscoveryResult>
     importServers(
       candidates: SshImportCandidate[],
       options?: SshBatchImportOptions,

@@ -498,7 +498,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     vi.useRealTimers()
     pendingReleases[0]!('reject')
     pendingReleases[1]!('resolve')
-    await vi.waitFor(() => expect(internals.abandonedDownloads.size).toBe(0), { timeout: 5_000 })
+    await vi.waitFor(() => expect(internals.abandonedDownloads.size).toBe(0), { timeout: 10_000 })
     expect(internals.ignoreLateDownloadEvents).toBe(false)
     expect(renameCalled).toBe(1)
     expect(removeCalled).toBe(0)

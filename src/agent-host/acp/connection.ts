@@ -2748,7 +2748,7 @@ export class AcpConnection implements AgentConnection {
           update.sessionUpdate === 'agent_message_chunk' ||
           update.sessionUpdate === 'agent_thought_chunk'
         ) {
-          this.acpMetrics.onOutput(sessionId)
+          this.acpMetrics.onOutput(sessionId, update.sessionUpdate === 'agent_thought_chunk')
         } else if (
           update.sessionUpdate === 'tool_call' ||
           update.sessionUpdate === 'tool_call_update'
@@ -2760,7 +2760,7 @@ export class AcpConnection implements AgentConnection {
           update.sessionUpdate === 'usage_update' &&
           this.prompting.has(sessionId)
         ) {
-          const call = codebuddyCallSpeed(update)
+          const call = codebuddyCallSpeed(update, this.acpMetrics.showedThought(sessionId))
           if (call) this.acpMetrics.onTimedCall(sessionId, call)
         }
       }
