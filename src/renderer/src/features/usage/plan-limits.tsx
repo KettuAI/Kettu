@@ -1234,7 +1234,9 @@ function QuotaAccountCard({
     return range ? () => openUsage(range.choice) : null
   }
 
-  const cardLabel = [card.name, card.plan ?? card.tier, named ? where.join(' · ') : null]
+  // One of several workspaces of an email already has the plan in its name.
+  const tier = card.tier && card.name.includes(` \u00b7 ${card.tier}`) ? null : card.tier
+  const cardLabel = [card.name, card.plan ?? tier, named ? where.join(' · ') : null]
     .filter(Boolean)
     .join(', ')
 
@@ -1326,7 +1328,7 @@ function QuotaAccountCard({
                 {t('limits.failed')}
               </span>
             ) : (
-              card.tier && <span className="k-u-qtier">{card.tier}</span>
+              tier && <span className="k-u-qtier">{tier}</span>
             )}
             {card.externalSource?.pooledCount ? (
               <span className="k-u-qtier">

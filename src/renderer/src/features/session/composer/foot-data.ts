@@ -2,12 +2,13 @@
 
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { changedFileCount, type GitStatus } from '@shared/git'
+import { planAccountKeys } from '@shared/plan-accounts'
 import { selectActiveModelLimit } from '@shared/plan-limits'
 import type { ComponentData } from '@shared/theme-components/catalog'
 import type { TemplateNode } from '@shared/theme-components/template'
 import { usageTone } from '@renderer/features/sidebar/plan-usage'
 import { limitShort } from '@renderer/lib/format'
-import { accountAgents, accountKey } from '@renderer/lib/plan-readings'
+import { accountAgents, accountCardKey } from '@renderer/lib/plan-readings'
 import { planTier } from '@renderer/lib/plan-tier'
 import { usePlanReadings } from '@renderer/stores/agents'
 import { useShownHostAgents } from '@renderer/stores/window-host'
@@ -74,10 +75,11 @@ export function useAccountsData(
   own: AgentStatus | null | undefined,
   now: number,
 ): FootData['accounts'] {
-  const accounts = accountAgents(useShownHostAgents(), usePlanReadings())
-  const ownKey = own ? accountKey(own) : null
+  const hosts = useShownHostAgents()
+  const accounts = accountAgents(hosts, usePlanReadings())
+  const ownAccount = own ? planAccountKeys(hosts.flatMap(({ agents }) => agents)).of(own) : null
   return accounts
-    .flatMap(({ agent, name, limits }) => {
+    .flatMap(({ key, agent, name, limits }) => {
       const limit = selectActiveModelLimit(limits, now) ?? limits[0]
       if (!limit || limit.usedPercent === null) return []
       const { used, left, level, resetsIn } = limitData(limit, now)
@@ -87,7 +89,7 @@ export function useAccountsData(
         agent: agent.harnessId,
         ...(plan ? { plan } : {}),
         current: own
-          ? agent.id === own.id || (ownKey !== null && accountKey(agent) === ownKey)
+          ? agent.id === own.id || (ownAccount !== null && key === accountCardKey(ownAccount))
           : false,
         used,
         left,

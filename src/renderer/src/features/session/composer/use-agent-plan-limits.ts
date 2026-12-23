@@ -161,6 +161,7 @@ export function useComposerProviderLimits(
           harnessId: agent.harnessId,
           name: agent.name,
           email,
+          accountId: agent.account?.id,
           hostId,
           limits: agent.limits,
           balances: agent.balances,
