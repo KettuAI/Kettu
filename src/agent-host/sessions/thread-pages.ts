@@ -11,6 +11,7 @@ import type {
 import { firstLine, OUTLINE_TEXT, outlineText } from '@shared/outline'
 import { longEnough, queryWords } from '@shared/search-fold'
 import { shouldExcludeArchivedBotWorkFromSearch, type BotWorkVisibility } from '@shared/bots'
+import { cutText } from '@shared/whole-text'
 import {
   harnessOf,
   stripLegacyBotContext,
@@ -990,7 +991,7 @@ export class ThreadPages {
         ...outline,
         entries: outline.entries.map((row) => ({
           ...row,
-          text: stripLegacyBotContext(row.text).slice(0, OUTLINE_TEXT),
+          text: cutText(stripLegacyBotContext(row.text), OUTLINE_TEXT),
           title: sanitizedTitle(row.title),
         })),
       }

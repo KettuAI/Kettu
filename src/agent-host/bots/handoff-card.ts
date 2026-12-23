@@ -2,6 +2,7 @@
 
 import type { Bot } from '@shared/bots'
 import type { Platform } from '@shared/platform'
+import { cutText } from '@shared/whole-text'
 import type { BotHandoffParams, BotTargetAccessCardDraft } from './manager-deps'
 
 const REASON_CHARS = 500
@@ -28,7 +29,7 @@ export function handoffCard(
     requestedProjectName: null,
     availableProjects: [],
     existingProjects: [],
-    reason: text.slice(0, REASON_CHARS),
+    reason: cutText(text, REASON_CHARS),
     level: 'read',
     handoff: { botId: bot.id, name: bot.name, handle: bot.handle, text },
   }

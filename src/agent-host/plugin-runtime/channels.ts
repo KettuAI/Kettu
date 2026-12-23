@@ -9,6 +9,7 @@
 import { attentionReminder } from '@shared/attention'
 import type { HostToMain } from '@shared/host-control'
 import { redactLogText } from '@shared/log/process-log'
+import { cutText } from '@shared/whole-text'
 import {
   noticeKindOf,
   PLUGIN_CHANNEL_LIMITS,
@@ -55,7 +56,7 @@ export interface PluginChannelsDeps {
 }
 
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  return text.length > max ? `${cutText(text, max - 1)}…` : text
 }
 
 /** A notice says nothing of a conversation when no session is behind it. */

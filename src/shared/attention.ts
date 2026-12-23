@@ -8,6 +8,7 @@ import { isNotificationSoundScenario, type NotificationSoundScenario } from './n
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { HostAttention } from './remote/host-admin'
 import type { SettingsFile } from './settings'
+import { cutText } from './whole-text'
 
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
 export type NotificationToggleKey = Exclude<
@@ -52,7 +53,7 @@ const MAX_TITLE = 120
 const MAX_BODY = 400
 
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  return text.length > max ? `${cutText(text, max - 1)}…` : text
 }
 
 function isId(value: unknown): value is string {

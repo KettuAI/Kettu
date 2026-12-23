@@ -3,6 +3,7 @@
 
 import type { SessionActivity } from '@shared/agent-host'
 import type { Patch, ThreadState, ToolEntry } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 
 const DETAIL_CHARS = 200
 
@@ -14,7 +15,7 @@ function running(entry: ToolEntry): boolean {
 }
 
 function clip(text: string): string {
-  return text.length > DETAIL_CHARS ? `${text.slice(0, DETAIL_CHARS - 1)}…` : text
+  return text.length > DETAIL_CHARS ? `${cutText(text, DETAIL_CHARS - 1)}…` : text
 }
 
 function inputField(raw: string | undefined, keys: readonly string[]): string | null {

@@ -3,6 +3,7 @@
 
 import { narrowTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
 import type { FromSession } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import {
   stepName,
   stepPermissionCapMode,
@@ -77,7 +78,7 @@ function formatDeliverableLine(item: TaskDeliverable): string {
 function truncateReply(reply: string, maxChars: number): { text: string; truncated: boolean } {
   if (reply.length <= maxChars) return { text: reply, truncated: false }
   return {
-    text: reply.slice(0, maxChars).trimEnd(),
+    text: cutText(reply, maxChars).trimEnd(),
     truncated: true,
   }
 }

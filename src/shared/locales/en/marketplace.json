@@ -5561,6 +5561,7 @@
     "title": "Kettu recalled this plugin",
     "titleOn": "Kettu recalled this plugin, and you turned it back on",
     "stopped": "It’s off, with everything it added. Nothing was deleted.",
+    "stopFailed": "Kettu couldn’t stop it, so it may still be running. Kettu will try again.",
     "running": "It’s running again. This recall won’t turn it off a second time.",
     "why": "Why",
     "access": "It had access to",
