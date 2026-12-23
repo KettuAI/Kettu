@@ -1478,3 +1478,115 @@ describe('PiSubagentRegistry async-only settle and dismissed snapshot reconcilia
     expect(registry.get(activeId)?.isRunning).toBe(true)
   })
 })
+
+describe('foreground subagent calls that end (#9778)', () => {
+  const parentId = 'parent-end'
+  const idOf = (...segments: string[]) => piSubagentSessionId(parentId, segments)
+  const snapshot = (...ids: string[]) =>
+    parseAsyncStatusSnapshot([
+      `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+        kind: 'pi-subagents.async-status-snapshot',
+        version: 1,
+        omitted: { runs: 0, children: 0, byteLimitExceeded: false },
+        runs: ids.map((id) => ({ id, kind: 'subagent', state: 'running', children: [] })),
+      })}`,
+    ])!
+  const args = { workflow: 'review', async: false }
+  const progress = {
+    mode: 'workflow',
+    runId: 'wf-1',
+    workflowChildren: {
+      workflowState: 'running',
+      children: [
+        { runId: 'run-a', workflowKey: 'a', status: 'running' },
+        { runId: 'run-b', workflowKey: 'b', status: 'running' },
+      ],
+    },
+  }
+  const started = () => {
+    const registry = new PiSubagentRegistry(parentId)
+    registry.applySnapshot(snapshot('background', 'wf-1'))
+    registry.applyToolRuns(
+      parseSubagentToolDetails(args, progress, false, 'call-1', false),
+      false,
+      'call-1',
+    )
+    return registry
+  }
+  const running = (registry: PiSubagentRegistry) =>
+    registry.all().flatMap((rec) => (rec.isRunning ? [rec.sessionId] : []))
+
+  it('ends a timed-out workflow and its parallel runs when only an error comes back', () => {
+    const registry = started()
+    expect(running(registry)).toEqual([
+      idOf('background'),
+      idOf('wf-1'),
+      idOf('wf-1', 'a'),
+      idOf('wf-1', 'b'),
+    ])
+    const message = 'Workflow script timed out'
+    const diffs = registry.applyToolEnd({
+      toolCallId: 'call-1',
+      args,
+      result: { content: [{ type: 'text', text: message }] },
+      isError: true,
+      replaying: false,
+    })
+    expect(diffs.map((diff) => [diff.sessionId, diff.effect?.state])).toEqual([
+      [idOf('wf-1', 'a'), { kind: 'idle', stopReason: 'cancelled', error: null, tokens: null }],
+      [idOf('wf-1', 'b'), { kind: 'idle', stopReason: 'cancelled', error: null, tokens: null }],
+      [idOf('wf-1'), { kind: 'idle', stopReason: 'error', error: { message }, tokens: null }],
+    ])
+    expect(running(registry)).toEqual([idOf('background')])
+
+    // A snapshot from before the end does not start them again.
+    expect(registry.applySnapshot(snapshot('background', 'wf-1')).hasActive).toBe(true)
+    expect(running(registry)).toEqual([idOf('background')])
+    expect(registry.applySnapshot(snapshot('wf-1')).hasActive).toBe(false)
+  })
+
+  it('ends the runs a result still calls running, and keeps their own results', () => {
+    const registry = started()
+    registry.applyToolEnd({
+      toolCallId: 'call-1',
+      args,
+      result: {
+        details: {
+          ...progress,
+          workflowChildren: {
+            workflowState: 'running',
+            children: [
+              { runId: 'run-a', workflowKey: 'a', status: 'complete' },
+              { runId: 'run-b', workflowKey: 'b', status: 'running' },
+            ],
+          },
+        },
+      },
+      isError: true,
+      replaying: false,
+    })
+    expect(running(registry)).toEqual([idOf('background')])
+    expect(registry.get(idOf('wf-1', 'a'))?.stateKey).toBe('idle:end_turn:')
+    expect(registry.get(idOf('wf-1', 'b'))?.stateKey).toBe('idle:cancelled:')
+  })
+
+  it('keeps runs a call moved to the background, and clears what Pi lost once the turn is over', () => {
+    const registry = started()
+    registry.applyToolEnd({
+      toolCallId: 'call-1',
+      args: { agent: 'scout' },
+      result: { details: { mode: 'single', runId: 'moved', async: true, status: 'running' } },
+      isError: false,
+      replaying: false,
+    })
+    registry.applyToolRuns(
+      [{ runId: 'lost', status: 'running', async: true, childRuns: [] }],
+      false,
+      'call-2',
+    )
+    registry.applySnapshot(snapshot('background', 'moved'))
+    expect(running(registry)).toContain(idOf('lost'))
+    registry.applyTurnEnd()
+    expect(running(registry).sort()).toEqual([idOf('background'), idOf('moved')].sort())
+  })
+})
