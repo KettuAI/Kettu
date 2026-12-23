@@ -12,6 +12,9 @@ import type { SetupOptions, SetupRun } from './api'
 
 /** How long a stopped command gets after `SIGTERM` before `SIGKILL`. */
 export const SETUP_STOP_GRACE_MS = 3_000
+/** How long a result waits for processes that were killed to be gone. */
+const GONE_MS = 5_000
+const GONE_POLL_MS = 50
 /** How long output may still arrive after the command exits, from what it left running. */
 const DRAIN_MS = 1_000
 
@@ -42,6 +45,21 @@ export interface SetupDeps {
   platform: Platform
   control: ProcessControl
   now: () => number
+}
+
+/** Waits until none of the processes is left, or gives up: a signal is sent before it takes effect. */
+async function gone(control: ProcessControl, pids: number[]): Promise<void> {
+  const left = (pid: number): boolean => {
+    try {
+      control.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  for (let waited = 0; waited < GONE_MS && pids.some(left); waited += GONE_POLL_MS) {
+    await control.delay(GONE_POLL_MS)
+  }
 }
 
 /** Never rejects: a command that fails, cannot start or is stopped is in the result. */
@@ -117,7 +135,11 @@ export function runSetup(
       const pid = child.pid
       if (pid === undefined) return
       halted = stopTrees(deps.control, [{ pid, startedAt }], SETUP_STOP_GRACE_MS).then(
-        () => undefined,
+        ({ members }) =>
+          gone(
+            deps.control,
+            members.map((row) => row.pid),
+          ),
         () => {
           // Listing failed. While the command runs, the group it leads is still its own.
           if (child.exitCode !== null || child.signalCode !== null) return

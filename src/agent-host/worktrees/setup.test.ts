@@ -70,7 +70,19 @@ describe.skipIf(PLATFORM === 'win32')('a setup command that runs out of time', (
   it(
     'is ended with everything it started, and nothing else, before the result',
     async () => {
-      const result = await run(processControl(PLATFORM), 'all')
+      const control = processControl(PLATFORM)
+      // A busy kernel ends what was killed only some time after the signal is sent.
+      const kill: ProcessControl['kill'] = (target, signal) => {
+        if (signal !== 'SIGKILL') return control.kill(target, signal)
+        setTimeout(() => {
+          try {
+            control.kill(target, signal)
+          } catch {
+            // Already gone.
+          }
+        }, 300)
+      }
+      const result = await run({ ...control, kill }, 'all')
       expect(result).toMatchObject({ exitCode: null, timedOut: true })
       expect(pids).toHaveLength(3)
       expect(pids.filter(alive)).toEqual([])
