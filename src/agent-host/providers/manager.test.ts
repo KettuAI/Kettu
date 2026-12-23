@@ -1271,6 +1271,36 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     )
     expect(recovered).toBe('ok')
     expect(seenModels).toEqual([undefined, 'gpt-6.2-sol'])
+
+    // A refused fast model gives way to the main one, and is not asked first again.
+    persisted.codex = {
+      bindings: [
+        { providerId: 'custom-codex', mainModel: 'gpt-6.2-sol', fastModel: 'gpt-6.2-mini' },
+      ],
+    }
+    const task = {
+      agentId: 'codex' as const,
+      model: { small: true, model: null },
+      missingOfficialSignIn: true,
+    }
+    const run = async (error: Error, on = 'gpt-6.2-mini'): Promise<string[]> => {
+      const asked: string[] = []
+      await manager
+        .runLightTaskWithProvider(task, async (launch) => {
+          const model = launch?.codexThreadConfig?.model ?? ''
+          asked.push(model)
+          if (model === on) throw error
+        })
+        .catch((thrown: unknown) => expect(thrown).toBe(error))
+      return asked
+    }
+    const quota = new AgentRequestError('agent_error', '429 {"code":"insufficient_quota"}')
+    expect(await run(quota)).toEqual(['gpt-6.2-mini'])
+    const refused = new AgentRequestError('agent_error', '404 {"code":"model_not_found"}')
+    expect(await run(refused)).toEqual(['gpt-6.2-mini', 'gpt-6.2-sol'])
+    expect(await run(refused)).toEqual(['gpt-6.2-sol'])
+    codexProvider.modelsCheckedAt = 5
+    expect(await run(refused)).toEqual(['gpt-6.2-mini', 'gpt-6.2-sol'])
   })
 
   it('auto-injects and maintains config.toml for added Codex agents while keeping default Codex untouched (#5779)', async () => {
