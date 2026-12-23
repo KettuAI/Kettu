@@ -91,7 +91,7 @@ it.each([
 })
 
 it('gives what a mix borrows a new address', async () => {
-  setAppearance({ themeMix: { background: 'part-pack' } })
+  setAppearance({ themeMix: { backgrounds: 'part-pack' } })
   const first = await receive(BUILTIN_THEME_ID, 0, 1)
   expect(await receive(BUILTIN_THEME_ID, 0, 2)).toBe(first)
   expect(await receive(BUILTIN_THEME_ID, 1, 2)).toBe(first + 1)
