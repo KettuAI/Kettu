@@ -46,6 +46,7 @@ import type {
 import type { RenderedTurn } from '../carried-context'
 import type { BotWorkActivitySnapshot } from '../sessions/thread-activity'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
+import type { LeavingBotChats, MovedBotChats } from '../sessions/moved-bot-chats'
 import type { ToolDelivery } from '../session-tools/types'
 import type { LogFn } from '../storage'
 import type {
@@ -305,10 +306,17 @@ export interface BotSessionBridge {
   /** 当本机 Bot 重命名或修改 handle 时，同步更新关联会话中的 `botName` / `botHandle` 快照。 */
   syncBotIdentity?(botId: string, identity: { botName: string; botHandle: string }): void
   /**
-   * Removes local `bot_main` sessions and updates local `bot_work` sessions' `homeHostId` after a
-   * Bot moves to another home computer, without turning any Bot session into a regular session.
+   * Keeps local `bot_main` sessions archived and read-only and updates local `bot_work` sessions'
+   * `homeHostId` after a Bot moves to another home computer. Returns the chats without a message,
+   * which are removed.
    */
-  rebindBotSessionsHome?(botId: string, hostId: string): Promise<string[] | void>
+  rebindBotSessionsHome?(
+    botId: string,
+    hostId: string,
+    leaving: LeavingBotChats,
+  ): Promise<string[] | void>
+  /** The chats kept here for Bots that moved away, given back when one returns. */
+  movedChats?(): Pick<MovedBotChats, 'list' | 'giveBack'>
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
   /** Whether the session came through a channel, itself or through the sessions that started it. */

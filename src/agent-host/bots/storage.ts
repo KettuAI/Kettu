@@ -1354,7 +1354,8 @@ function parseBotJson(raw: unknown): Bot | null {
   const homeClaimedAt = isTime(o.homeClaimedAt) ? o.homeClaimedAt : undefined
   const syncMode = isBotSyncMode(o.syncMode) ? o.syncMode : undefined
   const rawRelocatedTo = normalizeBotRelocation(o.relocatedTo)
-  const relocatedTo = syncMode === 'replica' ? undefined : rawRelocatedTo
+  const relocatedTo =
+    syncMode === 'replica' && !rawRelocatedTo?.leaving ? undefined : rawRelocatedTo
   const notify = normalizeBotNotify(o.notify)
   const collab = normalizeBotCollab(o.collab)
   const mainSessionId =

@@ -1035,6 +1035,7 @@ import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-tur
 import { routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
+import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
 import { SessionTitles } from './sessions/session-titles'
 import { ProjectGate } from './sessions/project-gate'
@@ -1474,6 +1475,8 @@ export class SessionManager {
   private readonly projectGate: ProjectGate
   private readonly botTargets: BotTargetCards
   private readonly worktrees: SessionWorktrees
+  /** The chats kept here for Bots that live on another computer now. */
+  readonly movedChats: MovedBotChats
   private readonly requestCards: RequestCards
   private readonly genUiCards: GenUiCards
   private readonly threadPages: ThreadPages
@@ -1497,6 +1500,19 @@ export class SessionManager {
       isNonEmptyBotMain: (record) => this.isNonEmptyBotMain(record),
       isArchived: (record) => this.isArchived(record),
       isScratchRecord: (record) => this.isScratchRecord(record),
+    })
+    this.movedChats = new MovedBotChats({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      now: () => this.now(),
+      botRecords: (botId) => this.botRecords(botId),
+      isNonEmptyBotMain: (record) => this.isNonEmptyBotMain(record),
+      delete: (sessionId) => this.delete(sessionId),
+      archive: (sessionId) => this.archive(sessionId),
+      restoreBotChat: (sessionId) => this.restoreBotChat(sessionId),
+      saveIndex: (dirtyIds) => this.saveIndex(dirtyIds),
+      touch: (sessionId) => this.touch(sessionId),
     })
     this.worktrees = new SessionWorktrees({
       deps: this.deps,
@@ -2613,6 +2629,7 @@ export class SessionManager {
       routine: record.routine ?? null,
       task: record.task ?? null,
       bot: record.bot ?? null,
+      ...(record.movedChat ? { botMoved: true as const } : {}),
       description: record.description,
       missing: this.missing.has(record.id),
       branch: record.branch,
@@ -7366,6 +7383,7 @@ export class SessionManager {
   async restoreBotChat(sessionId: string): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin !== 'bot_main') throw invalidParams(t('session.botWork.notBotWork'))
+    refuseMovedChat(record)
     if (record.archivedAt === undefined) return
     await this.syncUpstreamArchive(this.activeArchiveTree(record), false)
     delete record.archivedAt
@@ -7617,37 +7635,27 @@ export class SessionManager {
   }
 
   /**
-   * Cleans up local sessions after a Bot moves to another home computer: old `bot_main` sessions
-   * are permanently removed (never converted into regular sessions), while `bot_work` sessions
-   * remain owned by the Bot with their `homeHostId` pointed at the new home computer.
+   * After a Bot moved to another home computer: its chats stay here, archived and read-only, while
+   * `bot_work` sessions remain owned by the Bot with their `homeHostId` pointed at the new home.
    */
-  async rebindBotSessionsHome(botId: string, hostId: string): Promise<string[]> {
+  async rebindBotSessionsHome(
+    botId: string,
+    hostId: string,
+    leaving: LeavingBotChats,
+  ): Promise<string[]> {
     await this.dropPreparedForBot(botId)
-    const deleted: string[] = []
     let workUpdated = false
     for (const record of this.botRecords(botId)) {
-      if (record.origin === 'bot_work' && record.bot) {
-        const nextBot: BotSessionRef = { ...record.bot, homeHostId: hostId }
-        record.bot = nextBot
-        workUpdated = true
-        const live = this.live.get(record.id)
-        if (live) {
-          this.update(live, { bot: nextBot })
-          this.touch(live.id)
-        } else {
-          this.touch(record.id)
-        }
-      } else if (record.origin === 'bot_main') {
-        try {
-          await this.delete(record.id)
-          deleted.push(record.id)
-        } catch {
-          // Ignore sessions already gone during concurrent cleanup.
-        }
-      }
+      if (record.origin !== 'bot_work' || !record.bot) continue
+      const nextBot: BotSessionRef = { ...record.bot, homeHostId: hostId }
+      record.bot = nextBot
+      workUpdated = true
+      const live = this.live.get(record.id)
+      if (live) this.update(live, { bot: nextBot })
+      this.touch(record.id)
     }
     if (workUpdated) this.saveIndex()
-    return deleted
+    return this.movedChats.keep(botId, leaving)
   }
 
   /** Permanently deletes all local `bot_work` and `bot_main` sessions owned by a Bot. */
@@ -7655,6 +7663,7 @@ export class SessionManager {
     await this.dropPreparedForBot(botId)
     const deleted: string[] = []
     for (const record of this.botRecords(botId)) {
+      if (record.movedChat) continue
       try {
         await this.delete(record.id)
         deleted.push(record.id)
@@ -7675,6 +7684,7 @@ export class SessionManager {
     const deleted: string[] = []
     const platform = this.deps.platform
     for (const record of this.botRecords(botId)) {
+      if (record.movedChat) continue
       const inSpace =
         samePath(record.projectPath, spaceDir, platform) ||
         isInside(record.projectPath, spaceDir, platform)
@@ -29469,6 +29479,7 @@ export class SessionManager {
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noFork'))
     }
+    refuseMovedChat(this.recordOf(sessionId))
     const source = await this.revive(sessionId)
     if (
       !this.isLiveCurrent(sessionId, source) ||
@@ -45252,6 +45263,7 @@ export class SessionManager {
     // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
     // into a standalone scratch user session, so the Bot's folder never becomes a project.
     if (record.origin === 'bot_main') {
+      refuseMovedChat(record)
       if (await this.deps.restoreBotChat?.(record.id)) {
         if (record.archivedAt !== undefined) await this.restoreBotChat(record.id)
         return

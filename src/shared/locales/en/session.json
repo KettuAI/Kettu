@@ -1841,6 +1841,7 @@
     "agentRemoved": "{{agent}} was removed",
     "agentTurnedOff": "{{agent}} is turned off",
     "openAgent": "Open agent",
+    "botMovedComposer": "This Bot has moved to another computer. The chat stays here and can only be read.",
     "archivedComposer": "This session is archived and no longer takes messages.",
     "archivedProjectComposer": "This session's project ({{project}}) is archived and no longer takes messages.",
     "restore": "Restore",

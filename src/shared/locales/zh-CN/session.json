@@ -1775,6 +1775,7 @@
     "agentRemoved": "{{agent}} 已移除",
     "agentTurnedOff": "{{agent}} 已停用",
     "openAgent": "打开智能体",
+    "botMovedComposer": "这个 Bot 已移到另一台电脑。这段对话留在这里，只能查看。",
     "archivedComposer": "这个会话已归档，不能再发消息。",
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
     "restore": "恢复",

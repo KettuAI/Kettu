@@ -97,6 +97,7 @@ import {
 } from '@shared/routines'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
+import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
@@ -700,6 +701,7 @@ export interface SessionRecord {
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
+  movedChat?: MovedBotChat // a chat whose Bot lives on another computer now
   /** Effective Bot work permission ceiling captured at dispatch time; cleared if user switches native mode. */
   botWorkPermission?: BotWorkPermissionRecord
   /** A Bot work session from another computer: what its home told it about delivering. */
@@ -2200,6 +2202,7 @@ export function parseSessionsFile(
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
       ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
         ? { draftedOn: item.draftedOn.filter(isString) }

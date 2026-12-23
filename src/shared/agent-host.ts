@@ -1782,6 +1782,8 @@ export interface SessionSummary {
   routine: RoutineRef | null // a routine's run, listed under its routine rather than its project
   task?: SessionTaskRef | null // a workflow step's session, listed under its task; absent from older hosts
   bot?: BotSessionRef | null // Owning Bot metadata for bot_main and bot_work sessions
+  /** A chat kept here, archived and read-only, whose Bot lives on another computer now. */
+  botMoved?: true
   /** A webhook's work session whose permissions the owner never changed, so its calls may go on in it. */
   botOutsideOnly?: true
   /** A webhook's work session whose computer runs each call at that call's own level. */

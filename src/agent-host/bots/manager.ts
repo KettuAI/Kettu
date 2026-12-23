@@ -875,6 +875,8 @@ export class BotManager {
       openChatSessions: (bot) => this.openChatSessions(bot),
       emitBotChanged: (bot, options) => this.emitBotChanged(bot, options),
       persistRequests: () => this.persistRequests(),
+      persistBot: (botId) => this.persistBot(botId),
+      syncChatArchived: (sessionId) => this.syncChatArchivedFromSession(sessionId),
       removeBotRecord: (botId, mode) => this.removeBotRecord(botId, mode),
       callRemote: (call) => this.callRemote(call),
     })
@@ -964,6 +966,8 @@ export class BotManager {
     }
     this.restoreRuntime(runtime, webhookCalls)
     this.loaded = true
+    await this.moves.bringChatsBack()
+    if (this.disposed) return
     await this.reconcileMainSessions()
     if (this.disposed) return
     await this.targets.reconcileRegisteredProjects(this.deps.projects(), { silent: true })
@@ -1015,6 +1019,8 @@ export class BotManager {
 
   /** 启动恢复主入口：先统一探测并限流恢复中断任务，再按序放行各 Bot 排队中的普通任务。 */
   private async runStartupRecovery(): Promise<void> {
+    if (this.disposed) return
+    await this.moves.finishCutMoves()
     if (this.disposed) return
     await this.settleCutWork(undefined, { startup: true })
     if (this.disposed) return
@@ -5160,7 +5166,8 @@ export class BotManager {
     })
     this.bots.set(created.id, created)
     if (syncedRole.snapshot) this.roles.set(created.id, syncedRole.snapshot)
-    await this.emitBotChanged(created)
+    await this.moves.bringChatsBack(created.id)
+    await this.emitBotChanged(this.bots.get(created.id) ?? created)
     return { status: 'created' }
   }
 
@@ -5248,10 +5255,13 @@ export class BotManager {
     try {
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
-          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId)
+          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId, {
+            chats: botChats(bot),
+            defaultSessionId: bot.mainSessionId,
+          })
         } else {
           for (const sid of retiringSessionIds) {
-            await this.deps.sessions.deleteSession(sid).catch(() => {})
+            await this.deps.sessions.archiveSession(sid).catch(() => {})
           }
         }
       } else if (mode.keepSessions) {
@@ -5439,8 +5449,8 @@ export class BotManager {
 
   /**
    * Moves a Bot to another home computer with its role, memory, folder, grants and work record,
-   * once no work of its own still runs; old main sessions are removed and work sessions stay owned
-   * by the Bot with their home host updated.
+   * once no work of its own still runs. Its chats stay here, archived and read-only, and work
+   * sessions stay owned by the Bot with their home host updated.
    */
   moveHome(botId: string, hostId: string): Promise<void> {
     return this.moves.moveHome(botId, hostId)
