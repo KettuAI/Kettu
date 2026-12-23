@@ -436,7 +436,7 @@
     "private": "Private chat",
     "privateWith": "Private chat with {{name}}",
     "group": "Group",
-    "unavailable": "{{chat}} (unavailable)",
+    "unavailable": "Unavailable: {{chat}}",
     "sent": "Sent to {{chat}}.",
     "partial": "Only part of it was sent to {{chat}}.",
     "failed": "Not sent to {{chat}}.",

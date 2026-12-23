@@ -422,7 +422,7 @@
     "private": "私聊",
     "privateWith": "和 {{name}} 的私聊",
     "group": "群",
-    "unavailable": "{{chat}}（已失效）",
+    "unavailable": "已失效：{{chat}}",
     "sent": "已发到 {{chat}}。",
     "partial": "只有一部分发到了 {{chat}}。",
     "failed": "没能发到 {{chat}}。",
