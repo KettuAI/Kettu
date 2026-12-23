@@ -170,10 +170,10 @@ import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } 
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
 import { deletedSessionMentionIds } from './session-mentions'
 import { mentionSurfacesOf } from './mention-surfaces'
-import { OptionMenu } from './control-row'
+import { FoldedOptions, OptionMenus } from './control-row'
 import { useModeControl } from './mode-control'
 import { ModeSwitchStrip } from './mode-switch-strip'
-import { isSelect, onCycleKeys } from './options'
+import { composerExtraSelectOptions, isSelect, onCycleKeys } from './options'
 import { clearArrived, draftSend, keepDraftSend, runsWith } from './draft-send'
 import { hasMessage } from './drafts'
 import { HistoryHeader } from './history-header'
@@ -1507,12 +1507,19 @@ function ComposerInner({
       ? effectiveLimits[Number(reachedLimitKey.slice(0, reachedSep))]
       : undefined
   const reachedResetTime = reachedSep > 0 ? reachedLimitKey.slice(reachedSep + 1) : ''
-  const others = config.filter(
-    (o): o is SelectOption =>
-      isSelect(o) && o !== mode && o !== model && o !== rawEffort && o.category !== 'model_config',
+  const {
+    left: leftOthers,
+    right: rightOthers,
+    all: others,
+  } = useMemo(
+    () =>
+      composerExtraSelectOptions(config, {
+        modeId: mode?.id,
+        modelId: model?.id,
+        effortId: rawEffort?.id,
+      }),
+    [config, mode?.id, model?.id, rawEffort?.id],
   )
-  const leftOthers = others.filter((o) => o.category === 'other')
-  const rightOthers = others.filter((o) => o.category !== 'other')
 
   const setLiveOption: Select = (optionId, value) => {
     setConfigError(null)
@@ -3462,14 +3469,16 @@ function ComposerInner({
         start={
           !starting && (
             <>
-              {leftOthers.map((o) => (
-                <OptionMenu
-                  key={o.id}
-                  option={o}
-                  onSelect={stableChangeOption}
-                  scopeKey={optionScopeKey}
-                />
-              ))}
+              <OptionMenus
+                options={leftOthers}
+                onSelect={stableChangeOption}
+                scopeKey={optionScopeKey}
+              />
+              <FoldedOptions
+                options={others}
+                onSelect={stableChangeOption}
+                scopeKey={optionScopeKey}
+              />
             </>
           )
         }
@@ -3480,16 +3489,14 @@ function ComposerInner({
               visible={stash.canStash && !stash.disabled}
               onStash={stash.stashCurrent}
             />
-            {!starting &&
-              rightOthers.map((o) => (
-                <OptionMenu
-                  key={o.id}
-                  option={o}
-                  onSelect={stableChangeOption}
-                  scopeKey={optionScopeKey}
-                  align="end"
-                />
-              ))}
+            {!starting && (
+              <OptionMenus
+                options={rightOthers}
+                onSelect={stableChangeOption}
+                scopeKey={optionScopeKey}
+                align="end"
+              />
+            )}
           </>
         }
         modelSlot={
