@@ -464,6 +464,7 @@ export const HOST_METHODS_OPEN = {
     'artifacts.setParams',
     'artifacts.canvas',
     'artifacts.canvasOps',
+    'artifacts.canvasSave',
     'artifacts.canvasConvert',
     'artifacts.export',
   ],

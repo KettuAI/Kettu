@@ -259,6 +259,7 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
     },
     'artifacts.canvas': artifact,
     'artifacts.canvasConvert': artifact,
+    'artifacts.canvasSave': artifact,
     'artifacts.canvasOps': (params) => {
       const o = fields(params)
       let ops: CanvasOp[]

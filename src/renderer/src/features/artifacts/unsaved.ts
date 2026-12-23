@@ -10,7 +10,7 @@ import { unsavedGuardController } from '@renderer/stores/unsaved-guard'
 
 const RETRY_SAVE_TIMEOUT_MS = 15_000
 
-function resolveArtifactTitle(id: string): string {
+export function resolveArtifactTitle(id: string): string {
   const store = useArtifactsStore.getState()
   const fromLive = store.list?.find((item) => item.id === id)?.title?.trim()
   if (fromLive) return fromLive
