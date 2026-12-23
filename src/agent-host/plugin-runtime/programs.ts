@@ -28,6 +28,8 @@ const FLUSH_MS = 100
 const INPUT_WAITING_BYTES = 4 * 1024 * 1024
 /** After the program exits: how long its last output is waited for. */
 const CLOSE_MS = 1_000
+/** The longest that wait may be, also while whoever reads the output has paused it. */
+export const DRAIN_MS = 5_000
 
 export type OutputStream = 'stdout' | 'stderr'
 export type ProgramSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'SIGKILL'
@@ -49,7 +51,7 @@ export interface AttachedProgram {
   readonly stdin: ProgramChild['stdin']
   /** Makes it wait before it writes more, or go on. */
   hold(held: boolean): void
-  /** Resolves once it has ended and all it wrote was read. */
+  /** Resolves once it has ended and what it wrote was read, `DRAIN_MS` after its end at most. */
   readonly ended: Promise<ProgramExit>
 }
 
@@ -240,6 +242,8 @@ export class PluginPrograms extends ProgramKeeper<Program> {
 
   protected override ending(program: Program): void {
     program.kept = false
+    program.child.stdout?.resume()
+    program.child.stderr?.resume()
   }
 
   private running(pluginId: string, id: string): Program {
@@ -379,14 +383,19 @@ export class PluginPrograms extends ProgramKeeper<Program> {
     from?.on('error', () => {})
   }
 
-  /** Resolves once the program exited, what it left in its group was ended and its output read. */
+  /**
+   * Resolves once the program exited, what it left in its group was ended and its output read, or
+   * `DRAIN_MS` after the exit.
+   */
   private ended(program: Program): Promise<ProgramExit> {
     const { child } = program
     return new Promise((resolve) => {
       let exit: ProgramExit = { code: null, signal: null }
       let timer: ReturnType<typeof setTimeout> | null = null
+      let last: ReturnType<typeof setTimeout> | null = null
       const done = (): void => {
         if (timer) clearTimeout(timer)
+        if (last) clearTimeout(last)
         child.stdout?.destroy()
         child.stderr?.destroy()
         this.forget(program.pluginId, program.id)
@@ -405,6 +414,10 @@ export class PluginPrograms extends ProgramKeeper<Program> {
         }
         const exitedAt = Date.now()
         timer = setTimeout(wait, CLOSE_MS)
+        last = setTimeout(() => {
+          this.deps.log('warn', "A plugin's program exited and its last output was not all read")
+          done()
+        }, DRAIN_MS)
       })
       child.once('close', done)
     })

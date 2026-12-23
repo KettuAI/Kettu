@@ -1199,6 +1199,7 @@ export class AgentHost {
       for (const st of statuses) {
         if (st.state === 'active') {
           active.add(st.id)
+          this.pluginDomains.loaded(st.id)
         } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
@@ -11411,6 +11412,7 @@ export class AgentHost {
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
       'sessions.discoverImportable': (params) => sessions.discoverImportable(params),
+      'sessions.importableTitles': (params) => sessions.importableTitles(params),
       'sessions.previewImportable': (params) => sessions.previewImportable(params),
       'sessions.importBatch': (params) => sessions.importBatch(params),
       'sessions.registerImportConfigDir': (params) => this.registerImportConfigDir(params),
