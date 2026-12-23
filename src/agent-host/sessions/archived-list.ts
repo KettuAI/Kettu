@@ -8,6 +8,7 @@ import {
   type HostParams,
   type SessionSummary,
 } from '@shared/agent-host'
+import type { BotWorkVisibility } from '@shared/bots'
 import { foldBulk, queryWords } from '@shared/search-fold'
 import type { AgentId } from '@shared/thread'
 import { pathKey } from '../paths'
@@ -40,6 +41,7 @@ export interface ArchivedListHost {
   isListedOrigin(origin: SessionSummary['origin'] | undefined): boolean
   isNonEmptyBotMain(record: SessionRecord): boolean
   isArchived(record: SessionRecord): boolean
+  botWorkVisibilityOf(record: SessionRecord): BotWorkVisibility
   isScratchRecord(record: Pick<SessionRecord, 'projectPath' | 'scratch'>): boolean
 }
 
@@ -73,6 +75,14 @@ export class ArchivedList {
       return total
     }
     return walk(rootId)
+  }
+
+  /** Whether the parent is private Bot work, which a search must not name. */
+  private hasPrivateParent(record: SessionRecord): boolean {
+    if (record.parentId === null) return false
+    const parent =
+      this.host.live.get(record.parentId)?.record ?? this.host.records.get(record.parentId)
+    return parent?.origin === 'bot_work' && this.host.botWorkVisibilityOf(parent) !== 'project'
   }
 
   /** Whether a record's origin is eligible for Settings > Archived and archived search. */
@@ -254,7 +264,10 @@ export class ArchivedList {
 
     const items: ArchivedSessionItem[] = pageCandidates.map((candidate) => ({
       summary: this.host.summary(candidate.record.id),
-      parentTitle: candidate.parentTitle,
+      parentTitle:
+        includeDescendants && this.hasPrivateParent(candidate.record)
+          ? null
+          : candidate.parentTitle,
       subSessionCount: this.countArchivedSubSessions(candidate.record.id),
     }))
 
