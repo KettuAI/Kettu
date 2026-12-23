@@ -36314,7 +36314,6 @@ export class SessionManager {
     let live: Live | null = null
     let before: BeforeReplay | null = null
     let replay: ReturnType<Replays['begin']> | undefined
-    let keptOrigins: StoredOrigin[] = []
     let attach: SessionOptions | undefined
     const releaseBranchSwitch = this.beginExclusiveReservation(this.branchSwitches, sessionId)
     try {
@@ -36363,7 +36362,7 @@ export class SessionManager {
       }
       const cwd = await this.cwdOf(live)
       attach = await this.attachOptions(live.id, live.record, runtime)
-      keptOrigins = await this.keptOrigins(live.id)
+      const keptOrigins = await this.keptOrigins(live.id)
       if (!this.isLiveCurrent(sessionId, live) || this.isArchived(live.record)) {
         throw busyError(live.thread.session.status)
       }
