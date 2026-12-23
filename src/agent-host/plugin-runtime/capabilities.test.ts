@@ -85,6 +85,7 @@ describe('what a plugin may ask for', () => {
       'tools',
       'desktop.control',
       'network.custom',
+      'network:*',
       'files.anywhere',
       'projects.paths',
       ...toolPermissions(),

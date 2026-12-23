@@ -790,6 +790,7 @@ export const HOST_METHODS_CLOSED = {
     'plugins.setChannelKinds',
     'plugins.setToolAgents',
     'plugins.setControls',
+    'plugins.setListenLan',
     'plugins.reload',
     'plugins.checkUpdates',
     'plugins.applyUpdate',

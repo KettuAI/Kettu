@@ -2630,7 +2630,11 @@
         "description": "Add custom or relay model IDs that do not appear in the built-in list.",
         "addButton": "Add model ID…"
       }
-    }
+    },
+    "fromPlugin": "From {{plugin}}",
+    "plugin": "Plugin",
+    "pluginNote": "It added this agent, which leaves with it.",
+    "openPlugin": "Open plugin"
   },
   "about": {
     "version": {
@@ -5590,7 +5594,7 @@
       "modelCount_one": "{{count}} model",
       "modelCount_other": "{{count}} models",
       "usedBy": "Used by {{agents}}",
-      "notConnected": "Not assigned to an agent",
+      "notConnected": "No agent uses it yet",
       "localStopped": "Not running",
       "noBalance": "—",
       "turnedOn_one": "No agent used {{names}} before. It is in the model menu now.",
@@ -5838,7 +5842,8 @@
         "confirmAction": "Remove"
       },
       "offEverywhere": "Off, in no menu",
-      "rename": "Rename"
+      "rename": "Rename",
+      "pluginNote": "Its key and address are set in the plugin. An agent uses it once you turn it on for that agent."
     },
     "add": {
       "title": "Add provider",

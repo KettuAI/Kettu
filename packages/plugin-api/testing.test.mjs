@@ -780,3 +780,98 @@ test('what a script adds is checked, listed and taken back', async () => {
   assert.equal(await plugin.call('extensions.remove', item), false)
   assert.equal(plugin.extensions.length, 1)
 })
+
+test('network:*, parts, a listener, models, providers and agents have a stand-in', async () => {
+  const plugin = loadPluginFromSource(
+    {
+      manifest: {
+        name: 'network-demo',
+        extensions: {
+          'sh.kettu': {
+            script: 'main.js',
+            permissions: [
+              'network:*',
+              'network.listen',
+              'models.ask',
+              'providers.register',
+              'agents.register',
+            ],
+            settings: [{ key: 'apiKey', type: 'secret', title: 'API key' }],
+          },
+        },
+      },
+      source: `
+        kettu.on('network.request', async (request) => {
+          if (request.path === '/stream') {
+            Promise.resolve().then(async () => {
+              await new Promise((resolve) => setTimeout(resolve, 10))
+              await kettu.call('network.write', request.id, 'second')
+              await kettu.call('network.finish', request.id)
+            })
+            return { headers: { 'Content-Type': 'text/plain' }, body: 'first,', more: true }
+          }
+          return { status: 201, body: request.query.name + ' ' + request.body }
+        })
+        exports.parts = async () => {
+          const { handle } = await kettu.call('network.open', 'https://any.example/events')
+          const parts = []
+          for (;;) {
+            const part = await kettu.call('network.read', handle)
+            parts.push(part.data)
+            if (part.done) return parts
+          }
+        }
+      `,
+    },
+    {
+      fetch: ({ url, raw }) =>
+        url.endsWith('/events')
+          ? { parts: ['data: 1\n\n', 'data: 2\n\n'] }
+          : url.endsWith('/moved')
+            ? { status: 302, headers: { Location: '/here' } }
+            : { body: `${url} ${raw ?? ''}` },
+      modelsAsk: () => ({ text: '{"ok":true}', model: 'small' }),
+    },
+  )
+  const { parts } = /** @type {any} */ (plugin.exports)
+  assert.deepEqual([...(await parts())], ['data: 1\n\n', 'data: 2\n\n'])
+  const moved = /** @type {any} */ (await plugin.call('network.fetch', 'https://any.example/moved'))
+  assert.equal(moved.url, 'https://any.example/here')
+  await assert.rejects(plugin.call('network.fetch', 'http://127.0.0.1/'), /private network/)
+
+  const { handle } = /** @type {any} */ (
+    await plugin.call('network.start', 'https://any.example/upload')
+  )
+  await plugin.call('network.write', handle, 'one ')
+  await plugin.call('network.write', handle, 'two')
+  await plugin.call('network.finish', handle)
+  const answer = await plugin.call('network.read', handle)
+  assert.deepEqual(answer, { data: 'https://any.example/upload one two', done: true })
+
+  await plugin.call('network.listen', { name: 'Hook' })
+  const said = await plugin.request('Hook', { method: 'POST', path: '/?name=Ada', body: 'hello' })
+  assert.deepEqual(said, { status: 201, headers: {}, body: 'Ada hello' })
+  const streamed = plugin.request('Hook', { path: '/stream' })
+  await plugin.advance(20)
+  assert.equal((await streamed).body, 'first,second')
+
+  const asked = /** @type {any} */ (
+    await plugin.call('models.ask', { prompt: 'Well?', format: 'json' })
+  )
+  assert.deepEqual(asked.json, { ok: true })
+  const provider = { id: 'mine', name: 'Mine', protocol: 'chat', models: ['a'] }
+  await assert.rejects(
+    plugin.call('providers.register', { ...provider, baseUrl: 'http://localhost:1' }),
+    /public host/,
+  )
+  await plugin.call('providers.register', {
+    ...provider,
+    baseUrl: 'https://api.example.com/v1',
+    keySetting: 'apiKey',
+  })
+  await plugin.call('agents.register', { id: 'helper', name: 'Helper', command: 'helper' })
+  assert.deepEqual(
+    [[...plugin.providers.keys()], [...plugin.agents.keys()]],
+    [['mine'], ['helper']],
+  )
+})

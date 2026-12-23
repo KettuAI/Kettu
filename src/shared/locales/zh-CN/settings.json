@@ -2611,7 +2611,11 @@
         "description": "添加未出现在内置列表中的自定义或中转模型 ID。",
         "addButton": "添加模型 ID…"
       }
-    }
+    },
+    "fromPlugin": "来自 {{plugin}}",
+    "plugin": "插件",
+    "pluginNote": "这个智能体由它添加，也随它一起移除。",
+    "openPlugin": "打开插件"
   },
   "about": {
     "version": {
@@ -5714,7 +5718,8 @@
         "confirmAction": "移除"
       },
       "offEverywhere": "已关闭，不在任何菜单里",
-      "rename": "改名"
+      "rename": "改名",
+      "pluginNote": "密钥和地址在插件里设置。在某个智能体里打开后，那个智能体才会用它。"
     },
     "add": {
       "title": "添加服务商",

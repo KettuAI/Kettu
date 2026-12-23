@@ -95,8 +95,13 @@ a page on each part, with examples.
 | Permission                          | Risk    | Calls / Capabilities                                                                                                                                                                                                                             |
 | ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | none                                |         | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `status.set`                               |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                                                     |
-| `network.custom`                    | high    | Allows `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                                                       |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.open`, `network.start`, `network.download`, `network.upload` and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                     |
+| `network:*`                         | high    | The same calls for any public address, any port and HTTP included                                                                                                                                                                                |
+| `network.custom`                    | high    | Allows the same calls to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                                                                                                                  |
+| `network.listen`                    | high    | `network.listen` and the `network.request` event: an HTTP address on this computer that the script answers                                                                                                                                       |
+| `models.ask`                        | caution | `models.ask` and `models.delta`: one question to the user's light model or a model provider, with no tools                                                                                                                                       |
+| `providers.register`                | high    | `providers.register`, `providers.update`, `providers.unregister`: model providers that belong to the plugin                                                                                                                                      |
+| `agents.register`                   | high    | `agents.register`, `agents.unregister`: agents that speak ACP, each a program the plugin chooses and Kettu starts on this computer with the user's access                                                                                        |
 | `sessions.summary`                  | normal  | `sessions.list`, `sessions.get` and the session, workflow step and AutoFix events: state, progress, model, branch and pull requests, none of the conversation                                                                                    |
 | `sessions.content`                  | high    | `sessions.read` with tool calls, `sessions.search`, `session.output`, message text in `session.beforeSend`, tool titles and plan steps, and session text in channel notices                                                                      |
 | `sessions.start`                    | high    | `sessions.start`, `sessions.limits`, and `sessions.send` to sessions started by this plugin; the user may set how many, and how freely they work                                                                                                 |
@@ -171,14 +176,16 @@ primitives backed by Node's built-in `crypto` and `Buffer`, each capped at 1 MiB
 
 ## Downloads
 
-`network.fetch` hands back at most 256 KB of text. For a file, such as a photo a chat message
-brings, `network.download(url, init)` sends a GET to an address `network.fetch` could reach and
-keeps the body, up to 10 MB, on the host: the script gets `{ status, headers, file }`, with
-`file` as `{ handle, size }` for a 2xx response, and passes `{ name, handle }` in the `files` of
-`bots.inbound` or `{ hostId, handle, fileName }` to `remote.inbox.send`. A handle works once, for
-the plugin that downloaded it, for 5 minutes or until its
-script is unloaded, and a plugin holds at most 10 such files, 64 MB in all. Small files may still
-go to `bots.inbound` as `{ name, base64 }`, within the 1 MB of JSON one call carries.
+`network.fetch` hands back at most 256 KB of text; `network.open` and `network.read` give an answer
+of any size in parts, as [Reaching the network](../../docs/plugin-api/network.md) shows. For a file,
+such as a photo a chat message brings, `network.download(url, init)` sends a GET to an address
+`network.fetch` could reach and keeps the body, up to 10 MB, on the host: the script gets `{ status,
+headers, file }`, with `file` as `{ handle, size }` for a 2xx response, and passes `{ name, handle
+}` in the `files` of `bots.inbound`, `{ hostId, handle, fileName }` to `remote.inbox.send`, or `{
+handle }` as the `body` of another request. A handle works once, for the plugin that downloaded it,
+for 5 minutes or until its script is unloaded, and a plugin holds at most 10 such files, 64 MB in
+all. Small files may still go to `bots.inbound` as `{ name, base64 }`, within the 1 MB of JSON one
+call carries.
 
 ## Uploads
 

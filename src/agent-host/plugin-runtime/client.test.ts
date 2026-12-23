@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import type WebSocket from 'ws'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { redactLogText } from '@shared/log/process-log'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
@@ -703,14 +704,16 @@ describe('the plugin API', () => {
     const { deps } = apiDeps()
     const api = createPluginApi(deps)
     const { client, add } = setup(api)
-    for (const permission of PLUGIN_PERMISSIONS) {
-      add(`only-${permission}`, RELAY, ['command:run'], [permission])
-      await client.activate(`only-${permission}`, 'command:run')
+    const network = ['network.custom', 'network:*']
+    for (const [index, permission] of PLUGIN_PERMISSIONS.entries()) {
+      const id = `only-${index}`
+      add(id, RELAY, ['command:run'], [permission])
+      await client.activate(id, 'command:run')
       for (const [name, call] of Object.entries(api)) {
         if (call.permission === null) continue
         if ([call.permission].flat().includes(permission)) continue
-        if (permission === 'network.custom' && call.permission === 'network') continue
-        const answer = (await client.call(`only-${permission}`, 'call', [name, {}])) as {
+        if (network.includes(permission) && call.permission === 'network') continue
+        const answer = (await client.call(id, 'call', [name, {}])) as {
           error?: string
         }
         expect(answer.error, `${permission} for ${name}`).toContain('needs the permission')
@@ -1305,6 +1308,37 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     expect(joined).not.toContain('/Users/alice')
     expect(joined).toContain(REDACTED)
     expect(joined).toContain('~/work')
+  })
+
+  it('masks in the plugin host’s own log the secrets a script was given', async () => {
+    const key = 'entered-by-the-user-0123'
+    const secret = 'Zq3v'.repeat(8)
+    const { client, add, logs } = setup({
+      'settings.secret': { permission: null, run: () => key },
+      'network.listen': {
+        permission: null,
+        run: () => ({
+          handle: 'h1',
+          name: 'Hook',
+          port: 4100,
+          url: `http://127.0.0.1:4100/${secret}`,
+        }),
+      },
+    })
+    add(
+      'talker',
+      `exports.talk = async () => {
+        console.log('key', await kettu.call('settings.secret', 'key'))
+        const { url } = await kettu.call('network.listen', { name: 'Hook' })
+        console.log('listening on ' + url)
+      }`,
+    )
+    await client.activate('talker', 'command:run')
+    await client.call('talker', 'talk', [])
+    const written = redactLogText(logs.join('\n'))
+    expect(written).toContain(`key ${REDACTED}`)
+    expect(written).toContain(`listening on http://127.0.0.1:4100/${REDACTED}`)
+    expect(written).not.toContain(key)
   })
 
   it('records crash and circuit breaker disable events and retains them across host idle stop', async () => {

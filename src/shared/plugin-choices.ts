@@ -35,4 +35,9 @@ export interface PluginChoicesContract {
     params: { pluginId: string; controls: Partial<PluginControls> }
     result: InstalledKettuPlugin
   }
+  // Lets the local network reach what the plugin listens on, or keeps it to this computer.
+  'plugins.setListenLan': {
+    params: { pluginId: string; open: boolean }
+    result: InstalledKettuPlugin
+  }
 }

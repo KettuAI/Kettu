@@ -6,7 +6,6 @@
 import os from 'node:os'
 import type { AgentId } from '@shared/agents'
 import type { AgentOptions } from '@shared/agent-host'
-import type { GitStatus } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import type { HostToMain } from '@shared/host-control'
@@ -18,10 +17,11 @@ import type { CommandsService } from '../commands/service'
 import type { FilesService } from '../files'
 import type { GitServiceApi } from '../git/api'
 import type { HostFsService } from '../host-fs'
+import type { LightTarget } from '../light-model'
 import type { MemoryService } from '../memory/service'
 import type { PluginActivitySink } from '../plugin-runtime/activity'
 import type { AgentTrees } from '../agent-trees'
-import type { PluginDomain } from '../plugin-runtime/call'
+import type { PluginDomain, PluginPageParts } from '../plugin-runtime/call'
 import { agentToolsDomain } from '../plugin-runtime/domains/agent-tools'
 import { backgroundDomain } from '../plugin-runtime/domains/background'
 import { extensionsDomain } from '../plugin-runtime/domains/extensions'
@@ -38,6 +38,8 @@ import { uiDomain } from '../plugin-runtime/domains/ui'
 import { workspaceDomain } from '../plugin-runtime/domains/workspace'
 import type { PluginBadgeBoard } from '../plugin-runtime/badges'
 import type { PluginHostClient } from '../plugin-runtime/client'
+import type { PluginFiles } from '../plugin-runtime/files'
+import type { HttpOpener } from '../plugin-runtime/http-open'
 import type { PluginProjectRefs } from '../plugin-runtime/project-refs'
 import type { PluginSessionInfos } from '../plugin-runtime/session-info'
 import type { SessionStarts } from '../plugin-runtime/session-starts'
@@ -49,6 +51,7 @@ import type { PluginViews } from '../plugin-runtime/views'
 import type { PluginsService } from '../plugins/service'
 import type { PortHub } from '../rpc'
 import type { Projects } from '../projects'
+import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import type { ProviderLibrary } from '../providers/library'
 import type { RolesService } from '../roles/service'
 import type { RoutinesManager } from '../routines/manager'
@@ -106,6 +109,28 @@ export interface PluginHostParts {
   badges: PluginBadgeBoard
   /** The lines plugins show, as in the row under the composer. */
   items: PluginItemBoard
+  /** Opens a request to a public address, or to one the user typed, through the user's proxy. */
+  http: HttpOpener
+  /** The origins the user typed for a plugin, which `network.custom` opens. */
+  customOrigins(pluginId: string): readonly string[]
+  /** What plugins downloaded and may send on. */
+  downloads: PluginFiles
+  /** One of a plugin's secrets; null while it is not set. */
+  secret(pluginId: string, key: string): string | null
+  /** The agents Kettu asks small things, as the user's setting says. */
+  light: {
+    preferred(): AgentId | null
+    candidates(): readonly AgentId[]
+    /** Runs with the model provider the agent is set to use, if any. */
+    withProvider<T>(
+      target: LightTarget,
+      run: (launch: SessionProviderLaunchSpec | undefined) => Promise<T>,
+    ): Promise<T>
+  }
+  /** Takes a model provider that is gone away from the agents. */
+  providerRemoved(providerId: string): Promise<void>
+  /** Takes an agent of a plugin off the list, and closes its sessions, which keep their history. */
+  agentRemoved(agentId: AgentId): Promise<void>
   /** Moves paths to the system's trash. */
   trash(paths: string[]): Promise<void>
   /** Tells a plugin whose script is loaded of something; nothing for one that is not. */
@@ -156,13 +181,7 @@ const DOMAINS: readonly DomainFactory[] = [
   uiDomain,
 ]
 
-export interface PluginDomains extends PluginDomain {
-  stopped(pluginId: string): void
-  /** Resolves once every part has let go of what it holds. */
-  dispose(): Promise<void>
-  /** The Git service saw a repository it watches change. */
-  gitChanged(status: GitStatus): void
-}
+export type PluginDomains = Required<PluginDomain>
 
 export function createPluginDomains(parts: () => PluginHostParts): PluginDomains {
   const domains = DOMAINS.map((create) => create(parts))
@@ -178,8 +197,16 @@ export function createPluginDomains(parts: () => PluginHostParts): PluginDomains
         return undefined
       }
     })
+  const all = async (what: string, run: (domain: PluginDomain) => unknown): Promise<void> => {
+    await Promise.all(each(what, run))
+  }
   return {
     calls: Object.assign({}, ...domains.map((domain) => domain.calls)) as PluginDomain['calls'],
+    start: () => all('start a part of the plugin API', (domain) => domain.start?.()),
+    changed: (pluginId, what) =>
+      all(`follow a change of ${pluginId}`, (domain) => domain.changed?.(pluginId, what)),
+    page: (pluginId) =>
+      Object.assign({}, ...domains.map((domain) => domain.page?.(pluginId))) as PluginPageParts,
     stopped: (pluginId) =>
       void each(`clean up after ${pluginId}`, (domain) => domain.stopped?.(pluginId)),
     dispose: async () => {

@@ -681,6 +681,7 @@
     "reportTimeout": "{{command}} did not finish in {{seconds}} s",
     "unreadableReport": "{{agent}}'s {{command}} gave no report Kettu can read",
     "removed": "This agent was deleted, so this session cannot continue.",
+    "pluginGone": "The plugin that added this agent is off or was removed. Turn it on again to continue, or switch this session to another agent.",
     "providerBusy": "A provider account is being changed",
     "noProviders": "This agent has no provider accounts",
     "disabled": "{{agent}} is turned off. Turn it on in Settings › Agents to use it.",
@@ -761,6 +762,7 @@
     "crowMacosMcpNoteTitle": "Known macOS issue with default crow-mcp server",
     "crowMacosMcpNoteBody": "crow-cli's macOS build ships a broken `crow-cli mcp` subcommand (`ModuleNotFoundError: No module named 'crow_cli.mcp.execute'`), causing sessions to fail with the default `crow-mcp` entry. Until crow-cli ships a fixed build, set `mcpServers: {}` in `~/.agents/crow/config.yaml` to start sessions without built-in tools.",
     "hint": {
+      "pluginAgent": "The plugin that added this agent starts it with this command: see its page for how to install it.",
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",
       "opencode": "Install OpenCode, or choose its binary in Settings › Harnesses.",
@@ -2168,12 +2170,12 @@
       "timeoutDirect": "Timed out reaching {{host}} directly (no proxy active). Enable your system proxy or configure one in Settings › Advanced.",
       "timeoutProxy": "Timed out reaching {{host}} via proxy {{proxy}}. Check that the proxy is running or update Settings › Advanced.",
       "proxyFailed": "Proxy {{proxy}} could not reach {{host}} ({{detail}}). Check that the proxy is running or update Settings › Advanced.",
-      "tooManySockets_one": "This plugin already has {{count}} connection open, the most it may have. Turn it off and on again; if this comes back, tell its author.",
-      "tooManySockets_other": "This plugin already has {{count}} connections open, the most it may have. Turn it off and on again; if this comes back, tell its author.",
       "unreachable": "Could not reach {{host}} ({{detail}}). Check your network or configure a proxy in Settings › Advanced."
     },
     "updateChanged": "The update asks for more than it did when it was shown. Look at what it adds again.",
     "fromPlugin": "This comes with the plugin {{plugin}} and is removed with it.",
+    "providerOfPlugin": "The plugin {{plugin}} added this provider. Its name, address and key are set in the plugin, and it leaves with it.",
+    "removed": "A removed plugin",
     "warn": {
       "unknownField": "plugin.json has a field the plugin format doesn’t define, {{field}}. It’s ignored.",
       "extensions": "plugin.json’s extensions isn’t an object. It’s ignored.",
@@ -2890,6 +2892,7 @@
     }
   },
   "modelProviders": {
+    "pluginGone": "The plugin that added this model provider is off or was removed. Turn it on again, or choose another model.",
     "addressChanged": "The addresses of this provider just changed. Check them and try again.",
     "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
   }

@@ -632,18 +632,29 @@ export interface InstalledKettuPlugin {
   scriptState?: 'idle' | 'active' | 'disabled' | null
   /** The line of plain text its script last set about itself; absent from older hosts. */
   status?: string | null
-  /** A limit its script has run into, in the user's words, while it lasts; absent from older hosts. */
-  heldBack?: string | null
   /** The agents its tools go to; absent from older hosts, which give them to every agent. */
   toolAgents?: 'all' | AgentId[]
   /** What the user decided about it on its page; absent from older hosts. */
   controls?: PluginControls
+  /** Whether the user lets the local network reach what it listens on; absent from older hosts. */
+  listenLan?: boolean
+  /** What its script listens on now; absent from older hosts. */
+  listeners?: PluginListenerInfo[]
   /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */
   activeMemoryLayers?: MemoryLayer[]
   /** The recall that names it, and whether it is off for it; null without one, absent from older hosts. */
   recall?: PluginRecallState | null
   /** The fingerprint of its package, which names it in a report; absent from older hosts. */
   fingerprint?: string
+}
+
+/** An address of this computer a plugin's script answers requests at, with `network.listen`. */
+export interface PluginListenerInfo {
+  /** What the plugin calls it. */
+  name: string
+  address: string
+  /** Where the local network reaches it; null while it is kept to this computer. */
+  lanAddress: string | null
 }
 
 /**

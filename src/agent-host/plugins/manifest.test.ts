@@ -485,7 +485,7 @@ describe('the sh.kettu entry', () => {
     ['no format', manifest({ extensions: { 'sh.kettu': {} } })],
     ['a range that is not semver', kettu({ kettu: 'soon' })],
     ['a permission outside the list', kettu({ permissions: ['files.everything'] })],
-    ['a network permission without a domain', kettu({ permissions: ['network:*'] })],
+    ['a network permission without a domain', kettu({ permissions: ['network:'] })],
     ['a network permission for an address', kettu({ permissions: ['network:http://a.b/c'] })],
     ['a script outside the package', kettu({ script: './../main.js', api: 1 })],
     ['a script by an absolute path', kettu({ script: '/tmp/main.js', api: 1 })],

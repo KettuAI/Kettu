@@ -4,24 +4,15 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { Platform } from '@shared/platform'
 import { findCommand, isExecutableFile, needsShell, type Env } from '../find-command'
 import type { AgentTrees } from '../agent-trees'
-import {
-  isProcess,
-  killSurvivors,
-  runTool,
-  terminateTrees,
-  treeOf,
-  type ProcessControl,
-  type ProcessId,
-  type TreeRoot,
-} from '../process-tree'
+import { terminateTrees } from '../process-tree'
 import { ChildOutputDecoder } from '../stderr-decode'
 import { spawnWords } from '../windows-batch'
 import { programEnv, withPluginEnv } from './program-env'
+import { ProgramKeeper, type KeeperDeps, type KeptTree } from './program-keeper'
 
 /** What `process.run` keeps of each stream: its end, in characters. */
 export const RUN_OUTPUT_CHARS = 256 * 1024
@@ -36,12 +27,6 @@ const FLUSH_MS = 100
 const INPUT_WAITING_BYTES = 4 * 1024 * 1024
 /** After the program exits: how long its last output is waited for. */
 const CLOSE_MS = 1_000
-const GRACE_MS = 2_000
-const QUIT_GRACE_MS = 1_000
-/** How soon a new program's tree is first listed, and how often afterwards. */
-const FIRST_NOTE_MS = 1_000
-const NOTE_MS = 10_000
-const MARKER_NAME = 'KETTU_PLUGIN_PROGRAM'
 
 export type OutputStream = 'stdout' | 'stderr'
 export type ProgramSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'SIGKILL'
@@ -82,18 +67,13 @@ export interface ProgramEvents {
   'process.exit': { id: string; exitCode: number | null; signal: string | null }
 }
 
-export interface ProgramsDeps {
-  platform: Platform
-  control: ProcessControl
+export interface ProgramsDeps extends KeeperDeps {
   trees: Pick<AgentTrees, 'launched' | 'active' | 'reap'>
   /** The user's own environment, once it is known; it may hold credentials. */
   env(): Promise<Env>
   tell<K extends keyof ProgramEvents>(pluginId: string, name: K, payload: ProgramEvents[K]): void
   /** Whether the plugin's script is loaded. */
   loaded(pluginId: string): boolean
-  log(level: 'info' | 'warn', message: string): void
-  graceMs?: number
-  firstNoteMs?: number
 }
 
 interface Exit {
@@ -101,38 +81,22 @@ interface Exit {
   signal: NodeJS.Signals | null
 }
 
-interface Program {
+interface Program extends KeptTree {
   id: string
   pluginId: string
   line: string
   child: ChildProcess
-  root: ProcessId
   startedAt: number
-  /** What its tree held when last listed, those that left its group included. */
-  members: TreeRoot[]
-  exited: boolean
   /** When it last wrote something. */
   readAt: number
   /** Whether `process.list` names it and its events are told. */
   kept: boolean
 }
 
-/** What a plugin has started since its script was loaded. */
-interface Owner {
-  /** In the environment of each of its programs, and so of whatever those start. */
-  marker: string
-  programs: Map<string, Program>
-  /** What programs that exited left behind outside their group. */
-  left: TreeRoot[]
-}
-
-export class PluginPrograms {
-  private readonly owners = new Map<string, Owner>()
-  private noteTimer: ReturnType<typeof setTimeout> | null = null
-  private noteAt = 0
-  private closed = false
-
-  constructor(private readonly deps: ProgramsDeps) {}
+export class PluginPrograms extends ProgramKeeper<Program> {
+  constructor(protected override readonly deps: ProgramsDeps) {
+    super(deps)
+  }
 
   /** Runs a program to its end, which comes after `timeoutMs` at the latest. */
   async run(
@@ -230,22 +194,8 @@ export class PluginPrograms {
       .map(({ id, root, line, startedAt }) => ({ id, pid: root.pid, command: line, startedAt }))
   }
 
-  /** The plugin's script is gone: all it started ends. */
-  stopped(pluginId: string): void {
-    const owner = this.owners.get(pluginId)
-    if (!owner) return
-    this.owners.delete(pluginId)
-    void this.endOwner(owner, false)
-  }
-
-  /** Ends every plugin's programs; resolves once they are gone or were killed. */
-  async dispose(): Promise<void> {
-    this.closed = true
-    if (this.noteTimer) clearTimeout(this.noteTimer)
-    this.noteTimer = null
-    const owners = [...this.owners.values()]
-    this.owners.clear()
-    await Promise.all(owners.map((owner) => this.endOwner(owner, true)))
+  protected override ending(program: Program): void {
+    program.kept = false
   }
 
   private running(pluginId: string, id: string): Program {
@@ -271,14 +221,9 @@ export class PluginPrograms {
     }
     if (this.closed) throw new Error('Kettu is quitting')
     still()
-    let owner = this.owners.get(pluginId)
-    if (!owner) {
-      owner = { marker: randomUUID(), programs: new Map(), left: [] }
-      this.owners.set(pluginId, owner)
-    }
     const child = spawn(words.file, words.args, {
       cwd: request.cwd,
-      env: { ...env, [MARKER_NAME]: owner.marker },
+      env: { ...env, ...this.marker(pluginId) },
       stdio: ['pipe', 'pipe', 'pipe'],
       // A group of its own on macOS and Linux, so that all of it can be signalled.
       detached: platform !== 'win32',
@@ -308,9 +253,8 @@ export class PluginPrograms {
       readAt: startedAt,
       kept,
     }
-    owner.programs.set(program.id, program)
     this.deps.trees.launched(program.root)
-    this.noteLater(this.deps.firstNoteMs ?? FIRST_NOTE_MS)
+    this.keep(pluginId, program.id, program)
     return program
   }
 
@@ -369,7 +313,7 @@ export class PluginPrograms {
         if (timer) clearTimeout(timer)
         child.stdout?.destroy()
         child.stderr?.destroy()
-        this.forget(program)
+        this.forget(program.pluginId, program.id)
         resolve(exit)
       }
       child.once('exit', (code, signal) => {
@@ -389,155 +333,6 @@ export class PluginPrograms {
       child.once('close', done)
     })
   }
-
-  private forget(program: Program): void {
-    const owner = this.owners.get(program.pluginId)
-    if (!owner?.programs.delete(program.id)) return
-    // Those outside its group go on, as an app it opened does, until the plugin stops.
-    owner.left.push(...program.members)
-  }
-
-  private noteLater(ms: number): void {
-    // A listing takes seconds on Windows, where taskkill finds the tree by itself.
-    if (this.closed || this.deps.platform === 'win32') return
-    const at = Date.now() + ms
-    if (this.noteTimer) {
-      if (this.noteAt <= at) return
-      clearTimeout(this.noteTimer)
-    }
-    this.noteAt = at
-    this.noteTimer = setTimeout(() => {
-      this.noteTimer = null
-      const programs = [...this.owners.values()].flatMap(({ programs }) => [...programs.values()])
-      if (programs.length === 0) return
-      void this.note(programs).finally(() => this.noteLater(NOTE_MS))
-    }, ms)
-    this.noteTimer.unref?.()
-  }
-
-  /** Lists what the programs started, so that it is found even once those between have exited. */
-  private async note(programs: readonly Program[]): Promise<void> {
-    const { control, platform } = this.deps
-    const rows = await control.list().catch(() => null)
-    if (!rows) return
-    const seenAt = Date.now()
-    for (const owner of this.owners.values()) {
-      owner.left = owner.left.filter((id) => rows.some((row) => isProcess(row, id)))
-    }
-    for (const program of programs) {
-      const root: TreeRoot = program.exited ? program.root : { ...program.root, seenAt }
-      const found = new Map(
-        [root, ...program.members]
-          .flatMap((from) => treeOf(rows, from, platform))
-          .filter((row) => row.pid !== program.root.pid)
-          .map((row) => [row.pid, row]),
-      )
-      program.members = [...found.values()].map(({ pid, startedAt }) => ({
-        pid,
-        startedAt,
-        seenAt,
-      }))
-    }
-  }
-
-  private async endOwner(owner: Owner, quitting: boolean): Promise<void> {
-    const programs = [...owner.programs.values()]
-    for (const program of programs) program.kept = false
-    try {
-      await this.end(programs, { left: owner.left, marker: owner.marker, quitting })
-    } catch (error) {
-      this.deps.log('warn', `Could not end a plugin's programs: ${(error as Error).message}`)
-    }
-  }
-
-  /** Ends the programs with everything they started: asked first, and killed after a moment. */
-  private async end(
-    programs: readonly Program[],
-    {
-      left = [],
-      marker = null,
-      quitting = false,
-    }: { left?: readonly TreeRoot[]; marker?: string | null; quitting?: boolean } = {},
-  ): Promise<void> {
-    const { control, platform, graceMs = quitting ? QUIT_GRACE_MS : GRACE_MS } = this.deps
-    const tools = { quitting }
-    const seenAt = Date.now()
-    const roots: TreeRoot[] = [
-      ...programs.flatMap((program) => [
-        program.exited ? program.root : { ...program.root, seenAt },
-        ...program.members,
-      ]),
-      ...left,
-      ...(marker === null ? [] : await this.marked(marker, quitting)),
-    ]
-    if (roots.length === 0) return
-    let terminated
-    try {
-      terminated = await terminateTrees(control, roots, tools)
-    } catch (error) {
-      // Without a listing the groups are still known.
-      this.deps.log('warn', `Could not list a plugin's programs: ${(error as Error).message}`)
-      if (platform === 'win32')
-        return control.taskkill(
-          programs.map(({ root }) => root.pid),
-          tools,
-        )
-      for (const { root, exited } of programs) if (!exited) this.signal(-root.pid, 'SIGKILL')
-      return
-    }
-    if (platform === 'win32' || terminated.members.length === 0) return
-    await control.delay(graceMs)
-    for (const { target, error } of killSurvivors(control, terminated)) {
-      this.deps.log('warn', `Could not end ${target} of a plugin's programs: ${error}`)
-    }
-  }
-
-  /**
-   * The programs that carry the plugin's marker in their environment: those that left their group
-   * and whose starter exited before it was listed. macOS shows it for any but its own programs.
-   */
-  private async marked(marker: string, quitting: boolean): Promise<TreeRoot[]> {
-    const { platform, control } = this.deps
-    if (platform === 'win32') return []
-    const pids = await (platform === 'linux' ? markedByProc(marker) : markedByPs(marker)).catch(
-      (): number[] => [],
-    )
-    if (pids.length === 0) return []
-    const rows = await control.list({ quitting }).catch(() => [])
-    return rows
-      .filter((row) => pids.includes(row.pid) && row.pid !== process.pid)
-      .map(({ pid, startedAt }) => ({ pid, startedAt }))
-  }
-
-  private signal(target: number, signal: NodeJS.Signals): void {
-    try {
-      this.deps.control.kill(target, signal)
-    } catch {
-      // It has just exited.
-    }
-  }
-}
-
-async function markedByProc(marker: string): Promise<number[]> {
-  const wanted = `${MARKER_NAME}=${marker}`
-  const pids = (await readdir('/proc')).filter((name) => /^\d+$/.test(name))
-  const found = await Promise.all(
-    pids.map(async (pid) => {
-      const env = await readFile(`/proc/${pid}/environ`, 'latin1').catch(() => '')
-      return env.split('\0').includes(wanted)
-    }),
-  )
-  return pids.filter((_, index) => found[index]).map(Number)
-}
-
-async function markedByPs(marker: string): Promise<number[]> {
-  const text = await runTool('ps', ['-A', '-E', '-ww', '-o', 'pid=,command='], 1_500)
-  const wanted = `${MARKER_NAME}=${marker}`
-  return text
-    .split('\n')
-    .filter((line) => line.includes(wanted))
-    .map((line) => Number.parseInt(line, 10))
-    .filter(Number.isInteger)
 }
 
 /** The end of a stream, with how much was before it. */

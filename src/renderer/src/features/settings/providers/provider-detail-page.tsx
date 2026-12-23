@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { pluginProvider } from '@shared/plugin-additions'
 import {
   sameProviderName,
   type ModelProvider,
@@ -49,6 +50,8 @@ import {
   UpdateKeyDialog,
 } from './provider-detail-dialogs'
 import { ProviderModelsSection } from './provider-models-section'
+import { openProviderPlugin } from './provider-owner'
+import { ProviderPluginLine } from './provider-plugin'
 
 export function ProviderDetailPage({ providerId }: { providerId: string }) {
   const { t } = useTranslation('settings')
@@ -163,10 +166,14 @@ function MoreMenu({
             {t('providers.detail.connection.followPreset')}
           </DropdownMenuCheckboxItem>
         )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onClick={onRemove}>
-          {t('providers.detail.remove.namedButton', { name: provider.name })}
-        </DropdownMenuItem>
+        {pluginProvider(provider.id) === null && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onClick={onRemove}>
+              {t('providers.detail.remove.namedButton', { name: provider.name })}
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -191,6 +198,15 @@ function ProviderDetailBody({
   const [keyOpen, setKeyOpen] = useState(false)
   const [connectionOpen, setConnectionOpen] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
+  // A plugin sets its own provider's name, key and address, so its page is where they change.
+  const { hostId } = useHostScope()
+  const ofPlugin = pluginProvider(provider.id) !== null
+  const changeKey = () => {
+    if (!openProviderPlugin(provider.id, hostId)) setKeyOpen(true)
+  }
+  const editAddress = () => {
+    if (!openProviderPlugin(provider.id, hostId)) setConnectionOpen(true)
+  }
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -265,11 +281,17 @@ function ProviderDetailBody({
         />
         <div className="kmp-hero__t">
           <h1>
-            <InlineHostName
-              value={provider.name}
-              label={t('providers.detail.rename')}
-              onSave={rename}
-            />
+            {ofPlugin ? (
+              <span className="k-title-edit">
+                <span className="k-name">{provider.name}</span>
+              </span>
+            ) : (
+              <InlineHostName
+                value={provider.name}
+                label={t('providers.detail.rename')}
+                onSave={rename}
+              />
+            )}
           </h1>
           {hostLabel && (
             <p className="kmp-host-line">
@@ -297,6 +319,7 @@ function ProviderDetailBody({
       </header>
 
       <ControlError error={error} wrap />
+      <ProviderPluginLine providerId={provider.id} />
 
       {provider.key.unconfirmed ? (
         <div className="kmp-detail-alert">
@@ -311,7 +334,7 @@ function ProviderDetailBody({
                 if (mounted.current) setError(errorMessage(e))
               }
             }}
-            onReplace={() => setKeyOpen(true)}
+            onReplace={changeKey}
           />
         </div>
       ) : (
@@ -329,8 +352,8 @@ function ProviderDetailBody({
               isLocal={provider.isLocal}
               retrying={testing}
               onRetry={test}
-              onChangeKey={() => setKeyOpen(true)}
-              onEditAddress={() => setConnectionOpen(true)}
+              onChangeKey={changeKey}
+              onEditAddress={editAddress}
             />
           </div>
         )
@@ -352,8 +375,8 @@ function ProviderDetailBody({
         testing={testing}
         actions={actions}
         onError={setError}
-        onChangeKey={() => setKeyOpen(true)}
-        onEdit={() => setConnectionOpen(true)}
+        onChangeKey={changeKey}
+        onEdit={ofPlugin ? null : editAddress}
         onSelectRoute={selectRoute}
       />
 

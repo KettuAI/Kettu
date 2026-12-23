@@ -206,6 +206,18 @@
       }
     },
     {
+      "permission": "network:*",
+      "risk": "high",
+      "title": {
+        "en": "Connect to any website",
+        "zh-CN": "连接任何网站"
+      },
+      "description": {
+        "en": "Connect to any address on the internet, not only ones it lists.",
+        "zh-CN": "连接互联网上的任何地址，不限于它列出的。"
+      }
+    },
+    {
       "permission": "network.custom",
       "risk": "high",
       "title": {
@@ -218,6 +230,30 @@
       }
     },
     {
+      "permission": "network.listen",
+      "risk": "high",
+      "title": {
+        "en": "Receive requests",
+        "zh-CN": "接收请求"
+      },
+      "description": {
+        "en": "Open an address on this computer that other programs can send requests to. Your local network can reach it only if you allow that on the plugin’s page.",
+        "zh-CN": "在这台电脑上开一个地址，别的程序可以向它发请求。你在插件主页允许后，局域网才能访问。"
+      }
+    },
+    {
+      "permission": "models.ask",
+      "risk": "caution",
+      "title": {
+        "en": "Ask models",
+        "zh-CN": "调用模型"
+      },
+      "description": {
+        "en": "Ask your models questions, which uses your allowance. The usage page shows how much.",
+        "zh-CN": "用你的额度向模型提问，用了多少在用量页看得到。"
+      }
+    },
+    {
       "permission": "providers.read",
       "risk": "normal",
       "title": {
@@ -227,6 +263,30 @@
       "description": {
         "en": "Read sanitized summaries of your Model Providers (name, endpoints and enabled models), never API keys or custom headers.",
         "zh-CN": "仅读取模型服务商的脱敏摘要（名称、端点地址与模型列表），绝不包含 API key 或自定义请求头。"
+      }
+    },
+    {
+      "permission": "providers.register",
+      "risk": "high",
+      "title": {
+        "en": "Add model providers",
+        "zh-CN": "添加模型服务商"
+      },
+      "description": {
+        "en": "Add and change model providers that your agents can use. What your agents send goes to them once you pick one.",
+        "zh-CN": "添加和修改智能体能用的模型服务商。你选用之后，智能体发出的内容会交给它。"
+      }
+    },
+    {
+      "permission": "agents.register",
+      "risk": "high",
+      "title": {
+        "en": "Add agents",
+        "zh-CN": "添加智能体"
+      },
+      "description": {
+        "en": "Add an agent you can pick for a session. It’s a program the plugin chooses, and Kettu starts it on this computer with your access.",
+        "zh-CN": "添加开会话时可以选的智能体。它是插件指定的程序，由 Kettu 在这台电脑上以你的权限启动。"
       }
     },
     {
@@ -507,6 +567,8 @@
     }
   ],
   "calls": {
+    "agents.register": "agents.register",
+    "agents.unregister": "agents.register",
     "api.version": null,
     "app.colorMode": null,
     "app.locale": null,
@@ -551,9 +613,17 @@
     "git.stash": "git.write",
     "git.status": "git.read",
     "git.switch": "git.write",
+    "models.ask": "models.ask",
+    "network.close": null,
     "network.download": "network",
     "network.fetch": "network",
+    "network.finish": null,
+    "network.listen": "network.listen",
+    "network.open": "network",
+    "network.read": null,
+    "network.start": "network",
     "network.upload": "network",
+    "network.write": null,
     "network.ws.close": "network",
     "network.ws.open": "network",
     "network.ws.send": "network",
@@ -564,6 +634,9 @@
     "process.write": "process.run",
     "projects.add": "projects.add",
     "providers.list": "providers.read",
+    "providers.register": "providers.register",
+    "providers.unregister": "providers.register",
+    "providers.update": "providers.register",
     "quota.invalidate": null,
     "random.bytes": null,
     "remote.forward.close": "remote.forward",
@@ -657,6 +730,8 @@
     "network.ws.message": "network",
     "network.ws.close": "network",
     "network.ws.error": "network",
+    "network.request": "network.listen",
+    "models.delta": "models.ask",
     "remote.message": "remote.stream",
     "sync.getStatus": null,
     "sync.listItems": null,

@@ -35,6 +35,7 @@ import {
   installedPlugin,
   pluginSettingKey,
   pluginChannelKinds,
+  pluginListenLan,
   pluginToolAgents,
   pluginControls,
   pluginViewData,
@@ -832,6 +833,7 @@ export function marketValidators(
     'plugins.setChannelKinds': pluginChannelKinds,
     'plugins.setToolAgents': pluginToolAgents,
     'plugins.setControls': pluginControls,
+    'plugins.setListenLan': pluginListenLan,
     'plugins.reload': installedPlugin,
     'plugins.checkUpdates': (params) =>
       params === undefined || params === null || fields(params).pluginId === undefined

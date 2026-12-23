@@ -23,6 +23,11 @@ export const PLUGIN_COMPUTER_EVENTS = {
   'git.changed': 'git.read',
 } as const
 
+/** A request to one of the plugin's own listeners, which its script answers. */
+export const PLUGIN_REQUEST_EVENT = 'network.request'
+/** Text of an answer `models.ask` streams, as the model writes it. */
+export const PLUGIN_MODEL_DELTA_EVENT = 'models.delta'
+
 /** `network` stands for any permission of the network, and of a list any one will do. */
 type EventPermission = string | readonly string[] | null
 
@@ -42,6 +47,8 @@ export const PLUGIN_EVENT_PERMISSIONS: Readonly<Record<string, EventPermission>>
     [PLUGIN_CHANNEL_EVENT, null],
     ...all(Object.values(PLUGIN_BOT_CHANNEL_EVENTS), 'bots.bridge'),
     ...all(Object.values(PLUGIN_WS_EVENTS), 'network'),
+    [PLUGIN_REQUEST_EVENT, 'network.listen'],
+    [PLUGIN_MODEL_DELTA_EVENT, 'models.ask'],
     [PLUGIN_REMOTE_MESSAGE_EVENT, 'remote.stream'],
     ...all(Object.values(PLUGIN_SYNC_EVENTS), null),
     ...all(Object.values(PLUGIN_MEMORY_EVENTS), null),

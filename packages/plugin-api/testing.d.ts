@@ -1,5 +1,6 @@
 import type {
   AddedExtension,
+  AgentRegistration,
   BotChannelBotSummary,
   BotInboundInput,
   BotInboundResult,
@@ -8,12 +9,16 @@ import type {
   KettuToolCallOptions,
   KettuToolPart,
   PluginFilePath,
+  ModelAnswer,
+  ModelQuestion,
+  NetworkListener,
   PluginLocale,
   PluginProgram,
   PluginProgramResult,
   PluginProviderSummary,
   ProjectAddInput,
   ProjectAddResult,
+  ProviderRegistration,
   RemoteForwardOpenInput,
   RemoteForwardTunnel,
   RemoteHostSummary,
@@ -71,6 +76,24 @@ export interface FakeFetchResponse {
   status?: number
   headers?: Record<string, string>
   body?: unknown
+  /** The body in parts, one for each `network.read` after `network.open`; in place of `body`. */
+  parts?: (string | Buffer)[]
+}
+
+/** A request a test sends to one of the plugin's listeners. */
+export interface FakeListenerRequest {
+  method?: string
+  /** `/` by default; may have a `?`. */
+  path?: string
+  headers?: Record<string, string>
+  /** Text, bytes, or any value, which is sent as JSON. */
+  body?: unknown
+}
+
+export interface FakeListenerAnswer {
+  status: number
+  headers: Record<string, string>
+  body: string
 }
 
 export interface FakeWsSocket {
@@ -186,7 +209,10 @@ export interface PluginHarnessOptions {
   openPages?: number
   /** Initial deterministic clock timestamp in epoch milliseconds. */
   now?: number
-  /** Handler answering `network.fetch`, `network.download` and `network.upload` calls. */
+  /**
+   * Handler answering `network.fetch`, `network.open`, `network.start`, `network.download` and
+   * `network.upload` calls.
+   */
   fetch?: (req: RecordedFetchRequest) => FakeFetchResponse | Promise<FakeFetchResponse>
   /** Handler invoked on `network.ws.open`. */
   wsOpen?: (socket: FakeWsSocket) => void | Promise<void>
@@ -310,6 +336,13 @@ export interface PluginHarnessOptions {
    * changes, history or a pull request.
    */
   git?: TestGit
+  /** Handler answering `models.ask`: the text, or the answer with more about it. */
+  modelsAsk?: (
+    question: ModelQuestion,
+  ) =>
+    | string
+    | ({ text: string } & Partial<ModelAnswer>)
+    | Promise<string | ({ text: string } & Partial<ModelAnswer>)>
   /** Handler answering `projects.add`. */
   projectsAdd?: (input: ProjectAddInput) => ProjectAddResult | Promise<ProjectAddResult>
   /** The tool a `tools.call` runs; without it every tool answers with nothing. */
@@ -334,6 +367,15 @@ export interface PluginTestHarness {
   channelStatuses: unknown[]
   wsSockets: Map<string, FakeWsSocket>
   wsSent: RecordedWsFrame[]
+  /** The listeners open now, by name. */
+  listening: Map<string, NetworkListener & { origins: string[]; hosts: string[] }>
+  /** Sends a request to a listener of the plugin's and gives its whole answer. */
+  request: (name: string, request?: FakeListenerRequest) => Promise<FakeListenerAnswer>
+  /** What `models.ask` was asked. */
+  questions: ModelQuestion[]
+  /** What the plugin registered, by the id it gave. */
+  providers: Map<string, ProviderRegistration>
+  agents: Map<string, AgentRegistration>
   remoteSent: RemoteStreamSendInput[]
   projectAdditions: ProjectAddInput[]
   files: PluginTestFiles

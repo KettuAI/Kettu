@@ -95,6 +95,7 @@ import {
 } from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { PluginListenersSection } from './plugin-listeners'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
 import {
   addedRows,
@@ -910,6 +911,7 @@ function PluginBody({
           <PluginChannelSection key={channel.id} plugin={plugin} channel={channel} />
         ))}
         <StatusSection plugin={plugin} />
+        <PluginListenersSection plugin={plugin} />
         <WhereSection plugin={plugin} />
         <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
         <PluginItemsSection rows={nonCommandRoleRows} resolveOpen={resolveOpenItem} />
@@ -1075,19 +1077,8 @@ function PluginCommandsAndRolesSection({
   )
 }
 
-/**
- * The line under the head: a limit the script has run into, else what it says about itself (errors
- * use the crash banner).
- */
+/** The line under the head: what the script says about itself (errors use the crash banner). */
 function StatusLine({ plugin, state }: { plugin: InstalledKettuPlugin; state: PluginState }) {
-  if (state !== 'error' && plugin.heldBack) {
-    return (
-      <p className="k-plug-status" data-state="warn" data-selectable="" role="status">
-        <Icon icon={Alert02Icon} size={14} />
-        {plugin.heldBack}
-      </p>
-    )
-  }
   if (state === 'error' || !plugin.status) return null
   return (
     <p className="k-plug-status" data-selectable="">

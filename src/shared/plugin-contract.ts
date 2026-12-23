@@ -107,6 +107,7 @@ export const PLUGIN_METHODS = [
   'plugins.setChannelKinds',
   'plugins.setToolAgents',
   'plugins.setControls',
+  'plugins.setListenLan',
   'plugins.reload',
   'plugins.checkUpdates',
   'plugins.applyUpdate',

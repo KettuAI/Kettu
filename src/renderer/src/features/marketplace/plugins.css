@@ -308,10 +308,7 @@
 .k-plug-status[data-state='error'] {
   color: var(--danger);
 }
-.k-plug-status[data-state='warn'] {
-  color: var(--warning);
-}
-.k-plug-status:is([data-state='error'], [data-state='warn']) > svg {
+.k-plug-status[data-state='error'] > svg {
   color: currentColor;
 }
 
@@ -450,6 +447,11 @@
   display: flex;
   gap: var(--space-2);
   align-items: center;
+}
+/* Where the plugin takes requests */
+.k-plug-address {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 .k-plug-go,
 .k-plug-select {

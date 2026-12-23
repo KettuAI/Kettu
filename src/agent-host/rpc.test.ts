@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { REMOVED_PLUGIN_METHODS } from '@shared/agent-host'
+import { REMOVED_PLUGIN_METHODS, type HostEvent } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
 import type { DiffContent, ToolEntry } from '@shared/thread'
@@ -315,6 +315,14 @@ describe('market.openConnect on paired devices', () => {
   })
 })
 
+function hubWithResults(results: Record<string, unknown>): PortHub {
+  const handlers = new Proxy({} as Handlers, {
+    get: (_, method: string) => () => Promise.resolve(results[method]),
+  })
+  const validators = new Proxy({} as Validators, { get: () => (params: unknown) => params })
+  return new PortHub({ handlers, validators, closed: () => {}, log: () => {} })
+}
+
 describe('structured-diff capability negotiation and legacy fallback', () => {
   const SINGLE_HUNK: DiffContent = {
     type: 'diff',
@@ -361,14 +369,6 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
     locations: [{ path: '/repo/single.ts' }, { path: '/repo/multi.ts' }],
     permission: null,
     permissionResult: null,
-  }
-
-  function hubWithResults(results: Record<string, unknown>): PortHub {
-    const handlers = new Proxy({} as Handlers, {
-      get: (_, method: string) => () => Promise.resolve(results[method]),
-    })
-    const validators = new Proxy({} as Validators, { get: () => (params: unknown) => params })
-    return new PortHub({ handlers, validators, closed: () => {}, log: () => {} })
   }
 
   it('keeps structured diffs intact for windows and capable devices, and expands them for legacy devices across RPC reads', async () => {
@@ -528,5 +528,64 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
         },
       },
     ])
+  })
+})
+
+describe('the agents plugins added, for clients from before there were any', () => {
+  const ADDED = 'plugin~p0123456789ab-helper'
+  const plain = { id: 's1', agentId: ADDED, title: 'One' }
+  const onAdded = { ...plain, folders: ['/a', '/b'] }
+  const onCodex = { id: 's2', agentId: 'codex', title: 'Two', folders: ['/a', '/b'] }
+
+  function ports(results: Record<string, unknown>) {
+    const h = hubWithResults(results)
+    const win = new FakePort()
+    const current = new FakePort()
+    const older = new FakePort()
+    h.add(win)
+    h.add(current, { id: '1'.repeat(32), name: 'Current', pluginAgents: true })
+    h.add(older, { id: '2'.repeat(32), name: 'Older' })
+    return { h, win, current, older }
+  }
+
+  it('leaves them out of the lists, and the folders of their sessions, wherever one is sent', async () => {
+    const results = {
+      'agents.list': [{ id: 'codex' }, { id: ADDED }],
+      'sessions.list': [onAdded, onCodex],
+      'sessions.summary': { summary: onAdded, related: [onCodex] },
+      'sessions.listArchived': { items: [{ summary: onAdded }], total: 1 },
+      'sessions.create': onAdded,
+    }
+    const { win, current, older } = ports(results)
+    const methods = Object.keys(results) as (keyof typeof results)[]
+    methods.forEach((method, id) => {
+      for (const port of [win, current, older]) port.request(id, method, {})
+    })
+    await settle()
+    for (const port of [win, current]) {
+      expect(methods.map((_, id) => port.answer(id)!.result)).toEqual(Object.values(results))
+    }
+    expect(methods.map((_, id) => older.answer(id)!.result)).toEqual([
+      [{ id: 'codex' }],
+      [plain, onCodex],
+      { summary: plain, related: [onCodex] },
+      { items: [{ summary: plain }], total: 1 },
+      plain,
+    ])
+  })
+
+  it('tells of neither as they change', () => {
+    const { h, win, current, older } = ports({})
+    const events = [
+      { type: 'agent.status', status: { id: ADDED } },
+      { type: 'agent.status', status: { id: 'codex' } },
+      { type: 'session.summary', summary: onAdded, rev: 3 },
+    ] as unknown as HostEvent[]
+    for (const event of events) h.broadcast(event)
+    const heard = (port: FakePort) =>
+      port.sent.map((message) => (message as unknown as { event: unknown }).event)
+    expect(heard(win)).toEqual(events)
+    expect(heard(current)).toEqual(events)
+    expect(heard(older)).toEqual([events[1], { type: 'session.summary', summary: plain, rev: 3 }])
   })
 })

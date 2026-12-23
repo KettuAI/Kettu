@@ -1480,10 +1480,14 @@ function DrillFilterBar({ away }: { away: boolean }) {
   const { t } = useTranslation('usage')
   const model = useUsageStore((s) => s.filters.model)
   const project = useUsageStore((s) => s.filters.project)
+  const plugin = useUsageStore(
+    (s) => s.page?.summary.projects.find((row) => row.plugin && row.project === project)?.plugin,
+  )
   if (model === null && project === null) return null
 
   const modelLabel = model === '' ? t('breakdown.unknownModel') : (model ?? '')
-  const projectLabel = project === '' ? t('breakdown.noProject') : project ? basename(project) : ''
+  const projectLabel =
+    project === '' ? t('breakdown.noProject') : (plugin ?? (project ? basename(project) : ''))
 
   return (
     <div
@@ -1513,7 +1517,7 @@ function DrillFilterBar({ away }: { away: boolean }) {
         <button
           type="button"
           className="k-u-chip"
-          title={project || undefined}
+          title={plugin ?? (project || undefined)}
           aria-label={t('drill.remove', { kind: t('drill.project'), name: projectLabel })}
           onClick={() => setUsageFilters({ project: null })}
         >

@@ -1,7 +1,7 @@
 // What a plugin's script may call on the agent host, and the one check every call goes through.
 
 import type { GitStatus } from '@shared/git'
-import { networkDomain } from '@shared/plugins'
+import { networkDomain, type InstalledKettuPlugin } from '@shared/plugins'
 import type { PluginActivityFact } from './activity'
 
 /**
@@ -54,12 +54,23 @@ export function grantedDomains(granted: readonly string[]): string[] {
   })
 }
 
+/** What a part of Kettu adds to a plugin's page, beside what the plugin's record says. */
+export type PluginPageParts = Pick<InstalledKettuPlugin, 'listeners'>
+
 /**
  * The calls of one part of Kettu, with what it must clean up. A part lives in a module of its own
  * under `domains/`, and `host/plugin-domains.ts` lists them all.
  */
 export interface PluginDomain {
   calls: Readonly<Record<string, PluginApiCall>>
+  /** The host has loaded what it keeps, before any script runs or session starts. */
+  start?(): Promise<void>
+  /**
+   * The user turned a plugin on, changed a setting or secret of it, or opened its listeners to the
+   * network.
+   */
+  changed?(pluginId: string, what: 'on' | 'settings' | 'lan'): Promise<void>
+  page?(pluginId: string): PluginPageParts
   /** The plugin's script is no longer loaded: what it opened, started or listens on ends here. */
   stopped?(pluginId: string): void
   /** The host is going away; it waits a short while for what a promise stands for. */

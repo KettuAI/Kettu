@@ -45,6 +45,7 @@ import {
   type PluginMemoryBackendInfo,
   type PluginMemoryBackendState,
 } from '@shared/plugin-memory'
+import type { PluginPageParts } from '../plugin-runtime/call'
 import type { InstalledQuotaSource } from '../plugin-runtime/quota-source'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import {
@@ -180,8 +181,8 @@ export interface PluginsDeps {
   changed(): void
   /** What a plugin's script is doing in the plugin host. */
   scriptState?(pluginId: string): 'idle' | 'active' | 'disabled'
-  /** Why Kettu refuses a plugin's script something now, in the user's words. */
-  heldBack?(pluginId: string): string | null
+  /** What the parts of the plugin API add to a plugin's page. */
+  page?(pluginId: string): PluginPageParts
   /** The keys of a plugin's secrets that are set, from the key store; never their values. */
   secretsSet?(pluginId: string): string[]
   /**
@@ -606,8 +607,9 @@ export class PluginsService {
   }
 
   /** A plugin's title for the thread's lines; null when it is not installed. */
-  titleOf(id: string): string | null {
-    return this.data?.plugins[id]?.contents.title ?? null
+  titleOf(id: string, locale?: string): string | null {
+    const { title = null, titles = {} } = this.data?.plugins[id]?.contents ?? {}
+    return title === null || locale === undefined ? title : pluginText(titles, title, locale)
   }
 
   /** Display metadata for an installed, enabled plugin; null when missing or disabled. */
@@ -771,6 +773,19 @@ export class PluginsService {
       const record = await this.record(id)
       if (by(record)) this.save()
       return this.installed(record)
+    })
+  }
+
+  /** Whether the local network may reach what the plugin listens on. */
+  listensOnLan(id: string): boolean {
+    return this.data?.plugins[id]?.listenLan === true
+  }
+
+  setListenLan(id: string, open: boolean): Promise<void> {
+    return this.queued(async () => {
+      const record = await this.record(id)
+      record.listenLan = open
+      this.save()
     })
   }
 
@@ -2112,9 +2127,10 @@ export class PluginsService {
           ? (this.deps.scriptState?.(record.id) ?? 'idle')
           : null,
       status: record.status,
-      heldBack: this.deps.heldBack?.(record.id) ?? null,
       toolAgents: record.toolAgents === 'all' ? 'all' : [...record.toolAgents],
       controls: { ...controlsOf(record) },
+      listenLan: record.listenLan === true,
+      ...this.deps.page?.(record.id),
       secretsSet: (this.deps.secretsSet?.(record.id) ?? []).filter((key) =>
         record.contents.settings.some((item) => item.key === key && item.type === 'secret'),
       ),

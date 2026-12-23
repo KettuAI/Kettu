@@ -229,6 +229,19 @@ export type PluginHostToMain =
   | { type: 'plugin-host:pong'; id: number }
   | { type: 'plugin-host:stopped' }
 
+/** How long the headers of an answer may take whose body is then read in parts. */
+export const PLUGIN_OPEN_TIMEOUT_MS = 60_000
+export const PLUGIN_OPEN_MAX_TIMEOUT_MS = 300_000
+/** How long a model may take to answer `models.ask`, a wait for its turn included. */
+export const PLUGIN_MODEL_WAIT_MS = 310_000
+
+function openWaitMs(init: unknown): number {
+  const asked =
+    typeof init === 'object' && init !== null ? (init as { timeoutMs?: unknown }).timeoutMs : null
+  const timeout = typeof asked === 'number' && asked > 0 ? asked : PLUGIN_OPEN_TIMEOUT_MS
+  return Math.min(PLUGIN_OPEN_MAX_TIMEOUT_MS, timeout) + 5_000
+}
+
 /**
  * How long the hosts wait for a host function a plugin called: a network call that asks for a
  * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s, a program
@@ -244,6 +257,9 @@ export function pluginCallWaitMs(name: string, args: readonly unknown[]): number
     return Math.min(PLUGIN_RUN_TIMEOUT_MAX_MS, timeout) + PLUGIN_RUN_SPARE_MS
   }
   if (name === PLUGIN_TOOL_CALL) return pluginToolWaitMs(args[0], args[1])
+  if (name === 'network.open') return openWaitMs(args[1])
+  if (name === 'network.finish') return openWaitMs(args[1])
+  if (name === 'models.ask') return PLUGIN_MODEL_WAIT_MS
   const upload = name === 'network.upload'
   if (name !== 'network.fetch' && name !== 'network.download' && !upload) {
     return PLUGIN_ANSWER_TIMEOUT_MS
