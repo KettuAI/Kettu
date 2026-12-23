@@ -8465,6 +8465,102 @@ describe('prompt content', () => {
 })
 
 describe('session titles', () => {
+  it("takes a stored title for the user's only when a /rename gave it (#9861)", async () => {
+    const ai = (title: string) => ({ type: 'ai-title', aiTitle: title })
+    const custom = (title: string) => ({ type: 'custom-title', customTitle: title })
+    const command = (title: string) => ({
+      type: 'system',
+      subtype: 'local_command',
+      content: `<command-name>/rename</command-name>\n<command-message>rename</command-message>\n<command-args>${title}</command-args>`,
+    })
+    const answer = (title: string) => ({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: `<local-command-stdout>Session renamed to: ${title}</local-command-stdout>`,
+      },
+    })
+    const quoted = {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: 'What does <command-name>/rename</command-name> do?',
+      },
+    }
+    const cases: { title: string; records: object[]; noted?: object; byUser: boolean }[] = [
+      { title: 'Icon concepts', records: [ai('Icon concepts')], byUser: false },
+      { title: 'Icon concepts', records: [quoted, ai('Icon concepts')], byUser: false },
+      // Kettu stores the titles it had generated the same way a rename does.
+      { title: 'Icon concepts', records: [custom('Icon concepts')], byUser: false },
+      { title: 'My icons', records: [command('My icons'), custom('My icons')], byUser: true },
+      // A bare /rename has Claude Code pick the name, which only its answer tells.
+      { title: 'My icons', records: [answer('My icons'), custom('My icons')], byUser: true },
+      {
+        title: 'My icons',
+        records: [ai('Icon concepts'), command('My icons'), custom('My icons')],
+        byUser: true,
+      },
+      {
+        title: 'My icons',
+        records: [command('My icons'), custom('My icons'), ai('Icon concepts')],
+        byUser: true,
+      },
+      // Another title stored since the rename is not the user's.
+      {
+        title: 'Icon concepts',
+        records: [command('My icons'), custom('My icons'), custom('Icon concepts')],
+        byUser: false,
+      },
+      {
+        title: 'My icons',
+        records: [custom('My icons')],
+        noted: { customTitle: 'My icons', by: 'user', at: 1 },
+        byUser: true,
+      },
+      {
+        title: 'Icon concepts',
+        records: [custom('Icon concepts')],
+        noted: { customTitle: 'Icon concepts', by: 'host', at: 1 },
+        byUser: false,
+      },
+    ]
+    for (const { title, records, noted, byUser } of cases) {
+      const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-titles-'))
+      dirs.push(config)
+      const s = await setup({ CLAUDE_CONFIG_DIR: config })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      const folder = path.join(config, 'projects', 'any')
+      await mkdir(path.join(folder, sessionId), { recursive: true })
+      await writeFile(
+        path.join(folder, `${sessionId}.jsonl`),
+        records.map((record) => JSON.stringify(record)).join('\n'),
+      )
+      if (noted) {
+        await writeFile(path.join(folder, sessionId, 'custom-title.json'), JSON.stringify(noted))
+      }
+      s.sdk.infos.set(sessionId, {
+        sessionId,
+        summary: title,
+        customTitle: title,
+        lastModified: 1,
+      })
+      s.sdk.script = (query) => {
+        query.running()
+        query.finish()
+      }
+      await s.connection.prompt(sessionId, [
+        { type: 'text', text: 'Draw several concepts for the app icon' },
+      ])
+      await vi.waitFor(() => expect(target.thread.session.title).toBe(title))
+      expect(target.effects.filter((effect) => effect.kind === 'title')).toEqual([
+        { kind: 'title', title, ...(byUser ? { byUser: true } : {}) },
+      ])
+      expect(await s.connection.titleRenamed!(sessionId, title)).toBe(byUser)
+    }
+  })
+
   it('generates and stores a title when the session does not already have a fixed one', async () => {
     const s = await setup()
     s.sdk.generatedTitle = 'Debug port isolation'

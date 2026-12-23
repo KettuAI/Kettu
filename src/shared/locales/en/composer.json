@@ -58,6 +58,22 @@
       "xhigh": "Xhigh",
       "max": "Max"
     },
+    "optionNames": {
+      "mode": "Mode",
+      "agent": "Agent",
+      "verbosity": "Verbosity",
+      "contextWindow": "Context window"
+    },
+    "choices": {
+      "default": "Default",
+      "auto": "Auto",
+      "standard": "Standard",
+      "normal": "Normal",
+      "fast": "Fast",
+      "none": "None",
+      "on": "On",
+      "off": "Off"
+    },
     "fastMode": "Fast mode",
     "followsAgent": "Follows {{agent}}",
     "followsAgentOn": "Follows {{agent}} · on",
