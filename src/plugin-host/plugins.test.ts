@@ -8,6 +8,7 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import type { PluginAsked } from '@shared/plugin-asked'
 import { PLUGIN_SYNC_LIMITS, syncBackendTrigger } from '@shared/plugin-sync'
 import { PLUGIN_CRYPTO_MAX_BYTES } from '@shared/plugins'
 import { loadEngine, type Engine } from './engine'
@@ -41,6 +42,8 @@ interface Setup {
   logs: { pluginId: string; level: string; text: string }[]
   statuses: PluginStatus[][]
   forwarded: { pluginId: string; name: string; args: unknown[] }[]
+  /** The sessions each call of `agent.double` was for, by its number. */
+  askedFor: Record<number, string[]>
   clock: { now: number }
   wake(id: string, source: string): Promise<void>
 }
@@ -50,12 +53,14 @@ function setup(extraFunctions: HostFunctions = {}, limits: Partial<EnvironmentLi
   const logs: Setup['logs'] = []
   const statuses: PluginStatus[][] = []
   const forwarded: Setup['forwarded'] = []
+  const askedFor: Setup['askedFor'] = {}
   const clock = { now: 1_000_000 }
   const manager = new PluginManager({
     engine,
     functions: Object.freeze({ ...HOST_FUNCTIONS, ...extraFunctions }),
-    forward: async (pluginId, name, args) => {
+    forward: async (pluginId, name, args, asked) => {
       forwarded.push({ pluginId, name, args })
+      askedFor[args[0] as number] = asked.map(({ session }) => session).sort()
       if (name !== 'agent.double') throw new Error(`No host function "${name}"`)
       return (args[0] as number) * 2
     },
@@ -75,6 +80,7 @@ function setup(extraFunctions: HostFunctions = {}, limits: Partial<EnvironmentLi
     logs,
     statuses,
     forwarded,
+    askedFor,
     clock,
     wake: (id, source) => {
       scripts.set(`/${id}.js`, source)
@@ -379,6 +385,72 @@ describe('calls and events', () => {
     expect(await code(manager.call('slow', 'never', [], 'before-send'))).toBe('timeout')
     expect(performance.now() - started).toBeLessThan(500)
     expect(state(manager, 'slow')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+})
+
+describe('the sessions a host call is for', () => {
+  const by = (session: string): PluginAsked[] => [
+    { session, hold: { outside: true, level: 'read' } },
+  ]
+  const SCRIPT = `
+    const double = (n) => kettu.call('agent.double', n)
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+    const queue = []
+    let open
+    const gate = new Promise((done) => (open = done))
+    exports.steps = async (n) => {
+      await double(n)
+      await sleep(5)
+      await Promise.resolve()
+      await double(n + 1)
+      setTimeout(() => double(n + 2), 20)
+    }
+    exports.sleeps = async () => { await sleep(60) }
+    exports.waits = async (n) => { await gate; await double(n) }
+    exports.queued = (n) => new Promise((done) => queue.push(() => double(n).then(done)))
+    exports.work = async (n) => { for (const job of queue.splice(0)) await job(); await double(n) }
+    exports.open = () => open()
+    exports.throws = (n) => { Promise.resolve().then(() => double(n)); throw new Error('no') }
+    exports.never = () => new Promise(() => {})
+    exports.double = double
+  `
+
+  it('are those of the call it follows from, through answers, timers and other calls', async () => {
+    const { manager, askedFor, wake } = setup()
+    await wake('one', SCRIPT)
+    await Promise.all([
+      manager.call('one', 'steps', [10], 'call', by('a')),
+      manager.call('one', 'steps', [20], 'call', by('b')),
+      manager.call('one', 'steps', [30], 'call'),
+      manager.call('one', 'sleeps', [], 'call', by('c')),
+    ])
+    await expect.poll(() => Object.keys(askedFor)).toHaveLength(9)
+    for (const n of [10, 11, 12]) expect(askedFor[n]).toEqual(['a'])
+    for (const n of [20, 21, 22]) expect(askedFor[n]).toEqual(['b'])
+    for (const n of [30, 31, 32]) expect(askedFor[n]).toEqual([])
+  })
+
+  it('are also those of a call that waits for other work, only while it does', async () => {
+    const { manager, askedFor, wake } = setup()
+    await wake('one', SCRIPT)
+    const waiting = manager.call('one', 'waits', [1], 'call', by('a'))
+    await manager.call('one', 'double', [2], 'call')
+    await manager.call('one', 'open', [], 'call')
+    await waiting
+    const queued = manager.call('one', 'queued', [3], 'call', by('b'))
+    await manager.call('one', 'work', [4], 'call')
+    await queued
+    await manager.call('one', 'double', [5], 'call')
+    expect(askedFor).toEqual({ 1: ['a'], 2: ['a'], 3: ['b'], 4: [], 5: [] })
+  })
+
+  it('leave nothing behind once a call failed or ran out of time', async () => {
+    const { manager, askedFor, wake } = setup({}, { answerMs: 50 })
+    await wake('one', SCRIPT)
+    expect(await code(manager.call('one', 'throws', [1], 'call', by('a')))).toBe('failed')
+    expect(await code(manager.call('one', 'never', [], 'call', by('b')))).toBe('timeout')
+    await manager.call('one', 'double', [2], 'call')
+    expect(askedFor).toEqual({ 1: ['a'], 2: [] })
   })
 })
 

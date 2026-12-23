@@ -2598,7 +2598,11 @@ export class BotManager {
         botId: ref.botId,
       }
     }
-    return { origin: 'owner', chain: [], botId: null }
+    // A plugin hands on what the session it works for right now asked for.
+    const forOutside =
+      pluginOfStarter(sessionId) !== null &&
+      this.deps.sessions.turnOrigin?.(sessionId) === 'outside'
+    return { origin: forOutside ? 'outside' : 'owner', chain: [], botId: null }
   }
 
   /**

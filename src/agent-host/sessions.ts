@@ -241,7 +241,6 @@ import {
   scopeOfLevel,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
-import { MARK_ONLY } from '@shared/routine-hold'
 import type { PermissionScope, RoutineHold } from '@shared/routines'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled } from '@shared/settings'
 import {
@@ -1033,7 +1032,7 @@ import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
-import { routineHoldOfTurn } from './sessions/routine-holds'
+import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
@@ -1903,6 +1902,7 @@ export class SessionManager {
     })
     this.steering = new PluginSteering({
       deps: this.deps,
+      hold: (id) => this.pluginHold(id),
       live: this.live,
       records: this.records,
       summary: (sessionId) => this.summary(sessionId),
@@ -8511,7 +8511,7 @@ export class SessionManager {
    */
   turnLevel(sessionId: string): BotGrantLevel | 'own' | null {
     const live = this.live.get(sessionId)
-    if (!live) return null
+    if (!live) return this.pluginHold(sessionId)?.level ?? null
     return (
       this.outsideTurns.levelOf(live) ??
       (live.record.turnLevel === 'own' ? live.record.turnLevel : null)
@@ -8534,7 +8534,8 @@ export class SessionManager {
       if (!parent) break
       record = parent
     }
-    return record ? turnOriginOf(record) : 'unattended'
+    if (record) return turnOriginOf(record)
+    return this.pluginHold(sessionId)?.outside ? 'outside' : 'unattended'
   }
 
   /** Whether a message's sender was itself acting on someone else's text. */
@@ -8552,7 +8553,7 @@ export class SessionManager {
     const record = sender?.record ?? this.records.get(marked.sessionId)
     const level =
       (sender && this.outsideTurns.levelOf(sender)) ??
-      (marked.outside && record ? levelLeft(record) : null)
+      (marked.outside && record ? levelLeft(record) : this.pluginHold(marked.sessionId)?.level)
     if (!level) return marked
     const { bot } = marked
     return {
@@ -8593,9 +8594,8 @@ export class SessionManager {
 
   /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
   routineHold(sessionId: string): RoutineHold | null {
-    // A plugin or another program has no session to read. What it makes is marked as not the
-    // owner's own, and how far it goes was settled where the user let it use the tools.
-    if (pluginOfCaller(sessionId) !== null || isExternalStarter(sessionId)) return MARK_ONLY
+    const without = holdWithoutSession(sessionId, (id) => this.routineHold(id))
+    if (without) return without
     return routineHoldOfTurn({
       came: this.cameThroughChannel(sessionId),
       origin: this.turnOrigin(sessionId),
@@ -8603,6 +8603,11 @@ export class SessionManager {
       record: this.recordOf(sessionId),
       rank: () => this.starterRank(sessionId),
     })
+  }
+
+  /** What holds a plugin back while it works for a session, by its id as a caller or a starter. */
+  private pluginHold(id: string): RoutineHold | null {
+    return pluginHold(id, (sessionId) => this.routineHold(sessionId))
   }
 
   /** Marks a record made from `sourceId`, or let go by its Bot, when that came through a channel. */

@@ -54,6 +54,7 @@ import type {
   BotChannelPluginTransport,
   LegacyChannelSettings,
 } from './channels/manager'
+import type { TurnOrigin } from '../turn-origin'
 import type { ChatTurnOrigin } from './channel-chats'
 import type { BotWorkChange } from './delivery'
 import type { BotRecordStore } from './records/calls'
@@ -206,6 +207,8 @@ export interface BotSessionBridge {
    * chat other people write in, and null where nothing tells.
    */
   turnLevel?(sessionId: string): BotGrantLevel | 'own' | null
+  /** Who set off the session's turn, or what a plugin does right now. */
+  turnOrigin?(sessionId: string): TurnOrigin
   /** The role of whoever that turn answers, also where its thread no longer tells. */
   turnRole?(sessionId: string): string | undefined
   /** Adds a channel chat's reply line or waiting card to its thread. */

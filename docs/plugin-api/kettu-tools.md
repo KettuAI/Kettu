@@ -140,6 +140,8 @@ exports.check = async ({ url }, { session }) => {
 
 The session can be named until the function returns, not from a timer or an event later, and no other session can.
 
+What your plugin does for such a call goes no further than the session that made it. When that session may do less than the user lets your plugin do, as the chat of a group whose members may only read, then the sessions, messages, Routines and Bot work that come of the call are held to its level, and what goes past it is refused. This covers what your function does after it returned, from its own timers and answers. While such a call waits for other work of your script, such as a queue, that work is held to it as well. Calls for the user's own sessions, and what your plugin does by itself, go as far as [the user set](#how-far-it-goes).
+
 ## How long a call may take
 
 Kettu waits for a tool as long as the tool itself may take: up to five minutes, and up to the `timeoutSec` you give `ssh_exec` and half a minute more. While one of your plugin's functions waits for `tools.call`, its own time limit stands still, for at most ten minutes in all.
