@@ -56,7 +56,7 @@ import {
 import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
-import { unconfirmedKeyError } from './library'
+import { providerGoneError, unconfirmedKeyError } from './library'
 import type { ProviderLibraryPort } from './port'
 
 export interface AgentContextResolver {
@@ -1627,7 +1627,7 @@ export class AgentProviderManager {
       throw new Error(`Model providers are not supported for ${params.agentId}`)
     }
     const provider = await this.port.getProvider(params.providerId)
-    if (!provider) throw new Error(`Provider ${params.providerId} not found`)
+    if (!provider) throw providerGoneError(params.providerId)
     if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
 
     if (!params.model && providerModelsCleared(provider)) {

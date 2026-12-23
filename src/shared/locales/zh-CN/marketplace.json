@@ -486,7 +486,7 @@
     "permission": {
       "sessionsSummary": {
         "name": "查看会话",
-        "description": "查看每个会话的标题、项目、智能体、状态和正在做什么，不含对话内容。"
+        "description": "查看每个会话的标题、项目、智能体、模型、分支、PR、状态和进度，不含对话内容。"
       },
       "tools": {
         "name": "给智能体工具",
@@ -498,11 +498,11 @@
       },
       "requestsCheck": {
         "name": "预检授权请求",
-        "description": "先看一遍智能体的授权请求，可以拒绝或交给你，不能批准。"
+        "description": "先看一遍智能体的授权请求和要用的工具，可以拦下或交给你，不能批准。"
       },
       "sessionsContent": {
         "name": "读取对话",
-        "description": "读取你的会话里说过的所有内容。"
+        "description": "读取你的会话里说过的所有内容，以及智能体正在写和正在运行的内容。"
       },
       "requestsAnswer": {
         "name": "转达回答",
@@ -510,11 +510,11 @@
       },
       "sessionsStart": {
         "name": "开会话、发消息",
-        "description": "开会话并给它们发消息，智能体最多在 Auto 模式下工作。"
+        "description": "开会话并给它们发消息。权限不会比你自己的新会话更宽，除非你在插件主页放宽。"
       },
       "botsBridge": {
-        "name": "桥接 Bot 外部渠道",
-        "description": "把外部消息路由给你的 Bot 并将 Bot 的回复发回对应平台；权限审批仍在 Kettu 客户端内完成。"
+        "name": "能代表你给 Bot 下指令",
+        "description": "把聊天软件里的消息交给你的 Bot，再把回答发回去。哪些话算你说的，由这个插件认。要你批准的事只在 Kettu 里批。"
       },
       "networkCustom": {
         "name": "访问自定义或内网地址",
@@ -545,8 +545,8 @@
         "description": "仅读取模型服务商的脱敏摘要（名称、端点地址与模型列表），绝不包含 API key 或自定义请求头。"
       },
       "usageRead": {
-        "name": "读取订阅额度快照",
-        "description": "只读访问已缓存的订阅额度快照（脱敏账号标识、套餐名称、已用/剩余比例与重置时间），不包含邮箱、凭证，也不会额外请求服务商。"
+        "name": "读取用量和额度",
+        "description": "查看智能体用了多少 Token、估算费用（按模型和项目），以及各个订阅还剩多少额度。不含对话、邮箱和凭证。"
       },
       "projectsAdd": {
         "name": "请求添加项目",
@@ -554,15 +554,15 @@
       },
       "sessionsControl": {
         "name": "控制任何会话",
-        "description": "给你的任何会话发消息，停止、归档、改名，换智能体、模型和权限模式。它发的消息会写明来自这个插件。"
+        "description": "给你的任何会话发消息，停止、归档、改名、另开分支会话，换智能体、模型和权限模式，但不会比你在插件主页允许的更宽。它发的消息会写明来自这个插件。"
       },
       "promptRewrite": {
         "name": "改写要发出的消息",
         "description": "改写或拦下你要发出的消息。消息上看得到改了什么，也能换回你写的原文。"
       },
       "routingChoose": {
-        "name": "选择账号和模型",
-        "description": "为一条消息建议或决定用你的哪个账号和模型。你自己选过的优先。"
+        "name": "选择账号",
+        "description": "决定一条消息由哪个账号回答，只在你允许互相接替、用同一模型的账号里选。你自己选过的优先。"
       },
       "requestsDecide": {
         "name": "按规则替你批准",
@@ -578,7 +578,7 @@
       },
       "filesAnywhere": {
         "name": "这台电脑上的任何文件",
-        "description": "项目之外的文件也能碰，只要你的账号能打开。"
+        "description": "项目之外的文件也能碰，只要你的账号能打开。Kettu 自己的数据和保存密钥、登录信息的地方除外。"
       },
       "processRun": {
         "name": "运行程序",
@@ -590,11 +590,11 @@
       },
       "gitRead": {
         "name": "查看 Git",
-        "description": "查看你项目的分支、改动、历史和 Pull Request。"
+        "description": "查看你项目的分支、改动过的文件内容、历史和 Pull Request。"
       },
       "gitWrite": {
         "name": "操作 Git",
-        "description": "以你的身份提交、推送、拉取、切换分支，创建和合并 Pull Request。"
+        "description": "以你的身份提交、推送、拉取、切换分支、丢弃改动，创建和合并 Pull Request。"
       },
       "systemNotify": {
         "name": "发送通知",
@@ -602,7 +602,7 @@
       },
       "systemOpen": {
         "name": "打开链接和文件",
-        "description": "在浏览器里打开网页，用你常用的应用打开文件。"
+        "description": "你点了它的内容之后，在浏览器里打开网页，或用常用的应用打开文件。"
       },
       "systemClipboard": {
         "name": "使用剪贴板",
@@ -634,11 +634,11 @@
       },
       "agentsRegister": {
         "name": "添加智能体",
-        "description": "添加一个由 Kettu 在这台电脑上启动、开会话时能选的智能体。"
+        "description": "添加开会话时可以选的智能体。它是插件指定的程序，由 Kettu 在这台电脑上以你的权限启动。"
       },
       "extensionsRegister": {
         "name": "添加扩展",
-        "description": "给你的智能体添加 MCP 服务器、技能和斜杠命令。卸载插件时一起移除。"
+        "description": "添加技能、斜杠命令和 MCP 服务器（可以运行程序），安装或开关其他扩展。它添加的随它一起移除。"
       },
       "pluginsCall": {
         "name": "调用其他插件",
@@ -646,7 +646,7 @@
       },
       "workspaceRead": {
         "name": "查看 Kettu 里有什么",
-        "description": "查看项目、任务、Workflow、定时任务、产物、智能体和扩展的清单，不含里面的内容。"
+        "description": "查看项目、任务、工作流、定时任务、产物、智能体、Bot、MCP 服务器、命令和角色的清单，不含里面的内容。"
       },
       "projectsPaths": {
         "name": "查看项目位置",
@@ -662,15 +662,15 @@
       },
       "automation": {
         "name": "自动执行任务",
-        "description": "创建、修改和运行定时任务、Workflow 和任务。"
+        "description": "创建、修改和运行定时任务、工作流和任务，权限不会比你在插件主页允许的更宽。"
       },
       "botsManage": {
         "name": "管理 Bot",
-        "description": "创建、修改你的 Bot，给它们派活。"
+        "description": "创建、修改你的 Bot，给它们派活，读取它们的工作。权限不会比你在插件主页允许的更宽。"
       },
       "settingsWrite": {
         "name": "修改 Kettu 的设置",
-        "description": "读取和修改 Kettu 的设置、智能体和项目。"
+        "description": "读取和修改 Kettu 的设置，包括智能体。远程连接和安全相关的除外。"
       },
       "browserControl": {
         "name": "使用内置浏览器",
@@ -729,12 +729,124 @@
       "linksNote": "在回复里画成引用",
       "actions_other": "{{count}} 个搜索操作",
       "actionsNote": "列在搜索里",
+      "slot": {
+        "sidebar": {
+          "page_other": "{{count}} 个侧边栏页面"
+        },
+        "message": {
+          "action_other": "{{count}} 个消息操作"
+        },
+        "artifact": {
+          "action_other": "{{count}} 个产物操作"
+        },
+        "browser": {
+          "action_other": "{{count}} 个浏览器操作"
+        },
+        "topbar": {
+          "action_other": "{{count}} 个工具栏按钮"
+        },
+        "statusbar": {
+          "item_other": "{{count}} 行输入框下方的状态"
+        },
+        "board": {
+          "status_other": "{{count}} 项看板状态"
+        },
+        "tray": {
+          "widget_other": "{{count}} 个菜单栏组件"
+        },
+        "island": {
+          "item_other": "{{count}} 行灵动岛内容"
+        },
+        "overview": {
+          "card_other": "{{count}} 张总览卡片"
+        },
+        "usage": {
+          "card_other": "{{count}} 张用量卡片"
+        },
+        "composer": {
+          "action_other": "{{count}} 个输入框操作"
+        },
+        "menu": {
+          "item_other": "{{count}} 个菜单项"
+        },
+        "thread": {
+          "tool-card_other": "{{count}} 张工具调用卡片"
+        },
+        "file": {
+          "preview_other": "{{count}} 种文件预览"
+        },
+        "code": {
+          "fence_other": "{{count}} 种代码块画法"
+        },
+        "export": {
+          "format_other": "{{count}} 种导出格式"
+        },
+        "search": {
+          "source_other": "{{count}} 个搜索来源"
+        }
+      },
+      "slotNote": {
+        "sidebar": {
+          "page": "由 Kettu 绘制，插件只提供数据"
+        },
+        "message": {
+          "action": "点按时才拿到这段文字"
+        },
+        "artifact": {
+          "action": "点按时才拿到标题和类型"
+        },
+        "browser": {
+          "action": "点按时才拿到网页的地址和标题"
+        },
+        "topbar": {
+          "action": "你添加后才会显示"
+        },
+        "statusbar": {
+          "item": "由 Kettu 绘制，插件只提供文字"
+        },
+        "board": {
+          "status": "由 Kettu 绘制，插件只提供文字"
+        },
+        "tray": {
+          "widget": "你添加后才会显示"
+        },
+        "island": {
+          "item": "你打开后才会显示"
+        },
+        "overview": {
+          "card": "由 Kettu 绘制，插件只提供数据"
+        },
+        "usage": {
+          "card": "由 Kettu 绘制，插件只提供数据"
+        },
+        "composer": {
+          "action": "点按时才拿到你的草稿"
+        },
+        "menu": {
+          "item": "点按时才拿到菜单对应的内容"
+        },
+        "thread": {
+          "tool-card": "只用于它自己的工具"
+        },
+        "file": {
+          "preview": "你用它打开这类文件时，会拿到文件内容"
+        },
+        "code": {
+          "fence": "会拿到它绘制的代码块"
+        },
+        "export": {
+          "format": "会拿到你用这种格式导出的内容"
+        },
+        "search": {
+          "source": "会拿到你在搜索中输入的内容"
+        }
+      },
       "syncBackend": "云同步存储后端：{{title}}",
       "syncBackendNote": "可在「设置 › 云同步」中选择作为端到端加密存储后端",
       "quotaSource": "外部额度数据源：{{title}}",
       "quotaSourceNote": "以只读方式在「用量 › 套餐额度」与侧边栏额度环中展示外部额度",
       "memoryBackend": "记忆提供方：{{title}}",
-      "memoryBackendNote": "支持{{layers}}记忆；可在「设置 › 记忆」中启用",
+      "memoryBackendNote": "支持{{layers}}记忆。在「设置 › 记忆」中选用后会收到记忆全文。",
       "connects": "连接到哪里",
       "server": "MCP 服务器 {{name}}",
       "connectsTo": "连接到 {{host}}",
@@ -745,6 +857,8 @@
       "noPermissions": "除了它自己的设置和存储，不要求任何权限",
       "runs": "在这台电脑上运行脚本",
       "runsNote": "在它自己的隔离沙盒里，只能用到下面的权限允许的东西。",
+      "stopsTools": "在工具运行前拦下它，只对 {{agents}} 有效",
+      "stopsToolsNote": "其他智能体用工具前不会等 Kettu，只有请求授权时它才拦得住。",
       "listedNote": "安装前会列出它要的权限，要求更多权限的更新会等你决定。",
       "none": "不运行代码",
       "noneNote": "它只添加自己的内容，自己不会运行任何东西。"
@@ -812,6 +926,7 @@
     },
     "item": {
       "heading": "这个插件里有",
+      "added": "脚本添加的",
       "skill": "技能",
       "server": "MCP 服务器",
       "command": "命令",
@@ -877,7 +992,8 @@
       "needsSetup": "需要设置",
       "off": "已关",
       "error": "出错",
-      "needs": "需要 {{what}}"
+      "needs": "需要 {{what}}",
+      "recalled": "已召回"
     },
     "page": {
       "required": "必填",
@@ -895,8 +1011,86 @@
       "uninstall": "卸载",
       "crashed": "它的脚本一分钟内崩溃了三次，已被停下。把插件关掉再打开，就会重新启动。"
     },
+    "controls": {
+      "heading": "允许它自己做的事",
+      "sessionsAtOnce": {
+        "name": "同时进行的会话",
+        "description": "它开的会话最多同时进行几个。"
+      },
+      "sessionsPerDay": {
+        "name": "每天开的会话",
+        "description": "它在 24 小时内最多开几个会话。"
+      },
+      "widestMode": {
+        "name": "最宽的权限模式",
+        "description": "它开的或改动的会话、定时任务和 Bot，权限都不会比这更宽。",
+        "default": "和我的新会话一样",
+        "default-to-auto": "同我的新会话，最高自动"
+      },
+      "approves": {
+        "name": "按它的规则替我批准",
+        "description": "它的规则可以直接批准智能体的一次请求，不再问你。有任何拒绝时以拒绝为准，每次批准都会写在会话里。"
+      }
+    },
     "where": {
       "sidePanel": "侧边面板",
+      "slot": {
+        "sidebar": {
+          "page": "侧边栏"
+        },
+        "message": {
+          "action": "消息"
+        },
+        "artifact": {
+          "action": "产物查看器"
+        },
+        "browser": {
+          "action": "浏览器"
+        },
+        "topbar": {
+          "action": "工具栏"
+        },
+        "statusbar": {
+          "item": "输入框下方"
+        },
+        "board": {
+          "status": "看板"
+        },
+        "tray": {
+          "widget": "菜单栏面板"
+        },
+        "island": {
+          "item": "灵动岛"
+        },
+        "overview": {
+          "card": "总览"
+        },
+        "usage": {
+          "card": "用量"
+        },
+        "composer": {
+          "action": "输入框"
+        },
+        "menu": {
+          "item": "菜单"
+        },
+        "thread": {
+          "tool-card": "工具调用"
+        },
+        "file": {
+          "preview": "文件"
+        },
+        "code": {
+          "fence": "代码块"
+        },
+        "export": {
+          "format": "导出"
+        },
+        "search": {
+          "source": "搜索"
+        }
+      },
+      "openPage": "打开",
       "mentions": "@ 菜单",
       "mentionNote": "提到一项，它给的内容随消息一起发出",
       "replies": "回复",
@@ -921,7 +1115,68 @@
       "memory": "设置 › 记忆",
       "memoryProvider": "记忆提供方",
       "memoryProviderNote": "{{title}} · {{layers}}",
-      "openMemory": "打开记忆设置"
+      "openMemory": "打开记忆设置",
+      "switch": "显示“{{title}}”",
+      "macOnly": "仅 Mac 版"
+    },
+    "field": {
+      "notSet": "未设置",
+      "choose": "选择…",
+      "change": "更换…",
+      "clear": "清空{{name}}",
+      "nonePicked": "未选",
+      "notNumber": "请输入数字。",
+      "range": "取值 {{min}} 到 {{max}}。",
+      "atLeast": "最小 {{min}}。",
+      "atMost": "最大 {{max}}。",
+      "step": "从 {{from}} 起，每次加减 {{step}}。",
+      "hex": "{{name}}（十六进制）",
+      "providers": "模型服务商",
+      "agents": "智能体"
+    },
+    "opens": {
+      "folder": {
+        "both": "插件可以读取和更改这个文件夹里的内容。",
+        "read": "插件可以读取这个文件夹里的内容。",
+        "write": "插件可以更改这个文件夹里的内容。",
+        "nothing": "插件打不开主文件夹、整个磁盘或网络路径，请选择别的文件夹。",
+        "unchosen": "由你亲自选择后，插件才能打开这个文件夹。"
+      },
+      "file": {
+        "both": "插件可以读取和更改这个文件。",
+        "read": "插件可以读取这个文件。",
+        "write": "插件可以更改这个文件。",
+        "nothing": "插件打不开网络路径上的文件，请选择别的文件。",
+        "unchosen": "由你亲自选择后，插件才能打开这个文件。"
+      }
+    },
+    "background": {
+      "heading": "后台运行",
+      "start": "随 Kettu 启动",
+      "startNote": "Kettu 启动时加载它的脚本，并一直保持运行。",
+      "everyMinutes_other": "每 {{count}} 分钟唤醒一次",
+      "everyHours_other": "每 {{count}} 小时唤醒一次",
+      "once": "唤醒一次",
+      "next": "下次：{{when}}",
+      "waits": "打开这个插件后重新开始。",
+      "notYet": "还没有唤醒过",
+      "lastWoke": "上次唤醒：{{when}}",
+      "shortcut": "快捷键",
+      "shortcutNote": "插件打开时，在任何应用里都能用。"
+    },
+    "needs": {
+      "heading": "需要的插件",
+      "installed": "已安装",
+      "off": "已安装，但已关闭。打开后这个插件才能正常工作。",
+      "missing": "没有安装，这个插件可能无法正常工作。",
+      "unavailable": "没有找到可安装的版本，需要你自己添加后这个插件才能正常工作。",
+      "alsoInstalls": "同时安装 {{name}}",
+      "install_other": "安装 {{count}} 个插件"
+    },
+    "offers": {
+      "heading": "供其他插件使用",
+      "address": "其他插件用这个名字调用它：",
+      "copy": "复制名字"
     },
     "secret": {
       "set": "已设置",
@@ -955,6 +1210,16 @@
       "crashBannerTitle": "因多次崩溃已自动停用",
       "latestError": "最近错误：{{error}}",
       "reEnable": "重新启用"
+    },
+    "listen": {
+      "title": "接收请求",
+      "none": "没有打开的地址",
+      "noneNote": "插件的脚本需要时会打开一个。",
+      "off": "开启插件后才能使用。",
+      "onNetwork": "{{name}}（局域网）",
+      "copy": "复制 {{name}} 的地址",
+      "lan": "允许局域网访问",
+      "lanNote": "同一网络里的其他设备知道地址就能发请求。"
     }
   },
   "skill": {
@@ -1324,7 +1589,7 @@
       "back": "回到你的条目",
       "installOff": "要安装，请到它自己的条目页，不在这个预览里装。"
     },
-    "takenDownKept": "{{name}} 已从 Kettu 市场下架。你装的留到你移除为止，不再更新。",
+    "takenDownKept": "{{name}} 已从 Kettu 市场下架。装好的照常使用，不再更新。只有被 Kettu 召回的插件会关掉。",
     "byYou": "{{handle}} · 你",
     "trust": "社区",
     "kettu": "Kettu",
@@ -1351,9 +1616,9 @@
     },
     "report": "报告问题",
     "reportTitle": "报告 {{name}}",
-    "reportDescription": "告诉 Kettu 市场它有什么问题。只发你写的这段话，和你的账号一起。",
+    "reportDescription": "告诉 Kettu 市场它有什么问题。会发送你选的原因、写的话和你的账号，别的会先在这里列出来。",
     "reportLabel": "什么问题",
-    "reportPlaceholder": "做的比说的多、用不了、抄了别人的……",
+    "reportPlaceholder": "你看到了什么，什么时候",
     "reportSend": "发送报告",
     "update": "更新到 {{version}}",
     "updating": "正在更新",
@@ -2576,6 +2841,7 @@
       "instructionsOnly": "仅包含提示指令",
       "instructionsOnlyDetail": "不运行代码，也不请求工具权限。",
       "runsInSandbox": "运行在 Kettu 沙箱中",
+      "programsOutsideSandbox": "会在 Kettu 沙箱之外运行程序",
       "sandboxDomains": "仅可访问 {{domains}}，无法连接其他地址。"
     },
     "skill": {
@@ -3708,6 +3974,7 @@
       "itAdds": "它会添加",
       "itsScriptCan": "它的脚本可以",
       "runsInSandbox": "运行在 Kettu 的沙箱中。",
+      "programsOutsideSandbox": "它运行的程序不受 Kettu 沙箱限制。",
       "noScriptRuns": "不会在这台电脑上运行任何脚本。",
       "connectDomainTitle": "连接到 {{domain}}",
       "connectDomainDetail": "仅通过 HTTPS 连接，不访问其他地址。",
@@ -4639,12 +4906,13 @@
       "removes": "会一起删掉",
       "nothingElse": "只删掉它自己，别的都不动。",
       "secrets": "{{names}}",
+      "neededBy_other": "{{names}}需要这个插件。卸载后，用到它的功能会失败。",
       "secretsNote": "钥匙串里保存的那一份。",
       "settings": "它的设置",
-      "settingsNote": "你填过的 {{count}} 项设置。",
-      "skills": "它带的 {{count}} 个技能",
-      "servers": "它带的 {{count}} 个 MCP 服务器",
-      "workflows": "它带的 {{count}} 个工作流",
+      "settingsNote_other": "你填过的 {{count}} 项设置。",
+      "skills_other": "它带的 {{count}} 个技能",
+      "servers_other": "它带的 {{count}} 个 MCP 服务器",
+      "workflows_other": "它带的 {{count}} 个工作流",
       "channels": "它给 Bot 加的渠道",
       "channelsNote": "用这个渠道的 Bot 不再从这里收消息。",
       "memory": "交给它保管的记忆",
@@ -4944,7 +5212,7 @@
         "mcp": "智能体能调用的外部工具。",
         "skills": "智能体按需读取的做事方法，可以只给部分智能体用。",
         "workflows": "新建需求时能选的流程。",
-        "themes": "整个 App 的颜色、字体和背景。",
+        "themes": "整个 App 的颜色、字体、背景和组件。",
         "avatars": "给 Bot 用的头像。给 Bot 换头像在 Bot 设置里，这里只管装和卸载。",
         "builtin": "智能体用 Kettu 本身能做的事。随 App 自带，不能卸载。"
       },
@@ -5029,6 +5297,99 @@
       "install": "Kettu 的 GitHub App 还读不到这个仓库。先在仓库里装上它，再拉取一次。",
       "connect": "要发给别人，先把 GitHub 连到你的 Kettu 账号；不连也能只发给自己。",
       "only-you": "你不能管理或维护这个仓库，所以只能发给自己。"
+    }
+  },
+  "recall": {
+    "mark": "已被 Kettu 召回",
+    "markOn": "{{computer}} 上的 {{name}} 已被 Kettu 召回",
+    "title": "Kettu 召回了这个插件",
+    "titleOn": "Kettu 召回了这个插件，你又打开了它",
+    "stopped": "它和它添加的东西都已关掉，什么都没删。",
+    "running": "它又在运行了，这次召回不会再关掉它。",
+    "why": "原因",
+    "access": "它有过的权限",
+    "toDo": "该怎么做",
+    "programs": "以你的身份在这台电脑上运行程序",
+    "nothing": "只有它自己的设置和存储",
+    "advice": "卸载它。如果给过它密钥或密码，也一并更换。",
+    "adviceKeys": "卸载它，再更换你给过它的：{{keys}}。",
+    "adviceAndKeys": "{{advice}}你给过它：{{keys}}。",
+    "seeActivity": "看它做过什么",
+    "view": "查看原因",
+    "turnOn": "仍然打开",
+    "installAnyway": "仍然安装",
+    "installNote": "清楚风险再安装。",
+    "confirmTitle": "仍然打开 {{name}}？",
+    "confirmNote": "它会拿回全部权限，这次召回不会再关掉它。",
+    "toast": "Kettu 召回了 {{name}}，它已关掉",
+    "toastOneHost": "Kettu 召回了 {{host}} 上的 {{name}}，它已关掉",
+    "toastMany": "Kettu 召回了 {{count}} 台电脑上的 {{name}}，它已关掉"
+  },
+  "activity": {
+    "heading": "它做过什么",
+    "clear": "清空",
+    "clearTitle": "清空 {{name}} 做过的事？",
+    "clearBody": "这台电脑上的记录会删掉，找不回来。插件本身不变。",
+    "empty": "还没有。它连接过的地址、操作过的会话和别的事，做了就会列在这里。",
+    "note": "只记在这台电脑上，除非你附在报告里，不会发到别处。Kettu 只看得到插件通过 Kettu 做的事；它启动的程序（包括 MCP 服务器）自己做了什么，这里没有。",
+    "sent": "发出 {{size}}",
+    "received": "收到 {{size}}",
+    "read": "读取 {{size}}",
+    "written": "写入 {{size}}",
+    "tokens_other": "{{n}} token",
+    "times_other": "{{n}} 次",
+    "others": "其余合计",
+    "unnamed": "未命名",
+    "more_other": "再显示 {{n}} 条",
+    "kind": {
+      "network_other": "连接过 {{n}} 个地址",
+      "listen_other": "在 {{n}} 个地址接收过请求",
+      "command_other": "运行过 {{n}} 条命令",
+      "file-read_other": "读取过 {{n}} 个文件",
+      "file-write_other": "修改过 {{n}} 个文件",
+      "git_other": "操作过 {{n}} 个文件夹的 Git",
+      "session_other": "操作过 {{n}} 个会话",
+      "approval_other": "回答过 {{n}} 个请求",
+      "tool_other": "用过 Kettu 的 {{n}} 个工具",
+      "model_other": "调用过 {{n}} 个模型",
+      "setting_other": "改过 {{n}} 项设置",
+      "plugin_other": "用过 {{n}} 个其他插件",
+      "called_other": "被 {{n}} 个其他插件调用过",
+      "system_other": "用过 {{n}} 项系统功能"
+    }
+  },
+  "report": {
+    "signedOut": "登录 Kettu 后才能发送报告。",
+    "reason": "原因",
+    "category": {
+      "steals_data": "窃取数据",
+      "malicious": "恶意行为",
+      "not_as_described": "与描述不符",
+      "broken": "用不了",
+      "infringing": "抄袭或侵权",
+      "other": "其他"
+    },
+    "attach": "附上它做过什么",
+    "attachNote": "只有网站名、程序名和缩短的路径，不含会话标题。",
+    "alsoSent": "还会发送",
+    "plugin": "插件",
+    "source": "来源",
+    "folder": "这台电脑上的文件夹",
+    "fingerprint": "文件指纹",
+    "kind": {
+      "network": "网络",
+      "listen": "接收请求",
+      "command": "命令",
+      "file-read": "读取文件",
+      "file-write": "修改文件",
+      "git": "Git",
+      "session": "会话",
+      "approval": "回答请求",
+      "tool": "Kettu 工具",
+      "model": "模型",
+      "setting": "设置",
+      "plugin": "插件",
+      "system": "系统"
     }
   }
 }

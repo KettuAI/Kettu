@@ -390,7 +390,9 @@ function decode(bytes: Buffer): { text: string; editable: boolean } {
   }
 }
 
-const versionOf = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
+/** The version of a file read whole, to compare it with later. */
+export const versionOf = (bytes: Uint8Array): string =>
+  createHash('sha256').update(bytes).digest('hex')
 
 // Prefix distinguishes stat+sample tokens for >limit files from raw SHA-256 content hashes.
 const OVERSIZE_VERSION_PREFIX = 'stat:'
@@ -614,7 +616,7 @@ export async function readBytes(
   return readBytesAt(handle, 0, length)
 }
 
-async function readBytesAt(
+export async function readBytesAt(
   handle: Pick<InPlaceHandle, 'read'>,
   position: number,
   length: number,
@@ -633,7 +635,10 @@ async function readBytesAt(
  * Computes a conflict-check token for a file larger than the read limit without loading it into
  * memory: combines device, inode, byte size, nanosecond mtime, and bounded head/mid/tail samples.
  */
-async function oversizeVersionFromHandle(handle: FileHandle, info: BigIntStats): Promise<string> {
+export async function oversizeVersionFromHandle(
+  handle: FileHandle,
+  info: BigIntStats,
+): Promise<string> {
   const hash = createHash('sha256')
   hash.update(
     `${info.dev.toString()}:${info.ino.toString()}:${info.size.toString()}:${info.mtimeNs.toString()}\0`,
@@ -1007,6 +1012,34 @@ export class FilesService {
   private lockKey(real: string): string {
     const key = pathKey(real, this.deps.platform)
     return this.deps.platform === 'darwin' ? key.toLowerCase() : key
+  }
+
+  /**
+   * Runs `fn` while nothing else of the host writes, moves or renames the entries at the real paths
+   * `reals`, which are inside `top`. For a caller that has checked them itself.
+   */
+  exclusive<T>(top: string, reals: readonly string[], fn: () => Promise<T>): Promise<T> {
+    return this.locks.runLock(
+      {
+        exclusive: reals.map((real) => this.lockKey(real)),
+        shared: reals.flatMap((real) => this.ancestorLockKeys(top, real)),
+      },
+      fn,
+    )
+  }
+
+  /**
+   * Replaces the regular file at the real path `real` as `write` does, for a caller that has
+   * checked it and holds it with `exclusive`. `check` runs once the new bytes are beside the file
+   * and stops them from taking its place by throwing.
+   */
+  replaceAllowed(
+    real: string,
+    bytes: Buffer,
+    mode: number,
+    check: () => Promise<void>,
+  ): Promise<FileWritten> {
+    return this.replace(real, bytes, mode, this.limits.read, check)
   }
 
   /** Canonical lock keys for every ancestor directory strictly between `top` and `real`. */
@@ -2286,7 +2319,7 @@ export class FilesService {
   }
 
   /** Lines that contain `query`, ignoring case. The query is literal text, not a pattern. */
-  async search(root: string, query: string): Promise<FileSearch> {
+  async search(root: string, query: string, limit = this.limits.search): Promise<FileSearch> {
     if (query === '') throw invalidParams('query must not be empty')
     // Matching is by line, and git would take a line break as two patterns.
     if (/[\r\n]/.test(query)) return EMPTY_SEARCH
@@ -2306,15 +2339,15 @@ export class FilesService {
     ])
     if (result.failure === 'max-buffer') {
       return {
-        ...parseGrep(result.stdout, query, this.limits.search, this.limits.matchChars),
+        ...parseGrep(result.stdout, query, limit, this.limits.matchChars),
         truncated: true,
       }
     }
     // Without --full-name the paths are relative to `root`, which may be below the repository's top.
     if (result.failure === null && result.code === 1) return EMPTY_SEARCH
     const output = gitOutput('git grep', result)
-    if (output === null) return this.scan(root, query)
-    return parseGrep(output, query, this.limits.search, this.limits.matchChars)
+    if (output === null) return this.scan(root, query, limit)
+    return parseGrep(output, query, limit, this.limits.matchChars)
   }
 
   private git(root: string, args: string[]): Promise<ExecResult> {
@@ -2601,7 +2634,7 @@ export class FilesService {
   }
 
   /** Search for a project that git cannot answer for: reads the walk's files one by one. */
-  private async scan(root: string, query: string): Promise<FileSearch> {
+  private async scan(root: string, query: string, limit: number): Promise<FileSearch> {
     const {
       list: { paths, truncated: walkTruncated },
     } = await this.walk(root, this.limits.scanFiles)
@@ -2654,17 +2687,17 @@ export class FilesService {
           chunkBytes += item.size
           cursor++
         }
-        const maxMatches = Math.max(1, this.limits.search - matches.length + 1)
+        const maxMatches = Math.max(1, limit - matches.length + 1)
         const results = await Promise.all(
           chunk.map((item) => this.scanPreparedFile(item, query, needle, maxMatches)),
         )
         for (const result of results) {
           if (result.skipped) truncated = true
           for (const match of result.matches) {
-            if (matches.length >= this.limits.search) return { matches, truncated: true }
+            if (matches.length >= limit) return { matches, truncated: true }
             matches.push(match)
           }
-          if (matches.length >= this.limits.search && truncated) {
+          if (matches.length >= limit && truncated) {
             return { matches, truncated: true }
           }
         }
@@ -3038,6 +3071,7 @@ export class FilesService {
     bytes: Buffer,
     mode: number,
     maxBackupBytes: number,
+    check?: () => Promise<void>,
   ): Promise<FileWritten> {
     const temp = atomicWriteTempPathFor(real, this.deps.platform)
     const fileMode = mode & 0o7777
@@ -3081,11 +3115,13 @@ export class FilesService {
     }
     await handle.close()
     try {
+      await check?.()
       await rename(temp, real)
     } catch (error) {
       await unlink(temp).catch(() => {})
       const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
       if (this.deps.platform !== 'win32' || !RENAME_REFUSED.has(code)) throw error
+      await check?.()
       return this.writeInPlace(real, bytes, maxBackupBytes)
     }
     return { version: versionOf(bytes), size: bytes.length }

@@ -144,12 +144,21 @@
       "title": "Choose no-project session folder",
       "description": "Type the path of the folder on {{host}} where new no-project sessions create their working directories."
     },
+    "folder": {
+      "title": "Choose folder",
+      "description": "Type the path of a folder on {{host}}."
+    },
+    "file": {
+      "title": "Choose file",
+      "description": "Type the path of a file on {{host}}."
+    },
     "label": "Path on {{host}}",
     "start": "Type a full path, or start with ~ for your home folder.",
     "keys": "Tab completes a name; ↑ and ↓ move through the list, and Enter takes the one picked.",
     "list": "Folders and files here",
     "notFolder": "This is a file. Choose a folder.",
     "folderNotProgram": "This is a folder. Choose a program in it.",
+    "folderNotFile": "This is a folder. Choose a file in it.",
     "notRunnable": "{{host}} cannot run this file.",
     "noMatch": "Nothing here starts with “{{name}}”.",
     "empty": "Nothing to choose in this folder.",

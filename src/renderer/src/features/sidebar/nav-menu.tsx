@@ -18,8 +18,11 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { drawnKey } from '@renderer/features/theme-components/hooks'
+import type { SidebarPageEntry } from '@renderer/features/slots/sidebar-slot'
+import { PluginHomeItem } from '@renderer/features/slots/slot-menu'
 import { MarketplaceSignalMark } from './nav-ends'
-import { customizeSidebar, hidePage, OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
+import { customizeSidebar, hidePage } from './sidebar-pages'
 
 /** A row's menu: Hide from sidebar for a page, then Customize sidebar, which opens its settings. */
 export function NavMenu({
@@ -28,14 +31,14 @@ export function NavMenu({
   tooltip,
 }: {
   row: ReactElement
-  page?: SidebarPage
+  page?: SidebarPageEntry
   tooltip?: ReactNode
 }) {
   const { t } = useTranslation('sidebar')
   return (
     <ContextMenu>
       {tooltip ? (
-        <Tooltip>
+        <Tooltip key={drawnKey(row)}>
           <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
           <TooltipContent side="right">{tooltip}</TooltipContent>
         </Tooltip>
@@ -44,12 +47,13 @@ export function NavMenu({
       )}
       <ContextMenuContent>
         {page && (
-          <ContextMenuItem onClick={() => hidePage(page)}>
+          <ContextMenuItem onClick={() => hidePage(page.key)}>
             <MenuGlyph icon={ViewOffSlashIcon} />
             {t('nav.hidePage')}
           </ContextMenuItem>
         )}
-        <ContextMenuItem onClick={() => customizeSidebar(page)}>
+        {page?.plugin && <PluginHomeItem plugin={page.plugin} />}
+        <ContextMenuItem onClick={() => customizeSidebar(page?.key)}>
           <MenuGlyph icon={SlidersHorizontalIcon} />
           {t('nav.customize')}
         </ContextMenuItem>
@@ -65,18 +69,16 @@ export function NavMenu({
 export function HiddenPagesMenu({
   row,
   pages,
-  labels,
   activePage,
   marketplaceSignal,
-  onOpenMarketplace,
+  onOpen,
   onOpenChange,
 }: {
   row: ReactElement
-  pages: readonly SidebarPage[]
-  labels: Record<SidebarPage, string>
+  pages: readonly SidebarPageEntry[]
   activePage: SidebarPage | null
   marketplaceSignal?: SidebarMarketplaceSignal
-  onOpenMarketplace?: () => void
+  onOpen: (page: SidebarPageEntry) => void
   onOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
@@ -86,24 +88,22 @@ export function HiddenPagesMenu({
       <DropdownMenuContent side="right" align="start" sideOffset={6} className="min-w-44">
         {pages.map((page) => (
           <DropdownMenuItem
-            key={page}
-            data-sidebar-hidden-page={page}
-            onClick={() =>
-              page === 'marketplace' && onOpenMarketplace ? onOpenMarketplace() : OPEN_PAGE[page]()
-            }
+            key={page.key}
+            data-sidebar-hidden-page={page.key}
+            onClick={() => onOpen(page)}
           >
-            <MenuGlyph icon={PAGE_ICON[page]} />
-            <span className="min-w-0 flex-1 truncate">{labels[page]}</span>
-            {page === 'marketplace' && marketplaceSignal && (
+            <MenuGlyph icon={page.icon} />
+            <span className="min-w-0 flex-1 truncate">{page.label}</span>
+            {page.key === 'marketplace' && marketplaceSignal && (
               <MarketplaceSignalMark signal={marketplaceSignal} />
             )}
-            {activePage === page && (
+            {activePage === page.key && (
               <Glyph icon={Tick02Icon} size={14} className="ml-auto opacity-70" />
             )}
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => customizeSidebar(pages[0])}>
+        <DropdownMenuItem onClick={() => customizeSidebar(pages[0]?.key)}>
           <MenuGlyph icon={SlidersHorizontalIcon} />
           {t('nav.customize')}
         </DropdownMenuItem>

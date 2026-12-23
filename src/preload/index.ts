@@ -380,6 +380,7 @@ const api: KettuApi = {
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
+    openPluginFrame: (html) => invoke('genui:open-plugin-frame', html),
     closeFrame: (url) => invoke('genui:close-frame', url),
   },
   remote: {
@@ -611,6 +612,7 @@ const api: KettuApi = {
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
     chooseExtensionFile: () => invoke('dialog:choose-extension-file'),
     choosePublishZip: () => invoke('dialog:choose-publish-zip'),
+    choosePath: (kind, current = null) => invoke('dialog:choose-path', kind, current),
     chooseMigrationFolder: (defaultPath = null) =>
       invoke('dialog:choose-migration-folder', defaultPath),
     chooseMigrationPackage: (mode = 'auto') => invoke('dialog:choose-migration-package', mode),
@@ -618,6 +620,7 @@ const api: KettuApi = {
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
     exportBot: (name, zip) => invoke('dialog:export-bot', name, zip),
+    exportFile: (name, content) => invoke('dialog:export-file', name, content),
     saveBotFile: (botId, path) => invoke('dialog:save-bot-file', botId, path),
   },
   debug: {
@@ -677,9 +680,10 @@ const api: KettuApi = {
   },
   nativePlugins: {
     list: () => invoke('native-plugins:list'),
-    install: (id) => invoke('native-plugins:install', id),
+    install: (id, acceptRecall) => invoke('native-plugins:install', id, acceptRecall ?? null),
     uninstall: (id) => invoke('native-plugins:uninstall', id),
-    setEnabled: (id, enabled) => invoke('native-plugins:set-enabled', id, enabled),
+    setEnabled: (id, enabled, acceptRecall) =>
+      invoke('native-plugins:set-enabled', id, enabled, acceptRecall ?? null),
     restart: (id) => invoke('native-plugins:restart', id),
     checkUpdates: (id) => invoke('native-plugins:check-updates', id ?? null),
     update: (id) => invoke('native-plugins:update', id),

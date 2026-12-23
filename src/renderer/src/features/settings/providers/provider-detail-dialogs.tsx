@@ -4,19 +4,14 @@ import { useId, useMemo, useState, type FormEvent } from 'react'
 import { Add01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
-  MODEL_REASONING_LEVELS,
   PROVIDER_PROTOCOLS,
   isLocalEndpoints,
   rewritePresetEndpointsBaseUrl,
   sharedEndpointsBaseAddress,
   type ModelProvider,
-  type ModelReasoningLevel,
   type ProviderAuthKind,
   type ProviderEndpoints,
-  type ProviderModel,
   type ProviderProtocol,
-  type ProviderSyncApplyInput,
-  type ProviderSyncModelsResult,
   type ProviderUpdatePatch,
 } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -30,17 +25,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { errorMessage } from '@renderer/lib/host'
-import {
-  ControlError,
-  DangerButton,
-  Pill,
-  SetButton,
-  SettingSelect,
-  SettingSwitch,
-} from '../controls'
+import { ControlError, DangerButton, SetButton, SettingSelect } from '../controls'
 import {
   DIALOG_FIELD,
   DIALOG_MONO_FIELD,
@@ -52,13 +39,10 @@ import {
 } from '../settings-dialog'
 import { BalanceSpecFields, QuotaSpecFields } from './balance-fields'
 import {
-  CONTEXT_WINDOW_PRESETS,
   balanceSpecToDraft,
   draftToBalanceSpec,
   draftToQuotaSpec,
   endpointsProtocols,
-  formatContextWindow,
-  formatNameList,
   headersToRecord,
   isBalanceSpecDraftValid,
   isQuotaSpecDraftValid,
@@ -67,194 +51,6 @@ import {
   type BalanceSpecDraft,
   type QuotaSpecDraft,
 } from './helpers'
-
-export function SyncModelsDialog({
-  open,
-  providerId,
-  providerName,
-  preview,
-  loading,
-  error: loadError,
-  onOpenChange,
-  onApply,
-}: {
-  open: boolean
-  providerId: string
-  providerName: string
-  preview: ProviderSyncModelsResult | null
-  loading: boolean
-  error: string | null
-  onOpenChange: (open: boolean) => void
-  onApply: (input: ProviderSyncApplyInput) => Promise<void>
-}) {
-  const { t } = useTranslation(['settings', 'common'])
-  const [addChecked, setAddChecked] = useState<string[]>([])
-  const [removeChecked, setRemoveChecked] = useState<string[]>([])
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const syncKey = preview
-    ? `${open}:${preview.upstreamCount}:${preview.added.length}:${preview.missing.length}`
-    : 'none'
-  const [seenKey, setSeenKey] = useState(syncKey)
-  if (seenKey !== syncKey) {
-    setSeenKey(syncKey)
-    if (preview) {
-      setAddChecked(preview.added.map((item) => item.id))
-      setRemoveChecked([...preview.missing])
-      setError(null)
-    }
-  }
-
-  const toggle = (list: string[], id: string, checked: boolean): string[] =>
-    checked ? (list.includes(id) ? list : [...list, id]) : list.filter((item) => item !== id)
-
-  const hasChanges = (preview?.added.length ?? 0) > 0 || (preview?.missing.length ?? 0) > 0
-  const hasSelection = addChecked.length > 0 || removeChecked.length > 0
-
-  const handleApply = async () => {
-    if (!preview) return
-    setBusy(true)
-    setError(null)
-    try {
-      const add: ProviderModel[] = preview.added
-        .filter((item) => addChecked.includes(item.id))
-        .map((item) => ({
-          id: item.id,
-          name: item.name,
-          contextWindow: item.contextWindow,
-          maxOutputTokens: item.maxOutputTokens,
-          reasoning: item.reasoning,
-          reasoningLevels: item.reasoningLevels,
-          protocols: item.protocols,
-          price: null,
-          enabled: true,
-          isNew: true,
-          source: 'synced',
-        }))
-      await onApply({
-        providerId,
-        add,
-        remove: removeChecked,
-      })
-      onOpenChange(false)
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent>
-        <SettingsDialogHeader title={t('providers.sync.title')}>
-          {preview
-            ? hasChanges
-              ? t('providers.sync.description', {
-                  name: providerName,
-                  count: preview.upstreamCount,
-                })
-              : t('providers.sync.noChanges', {
-                  name: providerName,
-                  count: preview.upstreamCount,
-                })
-            : t('providers.detail.testing')}
-        </SettingsDialogHeader>
-        <SettingsDialogBody>
-          {loading && !preview && <p className="kettu-sd__hint">{t('providers.detail.testing')}</p>}
-          <ControlError error={loadError ?? error} wrap />
-
-          {preview && preview.added.length > 0 && (
-            <>
-              <p className="kettu-sd__label">
-                {t('providers.sync.addedGroup', { count: preview.added.length })}
-              </p>
-              <div className="kettu-sd__list kmp-picks">
-                {preview.added.map((item) => (
-                  <label key={item.id} className="kettu-sd__row kmp-pick">
-                    <Checkbox
-                      checked={addChecked.includes(item.id)}
-                      onCheckedChange={(next) =>
-                        setAddChecked((prev) => toggle(prev, item.id, next === true))
-                      }
-                    />
-                    <span className="ui-sg-label">
-                      <b className="k-mono">{item.id}</b>
-                      <small>
-                        {item.contextWindow !== null
-                          ? t('providers.detail.models.contextKnown', {
-                              size: formatContextWindow(item.contextWindow),
-                            })
-                          : t('providers.sync.addedHint')}
-                      </small>
-                    </span>
-                    <Pill>{t('providers.badges.added')}</Pill>
-                  </label>
-                ))}
-              </div>
-            </>
-          )}
-
-          {preview && preview.missing.length > 0 && (
-            <>
-              <p className="kettu-sd__label kmp-gap">
-                {t('providers.sync.removedGroup', { count: preview.missing.length })}
-              </p>
-              <div className="kettu-sd__list kmp-picks">
-                {preview.missing.map((modelId) => (
-                  <label key={modelId} className="kettu-sd__row kmp-pick">
-                    <Checkbox
-                      checked={removeChecked.includes(modelId)}
-                      onCheckedChange={(next) =>
-                        setRemoveChecked((prev) => toggle(prev, modelId, next === true))
-                      }
-                    />
-                    <span className="ui-sg-label">
-                      <b className="k-mono">{modelId}</b>
-                      <small>{t('providers.sync.removedHintGeneric')}</small>
-                    </span>
-                    <Pill tone="warning">{t('providers.badges.remove')}</Pill>
-                  </label>
-                ))}
-              </div>
-            </>
-          )}
-
-          {preview && preview.unchanged.length > 0 && (
-            <p className="kettu-sd__hint kmp-gap">
-              {t('providers.sync.unchanged', {
-                count: preview.unchanged.length,
-                models: formatNameList(preview.unchanged),
-              })}
-            </p>
-          )}
-        </SettingsDialogBody>
-        <SettingsDialogFooter
-          start={
-            <span role="status" className="kettu-sd__status">
-              {t('providers.sync.noCost')}
-            </span>
-          }
-        >
-          <SetButton onClick={() => onOpenChange(false)} disabled={busy}>
-            {t('common:actions.cancel')}
-          </SetButton>
-          {hasChanges && (
-            <SetButton
-              variant="primary"
-              loading={busy}
-              disabled={!hasSelection}
-              onClick={() => void handleApply()}
-            >
-              {t('providers.sync.apply')}
-            </SetButton>
-          )}
-        </SettingsDialogFooter>
-      </SettingsDialogContent>
-    </Dialog>
-  )
-}
 
 export function UpdateKeyDialog({
   open,
@@ -316,7 +112,10 @@ export function UpdateKeyDialog({
     <Dialog protected surface="secret-entry" open={open} onOpenChange={handleOpenChange}>
       <SettingsDialogContent>
         <SettingsDialogHeader
-          title={t('providers.dialogs.updateKeyTitle', { name: provider.name })}
+          title={t(
+            provider.key.set ? 'providers.dialogs.updateKeyTitle' : 'providers.dialogs.setKeyTitle',
+            { name: provider.name },
+          )}
         >
           {t('providers.dialogs.updateKeyDesc')}
         </SettingsDialogHeader>
@@ -350,302 +149,6 @@ export function UpdateKeyDialog({
               {t('common:actions.cancel')}
             </SetButton>
             <SetButton type="submit" variant="primary" loading={busy} disabled={!value.trim()}>
-              {t('providers.dialogs.save')}
-            </SetButton>
-          </SettingsDialogFooter>
-        </form>
-      </SettingsDialogContent>
-    </Dialog>
-  )
-}
-
-const EDITABLE_REASONING_LEVELS: readonly ModelReasoningLevel[] = MODEL_REASONING_LEVELS.filter(
-  (level) => level !== 'none',
-)
-
-export function ModelMetaDialog({
-  open,
-  model,
-  defaultCurrency,
-  onOpenChange,
-  onSave,
-  onDelete,
-}: {
-  open: boolean
-  model: ProviderModel | null
-  defaultCurrency: string
-  onOpenChange: (open: boolean) => void
-  onSave: (model: ProviderModel) => Promise<void>
-  onDelete?: (modelId: string) => Promise<void>
-}) {
-  const { t } = useTranslation(['settings', 'common'])
-  const formId = useId()
-  const modelIdField = useId()
-  const ctxField = useId()
-  const inPriceField = useId()
-  const outPriceField = useId()
-
-  const isEdit = model !== null
-  const [modelId, setModelId] = useState(model?.id ?? '')
-  const [contextInput, setContextInput] = useState(
-    model?.contextWindow ? String(model.contextWindow) : '128000',
-  )
-  const [reasoning, setReasoning] = useState(model?.reasoning === true)
-  const [reasoningLevels, setReasoningLevels] = useState<ModelReasoningLevel[]>(
-    model?.reasoningLevels ? [...model.reasoningLevels] : [],
-  )
-  const [inputPrice, setInputPrice] = useState(model?.price ? String(model.price.input) : '')
-  const [outputPrice, setOutputPrice] = useState(model?.price ? String(model.price.output) : '')
-  const [currency, setCurrency] = useState(model?.price?.currency ?? defaultCurrency)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const resetKey = `${open}:${model?.id ?? 'new'}`
-  const [seenKey, setSeenKey] = useState(resetKey)
-  if (seenKey !== resetKey) {
-    setSeenKey(resetKey)
-    if (open) {
-      setModelId(model?.id ?? '')
-      setContextInput(model?.contextWindow ? String(model.contextWindow) : '128000')
-      setReasoning(model?.reasoning === true)
-      setReasoningLevels(model?.reasoningLevels ? [...model.reasoningLevels] : [])
-      setInputPrice(model?.price ? String(model.price.input) : '')
-      setOutputPrice(model?.price ? String(model.price.output) : '')
-      setCurrency(model?.price?.currency ?? defaultCurrency)
-      setError(null)
-    }
-  }
-
-  const toggleReasoningLevel = (level: ModelReasoningLevel) => {
-    setReasoningLevels((prev) => {
-      if (prev.includes(level)) return prev.filter((item) => item !== level)
-      return EDITABLE_REASONING_LEVELS.filter((item) => item === level || prev.includes(item))
-    })
-  }
-
-  const parsedCtx = Number(contextInput.trim())
-  const ctxValid = Number.isFinite(parsedCtx) && parsedCtx >= 1000
-  const hasAnyPrice = inputPrice.trim() !== '' || outputPrice.trim() !== ''
-  const parsedIn = inputPrice.trim() === '' ? 0 : Number(inputPrice.trim())
-  const parsedOut = outputPrice.trim() === '' ? 0 : Number(outputPrice.trim())
-  const priceValid =
-    !hasAnyPrice ||
-    (Number.isFinite(parsedIn) && parsedIn >= 0 && Number.isFinite(parsedOut) && parsedOut >= 0)
-
-  const canSubmit = !busy && modelId.trim().length > 0 && ctxValid && priceValid
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!canSubmit) return
-    setBusy(true)
-    setError(null)
-    try {
-      const nextModel: ProviderModel = {
-        ...(model ?? {}),
-        id: modelId.trim(),
-        enabled: model ? model.enabled : true,
-        contextWindow: Math.round(parsedCtx),
-        reasoning,
-        ...(reasoning && reasoningLevels.length > 0 ? { reasoningLevels } : {}),
-        price: hasAnyPrice
-          ? {
-              ...(model?.price ?? {}),
-              input: parsedIn,
-              output: parsedOut,
-              currency,
-            }
-          : null,
-        source: model?.source ?? 'custom',
-        userModified: true,
-      }
-      if (!reasoning || reasoningLevels.length === 0) {
-        delete nextModel.reasoningLevels
-      }
-      await onSave(nextModel)
-      onOpenChange(false)
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleDelete = async () => {
-    if (!isEdit || !onDelete || busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      await onDelete(model.id)
-      onOpenChange(false)
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const presetChoiceValue = CONTEXT_WINDOW_PRESETS.includes(parsedCtx)
-    ? String(parsedCtx)
-    : 'custom'
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent>
-        <SettingsDialogHeader
-          title={
-            isEdit
-              ? t('providers.dialogs.modelMetaEditTitle', { id: model.id })
-              : t('providers.dialogs.modelMetaAddTitle')
-          }
-        >
-          {t('providers.dialogs.modelMetaDesc')}
-        </SettingsDialogHeader>
-        <form id={formId} onSubmit={(e) => void submit(e)}>
-          <SettingsDialogBody>
-            {!isEdit && (
-              <SettingsField label={t('providers.dialogs.modelIdLabel')} htmlFor={modelIdField}>
-                <input
-                  id={modelIdField}
-                  className={DIALOG_MONO_FIELD}
-                  value={modelId}
-                  autoFocus
-                  spellCheck={false}
-                  placeholder={t('providers.dialogs.modelIdPlaceholder')}
-                  onChange={(e) => setModelId(e.target.value)}
-                />
-              </SettingsField>
-            )}
-
-            <div className="kmp-row2">
-              <SettingsField label={t('providers.dialogs.contextLengthLabel')}>
-                <SettingSelect
-                  label={t('providers.dialogs.contextLengthLabel')}
-                  value={presetChoiceValue}
-                  fullWidth
-                  options={[
-                    ...CONTEXT_WINDOW_PRESETS.map((n) => ({
-                      value: String(n),
-                      label: formatContextWindow(n),
-                    })),
-                    { value: 'custom', label: t('providers.list.quickCustom') },
-                  ]}
-                  onChange={(val) => {
-                    if (val !== 'custom') setContextInput(val)
-                  }}
-                />
-              </SettingsField>
-              <SettingsField
-                label={t('providers.dialogs.contextCustomPlaceholder')}
-                htmlFor={ctxField}
-              >
-                <input
-                  id={ctxField}
-                  type="number"
-                  min="1000"
-                  step="1000"
-                  className={DIALOG_MONO_FIELD}
-                  value={contextInput}
-                  aria-invalid={!ctxValid}
-                  onChange={(e) => setContextInput(e.target.value)}
-                />
-              </SettingsField>
-            </div>
-
-            <div className="kmp-row2">
-              <SettingsField label={t('providers.dialogs.inputPriceLabel')} htmlFor={inPriceField}>
-                <input
-                  id={inPriceField}
-                  type="number"
-                  min="0"
-                  step="any"
-                  className={DIALOG_MONO_FIELD}
-                  value={inputPrice}
-                  placeholder={t('providers.dialogs.pricePlaceholder')}
-                  onChange={(e) => setInputPrice(e.target.value)}
-                />
-              </SettingsField>
-              <SettingsField
-                label={t('providers.dialogs.outputPriceLabel')}
-                htmlFor={outPriceField}
-              >
-                <input
-                  id={outPriceField}
-                  type="number"
-                  min="0"
-                  step="any"
-                  className={DIALOG_MONO_FIELD}
-                  value={outputPrice}
-                  placeholder={t('providers.dialogs.pricePlaceholder')}
-                  onChange={(e) => setOutputPrice(e.target.value)}
-                />
-              </SettingsField>
-            </div>
-
-            <div className="kmp-row2">
-              <SettingsField label={t('providers.dialogs.currencyLabel')}>
-                <SettingSelect
-                  label={t('providers.dialogs.currencyLabel')}
-                  value={currency}
-                  fullWidth
-                  options={[
-                    { value: 'CNY', label: 'CNY (¥)' },
-                    { value: 'USD', label: 'USD ($)' },
-                  ]}
-                  onChange={setCurrency}
-                />
-              </SettingsField>
-              <SettingsField label={t('providers.dialogs.reasoningLabel')}>
-                <div>
-                  <SettingSwitch
-                    label={t('providers.dialogs.reasoningLabel')}
-                    checked={reasoning}
-                    onChange={setReasoning}
-                  />
-                </div>
-              </SettingsField>
-            </div>
-
-            {reasoning && (
-              <SettingsField
-                label={t('providers.dialogs.reasoningLevelsLabel')}
-                hint={t('providers.dialogs.reasoningLevelsHint')}
-              >
-                <div className="kmp-fam__chips">
-                  {EDITABLE_REASONING_LEVELS.map((level) => {
-                    const active = reasoningLevels.includes(level)
-                    return (
-                      <button
-                        key={level}
-                        type="button"
-                        className="kmp-chip"
-                        aria-pressed={active}
-                        onClick={() => toggleReasoningLevel(level)}
-                      >
-                        {level}
-                      </button>
-                    )
-                  })}
-                </div>
-              </SettingsField>
-            )}
-
-            <ControlError error={error} wrap />
-          </SettingsDialogBody>
-          <SettingsDialogFooter>
-            {isEdit && onDelete && (
-              <SetButton
-                variant="destructive"
-                onClick={() => void handleDelete()}
-                disabled={busy}
-                className="mr-auto"
-              >
-                {t('providers.dialogs.deleteModel')}
-              </SetButton>
-            )}
-            <SetButton onClick={() => onOpenChange(false)} disabled={busy}>
-              {t('common:actions.cancel')}
-            </SetButton>
-            <SetButton type="submit" variant="primary" loading={busy} disabled={!canSubmit}>
               {t('providers.dialogs.save')}
             </SetButton>
           </SettingsDialogFooter>

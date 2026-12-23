@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { sliceClampedThoughtPreview } from '@shared/thought-disclosure'
 import { ToolCallCardOpenContext } from '@renderer/components/affect/tool-call-card'
+import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
@@ -122,45 +123,22 @@ function ThoughtViewToggle({
   onSelectOriginal: () => void
   onSelectTranslation: () => void
 }) {
-  const itemClass = compact
-    ? 'inline-flex h-4.5 items-center rounded-sm px-1.5 text-[calc(11px*var(--ui-scale))] leading-none font-medium transition-colors outline-none focus-ring'
-    : 'inline-flex h-5 items-center rounded-sm px-2 text-caption font-medium transition-colors outline-none focus-ring'
   return (
-    <div
-      role="group"
+    <SegmentedControl
+      size="small"
       aria-label={switchLabel}
-      data-thought-toggle=""
-      className="inline-flex items-center gap-0.5 rounded-md bg-segment-track p-0.5 shadow-[inset_0_0_0_var(--hairline)_var(--segment-track-border)]"
-    >
-      <button
-        type="button"
-        aria-pressed={view === 'original'}
-        data-thought-view="original"
-        className={cn(
-          itemClass,
-          view === 'original'
-            ? 'bg-segment-thumb text-(--segment-text-active) shadow-segment'
-            : 'text-(--segment-text) hover:text-(--segment-text-hover)',
-        )}
-        onClick={onSelectOriginal}
-      >
-        {originalLabel}
-      </button>
-      <button
-        type="button"
-        aria-pressed={view === 'translation'}
-        data-thought-view="translation"
-        className={cn(
-          itemClass,
-          view === 'translation'
-            ? 'bg-segment-thumb text-(--segment-text-active) shadow-segment'
-            : 'text-(--segment-text) hover:text-(--segment-text-hover)',
-        )}
-        onClick={onSelectTranslation}
-      >
-        {translationLabel}
-      </button>
-    </div>
+      value={view}
+      onChange={(next) => (next === 'original' ? onSelectOriginal() : onSelectTranslation())}
+      itemClassName={
+        compact
+          ? 'h-4.5 px-1.5 text-[calc(11px*var(--ui-scale))] leading-none'
+          : 'h-5 px-2 text-caption'
+      }
+      segments={[
+        { value: 'original', label: originalLabel },
+        { value: 'translation', label: translationLabel },
+      ]}
+    />
   )
 }
 

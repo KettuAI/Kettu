@@ -1,10 +1,9 @@
 // Conditional availability & live signal summary for the sidebar Remote Desktop entry.
-// Rule: shown when the local host OR any paired remote host has installed `sh.kettu.remote-desktop`
+// Rule: shown when the local host OR any paired remote host has a native plugin that shares its screen
 // (or when a viewer session is currently live/suspended). Completely hidden otherwise so single-host
 // local coding and headless-daemon-only setups stay zero-noise.
 
-import { useEffect, useMemo, useState } from 'react'
-import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRecord } from '@shared/native-plugins'
+import { useEffect, useMemo } from 'react'
 import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { isWeb } from '@renderer/lib/platform'
 import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
@@ -20,13 +19,14 @@ import {
   useCachedRemoteDesktopStatuses,
   useRemoteDesktopHostStatus,
 } from './remote-desktop-client'
+import { useScreenPlugin } from './screen-plugin'
 
 export interface RemoteDesktopAvailability {
   /** True when the sidebar entry and Command Palette action should be available. */
   available: boolean
-  /** True when the local desktop app has installed `sh.kettu.remote-desktop`. */
+  /** True when the local desktop app has a native plugin that shares its screen installed. */
   localInstalled: boolean
-  /** True when any paired remote host has installed `sh.kettu.remote-desktop`. */
+  /** True when any paired remote host shares its screen. */
   anyRemoteInstalled: boolean
   /** Count of live (attached/streaming/connecting) viewer sessions. */
   liveCount: number
@@ -77,41 +77,12 @@ export function computeRemoteDesktopAvailability(input: {
   }
 }
 
-/** Tracks whether the local desktop app currently has `sh.kettu.remote-desktop` installed. */
-export function useLocalRemoteDesktopPluginInstalled(): boolean {
-  const [installed, setInstalled] = useState(false)
-
-  useEffect(() => {
-    if (isWeb) return
-    const api = window.kettu.nativePlugins
-    if (!api) return
-    let live = true
-    const hasInstalled = (list: NativePluginRecord[]): boolean =>
-      list.some((item) => item.id === REMOTE_DESKTOP_PLUGIN_ID && item.installState === 'installed')
-    const stop = api.onChanged((snapshot) => {
-      if (live) setInstalled(hasInstalled(snapshot.plugins))
-    })
-    void api
-      .list()
-      .then((list) => {
-        if (live) setInstalled(hasInstalled(list))
-      })
-      .catch(() => {})
-    return () => {
-      live = false
-      stop()
-    }
-  }, [])
-
-  return installed
-}
-
 /**
  * Discovers paired remote hosts' Remote Desktop availability once per online host and computes
  * whether the sidebar entry & Command Palette action should appear.
  */
 export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
-  const localInstalled = useLocalRemoteDesktopPluginInstalled()
+  const localInstalled = useScreenPlugin().plugin?.installState === 'installed'
   const otherHosts = useOtherHosts()
   const webHost = useWebHostStore((s) => (isWeb ? s.host : null))
   const webOnline = isWeb && webHost?.connection.state === 'online'

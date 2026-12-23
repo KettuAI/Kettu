@@ -1,18 +1,29 @@
-import { use, useEffect, useId, type ButtonHTMLAttributes, type ReactNode } from 'react'
-import { ArrowDown01Icon, ArrowUp01Icon } from '@hugeicons/core-free-icons'
+import {
+  use,
+  useEffect,
+  useId,
+  type ButtonHTMLAttributes,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
+import { ArrowDown01Icon, ArrowUp01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
+import { Notice, type NoticeButton } from './composer/notice'
 import { TrayStateContext } from './tray-state-context'
 
 export type StateTone = 'danger' | 'amber' | 'neutral'
+
+type TrayButtonVariant = 'ink' | 'quiet' | 'ghost' | 'amber'
 
 /** A button in a tray row, in the tray's own sizes. */
 export function TrayButton({
   variant,
   className,
   ...props
-}: { variant: 'ink' | 'quiet' | 'ghost' | 'amber' } & ButtonHTMLAttributes<HTMLButtonElement>) {
+}: { variant: TrayButtonVariant } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
       type="button"
@@ -22,31 +33,69 @@ export function TrayButton({
   )
 }
 
+/** A button at the end of a state row. */
+export interface StateAction extends NoticeButton {
+  variant: TrayButtonVariant
+  /** Before its name, such as dots while it works. */
+  lead?: ReactNode
+  trail?: ReactNode
+  /** More for its element. */
+  own?: { className?: string; [data: `data-${string}`]: string | undefined }
+}
+
+function StateButton({ label, onPress, variant, disabled, tip, lead, trail, own }: StateAction) {
+  const content = (
+    <>
+      {lead}
+      {label}
+      {trail}
+    </>
+  )
+  const button = { variant, disabled, onClick: onPress, ...own }
+  if (tip === undefined) return <TrayButton {...button}>{content}</TrayButton>
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<TrayButton {...button} />}>{content}</TooltipTrigger>
+      <TooltipContent>{tip}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 /**
  * The session's state as the tray's top row: a mark, a title and one short line, its actions at
  * the end. With `details`, Details opens the whole of it in the tray, as the queue opens.
  */
 export function StateRow({
+  kind,
   tone,
   mark,
   title,
   note,
+  said = typeof note === 'string' ? note : undefined,
   error,
   hint,
-  actions,
+  busy,
+  actions = [],
+  close,
   details,
   live = false,
   ...data
 }: {
+  /** What it is about, for a theme that draws these rows. */
+  kind: string
   tone: StateTone
-  mark: ReactNode
-  title: ReactNode
+  mark: ReactElement
+  title: string
   note?: ReactNode
+  /** The note as plain text, where it is more than that. */
+  said?: string
   /** What the last action on it said went wrong, in the note's place. */
   error?: string | null
   /** The whole line, for the tooltip when it is cut off. */
   hint?: string
-  actions?: ReactNode
+  busy?: boolean
+  actions?: readonly StateAction[]
+  close?: { label: string; onPress: () => void; size?: number }
   /** What Details shows: the whole error and the actions used less often. */
   details?: ReactNode
   /** A state that changes on its own, announced politely instead of as an alert. */
@@ -58,14 +107,16 @@ export function StateRow({
   const panel = useId()
   const open = !!details && !!tray?.open
   const shown = error ?? note
+  const moreLabel = t(open ? 'stateRow.hide' : 'stateRow.details')
+  const toggle = () => tray?.onOpenChange(!open)
 
   // A row without details never holds the tray open.
   useEffect(() => {
     if (!details && tray?.open) tray.onOpenChange(false)
   }, [details, tray])
 
-  return (
-    <section className="ks-tray__section" data-tray-state="" {...data}>
+  const row = (
+    <>
       <div className="ks-row" data-tone={tone} role={live ? 'status' : 'alert'}>
         <span
           className={cn('ks-row__mark', tone === 'danger' && 'ks-row__mark--danger')}
@@ -83,7 +134,19 @@ export function StateRow({
           )}
         </span>
         <div className="ks-row__end">
-          {actions}
+          {actions.map((action) => (
+            <StateButton key={action.id} {...action} />
+          ))}
+          {close && (
+            <button
+              type="button"
+              className="ks-ibtn"
+              aria-label={close.label}
+              onClick={close.onPress}
+            >
+              <Glyph icon={Cancel01Icon} size={close.size ?? 13} />
+            </button>
+          )}
           {details && tray && (
             <button
               type="button"
@@ -91,9 +154,9 @@ export function StateRow({
               aria-expanded={open}
               aria-controls={open ? panel : undefined}
               data-tray-collapse={open ? '' : undefined}
-              onClick={() => tray.onOpenChange(!open)}
+              onClick={toggle}
             >
-              {t(open ? 'stateRow.hide' : 'stateRow.details')}
+              {moreLabel}
               <Glyph icon={open ? ArrowDown01Icon : ArrowUp01Icon} size={12} />
             </button>
           )}
@@ -104,6 +167,30 @@ export function StateRow({
           {details}
         </div>
       )}
+    </>
+  )
+  return (
+    <section className="ks-tray__section" data-tray-state="" {...data}>
+      <Notice
+        kind={kind}
+        place="tray"
+        tone={tone === 'amber' ? 'warning' : tone}
+        role={live ? 'status' : 'alert'}
+        icon={mark}
+        title={title}
+        note={said}
+        error={error}
+        busy={busy}
+        buttons={actions}
+        close={close}
+        details={
+          details && tray
+            ? { open, label: moreLabel, onToggle: toggle, content: details }
+            : undefined
+        }
+      >
+        {row}
+      </Notice>
     </section>
   )
 }

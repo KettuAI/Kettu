@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
+import { FieldFrame } from "../ui/themed-field";
 
 /*
  * Text Field – a single self-contained file, clean style.
@@ -165,8 +166,10 @@ export function TextField({
         </div>
       )}
       {/* A click anywhere on the box – the prefix, the padding – puts the caret in the input */}
-      <div
+      <FieldFrame
         className="ui-tfc__box"
+        field={{ disabled, readOnly, invalid }}
+        themedClassName={FRAME[scale]}
         onPointerDown={(e) => {
           if (e.target === input.current || (e.target as HTMLElement).closest("button")) return;
           e.preventDefault();
@@ -250,7 +253,7 @@ export function TextField({
             {copied ? labels.copied : ""}
           </span>
         )}
-      </div>
+      </FieldFrame>
       {(message || showCount) && (
         <div className="ui-tfc__foot">
           {/* The error swaps in where the hint was, so the form below doesn't move */}
@@ -274,6 +277,12 @@ export function TextField({
 }
 
 const SIZES = ["sm", "md", "lg"];
+/** The heights of the box when the theme in use draws it */
+const FRAME = {
+  sm: "h-(--control-height)",
+  md: "h-(--button-height)",
+  lg: "h-(--control-height-lg)",
+};
 /** Text or an element – not true, false, null or an empty string */
 const shows = (v: ReactNode) => v != null && typeof v !== "boolean" && v !== "";
 

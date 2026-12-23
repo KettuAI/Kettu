@@ -27,6 +27,7 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { offerWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage } from '@renderer/lib/host'
 import { setBotRecord } from '@renderer/stores/bot-panel'
+import { ensureBotRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot } from '@renderer/stores/view'
 import type { ArchivedEntry } from './archived-model'
@@ -120,10 +121,10 @@ export function DeleteArchivedDialog({
         // Bot work sessions whose owning Bot lives on another host, clean matching ended records.
         const botId = entry.summary.bot?.botId
         if (botId && isBotWorkSession(entry.summary)) {
-          const botsState = useBotsStore.getState()
-          const home = botsState.homes[botId] ?? null
+          const home = useBotsStore.getState().homes[botId] ?? null
           if (home !== hostId) {
-            const matchedIds = Object.values(botsState.requestsById)
+            await ensureBotRequest(botId, { sessionId: entry.summary.id }).catch(() => {})
+            const matchedIds = Object.values(useBotsStore.getState().requestsById)
               .filter(
                 (req) =>
                   req.botId === botId &&

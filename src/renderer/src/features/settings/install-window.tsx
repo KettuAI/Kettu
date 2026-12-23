@@ -22,7 +22,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostScope, HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { useAction, VENDORS } from './agent-helpers'
 import { WithCode } from './agent-parts'
-import { ControlError, CopyAction, LinkButton, PathText, SetButton, Skel } from './controls'
+import { ControlError, CopyAction, LinkButton, PathText, Pill, SetButton, Skel } from './controls'
 import { closeInstall, startInstall, useInstallWindow } from './harness-install'
 import {
   SETTINGS_TILE,
@@ -138,9 +138,7 @@ function InstallDialog({
                       <b className="k-row-title">
                         {routeName(t, r)}
                         {index === 0 && r.available && (
-                          <span className="ui-ss-badge" data-tone="ok">
-                            {t('harnesses.install.recommended')}
-                          </span>
+                          <Pill tone="success">{t('harnesses.install.recommended')}</Pill>
                         )}
                       </b>
                       {!r.available && !r.firstStart ? (

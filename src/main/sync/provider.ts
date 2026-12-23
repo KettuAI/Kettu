@@ -31,7 +31,12 @@ import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
-import type { InstalledKettuPlugin, PluginSettingValue } from '@shared/plugins'
+import {
+  declaredSettings,
+  type InstalledKettuPlugin,
+  type PluginSettingValue,
+} from '@shared/plugins'
+import { settingTravels } from '@shared/plugin-settings'
 import { normalizeMemoryProvidersConfig, type MemoryProvidersConfig } from '@shared/plugin-memory'
 import {
   PROVIDER_PROTOCOLS,
@@ -169,6 +174,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
   'appearance.sidebarHidden',
+  'appearance.pluginSlots',
   'appearance.trayWidgets',
   'appearance.fonts',
   'thread.outlineSummaries',
@@ -194,6 +200,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.botWork',
   'notifications.updates',
   'notifications.planLimits',
+  'notifications.plugins',
   'notifications.sound',
   'notifications.soundTiming',
   'notifications.sounds',
@@ -1573,10 +1580,13 @@ export function sanitizePluginItem(
     source = { kind: 'github', url }
   }
 
+  const declared = plugin.contents ? declaredSettings(plugin.contents) : []
   const secretSettingKeys = new Set<string>(
-    (plugin.contents?.settings ?? [])
-      .filter((setting) => setting.type === 'secret')
-      .map((setting) => setting.key),
+    declared.filter((setting) => setting.type === 'secret').map((setting) => setting.key),
+  )
+  // A path, an agent or a shortcut is this computer's own.
+  const localKeys = new Set(
+    declared.filter((setting) => !settingTravels(setting.type)).map((setting) => setting.key),
   )
 
   const cleanValues: Record<string, PluginSettingValue> = {}
@@ -1586,10 +1596,9 @@ export function sanitizePluginItem(
       strippedSecretSetting = true
       continue
     }
-    if (typeof val !== 'string' && typeof val !== 'boolean') {
-      continue
-    }
-    if (typeof val === 'string' && looksLikeSecretValue(val)) {
+    if (localKeys.has(key) || val === null) continue
+    const texts = Array.isArray(val) ? val : typeof val === 'string' ? [val] : []
+    if (texts.some((text) => looksLikeSecretValue(text))) {
       strippedSecretSetting = true
       continue
     }

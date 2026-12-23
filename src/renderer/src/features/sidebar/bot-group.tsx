@@ -1,7 +1,15 @@
 // 侧边栏 Bots 分区：单机视图中独立置于项目列表上方，多机视图中置于每台电脑项目上方。
 // 每条 Bot 为与会话行一致的平铺两行结构，右键与 `...` 菜单完全对齐 ProjectMenuItems 视觉规范。
 
-import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -15,6 +23,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import type { SessionSummary } from '@shared/agent-host'
+import { botChatCount } from '@shared/bot-paging'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import {
   collectBotWorkflowTasks,
@@ -65,8 +74,12 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
+import { opens } from '@renderer/features/theme-components/active'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
+import { botIdOfSession } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import {
   isHostOnline,
@@ -123,6 +136,8 @@ import {
   type BotUnreadState,
 } from './bot-row-line'
 import { hasSessionIndicator } from './row-status'
+import { ThemedRowMenu } from './themed-row-menu'
+import { statusFields } from './themed-rows'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TreeLine } from './tree-line'
@@ -623,7 +638,7 @@ const BotRow = memo(function BotRow({
   )
   const hasPendingSend = pendingMain || Object.keys(pendingChat).length > 0
   const workflowTasks = useTasksStore(
-    useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries)),
+    useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries, botIdOfSession)),
   )
   const channels = useBotChannels(bot.id)
 
@@ -698,7 +713,12 @@ const BotRow = memo(function BotRow({
   const [moreMounted, setMoreMounted] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
 
+  const themed = useThemeComponent('sidebar.bot')
+  const { t: ts } = useTranslation('sidebar')
+  const moreRef = useRef<HTMLElement>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
   const newChatLabel = t('bots:sidebar.newChatIn', { name: bot.name })
+  const chatCount = botChatCount(bot, 'open')
   const hasMultipleChats = openChats.length > 1
   const showExpandPill = hasMultipleChats
   const showSubchats = hasMultipleChats && expanded
@@ -754,6 +774,7 @@ const BotRow = memo(function BotRow({
     }
     return status
   }, [headerRunning.hasUnshownRunning, headerRunning.suppressRunningIndicator, status])
+  const shownStatus = !away && status.waiting > 0 ? status : headerIndicatorStatus
   // 展开子对话时选中高亮落在当前打开的子对话上，与项目会话行一致。
   const chatSelected = viewing && visibleChats.some((chat) => chat.id === activeChatId)
 
@@ -769,6 +790,27 @@ const BotRow = memo(function BotRow({
       />
     ) : null
 
+  const avatar = (
+    <BotAvatar
+      avatar={bot.avatar}
+      name={bot.name}
+      botId={bot.id}
+      size={BOT_ROW_AVATAR_SIZE}
+      status={liveState.effectiveStatus}
+      surface="sidebar"
+      className={cn('kettu-bot-card__avatar', away && !bot.paused && 'kettu-bot-row__avatar--dim')}
+    />
+  )
+  const line2 = (
+    <BotRowSub
+      line={line}
+      idleSummary={idleSummary}
+      away={away}
+      homeName={homeName}
+      unread={status.unread}
+      onOpenNeedsYou={!away ? openNeedsYou : undefined}
+    />
+  )
   const rowButton = (
     <button
       ref={handleRef}
@@ -798,20 +840,7 @@ const BotRow = memo(function BotRow({
       }}
       className="ui-as-side__item ui-as-chat-folder kettu-bot-row__item"
     >
-      <span className="kettu-bot-row__avatar-wrap">
-        <BotAvatar
-          avatar={bot.avatar}
-          name={bot.name}
-          botId={bot.id}
-          size={BOT_ROW_AVATAR_SIZE}
-          status={liveState.effectiveStatus}
-          surface="sidebar"
-          className={cn(
-            'kettu-bot-card__avatar',
-            away && !bot.paused && 'kettu-bot-row__avatar--dim',
-          )}
-        />
-      </span>
+      <span className="kettu-bot-row__avatar-wrap">{avatar}</span>
       <span className="kettu-bot-row__text">
         <span className="kettu-bot-row__head">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
@@ -854,27 +883,79 @@ const BotRow = memo(function BotRow({
             )}
           </span>
         </span>
-        <BotRowSub
-          line={line}
-          idleSummary={idleSummary}
-          away={away}
-          homeName={homeName}
-          unread={status.unread}
-          onOpenNeedsYou={!away ? openNeedsYou : undefined}
-        />
+        {line2}
       </span>
     </button>
+  )
+
+  const drawn = themed && (
+    <ThemedControl
+      of={themed}
+      control={rowButton}
+      holds
+      roving
+      data={{
+        id: bot.id,
+        name: bot.name,
+        agent: bot.agentId,
+        model: modelShort,
+        ...statusFields(ts, away ? null : shownStatus),
+        current: current && !chatSelected,
+        away,
+        host: remoteHostPill?.name,
+        paused: bot.paused,
+        private: isBotPrivate(bot),
+        unread: status.unread,
+        chats: openChats.length,
+        expanded: hasMultipleChats && expanded,
+        running: runningSessionCount,
+        showsTime: !headerRunning.hideTimeText,
+        labels: {
+          more: t('sidebar:row.moreFor', { title: bot.name }),
+          new: newChatLabel,
+          toggle: t('bots:sidebar.toggleChats', { name: bot.name, count: openChats.length }),
+          needs: t('bots:sidebar.openNeedsYou'),
+          chats: t('bots:sidebar.chatCount', { count: openChats.length }),
+        },
+      }}
+      actions={{
+        more: opens((trigger) => (
+          <MenuPress
+            trigger={trigger}
+            open={moreOpen}
+            onPress={(next) => {
+              setMoreOpen(next)
+              if (next) setMoreMounted(true)
+            }}
+            ref={moreRef}
+          />
+        )),
+        new: away ? null : () => startNewBotChat(bot.id),
+        toggle: hasMultipleChats ? () => toggleBotExpanded(bot.id) : null,
+        needs: away ? null : openNeedsYou,
+      }}
+      parts={{
+        avatar,
+        agent: (size = 12) => <AgentMark agent={bot.agentId} hostId={home} size={size} />,
+        line: line2,
+        time: <BotRowTime away={away} lastActivityAt={lastActivityAt} />,
+        status: hasSessionIndicator(shownStatus, null) && (
+          <SessionIndicator status={shownStatus} expiring={null} />
+        ),
+      }}
+    />
   )
 
   return (
     <div className="kettu-bot-card-wrap">
       <div
+        ref={rowRef}
         className="ui-as-chat-folder-row kettu-bot-row"
         data-bot-id={bot.id}
         data-has-tools=""
         data-menu={moreOpen || menuOpen || undefined}
         data-away={away || undefined}
-        data-expandable={showExpandPill ? '' : undefined}
+        data-expandable={showExpandPill ? (chatCount > 999 ? 'wide' : '') : undefined}
       >
         <ContextMenu
           onOpenChange={(next) => {
@@ -885,22 +966,22 @@ const BotRow = memo(function BotRow({
             if (!next) setMenuMounted(false)
           }}
         >
-          <ContextMenuTrigger render={rowButton} />
+          <ContextMenuTrigger render={drawn ?? rowButton} />
           {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
 
-        {showExpandPill && (
+        {showExpandPill && !drawn && (
           <button
             type="button"
             tabIndex={-1}
             aria-expanded={expanded}
             aria-label={t('bots:sidebar.toggleChats', {
               name: bot.name,
-              count: openChats.length,
+              count: chatCount,
             })}
             title={t('bots:sidebar.toggleChats', {
               name: bot.name,
-              count: openChats.length,
+              count: chatCount,
             })}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -909,50 +990,62 @@ const BotRow = memo(function BotRow({
             }}
             className="kettu-bot-row__expand"
           >
-            <span>{t('bots:sidebar.chatCount', { count: openChats.length })}</span>
+            <span>{t('bots:sidebar.chatCount', { count: chatCount })}</span>
             <Glyph icon={ArrowRight01Icon} size={11} />
           </button>
         )}
 
-        <span className="ui-as-chat-row__tools">
-          <DropdownMenu
+        {drawn ? (
+          <ThemedRowMenu
             open={moreOpen}
-            onOpenChange={(next) => {
-              setMoreOpen(next)
-              if (next) setMoreMounted(true)
-            }}
-            onOpenChangeComplete={(next) => {
-              if (!next) setMoreMounted(false)
-            }}
+            onOpenChange={setMoreOpen}
+            onClosed={() => setMoreMounted(false)}
+            at={moreRef}
+            row={rowRef}
           >
-            <DropdownMenuTrigger
-              render={
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={t('sidebar:row.moreFor', { title: bot.name })}
-                  title={t('sidebar:row.more')}
-                  className="ui-as-chat-row__tool"
-                />
-              }
+            {moreMounted && menuItems}
+          </ThemedRowMenu>
+        ) : (
+          <span className="ui-as-chat-row__tools">
+            <DropdownMenu
+              open={moreOpen}
+              onOpenChange={(next) => {
+                setMoreOpen(next)
+                if (next) setMoreMounted(true)
+              }}
+              onOpenChangeComplete={(next) => {
+                if (!next) setMoreMounted(false)
+              }}
             >
-              <Glyph icon={MoreHorizontalIcon} size={15} />
-            </DropdownMenuTrigger>
-            {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
-          </DropdownMenu>
-          {!away && (
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={newChatLabel}
-              title={newChatLabel}
-              onClick={() => startNewBotChat(bot.id)}
-              className="ui-as-chat-row__tool"
-            >
-              <Glyph icon={Add01Icon} size={14} />
-            </button>
-          )}
-        </span>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={t('sidebar:row.moreFor', { title: bot.name })}
+                    title={t('sidebar:row.more')}
+                    className="ui-as-chat-row__tool"
+                  />
+                }
+              >
+                <Glyph icon={MoreHorizontalIcon} size={15} />
+              </DropdownMenuTrigger>
+              {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
+            </DropdownMenu>
+            {!away && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={newChatLabel}
+                title={newChatLabel}
+                onClick={() => startNewBotChat(bot.id)}
+                className="ui-as-chat-row__tool"
+              >
+                <Glyph icon={Add01Icon} size={14} />
+              </button>
+            )}
+          </span>
+        )}
       </div>
 
       {showSubchats && (
@@ -1202,7 +1295,7 @@ function BotSubChats({
 
   const defaultChat = botDefaultChat(bot)
   const visible = ordered.slice(0, MAX_EXPANDED_CHATS)
-  const hiddenCount = ordered.length - visible.length
+  const hiddenCount = Math.max(ordered.length, botChatCount(bot, 'open')) - visible.length
 
   const titleOf = (chat: BotChat) => {
     const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined

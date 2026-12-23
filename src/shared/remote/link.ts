@@ -48,6 +48,9 @@ import { bytesOf, isBinary } from './places'
 import {
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
+  PLUGIN_AGENTS_FEATURE,
+  PLUGIN_FRAMES_FEATURE,
+  PLUGIN_PAGES_FEATURE,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   RESUME_MS,
@@ -318,14 +321,19 @@ export function hello(
     client,
     ...(device ? { device } : {}),
     // The web client loads stored images by hash, expands digested tool calls on demand,
-    // applies incremental tool outputs, renders structured diff hunks natively, and watches
-    // the device list only while a device list view is visible.
+    // applies incremental tool outputs, renders structured diff hunks natively, watches the
+    // device list only while a device list view is visible, draws the pages of plugins and takes
+    // the agents they add. A plugin's own HTML needs a browser that can keep frames out of its
+    // frame (trusted types).
     features: [
       IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,
       DEVICE_LIST_WATCH_FEATURE,
+      PLUGIN_PAGES_FEATURE,
+      PLUGIN_AGENTS_FEATURE,
+      ...('trustedTypes' in globalThis ? [PLUGIN_FRAMES_FEATURE] : []),
     ],
     ...(account ? { account } : {}),
   }

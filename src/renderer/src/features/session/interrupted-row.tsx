@@ -5,7 +5,7 @@ import type { SessionInterrupted } from '@shared/thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { dismissInterruptedSession, resumeInterruptedSession } from '@renderer/stores/sessions'
-import { StateRow, TrayButton } from './tray-state'
+import { StateRow } from './tray-state'
 import { TurnDots } from './turn-dots'
 
 /**
@@ -66,6 +66,7 @@ export function InterruptedRow({
 
   return (
     <StateRow
+      kind="interrupted"
       tone="amber"
       data-state="interrupted"
       data-interrupted-banner=""
@@ -75,29 +76,31 @@ export function InterruptedRow({
       note={t(noteKey)}
       error={error}
       hint={`${t(titleKey)} · ${error ?? t(noteKey)}`}
-      actions={
-        <>
-          <TrayButton
-            variant="ghost"
-            data-interrupted-dismiss=""
-            disabled={busy}
-            onClick={handleDismiss}
-          >
-            {t('view.interrupted.dismiss')}
-          </TrayButton>
-          {canResume && (
-            <TrayButton
-              variant="amber"
-              data-interrupted-continue=""
-              disabled={busy}
-              onClick={handleContinue}
-            >
-              {resuming && <TurnDots phase="thinking" className="ks-row__dots" />}
-              {t(resuming ? 'view.interrupted.continuing' : 'view.interrupted.continue')}
-            </TrayButton>
-          )}
-        </>
-      }
+      busy={busy}
+      actions={[
+        {
+          id: 'dismiss',
+          label: t('view.interrupted.dismiss'),
+          variant: 'ghost',
+          disabled: busy,
+          onPress: handleDismiss,
+          own: { 'data-interrupted-dismiss': '' },
+        },
+        ...(canResume
+          ? [
+              {
+                id: 'continue',
+                label: t(resuming ? 'view.interrupted.continuing' : 'view.interrupted.continue'),
+                variant: 'amber' as const,
+                main: true,
+                disabled: busy,
+                onPress: handleContinue,
+                lead: resuming && <TurnDots phase="thinking" className="ks-row__dots" />,
+                own: { 'data-interrupted-continue': '' },
+              },
+            ]
+          : []),
+      ]}
     />
   )
 }

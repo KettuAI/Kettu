@@ -1285,6 +1285,112 @@ describe('marketCallOf', () => {
   })
 })
 
+describe('the recalls of malicious plugins', () => {
+  const list = { version: 1, updatedAt: 1, recalls: [] }
+  const run = (etag: string | null, fetch: Fetch, catalogOn = true) =>
+    runMarketCall(
+      { kind: 'recalls', etag },
+      {
+        base: BASE,
+        fetch: () => Promise.reject(new Error('with the account')),
+        anonymousFetch: guardKettuFetch(fetch, () => false, [BASE], {
+          publicMarketplace: () => catalogOn,
+        }),
+        // Signed in, and still asked for without the account.
+        withToken: () => Promise.reject(new Error('the token was read')),
+        signedOut: () => false,
+        allowAnonymous: () => catalogOn,
+      },
+    )
+
+  it('are asked for without the account, and only when they changed', async () => {
+    const { fetch, sent } = fake(({ init }) =>
+      new Headers(init.headers).get('if-none-match') === '"v1"'
+        ? new Response(null, { status: 304 })
+        : new Response(JSON.stringify(list), { status: 200, headers: { etag: '"v1"' } }),
+    )
+    expect(await run(null, fetch)).toEqual({ result: { changed: true, list, etag: '"v1"' } })
+    expect(await run('"v1"', fetch)).toEqual({ result: { changed: false } })
+    expect(sent.map(({ url }) => url)).toEqual(
+      Array.from({ length: 2 }, () => `${BASE}/api/v1/marketplace/plugin-recalls`),
+    )
+    for (const { init } of sent) {
+      expect(init.credentials).toBe('omit')
+      expect(new Headers(init.headers).get('authorization')).toBeNull()
+    }
+  })
+
+  it('are not asked for while the catalog is off', async () => {
+    const { fetch, sent } = fake(() => json(200, list))
+    expect(await run(null, fetch, false)).toMatchObject({ error: { status: null } })
+    expect(sent).toHaveLength(0)
+  })
+
+  it('fail when the answer is no JSON, far too large or an error', async () => {
+    for (const answer of [
+      () => new Response('<html>', { status: 200 }),
+      () => new Response('x'.repeat(9 * 1024 * 1024), { status: 200 }),
+      () => json(404, {}),
+    ]) {
+      expect(await run(null, fake(answer).fetch)).toHaveProperty('error')
+    }
+  })
+})
+
+describe('a report of a plugin', () => {
+  const activity = [{ kind: 'network', target: 'a.example.com', count: 1, firstAt: 1, lastAt: 1 }]
+  const report = {
+    source: 'github',
+    repository: 'https://github.com/bea/kit',
+    fingerprint: 'ab'.repeat(32),
+    name: 'kit',
+    version: null,
+    category: 'steals_data',
+    reason: 'It sent my keys away.',
+  }
+
+  it('is taken only with what a report may hold', () => {
+    const call = (change: object) =>
+      marketCallOf({ kind: 'plugin-report', report: { ...report, ...change } })
+    expect(call({})).not.toBeNull()
+    expect(call({ activity })).not.toBeNull()
+    for (const bad of [
+      { source: 'kettu' },
+      { repository: 'https://evil.example/bea/kit' },
+      { fingerprint: 'short' },
+      { category: 'spam' },
+      { reason: '' },
+      { activity: [{ kind: 'network' }] },
+    ]) {
+      expect(call(bad), JSON.stringify(bad)).toBeNull()
+    }
+    const listed = { kind: 'report', id: 'abcdefgh23', message: 'x' }
+    expect(marketCallOf(listed)).not.toBeNull()
+    expect(marketCallOf({ ...listed, category: 'broken', activity })).not.toBeNull()
+    expect(marketCallOf({ ...listed, category: 'spam' })).toBeNull()
+  })
+
+  it('goes to the listing with the new fields beside the message, or by its package', async () => {
+    const { fetch, sent } = fake(() => json(201, {}))
+    await api(fetch).report('abcdefgh23', { message: 'x', category: 'broken' })
+    await api(fetch).reportPlugin(report as never)
+    expect(sent.map(({ url, init }) => [url, JSON.parse(init.body as string)])).toEqual([
+      [
+        `${BASE}/api/v1/marketplace/listings/abcdefgh23/reports`,
+        { message: 'x', category: 'broken' },
+      ],
+      [`${BASE}/api/v1/marketplace/plugin-reports`, report],
+    ])
+  })
+
+  it('says the Marketplace takes none yet when the service is older', async () => {
+    const { fetch } = fake(() => json(404, {}))
+    await expect(api(fetch).reportPlugin(report as never)).rejects.toMatchObject({
+      failure: { code: 'not_found', status: 404, message: expect.stringContaining('report') },
+    })
+  })
+})
+
 describe('publishing from GitHub', () => {
   const manifest = { slug: 'x', version: '1.0.0' } as PublishManifest
   const source = { repository: 'ada/kit', ref: 'a'.repeat(40) }

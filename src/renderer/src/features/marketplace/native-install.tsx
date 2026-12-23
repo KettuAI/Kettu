@@ -23,9 +23,13 @@ export function nativeReady(plugin: NativePluginRecord, host: string): void {
 }
 
 /** Installs a native plugin once confirmed, ending with its ready toast. */
-async function installNative(plugin: NativePluginRecord, host: string): Promise<void> {
+async function installNative(
+  plugin: NativePluginRecord,
+  host: string,
+  acceptRecall?: string,
+): Promise<void> {
   try {
-    await window.kettu.nativePlugins.install(plugin.id)
+    await window.kettu.nativePlugins.install(plugin.id, acceptRecall)
     nativeReady(plugin, host)
   } catch (err) {
     toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
@@ -44,11 +48,11 @@ export function useNativeInstall(
 ): { ask: () => void; busy: boolean; dialog: ReactNode } {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
-  const install = async () => {
+  const install = async (acceptRecall?: string) => {
     setOpen(false)
     setBusy(true)
     try {
-      await installNative(plugin, host)
+      await installNative(plugin, host, acceptRecall)
     } finally {
       setBusy(false)
     }
@@ -61,7 +65,7 @@ export function useNativeInstall(
         plugin={plugin}
         host={host}
         onCancel={() => setOpen(false)}
-        onInstall={() => void install()}
+        onInstall={(acceptRecall) => void install(acceptRecall)}
       />
     ) : null,
   }

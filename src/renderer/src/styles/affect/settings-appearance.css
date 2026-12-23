@@ -756,9 +756,6 @@
   min-width: 30px;
   text-align: right;
 }
-:is(.kettu-settings, .kettu-sd) .k-meter__bar > span:not([class]) {
-  background: var(--usage-green);
-}
 :is(.kettu-settings, .kettu-sd) .k-cmd {
   display: flex;
   min-width: 0;

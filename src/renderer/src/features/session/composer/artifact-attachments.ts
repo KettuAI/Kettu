@@ -5,6 +5,7 @@
 import { create } from 'zustand'
 import { artifactLink, parseArtifactLink } from '@shared/artifact-links'
 import { ARTIFACT_ID, type ArtifactSummary } from '@shared/artifacts'
+import { ATTACHED_ARTIFACT_HEADERS } from '@shared/prompt-blocks'
 import { artifactKind, foldForMatch } from '@renderer/features/artifacts/model'
 import { artifactHost } from '@renderer/lib/host'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -26,8 +27,7 @@ const useAttachedArtifactsStore = create<AttachedArtifactsStore>()(() => ({ byDr
 
 const NONE: readonly AttachedArtifact[] = []
 
-const ATTACHED_SINGLE_HEADER = 'Attached artifact (use `read_artifact` to inspect):'
-const ATTACHED_PLURAL_HEADER = 'Attached artifacts (use `read_artifact` to inspect):'
+const { one: ATTACHED_SINGLE_HEADER, many: ATTACHED_PLURAL_HEADER } = ATTACHED_ARTIFACT_HEADERS
 const ATTACHED_LINE =
   /^- \[(.+)\]\((kettu:\/\/artifact\/art_[0-9A-HJKMNP-TV-Z]{26})\) \(`(art_[0-9A-HJKMNP-TV-Z]{26})`, (document|slides|sheet|web|canvas)\)$/
 

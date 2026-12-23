@@ -113,6 +113,7 @@ import {
   type BotSpaceFileFocus,
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
+import { ensureBotChat, useBotChatOfSession, useBotRequest } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
@@ -122,6 +123,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { BotAvatar } from './bot-avatar'
 import { useBotLastSync } from './bot-last-sync'
@@ -141,6 +143,7 @@ import {
   useBotTaskExtras,
   type BotTaskExtra,
 } from './bot-task-extras'
+import { TaskPart } from './bot-task-part'
 import { ChatWaitingRow, GrantAskRow, NeedsYouBadge, WorkflowRow } from './bot-task-rows'
 import { GroupRow, ReplyRow } from './channel-waits'
 import {
@@ -169,6 +172,7 @@ import { DeliveryMergeButton } from './delivery-merge-button'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
+import { ProfilePart } from './profile-part'
 
 /** The section's rows; the cards that ask for an answer keep a surface of their own. */
 const glideSection = pageGlide(
@@ -361,6 +365,8 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const chatSummaries = useBotOpenChatSummaries(bot)
   const workflowTasks = useBotRunningWorkflowTasks(bot, requests)
   const avatarStatus = useBotAvatarStatus(bot, workflowTasks, Boolean(offlineHost))
+  // A task opened from an old card may be of a request this window has not loaded.
+  useBotRequest(bot.id, tasksPage.kind === 'task' ? tasksPage.id : null)
   const now = useNow()
   const extras = useBotTaskExtras(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
@@ -396,6 +402,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   // The collapsing header follows the scroll through CSS variables only: a class toggled at the
   // threshold that changed the switcher's padding moved everything below it by 4px each time the
   // scroll crossed it, and the profile showed through the bar while it faded in.
+  const ownProfile = useThemeComponent('bots.profile') === null
   const syncScroll = useCallback(() => {
     scrollFrame.current = 0
     const el = scrollRef.current
@@ -431,7 +438,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     const observer = new ResizeObserver(() => syncScroll())
     observer.observe(idEl)
     return () => observer.disconnect()
-  }, [isSubpage, syncScroll])
+  }, [isSubpage, syncScroll, ownProfile])
 
   const handleViewChange = (next: BotPanelView) => {
     setBotPanelView(bot.id, next)
@@ -702,22 +709,35 @@ export const BotProfileColumn = memo(function BotProfileColumn({
 
           <div className="kbp-main-area">
             <div ref={scrollRef} className="kbp-scroll-main" onScroll={onListScroll}>
-              <div ref={idRef} className="kbp-id">
-                <BotAvatar
-                  avatar={bot.avatar}
-                  name={bot.name}
-                  botId={bot.id}
-                  size={64}
-                  status={avatarStatus}
-                />
-                <div className="kbp-id__name">{bot.name}</div>
-                <div className="kbp-id__st">
-                  {statusNode}
-                  <i>·</i>
-                  <span className="truncate">{hostName}</span>
+              <ProfilePart
+                bot={bot}
+                state={panelStatus}
+                face={avatarStatus}
+                working={workingTotal}
+                waiting={totalWaiting}
+                role={roleLine}
+                hostId={botHost(bot.id)}
+                hostName={hostName}
+                ref={idRef}
+                onSettings={openSettings}
+              >
+                <div ref={idRef} className="kbp-id">
+                  <BotAvatar
+                    avatar={bot.avatar}
+                    name={bot.name}
+                    botId={bot.id}
+                    size={64}
+                    status={avatarStatus}
+                  />
+                  <div className="kbp-id__name">{bot.name}</div>
+                  <div className="kbp-id__st">
+                    {statusNode}
+                    <i>·</i>
+                    <span className="truncate">{hostName}</span>
+                  </div>
+                  {roleLine && <div className="kbp-id__role">{roleLine}</div>}
                 </div>
-                {roleLine && <div className="kbp-id__role">{roleLine}</div>}
-              </div>
+              </ProfilePart>
 
               <div ref={segRef} className="kbp-seg">
                 <SegmentedControl
@@ -874,6 +894,11 @@ interface TaskActions {
   copy(request: BotRequest): void
 }
 
+/** Whether work asks and reports in its own session, as a webhook's does, rather than in a chat. */
+function inOwnSession(request: BotRequest): boolean {
+  return request.source.kind === 'webhook' && !request.escalatedSessionId
+}
+
 function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): TaskActions {
   const { t } = useTranslation('bots')
   const retryPending = useBotsStore((s) => s.retryPending)
@@ -954,10 +979,20 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     },
     openChat: (request) => {
       const sessionId = request.escalatedSessionId ?? botRequestChatSession(bot, request)
-      const chat = botChats(bot).find((item) => item.sessionId === sessionId)
-      if (!chat || !sessionId) return
-      void revealBotRequest(sessionId, request)
-      showChat(bot.id, chat.id)
+      // A webhook's work is in no chat: its own session asks and answers.
+      const openWork = () => {
+        if (hasUsableBotSession(request)) {
+          openSession(request.sessionId!, onHost(request.targetHostId, request.projectPath))
+        }
+      }
+      if (!sessionId) return openWork()
+      const open = () => {
+        const chat = botChatOfSession(useBotsStore.getState().byId[bot.id] ?? bot, sessionId)
+        if (!chat) return openWork()
+        void revealBotRequest(sessionId, request)
+        showChat(bot.id, chat.id)
+      }
+      void ensureBotChat(bot.id, { sessionId }).then(open, open)
     },
     copy: setCopy,
   }
@@ -1749,123 +1784,143 @@ function TaskRow({
         ? request.delivery?.summary || request.title
         : request.waitingTitle || t('tasks.approvalWaitingHint')
 
-    return (
-      <div
-        role="button"
-        tabIndex={0}
-        className="kbp-ask kbp-ask--clickable"
-        onClick={(event) => {
-          if (isInteractiveRowTarget(event.target)) return
-          openPrimary()
-        }}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            openPrimary()
-          }
-        }}
-      >
-        <span className="kbp-it__tile">{agentTile}</span>
-        <div className="kbp-it__main">
-          <span className="kbp-it__t" title={title}>
-            {title}
-          </span>
-          {desc && <span className="kbp-it__d">{desc}</span>}
-          <span className="kbp-it__m">
-            <NeedsYouBadge>
-              {choosing
-                ? t('needsYou.kinds.delivery')
-                : interruptedWaiting
-                  ? t('needsYou.kinds.interrupted')
-                  : t('needsYou.kinds.waiting')}
-            </NeedsYouBadge>
-            {minutes !== null && !interruptedWaiting && !choosing ? (
-              <span>{t('tasks.expiresIn', { count: minutes })}</span>
-            ) : (
-              <>
-                <span>{place}</span>
-                {request.branch && <BranchChip branch={request.branch} />}
-              </>
-            )}
-            <Sep />
-            <span>
-              {shortAgo(request.waitingUserSince ?? request.endedAt ?? request.updatedAt, now)}
-            </span>
-          </span>
-          <div className="kbp-ask__acts">
-            {!offline &&
-              (choosing ? (
-                <>
-                  {request.delivery?.base && (
-                    <DeliveryMergeButton
-                      type="button"
-                      size="xs"
-                      disabled={busy}
-                      onClick={() => actions.deliver(request, 'merge')}
-                      base={request.delivery.base}
-                      label={t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })}
-                    />
-                  )}
-                  <Button
-                    type="button"
-                    variant={request.delivery?.base ? 'outline' : 'default'}
-                    size="xs"
-                    disabled={busy}
-                    onClick={() => actions.deliver(request, 'push_pr')}
-                  >
-                    {t('delivery.pushPr')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={busy}
-                    onClick={() => actions.deliver(request, 'discard')}
-                  >
-                    {t('delivery.discard')}
-                  </Button>
-                </>
-              ) : interruptedWaiting ? (
-                <>
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={busy}
-                    onClick={() => actions.restart(request)}
-                  >
-                    {t('tasks.resumeShort')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={busy}
-                    onClick={() => {
-                      if (needsCleanupConfirm(request)) onOpen()
-                      else actions.cleanup([request])
-                    }}
-                  >
-                    {t('tasks.stopAndCleanup')}
-                  </Button>
-                </>
-              ) : (
-                <Button
+    const why = choosing
+      ? t('needsYou.kinds.delivery')
+      : interruptedWaiting
+        ? t('needsYou.kinds.interrupted')
+        : t('needsYou.kinds.waiting')
+    const since = shortAgo(request.waitingUserSince ?? request.endedAt ?? request.updatedAt, now)
+    const acts = (
+      <>
+        {!offline &&
+          (choosing ? (
+            <>
+              {request.delivery?.base && (
+                <DeliveryMergeButton
                   type="button"
                   size="xs"
                   disabled={busy}
-                  onClick={() => actions.openChat(request)}
-                >
-                  {t('tasks.handleInChat')}
-                </Button>
-              ))}
-            <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
-              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
-              <span>{t('tasks.detailShort')}</span>
+                  onClick={() => actions.deliver(request, 'merge')}
+                  base={request.delivery.base}
+                  label={t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })}
+                />
+              )}
+              <Button
+                type="button"
+                variant={request.delivery?.base ? 'outline' : 'default'}
+                size="xs"
+                disabled={busy}
+                onClick={() => actions.deliver(request, 'push_pr')}
+              >
+                {t('delivery.pushPr')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={busy}
+                onClick={() => actions.deliver(request, 'discard')}
+              >
+                {t('delivery.discard')}
+              </Button>
+            </>
+          ) : interruptedWaiting ? (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                disabled={busy}
+                onClick={() => actions.restart(request)}
+              >
+                {t('tasks.resumeShort')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={busy}
+                onClick={() => {
+                  if (needsCleanupConfirm(request)) onOpen()
+                  else actions.cleanup([request])
+                }}
+              >
+                {t('tasks.stopAndCleanup')}
+              </Button>
+            </>
+          ) : (
+            <Button
+              type="button"
+              size="xs"
+              disabled={busy}
+              onClick={() => actions.openChat(request)}
+            >
+              {t(inOwnSession(request) ? 'tasks.openSession' : 'tasks.handleInChat')}
             </Button>
+          ))}
+        <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
+          <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
+          <span>{t('tasks.detailShort')}</span>
+        </Button>
+      </>
+    )
+
+    return (
+      <TaskPart
+        kind="session"
+        state="needs_you"
+        title={title}
+        detail={desc}
+        status={why}
+        time={
+          minutes !== null && !interruptedWaiting && !choosing
+            ? t('tasks.expiresIn', { count: minutes })
+            : since
+        }
+        project={place}
+        branch={request.branch}
+        mark={agentTile}
+        actions={acts}
+        onOpen={openPrimary}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          className="kbp-ask kbp-ask--clickable"
+          onClick={(event) => {
+            if (isInteractiveRowTarget(event.target)) return
+            openPrimary()
+          }}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              openPrimary()
+            }
+          }}
+        >
+          <span className="kbp-it__tile">{agentTile}</span>
+          <div className="kbp-it__main">
+            <span className="kbp-it__t" title={title}>
+              {title}
+            </span>
+            {desc && <span className="kbp-it__d">{desc}</span>}
+            <span className="kbp-it__m">
+              <NeedsYouBadge>{why}</NeedsYouBadge>
+              {minutes !== null && !interruptedWaiting && !choosing ? (
+                <span>{t('tasks.expiresIn', { count: minutes })}</span>
+              ) : (
+                <>
+                  <span>{place}</span>
+                  {request.branch && <BranchChip branch={request.branch} />}
+                </>
+              )}
+              <Sep />
+              <span>{since}</span>
+            </span>
+            <div className="kbp-ask__acts">{acts}</div>
           </div>
         </div>
-      </div>
+      </TaskPart>
     )
   }
 
@@ -1873,107 +1928,121 @@ function TaskRow({
   if (status === 'waiting_host') {
     const targets = actions.moveTargets(request)
     const hours = expiryHoursLeft(request, now)
-    return (
-      <div
-        role="button"
-        tabIndex={0}
-        className="kbp-it"
-        data-clickable=""
-        onClick={(event) => {
-          if (isInteractiveRowTarget(event.target)) return
-          openPrimary()
-        }}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            openPrimary()
-          }
-        }}
-      >
-        <span className="kbp-it__tile">
-          <HostIcon platform={targetPlatform} className="size-4" />
-        </span>
-        <span className="kbp-it__main">
-          <span className="kbp-it__t" title={request.title}>
-            {request.title}
-          </span>
-          <span className="kbp-it__d">{t('tasks.hostOffline', { host: targetHostName })}</span>
-          <span className="kbp-it__m">
-            <TaskOrigin bot={bot} request={request} />
-            {hours !== null && (
-              <>
-                <Sep />
-                <span>{t('tasks.hoursLeft', { count: hours })}</span>
-              </>
-            )}
-          </span>
-          <div className="kbp-ask__acts">
-            {!offline && (
-              <>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={busy || targets.length === 0}
-                      />
-                    }
-                  >
-                    <Glyph
-                      icon={ArrowDataTransferHorizontalIcon}
-                      size={13}
-                      data-icon="inline-start"
-                    />
-                    {t('work.moveTo')}
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="start"
-                    sideOffset={4}
-                    className="min-w-[calc(184px*var(--ui-scale))] max-w-[calc(260px*var(--ui-scale))]"
-                  >
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel>{t('work.moveTo')}</DropdownMenuLabel>
-                      {targets.map((target) => (
-                        <DropdownMenuItem
-                          key={target.hostId ?? 'self'}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            actions.move(request, target.hostId)
-                          }}
-                        >
-                          <HostIcon platform={target.platform} className="size-3.5 shrink-0" />
-                          <span className="truncate">{target.name}</span>
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={busy}
-                  onClick={() => actions.cancel(request)}
-                >
-                  {t('work.cancel')}
-                </Button>
-              </>
-            )}
-            <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
-              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
-              <span>{t('tasks.detailShort')}</span>
+    const away = t('tasks.hostOffline', { host: targetHostName })
+    const hostMark = <HostIcon platform={targetPlatform} className="size-4" />
+    const acts = (
+      <>
+        {!offline && (
+          <>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={busy || targets.length === 0}
+                  />
+                }
+              >
+                <Glyph icon={ArrowDataTransferHorizontalIcon} size={13} data-icon="inline-start" />
+                {t('work.moveTo')}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                sideOffset={4}
+                className="min-w-[calc(184px*var(--ui-scale))] max-w-[calc(260px*var(--ui-scale))]"
+              >
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{t('work.moveTo')}</DropdownMenuLabel>
+                  {targets.map((target) => (
+                    <DropdownMenuItem
+                      key={target.hostId ?? 'self'}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        actions.move(request, target.hostId)
+                      }}
+                    >
+                      <HostIcon platform={target.platform} className="size-3.5 shrink-0" />
+                      <span className="truncate">{target.name}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              onClick={() => actions.cancel(request)}
+            >
+              {t('work.cancel')}
             </Button>
-          </div>
-        </span>
-      </div>
+          </>
+        )}
+        <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
+          <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
+          <span>{t('tasks.detailShort')}</span>
+        </Button>
+      </>
+    )
+    return (
+      <TaskPart
+        kind="session"
+        state="waiting_host"
+        title={request.title}
+        detail={away}
+        time={hours === null ? null : t('tasks.hoursLeft', { count: hours })}
+        project={place}
+        branch={request.branch}
+        mark={hostMark}
+        actions={acts}
+        onOpen={openPrimary}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          className="kbp-it"
+          data-clickable=""
+          onClick={(event) => {
+            if (isInteractiveRowTarget(event.target)) return
+            openPrimary()
+          }}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              openPrimary()
+            }
+          }}
+        >
+          <span className="kbp-it__tile">{hostMark}</span>
+          <span className="kbp-it__main">
+            <span className="kbp-it__t" title={request.title}>
+              {request.title}
+            </span>
+            <span className="kbp-it__d">{away}</span>
+            <span className="kbp-it__m">
+              <TaskOrigin bot={bot} request={request} />
+              {hours !== null && (
+                <>
+                  <Sep />
+                  <span>{t('tasks.hoursLeft', { count: hours })}</span>
+                </>
+              )}
+            </span>
+            <div className="kbp-ask__acts">{acts}</div>
+          </span>
+        </div>
+      </TaskPart>
     )
   }
 
   let tile: ReactNode = agentTile
   let tileTone: 'done' | undefined
+  let when: string
+  let said: string | null = null
   let endNode: ReactNode
   let meta: ReactNode
   let quickActs: ReactNode
@@ -1982,8 +2051,10 @@ function TaskRow({
   if (status === 'delivered') {
     tile = <Glyph icon={CheckmarkCircle02Icon} size={15.5} />
     tileTone = 'done'
-    endNode = <span>{endTime(request.endedAt ?? request.updatedAt, now, t)}</span>
+    when = endTime(request.endedAt ?? request.updatedAt, now, t)
+    endNode = <span>{when}</span>
     const lead = deliveryLeadDesc(outcome, request, t)
+    said = lead
     meta = lead ? (
       <>
         <span className="kbp-trow__lead" title={lead}>
@@ -2031,9 +2102,11 @@ function TaskRow({
   } else if (live) {
     const elapsed = minutesSince(request.startedAt ?? request.createdAt, now, t)
     const summaryLine = request.summary?.split('\n')[0]?.trim() || null
+    said = summaryLine
+    when = offline && syncedAt ? t('tasks.syncedAt', { time: clockTime(syncedAt) }) : elapsed
     endNode =
       offline && syncedAt ? (
-        <span>{t('tasks.syncedAt', { time: clockTime(syncedAt) })}</span>
+        <span>{when}</span>
       ) : (
         <>
           <TurnDots phase="working" className="text-(--thread-fox)" />
@@ -2091,10 +2164,10 @@ function TaskRow({
     )
   } else if (status === 'queued') {
     tile = <Glyph icon={Clock01Icon} size={15} />
-    const waitText = request.waitsFor
+    when = request.waitsFor
       ? t('tasks.afterPrevious')
       : t('tasks.queuedAt', { position: position ?? 1 })
-    endNode = <span>{waitText}</span>
+    endNode = <span>{when}</span>
     meta = (
       <>
         <TaskOrigin bot={bot} request={request} />
@@ -2136,7 +2209,8 @@ function TaskRow({
       </>
     )
   } else {
-    endNode = <span>{endTime(request.endedAt ?? request.updatedAt, now, t)}</span>
+    when = endTime(request.endedAt ?? request.updatedAt, now, t)
+    endNode = <span>{when}</span>
     meta = (
       <span className="kbp-trow__tail" title={place}>
         {place}
@@ -2151,56 +2225,70 @@ function TaskRow({
   }
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      className="kbp-trow"
-      data-has-acts=""
-      onClick={(event) => {
-        if (isInteractiveRowTarget(event.target)) return
-        openPrimary()
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          openPrimary()
-        }
-      }}
+    <TaskPart
+      kind="session"
+      state={live ? 'running' : status === 'queued' ? 'queued' : (tileTone ?? 'ended')}
+      title={request.title}
+      detail={said}
+      working={live && !(offline && syncedAt)}
+      time={when}
+      project={place}
+      branch={request.branch}
+      mark={tile}
+      actions={quickActs}
+      onOpen={openPrimary}
     >
-      <span className="kbp-trow__tile" data-tone={tileTone}>
-        {tile}
-      </span>
-      <div className="kbp-trow__main">
-        <div className="kbp-trow__top">
-          <span className="kbp-trow__title" title={request.title}>
-            {request.title}
-          </span>
-          <span className="kbp-trow__end">
-            {endNode}
-            {hasUsableSession && (
-              <span className="kbp-trow__jump" aria-hidden="true">
-                <Glyph icon={ArrowUpRight01Icon} size={12} />
-              </span>
-            )}
-          </span>
-        </div>
-        <div className="kbp-trow__slot">
-          <div className="kbp-trow__meta">{meta}</div>
-          <div className="kbp-trow__acts" aria-label={t('tasks.quickActions')}>
-            {quickActs}
+      <div
+        role="button"
+        tabIndex={0}
+        className="kbp-trow"
+        data-has-acts=""
+        onClick={(event) => {
+          if (isInteractiveRowTarget(event.target)) return
+          openPrimary()
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            openPrimary()
+          }
+        }}
+      >
+        <span className="kbp-trow__tile" data-tone={tileTone}>
+          {tile}
+        </span>
+        <div className="kbp-trow__main">
+          <div className="kbp-trow__top">
+            <span className="kbp-trow__title" title={request.title}>
+              {request.title}
+            </span>
+            <span className="kbp-trow__end">
+              {endNode}
+              {hasUsableSession && (
+                <span className="kbp-trow__jump" aria-hidden="true">
+                  <Glyph icon={ArrowUpRight01Icon} size={12} />
+                </span>
+              )}
+            </span>
+          </div>
+          <div className="kbp-trow__slot">
+            <div className="kbp-trow__meta">{meta}</div>
+            <div className="kbp-trow__acts" aria-label={t('tasks.quickActions')}>
+              {quickActs}
+            </div>
           </div>
         </div>
+        <button
+          type="button"
+          className="kbp-trow__touch-detail"
+          aria-label={t('tasks.detailShort')}
+          onClick={onOpen}
+        >
+          <Glyph icon={InformationCircleIcon} size={15} />
+        </button>
       </div>
-      <button
-        type="button"
-        className="kbp-trow__touch-detail"
-        aria-label={t('tasks.detailShort')}
-        onClick={onOpen}
-      >
-        <Glyph icon={InformationCircleIcon} size={15} />
-      </button>
-    </div>
+    </TaskPart>
   )
 }
 
@@ -2417,7 +2505,7 @@ function TaskDetail({
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
   const sessionLost = isMissingSessionFailure(request)
   const reportSessionId = botRequestChatSession(bot, request)
-  const reportChat = botChatOfSession(bot, reportSessionId)
+  const reportChat = useBotChatOfSession(bot, reportSessionId)
   const resolvedSource = useBotRequestSource(bot, request, 'detail')
   const level = levelLabel(request, t)
   const agent = agentName(request.agentId, request.targetHostId)
@@ -2576,9 +2664,11 @@ function TaskDetail({
               ? sender
                 ? t('tasks.steps.handBackTo', { name: sender })
                 : t('tasks.steps.handBack')
-              : t('tasks.steps.deliverTo', {
-                  chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
-                }),
+              : request.source.kind === 'webhook'
+                ? ''
+                : t('tasks.steps.deliverTo', {
+                    chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
+                  }),
     })
   }
 
@@ -2743,7 +2833,13 @@ function TaskDetail({
             onClick={() => actions.openChat(request)}
           >
             {busy ? busyIcon : <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />}
-            <span>{choosing ? t('tasks.seeInChat') : t('tasks.handleInChat')}</span>
+            <span>
+              {inOwnSession(request)
+                ? t('tasks.openSession')
+                : choosing
+                  ? t('tasks.seeInChat')
+                  : t('tasks.handleInChat')}
+            </span>
           </Button>
           <Button
             type="button"
@@ -3004,6 +3100,8 @@ function WorkflowDetail({
   const taskHost = useTasksStore((s) => s.hosts[taskId] ?? null)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const [stopping, setStopping] = useState(false)
+  const fromId = task?.from?.sessionId ?? null
+  const chat = useBotChatOfSession(bot, fromId)
   if (!task) {
     return (
       <div className="kbp-td-shell">
@@ -3021,8 +3119,6 @@ function WorkflowDetail({
   }
   const running = task.status === 'running'
   const current = task.at !== null ? task.steps[task.at - 1] : undefined
-  const fromId = task.from?.sessionId ?? null
-  const chat = fromId ? botChats(bot).find((item) => item.sessionId === fromId) : undefined
   const fromRequest = fromId ? requests.find((item) => item.sessionId === fromId) : undefined
   const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
 

@@ -41,6 +41,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { longAgo, storageBytes } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
 import { SettingsStyles } from '@renderer/features/routines/kit'
@@ -343,7 +344,7 @@ function ShareButtonBody({
           {t('share.publishedTitle')}
         </h2>
         <div className="k-share__url">
-          <input
+          <SheetInput
             ref={urlField}
             readOnly
             dir="ltr"
@@ -351,7 +352,7 @@ function ShareButtonBody({
             aria-label={t('share.url')}
             onFocus={() => setUrlFocused(true)}
             onBlur={() => setUrlFocused(false)}
-            className="ui-sg-input k-av-input"
+            className="k-av-input"
           />
           <Button
             variant="secondary"
@@ -397,7 +398,7 @@ function ShareButtonBody({
               </Tooltip>
             </div>
             <div className="k-share__code-row">
-              <input
+              <SheetInput
                 dir="ltr"
                 value={editCode}
                 maxLength={ACCESS_CODE_MAX}
@@ -425,7 +426,7 @@ function ShareButtonBody({
                     setFailure(null)
                   }
                 }}
-                className="ui-sg-input k-av-input k-share__code-input"
+                className="k-av-input k-share__code-input"
               />
               {editCodeDirty ? (
                 <Button
@@ -621,7 +622,7 @@ function ShareButtonBody({
                 {t('share.randomCode')}
               </Button>
             </div>
-            <input
+            <SheetInput
               dir="ltr"
               value={publishCode}
               maxLength={ACCESS_CODE_MAX}
@@ -647,7 +648,7 @@ function ShareButtonBody({
                   publish()
                 }
               }}
-              className="ui-sg-input k-av-input k-share__code-input"
+              className="k-av-input k-share__code-input"
             />
             {publishCodeInvalid ? (
               <p role="alert" className="k-av-error">

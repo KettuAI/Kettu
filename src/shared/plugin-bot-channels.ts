@@ -7,6 +7,7 @@
 // and delivers outbound replies, proactive sends and alerts back to the plugin via
 // `botChannel.reply` and `botChannel.send`.
 
+import type { PluginBotChannelRole } from './bot-channel-roles'
 import type { PluginSetting, PluginTexts } from './plugins'
 
 /** Reply modes a Bot channel binding may declare or select. */
@@ -155,6 +156,10 @@ export interface PluginBotChannelDecl {
   howToAsk?: string
   /** Present on chat channels that give each Bot its own bot or app. */
   connection?: PluginBotChannelConnectionDecl
+  /** Who can be on this platform and what each may do unless the owner decides otherwise. */
+  roles?: PluginBotChannelRole[]
+  /** Whether an answer to someone whose changes wait is shown to the owner first; true when absent. */
+  replyReview?: boolean
 }
 
 /** Events delivered between agent-host and Bot channel plugin scripts. */
@@ -174,13 +179,8 @@ export const PLUGIN_WS_EVENTS = {
   error: 'network.ws.error',
 } as const
 
-/**
- * WebSocket caps the agent host enforces. A plugin holds `baseSockets`, which stops a script that
- * opens them in a loop, and one more for each Bot channel connection it runs, so for a channel the
- * base ones are what a reconnect may use before the dropped socket is gone.
- */
+/** What one frame of a plugin's WebSocket may hold; how many sockets it has is up to the plugin. */
 export const PLUGIN_WS_LIMITS = {
-  baseSockets: 4,
   maxFrameBytes: 256 * 1024,
 } as const
 

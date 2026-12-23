@@ -1,0 +1,160 @@
+:scope {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--sidebar-row-height);
+  padding: 0 6px 0 var(--indent, 6px);
+  border-radius: var(--sidebar-item-radius);
+  color: var(--sidebar-item-fg);
+  font-size: var(--text-ui);
+  text-align: left;
+}
+:scope:hover,
+:scope[data-popup-open],
+:scope[data-split] {
+  background: var(--sidebar-item-hover-bg);
+  color: var(--sidebar-item-hover-fg);
+}
+:scope[data-current] {
+  background: var(--sidebar-item-active-bg);
+  color: var(--sidebar-item-active-fg);
+}
+:scope[data-selected] {
+  background: var(--row-picked);
+}
+:scope[data-away] {
+  color: var(--faint);
+}
+:scope:focus-visible {
+  outline: var(--border-width-focus) solid var(--ring);
+  outline-offset: -2px;
+}
+.agent,
+.badge {
+  flex: none;
+}
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.first {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.title {
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+/* In lists across projects a second line says where it is; the rest stays on the first. */
+:scope:has(small) {
+  align-items: flex-start;
+  min-height: calc(44px * var(--ui-scale));
+  padding-block: 5px;
+}
+:scope:has(small) .text {
+  gap: 2px;
+}
+:scope:has(small) :is(.agent, .first, .end) {
+  height: calc(var(--text-ui) * 1.4);
+}
+:scope:has(small) .agent {
+  display: flex;
+  align-items: center;
+}
+:scope:has(small) .tools {
+  top: 4px;
+}
+small {
+  overflow: hidden;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fold {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--faint);
+  font-size: var(--text-hint);
+}
+/* In a project the fold button stands before the row's mark. */
+.lead {
+  position: absolute;
+  left: calc(var(--indent, 24px) - 18px);
+  padding: 1px;
+}
+.count {
+  flex: none;
+  color: var(--faint);
+  font-size: var(--text-hint);
+}
+.end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: var(--text-hint);
+}
+em {
+  overflow: hidden;
+  max-width: calc(72px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--hover);
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tools {
+  position: absolute;
+  right: 4px;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+}
+.tools button {
+  display: grid;
+  place-items: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: 6px;
+  color: var(--muted);
+}
+.tools button:hover,
+.fold:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:scope:is(:hover, :focus-visible, :has([data-popup-open])):not([data-selecting]) .end {
+  display: none;
+}
+/* The buttons take the place of what is at the end, and the title makes room for them. */
+:scope:is(:hover, :focus-visible, :has([data-popup-open])):not([data-selecting]) .text {
+  margin-right: calc(50px * var(--ui-scale));
+}
+:scope:is(:hover, :focus-visible, :has([data-popup-open])):not(
+    [data-selecting],
+    :has([data-kc-action='archive'])
+  )
+  .text {
+  margin-right: calc(26px * var(--ui-scale));
+}
+:scope:is(:hover, :focus-visible, :has([data-popup-open])) .tools {
+  opacity: 1;
+  pointer-events: auto;
+}

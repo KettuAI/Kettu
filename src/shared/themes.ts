@@ -1020,6 +1020,8 @@ export interface InstalledTheme {
   componentProblems?: ThemeComponentProblem[]
   /** Validated relative paths of assets in `assets/`. */
   assets?: string[]
+  /** How often its files changed on disk since Kettu first read them; clients then read them anew. */
+  edits?: number
 }
 
 export type ThemeLoadFailure =

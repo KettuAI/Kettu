@@ -63,18 +63,19 @@ const cell = (value: string): string => value.replaceAll('|', '\\|')
 const table = (head: readonly string[], rows: readonly (readonly string[])[]): string =>
   [head, head.map(() => '---'), ...rows].map((row) => `| ${row.map(cell).join(' | ')} |`).join('\n')
 
-function rowsOf(fields: Fields, prefix = ''): string[][] {
+export function fieldRows(fields: Fields, prefix = ''): string[][] {
   return Object.entries(fields).flatMap(([name, { type, about, optional }]) => {
     const path = `${prefix}${name}`
     const row = [`\`${path}\``, typeName(type), optional ? `${about} (may be missing)` : about]
     if (typeof type === 'string') return [row]
     return 'group' in type
-      ? [row, ...rowsOf(type.group, `${path}.`)]
-      : [row, ...rowsOf(type.list, `${path}[].`)]
+      ? [row, ...fieldRows(type.group, `${path}.`)]
+      : [row, ...fieldRows(type.list, `${path}[].`)]
   })
 }
 
-function section(id: string, spec: ComponentSpec, starter: string): string {
+/** What the reference says of one component, with the template to start from. */
+export function componentSection(id: string, spec: ComponentSpec, starter: string): string {
   const { about, fields, actions, parts, layout, trust } = spec
   const said = [`### \`${id}\``, about]
   if (trust) {
@@ -83,7 +84,7 @@ function section(id: string, spec: ComponentSpec, starter: string): string {
     )
   }
   if (Object.keys(fields).length > 0)
-    said.push(table(['Field', 'Type', 'What it is'], rowsOf(fields)))
+    said.push(table(['Field', 'Type', 'What it is'], fieldRows(fields)))
   if (actions) {
     const rows = Object.entries(actions).map(([name, what]) => [`\`${name}\``, what])
     said.push(table(['Action', 'What a press does'], rows))
@@ -141,7 +142,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 - **\`k-action="…"\`** makes an element do what the part offers under that name. On anything but a \`<button>\` Kettu adds the role and the keys. A menu's own element also has \`data-popup-open\` while it is open.
 - **\`k-fold="1"\`** hides an element while there is no room for all of it, \`1\` first.
 - **Elements** are the usual ones of text and layout, \`button\`, \`img\` with a \`src\` in the package's \`assets/\`, and SVG shapes. There is no script, no link, no form field and no address outside the package. \`style\` takes no \`url()\`.
-- **Styles** match only inside the part, and \`:scope\` is the element around it, which has \`data-mode="light"\` or \`"dark"\`. Animations keep to the part too. Use Kettu's tokens, such as \`var(--ink)\`, so one template suits light and dark, and \`var(--ui-scale)\` to follow the user's interface size.
+- **Styles** match only inside the part, and \`:scope\` is the element around it, which has \`data-mode="light"\` or \`"dark"\`. Around a row, a button or a tab it is that control itself, with its states, such as \`:scope:hover\`, \`:scope[data-popup-open]\` while its menu is open, and one attribute for every flag that holds: \`current\` is \`:scope[data-current]\`. Animations keep to the part too. Use Kettu's tokens, such as \`var(--ink)\`, so one template suits light and dark, and \`var(--ui-scale)\` to follow the user's interface size.
 - Every part also has ${Object.entries(COMMON_FIELDS)
     .map(
       ([name, field]) =>
@@ -166,7 +167,7 @@ ${AREAS.filter(([, parts]) => Object.keys(parts).length > 0)
   .map(([area, parts]) =>
     [
       `## ${area}`,
-      ...Object.entries(parts).map(([id, spec]) => section(id, spec, starterOf(id))),
+      ...Object.entries(parts).map(([id, spec]) => componentSection(id, spec, starterOf(id))),
     ].join('\n\n'),
   )
   .join('\n\n')}

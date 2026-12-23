@@ -25812,7 +25812,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const findStopButtonFor = (jobId: string): ReactEl => {
         const rows = collectElements(
           view.current,
-          (el) => el.type === 'div' && el.props.className === 'k-ov-live-row' && el.key === jobId,
+          (el) => el.props.place === 'live' && el.key === jobId,
         )
         expect(rows).toHaveLength(1)
         const buttons = collectElements(
@@ -26061,7 +26061,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const findLiveActionButton = (jobId: string, label: string): ReactEl => {
         const rows = collectElements(
           view.current,
-          (el) => el.type === 'div' && el.props.className === 'k-ov-live-row' && el.key === jobId,
+          (el) => el.props.place === 'live' && el.key === jobId,
         )
         expect(rows).toHaveLength(1)
         const buttons = collectElements(rows[0]!, (el) => el.props.children === label)
@@ -26072,8 +26072,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const findRunNowButton = (routineId: string): ReactEl => {
         const rows = collectElements(
           view.current,
-          (el) =>
-            el.type === 'div' && el.props.className === 'k-ov-routine-row' && el.key === routineId,
+          (el) => el.props.place === 'routines' && el.key === routineId,
         )
         expect(rows).toHaveLength(1)
         const buttons = collectElements(
@@ -26396,10 +26395,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const findWorkflowRow = (taskId: string): ReactEl => {
         const rows = collectElements(
           mounted.current.tree,
-          (el) =>
-            el.type === 'div' &&
-            el.props.className === 'k-ov-live-row' &&
-            el.key === `task:${taskId}`,
+          (el) => el.props.place === 'live' && el.key === `task:${taskId}`,
         )
         expect(rows).toHaveLength(1)
         return rows[0]!

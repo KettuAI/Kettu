@@ -1045,9 +1045,15 @@ export class MarketCommunityService {
     }
   }
 
-  async report(id: string, message: string): Promise<void> {
-    if (!this.deps.account()) throw new HostError('auth_required', t('marketCommunity.signedOut'))
-    await this.api(() => this.deps.call({ kind: 'report', id, message }))
+  /** Sends a report of a listing, or of a plugin that has none, as the signed-in account. */
+  async report(call: Extract<MarketCall, { kind: 'report' | 'plugin-report' }>): Promise<void> {
+    const signedOut = () => new HostError('auth_required', t('marketCommunity.reportSignedOut'))
+    if (!this.deps.account()) throw signedOut()
+    try {
+      await this.api(() => this.deps.call(call))
+    } catch (error) {
+      throw error instanceof HostError && error.code === 'auth_required' ? signedOut() : error
+    }
   }
 
   private async standing(id: string, refresh: boolean): Promise<CommunityStanding> {

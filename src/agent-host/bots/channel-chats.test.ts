@@ -1,6 +1,6 @@
 // A Bot's chats that hold a channel conversation: one chat per private chat and per group, each
 // reply going back by what started its turn, a group's chat held under its entry's ceiling and
-// never handed to another Bot, group replies kept for the owner first, and quoted text as data.
+// handed to another Bot only as the owner lets it, group replies kept for the owner first, and quoted text as data.
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -13,6 +13,7 @@ import {
   botChats,
   normalizeBotChannels,
   type BotChat,
+  type BotSessionRef,
 } from '@shared/bots'
 import { botChannelKey, PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -30,6 +31,7 @@ import {
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { parseHeldReplyFiles } from './reply-files'
+import { BotStorage } from './storage'
 
 const TG = 'p111111111111'
 const TG_KEY = botChannelKey(TG, 'telegram')
@@ -205,26 +207,21 @@ describe('a channel chat level and its stored entry', () => {
     channel: { channelKey: TG_KEY, chatId: 'dm-1', direct: true },
   }
 
-  it('keeps a group chat under its entry cap (read-only by default, up to full access when configured)', () => {
-    expect(botChatLevel({ chatLevel: 'full' }, group)).toBe('read')
-    const wide = {
+  it("opens a group's chat at the owner's own level there, read while the entry is on hold", () => {
+    const entry = (owner: 'ask' | 'act') => ({
       chatLevel: 'full' as const,
-      channels: { [TG_KEY]: { enabled: true, maxLevel: 'commands' as const } },
-    }
-    expect(botChatCeiling(wide, group)).toBe('commands')
-    expect(botChatLevel(wide, group)).toBe('commands')
-    expect(botChatLevel(wide, { ...group, level: 'full' })).toBe('commands')
-    expect(botChatLevel(wide, { ...group, level: 'read' })).toBe('read')
-    // 渠道上限设为 full 时不再被框架截断到 commands。
-    const fullChannel = {
-      chatLevel: 'read' as const,
-      channels: { [TG_KEY]: { enabled: true, maxLevel: 'full' as const } },
-    }
-    expect(botChatCeiling(fullChannel, group)).toBe('full')
-    expect(botChatLevel(fullChannel, group)).toBe('full')
+      channels: normalizeBotChannels({ [TG_KEY]: { enabled: true, access: { owner } } }),
+    })
+    expect(botChatLevel({ chatLevel: 'full' }, group)).toBe('read')
+    expect(botChatLevel(entry('ask'), group)).toBe('read')
+    expect(botChatLevel(entry('act'), group)).toBe('full')
+    expect(botChatLevel(entry('act'), { ...group, level: 'read' })).toBe('read')
+    const held = { ...entry('act'), grantHolds: [{ kind: 'channel' as const, channelKey: TG_KEY }] }
+    expect(botChatCeiling(held, group)).toBe('read')
+    expect(botChatLevel(held, { ...group, level: 'full' })).toBe('read')
     // The owner's private chat follows the Bot, up to full access.
-    expect(botChatCeiling(wide, direct)).toBe('full')
-    expect(botChatLevel(wide, direct)).toBe('full')
+    expect(botChatCeiling(held, direct)).toBe('full')
+    expect(botChatLevel(held, direct)).toBe('full')
   })
 
   it('reads an entry saved before group replies could wait as sent at once', () => {
@@ -265,6 +262,8 @@ describe('channel chats of a Bot', () => {
   let running: Set<string>
   let cancelled: string[]
   let latestReply: string | null
+  /** What the sessions of handed-out work say of themselves. */
+  let refs: Map<string, BotSessionRef>
   let proactiveSendHandler: ((payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
   let proactiveSentPayloads: Record<string, unknown>[]
   /** Whether the Telegram plugin declares that it sends files, and those it was given. */
@@ -286,6 +285,7 @@ describe('channel chats of a Bot', () => {
       }),
       readLatestReply: vi.fn(async () => latestReply),
       chatTurn: (sessionId) => turns.get(sessionId) ?? null,
+      botRefOf: (sessionId) => refs.get(sessionId) ?? null,
       addChannelReplyEntry: vi.fn(async (_sessionId, draft) => {
         const entryId = `entry-${++seq}`
         entries.set(entryId, draft)
@@ -376,6 +376,7 @@ describe('channel chats of a Bot', () => {
     sent = []
     created = []
     turns = new Map()
+    refs = new Map()
     entries = new Map()
     running = new Set()
     cancelled = []
@@ -434,6 +435,23 @@ describe('channel chats of a Bot', () => {
   const turnEnds = async (sessionId: string) => {
     await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
     await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+  }
+
+  /** Starts again some days later, with so much newer work that the old one stays in its database. */
+  const startAmongNewer = async (days: number) => {
+    await manager.dispose()
+    const [ended] = await new BotStorage(tmpDir, () => {}).loadRequests()
+    const newer = Array.from({ length: 150 }, (_, n) => ({
+      ...ended!,
+      id: `req_newer_${n}`,
+      sessionId: `newer-${n}`,
+      source: { ...ended!.source, key: `newer-${n}` },
+      createdAt: ended!.createdAt + (n + 1) * 60_000,
+    }))
+    await new BotStorage(tmpDir, () => {}).saveRequests(newer)
+    now += days * 24 * 60 * 60_000
+    manager = makeManager()
+    await manager.load()
   }
 
   it('keeps one chat for the private chat, carrying on until it is archived', async () => {
@@ -618,14 +636,63 @@ describe('channel chats of a Bot', () => {
     return { ...ctx, group, chat }
   }
 
-  it('opens one read-only chat per group, held as outside work', async () => {
+  it('answers work where it was asked for, also once another chat with its key wrote', async () => {
+    const { botId, group, chat } = await joinedGroup()
+    const sessionId = chat.sessionId!
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: sent.at(-1)!.channel!, text: '', at: now },
+      reply: null,
+    })
+    const { source } = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Check staging',
+      prompt: 'Check staging',
+      source: { kind: 'main', sessionId, hostId: null },
+    })
+    expect(source.askedIn).toEqual({ chatId: 'g-1', topicId: 'topic-9' })
+    await group('and the docs', { threadId: 'topic-3' })
+    const { askedIn } = source
+    turns.set(sessionId, {
+      origin: { kind: 'report', at: now, access: 'act', role: 'owner', ...{ askedIn } },
+      reply: 'Staging is fine.',
+    })
+    await turnEnds(sessionId)
+    expect(delivered.at(-1)).toMatchObject({ chatId: 'g-1', threadId: 'topic-9' })
+  })
+
+  it('holds what a group asked for to reading while its work is out of memory', async () => {
+    const { botId, chat } = await joinedGroup()
+    const work = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Check staging',
+      prompt: 'Check staging',
+      source: { kind: 'main', sessionId: chat.sessionId!, hostId: null },
+    })
+    await turnEnds(work.sessionId!)
+    await vi.waitFor(async () => expect((await manager.workOf(botId))[0]?.status).toBe('delivered'))
+    // Its report has to be in the chat, or the work is still needed.
+    await vi.waitFor(() => expect(sent.at(-1)?.text).toContain('Check staging'))
+    await turnEnds(chat.sessionId!)
+    await startAmongNewer(5)
+    refs.set(work.sessionId!, { botId, role: 'work', sourceKind: 'main', requestId: work.id })
+    expect(manager.outsideLevelOf(work.sessionId!)).toBe('read')
+    expect(manager.turnCeiling(work.sessionId!, null)).toBe('read')
+  })
+
+  it('opens one chat per group, held as outside work', async () => {
     const { botId, group, chat } = await joinedGroup()
     expect(chat).toMatchObject({ title: 'Dev group', channel: { chatTitle: 'Dev group' } })
     expect(chat.channel?.direct).toBeUndefined()
     expect(created.at(-1)).toMatchObject({
       sessionId: chat.sessionId,
       outside: true,
-      level: 'read',
+      level: 'full',
     })
     // The joining mention went in, then the next one goes into the same chat.
     await group('and the logs', { quoted: { authorLabel: 'Li', text: 'staging is down' } })
@@ -637,18 +704,26 @@ describe('channel chats of a Bot', () => {
       quoted: { authorLabel: 'Li', text: 'staging is down' },
     })
 
-    await expect(manager.setChatLevel(botId, chat.id, 'full')).rejects.toMatchObject({
-      code: 'forbidden',
-    })
     await expect(manager.setChatLevel(botId, chat.id, 'read')).resolves.toBeDefined()
 
     await expect(
       manager.handoff({ botId: 'bot-other', sessionId: chat.sessionId!, text: 'take it' }),
     ).rejects.toBeDefined()
     const other = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'claude-code' })
-    await expect(
-      manager.handoff({ botId: other.id, sessionId: chat.sessionId!, text: 'take it' }),
-    ).rejects.toMatchObject({ code: 'forbidden' })
+    const job = { botId: other.id, sessionId: chat.sessionId!, text: 'take it' }
+    await expect(manager.handoff(job)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await manager.handoffAsk(job)).toMatchObject({ handoff: { handle: 'ops' } })
+  })
+
+  it('brings the latest chat of each group with a page of them, whatever its key', async () => {
+    const { botId, group } = await joinedGroup()
+    now += 1_000
+    await group('about billing', { key: 'topic-billing' })
+    const chats = (await chatsOf(botId)).filter((item) => item.channel?.chatId === 'g-1')
+    expect(chats).toHaveLength(2)
+    const page = await manager.pages.channelGroups({ botId, channelKey: TG_KEY })
+    expect(page.groups.map((item) => item.chatId)).toEqual(['g-1'])
+    expect(page.chats.map((item) => item.channel?.key)).toEqual(['topic-billing'])
   })
 
   it('lets a grant card in a group chat wait a day, as other outside work does', async () => {
@@ -657,11 +732,21 @@ describe('channel chats of a Bot', () => {
     expect(manager.accessWaitMs(null, 'session-of-the-owner')).toBe(10 * 60_000)
   })
 
-  it("keeps a group's reply for the owner, then sends what they wrote", async () => {
-    const { botId, chat } = await joinedGroup('commands')
+  /** Someone in the group who may only ask writes in it. */
+  async function askedByLi({ botId, group }: Awaited<ReturnType<typeof joinedGroup>>) {
+    await manager.bindChannel(botId, TG_KEY, { access: { other: 'ask' } })
+    await group('look at staging', { senderId: 'li', senderLabel: 'Li' })
+    const opening = sent.at(-1)!
+    expect(opening.channel).toMatchObject({ role: 'other', access: 'ask' })
+    return opening
+  }
+
+  it('keeps the reply to someone who may only ask for the owner, then sends what they wrote', async () => {
+    const ctx = await joinedGroup('commands')
+    const { botId, chat } = ctx
     expect(created.at(-1)?.level).toBe('full')
     const sessionId = chat.sessionId!
-    const opening = sent.find((item) => item.sessionId === sessionId)!
+    const opening = await askedByLi(ctx)
     delivered = []
     turns.set(sessionId, {
       origin: {
@@ -682,7 +767,7 @@ describe('channel chats of a Bot', () => {
       state: 'waiting',
       chatTitle: 'Dev group',
       sendAs: 'Dev bot',
-      ask: { senderLabel: 'Wang', text: 'look at staging' },
+      ask: { senderLabel: 'Li', text: 'look at staging' },
       tookMs: 240_000,
     })
 
@@ -739,7 +824,7 @@ describe('channel chats of a Bot', () => {
     const bodyOf = (index: number) =>
       delivered.at(index)?.payload as { body: string; files?: { name: string; handle: string }[] }
     const answers = (sessionId: string, text: string, reply: string) => {
-      const channel = sent.find((item) => item.sessionId === sessionId)!.channel!
+      const channel = sent.findLast((item) => item.sessionId === sessionId)!.channel!
       turns.set(sessionId, { origin: { kind: 'channel', channel, text, at: now }, reply })
     }
 
@@ -811,7 +896,9 @@ describe('channel chats of a Bot', () => {
     })
 
     it('holds the files with a group reply, and sends them only as the card listed them', async () => {
-      const { botId, chat } = await joinedGroup()
+      const ctx = await joinedGroup()
+      const { botId, chat } = ctx
+      await askedByLi(ctx)
       const sessionId = chat.sessionId!
       folder = path.join(tmpDir, 'bots', botId, 'workspace')
       await mkdir(folder, { recursive: true })
@@ -961,7 +1048,7 @@ describe('channel chats of a Bot', () => {
     expect(comment).toMatchObject({ accepted: false, botId })
     expect(await say('hi', { senderId: 'stranger', chatId: 'dm-9' })).toMatchObject({
       accepted: false,
-      reason: 'Sender is not a paired owner',
+      reason: 'The sender gets no answer',
     })
 
     expect(
@@ -970,7 +1057,6 @@ describe('channel chats of a Bot', () => {
       ['g-1', 'Dev only takes private chats.'],
       ['g-2', 'Dev only takes private chats.'],
       ['KettuAI/Kettu', 'Dev only takes private chats.'],
-      ['dm-9', expect.stringContaining('/pair')],
     ])
     // Nothing became a chat, a group asking to join, or work.
     expect(groupSent()).toBe(groupsBefore)
@@ -1097,7 +1183,7 @@ describe('channel chats of a Bot', () => {
     expect((await manager.workOf(bot.id))[0]?.source.repliedAt).toBeTypeOf('number')
   })
 
-  it('opens new work for a thread once its entry goes less far than the work it had', async () => {
+  it('goes on in the work of a thread at the level its entry has now', async () => {
     const bot = await manager.create({
       name: 'Dev',
       handle: 'dev',
@@ -1124,7 +1210,36 @@ describe('channel chats of a Bot', () => {
     expect(await levels()).toEqual(['full'])
     await manager.bindChannel(bot.id, GH_KEY, { maxLevel: 'read' })
     await comment(3)
-    expect(await levels()).toEqual(['full', 'read'])
+    expect(await levels()).toEqual(['read'])
+  })
+
+  it('goes on in the work of a key long after, when much newer work is loaded instead', async () => {
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+    await manager.bindChannel(bot.id, GH_KEY, { enabled: true, maxLevel: 'full' })
+    const comment = (n: number) =>
+      manager.channels.handlePluginInbound(GH, {
+        channel: 'github',
+        dedupId: `gh-${n}`,
+        chatId: 'KettuAI/Kettu',
+        threadId: `review-${n}`,
+        key: 'pr-12',
+        messageId: `comment-${n}`,
+        senderId: 'octo',
+        senderLabel: 'octo',
+        isDirect: false,
+        text: '@dev please review',
+      })
+    await comment(1)
+    const { sessionId } = (await manager.workOf(bot.id))[0]!
+    await turnEnds(sessionId!)
+    await vi.waitFor(async () =>
+      expect((await manager.workOf(bot.id))[0]?.status).toBe('delivered'),
+    )
+    await startAmongNewer(5)
+    sent = []
+    expect(await comment(2)).toMatchObject({ accepted: true })
+    expect(sent.map((item) => item.sessionId)).toEqual([sessionId])
   })
 
   it("keeps files a channel message brings in the Bot's space and says where they are", async () => {

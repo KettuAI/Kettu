@@ -7,7 +7,14 @@ import { inUsageWorker } from '../testing/usage-worker'
 import { SCHEMA_VERSION, UsageDb } from './db'
 import { eachLine, type ByteSource } from './lines'
 import { UsageManager } from './manager'
-import { normalizeModel, priceFor, PRICES, type LogReader, type UsageRow } from './model'
+import {
+  normalizeModel,
+  priceFor,
+  PRICES,
+  QUARTER_MS,
+  type LogReader,
+  type UsageRow,
+} from './model'
 import { claudeReader } from './readers/claude'
 import { recordRows, repriceTurnUsage } from './record'
 import { keepsNewer } from './rows'
@@ -2076,5 +2083,74 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
       model: 'claude-sonnet-5-5',
     })
     expect(rows[0]?.reasoning).toBe(200)
+  })
+})
+
+describe('UsageDb.buckets', () => {
+  it('pages whole quarter hours, each row once, by agent, source and folder', () => {
+    const db = UsageDb.open(tempFile(), () => {})
+    const usage = (key: string, quarter: number, extra: Partial<UsageRow> = {}): UsageRow => ({
+      key,
+      source: 'kettu',
+      agentId: 'claude-code',
+      sessionId: 's',
+      project: '/work/alpha',
+      model: 'claude-opus-4-6',
+      at: quarter * QUARTER_MS + 60_000,
+      input: 100,
+      output: 10,
+      reasoning: null,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cacheWrite1h: 0,
+      turn: 1,
+      ...extra,
+    })
+    try {
+      db.write([
+        usage('a', 10),
+        usage('b', 10, { input: 50 }),
+        usage('c', 10, { project: null }),
+        usage('d', 10, { agentId: 'codex', model: 'gpt-5.4' }),
+        usage('e', 11, { source: 'log' }),
+        usage('f', 13, { model: 'no-such-model' }),
+      ])
+      const range = { from: 0, to: 100 }
+      const all = db.buckets({ ...range, limit: 100 })
+      expect(all.next).toBeNull()
+      expect(all.rows.map((row) => [row.quarter, row.agentId, row.project, row.input])).toEqual([
+        [10, 'claude-code', '', 100],
+        [10, 'claude-code', '/work/alpha', 150],
+        [10, 'codex', '/work/alpha', 100],
+        [11, 'claude-code', '/work/alpha', 100],
+        [13, 'claude-code', '/work/alpha', 100],
+      ])
+      expect(all.rows[0]!.cost).toBeGreaterThan(0)
+      expect(all.rows.at(-1)!.cost).toBeNull()
+
+      // A page never ends inside a quarter hour, even when one alone is more than was asked for.
+      for (const limit of [1, 2, 3, 4]) {
+        const rows = []
+        let from: number | null = range.from
+        while (from !== null) {
+          const page = db.buckets({ ...range, from, limit })
+          const last = page.rows.at(-1)?.quarter
+          expect(page.next === null || page.next > last!).toBe(true)
+          rows.push(...page.rows)
+          from = page.next
+        }
+        expect(rows, `limit ${limit}`).toEqual(all.rows)
+      }
+
+      const quarters = (query: Partial<Parameters<UsageDb['buckets']>[0]>) =>
+        db.buckets({ ...range, limit: 100, ...query }).rows.map((row) => row.quarter)
+      expect(quarters({ from: 11, to: 13 })).toEqual([11])
+      expect(quarters({ agentId: 'codex' })).toEqual([10])
+      expect(quarters({ source: 'log' })).toEqual([11])
+      expect(quarters({ projects: [''] })).toEqual([10])
+      expect(quarters({ projects: [] })).toEqual([])
+    } finally {
+      db.close()
+    }
   })
 })

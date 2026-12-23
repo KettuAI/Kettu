@@ -12,6 +12,7 @@ import type {
   NativePluginsSnapshot,
   SignedReleaseManifest,
 } from '@shared/native-plugins'
+import type { PluginRecallList } from '@shared/plugin-recalls'
 import type { ProxySettings, SettingsFile } from '@shared/settings'
 import { createLogger } from '../main/log'
 import {
@@ -62,6 +63,8 @@ export interface DaemonNativePluginsOptions {
   log?: NativePluginLogger
   now?: () => number
   onChanged?: (snapshot: NativePluginsSnapshot) => void
+  /** The latest recalls of malicious plugins, or the last ones after a moment. */
+  recalls?: () => Promise<PluginRecallList | null>
   guardRestartDelayMs?: number
   guardQuitWaitMs?: number
 }
@@ -115,6 +118,7 @@ export class DaemonNativePlugins {
       log: options.log ?? createLogger('native-plugins'),
       now: options.now,
       onChanged: options.onChanged,
+      recalls: options.recalls,
       guardRestartDelayMs: options.guardRestartDelayMs,
       guardQuitWaitMs: options.guardQuitWaitMs,
     })
@@ -191,6 +195,11 @@ export class DaemonNativePlugins {
   /** 彻底卸载无头原生插件并清理受管目录。 */
   uninstall(id: NativePluginId): Promise<NativePluginRecord> {
     return this.runtime.uninstall(id)
+  }
+
+  /** Stops every component the recalls name, and turns on again those they no longer name. */
+  applyRecalls(list: PluginRecallList): Promise<void> {
+    return this.runtime.applyRecalls(list)
   }
 
   /** 启用或停用已安装的无头原生插件。 */

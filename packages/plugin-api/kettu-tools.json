@@ -1,0 +1,662 @@
+{
+  "apiVersion": 1,
+  "tools": {
+    "add_mcp_server": {
+      "group": "mcp",
+      "closed": "what it adds would stay after the plugin is gone",
+      "instead": "extensions.addMcpServer"
+    },
+    "answer_work_request": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "archive_completed_subsessions": {
+      "group": "sessions",
+      "permission": "sessions.control"
+    },
+    "archive_session": {
+      "group": "sessions",
+      "permission": "sessions.control"
+    },
+    "attach_reply_files": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "browser_ask_user": {
+      "group": "browser",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "browser_click": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_console_messages": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_evaluate": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_navigate": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_navigate_back": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_network_requests": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_press_key": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_reload": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_resize": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_scroll": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_select_option": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_select_target": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_snapshot": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_tabs": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_take_screenshot": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_targets": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_type": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_upload_file": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "browser_wait_for": {
+      "group": "browser",
+      "permission": "browser.control"
+    },
+    "change_settings": {
+      "group": "settings",
+      "permission": "settings.write"
+    },
+    "check_mcp_server": {
+      "group": "mcp",
+      "permission": "extensions.register"
+    },
+    "check_plugin": {
+      "group": "marketplace",
+      "closed": "a plugin does not change what plugins may do"
+    },
+    "computer_click": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_drag": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_get_window_state": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_hotkey": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_invoke_menu": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_list_apps": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_list_windows": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_press_key": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_screen_act": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_screen_snapshot": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_scroll": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "computer_type_text": {
+      "group": "computer",
+      "permission": "computer.control"
+    },
+    "create_artifact": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "create_artifact_from_type": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "create_bot": {
+      "group": "bots",
+      "permission": "bots.manage"
+    },
+    "create_plugin": {
+      "group": "marketplace",
+      "closed": "a plugin does not change what plugins may do"
+    },
+    "create_routine": {
+      "group": "routines",
+      "permission": "automation"
+    },
+    "create_workflow": {
+      "group": "workflows",
+      "permission": "automation"
+    },
+    "delete_artifact": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "delete_bot": {
+      "group": "bots",
+      "permission": "bots.manage"
+    },
+    "delete_routine": {
+      "group": "routines",
+      "permission": "automation"
+    },
+    "device_close": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_fill": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_install_app": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_launch_app": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_list": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_logs": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_open": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_open_url": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_press_button": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_rotate": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_screenshot": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_scroll": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_set_appearance": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_set_location": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_set_permission": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_snapshot": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_swipe": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_tap": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_terminate_app": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "device_type": {
+      "group": "devices",
+      "permission": "devices.control"
+    },
+    "escalate_work_request": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "find_settings": {
+      "group": "settings",
+      "permission": "settings.write"
+    },
+    "forget_memory": {
+      "group": "memory",
+      "permission": "memory"
+    },
+    "get_bot": {
+      "group": "bots",
+      "permission": "bots.manage"
+    },
+    "get_session": {
+      "group": "sessions",
+      "permission": "sessions.content"
+    },
+    "get_task": {
+      "group": "workflows",
+      "permission": "automation"
+    },
+    "get_workflow": {
+      "group": "workflows",
+      "permission": "automation"
+    },
+    "handoff_to_bot": {
+      "group": "bots",
+      "permission": "bots.manage"
+    },
+    "install_extension": {
+      "group": "marketplace",
+      "permission": "extensions.register"
+    },
+    "list_agents": {
+      "group": "sessions",
+      "permission": "sessions.start"
+    },
+    "list_artifact_types": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "list_artifact_versions": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "list_artifacts": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "list_bot_channel_targets": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "list_bots": {
+      "group": "bots",
+      "permission": "bots.manage"
+    },
+    "list_extensions": {
+      "group": "marketplace",
+      "permission": "extensions.register"
+    },
+    "list_mcp_servers": {
+      "group": "mcp",
+      "permission": "extensions.register"
+    },
+    "list_memories": {
+      "group": "memory",
+      "permission": "memory"
+    },
+    "list_routines": {
+      "group": "routines",
+      "permission": "automation"
+    },
+    "list_sessions": {
+      "group": "sessions",
+      "permission": "sessions.summary"
+    },
+    "list_skills": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "list_targets": {
+      "group": "sessions",
+      "permission": "sessions.start"
+    },
+    "list_tasks": {
+      "group": "workflows",
+      "permission": "automation"
+    },
+    "list_workflows": {
+      "group": "workflows",
+      "permission": "automation"
+    },
+    "mark_session_read": {
+      "group": "sessions",
+      "permission": "sessions.control"
+    },
+    "marketplace_check": {
+      "group": "marketplace",
+      "closed": "it publishes or reports something under the user’s own name"
+    },
+    "marketplace_convert": {
+      "group": "marketplace",
+      "closed": "it publishes or reports something under the user’s own name"
+    },
+    "marketplace_delete": {
+      "group": "marketplace",
+      "closed": "it publishes or reports something under the user’s own name"
+    },
+    "marketplace_mine": {
+      "group": "marketplace",
+      "closed": "it publishes or reports something under the user’s own name"
+    },
+    "marketplace_publish": {
+      "group": "marketplace",
+      "closed": "it publishes or reports something under the user’s own name"
+    },
+    "marketplace_unlist": {
+      "group": "marketplace",
+      "closed": "it publishes or reports something under the user’s own name"
+    },
+    "open_bot_chat": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "open_settings": {
+      "group": "settings",
+      "permission": "settings.write",
+      "session": true
+    },
+    "pick_step_agents": {
+      "group": "workflows",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "post_inbox": {
+      "group": "sessions",
+      "permission": "tools",
+      "session": true
+    },
+    "read_artifact": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "read_artifact_data": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "read_artifact_type": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "read_bot_work": {
+      "group": "bots",
+      "permission": "bots.manage"
+    },
+    "read_comments": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "read_kettu_guide": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "read_mcp_server": {
+      "group": "mcp",
+      "permission": "extensions.register"
+    },
+    "read_memory": {
+      "group": "memory",
+      "permission": "memory"
+    },
+    "read_session_history": {
+      "group": "sessions",
+      "permission": "sessions.content"
+    },
+    "read_skill": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "register_project": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "reload_plugin": {
+      "group": "marketplace",
+      "closed": "a plugin does not change what plugins may do"
+    },
+    "remember": {
+      "group": "memory",
+      "permission": "memory"
+    },
+    "rename_session": {
+      "group": "sessions",
+      "permission": "sessions.control"
+    },
+    "render_ui": {
+      "group": "genui",
+      "permission": "tools",
+      "session": true
+    },
+    "reply_comment": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "report_delivery": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "report_problem": {
+      "group": "reports",
+      "closed": "it publishes or reports something under the user’s own name"
+    },
+    "report_step": {
+      "group": "workflows",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "request_bot_target_access": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "request_decision": {
+      "group": "sessions",
+      "permission": "tools",
+      "session": true
+    },
+    "request_file_access": {
+      "group": "sessions",
+      "closed": "it is the user’s own answer to whether something may happen"
+    },
+    "resolve_comment": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "restore_artifact_version": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "revoke_workflow_suggestion": {
+      "group": "workflows",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "run_routine": {
+      "group": "routines",
+      "permission": "automation"
+    },
+    "search_marketplace": {
+      "group": "marketplace",
+      "permission": "extensions.register"
+    },
+    "send_bot_channel_message": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "send_message": {
+      "group": "sessions",
+      "permission": "sessions.control"
+    },
+    "set_plan": {
+      "group": "plan",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "set_session_visibility": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "ssh_exec": {
+      "group": "ssh",
+      "permission": "ssh"
+    },
+    "ssh_forward_port": {
+      "group": "ssh",
+      "permission": "ssh"
+    },
+    "ssh_list_ports": {
+      "group": "ssh",
+      "permission": "ssh"
+    },
+    "ssh_list_servers": {
+      "group": "ssh",
+      "permission": "ssh"
+    },
+    "ssh_read_file": {
+      "group": "ssh",
+      "permission": "ssh"
+    },
+    "ssh_request_access": {
+      "group": "ssh",
+      "closed": "it is the user’s own answer to whether something may happen"
+    },
+    "ssh_stop_forward": {
+      "group": "ssh",
+      "permission": "ssh"
+    },
+    "start_session": {
+      "group": "sessions",
+      "permission": "sessions.start"
+    },
+    "stop_session": {
+      "group": "sessions",
+      "permission": "sessions.control"
+    },
+    "suggest_next_message": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "suggest_workflow": {
+      "group": "workflows",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "switch_extension": {
+      "group": "marketplace",
+      "permission": "extensions.register"
+    },
+    "switch_mcp_servers": {
+      "group": "mcp",
+      "permission": "extensions.register"
+    },
+    "switch_session_agent": {
+      "group": "sessions",
+      "permission": "sessions.control"
+    },
+    "terminal_input": {
+      "group": "terminal",
+      "permission": "terminal"
+    },
+    "terminal_list": {
+      "group": "terminal",
+      "permission": "terminal"
+    },
+    "terminal_read": {
+      "group": "terminal",
+      "permission": "terminal"
+    },
+    "terminal_rename": {
+      "group": "terminal",
+      "permission": "terminal"
+    },
+    "terminal_run": {
+      "group": "terminal",
+      "permission": "terminal"
+    },
+    "terminal_stop": {
+      "group": "terminal",
+      "permission": "terminal"
+    },
+    "terminal_wait": {
+      "group": "terminal",
+      "permission": "terminal"
+    },
+    "unarchive_session": {
+      "group": "sessions",
+      "permission": "sessions.control"
+    },
+    "unregister_project": {
+      "group": "bots",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "update_artifact": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    },
+    "update_bot": {
+      "group": "bots",
+      "permission": "bots.manage"
+    },
+    "update_memory": {
+      "group": "memory",
+      "permission": "memory"
+    },
+    "update_routine": {
+      "group": "routines",
+      "permission": "automation"
+    },
+    "write_artifact_data": {
+      "group": "artifacts",
+      "permission": "artifacts"
+    }
+  }
+}

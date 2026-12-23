@@ -1,0 +1,176 @@
+:scope {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 8px;
+  color: var(--text-tertiary);
+  font-size: calc(11.5px * var(--ui-scale));
+  text-align: left;
+  cursor: default;
+}
+:scope:hover {
+  background: var(--hover);
+}
+:scope[data-selected] {
+  background: var(--bg-selected);
+}
+.mark {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}
+.mark[data-size='large'] {
+  width: 28px;
+  height: 28px;
+}
+.check {
+  position: absolute;
+  inset: 2px;
+  display: none;
+  place-items: center;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-surface);
+}
+.check[aria-checked='true'] {
+  border-color: var(--control-on);
+  background: var(--control-on);
+  color: var(--on-fill);
+}
+:scope:hover .check,
+.check[aria-checked='true'] {
+  display: grid;
+}
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.line,
+.facts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.title {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: 450;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.title[data-code='true'] {
+  font-family: var(--font-mono);
+}
+.badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--hover);
+  font-size: calc(11px * var(--ui-scale));
+}
+.facts {
+  overflow: hidden;
+  white-space: nowrap;
+}
+.facts > * {
+  flex: none;
+}
+.facts > * + * {
+  position: relative;
+  padding-left: 8px;
+}
+.facts > * + *::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 2px;
+  height: 2px;
+  border-radius: 99px;
+  background: currentColor;
+  content: '';
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+}
+.dot {
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 99px;
+  background: var(--text-disabled);
+}
+[data-tone='ok'] .dot {
+  background: var(--thread-done);
+}
+[data-tone='running'] .dot {
+  background: var(--info);
+}
+[data-tone='new'] .dot {
+  background: var(--control-on);
+}
+[data-tone='waiting'] .dot {
+  background: var(--attention-dot);
+}
+[data-tone='danger'] {
+  color: var(--danger);
+}
+[data-tone='danger'] .dot {
+  background: var(--danger);
+}
+.time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.time[data-place='queue'] {
+  align-self: flex-start;
+}
+.buttons {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+.buttons button {
+  height: calc(24px * var(--ui-scale));
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+}
+.buttons button:hover {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+.buttons button[data-main='true'] {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.buttons button[data-danger='true'] {
+  color: var(--danger);
+}
+.buttons button[aria-disabled='true'] {
+  opacity: 0.5;
+}
+/* Narrow, the name keeps its room: the buttons show while the row is pointed at. */
+@container (max-width: 300px) {
+  .time,
+  .buttons {
+    display: none;
+  }
+  :scope:is(:hover, :focus-within) .buttons {
+    display: flex;
+  }
+}

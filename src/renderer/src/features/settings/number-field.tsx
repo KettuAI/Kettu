@@ -12,6 +12,7 @@ import {
 } from '@shared/number-field'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { cn } from '@renderer/lib/utils'
 
@@ -210,10 +211,9 @@ export function NumberField({
         className,
       )}
     >
-      <input
+      <SheetInput
         ref={inputRef}
         type="text"
-        data-kettu-slot="input"
         role="combobox"
         aria-label={label}
         aria-autocomplete="list"
@@ -224,7 +224,7 @@ export function NumberField({
         }
         aria-invalid={invalid || undefined}
         title={invalid ? rangeLabel : undefined}
-        className="ui-sg-input k-input"
+        className="k-input"
         value={shownText}
         placeholder={spec.allowEmpty ? noLimitLabel : undefined}
         inputMode="numeric"

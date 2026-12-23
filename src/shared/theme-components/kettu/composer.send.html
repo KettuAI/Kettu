@@ -1,0 +1,12 @@
+<span class="face" data-state="{state}" data-enabled="{enabled}">
+  <span class="dots" k-if="state == 'sending' || state == 'stopping' || state == 'continuing'"
+    ><i></i><i></i><i></i
+  ></span>
+  <svg viewBox="0 0 16 16" k-if="state == 'stop'">
+    <rect x="4" y="4" width="8" height="8" rx="1.6" />
+  </svg>
+  <svg viewBox="0 0 16 16" k-if="state == 'continue'">
+    <path d="M5.5 4.2v7.6l7-4.4z" />
+  </svg>
+  <k-icon name="ArrowUp02" size="16" width="1.8" k-if="state == 'send' || state == 'queue'" />
+</span>

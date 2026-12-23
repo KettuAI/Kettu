@@ -191,6 +191,10 @@ export interface AgentDefinition {
   id: HarnessId
   name: string
   registryId: string
+  /** The plugin that added it, for one that is not Kettu's own. */
+  plugin?: NonNullable<AgentStatus['plugin']>
+  /** Variables its process gets and no command line shows, since they may hold secrets. */
+  launchEnv?: Readonly<Record<string, string>>
   /** The protocol it speaks; ACP when not given. */
   protocol?: AgentProtocol
   /**

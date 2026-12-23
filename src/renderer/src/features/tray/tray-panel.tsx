@@ -164,7 +164,11 @@ function TrayPanel({ api, controller }: { api: TrayPanelApi; controller: TrayCon
     controller.saveWidgets(cloneTrayWidgets(DEFAULT_TRAY_WIDGETS))
   }, [controller])
 
-  const availCount = Math.max(0, TRAY_WIDGET_CATALOG.length - items.length)
+  const tiles = useTrayStore((s) => s.tiles)
+  const availCount = [
+    ...TRAY_WIDGET_CATALOG.map(({ kind }) => kind),
+    ...tiles.map(({ key }) => key),
+  ].filter((kind) => !items.some((item) => item.kind === kind)).length
 
   return (
     <TipContext.Provider value={{ show: showTip, hide: hideTip }}>

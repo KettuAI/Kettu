@@ -1,0 +1,30 @@
+.track {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--switch-off);
+  transition: background-color var(--duration-base) ease;
+}
+.track[data-on='true'] {
+  background: var(--shell-switch-on);
+}
+.track[data-off='true'] {
+  opacity: 0.45;
+}
+.thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  height: calc(100% - 4px);
+  aspect-ratio: 1;
+  border-radius: var(--switch-thumb-radius);
+  background: var(--switch-thumb);
+  box-shadow: var(--switch-thumb-shadow);
+  transition:
+    left var(--duration-slow) ease,
+    translate var(--duration-slow) ease;
+}
+.track[data-on='true'] .thumb {
+  left: calc(100% - 2px);
+  translate: -100% 0;
+}

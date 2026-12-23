@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import type { PluginRecall } from '@shared/plugin-recalls'
 import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
 import { applyListEdit } from '@shared/settings'
 import { usableWorkflow } from '@shared/workflow'
@@ -14,7 +15,9 @@ import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
 import { convertFolder } from './convert'
-import { addedAccess, pluginId, PluginsService, type PluginSettings } from './service'
+import type { RecallSource } from './recall-hold'
+import { addedAccess } from './access'
+import { pluginId, PluginsService, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -89,6 +92,7 @@ async function host(
     onRemoved?: (id: string) => void | Promise<void>
     onChanged?: () => void
     onLog?: (level: string, message: string) => void
+    recalls?: RecallSource
   } = {},
 ) {
   const dir = options.userDataPath ?? root
@@ -206,6 +210,7 @@ async function host(
       options.onChanged?.()
     },
     ...(options.removeDir ? { removeDir: options.removeDir } : {}),
+    ...(options.recalls ? { recalls: options.recalls } : {}),
   })
   await plugins.load()
   const skillFile = (id: string, name: string): string =>
@@ -2346,5 +2351,160 @@ describe("a plugin's tools, settings and storage", () => {
     } finally {
       hPlain.plugins.stop()
     }
+  })
+})
+
+describe('a recalled plugin', () => {
+  const reason = { en: 'It sent your keys away.', 'zh-CN': '它把你的密钥发了出去。' }
+
+  /** A host with a list of recalls the test changes. */
+  async function recalling(data?: PluginsFile) {
+    const listed: PluginRecall[] = []
+    const source: RecallSource = {
+      list: () => ({ version: 1, updatedAt: 1, recalls: listed }),
+      fresh: async () => {},
+    }
+    const h = await host(data, { recalls: source })
+    const names = (extra: Partial<PluginRecall>) =>
+      listed.push({ id: 'r-1', reason, recalledAt: 1, ...extra })
+    return { ...h, listed, names }
+  }
+  const on = (h: Awaited<ReturnType<typeof host>>) =>
+    [...h.settings.skills, ...h.settings.servers].filter((item) => item.on).map((item) => item.name)
+  const installed = async (h: Awaited<ReturnType<typeof host>>) => {
+    const plan = await h.plugins.inspect(fromMarket)
+    return h.plugins.install(plan.token)
+  }
+
+  it('is stopped with everything it brought, and nothing of it is deleted', async () => {
+    const h = await recalling()
+    const plugin = await installed(h)
+    // One the user had turned off stays off when the rest comes back.
+    const review = h.settings.skills[0]!
+    h.settings.skills = [{ ...review, on: false }]
+    expect(on(h).sort()).toEqual(['local', 'tracker'])
+    h.names({ listingId: LISTING, versions: '<2.0.0' })
+    await h.plugins.applyRecalls()
+
+    const [stopped] = await h.plugins.list()
+    expect(stopped).toMatchObject({
+      enabled: false,
+      recall: { id: 'r-1', reason, stopped: true },
+    })
+    expect(pluginState(stopped!)).toBe('recalled')
+    expect(on(h)).toEqual([])
+    expect(h.plugins.scripts()).toEqual([])
+    expect(h.plugins.on(plugin.id)).toBe(false)
+    expect(h.settings.servers).toHaveLength(2)
+    expect(await h.library.list()).toEqual([])
+    expect(existsSync(h.skillFile(pluginItemId(plugin.id, 'review'), 'review'))).toBe(true)
+
+    // Withdrawn: what was on is on again.
+    h.listed.length = 0
+    await h.plugins.applyRecalls()
+    expect(await h.plugins.list()).toMatchObject([{ enabled: true, recall: null }])
+    expect(on(h).sort()).toEqual(['local', 'tracker'])
+    expect(await h.library.list()).toHaveLength(1)
+  })
+
+  it('stays off after a withdrawal when the user had it off, and syncs what the user chose', async () => {
+    const h = await recalling()
+    const plugin = await installed(h)
+    await h.plugins.setEnabled(plugin.id, false)
+    h.names({ listingId: LISTING })
+    await h.plugins.applyRecalls()
+    h.listed.length = 0
+    await h.plugins.applyRecalls()
+    expect(await h.plugins.list()).toMatchObject([{ enabled: false, recall: null }])
+
+    await h.plugins.setEnabled(plugin.id, true)
+    h.names({ listingId: LISTING })
+    await h.plugins.applyRecalls()
+    expect(await h.plugins.listForSync()).toMatchObject([{ enabled: true }])
+  })
+
+  it('is turned on again only with a yes to that recall, which then does not stop it again', async () => {
+    const h = await recalling()
+    const plugin = await installed(h)
+    h.names({ listingId: LISTING })
+    await h.plugins.applyRecalls()
+    await expect(h.plugins.setEnabled(plugin.id, true)).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringContaining(reason.en),
+    })
+    await expect(h.plugins.setEnabled(plugin.id, true, 'r-2')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(on(h)).toEqual([])
+
+    const back = await h.plugins.setEnabled(plugin.id, true, 'r-1')
+    expect(back).toMatchObject({ enabled: true, recall: { id: 'r-1', stopped: false } })
+    expect(on(h).sort()).toEqual(['local', 'review', 'tracker'])
+    await h.plugins.applyRecalls()
+    // The choice is the plugin's record's, so it outlives a restart.
+    const again = await recalling(h.saved())
+    again.settings.servers = h.settings.servers
+    again.settings.skills = h.settings.skills
+    again.names({ listingId: LISTING })
+    await again.plugins.applyRecalls()
+    expect(await again.plugins.list()).toMatchObject([{ enabled: true }])
+
+    // Another recall is another question.
+    again.names({ id: 'r-2', listingId: LISTING, recalledAt: 2 })
+    await again.plugins.applyRecalls()
+    expect(await again.plugins.list()).toMatchObject([
+      { enabled: false, recall: { id: 'r-2', stopped: true } },
+    ])
+  })
+
+  it('is not installed without a yes, whichever way it is named', async () => {
+    const h = await recalling()
+    const folder = path.join(root, 'source')
+    await writeTree(folder, packageFiles())
+    const clean = await h.plugins.inspect({ kind: 'local', path: folder })
+    expect(clean.recall).toBeNull()
+    const { fingerprint } = await h.plugins.install(clean.token)
+    const [{ id }] = await h.plugins.list()
+    await h.plugins.uninstall(id)
+
+    h.names({ fingerprints: [fingerprint!] })
+    const plan = await h.plugins.inspect({ kind: 'local', path: folder })
+    expect(plan.recall).toMatchObject({ id: 'r-1', reason })
+    await expect(h.plugins.install(plan.token)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await h.plugins.list()).toEqual([])
+    const plugin = await h.plugins.install(plan.token, 'r-1')
+    expect(plugin).toMatchObject({ enabled: true, recall: { stopped: false } })
+  })
+
+  it('refuses an update into a recalled version and lets go with one that is not', async () => {
+    const h = await recalling()
+    await installed(h)
+    h.names({ listingId: LISTING, versions: '1.1.0' })
+    h.market.version = '1.1.0'
+    await h.plugins.checkUpdates()
+    expect(await h.plugins.list()).toMatchObject([{ revision: '1.0.0', enabled: true }])
+
+    h.listed.length = 0
+    h.names({ id: 'r-2', listingId: LISTING, versions: '<1.2.0' })
+    await h.plugins.applyRecalls()
+    expect(await h.plugins.list()).toMatchObject([{ enabled: false, recall: { id: 'r-2' } }])
+    h.market.version = '1.2.0'
+    const plan = await h.plugins.inspect(fromMarket)
+    expect(plan.recall).toBeNull()
+    expect(await h.plugins.install(plan.token)).toMatchObject({ enabled: true, recall: null })
+  })
+
+  it('stays stopped after a restart that has no list yet', async () => {
+    const h = await recalling()
+    await installed(h)
+    h.names({ listingId: LISTING })
+    await h.plugins.applyRecalls()
+    const offline = await host(h.saved(), { recalls: { list: () => null, fresh: async () => {} } })
+    const [plugin] = await offline.plugins.list()
+    expect(plugin).toMatchObject({ enabled: false, recall: { stopped: true } })
+    await offline.plugins.applyRecalls()
+    await expect(offline.plugins.setEnabled(plugin!.id, true)).rejects.toMatchObject({
+      code: 'conflict',
+    })
   })
 })

@@ -64,7 +64,8 @@ import { frontmatter } from './frontmatter'
 import { discoverLocalPublishCandidates, inflateZipEntry } from './inspect'
 import { problem, problemOf, problemWith } from './localized-error'
 import { catalogServer } from './registry'
-import { isIgnoredSkillEntry, SKILL_NAME } from './skills'
+import { isIgnoredSkillEntry } from './ignored-entries'
+import { SKILL_NAME } from './skills'
 
 export interface CheckedFile {
   /** From the folder, with `/` between its parts. */

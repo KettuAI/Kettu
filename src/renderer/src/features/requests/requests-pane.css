@@ -310,25 +310,6 @@
   text-align: right;
   white-space: nowrap;
 }
-.kr-spin {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  border: 1.6px solid var(--border-strong);
-  border-top-color: var(--text-secondary);
-  border-radius: 50%;
-  animation: kr-spin var(--duration-spin) linear infinite;
-}
-@keyframes kr-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .kr-spin {
-    animation: none;
-  }
-}
 
 /* An opened request: a white card under its row. */
 .kr-detail {

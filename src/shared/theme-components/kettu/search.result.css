@@ -1,0 +1,80 @@
+:scope {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: calc(36px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text-primary);
+  text-align: left;
+}
+:scope[data-selected] {
+  background: var(--bg-selected);
+}
+:scope[data-disabled] {
+  opacity: 0.55;
+}
+.icon {
+  flex: none;
+}
+.text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+/* As blocks, so the spaces around a mark stay. */
+.name,
+.about,
+.snippet {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name {
+  flex: none;
+  max-width: 70%;
+}
+.about,
+.snippet,
+.when {
+  color: var(--text-tertiary);
+}
+.snippet {
+  padding-bottom: 8px;
+  font-size: var(--text-small);
+}
+.text:has(.snippet) .line {
+  padding-top: 8px;
+}
+.when {
+  flex: none;
+  font-size: calc(12px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+}
+.keys {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+kbd {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: calc(20px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 0.5px var(--border-default);
+  color: var(--text-tertiary);
+  font: inherit;
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 500;
+}

@@ -55,11 +55,11 @@ function setFoldLevel(tray: HTMLElement, from: number, to: number): void {
 function stepHasEffect(tray: HTMLElement, step: number): boolean {
   switch (step) {
     case 1:
-      return tray.querySelector('.kettu-tray-hit') !== null
+      return tray.querySelector('.kettu-tray-hit, .k-slot-line__text') !== null
     case 2:
       return tray.querySelector('.kettu-tray-speed__unit') !== null
     case 3:
-      return tray.querySelector('.kettu-tray-link--host[data-remote]') !== null
+      return tray.querySelector('.kettu-tray-link--host[data-remote], .k-slot-line') !== null
     case 4:
       return tray.querySelector('.kettu-branch__dim') !== null
     case 5:

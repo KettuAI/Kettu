@@ -1,0 +1,109 @@
+:scope {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(180px * var(--ui-scale), var(--stab-cap, 180px));
+  height: var(--tab-height);
+  padding: 0 9px;
+  border-radius: var(--tab-radius);
+  background: var(--tab-bg);
+  color: var(--tab-fg);
+  font-size: var(--ui-size);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-sm),
+    color var(--duration-sm);
+}
+:scope:hover {
+  background: var(--tab-hover-bg);
+  color: var(--tab-hover-fg);
+}
+:scope[data-selected],
+:scope[data-dragging] {
+  background: var(--tab-active-bg);
+  box-shadow: var(--tab-active-shadow);
+  color: var(--tab-active-fg);
+  font-weight: 500;
+}
+:scope[data-selected] {
+  max-width: calc(180px * var(--ui-scale));
+}
+:scope:focus-visible {
+  outline: var(--border-width-focus) solid var(--ring);
+  outline-offset: -2px;
+}
+:scope[data-dim] :is(.icon, .name) {
+  opacity: 0.5;
+}
+.icon {
+  flex: none;
+  color: var(--pane-tab-icon);
+}
+:scope:is(:hover, [data-selected]) .icon {
+  color: var(--pane-tab-icon-active);
+}
+.name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+:scope[data-preview] .name {
+  font-style: italic;
+}
+small,
+.code {
+  color: var(--faint);
+  font-size: inherit;
+}
+.code[data-failed='true'] {
+  color: var(--danger);
+}
+.needs {
+  color: var(--attention);
+}
+.mark {
+  --tone: var(--faint);
+  flex: none;
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  border-radius: var(--status-dot-radius);
+  background: var(--tone);
+}
+.mark[data-tone='fox'] {
+  --tone: var(--status-dot-active);
+}
+.mark[data-tone='live'] {
+  --tone: var(--status-dot-live);
+}
+.mark[data-tone='info'] {
+  --tone: var(--info);
+}
+.mark[data-tone='warning'] {
+  --tone: var(--status-dot-warning);
+}
+.mark[data-tone='danger'] {
+  --tone: var(--status-dot-error);
+}
+.close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: -5px;
+  border-radius: 5px;
+  color: var(--faint);
+  opacity: 0;
+}
+:scope[data-selected] .close {
+  opacity: 0.54;
+}
+:scope:is(:hover, :focus-within) .close {
+  opacity: 1;
+}
+.close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}

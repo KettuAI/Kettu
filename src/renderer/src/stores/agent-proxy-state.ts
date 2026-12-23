@@ -8,7 +8,7 @@ import {
   type CustomProxyUrlIssue,
   type ProxySettings,
 } from '@shared/settings'
-import { redactProxyCredentials } from '@shared/settings-catalog'
+import { redactProxyCredentials } from '@shared/proxy-text'
 
 export interface AgentProxyDraft {
   /** Current custom proxy URL input (retained across mode switches so accidental toggles keep text). */

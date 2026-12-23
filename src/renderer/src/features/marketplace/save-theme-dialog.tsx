@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import type { ThemePackageExportMetadata, ThemePackageExportResult } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID, themeField, themeSlug, type Theme } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { Textarea } from '@renderer/components/ui/textarea'
@@ -331,32 +332,21 @@ function SaveThemeForm({
               label={t('marketplace:themes.tweaks.saveDialog.formatLabel')}
               hint={t('marketplace:themes.tweaks.saveDialog.formatHint')}
             >
-              <div
-                className="mx-tweak-seg"
-                role="radiogroup"
+              <SegmentedControl
+                variant="tray"
+                size="sm"
+                className="ui-segc--row"
                 aria-label={t('marketplace:themes.tweaks.saveDialog.formatLabel')}
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={format === 'folder'}
-                  className="mx-tweak-seg__btn"
-                  data-active={format === 'folder' || undefined}
-                  onClick={() => setFormat('folder')}
-                >
-                  {t('marketplace:themes.tweaks.saveDialog.formatFolder')}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={format === 'zip'}
-                  className="mx-tweak-seg__btn"
-                  data-active={format === 'zip' || undefined}
-                  onClick={() => setFormat('zip')}
-                >
-                  {t('marketplace:themes.tweaks.saveDialog.formatZip')}
-                </button>
-              </div>
+                value={format}
+                onChange={setFormat}
+                options={[
+                  {
+                    value: 'folder',
+                    label: t('marketplace:themes.tweaks.saveDialog.formatFolder'),
+                  },
+                  { value: 'zip', label: t('marketplace:themes.tweaks.saveDialog.formatZip') },
+                ]}
+              />
             </SettingsField>
           )}
 
