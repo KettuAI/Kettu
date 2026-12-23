@@ -201,6 +201,7 @@ import {
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
 import type { BotReplyFile } from '@shared/bot-reply-files'
+import { describedBy, roleSummary } from '@shared/bot-role-summary'
 import type { BotWebhookCause } from '@shared/bot-webhook-answers'
 import { holdsReadThere, readHoldOf } from '@shared/bot-read-agents'
 import {
@@ -4597,7 +4598,6 @@ export class BotManager {
     await this.load()
     const { name, handle, grants } = this.validDraft(draft)
 
-    const description = cutText((draft.description ?? '').trim(), BOT_DESCRIPTION_CHARS)
     const avatar = normalizeBotAvatar(draft.avatar) ?? {
       kind: 'preset' as const,
       preset: 'fox' as const,
@@ -4606,6 +4606,8 @@ export class BotManager {
     const limits = normalizeBotLimits(draft.limits)
     const channels = draft.channels ? normalizeBotChannels(draft.channels) : undefined
     const roleMarkdown = (draft.roleMarkdown ?? '').slice(0, BOT_ROLE_CHARS)
+    const description =
+      cutText((draft.description ?? '').trim(), BOT_DESCRIPTION_CHARS) || roleSummary(roleMarkdown)
     const now = this.now()
     const createdBy = normalizeBotCreatedBy(draft.createdBy, now) ?? {
       kind: 'user' as const,
@@ -4742,12 +4744,9 @@ export class BotManager {
       const current = this.bots.get(botId)
       if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
       const { grants: nextGrants } = this.validChanges(current, changes)
-      const next: Bot = { ...current }
+      const next: Bot = { ...describedBy(current, changes) }
       if (changes.name !== undefined) next.name = changes.name.trim()
       if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
-      if (changes.description !== undefined) {
-        next.description = cutText(changes.description.trim(), BOT_DESCRIPTION_CHARS)
-      }
       if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
       // The agent, model, effort and level are what new chats start on; open chats keep their own.
       if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
