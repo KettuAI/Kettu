@@ -17,6 +17,8 @@ import type {
   ToolSwitchAgentParams,
   ToolSwitchAgentResult,
 } from '../session-tools/types'
+import type { RoutineHold } from '@shared/routines'
+import { askedByHeld, heldRank } from '../plugin-runtime/asked'
 import type { SessionRecord } from '../storage'
 import {
   defaultMode,
@@ -34,6 +36,8 @@ import { modeOptionId } from './config-values'
 /** What it needs of the session manager. */
 export interface PluginSteeringHost {
   readonly deps: SessionManagerDeps
+  /** What holds back the plugin with this starter id in the call it makes now; null for nothing. */
+  hold(starterId: string): RoutineHold | null
   readonly live: ReadonlyMap<string, Live>
   readonly records: ReadonlyMap<string, SessionRecord>
   summary(sessionId: string): SessionSummary
@@ -102,13 +106,21 @@ const textOf = (content: readonly UserContent[]): string =>
 
 /** What a caller is told whose plugin asked for a mode past `ceiling`. */
 export function widerThanAllowed(ceiling: ModeRank, mode: string): string {
-  return (
-    `The user lets this plugin set modes up to "${workflowPermissionForRank(ceiling)}", and ` +
-    `${mode} is wider. ${CHANGED_ON_PAGE}`
-  )
+  const widest = workflowPermissionForRank(ceiling)
+  return askedByHeld()
+    ? `The session this plugin works for lets it go up to "${widest}", and ${mode} is wider.`
+    : `The user lets this plugin set modes up to "${widest}", and ${mode} is wider. ${CHANGED_ON_PAGE}`
 }
 
-export const CHANGED_ON_PAGE = "They can change it on the plugin's page."
+const CHANGED_ON_PAGE = "They can change it on the plugin's page."
+
+/** How far the plugin may go in the call it makes now, and who can change that. */
+export function upTo(ceiling: ModeRank): string {
+  const widest = workflowPermissionForRank(ceiling)
+  return askedByHeld()
+    ? `The session this plugin works for lets it go up to "${widest}".`
+    : `The user lets this plugin go up to "${widest}". ${CHANGED_ON_PAGE}`
+}
 
 export class PluginSteering {
   constructor(private readonly host: PluginSteeringHost) {}
@@ -400,6 +412,18 @@ export class PluginSteering {
   }
 
   private startedMode(pluginId: string, agentId: AgentId, wanted: string | null): StartedModeAsk {
+    const own = this.ownStartedMode(pluginId, agentId, wanted)
+    const hold = this.host.hold(pluginStarter(pluginId))
+    if (!hold || hold.level === 'full') return own
+    // An agent without modes to rank is held to asking, as where the user set the plugin to ask.
+    return { starter: heldRank(own.starter ?? STARTED_MAX, hold), wanted }
+  }
+
+  private ownStartedMode(
+    pluginId: string,
+    agentId: AgentId,
+    wanted: string | null,
+  ): StartedModeAsk {
     const widest = this.widest(pluginId)
     if (widest !== 'default-to-auto') return { starter: widestModeRank(widest), wanted }
     const harness = harnessOf(agentId)
@@ -413,6 +437,15 @@ export class PluginSteering {
    * else runs an agent for it, such as a Routine, is held to the same.
    */
   async ceiling(pluginId: string, agentId: AgentId, projectPath: string | null): Promise<ModeRank> {
+    const own = await this.ownCeiling(pluginId, agentId, projectPath)
+    return heldRank(own, this.host.hold(pluginStarter(pluginId)))
+  }
+
+  private async ownCeiling(
+    pluginId: string,
+    agentId: AgentId,
+    projectPath: string | null,
+  ): Promise<ModeRank> {
     const harness = harnessOf(agentId)
     const widest = this.widest(pluginId)
     const allowed = widestModeRank(widest)

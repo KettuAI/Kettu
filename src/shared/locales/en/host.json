@@ -538,6 +538,7 @@
     "ended": "Finished",
     "failed": "{{name}} failed",
     "timedOut": "The run reached its time limit",
+    "runAt": "Run of {{time}}",
     "chatGone": "This chat is no longer available to the Bot. Choose another one.",
     "resultCut": "The rest was cut off here. Open the session in Kettu to read all of it.",
     "needsApproval": "{{name}} needs approval",
@@ -2962,6 +2963,10 @@
         "hostOffline": "The other computer is offline.",
         "grantGone": "This work may no longer go on where it was.",
         "notHandled": "This could not be handled.",
+        "late": {
+          "offline": "The other computer is offline, so your message waits. It goes on once that computer is back.",
+          "unchecked": "Your message still waits: Kettu could not check the work it belongs to. It keeps trying."
+        },
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",

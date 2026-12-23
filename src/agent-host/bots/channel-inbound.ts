@@ -34,6 +34,8 @@ import {
   isWorkOpen,
   type ChannelWaitingHost,
   type ChannelWaitingMessage,
+  type Handover,
+  type Unseen,
 } from './channel-waiting'
 import { makeId } from './chat-text'
 import { normalizeScopeBasename } from './grants'
@@ -52,7 +54,7 @@ export interface InboundAnswer {
 
 /** What it needs of the Bot manager. */
 export interface ChannelInboundHost {
-  readonly waiting: Omit<ChannelWaitingHost, 'hand' | 'expired'>
+  readonly waiting: Omit<ChannelWaitingHost, 'hand' | 'late' | 'expired'>
   readonly platform: Platform
   readonly sessions: BotSessionBridge
   readonly bots: Map<string, Bot>
@@ -102,7 +104,7 @@ export interface ChannelInboundHost {
   /** Tells the owner that someone's message was not worked on, once in a while for each reason. */
   noteUnanswered(bot: Bot, message: ChannelInboundMessage, reason: string): void
   /** Tells a sender what became of a message taken earlier, where they wrote it. */
-  tell(message: ChannelInboundMessage, text: string): Promise<void>
+  tell(message: ChannelInboundMessage, text: string, status?: 'accepted' | 'failed'): Promise<void>
   /** Tells the owner in the Bot's chat which computer a message did not reach, and why. */
   noteNotSent(bot: Bot, request: BotRequest, error: Error): Promise<void>
 }
@@ -153,6 +155,7 @@ export class ChannelInbound {
     this.waiting = new ChannelWaiting({
       ...host.waiting,
       hand: (item) => this.handWaiting(item),
+      late: (item, why) => this.tellLate(item, why),
       expired: async ({ message }) => {
         const bot = host.bots.get(message.botId)
         if (bot) host.noteUnanswered(bot, message, 'It waited a day without its turn.')
@@ -161,14 +164,30 @@ export class ChannelInbound {
     })
   }
 
+  /** Tells who wrote a message why it still waits, or the owner where answers go by them. */
+  private tellLate({ message }: ChannelWaitingMessage, why: Unseen): void {
+    const { host } = this
+    const bot = host.bots.get(message.botId)
+    if (!bot) return
+    const text = t(`bot.channel.reply.late.${why}`)
+    if (host.answersLater(bot, message)) {
+      host.noteUnanswered(bot, message, text)
+      return
+    }
+    // Not waited for: a slow channel must not hold up the line.
+    void host.tell(message, text, 'accepted').catch((error: unknown) => {
+      host.log('warn', `Could not say why a message waits: ${String(error)}`)
+    })
+  }
+
   /** Hands on a message whose turn came, by what its Bot and its sender may do now. */
-  private handWaiting(item: ChannelWaitingMessage): Promise<boolean> {
+  private handWaiting(item: ChannelWaitingMessage): Promise<Handover> {
     const { host } = this
     const { message, requestId } = item
     return this.order.run(conversationOf(message), async () => {
       const work = host.requests.get(requestId)
       // Something else went on in the work while the message got in order.
-      if (work && work.archivedAt === null && this.waiting.isTurnOpen(work)) return false
+      if (work && work.archivedAt === null && this.waiting.isTurnOpen(work)) return 'wait'
       let answer: InboundAnswer
       try {
         answer = await this.hand(message, message, true, work)
@@ -177,13 +196,14 @@ export class ChannelInbound {
         host.log('warn', `A message that waited for work ${requestId} was not taken: ${reason}`)
         answer = { accepted: false, reply: t('bot.channel.reply.notHandled'), reason }
       }
-      if (answer.accepted || host.disposed()) return true
+      if (answer.accepted) return 'handed'
+      if (host.disposed()) return 'stopped'
       const { reply, reason = '' } = answer
       const bot = host.bots.get(message.botId)
       // Nobody waits for this answer any more, so the owner hears what the channel would have.
       if (bot && !TOLD_OR_MEANT.has(reason)) host.noteUnanswered(bot, message, reason)
       if (reply) await host.tell(message, reply)
-      return true
+      return 'handed'
     })
   }
 
@@ -493,7 +513,7 @@ export class ChannelInbound {
     })
     if (message.key) await host.requests.recallThread(bot.id, message.key)
     await host.requests.recallThread(bot.id, threadOf(message))
-    if (waitedFor?.sessionId && waitedFor.archivedAt === null) {
+    if (waitedFor?.sessionId && waitedFor.archivedAt === null && !this.waiting.isLost(waitedFor)) {
       const level = this.levelIn(bot, waitedFor, source, [])
       if (level !== null) {
         return this.goOn(bot, waitedFor, message, { source, sender, level, later })
@@ -505,11 +525,11 @@ export class ChannelInbound {
       return { accepted: true }
     }
     const levelNow = () => {
-      if (!existing?.sessionId) return null
+      if (!existing?.sessionId || this.waiting.isLost(existing)) return null
       return this.levelIn(bot, existing, source, this.waiting.lineOf(existing))
     }
     if (existing && levelNow() !== null) {
-      const busy = this.waiting.holds(existing) || (await this.waiting.isBusy(existing))
+      const busy = this.waiting.holds(existing) || (await this.waiting.look(existing)) !== 'free'
       const level = levelNow()
       if (level !== null && busy) {
         await this.waiting.add({ requestId: existing.id, at: host.now(), level, message })
@@ -549,6 +569,8 @@ export class ChannelInbound {
         host.noteUnanswered(bot, message, reason)
         return { accepted: false, reply: t('bot.channel.reply.notHandled'), reason }
       }
+      // Cut short before its session began; the message is handed over again after the next start.
+      if (host.disposed() && !work.sessionId) return { accepted: false, reason: 'stopped' }
       const reply = `Accepted by ${bot.name}. Working in an isolated session…`
       return { accepted: true, ...(later ? {} : { reply }) }
     } catch (error) {
