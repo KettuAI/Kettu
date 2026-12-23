@@ -66,6 +66,13 @@ export function isTraySwitchAction(value: unknown): value is TraySwitchAction {
   return value === 'on' || value === 'off' || value === 'retry' || value === 'cycle'
 }
 
+/** The parts of the panel a theme can draw. */
+export const TRAY_THEME_PARTS = ['tray.widget', 'usage.limits'] as const
+
+export type TrayThemePart = (typeof TRAY_THEME_PARTS)[number]
+
+export const isTrayThemePart = (id: string): id is TrayThemePart => isOneOf(TRAY_THEME_PARTS, id)
+
 /** The panel's height in CSS pixels, which main keeps within these bounds. */
 export const TRAY_PANEL_HEIGHT = { min: 120, max: 820 }
 
@@ -137,7 +144,10 @@ export interface TrayPanelApi {
   client: 'desktop'
   systemLocale: KettuApi['systemLocale']
   settings: Pick<KettuApi['settings'], 'get' | 'onChanged'>
-  themes: Pick<KettuApi['themes'], 'get' | 'onChanged'>
+  themes: Pick<KettuApi['themes'], 'get' | 'onChanged'> & {
+    /** The templates of the panel's parts (`TRAY_THEME_PARTS`) in a theme in use, and no others. */
+    readComponents: KettuApi['themes']['readComponents']
+  }
   remote: Pick<KettuApi['remote'], 'status' | 'onChanged'>
   island: Pick<KettuApi['island'], 'status' | 'onChanged'>
   agents: Pick<AgentsApi, 'onEvent' | 'onConnection'> & {

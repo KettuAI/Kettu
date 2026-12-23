@@ -11,17 +11,12 @@ import Coins01Icon from '@hugeicons/core-free-icons/Coins01Icon'
 import ComputerIcon from '@hugeicons/core-free-icons/ComputerIcon'
 import ComputerPhoneSyncIcon from '@hugeicons/core-free-icons/ComputerPhoneSyncIcon'
 import DarkModeIcon from '@hugeicons/core-free-icons/DarkModeIcon'
-import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
 import PencilEdit02Icon from '@hugeicons/core-free-icons/PencilEdit02Icon'
 import PieChartIcon from '@hugeicons/core-free-icons/PieChartIcon'
 import PlusSignIcon from '@hugeicons/core-free-icons/PlusSignIcon'
-import PuzzleIcon from '@hugeicons/core-free-icons/PuzzleIcon'
-import StackStarIcon from '@hugeicons/core-free-icons/StackStarIcon'
 import Store01Icon from '@hugeicons/core-free-icons/Store01Icon'
-import Sun03Icon from '@hugeicons/core-free-icons/Sun03Icon'
 import TimeScheduleIcon from '@hugeicons/core-free-icons/TimeScheduleIcon'
 import VolumeHighIcon from '@hugeicons/core-free-icons/VolumeHighIcon'
-import VolumeOffIcon from '@hugeicons/core-free-icons/VolumeOffIcon'
 import type { IconSvgElement } from '@hugeicons/react'
 import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import type { PluginViewTone } from '@shared/plugin-views'
@@ -30,61 +25,29 @@ import {
   pluginWidgetMeta,
   TRAY_WIDGET_CATALOG,
   type KettuTrayWidgetKind,
-  type TrayPage,
   type TrayPresetId,
   type TraySwitch,
   type TrayWidgetItem,
   type TrayWidgetKind,
   type TrayWidgetSize,
 } from '@shared/tray'
-import { PlanRings } from '@renderer/components/plan-rings'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { pluginIcon } from '@renderer/features/slots/plugin-icon'
-import { windowPace } from '@renderer/features/usage/plan-cards'
-import { shownPercent, type LimitLevel, type LimitView } from '@renderer/lib/plan-limit'
-import {
-  agoText,
-  amountText,
-  clockTime,
-  compactTokens,
-  compactWindowLabel,
-  hourBucketLabel,
-  untilText,
-  usdText,
-  weekdayLabel,
-  windowLabel,
-} from './format'
-import { t } from './i18n'
-import { Mark, TrayColorDot, TrayDot } from './mark'
-import {
-  buildTrayUsageView,
-  islandAction,
-  islandTile,
-  LIMITS_FADE_MS,
-  limitsView,
-  remoteAction,
-  remoteTile,
-  routineMark,
-  routinesSummary,
-  trayPages,
-  trayUsageBounds,
-  type LimitCell,
-  type TrayUsageBar,
-  type TrayUsageRange,
-} from './model'
+import { MiniBars } from './bars'
 import { ControllerContext, PanelApiContext, useTip } from './context'
-import { trayUsageDisplay, usageScopeOf, useTrayStore } from './store'
+import { agoText, clockTime, compactTokens, usdText } from './format'
+import { t } from './i18n'
+import { LimitAccounts } from './limit-cells'
+import { Mark } from './mark'
+import { routineMark, type TrayUsageRange } from './model'
+import { useTrayStore } from './store'
+import { SWITCHES } from './switches'
+import { useThemeParts } from './theme-parts'
+import { PAGE_ICON, useLimits, usePlugin, useRoutines, useShownPages, useUsage } from './views'
 
 const cx = (...parts: (string | false | null | undefined)[]): string =>
   parts.filter(Boolean).join(' ')
-
-const PAGE_ICON: Record<TrayPage, IconSvgElement> = {
-  usage: PieChartIcon,
-  routines: TimeScheduleIcon,
-  artifacts: StackStarIcon,
-  marketplace: Store01Icon,
-}
 
 const WIDGET_ICON: Record<KettuTrayWidgetKind, IconSvgElement> = {
   'new-session': PencilEdit02Icon,
@@ -102,18 +65,6 @@ const WIDGET_ICON: Record<KettuTrayWidgetKind, IconSvgElement> = {
 
 function sizeChip(size: TrayWidgetSize): string {
   return size === '4x2-bars' ? t('widgets.sizeBars') : size.replace('x', '×')
-}
-
-function percentText(percent: number, view: LimitView): string {
-  return t(view === 'left' ? 'limits.left' : 'limits.used', {
-    percent: shownPercent(percent, view),
-  })
-}
-
-const PERCENT_CLASS: Record<LimitLevel, string> = {
-  ok: 'tray-limit-pct',
-  warn: 'tray-limit-pct--warn',
-  bad: 'tray-limit-pct--bad',
 }
 
 /* ===== Action Widgets ===== */
@@ -193,12 +144,8 @@ function OpenKettuWidget({ size, editing }: { size: TrayWidgetSize; editing: boo
 
 function QuickPagesWidget({ editing }: { editing: boolean }) {
   const api = useContext(PanelApiContext)!
-  const order = useTrayStore((s) => s.settings!.appearance.sidebarOrder)
-  const hidden = useTrayStore((s) => s.settings!.appearance.sidebarHidden)
+  const pages = useShownPages()
   const routines = useTrayStore((s) => s.routines)
-  const visible = trayPages(order, hidden)
-  const pages: TrayPage[] =
-    visible.length > 0 ? visible : ['usage', 'routines', 'artifacts', 'marketplace']
   const signal = routineMark(Object.values(routines))
 
   return (
@@ -237,28 +184,18 @@ function QuickPagesWidget({ editing }: { editing: boolean }) {
 
 /* ===== Shared Switch Surface (unified hover + trailing settings chevron) ===== */
 
-interface SwitchTileView {
-  tone: 'off' | 'on' | 'warn' | 'danger' | 'busy'
-  icon: IconSvgElement
-  title: string
-  short: string
-  note: string
-  noDot?: boolean
-  tip?: string | null
-  settingRow: TraySwitch
-  onActivate(): void
-}
-
 function SwitchTile({
+  kind,
   size,
   editing,
-  view,
 }: {
+  kind: TraySwitch
   size: TrayWidgetSize
   editing: boolean
-  view: SwitchTileView
 }) {
   const api = useContext(PanelApiContext)!
+  const useView = SWITCHES[kind]
+  const view = useView()
   const tipHandlers = useTip(`sw-${view.settingRow}`, () => <div>{view.tip}</div>)
   const extraTip = !editing && view.tip ? tipHandlers : {}
   const toneClass =
@@ -339,277 +276,7 @@ function SwitchTile({
   )
 }
 
-function RemoteWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
-  const controller = useContext(ControllerContext)!
-  const remote = useTrayStore((s) => s.remote)
-  const enabled = useTrayStore((s) => s.settings!.remote.enabled)
-  const cloudOff = useTrayStore((s) => !s.settings!.cloud.enabled)
-  const retrying = useTrayStore((s) => s.remoteRetrying)
-  const tile = retrying ? ({ kind: 'starting' } as const) : remoteTile(remote, enabled, cloudOff)
-  const action = remoteAction(tile)
-
-  let tone: SwitchTileView['tone'] = 'off'
-  let note = t('remote.off')
-  let short = t('widgets.remoteShort')
-  let tip = t('remote.hint.off')
-
-  switch (tile.kind) {
-    case 'starting':
-      tone = 'busy'
-      note = t('remote.starting')
-      tip = t('remote.hint.starting')
-      break
-    case 'connecting':
-      tone = 'busy'
-      note = t('remote.connecting')
-      tip = t('remote.hint.connecting')
-      break
-    case 'on':
-      tone = 'on'
-      note =
-        tile.online > 0
-          ? t('remote.online', { count: tile.online })
-          : tile.devices > 0
-            ? t('remote.devices', { count: tile.devices })
-            : t('remote.noDevices')
-      tip =
-        tile.online > 0
-          ? t('remote.hint.online', { count: tile.online })
-          : tile.devices > 0
-            ? t('remote.hint.noneOnline')
-            : t('remote.hint.noDevices')
-      break
-    case 'relay-failed':
-      tone = 'warn'
-      note = t('remote.relayFailed')
-      tip = t('remote.hint.relayFailed')
-      break
-    case 'conflict':
-      tone = 'warn'
-      note = t('remote.conflict')
-      tip = t('remote.hint.conflict')
-      break
-    case 'failed':
-      tone = 'danger'
-      note = t('remote.failed')
-      short = t('widgets.retryShort')
-      tip = t('remote.hint.failed')
-      break
-  }
-
-  return (
-    <SwitchTile
-      size={size}
-      editing={editing}
-      view={{
-        tone,
-        icon: ComputerPhoneSyncIcon,
-        title: t('remote.title'),
-        short,
-        note,
-        tip,
-        settingRow: 'remote',
-        onActivate: () => {
-          if (action) controller.toggle('remote', action)
-        },
-      }}
-    />
-  )
-}
-
-function IslandWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
-  const controller = useContext(ControllerContext)!
-  const island = useTrayStore((s) => s.island)
-  const enabled = useTrayStore((s) => s.settings!.notifications.island)
-  const tile = islandTile(island, enabled)
-  const action = islandAction(tile)
-
-  const tone: SwitchTileView['tone'] =
-    tile.kind === 'on' ? 'on' : tile.kind === 'failed' ? 'danger' : 'off'
-  const note =
-    tile.kind === 'on'
-      ? t('island.on')
-      : tile.kind === 'failed'
-        ? t('island.failed')
-        : t('island.off')
-  const tip = tile.kind === 'failed' ? t(`island.hint.${tile.reason}`) : null
-
-  return (
-    <SwitchTile
-      size={size}
-      editing={editing}
-      view={{
-        tone,
-        icon: AlignBoxTopCenterIcon,
-        title: t('island.title'),
-        short: tile.kind === 'failed' ? t('widgets.retryShort') : t('widgets.islandShort'),
-        note,
-        tip,
-        settingRow: 'island',
-        onActivate: () => controller.toggle('island', action),
-      }}
-    />
-  )
-}
-
-function SoundWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
-  const controller = useContext(ControllerContext)!
-  const enabled = useTrayStore((s) => s.settings!.notifications.sound)
-
-  return (
-    <SwitchTile
-      size={size}
-      editing={editing}
-      view={{
-        tone: enabled ? 'on' : 'off',
-        icon: enabled ? VolumeHighIcon : VolumeOffIcon,
-        title: t('sound.title'),
-        short: t('sound.short'),
-        note: enabled ? t('sound.on') : t('sound.muted'),
-        settingRow: 'sound',
-        onActivate: () => controller.toggle('sound', enabled ? 'off' : 'on'),
-      }}
-    />
-  )
-}
-
-function PreventSleepWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
-  const controller = useContext(ControllerContext)!
-  const mode = useTrayStore((s) => s.settings!.remote.preventSleep)
-
-  return (
-    <SwitchTile
-      size={size}
-      editing={editing}
-      view={{
-        tone: mode === 'off' ? 'off' : 'on',
-        icon: Coffee01Icon,
-        title: t('awake.title'),
-        short: t(`awake.short.${mode}`),
-        note: t(`awake.mode.${mode}`),
-        settingRow: 'prevent-sleep',
-        onActivate: () => controller.toggle('prevent-sleep', 'cycle'),
-      }}
-    />
-  )
-}
-
-function ThemeWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
-  const controller = useContext(ControllerContext)!
-  const mode = useTrayStore((s) => s.settings!.appearance.theme)
-  const icon = mode === 'dark' ? Moon02Icon : mode === 'light' ? Sun03Icon : DarkModeIcon
-
-  return (
-    <SwitchTile
-      size={size}
-      editing={editing}
-      view={{
-        tone: 'off',
-        noDot: true,
-        icon,
-        title: t('theme.title'),
-        short: t(`theme.short.${mode}`),
-        note: t(`theme.mode.${mode}`),
-        settingRow: 'theme',
-        onActivate: () => controller.toggle('theme', 'cycle'),
-      }}
-    />
-  )
-}
-
 /* ===== Usage Widget (4x2 / 2x2 / 4x1 + loading / unpriced / empty edge states) ===== */
-
-function MiniBars({
-  bars,
-  mode,
-  range,
-  editing,
-  tokenUnit,
-  unit,
-}: {
-  bars: readonly TrayUsageBar[]
-  mode: 'normal' | 'compact' | 'wide'
-  range: TrayUsageRange
-  editing: boolean
-  tokenUnit: 'locale' | 'kmb'
-  unit: 'cost' | 'tokens'
-}) {
-  const max = Math.max(...bars.map((b) => b.value), 0.0001)
-  const maxH = mode === 'compact' ? 20 : mode === 'wide' ? 22 : 28
-  const cls =
-    mode === 'compact'
-      ? 'tray-bars tray-bars--compact'
-      : mode === 'wide'
-        ? 'tray-bars tray-bars--wide'
-        : 'tray-bars'
-
-  return (
-    <div className={cls}>
-      {bars.map((bar) => (
-        <MiniBarCol
-          key={bar.key}
-          bar={bar}
-          height={Math.max(3, Math.round((bar.value / max) * maxH))}
-          compact={mode === 'compact'}
-          range={range}
-          editing={editing}
-          tokenUnit={tokenUnit}
-          unit={unit}
-        />
-      ))}
-    </div>
-  )
-}
-
-function MiniBarCol({
-  bar,
-  height,
-  compact,
-  range,
-  editing,
-  tokenUnit,
-  unit,
-}: {
-  bar: TrayUsageBar
-  height: number
-  compact: boolean
-  range: TrayUsageRange
-  editing: boolean
-  tokenUnit: 'locale' | 'kmb'
-  unit: 'cost' | 'tokens'
-}) {
-  const tipHandlers = useTip(
-    `bar-${range}-${bar.key}`,
-    () => {
-      const label = range === 'today' ? hourBucketLabel(bar.from) : weekdayLabel(bar.from)
-      const val = unit === 'cost' ? usdText(bar.cost ?? 0) : compactTokens(bar.tokens, tokenUnit)
-      const extra =
-        unit === 'cost'
-          ? compactTokens(bar.tokens, tokenUnit)
-          : bar.cost !== null
-            ? usdText(bar.cost)
-            : bar.tokens > 0
-              ? t('usage.noPrice')
-              : ''
-      return (
-        <div className="tray-tip-row">
-          <span className="tray-tip-label">{label}</span>
-          <span className="tray-tip-val tabular">{val}</span>
-          {extra && <span className="tray-tip-time tabular">{extra}</span>}
-        </div>
-      )
-    },
-    true,
-  )
-  return (
-    <div className="tray-bar-col" {...(editing ? {} : tipHandlers)}>
-      <div
-        className={cx('tray-bar', compact && 'tray-bar--sm', bar.peak && 'is-peak')}
-        style={{ height }}
-      />
-    </div>
-  )
-}
 
 function UsageWidget({
   size,
@@ -626,43 +293,21 @@ function UsageWidget({
 }) {
   const api = useContext(PanelApiContext)!
   const controller = useContext(ControllerContext)!
-  const agents = useTrayStore((s) => s.agents)
-  const scope = useTrayStore((s) => usageScopeOf(s.settings))
-  const todaySlice = useTrayStore((s) => s.usageToday)
-  const weekSlice = useTrayStore((s) => s.usageWeek)
-  const usageStatus = useTrayStore((s) => s.usageStatus)
-  const tokenUnit = useTrayStore((s) => s.settings!.usage.tokenUnit)
-  const addedAgents = useTrayStore((s) => s.settings?.addedAgents)
+  const {
+    tokenUnit,
+    scanning,
+    todayView,
+    weekView,
+    active,
+    activeInfo,
+    activeError,
+    todayError,
+    showingLoading,
+  } = useUsage(size, range, now)
 
   const openUsage = () => {
     if (!editing) api.tray.open({ kind: 'page', page: 'usage' })
   }
-
-  const scanning = Boolean(usageStatus?.scanning)
-  const todayStart = trayUsageBounds(now).todayStart
-  const todayInfo = trayUsageDisplay(todaySlice, scope, todayStart)
-  const weekInfo = trayUsageDisplay(weekSlice, scope, todayStart)
-  const todayView = buildTrayUsageView(
-    'today',
-    weekInfo.summary,
-    todayInfo.summary,
-    agents,
-    todayInfo.todayStart ?? todayStart,
-    addedAgents,
-  )
-  const weekView = buildTrayUsageView(
-    '7d',
-    weekInfo.summary,
-    todayInfo.summary,
-    agents,
-    weekInfo.todayStart ?? todayStart,
-    addedAgents,
-  )
-  const active = size === '4x2' && range === '7d' ? weekView : todayView
-  const activeInfo = size === '4x2' && range === '7d' ? weekInfo : todayInfo
-  const activeError = activeInfo.error !== null && activeInfo.summary === null
-  const todayError = todayInfo.error !== null && todayInfo.summary === null
-  const showingLoading = (activeInfo.loading || scanning) && active.empty && !activeError
 
   // 2x2 compact Bento tile (108px high, aligns flush with two 50px switch rows)
   if (size === '2x2') {
@@ -1054,236 +699,6 @@ function UsageWidget({
 
 /* ===== Plan Limits Widget (4x2 rings / 4x2-bars / 4x1 strip + edge states) ===== */
 
-function LimitTip({ cell, view, now }: { cell: LimitCell; view: LimitView; now: number }) {
-  return (
-    <>
-      <div className="tray-tip-head">
-        {cell.dot && <TrayColorDot dot={cell.dot} size={6} />}
-        <strong>{cell.name}</strong>
-        {cell.plan && <span>{cell.plan}</span>}
-      </div>
-      {cell.rings.map((ring) => {
-        const at = ring.limit.resetsAt
-        return (
-          <div key={ring.limit.window} className="tray-tip-row">
-            <span className="tray-tip-label">{windowLabel(ring.limit)}</span>
-            <span className="tray-tip-val tabular">
-              {ring.reached ? t('limits.usedUp') : percentText(ring.percent, view)}
-            </span>
-            <span className="tray-tip-time tabular">
-              {/* 重置时刻已过时不再展示倒计时，避免误显示 "in 1m" */}
-              {at === null || at <= now
-                ? null
-                : ring.reached
-                  ? t('limits.resetsAt', { time: clockTime(at, now) })
-                  : untilText(at, now)}
-            </span>
-          </div>
-        )
-      })}
-      {cell.balance && (
-        <div className="tray-tip-row">
-          <span className="tray-tip-val tabular">
-            {amountText(cell.balance.amount, cell.balance.currency)}
-          </span>
-        </div>
-      )}
-      <div className="tray-tip-foot">{t('limits.openUsage')}</div>
-    </>
-  )
-}
-
-function AccountRings({ cell, view, now }: { cell: LimitCell; view: LimitView; now: number }) {
-  if (cell.rings.length === 0) {
-    return (
-      <span className="tray-ring-halo">
-        <Mark agent={cell.agentId} dot={null} size={12} />
-        {cell.dot && <TrayDot dot={cell.dot} size={28} />}
-      </span>
-    )
-  }
-  const many = cell.rings.length > 2
-  return (
-    <span className="tray-ring-wrap">
-      <PlanRings
-        size={28}
-        stroke={cell.rings.length > 3 ? 1.7 : many ? 1.9 : 2.1}
-        gap={cell.rings.length > 3 ? 0.9 : 1.3}
-        rings={[...cell.rings].reverse().map((ring) => ({
-          id: ring.limit.window,
-          percent: shownPercent(ring.percent, view),
-          level: ring.level,
-          passed: view === 'used' ? windowPace(ring.limit, now)?.passed : null,
-        }))}
-      />
-      <span className="tray-ring-center">
-        <Mark agent={cell.agentId} dot={null} size={many ? 10 : 11} />
-      </span>
-      {cell.dot && <TrayDot dot={cell.dot} size={28} />}
-    </span>
-  )
-}
-
-function AccountCell({
-  cell,
-  view,
-  now,
-  editing,
-  onClick,
-}: {
-  cell: LimitCell
-  view: LimitView
-  now: number
-  editing: boolean
-  onClick(): void
-}) {
-  const tip = useTip(cell.key, () => <LimitTip cell={cell} view={view} now={now} />)
-  const top = cell.headline
-  return (
-    <button type="button" onClick={onClick} className="tray-limit-cell" {...(editing ? {} : tip)}>
-      <AccountRings cell={cell} view={view} now={now} />
-      <span className="tray-limit-meta">
-        <span className="tray-limit-name">{cell.name}</span>
-        {!top ? (
-          <span className="tray-limit-stat">
-            <span className="tray-limit-pct tabular">
-              {cell.balance ? amountText(cell.balance.amount, cell.balance.currency) : '—'}
-            </span>
-          </span>
-        ) : top.reached && top.limit.resetsAt !== null ? (
-          <span className="tray-limit-stat">
-            <span className="tray-limit-pct--bad">
-              {t('limits.resets', { time: clockTime(top.limit.resetsAt, now) })}
-            </span>
-          </span>
-        ) : (
-          <span className="tray-limit-stat">
-            <span className={cx('tabular', PERCENT_CLASS[top.level])}>
-              {percentText(top.percent, view)}
-            </span>
-            <span className="tray-limit-win">{compactWindowLabel(top.limit)}</span>
-          </span>
-        )}
-      </span>
-    </button>
-  )
-}
-
-function AccountBarRow({
-  cell,
-  view,
-  now,
-  editing,
-  onClick,
-}: {
-  cell: LimitCell
-  view: LimitView
-  now: number
-  editing: boolean
-  onClick(): void
-}) {
-  const tip = useTip(`bar-${cell.key}`, () => <LimitTip cell={cell} view={view} now={now} />)
-  const top = cell.headline
-  const pct = top ? Math.min(100, Math.max(0, shownPercent(top.percent, view))) : 0
-  const fillCls =
-    top?.level === 'bad'
-      ? 'tray-limit-fill tray-limit-fill--bad'
-      : top?.level === 'warn'
-        ? 'tray-limit-fill tray-limit-fill--warn'
-        : 'tray-limit-fill'
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="tray-limit-bar-item"
-      {...(editing ? {} : tip)}
-    >
-      <div className="tray-limit-bar-top">
-        <span className="tray-limit-bar-left">
-          <Mark agent={cell.agentId} dot={cell.dot} size={11} />
-          <span className="tray-limit-bar-name">{cell.name}</span>
-        </span>
-        <span className="tray-limit-bar-right tabular">
-          {!top ? (
-            <span className="tray-limit-pct">
-              {cell.balance ? amountText(cell.balance.amount, cell.balance.currency) : '—'}
-            </span>
-          ) : top.reached && top.limit.resetsAt !== null ? (
-            <span className="tray-limit-pct--bad">
-              {t('limits.resets', { time: clockTime(top.limit.resetsAt, now) })}
-            </span>
-          ) : (
-            <>
-              <span className="tray-limit-win">{compactWindowLabel(top.limit)}</span>
-              <span className={cx('tray-mono', PERCENT_CLASS[top.level])}>
-                {percentText(top.percent, view)}
-              </span>
-            </>
-          )}
-        </span>
-      </div>
-      <div className="tray-limit-track">
-        <div className={fillCls} style={{ width: `${pct}%` }} />
-      </div>
-    </button>
-  )
-}
-
-function AccountMiniCol({
-  cell,
-  view,
-  now,
-  editing,
-  onClick,
-}: {
-  cell: LimitCell
-  view: LimitView
-  now: number
-  editing: boolean
-  onClick(): void
-}) {
-  const tip = useTip(`mini-${cell.key}`, () => <LimitTip cell={cell} view={view} now={now} />)
-  const top = cell.headline
-  const ring = top ? [top] : cell.rings.slice(0, 1)
-  return (
-    <button type="button" onClick={onClick} className="tray-limit-mini" {...(editing ? {} : tip)}>
-      <span className="tray-ring-wrap">
-        {ring.length > 0 ? (
-          <PlanRings
-            size={22}
-            stroke={2.2}
-            gap={1}
-            rings={ring.map((r) => ({
-              id: r.limit.window,
-              percent: shownPercent(r.percent, view),
-              level: r.level,
-            }))}
-          />
-        ) : (
-          <span className="tray-ring-halo" style={{ width: 22, height: 22 }} />
-        )}
-        <span className="tray-ring-center">
-          <Mark agent={cell.agentId} dot={null} size={9} />
-        </span>
-        {cell.dot && <TrayDot dot={cell.dot} size={22} />}
-      </span>
-      <span
-        className={cx(
-          'tray-limit-mini-pct tabular',
-          top?.level === 'bad' && 'tray-limit-mini-pct--bad',
-        )}
-      >
-        {top
-          ? `${shownPercent(top.percent, view)}%`
-          : cell.balance
-            ? amountText(cell.balance.amount, cell.balance.currency)
-            : '—'}
-      </span>
-    </button>
-  )
-}
-
 function PlanLimitsWidget({
   size,
   editing,
@@ -1294,13 +709,7 @@ function PlanLimitsWidget({
   now: number
 }) {
   const api = useContext(PanelApiContext)!
-  const agents = useTrayStore((s) => s.agents)
-  const others = useTrayStore((s) => s.hostAgents)
-  const limitView = useTrayStore((s) => s.settings!.usage.limits)
-  const addedAgents = useTrayStore((s) => s.settings?.addedAgents)
-  const limits = limitsView(agents, others, now, addedAgents)
-  const stale = limits.readAt !== null && now - limits.readAt >= LIMITS_FADE_MS
-
+  const { limits, stale } = useLimits(now)
   const openUsage = () => {
     if (!editing) api.tray.open({ kind: 'page', page: 'usage' })
   }
@@ -1337,26 +746,10 @@ function PlanLimitsWidget({
     )
   }
 
-  if (size === '4x1') {
-    const shown = limits.cells.slice(0, 4)
-    return (
-      <div
-        className="tray-tile tray-limits-strip"
-        style={{ gridTemplateColumns: `repeat(${shown.length}, minmax(0, 1fr))` }}
-      >
-        {shown.map((cell) => (
-          <AccountMiniCol
-            key={cell.key}
-            cell={cell}
-            view={limitView}
-            now={now}
-            editing={editing}
-            onClick={openUsage}
-          />
-        ))}
-      </div>
-    )
-  }
+  const accounts = (
+    <LimitAccounts size={size} limits={limits} stale={stale} now={now} editing={editing} />
+  )
+  if (size === '4x1') return <div className="tray-tile">{accounts}</div>
 
   return (
     <section className="tray-tile tray-card">
@@ -1379,47 +772,7 @@ function PlanLimitsWidget({
         </button>
       </div>
 
-      {size === '4x2-bars' ? (
-        <div className={cx('tray-limits-bars', stale && 'is-stale')}>
-          {limits.cells.map((cell) => (
-            <AccountBarRow
-              key={cell.key}
-              cell={cell}
-              view={limitView}
-              now={now}
-              editing={editing}
-              onClick={openUsage}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className={cx('tray-limits-grid', stale && 'is-stale')}>
-          {limits.cells.map((cell) => (
-            <AccountCell
-              key={cell.key}
-              cell={cell}
-              view={limitView}
-              now={now}
-              editing={editing}
-              onClick={openUsage}
-            />
-          ))}
-          {limits.more > 0 && (
-            <button type="button" onClick={openUsage} className="tray-limit-cell">
-              <span className="tray-more-ring tabular">+{limits.more}</span>
-              <span className="tray-limit-meta">
-                <span className="tray-limit-name">{t('limits.more', { count: limits.more })}</span>
-                <span
-                  className="tray-limit-stat"
-                  style={{ color: 'var(--tray-accent)', fontWeight: 560 }}
-                >
-                  <span>{t('limits.seeUsage')}</span>
-                </span>
-              </span>
-            </button>
-          )}
-        </div>
-      )}
+      {accounts}
     </section>
   )
 }
@@ -1436,31 +789,19 @@ function RoutinesWidget({
   now: number
 }) {
   const api = useContext(PanelApiContext)!
-  const routines = useTrayStore((s) => s.routines)
-  const summary = routinesSummary(Object.values(routines))
+  const { summary, nextText, status, sub } = useRoutines(now)
   const openRoutines = () => {
     if (!editing) api.tray.open({ kind: 'page', page: 'routines' })
   }
 
-  const nextText =
-    summary.nextRunAt !== null
-      ? t('routines.next', { time: clockTime(summary.nextRunAt, now) })
-      : null
-
-  const pill =
+  const pillClass =
     summary.kind === 'waiting'
-      ? { cls: 'tray-pill tray-pill--fox', text: t('routines.waiting', { count: summary.count }) }
+      ? 'tray-pill tray-pill--fox'
       : summary.kind === 'running'
-        ? { cls: 'tray-pill tray-pill--accent', text: t('routines.running') }
+        ? 'tray-pill tray-pill--accent'
         : summary.kind === 'failed'
-          ? {
-              cls: 'tray-pill tray-pill--danger',
-              text: t('routines.failed', { count: summary.count }),
-            }
-          : {
-              cls: 'tray-pill tray-pill--muted',
-              text: t('routines.active', { count: summary.activeCount }),
-            }
+          ? 'tray-pill tray-pill--danger'
+          : 'tray-pill tray-pill--muted'
 
   const iconNode =
     summary.kind === 'running' ? (
@@ -1468,13 +809,6 @@ function RoutinesWidget({
     ) : (
       <Glyph icon={TimeScheduleIcon} size={size === '4x1' ? 15 : 16} />
     )
-
-  const sub =
-    summary.kind === 'running'
-      ? summary.name
-      : summary.kind === 'failed' && summary.name
-        ? summary.name
-        : (nextText ?? t('routines.noneScheduled'))
 
   if (size === '4x1') {
     return (
@@ -1491,7 +825,7 @@ function RoutinesWidget({
           <span className="tray-bar-title">{t('pages.routines')}</span>
           <span className="tray-bar-sub">{sub}</span>
         </span>
-        <span className={pill.cls}>{pill.text}</span>
+        <span className={pillClass}>{status}</span>
       </button>
     )
   }
@@ -1519,7 +853,7 @@ function RoutinesWidget({
               fontWeight: summary.kind === 'idle' ? undefined : 600,
             }}
           >
-            {pill.text}
+            {status}
           </span>
           {summary.kind !== 'running' && nextText && (
             <span className="tray-sw-note-txt">· {nextText}</span>
@@ -1532,19 +866,22 @@ function RoutinesWidget({
 
 /* ===== Dispatcher ===== */
 
-export function TrayWidgetView({
-  item,
-  editing,
-  usageRange,
-  onUsageRange,
-  now,
-}: {
+/** A widget as Kettu draws it, or as the theme does. */
+export function TrayWidgetView(props: TrayWidgetProps) {
+  const themed = useThemeParts((s) => s.views)
+  const own = <OwnWidget {...props} />
+  return themed ? <themed.Widget {...props}>{own}</themed.Widget> : own
+}
+
+export interface TrayWidgetProps {
   item: TrayWidgetItem
   editing: boolean
   usageRange: TrayUsageRange
   onUsageRange(next: TrayUsageRange): void
   now: number
-}) {
+}
+
+function OwnWidget({ item, editing, usageRange, onUsageRange, now }: TrayWidgetProps) {
   switch (item.kind) {
     case 'new-session':
       return <NewSessionWidget size={item.size} editing={editing} />
@@ -1553,15 +890,11 @@ export function TrayWidgetView({
     case 'pages':
       return <QuickPagesWidget editing={editing} />
     case 'remote':
-      return <RemoteWidget size={item.size} editing={editing} />
     case 'island':
-      return <IslandWidget size={item.size} editing={editing} />
     case 'sound':
-      return <SoundWidget size={item.size} editing={editing} />
     case 'prevent-sleep':
-      return <PreventSleepWidget size={item.size} editing={editing} />
     case 'theme':
-      return <ThemeWidget size={item.size} editing={editing} />
+      return <SwitchTile kind={item.kind} size={item.size} editing={editing} />
     case 'usage':
       return (
         <UsageWidget
@@ -1603,49 +936,27 @@ function PluginWidget({
   size: TrayWidgetSize
   editing: boolean
 }) {
-  const api = useContext(PanelApiContext)!
-  const entry = useTrayStore((s) => s.tiles.find((tile) => tile.key === kind))
-  const shows = entry?.shows ?? null
-  const item = shows?.ok ? shows.items[0] : undefined
-  const failed = shows?.ok === false
-  const title = item?.text ?? entry?.title ?? t('widgets.plugin')
-  const note = failed
-    ? t('widgets.pluginFailed')
-    : entry
-      ? (item?.detail ?? (item ? entry.title : entry.plugin))
-      : t('widgets.pluginGone')
-  const value =
-    item?.value ?? (item?.progress === undefined ? undefined : `${Math.round(item.progress)}%`)
-  const color = item?.tone && TILE_TONE[item.tone]
-  const open = () => {
-    if (editing || !entry) return
-    api.tray.open({
-      kind: 'plugin',
-      entry: kind,
-      ...(item?.id === undefined ? {} : { item: item.id }),
-    })
+  const { icon, title, note, value, progress, tone, tip, open } = usePlugin(kind)
+  const color = tone && TILE_TONE[tone]
+  const onClick = () => {
+    if (!editing) open()
   }
-  const icon = item?.icon ?? entry?.icon
   const glyph = (
     <span className="tray-sw-icon">
-      <Glyph
-        icon={failed ? Alert02Icon : icon ? pluginIcon(icon) : PuzzleIcon}
-        size={size === '4x1' ? 15 : 16}
-      />
+      <Glyph icon={icon} size={size === '4x1' ? 15 : 16} />
     </span>
   )
-  const bar = item?.progress !== undefined && (
+  const bar = progress !== undefined && (
     <span className="tray-plugin-bar" aria-hidden>
-      <i style={{ width: `${item.progress}%`, background: color }} />
+      <i style={{ width: `${progress}%`, background: color }} />
     </span>
   )
-  const tip = entry ? `${entry.plugin} · ${entry.title}` : undefined
   if (size === '4x1') {
     return (
       <button
         type="button"
         title={tip}
-        onClick={open}
+        onClick={onClick}
         className="tray-tile tray-click tray-bar-4x1"
       >
         <span className="tray-bar-left">
@@ -1663,7 +974,12 @@ function PluginWidget({
     )
   }
   return (
-    <button type="button" title={tip} onClick={open} className="tray-tile tray-click tray-tile-2x1">
+    <button
+      type="button"
+      title={tip}
+      onClick={onClick}
+      className="tray-tile tray-click tray-tile-2x1"
+    >
       {glyph}
       <span className="tray-sw-text">
         <span className="tray-sw-title">{title}</span>

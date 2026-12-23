@@ -24,13 +24,15 @@ import { WidgetGrid } from './drag-grid'
 import { t } from './i18n'
 import type { TrayUsageRange } from './model'
 import { useTrayStore, type TrayController } from './store'
+import { useThemeParts } from './theme-parts'
 import { AddWidgetDrawer, HostDownBar, TrayWidgetView } from './widgets'
 
 /** The panel's page: nothing until its settings and language are read. */
 export function TrayRoot({ api, controller }: { api: TrayPanelApi; controller: TrayController }) {
   const ready = useTrayStore((s) => s.settings !== null)
   const language = useTrayStore((s) => s.language)
-  if (!ready || !language) return null
+  const held = useThemeParts((s) => s.held)
+  if (!ready || !language || held) return null
   return (
     <PanelApiContext.Provider value={api}>
       <ControllerContext.Provider value={controller}>
