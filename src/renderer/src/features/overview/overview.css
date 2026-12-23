@@ -917,6 +917,10 @@
   color: var(--text-secondary);
 }
 
+.k-ov-quote > .k-ov-context-md {
+  margin-bottom: 0;
+}
+
 /* Bot Delivery Checks Strip (quiet green dot + secondary text, zero noisy green pills) */
 .k-ov-checks-strip {
   display: flex;
@@ -2590,6 +2594,12 @@
 
 .k-ov-bottom-grid[data-single] {
   grid-template-columns: 1fr;
+}
+
+/* The reminders stay beside the routines, over the Bots. */
+.k-ov-bottom-grid[data-three] > [data-bots] {
+  order: 1;
+  grid-column: 1 / -1;
 }
 
 .k-ov-bot-row {

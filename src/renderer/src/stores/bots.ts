@@ -82,6 +82,7 @@ import {
   relinkBotWork,
 } from '@renderer/lib/host'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
+import { loadBotGroups } from './bot-groups'
 import { botChatsBefore, keepShownBotChat, shownBotChatAfter } from './bot-chat-views'
 import {
   migratePromptStashScope,
@@ -970,6 +971,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     try {
       const list = await hostAt(hostId, 'bots.list', undefined)
       get().receiveBotList(list, hostId)
+      // The list never waits for its groups: the remembered ones show until these come.
+      void loadBotGroups(hostId)
       return { ok: true }
     } catch (error) {
       const message = errorMessage(error)

@@ -6,6 +6,7 @@ import { agentsValidators } from './validate/methods/agents'
 import { marketValidators } from './validate/methods/market'
 import { libraryValidators } from './validate/methods/library'
 import { botsValidators } from './validate/methods/bots'
+import { remindersValidators } from './validate/methods/reminders'
 import { projectsValidators } from './validate/methods/projects'
 import { sessionsValidators } from './validate/methods/sessions'
 import { computerValidators } from './validate/methods/computer'
@@ -19,6 +20,7 @@ export function createValidators(platform: Platform): Validators {
     ...marketValidators(platform),
     ...libraryValidators(platform),
     ...botsValidators(platform),
+    ...remindersValidators,
     ...projectsValidators(platform),
     ...sessionsValidators(platform),
     ...computerValidators(),

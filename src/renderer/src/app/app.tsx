@@ -26,6 +26,7 @@ import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
+import { useTimeAsk } from '@renderer/features/reminders/model'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
@@ -83,6 +84,7 @@ import { useGitStore } from '@renderer/stores/git'
 import { isBotOnlyMigrationPlan } from '@shared/migration-contract'
 import { registerOfflineBotPackageHandler } from '@renderer/features/migration/offline-hook'
 import { hostAt } from '@renderer/lib/host'
+import { useNewBotGroup } from '@renderer/features/sidebar/bot-group-actions'
 import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-bot'
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -178,6 +180,11 @@ const ImportBotDialogHost = lazyPart(() =>
     default: m.ImportBotDialogHost,
   })),
 )
+const NewBotGroupDialog = lazyPart(() =>
+  import('@renderer/features/sidebar/bot-group-dialog').then((m) => ({
+    default: m.NewBotGroupDialog,
+  })),
+)
 const SignInTerminalDialog = lazyPart(() =>
   import('@renderer/features/agents/sign-in-terminal-dialog').then((m) => ({
     default: m.SignInTerminalDialog,
@@ -190,6 +197,9 @@ const ArchiveConfirmDialog = lazyPart(() =>
 )
 const RestartDialog = lazyPart(() =>
   import('@renderer/features/sidebar/restart-dialog').then((m) => ({ default: m.RestartDialog })),
+)
+const ReminderLayer = lazyPart(() =>
+  import('@renderer/features/reminders/reminder-layer').then((m) => ({ default: m.ReminderLayer })),
 )
 const CloseAllTerminalsDialog = lazyPart(() =>
   import('@renderer/features/terminal/close-all-terminals').then((m) => ({
@@ -305,6 +315,7 @@ export function App() {
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
+  const remindersMounted = useMountedOnce(useTimeAsk((s) => s.menu !== null || s.custom !== null))
   const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
@@ -318,6 +329,7 @@ export function App() {
   const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
   const signInTerminalMounted = useMountedOnce(useSignInTerminalStore((s) => s.signIn !== null))
   const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
+  const newBotGroupMounted = useMountedOnce(useNewBotGroup((s) => s.open))
 
   useEffect(() => {
     return registerOfflineBotPackageHandler(async ({ hostId: targetHostId, targetPath }) => {
@@ -506,6 +518,11 @@ export function App() {
             <ArchiveConfirmDialog />
           </PartBoundary>
         )}
+        {remindersMounted && (
+          <PartBoundary>
+            <ReminderLayer />
+          </PartBoundary>
+        )}
         {restartMounted && (
           <PartBoundary>
             <RestartDialog />
@@ -577,6 +594,11 @@ export function App() {
         {importBotMounted && (
           <PartBoundary>
             <ImportBotDialogHost />
+          </PartBoundary>
+        )}
+        {newBotGroupMounted && (
+          <PartBoundary>
+            <NewBotGroupDialog />
           </PartBoundary>
         )}
         <LinkConfirmHost />

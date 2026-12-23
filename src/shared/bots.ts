@@ -3050,6 +3050,8 @@ export interface BotMoveBundle {
   memory: BotMoveFile[]
   workspace: BotMoveFile[]
   requests: BotRequest[]
+  /** The name of its sidebar group; a computer from before 0.1.99 leaves it out. */
+  groupName?: string
 }
 
 /**

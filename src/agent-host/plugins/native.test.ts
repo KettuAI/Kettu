@@ -5,14 +5,14 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { appendFile, chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { ListedNative, PluginNative, ReleasedProgram } from '@shared/plugin-native'
 import type { PluginRecall } from '@shared/plugin-recalls'
 import { tempFolder } from '../testing/temp'
 import { zipFile } from '../testing/zip'
-import { pluginId, PluginsService } from './service'
+import { pluginId, PluginsService, UNINSTALL_UNDO_MS } from './service'
 import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
@@ -468,6 +468,66 @@ describe('another version of the program', () => {
     await expect(update).rejects.toThrow(/recalled/)
     expect(h.plugins.nativePlugins()).toEqual([])
     expect(await readdir(path.join(h.plugins.root, '.programs'))).toEqual([])
+  })
+})
+
+describe('installing again while Undo waits', () => {
+  async function uninstalled() {
+    const [one, two] = [release('1.0.0'), release('2.0.0')]
+    const h = await host([one, two])
+    h.publish('1.0.0', manifest('1.0.0', [program(one)]))
+    await h.install()
+    await writeFile(path.join(h.folder, 'data', 'notes.txt'), 'mine')
+    await h.plugins.uninstall(ID, { undoable: true })
+    return { h, two, notes: path.join(h.folder, 'data', 'notes.txt') }
+  }
+
+  it('removes only the new program when it fails', async () => {
+    const { h, two, notes } = await uninstalled()
+    const kept = await programs(h.folder)
+    expect(kept).toHaveLength(1)
+    // This host keeps no skill.
+    h.publish('2.0.0', {
+      ...manifest('2.0.0', [program(two)]),
+      'skills/look/SKILL.md': '---\nname: look\ndescription: Looks.\n---\n',
+    })
+    await expect(h.install()).rejects.toThrow('not used')
+    expect(h.asked).toContain(two.url)
+    expect(await programs(h.folder)).toEqual(kept)
+    await h.plugins.restore(ID)
+    expect(await h.says()).toBe('1.0.0')
+    expect(await readFile(notes, 'utf8')).toBe('mine')
+  })
+
+  it('keeps the data when the time for Undo runs out during the download', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { h, two, notes } = await uninstalled()
+      h.publish('2.0.0', manifest('2.0.0', [program(two)]))
+      let go = (): void => {}
+      h.gate.wait = new Promise((resolve) => (go = resolve))
+      // Less than what a download may stall for.
+      vi.advanceTimersByTime(UNINSTALL_UNDO_MS - 1_000)
+      const install = h.install()
+      install.catch(() => {})
+      await vi.waitFor(() => expect(h.asked).toContain(two.url))
+      vi.advanceTimersByTime(1_000)
+      // A change in turn: what the timer started is done after it.
+      await h.plugins.applyRecalls()
+      expect(await readFile(notes, 'utf8')).toBe('mine')
+      expect(h.plugins.restorable(ID)).toBe(true)
+
+      h.served.delete(two.url)
+      go()
+      await expect(install).rejects.toThrow(/no file at/)
+      expect(h.plugins.restorable(ID)).toBe(true)
+      vi.advanceTimersByTime(UNINSTALL_UNDO_MS)
+      await h.plugins.applyRecalls()
+      expect(h.plugins.restorable(ID)).toBe(false)
+      expect(existsSync(h.folder)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

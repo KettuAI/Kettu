@@ -70,6 +70,22 @@
       "more_other": "{{count}} more Bots · show them all",
       "unread": "Unread"
     },
+    "groups": {
+      "createTitle": "New Bot group",
+      "createAssignHint": "“{{bot}}” will be added to this group.",
+      "namePlaceholder": "e.g. Ops, Reviews, Research",
+      "new": "New Bot group…",
+      "newBot": "New Bot in this group…",
+      "renameAria": "Rename Bot group",
+      "emptyHint": "Drag Bots here",
+      "empty": "No Bots",
+      "offline": "This computer is offline",
+      "unchanged": "“{{name}}” wasn’t changed on {{hosts}}",
+      "renamedPartly": "Renamed to “{{name}}”, but not on {{hosts}}",
+      "dissolvedPartly": "Ungrouped “{{name}}”, but not on {{hosts}}",
+      "restoreFailed": "Couldn’t restore “{{name}}” on {{hosts}}",
+      "fileFailed": "Created “{{bot}}”, but couldn’t put it into “{{group}}”: {{error}}"
+    },
     "menu": {
       "edit": "Edit Bot…",
       "showIn": "Show workspace in {{name}}",

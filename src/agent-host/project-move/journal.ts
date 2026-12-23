@@ -345,6 +345,38 @@ async function finish(work: string, ops: readonly PlannedOp[]): Promise<void> {
   }
 }
 
+/** The first file that two of the steps name, as `keyOf` tells files apart; null when none is. */
+function namedTwice(
+  ops: readonly { file: string }[],
+  keyOf: (file: string) => string,
+): string | null {
+  const seen = new Set<string>()
+  for (const { file } of ops) {
+    const key = keyOf(file)
+    if (seen.has(key)) return file
+    seen.add(key)
+  }
+  return null
+}
+
+/**
+ * Whether an older version planned two new files for one place, of which only the last would be
+ * left. Files that differ only in case count as one, as they are on most disks; where they are
+ * two, going back loses nothing either.
+ */
+const losesFile = (ops: readonly PlannedOp[]): boolean =>
+  namedTwice(
+    ops.filter((op) => op.kind === 'write'),
+    (file) => file.normalize('NFC').toLowerCase(),
+  ) !== null
+
+/** Whether the last step may have made something already, so the change can only go on. */
+const lastBegun = async ({ id, data }: Plan, { last }: JournalOptions): Promise<boolean> =>
+  last ? last.begun({ id, data }).catch(() => true) : false
+
+const repeated = (file: string): FileError =>
+  new FileError(file, new Error('it would be replaced twice'))
+
 function stuck(error: unknown, work: string, state: StuckState = 'back'): StuckError {
   if (error instanceof StuckError) return error
   if (error instanceof FileError) return new StuckError(error.file, error.cause, state)
@@ -386,13 +418,15 @@ async function finishOrRevert(
 
 /**
  * Makes the change in `work`, a folder of its own. When it throws anything but a `StuckError`,
- * everything is as it was.
+ * everything is as it was. No two steps may name one file: only the last would count.
  */
 export async function runJournal(
   work: string,
   { id, ops, data }: JournalChange,
   options: JournalOptions = {},
 ): Promise<void> {
+  const twice = namedTwice(ops, (file) => file)
+  if (twice !== null) throw repeated(twice)
   const planned = ops.map((op, index): PlannedOp => ({
     kind: op.kind,
     file: op.file,
@@ -411,6 +445,7 @@ export async function runJournal(
     await mkdir(path.join(work, 'old'), { recursive: true })
     options.step?.('prepare intent')
     await writeWhole(at(work, 'intent'), plan)
+    await removeStaged(planned)
     const written: Written[] = []
     for (const [index, op] of ops.entries()) {
       const target = planned[index]!
@@ -426,7 +461,8 @@ export async function runJournal(
         } else target.backup = null
         if (op.kind !== 'write') return
         await mkdir(path.dirname(op.file), { recursive: true })
-        await removeStaged([target])
+        // Left by an earlier step: the disk takes both names for one file.
+        if (await exists(target.staged!)) throw repeated(op.file)
         options.step?.(`stage ${name}`)
         await op.stage(target.staged!)
         written.push({ of: op.file, file: target.staged! })
@@ -483,7 +519,14 @@ export async function recoverJournal(
       return { outcome: 'reverted', id }
     case 'plan':
       try {
-        await finishOrRevert(work, await readCurrent(work, 'plan'), options, true)
+        const plan = await readCurrent(work, 'plan')
+        if (losesFile(plan.ops) && !(await lastBegun(plan, options))) {
+          await revert(work, options).catch((error: unknown) => {
+            throw error instanceof Interrupted ? error : stuck(error, work)
+          })
+          return { outcome: 'reverted', id }
+        }
+        await finishOrRevert(work, plan, options, true)
       } catch (error) {
         if (error instanceof Interrupted || error instanceof StuckError) throw error
         return { outcome: 'reverted', id }
