@@ -1446,6 +1446,7 @@ function ComposerInner({
       knownLevels: activeEffortOptions?.levels,
       fallbackOption: rawEffort,
       pickedValue: pendingPicked,
+      sessionConfig: pending ? undefined : config,
     })
   }, [
     activeEffortAgentId,
@@ -1454,6 +1455,7 @@ function ComposerInner({
     activeEffortOptions?.levels,
     rawEffort,
     pending,
+    config,
   ])
   const summaryModel = useSessionsStore((s) => s.byId[sessionId]?.model ?? null)
   const limitModel = useMemo(
@@ -2656,15 +2658,6 @@ function ComposerInner({
       onAppEvent((event) => {
         if (event.kind !== 'send-composer' || event.sessionId !== sessionId) return
         if (event.paneId === null || event.paneId === paneId) sendFromReply()
-      }),
-    [sessionId, paneId],
-  )
-  const continueFromThread = useEffectEvent(continueTurn)
-  useEffect(
-    () =>
-      onAppEvent((event) => {
-        if (event.kind !== 'continue-turn' || event.sessionId !== sessionId) return
-        if (event.paneId === null || event.paneId === paneId) continueFromThread()
       }),
     [sessionId, paneId],
   )

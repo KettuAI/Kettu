@@ -973,6 +973,33 @@ export function holdingLimit(
   return near ? { limit: near, reached: false } : null
 }
 
+/**
+ * The windows that keep work nobody watches, a Bot's or a routine's, from starting on `model`, the
+ * agent's own when null: `holdingLimit`'s first, then the others used up or nearly. A window the
+ * user lets extra usage cover holds nothing back. Empty when the work may start.
+ */
+export function unattendedLimits(
+  limits: readonly PlanLimit[],
+  modelOption: ConfigOption | undefined,
+  model: string | null | undefined,
+  now: number,
+): PlanLimit[] {
+  const chosen = typeof model === 'string' ? model.trim() : ''
+  const target = chosen ? modelOptionForValue(modelOption, chosen) : modelOption
+  const eligible = limits.filter((limit) => !limit.extraUsage)
+  const first = holdingLimit(eligible, target, now)?.limit
+  if (!first) return []
+  const others = limitsHoldingModel(eligible, target).filter(
+    (limit) =>
+      limit !== first &&
+      (limit.resetsAt === null || limit.resetsAt > now) &&
+      // A resource pack holds only when no other window does, and the other way around.
+      isResourcePackLimit(limit) === isResourcePackLimit(first) &&
+      (isLimitExhausted(limit, now) || Math.round(limit.usedPercent ?? -1) >= NEAR_PERCENT),
+  )
+  return [first, ...others]
+}
+
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR

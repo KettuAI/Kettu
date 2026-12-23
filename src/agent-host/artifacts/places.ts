@@ -72,12 +72,14 @@ export async function placesOf(store: ArtifactStore, found: FoundVersion): Promi
       const json = await text(store, found, CONTENT_ENTRIES.sheet)
       const parsed = json === null ? null : parseWorkbook(json)
       if (!parsed || !('book' in parsed)) return []
-      return parsed.book.sheets.map((sheet) => ({
-        kind: 'sheet' as const,
-        name: sheet.name,
-        link: artifactLink(id, { kind: 'range', sheet: sheet.name, range: 'A1' }),
-        key: sheet.name,
-      }))
+      return parsed.book.sheets
+        .filter((sheet) => !sheet.hidden)
+        .map((sheet) => ({
+          kind: 'sheet' as const,
+          name: sheet.name,
+          link: artifactLink(id, { kind: 'range', sheet: sheet.name, range: 'A1' }),
+          key: sheet.name,
+        }))
     }
     const json = await text(store, found, CANVAS_FILE)
     if (json === null) return []

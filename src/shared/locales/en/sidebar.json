@@ -449,6 +449,7 @@
       "files": "The files in both folders",
       "messages": "The old path where messages and prompts mention it",
       "paired": "What other computers hold about this project, such as access of their Bots; choose it again there",
+      "trust": "What you allowed the hooks and MCP servers of the old folder; Kettu asks again",
       "worktrees_one": "1 session uses a git worktree. If the repository was moved to the new folder, the worktree may have lost it; run <code>git worktree repair</code> in the new folder, followed by the worktree's path. Kettu does not run it for you.",
       "worktrees_other": "{{count}} sessions use git worktrees. If the repository was moved to the new folder, they may have lost it; run <code>git worktree repair</code> in the new folder, followed by the worktrees' paths. Kettu does not run it for you.",
       "worktreesMore_one": "and 1 more",
@@ -458,6 +459,15 @@
       "thisComputer": "this computer",
       "confirm": "Change folder",
       "starting": "Starting…",
+      "open": {
+        "title": "The folder of “{{name}}” is gone",
+        "body": "The folder you opened is an extra folder of this project. Move the project here to keep its sessions and settings, or open the folder as a new project and leave this one as it is. No file on disk is moved or deleted.",
+        "away": "If the old folder is on a disk or share that isn't connected, cancel and connect it first.",
+        "others": "It is also an extra folder of {{names}}, whose own folder is gone too. If you move the project here, it leaves that list.",
+        "refused": "The folder you opened is an extra folder of this project, but the project can't be moved here. You can open it as a new project, which leaves this one as it is.",
+        "move": "Move project here",
+        "asNew": "Open as new project"
+      },
       "refusedTitle": "The project can't use this folder",
       "refused": {
         "space": "The disk is {{size}} short. Kettu keeps a copy of the files it replaces until the change is done, and its databases need some room to change.",
@@ -1246,6 +1256,9 @@
     "copyHint": "Paths relative to the project, one per line, copied into each new worktree. The project’s .worktreeinclude is read too.",
     "setup": "Setup command",
     "setupHint": "Runs in each new worktree, such as to install dependencies. Leave it empty to run none.",
+    "limit": "Time limit for the setup command",
+    "limitMinutes": "{{minutes}} minutes",
+    "limitHint": "A command that runs longer is stopped, along with everything it started.",
     "wait": "First message waits for setup",
     "waitHint": "The agent starts once the files are copied and the command has finished.",
     "botsOnBranch": "Let Bots work on the current branch",

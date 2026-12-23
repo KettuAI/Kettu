@@ -12,7 +12,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/comp
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoveWorktree } from '@renderer/features/worktrees/remove-worktree-model'
+import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import { errorMessage, host } from '@renderer/lib/host'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { StateDetailText, StateRow, TrayButton } from '../tray-state'
 import { TurnDots } from '../turn-dots'
@@ -169,13 +171,20 @@ function SetupFailedRow({
   const { t } = useTranslation('session')
   const { t: sidebar } = useTranslation('sidebar')
   const summary = useSessionsStore((s) => s.byId[sessionId])
+  const project = useProjectsStore((s) =>
+    failure?.timedOut && summary ? findProjectForSession(s.projects, summary) : undefined,
+  )
   const [busy, setBusy] = useState<'retry' | 'skip' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const output = useSetupLog(sessionId, open, false)
   const detail = failure?.message ? lastLines(failure.message, FAILURE_LINES) : ''
-  const title = t('worktree.failedTitle')
-  const note = failure ? failureText(t, failure) : t('worktree.failedWaits')
+  // As the title, since the actions leave a note too little room for it.
+  const timedOut = failure?.timedOut && failure.minutes !== undefined
+  const title = timedOut
+    ? t('worktree.failedTimedOut', { minutes: failure.minutes })
+    : t('worktree.failedTitle')
+  const note = timedOut ? undefined : failure ? failureText(t, failure) : t('worktree.failedWaits')
 
   const run = (action: 'retry' | 'skip') => {
     setBusy(action)
@@ -197,9 +206,19 @@ function SetupFailedRow({
         title={title}
         note={note}
         error={error}
-        hint={`${title} · ${error ?? note}`}
+        hint={[title, error ?? note].filter(Boolean).join(' · ')}
         busy={busy !== null}
         actions={[
+          ...(project
+            ? [
+                {
+                  id: 'limit',
+                  label: t('worktree.changeLimit'),
+                  variant: 'ghost' as const,
+                  onPress: () => openWorktreeSettings(project),
+                },
+              ]
+            : []),
           {
             id: 'skip',
             label: t('worktree.skip'),

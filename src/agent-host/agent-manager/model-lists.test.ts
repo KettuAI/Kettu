@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentId } from '@shared/thread'
 import { AGENT_TIMINGS, type AgentSessionHooks } from './deps'
-import { ModelLists, programChanged } from './model-lists'
+import { ModelLists, programChanged, retryWait } from './model-lists'
 import type { Slot } from './slot'
 
 const HOUR = 60 * 60_000
@@ -28,6 +28,7 @@ function setup(options: {
     runtimeProgram: options.process ?? null,
     modelListHeldUntil: 0,
     modelListHeldFor: null,
+    optionsFailures: 0,
   } as unknown as Slot
   const lists = new ModelLists({
     timings: AGENT_TIMINGS,
@@ -53,6 +54,13 @@ describe('programChanged', () => {
     expect(programChanged('runtime:2.1.348|', NEW)).toBe(true)
     // A file that could not be read is no other file.
     expect(programChanged(OLD, 'runtime:2.1.348|cmd:/bin/claude')).toBe(false)
+  })
+})
+
+describe('retryWait', () => {
+  it('doubles from minutes up to the age a list expires at', () => {
+    const waits = [1, 2, 3, 7, 8, 100].map((failures) => retryWait(AGENT_TIMINGS, failures))
+    expect(waits.map((ms) => ms / 60_000)).toEqual([5, 10, 20, 320, 360, 360])
   })
 })
 

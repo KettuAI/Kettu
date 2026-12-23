@@ -76,7 +76,7 @@ import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { botIdOfSession } from '@renderer/stores/bot-pages'
-import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { botEmptyStartKey, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
   botWorkTrees,
@@ -469,7 +469,7 @@ const BotRow = memo(function BotRow({
     useShallow((s) => {
       const map: Record<string, boolean> = {}
       for (const chat of openChats) {
-        if (s.pendingChat?.[chat.id]) map[chat.id] = true
+        if (s.pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) map[chat.id] = true
       }
       return map
     }),
@@ -1209,9 +1209,10 @@ function BotSubChats({
           const selected = viewing && activeChatId === chat.id
           const isWaiting =
             (summary?.permissionCount ?? 0) > 0 ||
-            summary?.folderAsk === true ||
+            summary?.folderAsk !== undefined ||
             chatReqState.waiting.has(chat.id)
-          const isPending = Boolean(pendingChat?.[chat.id]) || (isDefault && pendingMain)
+          const isPending =
+            Boolean(pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) || (isDefault && pendingMain)
           const isRunning =
             isPending ||
             summary?.status === 'running' ||

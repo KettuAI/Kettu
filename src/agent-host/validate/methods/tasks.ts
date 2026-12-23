@@ -283,6 +283,7 @@ export function tasksValidators(
       const o = fields(params)
       return { taskId: taskId(o), lane: string(o, 'lane', ID_CHARS) }
     },
+    'tasks.leftWorktrees': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.removeWorktree': (params) => {
       const o = fields(params)
       return {

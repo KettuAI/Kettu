@@ -2,7 +2,7 @@
 // codex-acp offered, so sessions, their stored choices and Routines' modes carry over. Codex has
 // no session settings of its own between turns: every turn sends them.
 
-import { hasUsableEffortLevels } from '@shared/agent-providers'
+import { hasUsableEffortLevels, providerModelEffortLevels } from '@shared/agent-providers'
 import { carriedEffort, loweredEffort } from '@shared/effort'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { ConfigOption } from '@shared/thread'
@@ -463,7 +463,9 @@ function resolvedModelEfforts(
   const modelLevels = model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
   if (customEffortLevels !== undefined) {
     if (customEffortLevels.length === 0) return null
-    if (model && hasUsableEffortLevels(modelLevels)) {
+    // Codex's own list stands in for the default levels, never for the ones the user set.
+    const unset = customEffortLevels.join() === providerModelEffortLevels('codex', null).join()
+    if (unset && model && hasUsableEffortLevels(modelLevels)) {
       return { source: 'model', levels: modelLevels }
     }
     return { source: 'custom', levels: customEffortLevels }

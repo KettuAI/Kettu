@@ -5,6 +5,7 @@ import { HARNESS_IDS, harnessOf } from './agents'
 import type { BotGrantLevel } from './bots'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { RoutineDelivery, RunDelivery } from './routine-delivery'
+import type { RoutineWait } from './routine-wait'
 import type { AgentId, HarnessId, StopReason, TokenTotals } from './thread'
 import { cutText } from './whole-text'
 
@@ -146,6 +147,8 @@ export interface Routine {
   createdAt: number
   updatedAt: number
   checkedThrough: number // every scheduled time up to here has run, been skipped or caught up
+  /** The run a one-time routine still owes, since it could not start at its time. */
+  waiting?: RoutineWait
 }
 
 export const TIME_LIMITS = [15, 30, 60, 120, 240] as const
@@ -183,6 +186,7 @@ export type RoutineDraft = Omit<
   | 'waitingKeptRunSessions'
   | 'hold'
   | 'deliverTo'
+  | 'waiting'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean

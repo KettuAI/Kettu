@@ -64,12 +64,8 @@ import { SidebarFold } from './sidebar-fold'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { archiveTask } from '@renderer/features/tasks/actions'
-import {
-  CancelTaskDialog,
-  DeleteTaskDialog,
-  TaskMenuItems,
-  TaskTitleField,
-} from '@renderer/features/tasks/task-menu'
+import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from '@renderer/features/tasks/task-menu'
+import { DeleteTasksDialog } from '@renderer/features/tasks/delete-task-dialog'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
 import { errorMessage } from '@renderer/lib/host'
@@ -724,7 +720,7 @@ export const TaskRow = memo(function TaskRow({
         </SidebarFold>
       )}
       <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
-      <DeleteTaskDialog task={task} open={deleting} onOpenChange={setDeleting} />
+      <DeleteTasksDialog tasks={[task]} open={deleting} onOpenChange={setDeleting} />
     </motion.li>
   )
 })

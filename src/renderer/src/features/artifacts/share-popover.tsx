@@ -55,15 +55,15 @@ import { canChange } from '@renderer/stores/sharing'
 import { openSettings } from '@renderer/stores/view'
 import './viewer.css'
 import { ArtifactHostScope } from './artifact-host-scope'
-import { CanvasNotSavedError, savedVersion } from './canvas-unsaved'
+import { NotSavedError, savedVersion } from './saved-version'
 
 /** The warning shown before the first publish, once per device. */
 const NOTICE_KEY = 'sharing.firstPublishSeen'
 
 type Failure =
   | Extract<SharingResult, { failed: string }>
-  /** Nothing was published, since the latest changes to the canvas could not be saved first. */
-  | { failed: 'canvas_unsaved'; message: string }
+  /** Nothing was published, since the latest changes could not be saved first. */
+  | { failed: 'unsaved'; message: string }
 
 /** An address as people read it: without `https://` and the trailing slash. */
 function shortAddress(url: string): string {
@@ -140,7 +140,7 @@ interface ShareButtonProps {
   shown: number
   /** The latest version, which Update offers when it is newer than the published one. */
   head: number
-  /** A canvas, whose latest changes are saved before they are published. */
+  /** A canvas, whose changes its host holds a while before they become a version. */
   canvas: boolean
   /** `shown` is the latest version, not an earlier one picked in the history. */
   latest: boolean
@@ -229,8 +229,8 @@ function ShareButtonBody({
     setFailure(null)
     void action()
       .catch((error: unknown): Failure => {
-        if (error instanceof CanvasNotSavedError) {
-          return { failed: 'canvas_unsaved', message: error.message }
+        if (error instanceof NotSavedError) {
+          return { failed: 'unsaved', message: error.message }
         }
         throw error
       })
@@ -343,17 +343,17 @@ function ShareButtonBody({
     !(cloudOff && published.target === 'kettu')
   const reason = !failure
     ? null
-    : failure.failed === 'canvas_unsaved'
+    : failure.failed === 'unsaved'
       ? failure.message
       : t(`share.failures.${failure.failed}`, { count: CLOUDFLARE_FREE_WORKERS })
 
-  // Changes to a published canvas become a version as the panel opens, so Update offers them.
-  const saves = open && canvas && latest && canManage
+  // Changes to a published artifact become a version as the panel opens, so Update offers them.
+  const saves = open && latest && canManage
   const saveFirst = (): void => {
     retry.current = saveFirst
     setFailure(null)
-    savedVersion({ id, version: head, canvas: true, latest: true }).catch((error: Error) =>
-      setFailure({ failed: 'canvas_unsaved', message: error.message }),
+    savedVersion({ id, version: head, canvas, latest: true }, { quiet: true }).catch(
+      (error: Error) => setFailure({ failed: 'unsaved', message: error.message }),
     )
   }
   useEffect(() => {
@@ -777,7 +777,7 @@ function ShareButtonBody({
           {reason && (
             <div role="alert" className="k-share__note">
               <p className="k-av-error">{reason}</p>
-              {(failure?.failed === 'network' || failure?.failed === 'canvas_unsaved') && (
+              {(failure?.failed === 'network' || failure?.failed === 'unsaved') && (
                 <Button variant="secondary" size="sm" onClick={() => retry.current?.()}>
                   {t('share.tryAgain')}
                 </Button>

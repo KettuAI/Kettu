@@ -2,7 +2,7 @@
 // agent runs inside it: every prompt is told to the test and answered only when the test says so.
 // Bundled and started by ./restart-host.ts.
 
-import type { BotGrantLevel } from '@shared/bots'
+import type { BotGrantLevel, BotRequest } from '@shared/bots'
 import type { HostMethod, HostParams } from '@shared/agent-host'
 import { BotManager } from '../bots/manager'
 import type { ChannelInboundMessage } from '../bots/channels/types'
@@ -118,6 +118,7 @@ PluginsService.prototype.botChannels = () => [CHAT_CHANNEL]
 const inside = BotManager.prototype as unknown as {
   load(): Promise<void>
   saveRuntimeNow(options?: object): Promise<void>
+  dispatch(params: object): Promise<BotRequest>
   channelInbound: { take(m: ChannelInboundMessage): Promise<unknown>; waiting: Waiting }
   channels: { roleLevel(bot: object, key: string, chat: string, role: string): BotGrantLevel }
   deps: { channelPlugins?: object }
@@ -206,6 +207,18 @@ async function main(): Promise<void> {
       await host.stop()
       setImmediate(() => process.exit(0))
       return null
+    }
+    if (call.kind === 'dispatch') {
+      const { botId, source, title } = call
+      return bots.dispatch({
+        botId,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title,
+        prompt: title,
+        source,
+      })
     }
     const { botId, id, text, access } = call
     return bots.channelInbound.take({

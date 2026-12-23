@@ -42,10 +42,11 @@
   cursor: col-resize;
   -webkit-app-region: no-drag;
 }
+/* The line runs down the cards, not through the title row. */
 .kp-resizer::before {
   content: '';
   position: absolute;
-  top: 0;
+  top: var(--sheet-head);
   bottom: 0;
   left: 50%;
   width: 1px;

@@ -213,6 +213,8 @@ export interface QueryOptions {
   includePartialMessages?: boolean
   forwardSubagentText?: boolean
   perTaskStopAffordance?: boolean
+  /** The level the session starts at, until its flag settings name another. */
+  effort?: string
   /** A `prompt_suggestion` after each turn, which Claude Code skips on its own in some cases. */
   promptSuggestions?: boolean
   settingSources?: SettingSource[]

@@ -117,14 +117,6 @@ export function parseKimiCodeUsage(value: unknown, now: number): VendorUsage | n
       percentLimit(id, fiveHour ? '5-hour' : 'Usage', used, now, time(detail?.resetTime)),
     )
   }
-  const weekly = object(root.usage)
-  const weeklyUsed = counted(weekly)
-  if (weeklyUsed !== null) {
-    limits.set(
-      'seven_day',
-      percentLimit('seven_day', 'Weekly', weeklyUsed, now, time(weekly?.resetTime)),
-    )
-  }
   // A window told both ways is taken from the shares, as Kimi Code does.
   const usages = object(root.usages)
   const shared = new Set<string>()
@@ -134,6 +126,16 @@ export function parseKimiCodeUsage(value: unknown, now: number): VendorUsage | n
     if (!read) continue
     shared.add(id)
     limits.set(id, percentLimit(id, label, read.used, now, read.resetsAt))
+  }
+  // Kimi has no weekly limit any more and sends `usage` only for old clients, so it counts just
+  // when the shares tell no window.
+  const weekly = shared.size === 0 ? object(root.usage) : null
+  const weeklyUsed = counted(weekly)
+  if (weeklyUsed !== null) {
+    limits.set(
+      'seven_day',
+      percentLimit('seven_day', 'Weekly', weeklyUsed, now, time(weekly?.resetTime)),
+    )
   }
   const wallet = boosterWallet(root.boosterWallet ?? root.booster_wallet)
   return { limits: [...limits.values()], balances: wallet ? [wallet] : [] }

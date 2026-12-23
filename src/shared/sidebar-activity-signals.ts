@@ -250,6 +250,7 @@ export type ActivitySessionSignalSummary = Pick<
   | 'manualUnread'
   | 'permissionCount'
   | 'directPermissionCount'
+  | 'folderAsk'
   | 'stillRunning'
   | 'workPending'
   | 'projectPath'
@@ -286,6 +287,8 @@ export function aggregateActivitySessionsSignal<
   let waitingCount = 0
   let hasError = false
   let hasUnread = false
+  let folderCards = 0
+  let folderBelow = false
 
   const visibleBotsById = new Map<string, ActivityBotSignalView>()
   for (const bot of params.bots) {
@@ -314,8 +317,12 @@ export function aggregateActivitySessionsSignal<
     if (params.isSessionExcluded?.(session)) continue
 
     const waiting = userWaitingCount(session)
+    if (session.folderAsk === 'here') folderCards += 1
+    else if (session.folderAsk === 'below') folderBelow = true
     if (waiting > 0) {
       waitingCount += waiting
+    } else if (session.folderAsk) {
+      if (session.status === 'awaiting_permission') waitingCount += 1
     } else if (session.attention === 'permission' || session.status === 'awaiting_permission') {
       waitingCount += 1
     }
@@ -327,6 +334,8 @@ export function aggregateActivitySessionsSignal<
     }
   }
 
+  // A folder question shows on every session above its card and is still one thing to answer.
+  waitingCount += folderCards || (folderBelow ? 1 : 0)
   return { waitingCount, hasError, hasUnread }
 }
 

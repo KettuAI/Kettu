@@ -2270,6 +2270,35 @@ describe('BotManager & BotTools', () => {
     expect(finalCard?.dispatches?.[0]?.status).toBe('delivered')
   })
 
+  it('has the chat a hand-off was sent to answer it after another becomes the default (#10217)', async () => {
+    const bot = await manager.create({ name: 'Ops Bot', handle: 'ops', agentId: 'claude-code' })
+    const { botSessionId, entryId } = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'user-sess-1',
+      text: 'Check the build',
+    })
+    const { chatId } = await manager.newChat(bot.id)
+    await manager.setDefaultChat(bot.id, chatId)
+    const fresh = await manager.sendMain({ botId: bot.id, text: 'Something else' })
+    expect(fresh.sessionId).not.toBe(botSessionId)
+    expect(manager.isMainServingHandoff(botSessionId)).toBe(true)
+    expect(manager.isMainServingHandoff(fresh.sessionId)).toBe(false)
+
+    const card = () => sessions.handoffs.find((item) => item.entryId === entryId)
+    const endTurn = async (sessionId: string, reply: string): Promise<void> => {
+      sessions.repliesBySession.set(sessionId, reply)
+      for (const status of ['running', 'ready']) {
+        await manager.onLocalSessionUpdate({ sessionId, status, permissionCount: 0 })
+      }
+    }
+    await endTurn(fresh.sessionId, 'Answer of the new chat')
+    expect(card()).toMatchObject({ status: 'sent', summary: null })
+    await endTurn(botSessionId, 'Answer of the old chat')
+    expect(card()).toMatchObject({ status: 'completed', summary: 'Answer of the old chat' })
+    expect(manager.isMainServingHandoff(botSessionId)).toBe(false)
+  })
+
   it('waits for all dispatched requests in a multi-dispatch handoff before settling (#3214)', async () => {
     const bot = await manager.create({
       name: 'Release Bot',
@@ -5537,6 +5566,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
 describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
   let tmpDir: string
   let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let stopReaches = true
   let remoteCalls: BotRemoteCall[]
   const managers: BotManager[] = []
 
@@ -5573,6 +5603,9 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
         if (call.kind === 'dispatch_session') {
           return { ok: true, data: { sessionId: 'remote-sess-1', branch: 'main' } }
         }
+        if (call.kind === 'stop_session' && !stopReaches) {
+          return { ok: false, code: 'offline', message: 'That computer is offline.' }
+        }
         return { ok: true, data: null }
       },
       emit: () => {},
@@ -5586,6 +5619,7 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3711-'))
     sessions = makeFakeSessionBridge()
+    stopReaches = true
     remoteCalls = []
   })
 
@@ -5618,6 +5652,33 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
     })
     return { manager, bot, folder }
   }
+
+  it.each([true, false])(
+    'tells what stopping it did to its work on another computer, reached: %s',
+    async (reached) => {
+      const { manager, bot, folder } = await setup()
+      const child = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Check the API',
+        prompt: 'Check it',
+        parentSessionId: folder.sessionId!,
+      })
+      stopReaches = reached
+      const done = await manager.finishSessionStop({
+        callerSessionId: 'user-sess',
+        targetHostId: null,
+        sessionIds: [folder.sessionId!],
+        cascade: true,
+      })
+      const ref = { id: child.sessionId, title: 'Check the API', hostId: 'host-linux' }
+      expect(done.stopped).toMatchObject(reached ? [ref] : [])
+      expect(done.failed).toMatchObject(
+        reached ? [] : [{ ...ref, reason: expect.stringContaining('offline') }],
+      )
+    },
+  )
 
   it('starts work in granted projects here and on another computer, no wider than itself', async () => {
     const { manager, bot, folder } = await setup()
@@ -9101,7 +9162,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedConcurrent).toMatchObject({
       ok: false,
       skipReason: 'bot_limit',
+      wait: 'bot_slots',
     })
+    expect(await manager.routineLimit(bot.id)).toBe('bot_slots')
     if (blockedConcurrent.ok) throw new Error('expected skipped')
     expect(blockedConcurrent.reason).toContain('concurrent session limit (1)')
 
@@ -9154,7 +9217,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedDaily).toMatchObject({
       ok: false,
       skipReason: 'bot_limit',
+      wait: 'bot_daily',
     })
+    expect(await manager.routineLimit(bot.id)).toBe('bot_daily')
     if (blockedDaily.ok) throw new Error('expected daily limit skip')
     expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
   })
@@ -9681,6 +9746,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
       projectPath: '/Users/dev/app',
       title: 'Read-only audit',
       prompt: 'Inspect logs',
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
     })
     expect(req.status).toBe('running')
     // Simulate mid-turn intermediate progress text left in the stopped child session.

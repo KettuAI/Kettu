@@ -53,6 +53,7 @@ import {
   dayWord,
   lastEnded,
   nextProgress,
+  owedNotice,
   pauseNotice,
   routineProject,
   routineState,
@@ -282,7 +283,7 @@ export function RoutineCard({
   const slot: StripSlot | null =
     state.kind === 'queued'
       ? { kind: 'queued', progress: 1 }
-      : state.kind === 'paused'
+      : state.kind === 'paused' || state.kind === 'owed'
         ? { kind: 'paused', progress: 1 }
         : state.kind === 'off'
           ? { kind: 'off', progress: 0 }
@@ -389,7 +390,7 @@ export function RoutineCard({
     off: !activeRun?.sessionId || openingRun,
   }
   const buttons =
-    state.kind === 'next' || state.kind === 'paused' || state.kind === 'on'
+    state.kind === 'next' || state.kind === 'paused' || state.kind === 'owed' || state.kind === 'on'
       ? [runButton]
       : state.kind === 'running' || state.kind === 'waiting'
         ? [viewButton]
@@ -698,6 +699,12 @@ function nextFacts(
           hint: state.pause && pauseNotice(state.pause, now, hostId),
         }),
       }
+    case 'owed':
+      return {
+        status: t(`owed.${state.for}.title`),
+        detail: schedule,
+        hint: owedNotice(state, now, hostId),
+      }
     default:
       return { status: t(`card.${state.kind}`), detail: schedule }
   }
@@ -871,6 +878,19 @@ function NextLine({
         </>
       )
     }
+    case 'owed':
+      return (
+        <>
+          <span className="k-rk__when">
+            <span className="k-rk__state" data-tone="amber">
+              <Icon icon={Clock01Icon} size={15} />
+              {t(`owed.${state.for}.title`)}
+            </span>
+          </span>
+          <span className="k-rk__end">{runNow}</span>
+          <small className="k-rk__sub">{owedNotice(state, now, hostId)}</small>
+        </>
+      )
     case 'done':
       return (
         <span className="k-rk__when">
@@ -1070,6 +1090,20 @@ function SlotTip({
         {state.pause && (
           <div className="k-rstrip__tip-meta">{pauseNotice(state.pause, now, hostId)}</div>
         )}
+        {runNow(t('tip.runAnyway'))}
+      </>
+    )
+  }
+  if (state.kind === 'owed') {
+    return (
+      <>
+        <div className="k-rstrip__tip-head">
+          <span className="k-rk-glyph" data-tone="amber">
+            <Icon icon={Clock01Icon} size={14} />
+          </span>
+          <b>{t(`owed.${state.for}.title`)}</b>
+        </div>
+        <div className="k-rstrip__tip-meta">{owedNotice(state, now, hostId)}</div>
         {runNow(t('tip.runAnyway'))}
       </>
     )

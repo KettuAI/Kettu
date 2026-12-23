@@ -153,11 +153,12 @@ export default defineConfig([
     rules: { 'kettu/no-unguarded-window-contents': 'error' },
   },
   {
-    // What an artifact or Office file holds goes into its XML or HTML as it is: replace() would
-    // expand $& and the like in it and break the file.
+    // What an artifact or Office file holds goes into its XML or HTML, and onto the page, as it is:
+    // replace() would expand $& and the like in it and break the file or show other words.
     files: [
       'src/agent-host/artifacts/**/*.ts',
       'src/main/artifacts/**/*.ts',
+      'src/renderer/src/viewers/**/*.{ts,tsx}',
       'src/shared/{office-xml,xlsx-read,pptx-deck}.ts',
     ],
     ignores: ['**/*.test.ts'],

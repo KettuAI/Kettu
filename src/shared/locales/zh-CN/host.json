@@ -271,6 +271,10 @@
       "unknown": "Kettu 无法确认 {{path}} 里是否还有未保存的工作，没有清理它。",
       "turn": "这项工作结束后会话又继续了，Kettu 没有清理 {{path}}。"
     },
+    "sessionGone": {
+      "title": "{{agent}} 里已经没有这个会话了",
+      "description": "Kettu 新开了一个 {{agent}} 会话，并带上这里保存的对话继续。"
+    },
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
@@ -1346,7 +1350,8 @@
     },
     "notice": {
       "rerouted": "Codex 从 {{from}} 换到了 {{to}}",
-      "configWarning": "Codex 配置警告"
+      "configWarning": "Codex 配置警告",
+      "contextWindow": "Codex 实际给这个模型用的上下文窗口是 {{reported}}，不是设置的 {{configured}}。"
     },
     "command": {
       "plan": {
@@ -2842,7 +2847,8 @@
     "copyCount": "要复制的文件最多 {{max}} 个",
     "copyPaths": "要复制的文件必须写成路径",
     "copyEntry": "复制 {{entry}}：{{reason}}",
-    "setupCommand": "初始化命令最多 {{max}} 个字符"
+    "setupCommand": "初始化命令最多 {{max}} 个字符",
+    "setupMinutes": "初始化命令的时限只能是这些分钟数之一：{{choices}}"
   },
   "migration": {
     "helperNotTrusted": "当前版本的 Kettu 没有内置可信的迁移脚本（kettu-migrate.mjs）校验值，因此不会下载或运行它。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。",

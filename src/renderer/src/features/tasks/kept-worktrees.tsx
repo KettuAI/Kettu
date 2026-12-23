@@ -2,18 +2,17 @@
 
 import { Folder01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { WorktreeHold } from '@shared/git'
 import type { TaskKeptWorktree, TaskView } from '@shared/workflow'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { copyText } from '@renderer/features/settings/remote-web-admin'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoval, shownState } from '@renderer/features/worktrees/remove-worktree-model'
-import { basename } from '@renderer/lib/format'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { holdReasons } from './left-worktrees'
 
 function askRemoveKept(view: TaskView, kept: TaskKeptWorktree): void {
   const at = { taskId: view.id, lane: kept.lane }
@@ -45,16 +44,6 @@ function KeptRow({ view, kept }: { view: TaskView; kept: TaskKeptWorktree }) {
   const { t } = useTranslation('tasks')
   // Only this computer's folders open in its file manager.
   const opens = taskHost(view.id) === null && !isWeb
-  const several = new Set(kept.holds.map((hold) => hold.path)).size > 1
-  const reason = (hold: WorktreeHold): string => {
-    const why =
-      hold.why === 'failed'
-        ? t('kept.failed', { message: hold.message ?? '' })
-        : hold.why === 'unknown'
-          ? t('kept.unknown')
-          : t(`kept.${hold.why}`, { count: hold.count ?? 1 })
-    return several ? t('kept.inRepository', { name: basename(hold.repo), why }) : why
-  }
   const open = async () => {
     try {
       if (opens) await window.kettu.shell.showItem(kept.path)
@@ -68,7 +57,7 @@ function KeptRow({ view, kept }: { view: TaskView; kept: TaskKeptWorktree }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate font-mono text-code text-primary">{kept.branch}</span>
         <span className="text-hint wrap-anywhere text-secondary">
-          {kept.holds.map(reason).join(t('separator'))}
+          {holdReasons(t, kept.holds).join(t('separator'))}
         </span>
         <span className="truncate text-hint text-tertiary" title={kept.path}>
           {kept.path}

@@ -3456,7 +3456,8 @@ button.kbs-crumb:hover {
   height: 100%;
   min-height: 0;
 }
-/* Invisible resize handle centered on the 1px divider between chat and Bot column. */
+/* Invisible resize handle centered on the 1px divider between chat and Bot column; its line covers
+   the divider, which starts below the title row. */
 .kbp-divider-handle {
   position: absolute;
   top: 0;
@@ -3472,7 +3473,7 @@ button.kbs-crumb:hover {
 .kbp-divider-handle::before {
   content: '';
   position: absolute;
-  top: 0;
+  top: var(--sheet-body);
   bottom: 0;
   left: 3px;
   width: 2px;

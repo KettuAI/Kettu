@@ -12,6 +12,9 @@ import type { SetupOptions, SetupRun } from './api'
 
 /** How long a stopped command gets after `SIGTERM` before `SIGKILL`. */
 export const SETUP_STOP_GRACE_MS = 3_000
+/** How long a result waits for processes that were killed to be gone. */
+const GONE_MS = 5_000
+const GONE_POLL_MS = 50
 /** How long output may still arrive after the command exits, from what it left running. */
 const DRAIN_MS = 1_000
 
@@ -44,6 +47,21 @@ export interface SetupDeps {
   now: () => number
 }
 
+/** Waits until none of the processes is left, or gives up: a signal is sent before it takes effect. */
+async function gone(control: ProcessControl, pids: number[]): Promise<void> {
+  const left = (pid: number): boolean => {
+    try {
+      control.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  for (let waited = 0; waited < GONE_MS && pids.some(left); waited += GONE_POLL_MS) {
+    await control.delay(GONE_POLL_MS)
+  }
+}
+
 /** Never rejects: a command that fails, cannot start or is stopped is in the result. */
 export function runSetup(
   command: string,
@@ -66,6 +84,7 @@ export function runSetup(
   return new Promise<SetupRun>((resolve) => {
     let tail = ''
     let timedOut = false
+    let halted: Promise<void> | undefined
     let stopped = false
     let exitCode: number | null = null
     let settled = false
@@ -104,7 +123,10 @@ export function runSetup(
       child.stdout?.destroy()
       child.stderr?.destroy()
       for (const decoder of decoders) append(decoder.end())
-      resolve({ exitCode: stopped ? null : exitCode, timedOut, tail })
+      const result: SetupRun = { exitCode: stopped ? null : exitCode, timedOut, tail }
+      // A retry must not run beside what a command out of time started and is still ending.
+      if (timedOut && halted) void halted.then(() => resolve(result))
+      else resolve(result)
     }
 
     const stop = (): void => {
@@ -112,14 +134,23 @@ export function runSetup(
       stopped = true
       const pid = child.pid
       if (pid === undefined) return
-      void stopTrees(deps.control, [{ pid, startedAt }], SETUP_STOP_GRACE_MS).catch(() => {
-        // Listing failed: the root alone is still stopped.
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // Already gone.
-        }
-      })
+      halted = stopTrees(deps.control, [{ pid, startedAt }], SETUP_STOP_GRACE_MS).then(
+        ({ members }) =>
+          gone(
+            deps.control,
+            members.map((row) => row.pid),
+          ),
+        () => {
+          // Listing failed. While the command runs, the group it leads is still its own.
+          if (child.exitCode !== null || child.signalCode !== null) return
+          try {
+            if (deps.platform === 'win32') child.kill('SIGKILL')
+            else deps.control.kill(-pid, 'SIGKILL')
+          } catch {
+            // Already gone.
+          }
+        },
+      )
     }
     const onAbort = (): void => stop()
 
@@ -132,6 +163,7 @@ export function runSetup(
     })
     child.on('exit', (code) => {
       exitCode = code
+      clearTimeout(timer)
       // A background process the command left may hold the pipes open.
       drain = setTimeout(finish, DRAIN_MS)
     })

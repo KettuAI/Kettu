@@ -104,10 +104,13 @@ export const SideChatControls = memo(function SideChatControls({
   const ownCached = allOptions[sessionAgentId]
   const targetCached = effectiveAgent ? allOptions[effectiveAgent] : undefined
 
-  const ownModelOption = useMemo(
-    () => modelOptionOf(sessionConfig) ?? modelOptionOf(ownCached?.config),
-    [sessionConfig, ownCached?.config],
-  )
+  const onProvider = sessionProvider !== null
+  // On a model provider the session's own list names the provider's model in place of the agent's.
+  const ownModelOption = useMemo(() => {
+    const session = modelOptionOf(sessionConfig)
+    const cached = modelOptionOf(ownCached?.config)
+    return onProvider ? (cached ?? session) : (session ?? cached)
+  }, [onProvider, sessionConfig, ownCached?.config])
   const ownModels = useMemo(
     () =>
       buildSideAgentModels({

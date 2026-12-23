@@ -323,7 +323,11 @@ export function usageCards(
       const account = keys.of(agent)
       const limits = newestLimits(readings, agent)
       const balances = agent.balances ?? []
-      const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
+      const shown =
+        limits.length > 0 ||
+        balances.length > 0 ||
+        agent.limitsPending === true ||
+        usedHere.includes(agent.id)
       if (!shown) continue
       // An API key or a gateway pays per request: with nothing read, it has no plan to wait for.
       const perRequest = agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway'
@@ -362,7 +366,9 @@ export function usageCards(
             ? 'failed'
             : rings.length > 0 || unmeasured.length > 0 || balances.length > 0
               ? 'ready'
-              : 'notYet'
+              : agent.limitsPending
+                ? 'reading'
+                : 'notYet'
       const limitsError = state === 'failed' ? (localError ?? agent.limitsError ?? null) : null
       const limitsErrorAction =
         state === 'failed' &&

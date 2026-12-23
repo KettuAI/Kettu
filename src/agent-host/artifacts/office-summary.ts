@@ -4,7 +4,7 @@
 
 import path from 'node:path'
 import type JSZip from 'jszip'
-import type { OfficeLoss, OfficeSummary } from '@shared/artifact-office-file'
+import { officeLosses, type OfficeLoss, type OfficeSummary } from '@shared/artifact-office-file'
 import type { Workbook } from '@shared/artifact-sheet'
 import type { PptxImport } from '@shared/pptx-deck'
 import { HostError } from '../errors'
@@ -142,7 +142,7 @@ export async function officeSummary(file: string, bytes: Uint8Array): Promise<Of
     return deckSummary(await pptxDeck(bytes))
   }
   if (extension === '.xlsx') {
-    const { book, lost, hiddenSheets } = await sheetOf(file, bytes)
+    const { book, lost } = await sheetOf(file, bytes)
     const counts = workbookCounts(book)
     const drawn = await xlsxDrawings(bytes)
     return {
@@ -151,7 +151,6 @@ export async function officeSummary(file: string, bytes: Uint8Array): Promise<Of
       droppedCharts: Math.max(0, drawn.charts - counts.charts),
       droppedPictures: drawn.pictures,
       lost,
-      hiddenSheets,
     }
   }
   if (extension === '.csv') {
@@ -170,9 +169,26 @@ export async function officeSummary(file: string, bytes: Uint8Array): Promise<Of
   throw new Error(`${file} is no Word, PowerPoint, Excel or CSV file`)
 }
 
-/** What of the file opening it leaves out that saving back would remove; only sheets count it. */
-export async function officeFileLost(file: string, bytes: Uint8Array): Promise<OfficeLoss[]> {
-  return /\.(?:xlsx|csv)$/i.test(file) ? (await sheetOf(file, bytes)).lost : []
+/**
+ * What of the file opening it leaves out that saving back would remove; only sheets count it.
+ * `before` is for a sheet opened before what is hidden and protected was kept, which has neither.
+ */
+export async function officeFileLost(
+  file: string,
+  bytes: Uint8Array,
+  before = false,
+): Promise<OfficeLoss[]> {
+  if (!/\.(?:xlsx|csv)$/i.test(file)) return []
+  const { book, lost } = await sheetOf(file, bytes)
+  if (!before) return lost
+  const counts = Object.fromEntries(lost.map(({ kind, count }) => [kind, count]))
+  counts.hidden ??= 0
+  counts.protection = (counts.protection ?? 0) + (book.protection ? 1 : 0)
+  for (const { hidden, hiddenRows = [], hiddenColumns = [], protection } of book.sheets) {
+    counts.hidden += (hidden ? 1 : 0) + hiddenRows.length + hiddenColumns.length
+    counts.protection += protection ? 1 : 0
+  }
+  return officeLosses(counts)
 }
 
 function columnNumber(letters: string): number {
