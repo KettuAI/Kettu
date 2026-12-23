@@ -21,6 +21,7 @@ import {
   MIN_SSH_LOCAL_FORWARD_PORT,
   findSshServerBySelector,
   normalizeSshForwardRemoteHost,
+  normalizeSshText,
   resolveSshTargets,
   serverSignInMode,
   sshServerDisplayName,
@@ -56,6 +57,7 @@ import {
 } from './client-pool'
 import { gateFor, type AccessTier } from '../permission-gates'
 import { evaluateSshExecPolicy, SshLeaseManager, type SshSessionMode } from './policy'
+import { ambiguousSshTargets } from './targets'
 import {
   parseRemoteListeningPortsOutput,
   REMOTE_PORT_PROBE_COMMAND,
@@ -695,6 +697,7 @@ function toEntryTargets(
     return {
       id: s.id,
       alias: s.alias,
+      ...(s.name ? { name: s.name } : {}),
       endpoint: formatEndpoint(s),
       tier: s.tier,
       ...(jumpAlias ? { jumpAlias } : {}),
@@ -997,6 +1000,8 @@ export class SshTools {
       const granted = new Set(bot.servers.map((g) => g.serverId))
       snap = { ...snap, servers: vault.servers.filter((s) => granted.has(s.id)) }
     }
+    const ambiguous = ambiguousSshTargets(snap.servers, args)
+    if (ambiguous) return failed(ambiguous, { status: 'ambiguous' })
     switch (name) {
       case SSH_LIST_SERVERS:
         return this.handleList(args, caller, snap, bot)
@@ -1025,14 +1030,14 @@ export class SshTools {
   ): CallToolResult {
     const groupFilter = typeof args.group === 'string' ? args.group.trim().toLowerCase() : ''
     const tierFilter = args.tier === 'standard' || args.tier === 'production' ? args.tier : null
-    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
+    const query = typeof args.query === 'string' ? normalizeSshText(args.query).toLowerCase() : ''
 
     const filtered = snap.servers.filter((s) => {
       if (tierFilter && s.tier !== tierFilter) return false
       if (groupFilter && !s.groups.some((g) => g.toLowerCase() === groupFilter)) return false
       if (query) {
-        const hay = `${s.name ?? ''} ${s.alias} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
-        if (!hay.includes(query)) return false
+        const hay = normalizeSshText(`${s.name ?? ''} ${s.alias} ${s.groups.join(' ')} ${s.note}`)
+        if (!hay.toLowerCase().includes(query)) return false
       }
       return true
     })
@@ -1088,7 +1093,8 @@ export class SshTools {
 
     const { matched, missing } = resolveSshTargets(snap.servers, selectors)
     if (missing.length > 0) {
-      return failed(`Unknown managed SSH targets: ${missing.join(', ')}.`)
+      const ambiguous = ambiguousSshTargets(snap.servers, args)
+      return failed(ambiguous ?? `Unknown managed SSH targets: ${missing.join(', ')}.`)
     }
     const server = matched[0]
     if (!server || matched.length > 1) {
@@ -1175,6 +1181,7 @@ export class SshTools {
         const asked = ask(caller.sessionId, {
           serverId: server.id,
           alias: server.alias,
+          ...(server.name ? { name: server.name } : {}),
           endpoint: formatEndpoint(server),
           production: server.tier === 'production',
           current: current ?? 'none',

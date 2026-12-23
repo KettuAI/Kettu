@@ -15,7 +15,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { resolveSshLeaseHostId, revokeSshAccessLease } from '@shared/ssh-lease-revoke'
-import type { SshLeaseDurationMinutes } from '@shared/ssh-vault'
+import { sshServerDisplayName, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import type { SshAccessEntry as Entry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
@@ -182,7 +182,9 @@ function SshAccessCard({
                         : 'border-border-subtle bg-surface text-foreground',
                     )}
                   >
-                    <span className="font-semibold">{serverName(target.id, target.alias)}</span>
+                    <span className="font-semibold">
+                      {serverName(target.id, sshServerDisplayName(target))}
+                    </span>
                     <span className="text-tertiary">{target.endpoint}</span>
                     {target.jumpAlias && (
                       <span className="text-tertiary">via {target.jumpAlias}</span>
@@ -422,7 +424,7 @@ function SshAccessLine({
               key={target.id}
               className="rounded-md bg-subtle px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-secondary"
             >
-              {serverName(target.id, target.alias)} ({target.endpoint})
+              {serverName(target.id, sshServerDisplayName(target))} ({target.endpoint})
             </span>
           ))}
         </div>

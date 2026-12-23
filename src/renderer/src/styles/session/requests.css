@@ -28,6 +28,11 @@
   font: calc(12px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--font-mono);
   color: var(--ui-prc-ink);
 }
+.ks-permission .ui-prc__detail {
+  overflow-wrap: anywhere;
+  font: calc(12px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--font-mono);
+  color: var(--text-secondary);
+}
 .ks-permission .ui-prc__why {
   margin: 6px 14px 0 52px !important;
 }
