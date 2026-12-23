@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import {
   botGroupKey,
+  botGroupNamed,
   changeBotGroupParts,
   type BotGroup,
   type BotGroupPart,
@@ -20,6 +21,7 @@ import {
   createBotGroup,
   putBotInGroupNamed,
   reorderBotGroups,
+  useBotGroupsStore,
 } from '@renderer/stores/bot-groups'
 import { awayHosts, resolveHostLabel } from '@renderer/stores/hosts'
 import { useViewStore } from '@renderer/stores/view'
@@ -46,22 +48,37 @@ export function openNewBotGroup(target: NewBotGroup): void {
   useNewBotGroup.setState({ open: true, target })
 }
 
-/** Puts a Bot just made into its group, and says so when only that part failed. */
+/** Unfolds the groups of one name on every computer, as one row can stand for all of them. */
+function unfoldGroupsNamed(name: string): void {
+  const parts = Object.keys(useBotGroupsStore.getState().byHost).flatMap((key): BotGroupPart[] => {
+    const hostId = key || null
+    const group = botGroupNamed(botGroupsOf(hostId), name)
+    return group ? [{ hostId, groupId: group.id }] : []
+  })
+  if (parts.some(isCollapsed)) setBotGroupCollapsed(parts, false)
+}
+
+/**
+ * Puts a Bot just made into its group, unfolded so the Bot is seen there, and says so when only
+ * that part failed.
+ */
 export function fileNewBot(
   hostId: string | null,
   bot: Pick<BotView, 'id' | 'name'>,
   group: string,
 ): void {
-  putBotInGroupNamed(hostId, bot.id, group).catch((error: unknown) =>
-    toast(
-      i18n.t('bots:sidebar.groups.fileFailed', {
-        bot: bot.name,
-        group,
-        error: errorMessage(error),
-      }),
-      undefined,
-      { tone: 'warning' },
-    ),
+  putBotInGroupNamed(hostId, bot.id, group).then(
+    () => unfoldGroupsNamed(group),
+    (error: unknown) =>
+      toast(
+        i18n.t('bots:sidebar.groups.fileFailed', {
+          bot: bot.name,
+          group,
+          error: errorMessage(error),
+        }),
+        undefined,
+        { tone: 'warning' },
+      ),
   )
 }
 
