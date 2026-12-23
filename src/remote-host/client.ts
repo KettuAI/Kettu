@@ -288,6 +288,9 @@ const CLEANUP_REMOVE_TIMEOUT_MS = 5_000
 /** 存量未登录 daemon 后台静默补登失败后的指数退避间隔（毫秒）。 */
 const DAEMON_BACKFILL_RETRY_MS: readonly number[] = [30_000, 120_000, 600_000, 3_600_000]
 
+/** Messages kept while a new pairing's session has no link yet; more are dropped. */
+const MAX_QUEUED = 1000
+
 /** How long a try through SSH has, which may log in through jump hosts first. */
 const SSH_TIMEOUT_MS = 45_000
 
