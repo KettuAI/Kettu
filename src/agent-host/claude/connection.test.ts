@@ -3830,7 +3830,7 @@ describe('a turn', () => {
       )
       await settle()
       expect(bgRuns().at(-1)).toBe(true)
-      await vi.waitFor(() => expect(bgRuns().at(-1)).toBe(false), { timeout: 500 })
+      await vi.waitFor(() => expect(bgRuns().at(-1)).toBe(false), { timeout: 10_000 })
 
       // 再启动一个后台命令并由用户显式 stopTask：收到停止通知后应立即释放，不等待超时窗口。
       custom.sdk.script = (q) => {

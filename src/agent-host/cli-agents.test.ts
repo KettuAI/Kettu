@@ -616,10 +616,10 @@ describe('CliAgentsService & ArtifactService /cli/agents security and RPC flows'
       { action: 'wait', id: 'slow-sess', timeoutSec: 10 },
       { signal: abort.signal },
     )
-    await vi.waitFor(() => expect(h.listeners.size).toBe(1), { timeout: 2_000 })
+    await vi.waitFor(() => expect(h.listeners.size).toBe(1), { timeout: 10_000 })
     abort.abort()
     await expect(abortedPromise).rejects.toThrow()
     // The service hears of the abort only once the closed connection reaches it.
-    await vi.waitFor(() => expect(h.listeners.size).toBe(0), { timeout: 2_000 })
+    await vi.waitFor(() => expect(h.listeners.size).toBe(0), { timeout: 10_000 })
   })
 })

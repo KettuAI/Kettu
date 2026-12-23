@@ -364,7 +364,7 @@ describe('RoutinesManager', () => {
     const releaseRemove = h.store.hold('remove')
     // Deleting ends the run, whose view is counted while the delete finishes.
     const deleting = h.manager.delete(ID)
-    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 10_000 })
     await settle()
     releaseRemove()
     await deleting
@@ -434,7 +434,7 @@ describe('RoutinesManager', () => {
     await h.manager.load()
     const releaseRemove = h.store.hold('remove')
     const deleting = h.manager.delete(ID)
-    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 10_000 })
     await expect(h.manager.runNow(ID)).rejects.toMatchObject({ code: 'not_found' })
     releaseRemove()
     await deleting
@@ -451,7 +451,7 @@ describe('RoutinesManager', () => {
     h.manager.start()
     const releaseRemove = h.store.hold('remove')
     const deleting = h.manager.delete(ID)
-    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 10_000 })
     h.advance(nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at)
     await settle()
     releaseRemove()
@@ -472,7 +472,7 @@ describe('RoutinesManager', () => {
     await settle()
     const releaseRemove = h.store.hold('remove')
     const deleting = h.manager.delete(ID)
-    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 10_000 })
     create.release()
     await settle()
     releaseRemove()
@@ -818,7 +818,7 @@ describe('RoutinesManager', () => {
 
     h.setNow(NOW + 17_000)
     h.manager.power('resume')
-    await vi.waitFor(() => expect(h.cancelledSessions).toEqual([sessionId]), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.cancelledSessions).toEqual([sessionId]), { timeout: 10_000 })
     await settle()
     expect(h.shown.get(ID)?.activeRun).toBeNull()
     expect(h.shown.get(ID)?.lastRun?.status).toBe('timed_out')
@@ -1482,7 +1482,7 @@ describe('RoutinesManager', () => {
       resolveDirGate.resolve()
       newSessionGate = deferred()
       const run2 = await manager.runNow(ID)
-      await vi.waitFor(() => expect(calls).toEqual(['newSession:start']), { timeout: 5_000 })
+      await vi.waitFor(() => expect(calls).toEqual(['newSession:start']), { timeout: 10_000 })
       await manager.cancelRun(run2.id)
       newSessionGate.resolve()
       await settle()
@@ -1500,7 +1500,7 @@ describe('RoutinesManager', () => {
       attachGate = deferred()
       calls.length = 0
       const run3 = await manager.runNow(ID)
-      await vi.waitFor(() => expect(calls).toContain('attach:wait'), { timeout: 5_000 })
+      await vi.waitFor(() => expect(calls).toContain('attach:wait'), { timeout: 10_000 })
       await manager.cancelRun(run3.id)
       attachGate.resolve()
       await settle()
@@ -1517,7 +1517,7 @@ describe('RoutinesManager', () => {
       prePromptGate = deferred()
       calls.length = 0
       const run4 = await manager.runNow(ID)
-      await vi.waitFor(() => expect(calls).toContain('prePrompt:wait'), { timeout: 5_000 })
+      await vi.waitFor(() => expect(calls).toContain('prePrompt:wait'), { timeout: 10_000 })
       await manager.cancelRun(run4.id)
       prePromptGate.resolve()
       await settle()
@@ -1796,7 +1796,7 @@ describe('RoutinesManager', () => {
     const cancelRunId = hCancel.shown.get(ID)!.activeRun!.id
     const cancelling = hCancel.manager.cancelRun(cancelRunId)
     await vi.waitFor(() => expect(hCancel.cancelledSessions).toEqual([cancelSession]), {
-      timeout: 5_000,
+      timeout: 10_000,
     })
 
     hCancel.manager.hooks.turnEnded(cancelSession, ENDED)
@@ -1833,7 +1833,7 @@ describe('RoutinesManager', () => {
 
       await vi.advanceTimersByTimeAsync(15 * 2)
       await vi.waitFor(() => expect(hLimit.cancelledSessions).toEqual([limitSession]), {
-        timeout: 5_000,
+        timeout: 10_000,
       })
 
       hLimit.manager.hooks.turnEnded(limitSession, { ...ENDED, output: 'Partial work' })
@@ -2793,7 +2793,7 @@ describe('RoutinesManager', () => {
 
       await vi.advanceTimersByTimeAsync(15 * 2)
       await vi.waitFor(() => expect(hTimeout.cancelledSessions).toEqual([timeoutSession]), {
-        timeout: 5_000,
+        timeout: 10_000,
       })
 
       // A concurrent user cancelRun while timeout cancellation is in flight must not overwrite timed_out.

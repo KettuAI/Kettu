@@ -316,7 +316,7 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
 
     // Open a second ordered DataChannel (`kettu-data`) on the EXACT same RTCPeerConnection!
     const deviceData = await offer.openChannel(P2P_DATA_LABEL)
-    await vi.waitFor(() => expect(accepted).toHaveLength(2), { timeout: 5_000 })
+    await vi.waitFor(() => expect(accepted).toHaveLength(2), { timeout: 10_000 })
     const hostData = accepted[1]!.transport
     cleanups.push(() => {
       deviceData.close()

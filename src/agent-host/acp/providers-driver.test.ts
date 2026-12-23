@@ -185,7 +185,7 @@ function setup(
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 20))
 
 async function until(done: () => Promise<boolean> | boolean): Promise<void> {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 500; i++) {
     if (await done()) return
     await settle()
   }

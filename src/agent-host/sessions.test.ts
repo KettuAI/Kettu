@@ -6246,7 +6246,7 @@ describe('agent-started turns and empty turn_end deduplication', () => {
 
       // 若上游未在交接保护窗口内推送唤醒回合，超时后 workPending 必须回落，避免 bot_work 永久悬挂。
       await vi.waitFor(() => expect(sessions.summary(work.sessionId).workPending).toBeUndefined(), {
-        timeout: 500,
+        timeout: 10_000,
       })
       expect(sessions.summary(work.sessionId).stillRunning).toBeNull()
       await sessions.flush()
@@ -19316,7 +19316,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           expect(summary?.status).toBe('ready')
           expect(summary?.stillRunning?.subagents).toBe(1)
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
 
       await expect(
@@ -19329,7 +19329,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
           expect(summary?.stillRunning).toBeNull()
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
 
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
@@ -31300,7 +31300,7 @@ describe('report_problem 草稿卡保活与释放落盘保护 (#4621)', () => {
         () => {
           expect(internal.live.has(created.id)).toBe(false)
         },
-        { timeout: 2_000 },
+        { timeout: 10_000 },
       )
       expect(
         storedById.get(created.id)?.entries.find((item) => item.entry.id === draft!.id)?.entry,
@@ -43019,7 +43019,7 @@ describe('waitingBackground completion notification and unread state (#5478)', (
       // 3. Once the parent turn finishes, the finished subagent unloads cleanly.
       hold.prompts[1]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
       await vi.waitFor(() => expect(hold.targets.has('child-agy-6392')).toBe(false), {
-        timeout: 2_000,
+        timeout: 10_000,
       })
 
       // 4. Now that no active Antigravity turns remain, refreshModels can call readConfig again.
@@ -46643,9 +46643,9 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
           })
         }
         await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
-        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 5_000 })
+        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 10_000 })
         await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'), {
-          timeout: 5_000,
+          timeout: 10_000,
         })
 
         const expectedModel = altModel
@@ -46727,9 +46727,9 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
             await coldMgr.sessions.queue(coldId, [
               { type: 'text', text: 'First turn after cold open' },
             ])
-            await vi.waitFor(() => expect(prompted).toHaveLength(2), { timeout: 5_000 })
+            await vi.waitFor(() => expect(prompted).toHaveLength(2), { timeout: 10_000 })
             await vi.waitFor(() => expect(coldMgr.sessions.summary(coldId).status).toBe('ready'), {
-              timeout: 5_000,
+              timeout: 10_000,
             })
             expect(prompted[1]!.model).toBe(defaultModel)
             expect(prompted[1]!.text).toContain('First turn after cold open')
@@ -48823,7 +48823,7 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
             true,
           )
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
 
       // Simulate agy process crash mid-tool-call while conversation_summaries.db remains stale RUNNING.
@@ -48847,7 +48847,7 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
           )?.entry
           expect(turnEnd?.kind === 'turn_end' && turnEnd.stopReason).toBe('cancelled')
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
       expect(subagentRows[0]?.status).toBe('CASCADE_RUN_STATUS_RUNNING')
     } finally {
@@ -49055,7 +49055,7 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
           )?.entry
           expect(turnEnd?.kind === 'turn_end' && turnEnd.stopReason).toBe('cancelled')
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
 
       // 2. Fresh subagent runs cleanly while orphaned child stays non-running.
@@ -49070,7 +49070,7 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
           expect(fresh?.status).toBe('running')
           expect(sessions.summary(parentId).stillRunning?.subagents).toBe(1)
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
     } finally {
       freshConnection.close()

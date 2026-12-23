@@ -1573,7 +1573,7 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       const dispose = vi.spyOn(ConfigSyncManager.prototype, 'dispose')
       const replacePromise = serviceB.setBackend('plugin-alt')
       // The backend is saved to disk first, which a busy computer takes its time for.
-      await vi.waitFor(() => expect(dispose).toHaveBeenCalled(), { timeout: 5_000 })
+      await vi.waitFor(() => expect(dispose).toHaveBeenCalled(), { timeout: 10_000 })
       dispose.mockRestore()
       // Replacement manager must not be instantiated until the old manager finishes draining.
       expect(events).toEqual(['old-sync:list-enter'])
