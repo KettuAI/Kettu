@@ -23,6 +23,7 @@ import {
   type PluginViewPlace,
   type PluginViewResult,
 } from '@shared/plugin-views'
+import type { PluginViewSubject } from '@shared/plugin-slot-content'
 import { PluginRequestError, type PluginDeadline, type PluginHookReply } from '@shared/plugin-host'
 import type { Locale } from '@shared/locale'
 import { FramePageError } from './frame-page'
@@ -31,6 +32,7 @@ import type { PageImages } from './page-images'
 import { plainView } from './page-plain'
 import type { ViewRefreshes } from './view-refreshes'
 import { parseActionResult, parseViewContent, ViewDataError, type ViewCheck } from './view-data'
+import type { ViewSubjects } from './view-subjects'
 
 /** The plugin host, as the views use it. */
 export interface ViewClient {
@@ -56,6 +58,8 @@ export interface PluginViewsDeps {
    * that may see neither, which is then not told that there is any.
    */
   context(pluginId: string, place: PluginViewPlace): Promise<PluginViewContext | null>
+  /** What a view in a content slot is shown for. */
+  subjects: Pick<ViewSubjects, 'of'>
   images: PageImages
   /** The page of a `custom` view with everything it uses in it. */
   page(pluginId: string, entry: string): Promise<string>
@@ -169,11 +173,14 @@ export class PluginViews {
     if (!decl) return { ok: false, error: { code: 'not_found' } }
     // Before the script is asked, so what it says while it answers reaches this window too.
     if (reader) this.deps.refreshes.read(pluginId, reader.portId)
+    const subject = await this.subject(pluginId, viewId, input)
+    if (!subject) return { ok: false, error: { code: 'not_found' } }
     const request: PluginViewDataRequest = {
       view: decl.id,
       params,
       locale: this.deps.locale(),
       ...(await this.context(pluginId, input)),
+      ...subject,
       ...(input.tables ? { tables: input.tables } : {}),
     }
     const asked = await this.ask(pluginId, viewTrigger(decl.id), 'view.data', request)
@@ -239,6 +246,17 @@ export class PluginViews {
     return context ? { context } : {}
   }
 
+  /** What the view is shown for; null when that is gone, or not this view's to show. */
+  async subject(
+    pluginId: string,
+    viewId: string,
+    { about }: PluginViewPlace,
+  ): Promise<{ subject?: PluginViewSubject } | null> {
+    if (!about) return {}
+    const subject = await this.deps.subjects.of(pluginId, viewId, about)
+    return subject && { subject }
+  }
+
   /** Tells the script of a view that one of its actions ran, and says what it answered. */
   async act(
     pluginId: string,
@@ -250,11 +268,14 @@ export class PluginViews {
     const decls = this.deps.views(pluginId)
     const decl = this.standIn(decls, viewId)
     if (!decl) return { ok: false, error: { code: 'not_found' } }
+    const subject = await this.subject(pluginId, viewId, place)
+    if (!subject) return { ok: false, error: { code: 'not_found' } }
     const request: PluginViewActionRequest = {
       view: decl.id,
       params,
       locale: this.deps.locale(),
       ...(await this.context(pluginId, place)),
+      ...subject,
       action: input.action,
       ...(input.block === undefined ? {} : { block: input.block }),
       ...(input.row === undefined ? {} : { row: input.row }),

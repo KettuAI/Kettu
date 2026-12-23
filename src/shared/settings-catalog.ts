@@ -56,7 +56,7 @@ import {
   ZOOM_PERCENT_MIN,
   type AgentProxySettings,
   type OwnSidebarPage,
-  type ToolbarHideableItem,
+  type KettuToolbarItem,
   type SettingsFile,
   type SettingsPatch,
   type DefaultAgentUnset,
@@ -460,7 +460,7 @@ function customShortcut(id: CustomizableShortcutId): CatalogEntry {
 }
 
 /** Whether the title bar toolbar shows a button; order and side are changed in Settings. */
-function toolbarButton(item: ToolbarHideableItem): CatalogEntry {
+function toolbarButton(item: KettuToolbarItem | 'history'): CatalogEntry {
   return {
     section: 'layout',
     row: `toolbar-${item}`,
@@ -1397,6 +1397,17 @@ const ENTRIES = {
   'appearance.toolbar-all-history': toolbarButton('all-history'),
   'appearance.toolbar-terminal': toolbarButton('terminal'),
   'appearance.toolbar-settings': toolbarButton('settings'),
+  // One row for each button a plugin offers; only the user puts one there.
+  'appearance.toolbar-plugin-buttons': {
+    section: 'layout',
+    row: 'toolbar-plugin-buttons',
+    group: 'appearance.groups.toolbar',
+    name: 'appearance.toolbar.plugins',
+    description: 'appearance.toolbar.rowDescription',
+    keywords: 'appearance.toolbar.keywords',
+    part: 'desktop',
+    kind: 'list',
+  },
   'appearance.sidebar-style': {
     section: 'layout',
     row: 'sidebar-style',

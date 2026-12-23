@@ -12,14 +12,20 @@ import {
   type AgentPlanLimitSummary,
   type LimitView,
 } from '@shared/plan-limits'
+import type { PlacedEntry } from '@shared/plugin-placed'
+import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import { isUpdateSilenced, type UpdateStatus } from '@shared/updates'
 import { islandT, locale } from '../i18n'
 import type { IslandMark, IslandNotice } from './protocol'
 import type { HostState } from './view'
 import { exhaustedSecondaryText, limitCompactLabel, limitLabel } from './windows'
 
-/** What a notice does when clicked: restart into the downloaded update, or open a page. */
-export type NoticeAction = 'restart' | 'updates' | 'usage'
+/**
+ * What a notice does when clicked: restart into the downloaded update, open a page, or go where a
+ * plugin's line leads.
+ */
+export type NoticeAction =
+  'restart' | 'updates' | 'usage' | { kind: 'plugin'; entry: PluginSlotKey; item?: string }
 
 export interface BuiltNotices {
   notices: IslandNotice[]
@@ -202,15 +208,50 @@ function limitNotice(
   ]
 }
 
+/**
+ * A plugin's line. It leads with no mark of an agent, so the plugin's name always stands beside its
+ * words: nothing a script says may pass for Kettu's own.
+ */
+function lineNotice({
+  key,
+  title,
+  plugin,
+  shows,
+}: PlacedEntry): [IslandNotice, NoticeAction] | null {
+  const item = shows?.ok ? shows.items[0] : undefined
+  if (!shows || (shows.ok && !item)) return null
+  const value =
+    item?.value ?? (item?.progress === undefined ? undefined : `${Math.round(item.progress)}%`)
+  const says = item ? value : islandT('notice.pluginFailed')
+  return [
+    {
+      key,
+      kind: 'app_update',
+      marks: [],
+      title: item?.text ?? title,
+      detail: [says, plugin].filter(Boolean).join(' · '),
+      meter: null,
+      trailing: null,
+      button: null,
+      link: islandT('notice.view'),
+    },
+    { kind: 'plugin', entry: key, ...(item?.id === undefined ? {} : { item: item.id }) },
+  ]
+}
+
 export function buildNotices(
   update: UpdateStatus | null,
   hosts: readonly HostState[],
   now: number,
   limitView: LimitView = 'used',
+  lines: readonly PlacedEntry[] = [],
 ): BuiltNotices {
-  const built = [appNotice(update), agentNotice(hosts), limitNotice(hosts, now, limitView)].filter(
-    (entry) => entry !== null,
-  )
+  const built = [
+    appNotice(update),
+    agentNotice(hosts),
+    limitNotice(hosts, now, limitView),
+    ...lines.map(lineNotice),
+  ].filter((entry) => entry !== null)
   return {
     notices: built.map(([notice]) => notice),
     actions: new Map(built.map(([notice, action]) => [notice.key, action])),

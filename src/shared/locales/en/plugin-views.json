@@ -93,7 +93,19 @@
       "computer": "Computer",
       "gone": "This page isn’t available",
       "goneText": "Its plugin was turned off or removed, or no longer has this page."
-    }
+    },
+    "hide": "Hide",
+    "failed": "{{plugin}} didn’t answer",
+    "lines_one": "{{count}} line from plugins",
+    "lines_other": "{{count}} lines from plugins",
+    "exportAs": "Export as",
+    "drawnBy": "Drawn by {{plugin}}",
+    "setUp": "Set up {{plugin}}",
+    "fromPlugins": "From plugins",
+    "showCall": "Show the call",
+    "showCard": "Show the card",
+    "ownPreview": "Kettu",
+    "previewWith": "Show with"
   },
   "projectAdd": {
     "confirm": "Add as project",

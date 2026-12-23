@@ -31,6 +31,7 @@ const CLICK_MS = 30_000
 const AFTER_ANSWER_MS = 5_000
 const TONES = ['neutral', 'info', 'success', 'warning', 'danger']
 const MAX_BADGE = 999_999
+const ITEM_SLOTS = ['statusbar.item', 'board.status', 'tray.widget', 'island.item']
 
 /**
  * @param {unknown} value
@@ -577,6 +578,8 @@ export function loadPluginFromSource(input, options = {}) {
   const opened = []
   /** @type {Map<string, number | true>} */
   const badges = new Map()
+  /** @type {Map<string, any>} */
+  const items = new Map()
   /** The clicks being answered, or answered just now: when each stops counting. */
   /** @type {Set<{ until: number }>} */
   const clicks = new Set()
@@ -1261,6 +1264,27 @@ export function loadPluginFromSource(input, options = {}) {
       posted.push(json({ message: said, view, frame }))
       return options.openPages ?? 1
     },
+    'ui.setItem': (id, value, setOptions) => {
+      const { session } = requireOptions(setOptions ?? {}, ['session', 'refreshSeconds'], 'options')
+      const slot = (entry.slots ?? []).find((/** @type {any} */ item) => item.id === id)?.slot
+      if (!ITEM_SLOTS.includes(slot)) {
+        throw new Error(`${id} is not an entry of this plugin's slots that shows an item`)
+      }
+      if (session !== undefined) {
+        if (slot === 'tray.widget' || slot === 'island.item') {
+          throw new Error(`${slot} is not in a session, so it takes no session`)
+        }
+        need('sessions.summary')
+      }
+      const list = Array.isArray(value) ? value : value === null ? [] : [value]
+      const max = slot === 'board.status' ? 50 : 1
+      if (list.length > max) throw new Error(`${slot} shows ${max} at most`)
+      for (const item of list) needText(item?.text, 'text', Infinity)
+      const key = session === undefined ? id : `${id}/${session}`
+      if (list.length === 0) items.delete(key)
+      else items.set(key, value)
+      return null
+    },
     'ui.focusSession': (id) => {
       needText(id, 'id', 200)
       needClick('ui.focusSession')
@@ -1389,6 +1413,7 @@ export function loadPluginFromSource(input, options = {}) {
     /** What `ui.toast` showed, `ui.setBadge` left on each page, and the script opened. */
     toasts,
     badges,
+    items,
     opened,
     storage,
     clock,

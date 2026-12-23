@@ -92,7 +92,18 @@
       "computer": "电脑",
       "gone": "这个页面现在打不开",
       "goneText": "对应的插件已关闭或移除，或者新版本不再提供这个页面。"
-    }
+    },
+    "hide": "隐藏",
+    "failed": "“{{plugin}}”没有回应",
+    "lines_other": "插件提供的 {{count}} 条信息",
+    "exportAs": "导出为",
+    "drawnBy": "由“{{plugin}}”绘制",
+    "setUp": "设置“{{plugin}}”",
+    "fromPlugins": "来自插件",
+    "showCall": "查看调用内容",
+    "showCard": "查看卡片",
+    "ownPreview": "Kettu",
+    "previewWith": "显示方式"
   },
   "projectAdd": {
     "confirm": "添加为项目",

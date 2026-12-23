@@ -766,6 +766,62 @@
         "browser": {
           "action_one": "{{count}} action in the browser",
           "action_other": "{{count}} actions in the browser"
+        },
+        "topbar": {
+          "action_one": "{{count}} button for the toolbar",
+          "action_other": "{{count}} buttons for the toolbar"
+        },
+        "statusbar": {
+          "item_one": "{{count}} line under the composer",
+          "item_other": "{{count}} lines under the composer"
+        },
+        "board": {
+          "status_one": "{{count}} entry on the board",
+          "status_other": "{{count}} entries on the board"
+        },
+        "tray": {
+          "widget_one": "{{count}} tile for the menu bar panel",
+          "widget_other": "{{count}} tiles for the menu bar panel"
+        },
+        "island": {
+          "item_one": "{{count}} line for the Dynamic Island",
+          "item_other": "{{count}} lines for the Dynamic Island"
+        },
+        "overview": {
+          "card_one": "{{count}} card in Overview",
+          "card_other": "{{count}} cards in Overview"
+        },
+        "usage": {
+          "card_one": "{{count}} card in Usage",
+          "card_other": "{{count}} cards in Usage"
+        },
+        "composer": {
+          "action_one": "{{count}} action in the composer",
+          "action_other": "{{count}} actions in the composer"
+        },
+        "menu": {
+          "item_one": "{{count}} menu item",
+          "item_other": "{{count}} menu items"
+        },
+        "thread": {
+          "tool-card_one": "{{count}} card for its tool calls",
+          "tool-card_other": "{{count}} cards for its tool calls"
+        },
+        "file": {
+          "preview_one": "{{count}} file preview",
+          "preview_other": "{{count}} file previews"
+        },
+        "code": {
+          "fence_one": "{{count}} drawing of code blocks",
+          "fence_other": "{{count}} drawings of code blocks"
+        },
+        "export": {
+          "format_one": "{{count}} export format",
+          "format_other": "{{count}} export formats"
+        },
+        "search": {
+          "source_one": "{{count}} source for Search",
+          "source_other": "{{count}} sources for Search"
         }
       },
       "slotNote": {
@@ -780,6 +836,48 @@
         },
         "browser": {
           "action": "Gets the page’s address and title only when you click it"
+        },
+        "topbar": {
+          "action": "Not shown until you add it"
+        },
+        "statusbar": {
+          "item": "Drawn by Kettu; the plugin only gives the text"
+        },
+        "board": {
+          "status": "Drawn by Kettu; the plugin only gives the text"
+        },
+        "tray": {
+          "widget": "Not shown until you add it"
+        },
+        "island": {
+          "item": "Not shown until you turn it on"
+        },
+        "overview": {
+          "card": "Drawn by Kettu; the plugin only gives the data"
+        },
+        "usage": {
+          "card": "Drawn by Kettu; the plugin only gives the data"
+        },
+        "composer": {
+          "action": "Gets your draft only when you click it"
+        },
+        "menu": {
+          "item": "Gets what the menu belongs to only when you click it"
+        },
+        "thread": {
+          "tool-card": "Only for calls of its own tools"
+        },
+        "file": {
+          "preview": "Gets a file of these kinds when you open it with the plugin"
+        },
+        "code": {
+          "fence": "Gets the code blocks it draws"
+        },
+        "export": {
+          "format": "Gets what you export in this format"
+        },
+        "search": {
+          "source": "Gets what you type in Search"
         }
       },
       "syncBackend": "Cloud sync backend: {{title}}",
@@ -974,6 +1072,48 @@
         },
         "browser": {
           "action": "Browser"
+        },
+        "topbar": {
+          "action": "Toolbar"
+        },
+        "statusbar": {
+          "item": "Under the composer"
+        },
+        "board": {
+          "status": "Board"
+        },
+        "tray": {
+          "widget": "Menu bar panel"
+        },
+        "island": {
+          "item": "Dynamic Island"
+        },
+        "overview": {
+          "card": "Overview"
+        },
+        "usage": {
+          "card": "Usage"
+        },
+        "composer": {
+          "action": "Composer"
+        },
+        "menu": {
+          "item": "Menus"
+        },
+        "thread": {
+          "tool-card": "Tool calls"
+        },
+        "file": {
+          "preview": "Files"
+        },
+        "code": {
+          "fence": "Code blocks"
+        },
+        "export": {
+          "format": "Export"
+        },
+        "search": {
+          "source": "Search"
         }
       },
       "openPage": "Open",
@@ -1003,7 +1143,9 @@
       "memory": "Settings › Memory",
       "memoryProvider": "Memory provider",
       "memoryProviderNote": "{{title}} · {{layers}}",
-      "openMemory": "Settings › Memory"
+      "openMemory": "Settings › Memory",
+      "switch": "Show {{title}}",
+      "macOnly": "Mac app only"
     },
     "secret": {
       "set": "Set",

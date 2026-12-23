@@ -166,6 +166,7 @@ import type {
 import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
+import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
 import type {
   TrayHostAgents,
@@ -322,6 +323,8 @@ export type AppCommand =
   | { kind: 'open-usage' }
   | { kind: 'open-artifacts' }
   | { kind: 'open-marketplace' }
+  /** What a plugin's line outside the window leads to, by its entry and the line's id. */
+  | { kind: 'open-plugin-line'; entry: PluginSlotKey; item?: string }
   /** The sidebar's update card, with its list when it has one. */
   | { kind: 'open-updates' }
   | { kind: 'go-back' }
@@ -538,6 +541,7 @@ export interface IpcInvokeContract {
   }
   // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
   'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
+  'dialog:export-file': { args: [name: string, content: ArrayBuffer]; result: string | false }
   // Copies a file from a local Bot's workspace to where the save dialog chooses; false if cancelled.
   'dialog:save-bot-file': { args: [botId: string, path: string]; result: boolean }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
@@ -1935,6 +1939,11 @@ export interface KettuApi {
      * browser downloaded it, or false when the user cancelled.
      */
     exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
+    /**
+     * Asks where to save a file a plugin made of what the user exports. The path written, true
+     * where a browser downloaded it, or false when the user cancelled.
+     */
+    exportFile(name: string, content: ArrayBuffer): Promise<string | boolean>
     /**
      * Asks where to save a copy of a local Bot's workspace file. Returns true when saved, or false
      * when the user cancelled.

@@ -529,3 +529,25 @@ test('talks to the pages of a plugin and takes their message as a click', async 
   await assert.rejects(plugin.call('ui.postMessage', 1, { view: 'all' }), /not a custom view/)
   await assert.rejects(plugin.call('ui.postMessage', 'x'.repeat(1024 * 1024)), /larger than 1 MB/)
 })
+
+test('an entry shows what the script sets, and a source and a format answer', async () => {
+  const plugin = loadPlugin(SAMPLE_DIR, {
+    sessions: [{ id: 's1', state: 'awaiting_permission' }],
+  })
+  await plugin.emit('session.needsUser', {})
+  const line = { text: 'Waiting', value: '1', tone: 'warning' }
+  assert.deepEqual([...plugin.items], [['waiting', line]])
+  assert.deepEqual(await plugin.hook('slot.item', { slot: 'statusbar.item', id: 'waiting' }), line)
+  await plugin.call('ui.setItem', 'waiting', null)
+  assert.equal(plugin.items.size, 0)
+  await assert.rejects(plugin.call('ui.setItem', 'digest', line), /shows an item/)
+  await assert.rejects(plugin.call('ui.setItem', 'waiting', [line, line]), /shows 1 at most/)
+
+  const found = /** @type {any} */ (await plugin.hook('slot.search', { query: 'await' }))
+  assert.equal(found[0].title, 'awaiting_permission')
+  const asked = { title: 'Plan', text: '# Plan\nWords\n## Next\n', part: 1, parts: 1 }
+  assert.deepEqual(await plugin.hook('slot.export', asked), {
+    name: 'Plan.md',
+    text: '# Plan\n## Next\n',
+  })
+})

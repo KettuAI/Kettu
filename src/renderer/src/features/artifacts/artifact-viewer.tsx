@@ -2166,6 +2166,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           version={shown.version}
           files={shown.files}
           type={summary.type}
+          canvas={shown.canvas !== null}
           project={summary.scratch ? null : summary.project}
           projectFile={summary.projectFile ?? null}
           officeFile={summary.officeFile ?? null}

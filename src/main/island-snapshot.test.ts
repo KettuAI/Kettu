@@ -1216,6 +1216,8 @@ describe('IslandBridge snapshot integration across platforms', () => {
       'task.removed',
       'bot.changed',
       'bot.removed',
+      'plugins.changed',
+      'plugins.items',
     ])
     expect(ISLAND_HOST_EVENTS).not.toContain('session.patches')
   })

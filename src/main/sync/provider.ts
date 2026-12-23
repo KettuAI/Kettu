@@ -168,6 +168,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
   'appearance.sidebarHidden',
+  'appearance.pluginSlots',
   'appearance.trayWidgets',
   'appearance.fonts',
   'thread.outlineSummaries',

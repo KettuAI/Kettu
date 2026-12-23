@@ -1843,6 +1843,42 @@ describe('the pages the sidebar lists', () => {
     expect(validateSettingsPatch(change)).toEqual(change)
   })
 
+  it('keeps which entries of plugins the user turned on, and none of a file without them', async () => {
+    const old = { version: 1, appearance: { sidebarHidden: ['usage'] } }
+    await save(old)
+    expect((await SettingsStore.load(dir)).get().appearance.pluginSlots).toEqual({})
+    const pluginSlots = { 'p0123456789ab/line': false, 'p0123456789ab/tile': true }
+    await save({
+      ...old,
+      appearance: { pluginSlots: { ...pluginSlots, tile: true, 'p0123456789ab/a': 'yes' } },
+    })
+    expect((await SettingsStore.load(dir)).get().appearance.pluginSlots).toEqual(pluginSlots)
+    const change = { appearance: { pluginSlots } }
+    expect(validateSettingsPatch(change)).toEqual(change)
+    for (const bad of [[], null, { line: true }, { 'p0123456789ab/line': 1 }]) {
+      expect(() => validateSettingsPatch({ appearance: { pluginSlots: bad } })).toThrow()
+    }
+  })
+
+  it('keeps a plugin’s button and tile where the user put them, also while it is gone', async () => {
+    const own = 'p0123456789ab/open'
+    const toolbarLeft = ['pin', own]
+    const trayWidgets = [{ kind: own, size: '4x1' }]
+    const toolbarRight = (await SettingsStore.load(dir)).get().appearance.toolbarRight
+    await save({ version: 1, appearance: { toolbarLeft, toolbarRight, trayWidgets } })
+    const { appearance } = (await SettingsStore.load(dir)).get()
+    expect(appearance).toMatchObject({ toolbarLeft, toolbarRight, trayWidgets })
+    const change = { appearance: { toolbarLeft, toolbarRight, trayWidgets } }
+    expect(validateSettingsPatch(change)).toEqual(change)
+    for (const bad of [
+      [...toolbarLeft, own],
+      ['pin', 'p0123456789ab/'],
+    ]) {
+      const patch = { appearance: { toolbarLeft: bad, toolbarRight } }
+      expect(() => validateSettingsPatch(patch)).toThrow()
+    }
+  })
+
   it('drops unknown and repeated pages and puts a missing one at its default place', async () => {
     await save({
       version: 1,

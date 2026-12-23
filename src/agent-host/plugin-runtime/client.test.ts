@@ -15,6 +15,7 @@ import {
   type PluginHostToAgent,
 } from '@shared/plugin-host'
 import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
+import type { PluginClickContract } from '@shared/plugin-slot-content'
 import type { PluginViewDecl } from '@shared/plugin-views'
 import { PLUGIN_PERMISSIONS } from '@shared/plugins'
 import { PLUGIN_SYNC_LIMITS, pluginSyncBackendId, syncBackendTrigger } from '@shared/plugin-sync'
@@ -883,6 +884,10 @@ describe('the sample plugin and the published types', () => {
       { slot: 'message.action', id: 'count-words', icon: 'chart' },
       { slot: 'artifact.action', id: 'post-artifact' },
       { slot: 'browser.action', id: 'post-page' },
+      { slot: 'composer.action', id: 'insert-digest' },
+      { slot: 'statusbar.item', id: 'waiting', view: 'states' },
+      { slot: 'search.source', id: 'find-state' },
+      { slot: 'export.format', id: 'outline', when: { of: ['conversation'] } },
     ])
     expect(pkg.contents.warnings).toEqual([])
     expect(pkg.contents.mentions).toMatchObject([{ id: 'states' }])
@@ -995,18 +1000,10 @@ describe('the sample plugin and the published types', () => {
     ])
   })
 
-  it('answers a click on its entry with only what was clicked, and may then take the user on', async () => {
+  /** The sample as a window reaches it, with more of a script after its own. */
+  const shown = async (more: string, permissions: string[] = []) => {
     const pkg = readPackage(await readPackageFolder(path.join(folder, 'sample')), '0.0.0')
     const own = await readFile(path.join(folder, 'sample/sh.kettu/main.js'), 'utf8')
-    const source = `${own}
-      const told = []
-      exports.told = () => told
-      exports.jump = () => kettu.call('ui.focusSession', 's1').then(() => 'went', (e) => e.message)
-      kettu.on('slot.run', async (asked) => {
-        told.push(asked)
-        await kettu.call('ui.setBadge', 'digest', told.length)
-        if (asked.text === 'go') await kettu.call('ui.focusSession', 's1')
-      })`
     const sent: { ports: readonly string[]; event: unknown }[] = []
     const broadcast = vi.fn()
     const session = { id: 's1', title: 'Plan', projectPath: '/work', status: 'ready' }
@@ -1029,14 +1026,10 @@ describe('the sample plugin and the published types', () => {
       log: () => {},
     } as unknown as PluginHostParts
     const hold: { ui?: PluginInterface } = {}
-    const { deps } = apiDeps()
-    const domains = createPluginDomains(() => ({
-      ...parts,
-      userActions: hold.ui!.userActions,
-      badges: hold.ui!.badges,
-    }))
+    const { deps, sessions } = apiDeps()
+    const domains = createPluginDomains(() => ({ ...parts, ...hold.ui!.shown }))
     const { client, add } = setup(createPluginApi({ ...deps, domains: domains.calls }))
-    hold.ui = new PluginInterface(
+    const ui = new PluginInterface(
       () => parts,
       new PluginViews({
         client,
@@ -1046,14 +1039,30 @@ describe('the sample plugin and the published types', () => {
         log: () => {},
         note: () => {},
         context: async () => null,
+        subjects: { of: async () => null },
         images: {} as never,
         page: async () => '',
         refreshes: {} as never,
       }),
     )
-    add('sample', source, ['slot:count-words', 'slot:post-page'], [])
+    hold.ui = ui
+    const wakes = pkg.contents.slots!.map(({ id }) => `slot:${id}`)
+    add('sample', `${own}\n${more}`, wakes, permissions)
+    return { ui, client, sessions, sent, broadcast }
+  }
+
+  it('answers a click on its entry with only what was clicked, and may then take the user on', async () => {
+    const { ui, client, sent, broadcast } = await shown(`
+      const told = []
+      exports.told = () => told
+      exports.jump = () => kettu.call('ui.focusSession', 's1').then(() => 'went', (e) => e.message)
+      kettu.on('slot.run', async (asked) => {
+        told.push(asked)
+        await kettu.call('ui.setBadge', 'digest', told.length)
+        if (asked.text === 'go') await kettu.call('ui.focusSession', 's1')
+      })`)
     const click = (text: string, port = 'window') =>
-      hold.ui!.run(
+      ui.run(
         {
           pluginId: 'sample',
           entryId: 'count-words',
@@ -1094,6 +1103,56 @@ describe('the sample plugin and the published types', () => {
     expect(sent).toHaveLength(2)
   })
 
+  it('shows the line it set, lists its results and makes a file of a long text, part by part', async () => {
+    const { ui, client, sessions, broadcast } = await shown(
+      `exports.count = () => kettu.call('sessions.list', {}).then(({ sessions }) =>
+        kettu.call('ui.setItem', 'waiting', { text: 'Now', value: String(sessions.length) }))`,
+      ['sessions.summary'],
+    )
+    const waiting = { status: 'awaiting_permission', origin: 'user', archivedAt: null }
+    sessions.list.mockReturnValue([{ id: 'a', ...waiting }] as never)
+    const ask = <M extends keyof PluginClickContract>(
+      method: M,
+      params: PluginClickContract[M]['params'],
+    ) => ui.handlers[method](params as never, { portId: 'window' } as never)
+    const line = { pluginId: 'sample', entryId: 'waiting' }
+    expect(await ask('plugins.slotItems', line)).toEqual({
+      ok: true,
+      items: [{ text: 'Waiting', value: '1', tone: 'warning' }],
+    })
+    sessions.list.mockReturnValue(['a', 'b'].map((id) => ({ id, ...waiting })) as never)
+    await client.call('sample', 'count', [])
+    const items = [{ text: 'Now', value: '2' }]
+    expect(await ask('plugins.slotItems', line)).toEqual({ ok: true, items })
+    await vi.waitFor(() =>
+      expect(broadcast).toHaveBeenLastCalledWith({
+        type: 'plugins.items',
+        ...line,
+        sessionId: null,
+        shows: { items },
+      }),
+    )
+
+    const found = { pluginId: 'sample', entryId: 'find-state', query: 'await' }
+    expect(await ask('plugins.slotSearch', found)).toMatchObject({
+      ok: true,
+      rows: [{ id: 'awaiting_permission', subtitle: '2 sessions', open: { view: 'state' } }],
+    })
+    const text = `# One\n${`${'words '.repeat(20)}\n`.repeat(4_000)}## Two\n`
+    const made = await ask('plugins.slotExport', {
+      pluginId: 'sample',
+      entryId: 'outline',
+      of: 'conversation',
+      title: 'Plan',
+      text,
+    })
+    expect(made).toEqual({
+      ok: true,
+      name: 'Plan.md',
+      content: [{ text: '# One\n' }, { text: '## Two\n' }],
+    })
+  })
+
   it('gives a page of blocks and has it read again once it changed, through the hooks', async () => {
     const source = await readFile(path.join(folder, 'sample/sh.kettu/main.js'), 'utf8')
     const manifest = JSON.parse(
@@ -1121,6 +1180,7 @@ describe('the sample plugin and the published types', () => {
       log: () => {},
       note,
       context: async () => null,
+      subjects: { of: async () => null },
       images: { fill: async () => {} } as never,
       page: async () => '',
       refreshes,

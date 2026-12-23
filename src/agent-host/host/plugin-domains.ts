@@ -36,6 +36,7 @@ import type { PluginBadgeBoard } from '../plugin-runtime/badges'
 import type { PluginHostClient } from '../plugin-runtime/client'
 import type { PluginProjectRefs } from '../plugin-runtime/project-refs'
 import type { PluginSessionInfos } from '../plugin-runtime/session-info'
+import type { PluginItemBoard } from '../plugin-runtime/slot-items'
 import type { UserActions } from '../plugin-runtime/user-actions'
 import type { PluginFrames } from '../plugin-runtime/frames'
 import type { PluginViews } from '../plugin-runtime/views'
@@ -86,6 +87,8 @@ export interface PluginHostParts {
   userActions: UserActions
   /** The badges on plugins' pages. */
   badges: PluginBadgeBoard
+  /** The lines plugins show, as in the row under the composer. */
+  items: PluginItemBoard
   /** Moves paths to the system's trash. */
   trash(paths: string[]): Promise<void>
   /** Tells a plugin whose script is loaded of something; nothing for one that is not. */

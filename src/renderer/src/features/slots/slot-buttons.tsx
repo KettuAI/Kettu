@@ -23,12 +23,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import type { SlotAction } from './slot-actions'
-import { PluginHomeItem } from './slot-menu'
+import { EntryMenuItems } from './slot-menu'
 import { SlotSpot } from './slot-spot'
 import './slots.css'
 
 /** The bars that have a slot for actions. */
-export type SlotBar = 'message' | 'selection' | 'viewer' | 'viewer-panel' | 'browser'
+export type SlotBar = 'message' | 'selection' | 'composer' | 'viewer' | 'viewer-panel' | 'browser'
 
 /**
  * A bar's own button, and as many as stand in it side by side. The browser's bar gives its room to
@@ -37,6 +37,7 @@ export type SlotBar = 'message' | 'selection' | 'viewer' | 'viewer-panel' | 'bro
 const LOOK: Record<SlotBar, { className: string; size: number; fits: number }> = {
   message: { className: 'ui-mac__btn', size: 16, fits: 2 },
   selection: { className: 'ks-reply-pill k-slot-pill', size: 14, fits: 2 },
+  composer: { className: 'ks-stash-trigger focus-ring', size: 16, fits: 2 },
   viewer: { className: 'avs-bar__btn', size: 15, fits: 2 },
   'viewer-panel': { className: 'kp-tool avs-ctx__tool', size: 15, fits: 2 },
   browser: { className: 'kp-tool app-region-no-drag', size: 15, fits: 1 },
@@ -125,22 +126,42 @@ function Action({ bar, action }: { bar: SlotBar; action: SlotAction }) {
         )}
       </Hint>
       <ContextMenuContent>
-        <PluginHomeItem plugin={plugin} />
+        <EntryMenuItems entry={action} />
       </ContextMenuContent>
     </ContextMenu>
   )
 }
 
-export function SlotButtons({ bar, actions }: { bar: SlotBar; actions: readonly SlotAction[] }) {
+const NONE: readonly SlotAction[] = []
+
+/** The actions of a bar: those that fit as buttons, and the rest, with `items`, in one menu. */
+export function SlotButtons({
+  bar,
+  actions,
+  items = NONE,
+}: {
+  bar: SlotBar
+  actions: readonly SlotAction[]
+  /** What stands in the menu also where a button had room. */
+  items?: readonly SlotAction[]
+}) {
+  const fits = actions.length <= LOOK[bar].fits
+  const listed = fits ? items : [...actions, ...items]
+  return (
+    <>
+      {fits &&
+        actions.map((action) => (
+          <SlotSpot key={action.key} entry={action}>
+            <Action bar={bar} action={action} />
+          </SlotSpot>
+        ))}
+      {listed.length > 0 && <More bar={bar} actions={listed} />}
+    </>
+  )
+}
+
+function More({ bar, actions }: { bar: SlotBar; actions: readonly SlotAction[] }) {
   const { t } = useTranslation('plugin-views')
-  if (actions.length === 0) return null
-  if (actions.length <= LOOK[bar].fits) {
-    return actions.map((action) => (
-      <SlotSpot key={action.key} entry={action}>
-        <Action bar={bar} action={action} />
-      </SlotSpot>
-    ))
-  }
   const label = t('slots.more')
   const trigger = (
     <DropdownMenuTrigger

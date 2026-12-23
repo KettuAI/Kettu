@@ -16,6 +16,7 @@ import {
   type PluginViewParams,
   type PluginViewPlace,
 } from '@shared/plugin-views'
+import type { PluginViewSubject } from '@shared/plugin-slot-content'
 import { silence, type PluginViews } from './views'
 
 const NO_LISTENER = 'No listener of ui.message took the message'
@@ -27,6 +28,7 @@ export interface PluginFramesDeps {
   views(pluginId: string): PluginViewDecl[]
   ask: PluginViews['ask']
   context(pluginId: string, place: PluginViewPlace): Promise<PluginViewContext | null>
+  subject: PluginViews['subject']
   locale(): Locale
   open(portId: string): boolean
   send(portIds: string[], event: HostEvent): void
@@ -42,6 +44,8 @@ export interface OpenFrame {
 }
 
 interface Frame extends OpenFrame {
+  /** What the page is shown for, read once: a window opens a new page when that changes. */
+  subject?: Promise<{ subject?: PluginViewSubject } | null>
   unanswered: number
   /** The last message on its way to the script, which the next one follows. */
   last: Promise<unknown>
@@ -96,14 +100,19 @@ export class PluginFrames {
     try {
       const { last } = frame
       const context = this.deps.context(pluginId, place)
-      const ready = last.then(() => context)
+      const about = (frame.subject ??= this.deps.subject(pluginId, view, place))
+      const ready = last.then(() => Promise.all([context, about]))
       frame.last = ready.catch(() => {})
-      const beside = await ready
+      const [beside, subject] = await ready
+      if (!subject) {
+        delete frame.subject
+        return GONE
+      }
       const asked = await this.deps.ask(
         pluginId,
         viewTrigger(view),
         'ui.message',
-        beside ? { ...told, context: beside } : told,
+        { ...told, ...subject, ...(beside ? { context: beside } : {}) },
         'action',
       )
       if (!asked.ok) return asked

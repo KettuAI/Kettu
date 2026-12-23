@@ -19,18 +19,44 @@ function setup() {
     reply: { answers: [null], errors: [] },
   }))
   const context = vi.fn(async (): Promise<object | null> => null)
+  const subject = vi.fn<PluginFramesDeps['subject']>(async () => ({}))
   const frames = new PluginFrames({
     views: (pluginId) => views[pluginId] ?? [],
     ask,
     context,
+    subject,
     locale: () => 'en',
     open: (portId) => ports.has(portId),
     send: (to, event) => void sent.push({ to, event }),
   })
   const open = (id: string, pluginId: string, portId = 'window', view = 'desk') =>
     frames.open({ id, portId, pluginId, view, params: { id: '1' }, place: {} })
-  return { frames, open, views, ports, sent, ask, context }
+  return { frames, open, views, ports, sent, ask, context, subject }
 }
+
+it('tells the script what a page in a slot is for, read once while the page is open', async () => {
+  const { frames, ask, subject } = setup()
+  const code = { slot: 'code.fence', id: 'flow', code: { language: 'flow', text: 'a' } } as const
+  const about = { kind: 'code', entry: 'flow', language: 'flow', code: 'a' } as const
+  const page = { portId: 'window', pluginId: 'p1', view: 'desk', params: {}, place: { about } }
+  // Gone, or not this view's to show: the script hears nothing.
+  subject.mockResolvedValueOnce(null)
+  frames.open({ ...page, id: A })
+  expect(await frames.say(A, 'window', '1')).toMatchObject({ error: { code: 'not_found' } })
+  expect(ask).not.toHaveBeenCalled()
+
+  subject.mockResolvedValue({ subject: code })
+  expect(await frames.say(A, 'window', '2')).toEqual({ ok: true })
+  expect(await frames.say(A, 'window', '3')).toEqual({ ok: true })
+  expect(ask.mock.calls.map((call) => call[3])).toMatchObject([
+    { message: 2, subject: code },
+    { message: 3, subject: code },
+  ])
+  expect(subject.mock.calls).toEqual([
+    ['p1', 'desk', { about }],
+    ['p1', 'desk', { about }],
+  ])
+})
 
 it('takes what a page says to the script of its own plugin, as the view it was opened as', async () => {
   const { frames, open, ask } = setup()

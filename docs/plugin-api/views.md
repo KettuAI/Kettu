@@ -71,6 +71,7 @@ kettu.on('view.action', async ({ view, action }) => {
 | `params`  | `Record<string, string>` | What it was opened with, from an action's `open.params`. `{}` for one opened by the user.                                 |
 | `locale`  | `string`                 | The language of the interface. A view is read again when the user changes it.                                             |
 | `context` | `object`                 | Only with `sessions.summary`, see below.                                                                                  |
+| `subject` | `object`                 | For a view in a [slot](./slots.md#views-in-slots) such as a card or a file preview: what it is shown for.                 |
 | `tables`  | `object`                 | For a page with tables that have `paging`, see [tables whose rows the script pages](#tables-whose-rows-the-script-pages). |
 
 `view.action` is told the same, and:

@@ -1211,6 +1211,18 @@ export interface KettuCalls {
    */
   'ui.setBadge': { args: [entry: string, value: number | true | null]; result: null }
   /**
+   * Says what one of the plugin's `statusbar.item`, `board.status`, `tray.widget` or `island.item`
+   * entries shows, named by its `id`: one item, a list of up to 50 for `board.status`, or null for
+   * nothing. Needs no permission. With `session` it holds in that session alone, which needs
+   * `sessions.summary`; else in every session that was given none of its own. It stays, in place of
+   * asking `slot.item`, until the next call or until the script stops. Windows show of several
+   * changes within a quarter of a second only the last.
+   */
+  'ui.setItem': {
+    args: [entry: string, item: SlotItem | SlotItem[] | null, options?: SetItemOptions]
+    result: null
+  }
+  /**
    * Takes the user to a session. Needs no permission, and works only as the answer to a user's click:
    * from a click on one of the plugin's entries, on an action of its views or of Search, or in a page
    * of its own just before the page's message, until 5 seconds after the listener answered and never
@@ -1321,6 +1333,41 @@ export interface ViewRequest {
    * nobody touched is not in it. Answer with that page of rows, in that order.
    */
   tables?: Record<string, TableRequest>
+  /** For a view that an entry of `slots` puts somewhere: which entry, and what it is shown for. */
+  subject?: ViewSubject
+}
+
+/** What a view in a slot is shown for. A card of Overview or Usage is told its entry alone. */
+export interface ViewSubject {
+  slot: 'overview.card' | 'usage.card' | 'file.preview' | 'code.fence' | 'thread.tool-card'
+  /** The entry's `id` in the manifest. */
+  id: string
+  /** For `file.preview`: the file as it is on disk now. */
+  file?: {
+    name: string
+    /** Relative to the project. */
+    path: string
+    /** In bytes. */
+    size: number
+    /** A text file's content. */
+    text?: string
+    /** Another file's bytes, up to 600,000 of them; a larger one has neither. */
+    base64?: string
+    /** `text` was too long to cross, and its end is missing. */
+    cut?: boolean
+  }
+  /** For `code.fence`: a finished code block, at most 200,000 characters. */
+  code?: { language: string; text: string }
+  /** For `thread.tool-card`: a call of one of the plugin's own tools. */
+  tool?: {
+    /** The tool's name in the manifest. */
+    name: string
+    /** What the agent gave it; empty when it is more than 100,000 characters of JSON. */
+    input: Record<string, unknown>
+    status: 'running' | 'completed' | 'failed' | 'cancelled'
+    /** What the tool answered, as the agent got it; left out while it runs. */
+    output?: string
+  }
 }
 
 /**
@@ -1362,6 +1409,8 @@ export interface UiMessage {
   locale: PluginLocale
   /** With `sessions.summary`: the session in front of the user and its project. */
   context?: ViewContext
+  /** In a content slot: what the page is shown for, the same with each of its messages. */
+  subject?: ViewSubject
   /** The page that said it, for an answer to that page alone; it lasts as long as the page is open. */
   frame: string
   /** What the page said. Check it like any input: it is what the page's code made of it. */
@@ -2078,6 +2127,23 @@ export interface KettuEvents {
    * seconds, and a page may have 100 messages that are not answered yet.
    */
   'ui.message': UiMessage
+  /**
+   * A hook that needs no permission: one of the plugin's entries that show an item came on screen,
+   * and its script has set none. The first listener that returns something answers; null or nothing
+   * shows nothing. `refreshSeconds` has it asked again while it stays on screen.
+   */
+  'slot.item': SlotItemRequest
+  /**
+   * A hook that needs no permission: the user typed something in Search and paused, and the plugin
+   * has a `search.source`. Give the best results first, at most 20. Search never waits for it.
+   */
+  'slot.search': SlotSearchRequest
+  /**
+   * A hook that needs no permission: the user picked one of the plugin's `export.format` entries. It
+   * is asked once for each part of the text, one after the other, each within 115 seconds, and the
+   * parts of the file it gives are put together in that order.
+   */
+  'slot.export': SlotExportRequest
 }
 
 export interface Attachment {
@@ -2097,7 +2163,10 @@ export interface KettuHookResults {
   'view.data': ViewData | void
   'view.action': ViewActionResult | void
   'action.run': ViewActionResult | void
-  'slot.run': ViewActionResult | void
+  'slot.run': SlotRunResult | void
+  'slot.item': (SlotItem & { refreshSeconds?: number }) | SlotItem[] | null | void
+  'slot.search': SlotSearchRow[] | void
+  'slot.export': string | SlotExportAnswer | void
   'mention.search': MentionSearchResult | void
   'mention.content': MentionContent | void
   'link.card': LinkCard | void
@@ -2929,7 +2998,7 @@ export type UiTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'canvas' | 'page'
 
 /** The slots of Kettu's interface an entry may name. */
-export type SlotId = 'sidebar.page' | 'message.action' | 'artifact.action' | 'browser.action'
+export type SlotId = PluginManifestSlot['slot']
 
 interface PluginManifestSlotCommon {
   /** Unique among all of the plugin's entries: a letter, then letters, digits and `-`, at most 40. */
@@ -2945,6 +3014,15 @@ interface PluginManifestSlotCommon {
   icon?: ViewIcon | (string & {})
 }
 
+/** An entry that may be another way to a feature which has a place already. */
+interface PluginManifestSlotMore extends PluginManifestSlotCommon {
+  /**
+   * The `id` of the entry this is another way to. It is then only offered: it shows once the user
+   * turns it on.
+   */
+  of?: string
+}
+
 /** A page of the sidebar, whose view fills the main area. */
 export interface PluginManifestPageSlot extends PluginManifestSlotCommon {
   slot: 'sidebar.page'
@@ -2952,8 +3030,32 @@ export interface PluginManifestPageSlot extends PluginManifestSlotCommon {
   view: string
 }
 
+/** A card of Overview or of the Usage page. */
+export interface PluginManifestCardSlot extends PluginManifestSlotMore {
+  slot: 'overview.card' | 'usage.card'
+  view: string
+}
+
+/**
+ * A line the script sets (`ui.setItem`) or gives when asked (`slot.item`): in the row under the
+ * composer, on a session's board, as a tile of the menu bar's panel or on the island. The last two
+ * are on macOS alone, and always only offered.
+ */
+export interface PluginManifestItemSlot extends PluginManifestSlotMore {
+  slot: 'statusbar.item' | 'board.status' | 'tray.widget' | 'island.item'
+  /** The view a click opens; without one the script is asked (`slot.run`). */
+  view?: string
+}
+
+/** A button in the window's top bar, which is always only offered. */
+export interface PluginManifestTopbarSlot extends PluginManifestSlotMore {
+  slot: 'topbar.action'
+  /** The view a click opens; without one the script is asked (`slot.run`). */
+  view?: string
+}
+
 /** A button on every message and on the bar over text selected in a reply. */
-export interface PluginManifestMessageSlot extends PluginManifestSlotCommon {
+export interface PluginManifestMessageSlot extends PluginManifestSlotMore {
   slot: 'message.action'
   when?: {
     /** Whose message it is. */
@@ -2963,25 +3065,85 @@ export interface PluginManifestMessageSlot extends PluginManifestSlotCommon {
   }
 }
 
+/** A button in the composer, which is told the draft and may change it. */
+export interface PluginManifestComposerSlot extends PluginManifestSlotMore {
+  slot: 'composer.action'
+}
+
 /** A button in the artifact viewer. */
-export interface PluginManifestArtifactSlot extends PluginManifestSlotCommon {
+export interface PluginManifestArtifactSlot extends PluginManifestSlotMore {
   slot: 'artifact.action'
   when?: { types?: ArtifactKind[] }
 }
 
 /** A button in the bar of Kettu's browser, for web pages. */
-export interface PluginManifestBrowserSlot extends PluginManifestSlotCommon {
+export interface PluginManifestBrowserSlot extends PluginManifestSlotMore {
   slot: 'browser.action'
   /** Hosts such as `github.com`, or `*.example.com` for the hosts under one. */
   when?: { hosts?: string[] }
 }
 
+/** An item of one or more of Kettu's menus. `session` needs the permission `sessions.summary`. */
+export interface PluginManifestMenuSlot extends PluginManifestSlotMore {
+  slot: 'menu.item'
+  when: { in: ('session' | 'project' | 'message' | 'composer')[] }
+}
+
+/** How the calls of some of the plugin's own tools are drawn in a thread. */
+export interface PluginManifestToolSlot extends PluginManifestSlotMore {
+  slot: 'thread.tool-card'
+  view: string
+  /** Names of tools under `tools`. */
+  when: { tools: string[] }
+}
+
+/** How the files of some kinds are shown in the Files panel. It names at least one condition. */
+export interface PluginManifestFileSlot extends PluginManifestSlotMore {
+  slot: 'file.preview'
+  view: string
+  /** Extensions such as `csv` or `tar.gz`, and types such as `text/csv` or `image/*`. */
+  when: { extensions: string[]; types?: string[] } | { extensions?: string[]; types: string[] }
+}
+
+/** How the code blocks of some languages are drawn in a reply. */
+export interface PluginManifestFenceSlot extends PluginManifestSlotMore {
+  slot: 'code.fence'
+  view: string
+  /** What follows the three backticks, such as `mermaid`. */
+  when: { languages: string[] }
+}
+
+/** A format to export conversations or artifacts in. */
+export interface PluginManifestExportSlot extends PluginManifestSlotMore {
+  slot: 'export.format'
+  when?: {
+    of?: ('conversation' | 'artifact')[]
+    /** The kinds of artifact it takes. */
+    types?: ('document' | 'sheet' | 'page')[]
+  }
+}
+
+/** Results of the plugin's own in Search. */
+export interface PluginManifestSearchSlot extends PluginManifestSlotMore {
+  slot: 'search.source'
+}
+
 /** An entry under `slots`. An entry whose slot this Kettu does not have is passed over. */
 export type PluginManifestSlot =
   | PluginManifestPageSlot
+  | PluginManifestCardSlot
+  | PluginManifestItemSlot
+  | PluginManifestTopbarSlot
   | PluginManifestMessageSlot
+  | PluginManifestComposerSlot
   | PluginManifestArtifactSlot
   | PluginManifestBrowserSlot
+  | PluginManifestMenuSlot
+  | PluginManifestToolSlot
+  | PluginManifestFileSlot
+  | PluginManifestFenceSlot
+  | PluginManifestExportSlot
+  | PluginManifestSearchSlot
 
 /** What `slot.run` is told: the entry, and only what the user clicked it on. */
 export interface SlotRunRequest {
@@ -2989,10 +3151,13 @@ export interface SlotRunRequest {
   /** The entry's `id` in the manifest. */
   id: string
   locale: PluginLocale
+  /** For `menu.item`: the menu it was picked from. */
+  in?: 'session' | 'project' | 'message' | 'composer'
   /**
-   * For `message.action`: the text that was selected, as it reads on screen, or the message's own
-   * text when the button of its toolbar was clicked, a reply's as Markdown. At most 150,000
-   * characters, then `cut` is true.
+   * For `message.action` and a message's menu: the text that was selected, as it reads on screen, or
+   * the message's own text when nothing in it was, a reply's as Markdown. For `composer.action` and
+   * the composer's menu: the draft, which may be empty. At most 150,000 characters, then `cut` is
+   * true.
    */
   text?: string
   cut?: boolean
@@ -3000,11 +3165,118 @@ export interface SlotRunRequest {
   artifact?: { id: string; title: string; type: ArtifactKind }
   /** For `browser.action`: always an http or https address, without a name or password in it. */
   page?: { url: string; title: string }
+  /** For a project's menu. */
+  project?: {
+    projectKey: string
+    projectName: string | null
+    /** With `projects.paths`. */
+    projectPath?: string
+  }
+  /** For an item or a result: the `id` the script gave it; left out for an item without one. */
+  item?: string
   /**
-   * The session it was clicked in, when it was in one, as `sessions.get` gives it; only with
-   * `sessions.summary`.
+   * The session it was clicked in or whose menu it was, when there is one, as `sessions.get` gives
+   * it; only with `sessions.summary`.
    */
   session?: SessionInfo
+}
+
+/** What `slot.run` may answer. */
+export interface SlotRunResult extends ViewActionResult {
+  /**
+   * In the composer alone, as the two places that are told the draft: text to put at the caret, at
+   * most 150,000 characters.
+   */
+  insert?: string
+  /** As `insert`, in place of the whole draft. */
+  replace?: string
+}
+
+/** One line of an entry that shows items. */
+export interface SlotItem {
+  /**
+   * The script's own name for it, at most 100 characters, which a click brings back as `item`;
+   * unique in a list.
+   */
+  id?: string
+  /** At most 80 characters; line breaks become spaces. */
+  text: string
+  /** At most 200 characters: a second line where there is room, else in the tooltip. */
+  detail?: string
+  /** A figure or a word at its end, at most 24 characters, such as `3` or `failed`. */
+  value?: string
+  tone?: UiTone
+  /** The entry's own icon when left out. */
+  icon?: ViewIcon
+  /** How far it is, from 0 to 100, drawn as a bar. */
+  progress?: number
+  /** The view a click opens, in place of asking the script. */
+  open?: { view: string; params?: Record<string, string> }
+  /** The web page a click opens. */
+  url?: string
+}
+
+export interface SetItemOptions {
+  /** The session it is for, by its id; not for `tray.widget` and `island.item`. */
+  session?: string
+  /** Ask `slot.item` this many seconds later, while it is on screen: 15 to 86,400. */
+  refreshSeconds?: number
+}
+
+export interface SlotItemRequest {
+  slot: SlotId
+  /** The entry's `id` in the manifest. */
+  id: string
+  locale: PluginLocale
+  /** For `statusbar.item` and `board.status`, with `sessions.summary`: the session it shows in. */
+  session?: SessionInfo
+}
+
+export interface SlotSearchRequest {
+  /** The entry's `id` in the manifest. */
+  id: string
+  /** At most 500 characters. */
+  query: string
+  locale: PluginLocale
+}
+
+/** One result. A click opens its `open` or its `url`, else it is sent to `slot.run` as `item`. */
+export interface SlotSearchRow {
+  /** Unique in the answer. */
+  id: string
+  /** At most 200 characters. */
+  title: string
+  /** At most 300 characters. */
+  subtitle?: string
+  icon?: ViewIcon
+  open?: { view: string; params?: Record<string, string> }
+  url?: string
+}
+
+export interface SlotExportRequest {
+  /** The entry's `id` in the manifest. */
+  id: string
+  locale: PluginLocale
+  of: 'conversation' | 'artifact'
+  title: string
+  /** The artifact's kind. */
+  type?: 'document' | 'sheet' | 'page'
+  /** Markdown for a conversation and a `document`, CSV for a `sheet`, HTML for a `page`. */
+  text: string
+  /** Which part of the text this is, from 1, and how many there are; one holds 400,000 characters. */
+  part: number
+  parts: number
+}
+
+/** The next piece of the file. A string is the same as `text`; nothing adds nothing for this part. */
+export interface SlotExportAnswer {
+  text?: string
+  /** A piece of a file that is not text. */
+  base64?: string
+  /** The file's name with its extension, at most 120 characters; the title and `.txt` when left out. */
+  name?: string
+  /** Gives up, in the script's own words. */
+  error?: string
 }
 
 /** A text is shown as it is; a number is written in the user's language, as `format` says. */

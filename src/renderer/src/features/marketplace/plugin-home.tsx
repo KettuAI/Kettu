@@ -29,6 +29,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { parseLinkPattern } from '@shared/plugin-refs'
+import { slotOffered, slotSpec } from '@shared/plugin-slots'
 import {
   missingSettings,
   PLUGIN_LOG_BUFFER_LIMIT,
@@ -48,10 +49,11 @@ import { toast } from '@renderer/components/ui/toast'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
+import { setEntryShown, useEntryShown } from '@renderer/features/slots/choices'
 import { pluginIcon } from '@renderer/features/slots/plugin-icon'
 import { openPluginMain } from '@renderer/stores/plugin-page'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
-import { DangerButton, Pill } from '@renderer/features/settings/controls'
+import { DangerButton, Pill, SettingSwitch } from '@renderer/features/settings/controls'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { FlashContext } from '@renderer/features/settings/model'
@@ -60,7 +62,7 @@ import { focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
+import { isMac, isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { setUsageView } from '@renderer/stores/usage'
@@ -175,6 +177,7 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
   const agentName = useAgentName()
   const last = useLastSession(scope.hostId)
   const [choosing, setChoosing] = useState(false)
+  const shown = useEntryShown()
   const locale = currentLocale()
   const { contents } = plugin
   if (
@@ -212,28 +215,44 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
       />,
     )
   }
-  for (const slot of contents.slots ?? []) {
+  const slots = contents.slots ?? []
+  for (const slot of slots) {
     const view = contents.views.find((item) => item.id === slot.view)
+    const title = languageText(slot.title, locale)
+    const entry = { decl: slot, plugin: { pluginId: plugin.id }, offered: slotOffered(slot, slots) }
+    // The menu bar's panel and the island are only in the desktop app on a Mac.
+    const here = !slotSpec(slot.slot).desktop || (isMac && !isWeb)
     rows.push(
       <WhereRow
         key={`slot:${slot.id}`}
         icon={pluginIcon(slot.icon ?? view?.icon)}
         place={t(`plugin.where.slot.${slot.slot}`)}
-        title={languageText(slot.title, locale)}
+        title={title}
         note={slot.description ? languageText(slot.description, locale) : null}
         end={
-          view &&
-          plugin.enabled && (
-            <button
-              type="button"
-              className="k-plug-go"
-              onClick={() =>
-                openPluginMain({ hostId: scope.hostId, pluginId: plugin.id, viewId: view.id })
-              }
-            >
-              {t('plugin.where.openPage')}
-            </button>
-          )
+          plugin.enabled &&
+          (here ? (
+            <>
+              {view && slot.slot === 'sidebar.page' && (
+                <button
+                  type="button"
+                  className="k-plug-go"
+                  onClick={() =>
+                    openPluginMain({ hostId: scope.hostId, pluginId: plugin.id, viewId: view.id })
+                  }
+                >
+                  {t('plugin.where.openPage')}
+                </button>
+              )}
+              <SettingSwitch
+                label={t('plugin.where.switch', { title })}
+                checked={shown(entry)}
+                onChange={(on) => setEntryShown(entry, on)}
+              />
+            </>
+          ) : (
+            <span className="k-plug-where__place">{t('plugin.where.macOnly')}</span>
+          ))
         }
       />,
     )

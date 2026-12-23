@@ -18,6 +18,7 @@ import type {
   SessionInfo,
   SessionsListOptions,
   SessionsReadOptions,
+  SlotItem,
   SessionTurn,
   UiTone,
   UsageBucket,
@@ -244,6 +245,8 @@ export interface PluginTestHarness {
   toasts: Array<{ text: string; tone: UiTone }>
   /** The badge on each `sidebar.page` entry, by its id. */
   badges: Map<string, number | true>
+  /** What each entry was set to show with `ui.setItem`, by its id, or `id/session` for one session. */
+  items: Map<string, SlotItem | SlotItem[]>
   /**
    * What the script opened. Emit `slot.run`, `view.action`, `action.run` or `ui.message` to give it a
    * click: a session or an artifact opens only then, and a view opened without one is only offered.

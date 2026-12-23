@@ -66,6 +66,7 @@ function setup(answer: unknown, context: object | null = null) {
     log: () => undefined,
     note: (_id, text) => void notes.push(text),
     context: async () => context,
+    subjects: { of: async () => null },
     images: new PageImages({
       packageDir: () => path.join(dir, 'package'),
       fetch: async (url) => {
@@ -237,6 +238,7 @@ describe('views.refresh', () => {
       pluginViews: { refreshes },
       pluginFrames: { stopped: () => {} },
       badges: { clear: () => {} },
+      items: { clear: () => {} },
     } as unknown as PluginHostParts
     const domain = uiDomain(() => parts)
     const refresh = (...args: unknown[]) =>
