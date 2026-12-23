@@ -96,6 +96,7 @@ import type { AgentDriver } from '../driver'
 import { HostError } from '../errors'
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
+import type { HostNetwork } from '../network'
 import { pathKey } from '../paths'
 import { isTransientOrProxyNetworkError } from '../proxy-health'
 import { hasContextReport, limitsReport, runReport, type LimitsReport } from '../reports'
@@ -137,6 +138,7 @@ import { agentError, limitsErrorActionOf } from './errors'
 /** What it needs of the agent manager. */
 export interface UsageLimitsHost {
   readonly deps: AgentManagerDeps
+  network(): HostNetwork
   readonly slots: Map<AgentId, Slot>
   readonly timings: AgentTimings
   readonly deferredLimitsHomes: Map<string, { triggerFresh: boolean; becameIdle: boolean }>
@@ -830,6 +832,7 @@ export class UsageLimits {
     if (!/^[\w.+-]+$/.test(version)) return null
     return {
       env: this.host.deps.env.agentEnv(slot.id),
+      fetch: this.host.network().fetchFor(slot.id),
       home: os.homedir(),
       platform: this.host.deps.platform,
       now: Date.now(),
@@ -1003,6 +1006,7 @@ export class UsageLimits {
     try {
       usage = await reader.read({
         env: this.host.deps.env.agentEnv(slot.id),
+        fetch: this.host.network().fetchFor(slot.id),
         home: this.host.deps.homeDir ?? os.homedir(),
         platform: this.host.deps.platform,
         now,

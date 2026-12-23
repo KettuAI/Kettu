@@ -17,6 +17,7 @@ import {
   type ProviderQuotaProbeResult,
   type ProviderQuotaSpec,
 } from '@shared/providers'
+import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 
@@ -80,7 +81,7 @@ export async function readProviderQuotas(
     quotaSpec?: ProviderQuotaSpec | null
   },
   apiKey: string | null,
-  fetchFn: Fetch = fetch,
+  fetchFn: Fetch = hostFetch,
   now = Date.now(),
   fallbackBaseUrl?: string,
 ): Promise<ProviderQuotaReadResult | null> {
@@ -202,7 +203,7 @@ export async function probeProviderQuota(
     baseUrl?: string
   },
   apiKey: string | null,
-  fetchFn: Fetch = fetch,
+  fetchFn: Fetch = hostFetch,
   now = Date.now(),
 ): Promise<ProviderQuotaProbeResult | null> {
   if (!input.quotaSpec || input.quotaSpec.mode === 'off') return null

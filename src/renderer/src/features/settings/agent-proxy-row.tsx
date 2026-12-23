@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_AGENT_PROXY, DEFAULT_SETTINGS, type AgentProxyMode } from '@shared/settings'
+import { wrongBypassRanges } from '@shared/proxy-bypass'
 import {
   agentProxyStatusNotice,
   chooseAgentProxyMode,
@@ -19,6 +20,7 @@ import {
 } from '@renderer/stores/agent-proxy-state'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsRow } from '@renderer/stores/view'
+import { BypassNote } from './bypass-note'
 import { ProxyTestRow } from './proxy-test-row'
 import { ControlError, Segmented, SetInput } from './controls'
 import { BlockLine, RowShell, RowText } from './rows'
@@ -44,6 +46,7 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
 
   const urlInput = useRef<HTMLInputElement>(null)
   const noteId = useId()
+  const bypassNoteId = useId()
   const shownMode = displayedAgentProxyMode(agentProxy, draft)
   const issue = liveAgentProxyIssue(agentProxy, draft)
   const invalid = issue !== null
@@ -153,6 +156,8 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
               </span>
               <SetInput
                 value={draft.noProxy}
+                aria-invalid={wrongBypassRanges(draft.noProxy).length > 0 || undefined}
+                aria-describedby={bypassNoteId}
                 placeholder="localhost, 127.0.0.1, .internal"
                 spellCheck={false}
                 onChange={(e) =>
@@ -163,6 +168,7 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 className="k-input--wide"
               />
             </label>
+            <BypassNote id={bypassNoteId} list={draft.noProxy} />
             <ProxyTestRow
               agentId={status.id}
               url={draft.url}

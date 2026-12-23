@@ -278,7 +278,7 @@ import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { programEnv, withPluginEnv } from './plugin-runtime/program-env'
 import { keptTree, ProgramKeeper } from './plugin-runtime/program-keeper'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
-import { proxyFetch, type Fetch } from './proxy-fetch'
+import { HostNetwork } from './network'
 import { isTransientOrProxyNetworkError } from './proxy-health'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
@@ -432,8 +432,8 @@ export class AgentManager {
   private readonly cliCommandKeys = new Map<Harness, string>()
   /** npm's configuration for the install window, by the keys asked, until the next redetect. */
   private readonly npmConfigs = new Map<string, Promise<NpmConfig | null>>()
-  /** The host's requests to the internet, through the agents' proxy as it is at each one. */
-  private readonly net: Fetch
+  /** The way out to the internet, also for the programs that install and update agents. */
+  private readonly network: HostNetwork
   /** What the agents of plugins started, each to end with its agent as a plugin's programs do. */
   private readonly pluginTrees: ProgramKeeper | null
   hooks: AgentSessionHooks = {
@@ -454,6 +454,7 @@ export class AgentManager {
     this.timings = { ...AGENT_TIMINGS, ...deps.timings }
     this.usageLimits = new UsageLimits({
       deps: this.deps,
+      network: () => this.network,
       slots: this.slots,
       timings: this.timings,
       deferredLimitsHomes: this.deferredLimitsHomes,
@@ -530,7 +531,7 @@ export class AgentManager {
           log: (level, message) => deps.diagnostics.log(level, message),
         })
       : null
-    this.net = proxyFetch(() => deps.env.agentEnv(), deps.platform)
+    this.network = deps.network ?? new HostNetwork({ env: deps.env, platform: deps.platform })
     this.bundled = deps.bundled ?? BUNDLED
     const bundledManifest = this.bundled.manifest
       ? verifyManifest(this.bundled.manifest, 0, this.manifestKeys)
@@ -2467,7 +2468,7 @@ export class AgentManager {
         npm: adapter.npm,
         nodeVersion: adapter.nodeVersion,
         platform,
-        env: this.deps.env.agentEnv(),
+        env: await this.network.toolEnv(harnessId),
         timeoutMs: this.timings.installMs,
         signal: abort.signal,
         onOutput: (text) => this.onProgress(slot, text),
@@ -3399,7 +3400,7 @@ export class AgentManager {
   private readRegistry(signal?: AbortSignal): Promise<RegistryAgents> {
     return (this.deps.fetchRegistry ?? fetchRegistry)({
       timeoutMs: this.timings.updateViewMs,
-      fetch: this.net,
+      fetch: this.network.fetch,
       ...(signal ? { signal } : {}),
     })
   }
@@ -3455,7 +3456,7 @@ export class AgentManager {
     try {
       body = await (this.deps.fetchManifest ?? fetchManifest)({
         timeoutMs: this.timings.updateViewMs,
-        fetch: this.net,
+        fetch: this.network.fetch,
         ...(signal ? { signal } : {}),
         ...(this.deps.userAgent ? { userAgent: this.deps.userAgent } : {}),
       })
@@ -3537,7 +3538,7 @@ export class AgentManager {
     try {
       const found = await (this.deps.fetchLatest ?? fetchLatest)({
         npm,
-        env: this.deps.env.agentEnv(),
+        env: await this.network.toolEnv(h.def.id),
         platform: this.deps.platform,
         cwd: os.homedir(),
         timeoutMs: this.timings.updateViewMs,
@@ -3664,7 +3665,7 @@ export class AgentManager {
     const npm =
       (detection?.state === 'available' ? detection.adapter?.npm : null) ??
       this.deps.env.nodeProbe().npmPath
-    const env = this.deps.env.agentEnv()
+    const env = await this.network.toolEnv(h.def.id)
     const channel = await this.readClaudeUpdateChannel(h)
     h.cliChannel = channel ?? null
     const source = this.programSource(h, channel)
@@ -3716,7 +3717,7 @@ export class AgentManager {
           parse: source.check.parse,
           timeoutMs: this.timings.updateViewMs,
           signal,
-          fetch: this.net,
+          fetch: this.network.fetchFor(h.def.id),
         })
       }
       return null
@@ -3895,7 +3896,7 @@ export class AgentManager {
           npm: adapter.npm,
           nodeVersion: adapter.nodeVersion,
           platform,
-          env: this.deps.env.agentEnv(),
+          env: await this.network.toolEnv(harnessId),
           timeoutMs,
           signal,
           onOutput,
@@ -3917,7 +3918,8 @@ export class AgentManager {
           ...(entry.args ? { args: entry.args } : {}),
           ...(entry.bare ? { bare: true as const } : {}),
           platform,
-          env: this.deps.env.agentEnv(),
+          env: await this.network.toolEnv(harnessId),
+          fetch: this.network.fetchFor(harnessId),
           timeoutMs,
           signal,
           onOutput,
@@ -3946,7 +3948,7 @@ export class AgentManager {
           program: uvx,
           args,
           cwd: os.homedir(),
-          env: this.deps.env.agentEnv(),
+          env: await this.network.toolEnv(harnessId),
           platform,
           timeoutMs,
           signal,
@@ -4004,7 +4006,7 @@ export class AgentManager {
       npm,
       nodeVersion: adapter.nodeVersion,
       platform,
-      env: this.deps.env.agentEnv(),
+      env: await this.network.toolEnv(harnessId),
       timeoutMs: this.timings.installMs,
       signal,
       onOutput,
@@ -4087,10 +4089,10 @@ export class AgentManager {
             spec,
             targetPath,
             platform,
-            env: this.deps.env.agentEnv(),
+            env: await this.network.toolEnv(h.def.id),
             timeoutMs,
             signal,
-            fetch: this.net,
+            fetch: this.network.fetchFor(h.def.id),
             onOutput,
           })
           await this.refreshHarnesses([h], true)
@@ -4117,7 +4119,7 @@ export class AgentManager {
           program: run.program,
           args: run.args,
           cwd: os.homedir(),
-          env: { ...this.deps.env.agentEnv(), ...run.env },
+          env: { ...(await this.network.toolEnv(h.def.id)), ...run.env },
           platform,
           timeoutMs,
           signal,
@@ -4431,7 +4433,7 @@ export class AgentManager {
       })
     }
     const { platform, diagnostics } = this.deps
-    const env = this.deps.env.agentEnv()
+    const env = await this.network.toolEnv(harnessId)
     const uvx = await findCommand('uvx', {
       platform,
       env,
@@ -4577,7 +4579,7 @@ export class AgentManager {
       this.assertNoInstall(h)
       const { platform, diagnostics } = this.deps
       const home = os.homedir()
-      const env = this.deps.env.agentEnv()
+      const env = await this.network.toolEnv(h.def.id)
       const configuredBinary = this.deps.settings().agents[h.def.id]?.binaryPath ?? null
       if (
         configuredBinary &&
@@ -4615,7 +4617,7 @@ export class AgentManager {
             env,
             timeoutMs,
             signal,
-            fetch: this.net,
+            fetch: this.network.fetchFor(h.def.id),
             onOutput,
           })
           this.cliVersions.clear()
@@ -4658,7 +4660,7 @@ export class AgentManager {
           program: run.program,
           args: run.args,
           cwd: home,
-          env: this.deps.env.agentEnv(),
+          env: await this.network.toolEnv(h.def.id),
           platform,
           timeoutMs,
           signal,
@@ -4724,7 +4726,8 @@ export class AgentManager {
           ...(archive.args ? { args: archive.args } : {}),
           ...(archive.bare ? { bare: true as const } : {}),
           platform,
-          env: this.deps.env.agentEnv(),
+          env: await this.network.toolEnv(h.def.id),
+          fetch: this.network.fetchFor(h.def.id),
           timeoutMs,
           signal,
           onOutput,
@@ -5388,6 +5391,7 @@ export class AgentManager {
       },
       ...(slot.def.id === 'antigravity'
         ? {
+            fetch: this.network.fetchFor(agentId),
             isBusy: () => this.usageLimits.antigravityBusy(slot),
             limitsObserved: (limits: PlanLimit[], now: number) => {
               if (limits.length === 0 || runsOnOldAccount(slot)) return
@@ -7509,6 +7513,7 @@ export class AgentManager {
       program: command,
       env: { ...this.deps.env.agentEnv(slot.id), ...env },
       platform: this.deps.platform,
+      fetch: this.network.fetchFor(slot.id),
       ...(this.deps.runProgram ? { runProgram: this.deps.runProgram } : {}),
     })
   }
@@ -7674,7 +7679,7 @@ export class AgentManager {
       this.setAccount(slot, routeAccount(route))
     }
     const now = Date.now()
-    const agentNet = proxyFetch(() => this.deps.env.agentEnv(slot.id), this.deps.platform)
+    const agentNet = this.network.fetchFor(slot.id)
     let read: AccountBalance | null = null
     if (route === 'deepseek-official') {
       const key = await readDshKey(env)

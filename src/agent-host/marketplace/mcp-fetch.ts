@@ -8,7 +8,8 @@ import type { MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import type { Env } from '../find-command'
 import { isPublicHost, publicLookup } from '../plugin-runtime/network'
-import { proxyFetch, stripCrossOriginHeaders, type Fetch } from '../proxy-fetch'
+import { fetchThrough } from '../network'
+import { stripCrossOriginHeaders, type Fetch } from '../proxy-fetch'
 import type { SystemProxyResolver } from '../proxy-resolve'
 import { isCuratedLocalServer } from './catalog'
 
@@ -91,7 +92,7 @@ export interface PublicFetchOptions {
  * rebinding via `publicLookup()` on direct connections.
  */
 export function createPublicFetch(options: PublicFetchOptions = {}): Fetch {
-  const transport = proxyFetch(
+  const transport = fetchThrough(
     options.env ?? (() => undefined),
     options.platform ?? (process.platform as Platform),
     {
