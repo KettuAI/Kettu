@@ -1,6 +1,7 @@
 // The icon buttons of the title row as a theme arranges and draws them.
 
 import { createElement, type ComponentProps, type ReactElement } from 'react'
+import { isPluginSlotKey } from '@shared/plugin-slot-key'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
   DEFAULT_TOOLBAR_LEFT,
@@ -10,6 +11,7 @@ import {
 import type { ComponentData } from '@shared/theme-components/catalog'
 import { arrange } from '@shared/theme-components/layout'
 import type { ActivityBucket } from '@renderer/features/sidebar/activity-sessions'
+import { useToolbarEntries } from '@renderer/features/slots/toolbar-slot'
 import type { ThemedPart } from '@renderer/features/theme-components/active'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
@@ -48,8 +50,11 @@ export function useWindowAction() {
   })
 }
 
-const same = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((item, i) => item === b[i])
+/** Whether a list still has Kettu's buttons as it comes, whatever a plugin's button stands between. */
+const same = (now: readonly ToolbarHideableItem[], b: readonly ToolbarHideableItem[]): boolean => {
+  const a = now.filter((item) => !isPluginSlotKey(item))
+  return a.length === b.length && a.every((item, i) => item === b[i])
+}
 
 /**
  * The toolbar's buttons on each side. While the user has not touched them, the theme's order holds,
@@ -59,20 +64,21 @@ export function useToolbarItems(): ReturnType<typeof visibleToolbarItems> {
   const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const toolbarHidden = useSettingsStore((s) => s.settings.appearance.toolbarHidden)
+  const plugins = useToolbarEntries()
   const layout = useThemeLayout('window.actions')
   const untouched =
     same(toolbarLeft, DEFAULT_TOOLBAR_LEFT) &&
     same(toolbarRight, DEFAULT_TOOLBAR_RIGHT) &&
     same(toolbarHidden, DEFAULT_TOOLBAR_HIDDEN)
   if (!layout || !untouched) {
-    return visibleToolbarItems({ toolbarLeft, toolbarRight, toolbarHidden })
+    return visibleToolbarItems({ toolbarLeft, toolbarRight, toolbarHidden }, plugins)
   }
   const asked = toolbarHidden.filter((item) => !layout.order?.includes(item))
-  const { left, right, showHistory } = visibleToolbarItems({
-    toolbarLeft,
-    toolbarRight,
-    toolbarHidden: [...asked, ...((layout.hide ?? []) as ToolbarHideableItem[])],
-  })
+  const hidden = [...asked, ...((layout.hide ?? []) as ToolbarHideableItem[])]
+  const { left, right, showHistory } = visibleToolbarItems(
+    { toolbarLeft, toolbarRight, toolbarHidden: hidden },
+    plugins,
+  )
   const order = { order: layout.order }
   return {
     left: [...arrange(left, (item) => item, order)],

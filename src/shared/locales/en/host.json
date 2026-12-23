@@ -249,6 +249,8 @@
     }
   },
   "notice": {
+    "pluginRouted": "{{plugin}} sent this turn to {{to}}",
+    "pluginHeld": "{{plugin}} held your message",
     "worktreeKept": {
       "title": "Worktree kept",
       "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
@@ -679,6 +681,7 @@
     "reportTimeout": "{{command}} did not finish in {{seconds}} s",
     "unreadableReport": "{{agent}}'s {{command}} gave no report Kettu can read",
     "removed": "This agent was deleted, so this session cannot continue.",
+    "pluginGone": "The plugin that added this agent is off or was removed. Turn it on again to continue, or switch this session to another agent.",
     "providerBusy": "A provider account is being changed",
     "noProviders": "This agent has no provider accounts",
     "disabled": "{{agent}} is turned off. Turn it on in Settings › Agents to use it.",
@@ -759,6 +762,7 @@
     "crowMacosMcpNoteTitle": "Known macOS issue with default crow-mcp server",
     "crowMacosMcpNoteBody": "crow-cli's macOS build ships a broken `crow-cli mcp` subcommand (`ModuleNotFoundError: No module named 'crow_cli.mcp.execute'`), causing sessions to fail with the default `crow-mcp` entry. Until crow-cli ships a fixed build, set `mcpServers: {}` in `~/.agents/crow/config.yaml` to start sessions without built-in tools.",
     "hint": {
+      "pluginAgent": "The plugin that added this agent starts it with this command: see its page for how to install it.",
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",
       "opencode": "Install OpenCode, or choose its binary in Settings › Harnesses.",
@@ -979,6 +983,7 @@
     }
   },
   "permission": {
+    "pluginAsks": "{{plugin}} wants you to confirm this first: {{reason}}",
     "allowOnce": "Allow once",
     "allowAlways": "Always allow {{changes}}",
     "addRules": "{{rules}} {{place}}",
@@ -1521,14 +1526,7 @@
     "model": "Model",
     "effort": {
       "name": "Reasoning",
-      "default": "Default",
-      "off": "Off",
-      "minimal": "Minimal",
-      "low": "Low",
-      "medium": "Medium",
-      "high": "High",
-      "xhigh": "Extra high",
-      "max": "Max"
+      "default": "Default"
     },
     "noModel": "DeepSeek Harness has no model to run on",
     "initializeTimeout": "DeepSeek Harness started but did not finish initializing within {{seconds}} seconds",
@@ -2062,6 +2060,7 @@
       "pluginServer": "The MCP server {{name}} can’t be read, so installing would leave it out. Give it an explicit type (stdio, streamable-http or sse): for stdio one program or a file of the package, for a remote one an https address.",
       "scriptNotAllowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
       "pluginRead": "The package can’t be installed as it is: {{reason}}",
+      "nativePath": "Its program is named by path, a file in your folder. To publish it, name a file of a GitHub release with url, sha256 and size.",
       "themeAssetMissing": "theme.json names {{file}}, which isn’t in the package. Add the file or fix the path.",
       "themeAssetTooLarge": "{{file}} is larger than a theme package allows. Make it smaller.",
       "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
@@ -2121,15 +2120,34 @@
     "noScript": "its script, {{path}}, isn’t in the package.",
     "viewKind": "its view {{id}} is a {{kind}}, which this Kettu doesn’t draw. It draws {{kinds}}.",
     "viewsNeedScript": "its view {{view}} has no script to give it data, so the package needs one.",
+    "viewEntry": "its view {{view}} has to name the HTML file of its page as entry, inside ./{{folder}}.",
+    "viewFallback": "its view {{view}} has to name another of the plugin’s views as fallback, one that Kettu draws, for the apps that can’t show a page of the plugin’s own.",
+    "viewNoFile": "the page of its view {{view}}, {{path}}, isn’t in the package.",
+    "viewFiles": "the files in {{folder}} are larger than {{mb}} MB together.",
     "actionsNeedScript": "its action {{action}} has no script to run it, so the package needs one.",
     "slotsNeedScript": "its entry {{entry}} has no script to answer it, so the package needs one.",
     "slotView": "its entry {{entry}} in {{slot}} has to name one of the plugin’s views.",
     "slotPageView": "its entry {{entry}} names the view {{view}}, which only shows on the plugin’s own page.",
+    "slotNeeds": "its entry {{entry}} in {{slot}} has to say what it is for, in {{names}}.",
+    "slotTool": "its entry {{entry}} names the tool {{tool}}, which isn’t one of the plugin’s.",
+    "slotPermission": "its entry {{entry}} is on sessions, so the package needs the permission {{permission}}.",
+    "slotOf": "its entry {{entry}} says it’s another way to {{other}}, which isn’t one of its entries.",
     "linkHost": "its link pattern {{pattern}} is on {{host}}, which the plugin has no network permission for.",
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",
     "syncBackendNeedsScript": "its sync backend {{id}} has no script to store encrypted items, so the package needs one.",
     "memoryBackendNeedsScript": "its memory backend {{id}} has no script to read or write memories, so the package needs one.",
     "quotaSourceNeedsScript": "its quota source {{id}} has no script to read quotas, so the package needs one.",
+    "nativePathAndUrl": "its plugin.json names both a file of the folder and one to download in {{field}}. Use path alone, or url, sha256 and size.",
+    "nativeUrl": "its {{field}} has to be a file of a release of its source: {{source}}/releases/download/<tag>/<file>, without a query.",
+    "nativeSize": "the program in {{field}} is larger than {{mb}} MB.",
+    "nativeRunMissing": "{{field}} is an archive, so it needs run: the path in it of what is started.",
+    "nativeRunExtra": "{{field}} is no .zip or .tar.gz, so it takes no run: the file itself is started.",
+    "nativeApp": "{{field}} is for macOS, where what is started has to be an app that is in no other app: name an .app inside the archive in run.",
+    "nativeSource": "its {{field}} has to be the public repository on GitHub its programs are built from: https://github.com/<owner>/<repo>.",
+    "nativeTwice": "it brings two programs for {{pair}}.",
+    "nativePermission": "it brings a program of its own and doesn’t ask for the permission native.",
+    "nativeMissing": "it asks for the permission native and names no program under native.programs.",
+    "nativePathPublished": "its program is named by path, a file in its author’s folder. A published plugin names a file of a release.",
     "unsafePath": "it names a path outside the package, {{path}}.",
     "link": "{{path}} is a link, and a plugin may hold none.",
     "tooLarge": "it holds more than {{files}} files or {{mb}} MB.",
@@ -2143,6 +2161,17 @@
     "recalled": "Kettu recalled this plugin: {{reason}}",
     "noRestore": "Nothing waits to be restored for this plugin.",
     "noSetting": "This plugin has no setting {{key}} to set.",
+    "setting": {
+      "noFolder": "There’s no folder at {{path}}.",
+      "noFile": "There’s no file at {{path}}.",
+      "noAgent": "There’s no agent {{id}} here.",
+      "noProvider": "There’s no model provider {{id}} here."
+    },
+    "activity": {
+      "notification": "Showed a notification",
+      "clipboardRead": "Read the clipboard",
+      "clipboardWrite": "Put text on the clipboard"
+    },
     "channelTitle": {
       "permission": "A request needs your answer",
       "turnEnded": "A turn ended",
@@ -2157,12 +2186,35 @@
       "timeoutDirect": "Timed out reaching {{host}} directly (no proxy active). Enable your system proxy or configure one in Settings › Advanced.",
       "timeoutProxy": "Timed out reaching {{host}} via proxy {{proxy}}. Check that the proxy is running or update Settings › Advanced.",
       "proxyFailed": "Proxy {{proxy}} could not reach {{host}} ({{detail}}). Check that the proxy is running or update Settings › Advanced.",
-      "tooManySockets_one": "This plugin already has {{count}} connection open, the most it may have. Turn it off and on again; if this comes back, tell its author.",
-      "tooManySockets_other": "This plugin already has {{count}} connections open, the most it may have. Turn it off and on again; if this comes back, tell its author.",
       "unreachable": "Could not reach {{host}} ({{detail}}). Check your network or configure a proxy in Settings › Advanced."
     },
     "updateChanged": "The update asks for more than it did when it was shown. Look at what it adds again.",
+    "program": {
+      "notFetched": "The plugin’s program could not be set up: {{reason}}",
+      "stalled": "The download stopped coming. Check your network and try again.",
+      "unreachable": "The download failed ({{reason}}). Check your network or the proxy in Settings › Advanced.",
+      "missing": "There’s no file at {{url}} any more. Tell the plugin’s author.",
+      "status": "GitHub answered with {{status}}. Try again later.",
+      "moved": "Its repository was renamed or moved on GitHub, so the address in the plugin no longer counts. The author has to publish a version with the new address.",
+      "elsewhere": "GitHub sent the download on to {{host}}, where Kettu takes no program from.",
+      "mismatch": "The file isn’t the one the plugin names: its size or SHA-256 differs. It was not kept.",
+      "notArchive": "The archive can’t be read.",
+      "unsafePath": "The archive holds {{path}}, which would land outside the plugin’s folder or is no plain file.",
+      "tooLarge": "Unpacked, it’s larger than {{mb}} MB or has too many files.",
+      "noFile": "There’s no {{path}} in the plugin’s folder.",
+      "noRun": "There’s no {{path}} to start in what was downloaded.",
+      "notWritten": "The files on the disk aren’t the ones that were checked. Another program may be changing them.",
+      "changed": "The program was changed after you agreed to it. Reload the plugin to use it as it is now.",
+      "endedAtOnce": "It ended right after it was started.",
+      "notOpened": "macOS didn’t open it: {{reason}}",
+      "macRefused": "macOS blocked it, since Apple hasn’t checked it. To allow it, open System Settings › Privacy & Security, choose Open Anyway next to its name, then start it again here.",
+      "macAsked": "macOS asked whether to open it and didn’t get a yes. Start it again and choose Open.",
+      "down": "It ended by itself three times in a minute, so Kettu stopped starting it.",
+      "scriptFailed": "It starts with the plugin’s script, which didn’t load: {{reason}}"
+    },
     "fromPlugin": "This comes with the plugin {{plugin}} and is removed with it.",
+    "providerOfPlugin": "The plugin {{plugin}} added this provider. Its name, address and key are set in the plugin, and it leaves with it.",
+    "removed": "A removed plugin",
     "warn": {
       "unknownField": "plugin.json has a field the plugin format doesn’t define, {{field}}. It’s ignored.",
       "extensions": "plugin.json’s extensions isn’t an object. It’s ignored.",
@@ -2172,6 +2224,7 @@
       "settingField": "The setting {{setting}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "viewField": "The view {{view}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "viewIcon": "The view {{view}} names an icon this Kettu doesn’t have. It’s left out.",
+      "backgroundPermission": "The background part is left out: it needs the permission background, which the plugin doesn’t ask for.",
       "toolsPermission": "The tools are left out: they need the permission tools, which the plugin doesn’t ask for.",
       "actionField": "The action {{action}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "actionIcon": "The action {{action}} names an icon this Kettu doesn’t have. It’s left out.",
@@ -2187,6 +2240,8 @@
       "syncBackendField": "The sync backend {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "memoryBackendField": "The memory backend {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "quotaSourceField": "The quota source {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
+      "nativeField": "native has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
+      "nativeNeverStarts": "The program never starts: native.start is demand, and the plugin has no script to start it. Set it to auto, or add a script.",
       "item": "{{path}} was left out: {{reason}}",
       "server": "The MCP server {{name}} was left out: {{reason}}",
       "cwd": "The MCP server {{name}} asks to start in {{cwd}}. Agents start it in the session’s folder instead.",
@@ -2879,6 +2934,7 @@
     }
   },
   "modelProviders": {
+    "pluginGone": "The plugin that added this model provider is off or was removed. Turn it on again, or choose another model.",
     "addressChanged": "The addresses of this provider just changed. Check them and try again.",
     "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
   }

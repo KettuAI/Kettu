@@ -918,6 +918,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseMcpbFile: () => Promise.resolve(null),
       chooseExtensionFile: () => Promise.resolve(null),
       choosePublishZip: () => Promise.resolve(null),
+      choosePath: (kind, current = null) => askPath(kind, current),
       chooseMigrationFolder: (defaultPath = null) => askPath('agentFolder', defaultPath ?? null),
       chooseMigrationPackage: () => askPath('agentFolder', null),
       chooseAgentBinary: (harnessId) =>
@@ -946,6 +947,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       exportBot: async (name, zip) => {
         downloadFile(new Blob([zip], { type: 'application/zip' }), name)
+        return true
+      },
+      exportFile: async (name, content) => {
+        const file = safeName(name, 'export.txt')
+        downloadFile(new Blob([content], { type: 'application/octet-stream' }), file)
         return true
       },
       saveBotFile: async () => false,

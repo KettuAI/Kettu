@@ -27,17 +27,35 @@ import {
   type PublishListingText,
 } from '@shared/market-publish'
 import type { Platform } from '@shared/platform'
+import {
+  isPluginLimit,
+  isPluginWidestMode,
+  PLUGIN_LIMIT_MAX,
+  PLUGIN_WIDEST_MODES,
+  type PluginControls,
+} from '@shared/plugin-controls'
 import { isAgentId } from '@shared/thread'
 import { invalidParams } from '../errors'
-import { PLUGIN_ID, PLUGIN_SETTING_KEY, PLUGIN_TOKEN, type PluginSource } from '@shared/plugins'
+import {
+  PLUGIN_ID,
+  PLUGIN_SETTING_CHARS,
+  PLUGIN_SETTING_KEY,
+  PLUGIN_TOKEN,
+  type PluginSettingValue,
+  type PluginSource,
+} from '@shared/plugins'
+import { modelChoice, PLUGIN_TEXT_SETTING_CHARS } from '@shared/plugin-settings'
+import { t } from '../i18n'
 import {
   PLUGIN_CHANNEL_ID,
   PLUGIN_NOTICE_KINDS,
   isPluginNoticeKind,
   type PluginNoticeKind,
 } from '@shared/plugin-channels'
+import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import {
   PLUGIN_ACTION_ID,
+  PLUGIN_FRAME_ID,
   PLUGIN_VIEW_ID,
   PLUGIN_VIEW_LIMITS,
   type PluginFormValues,
@@ -49,10 +67,16 @@ import { PLUGIN_REF_ID } from '@shared/plugin-refs'
 import { PLUGIN_BLOCK_ID } from '@shared/plugin-page'
 import { parseTableAsks } from '../plugin-runtime/page-data'
 import {
-  PLUGIN_SLOT_ENTRY_ID,
-  PLUGIN_SLOT_LIMITS,
+  PLACED_SLOTS,
+  PLUGIN_CODE_CHARS,
+  PLUGIN_EXPORT_LIMITS,
+  PLUGIN_ITEM_LIMITS,
+  PLUGIN_SEARCH_LIMITS,
+  type PluginPlacedSlot,
   type PluginSlotSubject,
-} from '@shared/plugin-slots'
+  type PluginViewAbout,
+} from '@shared/plugin-slot-content'
+import { PLUGIN_SLOT_ENTRY_ID, PLUGIN_SLOT_LIMITS } from '@shared/plugin-slots'
 import {
   parseFormValues,
   parseParams as parseViewParams,
@@ -60,6 +84,7 @@ import {
 } from '../plugin-runtime/view-data'
 import {
   fields,
+  flag,
   optionalFlag,
   string,
   ID_CHARS,
@@ -67,6 +92,7 @@ import {
   type Fields,
   time,
   optionalString,
+  relativePath,
   URL_CHARS,
   absolutePath,
 } from './fields'
@@ -255,9 +281,52 @@ export function pluginView(params: unknown): { pluginId: string; viewId: string 
 }
 
 /** The session in front, or the project of a new one, as a window says it. */
+function slotEntryId(o: Fields, key: string): string {
+  const id = string(o, key, 64)
+  if (!PLUGIN_SLOT_ENTRY_ID.test(id)) throw invalidParams(`${key} is not an id`)
+  return id
+}
+
+/** What a window says a view of a slot is shown for; the host reads the rest itself. */
+function viewAbout(value: unknown, platform: Platform): PluginViewAbout {
+  const o = fields(value)
+  const entry = slotEntryId(o, 'entry')
+  switch (o.kind) {
+    case 'card':
+      return { kind: 'card', entry }
+    case 'file': {
+      const sessionId = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        kind: 'file',
+        entry,
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        ...(sessionId === undefined ? {} : { sessionId }),
+      }
+    }
+    case 'code':
+      return {
+        kind: 'code',
+        entry,
+        language: string(o, 'language', 64),
+        code: string(o, 'code', PLUGIN_CODE_CHARS),
+      }
+    case 'tool':
+      return {
+        kind: 'tool',
+        entry,
+        sessionId: string(o, 'sessionId', ID_CHARS),
+        callId: string(o, 'callId', ID_CHARS),
+      }
+    default:
+      throw invalidParams('about is not a card, a file, a code block or a tool call')
+  }
+}
+
 function viewPlace(o: Fields, platform: Platform): PluginViewPlace {
   const sessionId = optionalString(o, 'sessionId', ID_CHARS)
   return {
+    ...(o.about === undefined ? {} : { about: viewAbout(o.about, platform) }),
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(o.projectPath === undefined
       ? {}
@@ -265,16 +334,34 @@ function viewPlace(o: Fields, platform: Platform): PluginViewPlace {
   }
 }
 
-/** What a click on a slot's action was on: a text, an artifact's id, or a web page's address. */
-function slotSubject(value: unknown): PluginSlotSubject {
+/** What a click on a slot's entry was on: what it holds, or only which one it was. */
+function slotSubject(value: unknown, platform: Platform): PluginSlotSubject {
   const o = fields(value)
   switch (o.kind) {
     case 'text': {
       const text = string(o, 'text', PLUGIN_SLOT_LIMITS.text)
       return { kind: 'text', text, ...(o.cut === true ? { cut: true } : {}) }
     }
+    case 'draft': {
+      const { text } = o
+      if (typeof text !== 'string' || text.length > PLUGIN_SLOT_LIMITS.text) {
+        throw invalidParams(`text must be text of at most ${PLUGIN_SLOT_LIMITS.text} characters`)
+      }
+      return { kind: 'draft', text, ...(o.cut === true ? { cut: true } : {}) }
+    }
     case 'artifact':
-      return { kind: 'artifact', id: string(o, 'id', 200) }
+    case 'session':
+      return { kind: o.kind, id: string(o, 'id', 200) }
+    case 'project':
+      return { kind: 'project', path: absolutePath(o, 'path', platform) }
+    case 'item': {
+      const id = optionalString(o, 'id', PLUGIN_ITEM_LIMITS.id)
+      return { kind: 'item', ...(id === undefined ? {} : { id }) }
+    }
+    case 'result':
+      return { kind: 'result', id: string(o, 'id', PLUGIN_VIEW_LIMITS.rowId) }
+    case 'window':
+      return { kind: 'window' }
     case 'page': {
       const address = string(o, 'url', PLUGIN_SLOT_LIMITS.url)
       const url = URL.canParse(address) ? new URL(address) : null
@@ -292,22 +379,57 @@ function slotSubject(value: unknown): PluginSlotSubject {
       }
     }
     default:
-      throw invalidParams('subject is not a text, an artifact or a page')
+      throw invalidParams('subject is not one a click can be on')
   }
 }
 
-export function pluginSlotRun(params: unknown): HostParams<'plugins.slotRun'> {
+/** A plugin's entry, and the session it shows in. */
+function slotEntry(params: unknown): { pluginId: string; entryId: string; sessionId?: string } {
   const o = fields(params)
-  const { pluginId } = installedPlugin(params)
-  const entryId = string(o, 'entryId', 64)
-  if (!PLUGIN_SLOT_ENTRY_ID.test(entryId)) throw invalidParams('entryId is not an id')
   const sessionId = optionalString(o, 'sessionId', 200)
   return {
-    pluginId,
-    entryId,
-    subject: slotSubject(o.subject),
+    ...installedPlugin(params),
+    entryId: slotEntryId(o, 'entryId'),
     ...(sessionId === undefined ? {} : { sessionId }),
   }
+}
+
+export function pluginSlotRun(params: unknown, platform: Platform): HostParams<'plugins.slotRun'> {
+  return { ...slotEntry(params), subject: slotSubject(fields(params).subject, platform) }
+}
+
+export function pluginSlotItems(params: unknown): HostParams<'plugins.slotItems'> {
+  const fresh = optionalFlag(fields(params), 'fresh')
+  return { ...slotEntry(params), ...(fresh === undefined ? {} : { fresh }) }
+}
+
+export function pluginsPlaced(params: unknown): HostParams<'plugins.placed'> {
+  const { slot } = fields(params)
+  if (!PLACED_SLOTS.includes(slot as PluginPlacedSlot)) {
+    throw invalidParams(`slot must be one of ${PLACED_SLOTS.join(', ')}`)
+  }
+  return { slot: slot as PluginPlacedSlot }
+}
+
+export function pluginSlotSearch(params: unknown): HostParams<'plugins.slotSearch'> {
+  const { pluginId, entryId } = slotEntry(params)
+  return { pluginId, entryId, query: string(fields(params), 'query', PLUGIN_SEARCH_LIMITS.query) }
+}
+
+export function pluginSlotExport(params: unknown): HostParams<'plugins.slotExport'> {
+  const o = fields(params)
+  const { pluginId, entryId } = slotEntry(params)
+  const { of, text } = o
+  if (of !== 'conversation' && of !== 'artifact') {
+    throw invalidParams('of must be conversation or artifact')
+  }
+  const most = PLUGIN_EXPORT_LIMITS.part * PLUGIN_EXPORT_LIMITS.parts
+  if (typeof text !== 'string' || text.length > most) {
+    throw invalidParams(`text must be text of at most ${most} characters`)
+  }
+  const type = optionalString(o, 'type', 64)
+  const title = typeof o.title === 'string' ? o.title.slice(0, PLUGIN_EXPORT_LIMITS.title) : ''
+  return { pluginId, entryId, of, title, ...(type === undefined ? {} : { type }), text }
 }
 
 /** A field a view's own rules read, whose reason is the request's. */
@@ -384,10 +506,67 @@ export function pluginViewAction(
   }
 }
 
+/** The id a window gave a page of a plugin it opened. */
+export function frameId(o: Fields): string {
+  const id = string(o, 'frame', 32)
+  if (!PLUGIN_FRAME_ID.test(id)) throw invalidParams('frame is not the id of a page')
+  return id
+}
+
+export function pluginFrameOpen(
+  params: unknown,
+  platform: Platform,
+): HostParams<'plugins.frameOpen'> {
+  const o = fields(params)
+  return {
+    ...pluginView(params),
+    params: viewParams(params),
+    ...viewPlace(o, platform),
+    frame: frameId(o),
+  }
+}
+
+export function pluginFrameSay(params: unknown): HostParams<'plugins.frameSay'> {
+  const o = fields(params)
+  const { message, clicked } = o
+  if (typeof message !== 'string' || message.length > PLUGIN_FRAME_LIMITS.message) {
+    throw invalidParams('message is not JSON of at most 1 MB')
+  }
+  try {
+    JSON.parse(message)
+  } catch {
+    throw invalidParams('message is not JSON')
+  }
+  if (clicked !== undefined && clicked !== true) throw invalidParams('clicked must be true')
+  return { frame: frameId(o), message, ...(clicked ? { clicked } : {}) }
+}
+
 export function pluginSettingKey(o: Fields): string {
   const key = string(o, 'key', 64)
   if (!PLUGIN_SETTING_KEY.test(key)) throw invalidParams('key is not a setting key')
   return key
+}
+
+/** A setting's value by its shape alone: the plugin's declaration says what it takes. */
+export function pluginSettingValue(value: unknown): PluginSettingValue {
+  if (value === null || typeof value === 'boolean') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string') {
+    if (value.length <= PLUGIN_TEXT_SETTING_CHARS) return value
+    throw invalidParams(t('validate.tooLong', { key: 'value', max: PLUGIN_TEXT_SETTING_CHARS }))
+  }
+  if (Array.isArray(value)) {
+    const list = value as unknown[]
+    if (
+      list.length <= 64 &&
+      list.every((item) => typeof item === 'string' && item.length <= PLUGIN_SETTING_CHARS)
+    ) {
+      return list as string[]
+    }
+  }
+  const choice = modelChoice(value)
+  if (!choice) throw invalidParams('value is not one a setting of a plugin takes')
+  return choice
 }
 
 export function pluginChannelKinds(params: unknown): HostParams<'plugins.setChannelKinds'> {
@@ -416,10 +595,51 @@ export function pluginToolAgents(params: unknown): HostParams<'plugins.setToolAg
   return { ...installedPlugin(params), agents: [...new Set(agents)] }
 }
 
+/** What the user decides about a plugin on its page: at least one of its controls. */
+export function pluginControls(params: unknown): HostParams<'plugins.setControls'> {
+  const o = fields(fields(params).controls)
+  const controls: Partial<PluginControls> = {}
+  for (const key of ['sessionsAtOnce', 'sessionsPerDay'] as const) {
+    if (o[key] === undefined) continue
+    if (!isPluginLimit(o[key])) {
+      throw invalidParams(`${key} must be null or a whole number from 1 to ${PLUGIN_LIMIT_MAX}`)
+    }
+    controls[key] = o[key]
+  }
+  if (o.widestMode !== undefined) {
+    if (!isPluginWidestMode(o.widestMode)) {
+      throw invalidParams(`widestMode must be one of ${PLUGIN_WIDEST_MODES.join(', ')}`)
+    }
+    controls.widestMode = o.widestMode
+  }
+  if (o.approves !== undefined) {
+    if (typeof o.approves !== 'boolean') throw invalidParams('approves must be true or false')
+    controls.approves = o.approves
+  }
+  if (Object.keys(controls).length === 0) throw invalidParams('controls must name what to change')
+  return { ...installedPlugin(params), controls }
+}
+
+export function pluginListenLan(params: unknown): HostParams<'plugins.setListenLan'> {
+  return { ...installedPlugin(params), open: flag(fields(params), 'open') }
+}
+
 export function pluginToken(params: unknown): { token: string } {
   const token = string(fields(params), 'token', ID_CHARS)
   if (!PLUGIN_TOKEN.test(token)) throw invalidParams('token must name an inspected plugin')
   return { token }
+}
+
+export function pluginInstall(params: unknown): HostParams<'plugins.install'> {
+  const { required } = fields(params)
+  if (required === undefined) return pluginToken(params)
+  if (!Array.isArray(required) || required.length > 32) {
+    throw invalidParams('required must be a list of tokens')
+  }
+  return {
+    ...pluginToken(params),
+    required: required.map((token) => pluginToken({ token }).token),
+  }
 }
 
 export function listingVersion(o: Fields): string {

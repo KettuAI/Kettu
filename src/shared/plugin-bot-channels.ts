@@ -179,13 +179,8 @@ export const PLUGIN_WS_EVENTS = {
   error: 'network.ws.error',
 } as const
 
-/**
- * WebSocket caps the agent host enforces. A plugin holds `baseSockets`, which stops a script that
- * opens them in a loop, and one more for each Bot channel connection it runs, so for a channel the
- * base ones are what a reconnect may use before the dropped socket is gone.
- */
+/** What one frame of a plugin's WebSocket may hold; how many sockets it has is up to the plugin. */
 export const PLUGIN_WS_LIMITS = {
-  baseSockets: 4,
   maxFrameBytes: 256 * 1024,
 } as const
 

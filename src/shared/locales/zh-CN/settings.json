@@ -174,11 +174,21 @@
     },
     "background": {
       "name": "在后台运行",
-      "descriptionMac": "关闭窗口后，会话和定时任务在菜单栏中继续运行。",
-      "descriptionWindows": "关闭窗口后，会话和定时任务在通知区域中继续运行。",
-      "descriptionLinux": "关闭窗口后，会话和定时任务在系统托盘中继续运行。",
-      "keywords": "后台 托盘 菜单栏 通知区域 关闭 窗口 继续运行 background tray menu bar close window",
+      "description": "关闭窗口后，会话和定时任务在菜单栏中继续运行。",
+      "keywords": "后台 托盘 菜单栏 关闭 窗口 继续运行 background tray menu bar close window",
       "lockedByRemote": "远程访问开启时保持开启。"
+    },
+    "closeWindow": {
+      "name": "关闭窗口时",
+      "description": "只要不退出 Kettu，会话和定时任务就会继续运行。",
+      "quit": "退出 Kettu",
+      "hide": "隐藏到通知区域",
+      "hideLinux": "隐藏到系统托盘",
+      "minimize": "最小化到任务栏",
+      "remoteNote": "远程访问开启时，关闭窗口不能退出 Kettu，因为只有 Kettu 运行时，你的设备才能连接这台电脑。",
+      "trayNote": "在“外观”中打开通知区域图标后，才能隐藏到通知区域。",
+      "trayNoteLinux": "在“外观”中打开系统托盘图标后，才能隐藏到系统托盘。",
+      "keywords": "关闭 窗口 退出 隐藏 最小化 任务栏 托盘 通知区域 后台 继续运行 close window quit minimize taskbar tray background"
     },
     "openAtLogin": {
       "name": "开机自启动",
@@ -192,8 +202,8 @@
       "nameWindows": "显示通知区域图标",
       "nameLinux": "显示系统托盘图标",
       "descriptionMac": "在系统菜单栏中显示 Kettu 图标和快捷面板。关闭后会移除图标，仍可从程序坞打开 Kettu。",
-      "descriptionWindows": "在通知区域中显示 Kettu 图标。关闭后会移除图标；在后台运行时，再次打开 Kettu 即可恢复窗口。",
-      "descriptionLinux": "在系统托盘中显示 Kettu 图标。关闭后会移除图标；在后台运行时，再次打开 Kettu 即可恢复窗口。",
+      "descriptionWindows": "在通知区域中显示 Kettu 图标。关闭后会移除图标；关闭窗口时原本会隐藏到这里的，改为最小化到任务栏。",
+      "descriptionLinux": "在系统托盘中显示 Kettu 图标。关闭后会移除图标；关闭窗口时原本会隐藏到这里的，改为最小化到任务栏。",
       "keywords": "菜单栏 托盘 系统托盘 通知区域 状态栏 图标 隐藏 移除 显示 menu bar tray icon"
     },
     "outlineSummaries": {
@@ -617,6 +627,11 @@
       "description": "随思考强度升高在模型选择器底部投射克制的冷蓝至蓝紫氛围光。",
       "keywords": "氛围光 底光 光效 思考强度 模型选择器 glow"
     },
+    "effortTranslated": {
+      "name": "思考强度档位显示中文",
+      "description": "默认显示智能体自己的档位名，如 Low、High、Max。打开后显示为低、高、最高，Kettu 不认识的档位仍用原名。",
+      "keywords": "思考强度 推理强度 档位 名称 中文 英文 原名 翻译 语言 effort level Low High Xhigh Max"
+    },
     "uiSize": {
       "name": "界面字号",
       "description": "侧边栏、标题栏、设置、菜单、弹窗、提示和按钮的文字大小。回复、代码和终端各有自己的字号。",
@@ -761,13 +776,14 @@
       "leftNote": "跟着红绿灯，收起侧边栏时也显示",
       "leftNoteBand": "靠左边，收起侧边栏时也显示",
       "right": "右侧",
-      "rightNote": "贴着侧边栏右缘，随侧边栏收起",
+      "rightNote": "贴着侧边栏右缘，收起侧边栏时也留在原处",
       "alwaysShown": "始终显示",
       "alwaysShownDescription": "始终显示在工具栏中。",
       "rowDescription": "显示在工具栏中。可在设置里拖动调整顺序和左右。",
       "keywords": "工具栏 顶栏 标题栏 按钮 图标 自定义 顺序 左右 显示 隐藏 更多 toolbar title bar",
       "move": "移动{{name}}",
       "restore": "恢复默认",
+      "plugins": "插件的按钮",
       "items": {
         "toggle": "侧边栏",
         "history": "后退与前进",
@@ -973,6 +989,11 @@
       "name": "套餐额度",
       "description": "某个额度用到 90%、用完，或者用完后重置了。",
       "keywords": "额度 限额 套餐 用量 limit"
+    },
+    "plugins": {
+      "name": "插件",
+      "description": "插件发出的通知，标题里会写明是哪个插件。",
+      "keywords": "插件 扩展 通知 提醒 plugin"
     },
     "sound": {
       "name": "播放提示音",
@@ -2610,7 +2631,11 @@
         "description": "添加未出现在内置列表中的自定义或中转模型 ID。",
         "addButton": "添加模型 ID…"
       }
-    }
+    },
+    "fromPlugin": "来自 {{plugin}}",
+    "plugin": "插件",
+    "pluginNote": "这个智能体由它添加，也随它一起移除。",
+    "openPlugin": "打开插件"
   },
   "about": {
     "version": {
@@ -4869,6 +4894,7 @@
   },
   "memory": {
     "keywords": "记忆 记住 忘掉 笔记 偏好 全局 项目 memory remember forget notes global project",
+    "forgotten_other": "{{plugin}} 删除了 {{count}} 条记忆",
     "switch": {
       "name": "使用记忆",
       "on": "打开时，每个智能体开会话都会拿到记忆，也能往里记。在 Kettu 的会话里，Harness 自己的记忆会关掉。",
@@ -5712,7 +5738,8 @@
         "confirmAction": "移除"
       },
       "offEverywhere": "已关闭，不在任何菜单里",
-      "rename": "改名"
+      "rename": "改名",
+      "pluginNote": "密钥和地址在插件里设置。在某个智能体里打开后，那个智能体才会用它。"
     },
     "add": {
       "title": "添加服务商",

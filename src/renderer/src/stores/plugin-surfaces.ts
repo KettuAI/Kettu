@@ -1,8 +1,9 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import type { PluginSlotDecl, PluginSlotId } from '@shared/plugin-slots'
+import { slotOffered, type PluginSlotDecl, type PluginSlotId } from '@shared/plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
+  declaredSettings,
   missingSettings,
   pluginViewRevision,
   type InstalledKettuPlugin,
@@ -45,15 +46,19 @@ export interface PluginSettingsSurface {
 export interface PluginSlotSource {
   decl: PluginSlotDecl
   plugin: PluginSurface
+  /** It shows only once the user puts it there. */
+  offered: boolean
 }
 
-interface HostSurfaces {
+export interface HostSurfaces {
   /** The plugins of the host that show something outside their own page. */
   plugins: PluginSurface[]
   /** The plugins of the host that declare settings. */
   settings: PluginSettingsSurface[]
   /** Every plugin of the host by id, on or off. */
   installed: string[]
+  /** What every plugin of the host is called, by its id. */
+  names: Record<string, { title: string; titles: PluginTexts }>
   /** What the plugins put into each slot, in the order they were installed. */
   slots: Partial<Record<PluginSlotId, PluginSlotSource[]>>
   /** Whether the host has answered once; false for a host not read yet, or one that failed. */
@@ -69,6 +74,7 @@ const NOT_READ: HostSurfaces = {
   plugins: [],
   settings: [],
   installed: [],
+  names: {},
   slots: {},
   loaded: false,
 }
@@ -110,21 +116,23 @@ function slotsOf(
   const slots: HostSurfaces['slots'] = {}
   for (const plugin of surfaces) {
     const declared = plugins.find((item) => item.id === plugin.pluginId)?.contents.slots ?? []
-    for (const decl of declared) (slots[decl.slot] ??= []).push({ decl, plugin })
+    for (const decl of declared) {
+      ;(slots[decl.slot] ??= []).push({ decl, plugin, offered: slotOffered(decl, declared) })
+    }
   }
   return slots
 }
 
 function settingsOf(plugins: readonly InstalledKettuPlugin[]): PluginSettingsSurface[] {
   return plugins
-    .filter((plugin) => plugin.contents.settings.length > 0)
+    .filter((plugin) => declaredSettings(plugin.contents).length > 0)
     .map(({ id, contents }) => ({
       pluginId: id,
       name: contents.name,
       title: contents.title,
       titles: contents.titles,
       icon: contents.icon,
-      settings: contents.settings,
+      settings: declaredSettings(contents),
     }))
 }
 
@@ -156,6 +164,9 @@ export function loadPluginSurfaces(hostId: string | null): Promise<void> {
               settings: settingsOf(plugins),
               installed: plugins.map((plugin) => plugin.id),
               slots,
+              names: Object.fromEntries(
+                plugins.map(({ id, contents: { title, titles } }) => [id, { title, titles }]),
+              ),
               loaded: true,
             },
           },

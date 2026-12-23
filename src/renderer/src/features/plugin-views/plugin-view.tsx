@@ -1,9 +1,15 @@
 // A plugin's view drawn with Kettu's own parts, in the desktop app and in the web client alike.
-// The plugin's script only gives data, which the host checks; nothing here runs plugin code, and
-// a view that fails shows its own error without touching the window around it.
+// The plugin's script only gives data, which the host checks. A page of the plugin's own runs in a
+// frame that reaches nothing of the window (`plugin-frame.tsx`), under a bar that says whose it is.
+// A view that fails shows its own error without touching the window around it.
 
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { Alert02Icon, ArrowLeft01Icon, ArrowReloadHorizontalIcon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  ArrowLeft01Icon,
+  ArrowReloadHorizontalIcon,
+  InformationCircleIcon,
+} from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type {
@@ -41,6 +47,7 @@ import { DetailBody } from './detail-body'
 import { FormBody } from './form-body'
 import { ListBody } from './list-body'
 import { PageBody } from './page-body'
+import { PageMaker, PluginFrame } from './plugin-frame'
 import {
   usePluginView,
   type ActionExtra,
@@ -64,6 +71,8 @@ export interface PluginViewProps {
   revision?: string
   /** Draws the context bar of a pane: what the view shows, Back and Refresh. On by default. */
   bar?: boolean
+  /** A page of the plugin's own is as high as its content, as a view Kettu draws always is. */
+  fit?: boolean
   /** More tools at the end of the context bar, after Refresh. */
   tools?: ReactNode
   className?: string
@@ -91,6 +100,7 @@ function OpenView({
   place,
   revision,
   bar = true,
+  fit = false,
   tools,
   className,
 }: PluginViewProps & { params: PluginViewParams; place: PluginViewPlace }) {
@@ -110,6 +120,7 @@ function OpenView({
   }>()
   const [asksFirst, setAsksFirst] = useState(false)
   const { state, busy, asks, asking, ask, open, execute } = view
+  const own = state.status === 'ready' && state.view.kind === 'custom' ? state.view : null
   const handle = useMemo<ActionHandle>(
     () => ({
       busy,
@@ -131,7 +142,8 @@ function OpenView({
   )
   return (
     <div ref={root} className={cn('kpv', className)} data-state={state.status}>
-      {bar && (
+      {/* A page of the plugin's own never stands without the name of who made it. */}
+      {(bar || own) && (
         <div className="kpv-bar" data-back={view.depth > 1 || undefined}>
           {view.depth > 1 && (
             <Button
@@ -145,8 +157,12 @@ function OpenView({
             </Button>
           )}
           <div className="kpv-scope">
-            {state.status === 'ready' &&
-              state.view.scope?.map((part, i) => <span key={i}>{part}</span>)}
+            {own ? (
+              <PageMaker hostId={hostId} pluginId={pluginId} />
+            ) : (
+              state.status === 'ready' &&
+              state.view.scope?.map((part, i) => <span key={i}>{part}</span>)
+            )}
           </div>
           <Button
             variant="quiet"
@@ -185,14 +201,33 @@ function OpenView({
           </button>
         </p>
       )}
-      <div className="kpv-scroll">
-        <Content
-          state={state}
-          handle={handle}
-          reload={() => void view.reload()}
-          back={view.depth > 1 ? view.back : undefined}
+      {state.status === 'ready' && state.view.standsIn && (
+        <p className="kpv-stale">
+          <Glyph icon={InformationCircleIcon} size={14} />
+          <span>{t('custom.standsIn')}</span>
+        </p>
+      )}
+      {own ? (
+        <PluginFrame
+          key={state.status === 'ready' ? state.revision : 0}
+          html={own.html}
+          request={request}
+          hostId={hostId}
+          pluginId={pluginId}
+          entry={view.entry}
+          place={place}
+          fit={fit}
         />
-      </div>
+      ) : (
+        <div className="kpv-scroll">
+          <Content
+            state={state}
+            handle={handle}
+            reload={() => void view.reload()}
+            back={view.depth > 1 ? view.back : undefined}
+          />
+        </div>
+      )}
       <AlertDialog protected surface="confirm" open={asksFirst} onOpenChange={setAsksFirst}>
         <AlertDialogContent>
           <AlertDialogHeader>

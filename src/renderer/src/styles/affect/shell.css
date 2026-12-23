@@ -142,8 +142,8 @@
 .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__head {
   flex: none;
 }
-/* The head is the title row's part over the sidebar, where the corner's buttons are at its left and
-   the sidebar's own at its right. */
+/* The head is the title row's part over the sidebar, under the corner's row; a narrow window's
+   drawer has the row's right group in it. */
 .kettu-frame.ui-as-app > .ui-as-side {
   padding-top: 0;
 }
@@ -221,6 +221,10 @@
   syntax: '*';
   inherits: false;
 }
+@property --side-open {
+  syntax: '*';
+  inherits: false;
+}
 .ui-as-app > :is(.ui-as-side, .ui-as-resizer, .ui-as-panel),
 .ui-as-app::before {
   --side-w: inherit;
@@ -230,6 +234,13 @@
 }
 .ui-as-app > .ui-as-side > * {
   --side-w: inherit;
+}
+/* The sidebar's width while it is shown, which the corner's row keeps while it is not. */
+.kettu-frame.ui-as-app {
+  --side-open: var(--side-w, 272px);
+}
+.ui-as-app > .ui-as-corner {
+  --side-open: inherit;
 }
 /* Keep the persistent sidebar capped on medium-width windows (>= 760 px) so a previously wide
    dragged sidebar never squeezes the main thread column below a comfortable reading width. */
@@ -386,8 +397,23 @@
   height: var(--title-row);
   padding-left: var(--corner-start);
 }
+/* The row ends at the sidebar's right edge, with the sidebar's own padding there, and stays while
+   the sidebar is collapsed or floats. A narrow window has the right group in its drawer. */
+@container ui-as (min-width: 760px) {
+  .kettu-frame.ui-as-app > .ui-as-corner {
+    width: var(--side-open);
+    padding-right: 8px;
+  }
+}
+.kettu-frame .ui-as-corner > .kettu-side-head-actions {
+  margin-left: auto;
+}
+/* The corner's gap is between the lights and the buttons only: the two groups may come closer,
+   as far as the folding in features/shell/use-toolbar-layout.ts lets them. */
 .kettu-frame .ui-as-corner__tools {
+  flex: none;
   gap: 0;
+  margin-right: calc(-1 * var(--corner-gap));
 }
 .ui-as-corner__tools > .ui-as-icon-btn {
   flex: none;

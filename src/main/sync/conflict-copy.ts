@@ -1,7 +1,9 @@
-// The second file a text conflict leaves when the user keeps both versions.
+// What keeping both versions of a conflict leaves, and which conflicts can keep both.
 
-import { decodeSyncItemId } from '@shared/config-sync'
+import { decodeSyncItemId, type SyncConflictCopy } from '@shared/config-sync'
+import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import type { PortableCommandRoleItem, PortableWorkflowItem } from './provider'
+import { joinTexts } from './settings-merge'
 
 const SAFE_CONFLICT_STEM_RE = /^[a-zA-Z0-9._-]+$/
 const MAX_CONFLICT_STEM_LEN = 120
@@ -71,4 +73,26 @@ export function buildConflictBothCopy(
       ...(wf.defaultStepAgent ? { defaultStepAgent: structuredClone(wf.defaultStepAgent) } : {}),
     },
   }
+}
+
+/**
+ * Whether keeping both leaves both versions: the cloud's one in a file of its own, or the texts of
+ * a setting joined. Any other item has one version, and so has one that was deleted on one side.
+ */
+export function canKeepBoth({
+  domain,
+  itemId,
+  entry,
+  localValue,
+  remoteValue,
+}: Pick<SyncConflictCopy, 'domain' | 'itemId' | 'entry' | 'localValue' | 'remoteValue'>): boolean {
+  if (localValue === null || localValue === undefined) return false
+  if (domain === 'settings') {
+    return (
+      !entry?.length &&
+      joinTexts(localValue, remoteValue, MAX_SESSION_TITLE_CONSTRAINTS_CHARS) !== null
+    )
+  }
+  if (domain !== 'workflows' && domain !== 'commands-roles') return false
+  return buildConflictBothCopy(domain, itemId, remoteValue, '') !== null
 }

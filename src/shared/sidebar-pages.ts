@@ -3,6 +3,8 @@
 // The stored order keeps the name of a page that is not there now, so a plugin that is turned off,
 // or removed and installed again, comes back where the user had put it.
 
+import { isPluginSlotKey, type PluginSlotKey } from './plugin-slot-key'
+
 /** The pages with a place of their own in the default order, top to bottom. */
 export const SIDEBAR_PAGES = [
   'overview',
@@ -13,27 +15,18 @@ export const SIDEBAR_PAGES = [
   'remoteDesktop',
 ] as const
 export type OwnSidebarPage = (typeof SIDEBAR_PAGES)[number]
-/** A page a plugin adds: the plugin's id and its entry's. */
-export type PluginSidebarPage = `${string}/${string}`
+/** A page a plugin adds. */
+export type PluginSidebarPage = PluginSlotKey
 export type SidebarPage = OwnSidebarPage | PluginSidebarPage
 
-export function pluginSidebarPage(pluginId: string, entryId: string): PluginSidebarPage {
-  return `${pluginId}/${entryId}`
-}
-
-// `PLUGIN_ID` and `PLUGIN_SLOT_ENTRY_ID`, joined: the settings read this before those modules load.
-const PLUGIN_PAGE = /^p[0-9a-f]{12}\/[a-z][a-z0-9-]{0,39}$/
-
-export function isPluginSidebarPage(value: unknown): value is PluginSidebarPage {
-  return typeof value === 'string' && PLUGIN_PAGE.test(value)
-}
+export { isPluginSlotKey as isPluginSidebarPage }
 
 export function isOwnSidebarPage(value: unknown): value is OwnSidebarPage {
   return (SIDEBAR_PAGES as readonly unknown[]).includes(value)
 }
 
 export function isSidebarPage(value: unknown): value is SidebarPage {
-  return isOwnSidebarPage(value) || isPluginSidebarPage(value)
+  return isOwnSidebarPage(value) || isPluginSlotKey(value)
 }
 
 /** The pages of a stored list, each once; anything else, such as a later version's, dropped. */

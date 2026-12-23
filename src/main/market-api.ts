@@ -87,9 +87,12 @@ import {
 } from '@shared/themes'
 import { languageTag } from '@shared/listing-locale'
 import { locale, t } from './i18n'
+import { parseListedNative } from './market-native'
 import { readBody } from './read-body'
 
 const TIMEOUT_MS = 120_000
+/** The programs a plugin's new version names are read and checked before the answer comes. */
+const PUBLISH_TIMEOUT_MS = 20 * 60_000
 const ICON_TIMEOUT_MS = 20_000
 const API = '/api/v1/marketplace'
 const SHA256 = /^[0-9a-f]{64}$/
@@ -827,6 +830,7 @@ function parseListing(value: unknown): MarketListing {
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
     ...parseAdds(fields.adds),
+    ...(base.kind === 'agent-plugin' ? parseListedNative(fields.native) : {}),
     ...parseServer(fields.server),
     installs: isCount(fields.installs) ? fields.installs : 0,
     updatedAt: text(fields.updatedAt) ?? '',
@@ -1099,6 +1103,7 @@ export class MarketApi {
         body: bodyBytes,
       },
       { version: manifest.version },
+      PUBLISH_TIMEOUT_MS,
     )
     return publishedOf(status, body)
   }
@@ -1109,6 +1114,7 @@ export class MarketApi {
       '/versions/github',
       { method: 'POST', json: { manifest, source } },
       { version: manifest.version },
+      PUBLISH_TIMEOUT_MS,
     )
     return publishedOf(status, body)
   }
@@ -1152,6 +1158,7 @@ export class MarketApi {
       `/listings/${listing(id)}/drafts/${draft(of)}/publish`,
       { method: 'POST', json: { manifest } },
       { version: manifest.version },
+      PUBLISH_TIMEOUT_MS,
     )
     return publishedOf(status, body)
   }
@@ -1476,17 +1483,15 @@ export class MarketApi {
     path: string,
     { json, ...init }: RequestInit & { json?: unknown },
     sent: Sent = {},
+    timeout = TIMEOUT_MS,
   ): Promise<{ status: number; body: Fields | null }> {
     const headers: Record<string, string> = {
       ...Object.fromEntries(new Headers(init.headers)),
       accept: 'application/json',
     }
     if (json !== undefined) headers['content-type'] = 'application/json'
-    const response = await this.send(path, {
-      ...init,
-      headers,
-      ...(json !== undefined ? { body: JSON.stringify(json) } : {}),
-    })
+    const content = json !== undefined ? { body: JSON.stringify(json) } : {}
+    const response = await this.send(path, { ...init, headers, ...content }, timeout)
     if (!response.ok) return this.refused(response, sent)
     const raw = await response.text().catch(() => '')
     if (!raw) return { status: response.status, body: null }

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
+import { SANDBOX_FRAME_PATHS, SANDBOX_SHELL_HTML, sandboxFrameCsp } from '@shared/artifact-policy'
 import { WEB_ARTIFACT_FRAME_SANDBOX } from '@shared/artifacts'
 import type { Transport } from '@shared/remote/transport'
 import { HandshakeLimits } from './limits'
@@ -154,6 +155,13 @@ describe('the direct port web client SPA routes with cache-busting query params'
       const asset = await fetch(`${spaBase}/assets/app-abc123.js`)
       expect(asset.status).toBe(200)
       expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+
+      // The empty document a plugin's own page is written into.
+      const shell = await fetch(`${spaBase}${SANDBOX_FRAME_PATHS.strict}`)
+      expect(await shell.text()).toBe(SANDBOX_SHELL_HTML)
+      expect(shell.headers.get('content-security-policy')).toBe(sandboxFrameCsp('strict'))
+      expect(shell.headers.get('connection-allowlist')).toBe('()')
+      expect(shell.headers.get('x-frame-options')).toBeNull()
     } finally {
       spaWeb.endAll()
       await new Promise((resolve) => spaListener.close(resolve))

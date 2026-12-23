@@ -89,6 +89,8 @@ import {
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
+  PLUGIN_AGENTS_FEATURE,
+  PLUGIN_FRAMES_FEATURE,
   PLUGIN_PAGES_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
@@ -1367,6 +1369,8 @@ class DeviceConnection {
         ? { structuredDiff: true as const }
         : {}),
       ...(hello.features?.includes(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
+      ...(hello.features?.includes(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
+      ...(hello.features?.includes(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')

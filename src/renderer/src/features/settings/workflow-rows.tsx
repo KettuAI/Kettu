@@ -86,6 +86,7 @@ import { NumberField } from './number-field'
 import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
 import { supportsModelProviders } from '@shared/agent-providers'
 import { clearedBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
@@ -130,6 +131,7 @@ export function WorkflowEnabledSwitch({ label }: { label: string }) {
 
 /** Default agent strategy for workflow steps without an explicit pin or role. */
 export function DefaultStepAgentChoice({ label }: { label: string }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('settings')
   const { hostId, useSettingsStore, useAgentsStore } = useHostScope()
   const value: WorkflowDefaultStepAgent = useSettingsStore(
@@ -169,7 +171,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
     ? [
         displayAgentName(pinned.agentId),
         modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx) ?? pinned.model,
-        pinned.effort ? pinned.effort : null,
+        pinned.effort ? levelName(pinned.effort) : null,
       ]
         .filter(Boolean)
         .join(' · ')

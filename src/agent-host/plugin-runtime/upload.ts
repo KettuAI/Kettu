@@ -7,9 +7,12 @@ import type { PluginApiCall } from './call'
 import {
   customHttpTransport,
   FETCH_REQUEST_BYTES,
+  OWN_REQUEST_HEADERS,
   pluginTarget,
+  reachesAny,
   readTimeout,
-  requestBytes,
+  recordAnswer,
+  recordRequest,
   sentHeaders,
   type HttpTransport,
 } from './network'
@@ -83,7 +86,8 @@ export function networkUpload(
 ): PluginApiCall {
   return {
     permission: 'network',
-    async run({ pluginId, permissions, record }, [input]) {
+    async run(context, [input]) {
+      const { pluginId, permissions } = context
       if (!isRecord(input)) throw new Error('network.upload takes an object')
       const { url, custom } = pluginTarget(input.url, pluginId, permissions, options.customOrigins)
       const method = input.method === undefined ? 'POST' : String(input.method).toUpperCase()
@@ -91,7 +95,7 @@ export function networkUpload(
         throw new Error(`The method must be one of ${METHODS.join(', ')}`)
       }
       const timeoutMs = readTimeout(input.timeoutMs, PLUGIN_UPLOAD_TIMEOUT_MS)
-      const given = sentHeaders(input.headers)
+      const given = sentHeaders(input.headers, reachesAny(permissions))
       if (!isRecord(input.file)) throw new Error('file must be an object with a handle')
       const field = optionalText(input.file.field, 'file.field', FIELD_NAME_CHARS)
       const name = optionalText(input.file.name, 'file.name', FILE_NAME_CHARS)
@@ -115,31 +119,17 @@ export function networkUpload(
           ? { type: type ?? given['content-type'] ?? file.mimeType, body: file.bytes }
           : await multipart(fields, field, name ?? file.name, type ?? file.mimeType, file)
       const active = custom ? (options.customTransport ?? customHttpTransport) : transport
-      const headers = {
-        'user-agent': 'Kettu',
-        'accept-encoding': 'identity',
-        ...given,
-        'content-type': sent.type,
-      }
-      record?.({
-        kind: 'network',
-        target: url.host,
-        sent: requestBytes(url, headers) + sent.body.byteLength,
-      })
-      const response = await active({
+      const headers = { ...OWN_REQUEST_HEADERS, ...given, 'content-type': sent.type }
+      recordRequest(context, { url, headers, body: sent.body })
+      const answer = await active({
         url,
         method,
         headers,
         body: sent.body,
         signal: AbortSignal.timeout(timeoutMs),
       })
-      record?.({
-        kind: 'network',
-        target: url.host,
-        count: 0,
-        received: Buffer.byteLength(response.body),
-      })
-      return response
+      recordAnswer(context, url, Buffer.byteLength(answer.body))
+      return answer
     },
   }
 }

@@ -47,6 +47,7 @@ import {
   type SidebarStyle,
 } from './sidebar-style'
 import type { AgentId, HarnessId } from './thread'
+import type { PluginSlotChoices } from './plugin-slot-key'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
   DEFAULT_TOOLBAR_LEFT,
@@ -88,6 +89,7 @@ export {
   DEFAULT_TOOLBAR_LEFT,
   DEFAULT_TOOLBAR_RIGHT,
   isDefaultToolbar,
+  isKettuToolbarItem,
   isToolbarHideableItem,
   isToolbarHiddenList,
   isToolbarItem,
@@ -96,6 +98,7 @@ export {
   normalizeToolbarSettings,
   TOOLBAR_HIDEABLE_ITEMS,
   TOOLBAR_ITEMS,
+  type KettuToolbarItem,
   type ToolbarHideableItem,
   type ToolbarItem,
   type ToolbarLayout,
@@ -293,7 +296,8 @@ export interface SettingsFile {
     newSessionList: NewSessionList // what New session lists under the input
     confirmQuitWhileRunning: boolean
     openAtLogin: boolean // start at login, so routines keep their schedule
-    background: boolean // keep running with the tray icon after the last window closes
+    background: boolean // keep running after the last window closes
+    minimizeOnClose: boolean // with `background`, minimize that window instead of hiding it; see close-behavior.ts
     trayIcon: boolean // show the icon in the menu bar, notification area or system tray
     sessionTitles: boolean // a small model titles a session its agent leaves untitled
     promptSuggestions: boolean // the agent guesses the next message after a turn, filled with Tab
@@ -364,6 +368,7 @@ export interface SettingsFile {
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
+    effortTranslated: boolean // effort levels in the interface's language, not as the agent names them
     uiSize: UiSize // interface text in px (12-16, default 13); every step and row follows it
     textSize: TextSize // the composer in px (12-22, default 15); thread prose a pixel less
     codeSize: CodeSize // code blocks, inline code, editor and diffs in px (10-20, default 12)
@@ -386,6 +391,7 @@ export interface SettingsFile {
     // Every page of Kettu's once and any of plugins', as the sidebar lists them; replaced whole.
     sidebarOrder: SidebarPage[]
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
+    pluginSlots: PluginSlotChoices // plugins' entries the user turned on or off, by entry; replaced whole
     toolbarLeft: ToolbarItem[] // optional title bar buttons in the left group, in order; replaced whole
     toolbarRight: ToolbarItem[] // optional title bar buttons in the right group, in order; replaced whole
     toolbarHidden: ToolbarHideableItem[] // toolbar entries the user turned off (history allowed); replaced whole
@@ -400,6 +406,7 @@ export interface SettingsFile {
     botWork: boolean // a Bot's background work session finished a turn or failed
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
+    plugins: boolean // what plugins say with the system.notify permission
     sound: boolean
     soundTiming: NotificationSoundTiming // play only in background or always
     sounds: NotificationSoundMap // per-scenario preset; merged by scenario on update
@@ -1286,6 +1293,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     confirmQuitWhileRunning: true,
     openAtLogin: false,
     background: false,
+    minimizeOnClose: false,
     trayIcon: true,
     sessionTitles: true,
     promptSuggestions: true,
@@ -1343,6 +1351,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
     effortGlow: false,
+    effortTranslated: false,
     uiSize: DEFAULT_UI_SIZE,
     textSize: DEFAULT_TEXT_SIZE,
     codeSize: DEFAULT_CODE_SIZE,
@@ -1365,6 +1374,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
+    pluginSlots: {},
     toolbarLeft: [...DEFAULT_TOOLBAR_LEFT],
     toolbarRight: [...DEFAULT_TOOLBAR_RIGHT],
     toolbarHidden: [...DEFAULT_TOOLBAR_HIDDEN],
@@ -1379,6 +1389,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     botWork: false,
     updates: true,
     planLimits: true,
+    plugins: true,
     sound: false,
     soundTiming: DEFAULT_NOTIFICATION_SOUND_TIMING,
     sounds: { ...DEFAULT_NOTIFICATION_SOUNDS },

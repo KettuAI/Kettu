@@ -1,8 +1,10 @@
 // What an agent goes through to write a plugin, with the real plugin host: start one, have it
 // added, look at its view, break it, load it again and read why it does not work.
 
+import { execFile } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ExtensionTools } from '../../marketplace/extension-tools'
@@ -34,6 +36,12 @@ it('starts a plugin, shows what its view answers and says what a change broke', 
 
   expect(textOf(await call('create_plugin', { path: 'first' }))).toContain('Wrote the plugin')
   const folder = path.join(host.project, 'first')
+  // Its own test runs with the harness that was put beside it, every file of it included.
+  const { stdout } = await promisify(execFile)(process.execPath, ['--test'], {
+    cwd: folder,
+    env: { PATH: process.env.PATH },
+  })
+  expect(stdout).toMatch(/pass 1\b/)
   const plan = await window.request('plugins.inspect', { source: { kind: 'local', path: folder } })
   expect(plan.contents.warnings).toEqual([])
   await window.request('plugins.install', { token: plan.token })

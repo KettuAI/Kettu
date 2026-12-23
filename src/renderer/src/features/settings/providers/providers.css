@@ -243,6 +243,16 @@
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--shell-faint);
 }
+.kmp-name__from {
+  display: grid;
+  min-width: 0;
+  line-height: 1.3;
+}
+.kmp-name__from em {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .kmp-chev {
   color: var(--shell-faint);
 }

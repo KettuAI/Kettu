@@ -271,6 +271,15 @@ export interface HostSyncProjectMetaItem {
   groupName?: string | null
 }
 
+/** A memory the user deleted here, by the names its entry had in the snapshot. */
+export interface HostSyncDeletedMemory extends Pick<
+  HostSyncMemoryEntry,
+  'layer' | 'id' | 'projectKey' | 'repoId' | 'botId'
+> {
+  /** The SHA-256 of its title and text. */
+  content: string
+}
+
 /** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
@@ -279,6 +288,8 @@ export interface HostSyncSnapshot {
   routines: Routine[]
   modelProviders: ModelProvider[]
   memories?: HostSyncMemoryEntry[]
+  /** The memories that are gone because they were deleted; any other may still exist. */
+  deletedMemories?: HostSyncDeletedMemory[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   projectMetas?: HostSyncProjectMetaItem[]

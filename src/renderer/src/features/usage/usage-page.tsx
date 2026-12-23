@@ -59,6 +59,7 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PageHead } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { CardSlot } from '@renderer/features/slots/card-slot'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, bytes, clockTime, longAgo, tokens, usd } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -1479,10 +1480,14 @@ function DrillFilterBar({ away }: { away: boolean }) {
   const { t } = useTranslation('usage')
   const model = useUsageStore((s) => s.filters.model)
   const project = useUsageStore((s) => s.filters.project)
+  const plugin = useUsageStore(
+    (s) => s.page?.summary.projects.find((row) => row.plugin && row.project === project)?.plugin,
+  )
   if (model === null && project === null) return null
 
   const modelLabel = model === '' ? t('breakdown.unknownModel') : (model ?? '')
-  const projectLabel = project === '' ? t('breakdown.noProject') : project ? basename(project) : ''
+  const projectLabel =
+    project === '' ? t('breakdown.noProject') : (plugin ?? (project ? basename(project) : ''))
 
   return (
     <div
@@ -1512,7 +1517,7 @@ function DrillFilterBar({ away }: { away: boolean }) {
         <button
           type="button"
           className="k-u-chip"
-          title={project || undefined}
+          title={plugin ?? (project || undefined)}
           aria-label={t('drill.remove', { kind: t('drill.project'), name: projectLabel })}
           onClick={() => setUsageFilters({ project: null })}
         >
@@ -1899,6 +1904,7 @@ function Body({
         scope={scope}
         rangeLabel={rangeText(shownDays.from, shownDays.to)}
       />
+      <CardSlot slot="usage.card" card="k-u-card" />
       <Footnote page={page} agent={agent} unpriced={facts.parts.unpricedTokens} />
     </div>
   )

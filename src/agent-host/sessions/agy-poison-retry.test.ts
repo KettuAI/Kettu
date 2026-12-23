@@ -270,6 +270,13 @@ function createHarness(options: HarnessOptions) {
     ? {
         wants: (event) => event === 'session.beforeSend',
         mentions: async () => [],
+        rewrite: async (_session, { text }) => ({
+          held: null,
+          text,
+          by: [],
+          attached: [],
+          asked: new Set(),
+        }),
         attachments: async () => options.pluginAttachments!(),
         emit: () => {},
       }

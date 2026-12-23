@@ -1374,6 +1374,7 @@ function RoutineFields({
         allowSubsessions={allowSubsessions}
         onAllowSubsessions={onAllowSubsessions}
         botBound={botId !== null}
+        botWorkspace={projectPath === null}
         botGrantLevel={botGrantLevel}
       />
       <Head title={t('routine.limits')} />

@@ -14,7 +14,7 @@ import {
   type PluginDetailContent,
   type PluginPageContent,
   type PluginViewAction,
-  type PluginViewContent,
+  type PluginDrawnContent,
   type PluginViewField,
   type PluginViewRow,
 } from '@shared/plugin-views'
@@ -318,7 +318,7 @@ function plainPage(view: PluginPageContent, locale: Locale): PluginDetailContent
 }
 
 /** A view as a client that does not draw pages gets it. */
-export function plainView(view: PluginViewContent, locale: Locale): PluginViewContent {
+export function plainView(view: PluginDrawnContent, locale: Locale): PluginDrawnContent {
   if (view.kind === 'page') return plainPage(view, locale)
   if (view.kind !== 'list' || view.rows.length <= LIMITS.plainRows) return view
   return { ...view, rows: view.rows.slice(0, LIMITS.plainRows), truncated: true }

@@ -1,0 +1,466 @@
+import { chmod, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { pluginParts, testPlatform } from '../testing/plugin-parts'
+import { nativeDomain } from './domains/native'
+import { pluginPrograms } from './domains/process'
+import {
+  MESSAGE_CHARS,
+  NativePrograms,
+  type NativePlugin,
+  type NativeProgramsDeps,
+} from './native-programs'
+
+vi.setConfig({ testTimeout: 30_000 })
+
+const windows = testPlatform === 'win32'
+
+let dispose: (() => Promise<void>) | null = null
+afterEach(async () => {
+  await dispose?.()
+  dispose = null
+})
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const HELLO = `
+  const say = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+  let rest = ''
+  const lines = (take) => process.stdin.setEncoding('utf8').on('data', (text) => {
+    rest += text
+    for (let at; (at = rest.indexOf('\\n')) >= 0; rest = rest.slice(at + 1)) take(JSON.parse(rest.slice(0, at)))
+  })
+  say({ type: 'hello', pid: process.pid })
+`
+/** Answers what it is told, and ends when its input does. */
+const POLITE = `${HELLO}
+  lines((message) => {
+    say({ type: 'echo', message })
+  })
+  process.stdin.on('end', () => process.exit(0))
+`
+/** Takes no notice of anything, and has a child in a group of its own that does not either. */
+const STUBBORN = `${HELLO}
+  process.on('SIGTERM', () => {})
+  const child = require('node:child_process').spawn(process.execPath, ['-e',
+    "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { detached: true, stdio: 'ignore' })
+  say({ type: 'child', pid: child.pid })
+  lines(() => {})
+  setInterval(() => {}, 1000)
+`
+const CRASHES = `process.stdout.write('"up"\\n', () => process.exit(1))`
+
+interface Heard {
+  event: string
+  payload: Record<string, unknown>
+}
+
+async function setup(
+  source: string,
+  options: Partial<NativePlugin> & { firstStart?: 'asks' | 'refuses' } = {},
+) {
+  const { firstStart = null, ...given } = options
+  const user = await pluginParts()
+  const file = path.join(user.home, windows ? 'pulse.cmd' : 'pulse')
+  const main = path.join(user.home, 'pulse.js')
+  await writeFile(main, source)
+  await writeFile(
+    file,
+    windows
+      ? `@"${process.execPath}" "${main}"\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${main}"\n`,
+  )
+  await chmod(file, 0o755)
+  const plugin: NativePlugin = {
+    id: 'p',
+    revision: 'v-1',
+    start: 'demand',
+    script: true,
+    bar: null,
+    ...given,
+  }
+  const state = {
+    installed: [plugin] as NativePlugin[],
+    heard: [] as Heard[],
+    started: [] as string[],
+    logs: [] as string[],
+    wakes: 0,
+    firstStart: firstStart as 'asks' | 'refuses' | null,
+    ready: vi.fn(async () => ({ file, app: false, cwd: path.join(user.data, 'own') })),
+    loading: false,
+    /** How long the script takes over each message. */
+    slow: 0,
+  }
+  user.loaded.clear()
+  const deps: NativeProgramsDeps = {
+    programs: pluginPrograms(() => user.parts, { graceMs: 200, firstNoteMs: 50 }),
+    plugins: {
+      installed: () => state.installed,
+      ready: state.ready,
+      firstStart: () => state.firstStart,
+      ran: () => {
+        state.firstStart = null
+      },
+    },
+    wake: async (id) => {
+      state.wakes++
+      user.loaded.add(id)
+    },
+    loaded: (id) => user.loaded.has(id),
+    loading: () => state.loading,
+    deliver: async (_, event, payload) => {
+      if (state.slow > 0) await new Promise((resolve) => setTimeout(resolve, state.slow))
+      state.heard.push({ event, payload: payload as Record<string, unknown> })
+    },
+    started: (_, at) => state.started.push(at),
+    log: (_, level, text) => state.logs.push(`${level} ${text}`),
+    changed: () => {},
+    restartMs: 20,
+  }
+  const native = new NativePrograms(deps)
+  dispose = () => native.dispose()
+  const messages = (): unknown[] =>
+    state.heard
+      .filter(({ event }) => event === 'native.message')
+      .map(({ payload }) => payload.message)
+  const ends = (): unknown[] =>
+    state.heard.filter(({ event }) => event === 'native.exited').map(({ payload }) => payload)
+  const pids = (): number[] =>
+    messages().flatMap((message) => {
+      const { type, pid } = (message ?? {}) as { type?: string; pid?: number }
+      return (type === 'hello' || type === 'child') && pid ? [pid] : []
+    })
+  const gone = (all: readonly number[]) =>
+    vi.waitFor(() => expect(all.filter(alive)).toEqual([]), { timeout: 10_000 })
+  /** The script is loaded, as after something else woke it. */
+  const load = (): void => void user.loaded.add('p')
+  return { ...user, ...state, state, native, file, plugin, messages, ends, pids, gone, load }
+}
+
+describe('a plugin and its program', () => {
+  it('talk in lines of JSON, whole and in order', async () => {
+    const { native, messages, load } = await setup(POLITE)
+    native.begin()
+    load()
+    await native.start('p')
+    const text = '\u6f22 line\nbreak '.repeat(5_000)
+    for (const n of [1, 2, 3]) await native.send('p', { n, text })
+    await native.send('p', null)
+    await vi.waitFor(() => expect(messages()).toHaveLength(5))
+    expect(messages().slice(1)).toEqual([
+      ...[1, 2, 3].map((n) => ({ type: 'echo', message: { n, text } })),
+      { type: 'echo', message: null },
+    ])
+    await expect(native.send('p', 'x'.repeat(MESSAGE_CHARS))).rejects.toThrow(/1 MB/)
+    await expect(native.send('p', undefined)).rejects.toThrow(/anything JSON/)
+  })
+
+  it('leaves out what is no message, and says so in the log', async () => {
+    const { native, messages, logs, load } = await setup(`${HELLO}
+      process.stdout.write('Listening on 1\\n\\n')
+      process.stdout.write('"' + 'x'.repeat(2 * 1024 * 1024) + '"\\n')
+      process.stderr.write('a note\\n')
+      say('last')
+      lines(() => {})
+    `)
+    native.begin()
+    load()
+    await native.start('p')
+    await vi.waitFor(() => expect(messages()).toHaveLength(2))
+    expect(messages()[1]).toBe('last')
+    await vi.waitFor(() => expect(logs.join('\n')).toContain('a note'))
+    expect(logs.join('\n')).toMatch(/not JSON: Listening on 1/)
+    expect(logs.join('\n')).toMatch(/more than 1 MB/)
+  })
+
+  it('lets a slow script keep up, and loses nothing', async () => {
+    const { native, state, messages, load } = await setup(`${HELLO}
+      for (let n = 0; n < 600; n++) say(n)
+      lines(() => {})
+    `)
+    state.slow = 1
+    native.begin()
+    load()
+    await native.start('p')
+    await vi.waitFor(() => expect(messages()).toHaveLength(601), { timeout: 20_000 })
+    expect(messages().slice(1)).toEqual(Array.from({ length: 600 }, (_, n) => n))
+  })
+
+  it('gets the environment of the user without keys, and no word of Kettu', async () => {
+    const { native, env, messages, load, data } = await setup(`${HELLO}
+      say({ env: process.env, cwd: process.cwd(), args: process.argv.slice(2) })
+      lines(() => {})
+    `)
+    Object.assign(env, {
+      LANG: 'de_DE.UTF-8',
+      ANTHROPIC_API_KEY: 'a',
+      GITHUB_TOKEN: 'b',
+      KETTU_HOST_TOKEN: 'c',
+      KETTU_MCP_URL: 'http://127.0.0.1:1',
+      ELECTRON_RUN_AS_NODE: '1',
+    })
+    native.begin()
+    load()
+    await native.start('p')
+    await vi.waitFor(() => expect(messages()).toHaveLength(2))
+    const said = messages()[1] as { env: Record<string, string>; cwd: string; args: string[] }
+    expect(said.env.LANG).toBe('de_DE.UTF-8')
+    expect(Object.keys(said.env).filter((name) => /TOKEN|API_KEY|ELECTRON/.test(name))).toEqual([])
+    // Only the mark by which what it leaves behind is found again.
+    expect(Object.keys(said.env).filter((name) => name.startsWith('KETTU'))).toEqual([
+      'KETTU_PLUGIN_PROGRAM',
+    ])
+    expect(said.args).toEqual([])
+    expect(path.basename(said.cwd)).toBe('own')
+    expect(said.cwd).toContain(path.basename(data))
+  })
+})
+
+describe('starting it', () => {
+  it('happens with the plugin when the manifest says so, and with its script loaded', async () => {
+    const { native, state, messages } = await setup(POLITE, { start: 'auto' })
+    native.begin()
+    native.sync()
+    await vi.waitFor(() => expect(messages()).toHaveLength(1))
+    expect(state.wakes).toBe(1)
+    expect(state.started).toHaveLength(1)
+    expect(native.status('p')).toEqual({
+      bar: null,
+      state: 'running',
+      problem: null,
+      firstStart: null,
+    })
+    await native.start('p')
+    expect(state.started).toHaveLength(1)
+  })
+
+  it('does not happen before Kettu has started up', async () => {
+    const { native, state, messages } = await setup(POLITE, { start: 'auto' })
+    native.sync()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(state.wakes).toBe(0)
+    native.begin()
+    await vi.waitFor(() => expect(messages()).toHaveLength(1))
+  })
+
+  it('happens once, however many ask, and never when only asked for', async () => {
+    const { native, state, load } = await setup(POLITE)
+    native.begin()
+    expect(native.status('p')?.state).toBe('stopped')
+    await expect(native.send('p', 1)).rejects.toThrow(/native\.start/)
+    load()
+    await Promise.all([native.start('p'), native.start('p'), native.start('p')])
+    expect(state.started).toHaveLength(1)
+  })
+
+  it('is refused for a plugin that is off, and where its program does not run', async () => {
+    const off = await setup(POLITE)
+    await expect(off.native.start('p')).rejects.toThrow(/stopped/)
+    await dispose?.()
+    for (const [bar, why] of [
+      ['system', /no program for this computer/],
+      ['screen', /headless/],
+    ] as const) {
+      const { native, state } = await setup(POLITE, { bar, start: 'auto' })
+      native.begin()
+      await expect(native.start('p')).rejects.toThrow(why)
+      await native.startByUser('p')
+      expect(state.ready).not.toHaveBeenCalled()
+      expect(native.status('p')).toMatchObject({ bar, state: 'stopped' })
+      await native.dispose()
+    }
+  })
+
+  it('says on the page why it did not start, and lets the user try again', async () => {
+    const { native, state } = await setup(POLITE, { start: 'auto' })
+    state.ready.mockRejectedValueOnce(new Error('The download stopped coming.'))
+    native.begin()
+    await vi.waitFor(() =>
+      expect(native.status('p')).toMatchObject({
+        state: 'failed',
+        problem: 'The download stopped coming.',
+      }),
+    )
+    expect(state.started).toEqual([])
+    await native.startByUser('p')
+    expect(native.status('p')).toMatchObject({ state: 'running', problem: null })
+  })
+})
+
+describe('ending it', () => {
+  it.each(['stop', 'turn off', 'update', 'uninstall', 'script gone', 'quit'] as const)(
+    'reaches all it started: %s',
+    async (how) => {
+      const { native, state, plugin, pids, gone, load, loaded } = await setup(STUBBORN)
+      native.begin()
+      load()
+      await native.start('p')
+      await vi.waitFor(() => expect(pids()).toHaveLength(2))
+      // Its child is listed soon after it started.
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const all = pids()
+      expect(all.every(alive)).toBe(true)
+      if (how === 'stop') await native.stop('p')
+      else if (how === 'turn off') {
+        state.installed = []
+        native.sync()
+      } else if (how === 'update') {
+        state.installed = [{ ...plugin, revision: 'v-2' }]
+        native.sync()
+      } else if (how === 'uninstall') await native.gone('p')
+      else if (how === 'script gone') {
+        loaded.clear()
+        native.scriptStopped('p')
+      } else await native.dispose()
+      await gone(all)
+    },
+  )
+
+  it('lets it leave by itself first, and tells the script', async () => {
+    const { native, ends, load } = await setup(POLITE)
+    native.begin()
+    load()
+    await native.start('p')
+    await native.stop('p')
+    await vi.waitFor(() => expect(ends()).toHaveLength(1))
+    expect(ends()).toEqual([{ exitCode: 0, signal: null, outcome: 'stopped' }])
+    expect(native.status('p')?.state).toBe('stopped')
+    await native.start('p')
+    expect(native.status('p')?.state).toBe('running')
+  })
+
+  it('goes with the script, and both come back when it starts with the plugin', async () => {
+    const { native, state, pids, gone, loaded } = await setup(POLITE, { start: 'auto' })
+    native.begin()
+    await vi.waitFor(() => expect(pids()).toHaveLength(1))
+    const [first] = pids()
+    loaded.clear()
+    native.scriptStopped('p')
+    await gone([first!])
+    await vi.waitFor(() => expect(pids()).toHaveLength(2))
+    expect(state.wakes).toBe(2)
+  })
+
+  it('waits for a script that is still being loaded, and not for one that failed to', async () => {
+    const { native, state, pids, gone, loaded } = await setup(POLITE)
+    native.begin()
+    state.loading = true
+    await native.start('p')
+    // Another plugin's script changed, so everyone who is not loaded is told of.
+    native.scriptStopped('p')
+    loaded.add('p')
+    state.loading = false
+    await vi.waitFor(() => expect(pids()).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(alive(pids()[0]!)).toBe(true)
+
+    await native.stop('p')
+    loaded.clear()
+    state.loading = true
+    await native.start('p')
+    expect(native.status('p')?.state).toBe('running')
+    state.loading = false
+    await vi.waitFor(() => expect(native.status('p')?.state).toBe('stopped'), { timeout: 10_000 })
+    await gone(pids())
+  })
+
+  it('leaves nothing of one that was still being started', async () => {
+    const { native, state, started, pids, gone } = await setup(STUBBORN, { start: 'auto' })
+    let go = (): void => {}
+    const answer = await state.ready()
+    state.ready.mockImplementationOnce(() => new Promise((resolve) => (go = () => resolve(answer))))
+    native.begin()
+    await vi.waitFor(() => expect(state.ready).toHaveBeenCalledTimes(2))
+    state.installed = []
+    native.sync()
+    go()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(started).toEqual([])
+    await gone(pids())
+  })
+})
+
+describe('one that keeps ending by itself', () => {
+  it('is started again twice and then held down, until the user starts it', async () => {
+    const { native, state, ends } = await setup(CRASHES, { start: 'auto' })
+    native.begin()
+    await vi.waitFor(() => expect(native.status('p')?.state).toBe('down'), { timeout: 15_000 })
+    await vi.waitFor(() => expect(ends()).toHaveLength(3))
+    expect(ends().map((end) => (end as { outcome: string }).outcome)).toEqual([
+      'restarting',
+      'restarting',
+      'down',
+    ])
+    expect(native.status('p')?.problem).toMatch(/three times/)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(state.started).toHaveLength(3)
+    // Neither the script nor another change of the plugins gets around it.
+    await expect(native.start('p')).rejects.toThrow(/stays down/)
+    await native.stop('p')
+    native.sync()
+    expect(native.status('p')?.state).toBe('down')
+
+    await native.startByUser('p')
+    await vi.waitFor(() => expect(state.started.length).toBeGreaterThan(3))
+    await vi.waitFor(() => expect(native.status('p')?.state).toBe('down'), { timeout: 15_000 })
+    expect(state.started).toHaveLength(6)
+    native.revive('p')
+    await vi.waitFor(() => expect(state.started.length).toBeGreaterThan(6))
+  })
+
+  it('is left to its script when that starts it, with the same brake', async () => {
+    const { native, state, ends, load } = await setup(CRASHES)
+    native.begin()
+    load()
+    for (const outcome of ['ended', 'ended', 'down']) {
+      const before = ends().length
+      await native.start('p')
+      await vi.waitFor(() => expect(ends()).toHaveLength(before + 1))
+      expect(ends().at(-1)).toMatchObject({ exitCode: 1, outcome })
+    }
+    await expect(native.start('p')).rejects.toThrow(/stays down/)
+    expect(state.started).toHaveLength(3)
+  })
+
+  it('is not asked about again and again while macOS has not let it run', async () => {
+    const { native, state, ends } = await setup('process.exit(1)', {
+      start: 'auto',
+      firstStart: 'refuses',
+    })
+    native.begin()
+    await vi.waitFor(() => expect(native.status('p')?.state).toBe('failed'))
+    expect(native.status('p')?.problem).toMatch(/Privacy & Security/)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(state.started).toHaveLength(1)
+    expect(ends()).toEqual([{ exitCode: 1, signal: null, outcome: 'ended' }])
+    expect(state.firstStart).toBe('refuses')
+  })
+})
+
+describe('the calls', () => {
+  it('need the permission and take nothing but a message', async () => {
+    const { native, load } = await setup(POLITE)
+    const domain = nativeDomain(() => ({ native }))
+    for (const name of ['native.start', 'native.stop', 'native.send']) {
+      expect(domain.calls[name]?.permission).toBe('native')
+    }
+    native.begin()
+    load()
+    const context = { pluginId: 'p', permissions: ['native'] }
+    const call = async (name: string, ...args: unknown[]): Promise<unknown> =>
+      domain.calls[name]!.run(context, args)
+    await expect(call('native.start', '/bin/sh')).rejects.toThrow(/takes no arguments/)
+    await expect(call('native.stop', {})).rejects.toThrow(/takes no arguments/)
+    await expect(call('native.send', 1, 2)).rejects.toThrow(/one value/)
+    await call('native.start')
+    await call('native.send', { type: 'x' })
+    await call('native.stop')
+  })
+})

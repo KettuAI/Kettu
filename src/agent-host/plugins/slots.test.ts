@@ -11,9 +11,11 @@ const VIEWS: PluginViewDecl[] = [
 const page = { slot: 'sidebar.page', id: 'board', title: 'Board', view: 'board' }
 const action = { slot: 'message.action', id: 'sum', title: 'Sum up' }
 
-function read(value: unknown, stored = false) {
+const OWN = { views: VIEWS, tools: ['lookup'], permissions: ['tools', 'sessions.summary'] }
+
+function read(value: unknown, stored = false, own = OWN) {
   const warnings: string[] = []
-  return { slots: parseSlots(value, 'slots', VIEWS, warnings, stored), warnings }
+  return { slots: parseSlots(value, 'slots', own, warnings, stored), warnings }
 }
 
 describe('the slots of a manifest', () => {
@@ -72,6 +74,68 @@ describe('the slots of a manifest', () => {
     ],
   ])('refuses %s', (_, value) => {
     expect(() => read(value)).toThrow()
+  })
+
+  it('keeps what an entry says it takes, as it is matched later', () => {
+    const { slots, warnings } = read([
+      { slot: 'menu.item', id: 'menu', title: 'M', when: { in: ['session', 'message'] } },
+      {
+        slot: 'thread.tool-card',
+        id: 'card',
+        title: 'C',
+        view: 'board',
+        when: { tools: ['lookup'] },
+      },
+      {
+        slot: 'file.preview',
+        id: 'csv',
+        title: 'P',
+        view: 'board',
+        when: { extensions: ['.csv'] },
+      },
+      { slot: 'code.fence', id: 'dot', title: 'D', view: 'board', when: { languages: ['dot'] } },
+      { slot: 'statusbar.item', id: 'line', title: 'L', view: 'board', of: 'csv' },
+    ])
+    expect(warnings).toEqual([])
+    expect(slots.map((entry) => entry.when)).toEqual([
+      { in: ['session', 'message'] },
+      { tools: ['lookup'] },
+      { extensions: ['csv'] },
+      { languages: ['dot'] },
+      undefined,
+    ])
+    expect(slots[4]).toMatchObject({ view: 'board', of: 'csv' })
+  })
+
+  it('passes over an entry for a menu only a later Kettu has', () => {
+    const entry = { slot: 'menu.item', id: 'menu', title: 'M' }
+    expect(read([{ ...entry, when: { in: ['later'] } }]).slots).toEqual([])
+    const both = read([{ ...entry, when: { in: ['later', 'project'] } }])
+    expect(both.slots[0]!.when).toEqual({ in: ['project'] })
+    expect(both.warnings).toHaveLength(1)
+  })
+
+  it.each([
+    ['a card for a tool that is not the plugin’s', 'thread.tool-card', { tools: ['Bash'] }],
+    ['a card for every tool', 'thread.tool-card', undefined],
+    ['a preview for every file', 'file.preview', undefined],
+    ['a preview for every type', 'file.preview', { types: ['*/*'] }],
+    ['a preview for a path', 'file.preview', { extensions: ['../csv'] }],
+    ['a drawing of every code block', 'code.fence', {}],
+    ['an item for no menu', 'menu.item', undefined],
+  ])('refuses %s', (_, slot, when) => {
+    expect(() => read([{ slot, id: 'a', title: 'A', view: 'board', when }])).toThrow()
+  })
+
+  it('refuses an item in a session’s menu without the permission to see sessions', () => {
+    const entry = [{ slot: 'menu.item', id: 'a', title: 'A', when: { in: ['session'] } }]
+    expect(read(entry).slots).toHaveLength(1)
+    expect(() => read(entry, false, { ...OWN, permissions: [] })).toThrow('sessions.summary')
+  })
+
+  it('refuses another way to an entry it does not declare', () => {
+    expect(() => read([{ ...action, of: 'nope' }])).toThrow()
+    expect(() => read([{ ...action, of: 'sum' }])).toThrow()
   })
 
   it('reads what is stored again, and drops a drawing that was changed since', () => {

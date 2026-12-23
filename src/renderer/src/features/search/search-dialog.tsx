@@ -117,6 +117,7 @@ import {
   type SearchScope,
 } from './search-model'
 import { useConversationHits } from './use-conversation-hits'
+import { usePluginResults } from './use-plugin-results'
 import {
   useArchivedSessionMatchCount,
   useConversationEntries,
@@ -278,6 +279,10 @@ function openEntry(entry: SearchEntry): void {
       else runAction(entry.action)
       break
     case 'pluginAction':
+      if (entry.run) {
+        entry.run()
+        break
+      }
       if (entry.viewId !== undefined) {
         openPluginMain({ hostId: entry.hostId, pluginId: entry.pluginId, viewId: entry.viewId })
         break
@@ -331,7 +336,9 @@ function SearchPalette() {
   const namesHosts = useNamesHosts()
   const windowHost = useWindowHost()
   const said = useConversationEntries(conversations.hits, includeArchived)
-  const entries = useMemo(() => [...found, ...said], [found, said])
+  const added = usePluginResults(query)
+  const { rows } = added
+  const entries = useMemo(() => [...found, ...said, ...rows], [found, said, rows])
   const results = useMemo(
     () => runSearch(entries, query, scope, expanded),
     [entries, query, scope, expanded],
@@ -403,7 +410,7 @@ function SearchPalette() {
     scopeLoading,
     conversations: {
       short: conversations.short,
-      searching: conversations.searching,
+      searching: conversations.searching || (scope === 'all' && added.searching),
       failures: conversations.failures,
     },
     archived: {

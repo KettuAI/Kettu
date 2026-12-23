@@ -25,6 +25,7 @@ const MERGED_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'appearance.themeMix',
   'appearance.themeComponents',
   'appearance.sidebarHidden',
+  'appearance.pluginSlots',
   'appearance.trayWidgets',
   'appearance.fonts',
   'thread.alwaysOpenIn',

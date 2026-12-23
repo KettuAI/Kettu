@@ -11,6 +11,8 @@ import { useSelectPick, type Select } from './use-pick'
 export interface ModeControlOptions {
   /** Returns true when a mode choice is disabled and excluded from Shift+Tab cycling. */
   isDisabled?: (value: string) => boolean
+  /** What a mode lets the agent do, under the modes; follows the mode shown, a pick at once. */
+  explain?: (mode: string) => ReactNode
   /** Optional footer note or settings link rendered at the bottom of the mode menu. */
   foot?: ReactNode
   /** Owner scope key isolating optimistic picks across host, agent, and session switches. */
@@ -106,10 +108,11 @@ export function useModeControl(
           return true
         }
       : undefined
+  const explained = options?.explain && reported !== undefined ? options.explain(reported) : null
   return {
     approval: value,
     approvalModes,
-    approvalMinWidth: 240,
+    approvalMinWidth: explained ? 380 : 240,
     approvalHead: (
       <>
         <span className="kettu-mode-title">{t('controls.permissionMode')}</span>
@@ -120,7 +123,16 @@ export function useModeControl(
         )}
       </>
     ),
-    ...(options?.foot ? { approvalFoot: options.foot } : {}),
+    ...(explained || options?.foot
+      ? {
+          approvalFoot: (
+            <>
+              {explained}
+              {options?.foot}
+            </>
+          ),
+        }
+      : {}),
     onApprovalChange,
     onApprovalCycle,
   }

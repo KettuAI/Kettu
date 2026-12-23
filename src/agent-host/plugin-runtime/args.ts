@@ -84,3 +84,23 @@ export function someOf<T extends string>(
   }
   return new Set(value as T[])
 }
+
+/** A list of at most `most` texts, or undefined when it was left out. */
+export function texts(
+  o: Readonly<Args>,
+  key: string,
+  most: number,
+  max: number,
+): string[] | undefined {
+  const value = o[key]
+  if (value === undefined) return undefined
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > most ||
+    !value.every((item) => typeof item === 'string' && item !== '' && item.length <= max)
+  ) {
+    throw new Error(`${key} must be a list of 1 to ${most} texts`)
+  }
+  return value as string[]
+}

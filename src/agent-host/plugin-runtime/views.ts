@@ -13,7 +13,7 @@ import {
   type PluginViewActionInput,
   type PluginViewActionRequest,
   type PluginViewActionResult,
-  type PluginViewContent,
+  type PluginDrawnContent,
   type PluginViewContext,
   type PluginViewDataInput,
   type PluginViewDataRequest,
@@ -23,13 +23,16 @@ import {
   type PluginViewPlace,
   type PluginViewResult,
 } from '@shared/plugin-views'
+import type { PluginViewSubject } from '@shared/plugin-slot-content'
 import { PluginRequestError, type PluginDeadline, type PluginHookReply } from '@shared/plugin-host'
 import type { Locale } from '@shared/locale'
+import { FramePageError } from './frame-page'
 import { parsePage } from './page-data'
 import type { PageImages } from './page-images'
 import { plainView } from './page-plain'
 import type { ViewRefreshes } from './view-refreshes'
 import { parseActionResult, parseViewContent, ViewDataError, type ViewCheck } from './view-data'
+import type { ViewSubjects } from './view-subjects'
 
 /** The plugin host, as the views use it. */
 export interface ViewClient {
@@ -55,16 +58,22 @@ export interface PluginViewsDeps {
    * that may see neither, which is then not told that there is any.
    */
   context(pluginId: string, place: PluginViewPlace): Promise<PluginViewContext | null>
+  /** What a view in a content slot is shown for. */
+  subjects: Pick<ViewSubjects, 'of'>
   images: PageImages
+  /** The page of a `custom` view with everything it uses in it. */
+  page(pluginId: string, entry: string): Promise<string>
   refreshes: ViewRefreshes
   /** A line for the plugin's author, in the plugin's own log. */
   note(pluginId: string, text: string): void
 }
 
-/** Who reads a view: the port it asks through, and whether it draws pages. */
+/** Who reads a view: the port it asks through, and what it draws beyond the plain kinds. */
 export interface ViewReader {
   portId: string
   drawsPages: boolean
+  /** It draws a plugin's own page in a frame. */
+  drawsFrames: boolean
 }
 
 const NO_VIEW = 'No listener of view.data gave a view'
@@ -128,6 +137,27 @@ export class PluginViews {
     return this.deps.refreshes
   }
 
+  /** A line for the plugin's author, in the plugin's own log. */
+  tell(pluginId: string, text: string): void {
+    this.deps.note(pluginId, text)
+  }
+
+  /** The view that stands in for a `custom` one, or the view itself. */
+  private standIn(decls: PluginViewDecl[], viewId: string): PluginViewDecl | undefined {
+    const decl = decls.find((view) => view.id === viewId)
+    return decl?.kind === 'custom' ? decls.find((view) => view.id === decl.fallback) : decl
+  }
+
+  private async page(pluginId: string, { entry = '' }: PluginViewDecl): Promise<PluginViewResult> {
+    try {
+      return { ok: true, view: { kind: 'custom', html: await this.deps.page(pluginId, entry) } }
+    } catch (error) {
+      if (!(error instanceof FramePageError)) throw error
+      this.deps.note(pluginId, error.message)
+      return { ok: false, error: { code: 'invalid', detail: cut(error.message) } }
+    }
+  }
+
   /** The data of a view as its script gives it now. */
   async data(
     pluginId: string,
@@ -137,18 +167,23 @@ export class PluginViews {
     reader?: ViewReader,
   ): Promise<PluginViewResult> {
     const decls = this.deps.views(pluginId)
-    const decl = decls.find((view) => view.id === viewId)
+    const asks = decls.find((view) => view.id === viewId)
+    if (asks?.kind === 'custom' && reader?.drawsFrames) return this.page(pluginId, asks)
+    const decl = this.standIn(decls, viewId)
     if (!decl) return { ok: false, error: { code: 'not_found' } }
     // Before the script is asked, so what it says while it answers reaches this window too.
     if (reader) this.deps.refreshes.read(pluginId, reader.portId)
+    const subject = await this.subject(pluginId, viewId, input)
+    if (!subject) return { ok: false, error: { code: 'not_found' } }
     const request: PluginViewDataRequest = {
-      view: viewId,
+      view: decl.id,
       params,
       locale: this.deps.locale(),
       ...(await this.context(pluginId, input)),
+      ...subject,
       ...(input.tables ? { tables: input.tables } : {}),
     }
-    const asked = await this.ask(pluginId, viewTrigger(viewId), 'view.data', request)
+    const asked = await this.ask(pluginId, viewTrigger(decl.id), 'view.data', request)
     if (!asked.ok) return asked
     const answer = asked.reply.answers.find((item) => item !== null && item !== undefined)
     if (answer === undefined) return { ok: false, error: silence(asked.reply, NO_VIEW) }
@@ -159,15 +194,18 @@ export class PluginViews {
     }
     try {
       const view = await this.content(pluginId, decl, answer, check, input.known)
-      const plain = reader?.drawsPages === false
-      return { ok: true, view: plain ? plainView(view, this.deps.locale()) : view }
+      const drawn = reader?.drawsPages === false ? plainView(view, this.deps.locale()) : view
+      return { ok: true, view: decl === asks ? drawn : { ...drawn, standsIn: true } }
     } catch (error) {
       if (!(error instanceof ViewDataError)) throw error
-      this.deps.log('warn', `${pluginId} gave a view ${viewId} that does not fit: ${error.message}`)
+      this.deps.log(
+        'warn',
+        `${pluginId} gave a view ${decl.id} that does not fit: ${error.message}`,
+      )
       notes.push(`could not be drawn: ${error.message}`)
       return { ok: false, error: { code: 'invalid', detail: cut(error.message) } }
     } finally {
-      this.note(pluginId, viewId, notes)
+      this.note(pluginId, decl.id, notes)
     }
   }
 
@@ -177,7 +215,8 @@ export class PluginViews {
     answer: unknown,
     check: ViewCheck,
     known: readonly string[] | undefined,
-  ): Promise<PluginViewContent> {
+  ): Promise<PluginDrawnContent> {
+    if (decl.kind === 'custom') throw new Error('A page of the plugin has no data to read')
     if (decl.kind !== 'page') return parseViewContent(decl.kind, answer, check)
     const { view, images } = parsePage(answer, check)
     await this.deps.images.fill(pluginId, images, known, check.leftOut)
@@ -207,6 +246,17 @@ export class PluginViews {
     return context ? { context } : {}
   }
 
+  /** What the view is shown for; null when that is gone, or not this view's to show. */
+  async subject(
+    pluginId: string,
+    viewId: string,
+    { about }: PluginViewPlace,
+  ): Promise<{ subject?: PluginViewSubject } | null> {
+    if (!about) return {}
+    const subject = await this.deps.subjects.of(pluginId, viewId, about)
+    return subject && { subject }
+  }
+
   /** Tells the script of a view that one of its actions ran, and says what it answered. */
   async act(
     pluginId: string,
@@ -216,19 +266,22 @@ export class PluginViews {
     place: PluginViewPlace = {},
   ): Promise<PluginViewActionResult> {
     const decls = this.deps.views(pluginId)
-    if (!decls.some((view) => view.id === viewId))
-      return { ok: false, error: { code: 'not_found' } }
+    const decl = this.standIn(decls, viewId)
+    if (!decl) return { ok: false, error: { code: 'not_found' } }
+    const subject = await this.subject(pluginId, viewId, place)
+    if (!subject) return { ok: false, error: { code: 'not_found' } }
     const request: PluginViewActionRequest = {
-      view: viewId,
+      view: decl.id,
       params,
       locale: this.deps.locale(),
       ...(await this.context(pluginId, place)),
+      ...subject,
       action: input.action,
       ...(input.block === undefined ? {} : { block: input.block }),
       ...(input.row === undefined ? {} : { row: input.row }),
       ...(input.values === undefined ? {} : { values: input.values }),
     }
-    const asked = await this.ask(pluginId, viewTrigger(viewId), 'view.action', request, 'action')
+    const asked = await this.ask(pluginId, viewTrigger(decl.id), 'view.action', request, 'action')
     if (!asked.ok) return asked
     if (asked.reply.answers.length === 0) {
       return { ok: false, error: silence(asked.reply, NO_ACTION) }
@@ -241,7 +294,7 @@ export class PluginViews {
       )
     } catch (error) {
       if (!(error instanceof ViewDataError)) throw error
-      this.deps.log('warn', `${pluginId} answered an action of ${viewId} badly: ${error.message}`)
+      this.deps.log('warn', `${pluginId} answered an action of ${decl.id} badly: ${error.message}`)
       return { ok: false, error: { code: 'invalid', detail: cut(error.message) } }
     }
   }

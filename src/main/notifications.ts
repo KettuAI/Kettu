@@ -345,6 +345,33 @@ export function notifyNotice(
   notification.show()
 }
 
+/**
+ * A plugin's notification, under its name, shown focused or not since nothing in the window says
+ * it; null while the user keeps plugins' notifications away.
+ */
+export function notifyPlugin(
+  words: { title: string; body: string; plugin: string },
+  settings: SettingsFile,
+  done: { clicked(): void; closed(): void },
+): Notification | null {
+  if (!settings.notifications.plugins) return null
+  playScenarioSound('turnEnded', settings, { focused: appFocused() })
+  const { plugin, title, body } = words
+  const notification = new Notification({
+    title: t('notifications.fromPlugin', { plugin, title }),
+    body,
+    silent: true,
+  })
+  notification.on('click', done.clicked)
+  notification.on('close', done.closed)
+  notification.on('failed', (_, error) => {
+    done.closed()
+    log.warn(`Notification failed: ${error}`)
+  })
+  notification.show()
+  return notification
+}
+
 /** How long a plan limit notice another host also says counts as the same one. */
 const REPEAT_MS = 30 * 60_000
 

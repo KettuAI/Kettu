@@ -1,6 +1,8 @@
 // The plugin host: the process that runs plugins' scripts, each in an engine of its own, and the
 // one port the agent host reaches it through. Nothing else connects to it.
 
+import { pluginToolWaitMs } from './plugin-tools'
+
 /** How long one entry into a plugin's script may run: a call, an event, a timer or an answer. */
 export const PLUGIN_CALL_DEADLINE_MS = 2000
 /**
@@ -12,6 +14,10 @@ export const PLUGIN_BEFORE_SEND_DEADLINE_MS = 500
 export const PLUGIN_ANSWER_TIMEOUT_MS = 30_000
 /** How long interactive plugin view/Search actions may wait (e.g. while awaiting user confirmation). */
 export const PLUGIN_ACTION_TIMEOUT_MS = 115_000
+/** The host function that runs one of Kettu's own tools for a plugin. */
+export const PLUGIN_TOOL_CALL = 'tools.call'
+/** The most an answer may take in all when the script waits for Kettu's own tools meanwhile. */
+export const PLUGIN_TOOL_ANSWER_MAX_MS = 10 * 60_000
 /** How long `network.download` waits for the response when its `timeoutMs` is left out. */
 export const PLUGIN_DOWNLOAD_TIMEOUT_MS = 60_000
 /** The same for `network.upload`, which sends a file of up to 10 MB first. */
@@ -21,6 +27,33 @@ export const PLUGIN_INBOX_SEND_WAIT_MS = 120_000
 /** Host-side wait cap for `projects.add` (exceeds the 90s confirmation card timeout so expiry settles cleanly). */
 export const PLUGIN_PROJECT_ADD_WAIT_MS = 100_000
 const PLUGIN_NETWORK_WAIT_MAX_MS = 65_000
+/** A program `process.run` runs, when the plugin names no time, and the most it may name. */
+export const PLUGIN_RUN_TIMEOUT_MS = 60_000
+export const PLUGIN_RUN_TIMEOUT_MAX_MS = 10 * 60_000
+/** Beyond its own time: until a program that takes no notice is killed and its output read. */
+const PLUGIN_RUN_SPARE_MS = 15_000
+/** What goes through a whole folder, talks to a remote repository or waits for its hooks. */
+const PLUGIN_LONG_WAIT_MS = 5 * 60_000
+const LONG_CALLS: ReadonlySet<string> = new Set([
+  'files.list',
+  'files.search',
+  'files.copy',
+  'files.move',
+  'files.delete',
+  'git.commit',
+  'git.push',
+  'git.pull',
+  'git.fetch',
+  'git.switch',
+  'git.createBranch',
+  'git.discard',
+  'git.stash',
+  'git.pullRequest',
+  'git.createPullRequest',
+  'git.mergePullRequest',
+  // The system may ask the user before it opens the program for the first time.
+  'native.start',
+])
 export const PLUGIN_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
 // Below the stack the engine's own WebAssembly instance has, which a deeper script would overflow.
 export const PLUGIN_STACK_LIMIT_BYTES = 256 * 1024
@@ -198,13 +231,37 @@ export type PluginHostToMain =
   | { type: 'plugin-host:pong'; id: number }
   | { type: 'plugin-host:stopped' }
 
+/** How long the headers of an answer may take whose body is then read in parts. */
+export const PLUGIN_OPEN_TIMEOUT_MS = 60_000
+export const PLUGIN_OPEN_MAX_TIMEOUT_MS = 300_000
+/** How long a model may take to answer `models.ask`, a wait for its turn included. */
+export const PLUGIN_MODEL_WAIT_MS = 310_000
+
+function openWaitMs(init: unknown): number {
+  const asked =
+    typeof init === 'object' && init !== null ? (init as { timeoutMs?: unknown }).timeoutMs : null
+  const timeout = typeof asked === 'number' && asked > 0 ? asked : PLUGIN_OPEN_TIMEOUT_MS
+  return Math.min(PLUGIN_OPEN_MAX_TIMEOUT_MS, timeout) + 5_000
+}
+
 /**
  * How long the hosts wait for a host function a plugin called: a network call that asks for a
- * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s.
+ * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s, a program
+ * as long as it may run, and one of Kettu's own tools is waited for past its own longest wait.
  */
 export function pluginCallWaitMs(name: string, args: readonly unknown[]): number {
   if (name === 'remote.inbox.send') return PLUGIN_INBOX_SEND_WAIT_MS
   if (name === 'projects.add') return PLUGIN_PROJECT_ADD_WAIT_MS
+  if (LONG_CALLS.has(name)) return PLUGIN_LONG_WAIT_MS
+  if (name === 'process.run') {
+    const asked = (args[0] as { timeoutMs?: unknown } | null | undefined)?.timeoutMs
+    const timeout = typeof asked === 'number' && asked > 0 ? asked : PLUGIN_RUN_TIMEOUT_MS
+    return Math.min(PLUGIN_RUN_TIMEOUT_MAX_MS, timeout) + PLUGIN_RUN_SPARE_MS
+  }
+  if (name === PLUGIN_TOOL_CALL) return pluginToolWaitMs(args[0], args[1])
+  if (name === 'network.open') return openWaitMs(args[1])
+  if (name === 'network.finish') return openWaitMs(args[1])
+  if (name === 'models.ask') return PLUGIN_MODEL_WAIT_MS
   const upload = name === 'network.upload'
   if (name !== 'network.fetch' && name !== 'network.download' && !upload) {
     return PLUGIN_ANSWER_TIMEOUT_MS

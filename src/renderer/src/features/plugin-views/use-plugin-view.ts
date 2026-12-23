@@ -77,6 +77,8 @@ interface BusyAction {
 type Read = 'shown' | 'failed' | 'late'
 
 const NO_ASKS: PluginTableAsks = {}
+/** The least between two reads a view does by itself. */
+const QUIET_READ_EVERY_MS = 1_000
 
 /**
  * A view of a plugin as its host gives it: the data of the view on top of a stack that an action
@@ -112,7 +114,11 @@ export function usePluginView(
   const newest = useRef(0)
   // The read under way, by its number; a view that reads itself again waits for it to end.
   const reading = useRef<number | null>(null)
-  const again = useRef(false)
+  // A read that was asked for and has not begun: one is under way, the view is hidden, or the last
+  // one was a moment ago.
+  const owed = useRef(false)
+  const lastQuiet = useRef(-Infinity)
+  const refreshRef = useRef<() => void>(() => {})
   const mounted = useRef(true)
   const lastRevision = useRef(revision)
   const lastLanguage = useRef(language)
@@ -133,7 +139,7 @@ export function usePluginView(
     async (target: ViewEntry, targetVersion: number, quiet: boolean): Promise<Read> => {
       const mine = ++newest.current
       reading.current = mine
-      again.current = false
+      owed.current = false
       pictures.current ??= new PagePictures()
       const { current: cache } = pictures
       const { current: asks } = asksRef
@@ -175,15 +181,12 @@ export function usePluginView(
     [pluginId],
   )
 
-  /** Reads the view, and once more for what was said to have changed while the read was under way. */
+  /** Reads the view, then sees to what was said to have changed while the read was under way. */
   const read = useCallback(
     async (target: ViewEntry, targetVersion: number, quiet = false): Promise<Read> => {
-      const first = await readOnce(target, targetVersion, quiet)
-      let last = first
-      while (last !== 'late' && again.current && mounted.current) {
-        last = await readOnce(target, targetVersion, true)
-      }
-      return first
+      const outcome = await readOnce(target, targetVersion, quiet)
+      if (outcome !== 'late' && owed.current && mounted.current) refreshRef.current()
+      return outcome
     },
     [readOnce],
   )
@@ -204,25 +207,31 @@ export function usePluginView(
   const asks = asked?.entry === entry ? asked.asks : NO_ASKS
 
   // Reads the view again by itself: at once while it is on screen, else when it comes back to it.
+  // Reads that follow each other keep a pause, so a script that calls for one while it answers
+  // another is asked once a second and no more.
   const seconds = state.status === 'ready' ? state.view.refreshSeconds : undefined
+  // The plugin's own page is told what is new by its script, and is not started over for it.
+  const own = state.status === 'ready' && state.view.kind === 'custom'
   useEffect(() => {
     const element = root.current
     let onScreen = true
-    let due = false
+    let waiting: ReturnType<typeof setTimeout> | undefined
     const refresh = () => {
-      if (reading.current !== null) {
-        again.current = true
+      clearTimeout(waiting)
+      if (own) return
+      owed.current = true
+      if (reading.current !== null || isPageHidden() || !onScreen) return
+      const pause = lastQuiet.current + QUIET_READ_EVERY_MS - performance.now()
+      if (pause > 0) {
+        waiting = setTimeout(refresh, pause)
         return
       }
-      if (isPageHidden() || !onScreen) {
-        due = true
-        return
-      }
-      due = false
+      lastQuiet.current = performance.now()
       void read(entry, navVersion, true)
     }
+    refreshRef.current = refresh
     const back = () => {
-      if (due) refresh()
+      if (owed.current) refresh()
     }
     // A pane whose tab is behind another stays in the page and takes no room in it.
     const observer =
@@ -246,13 +255,15 @@ export function usePluginView(
       lastLanguage.current = language
       refresh()
     }
+    back()
     return () => {
+      clearTimeout(waiting)
       observer?.disconnect()
       stopChanges()
       stopVisibility()
       clearInterval(timer)
     }
-  }, [read, entry, navVersion, hostId, pluginId, seconds, root, language])
+  }, [read, entry, navVersion, hostId, pluginId, seconds, own, root, language])
 
   const go = useCallback((change: (entries: ViewEntry[]) => ViewEntry[]) => {
     const nextVersion = ++versionRef.current

@@ -111,6 +111,7 @@ import {
   useWorktreeChoice,
 } from '@renderer/stores/worktree-choice'
 import { readWorktreeSettings } from '@renderer/stores/worktree-settings'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
@@ -1332,6 +1333,7 @@ function StepModelPicker({
   onChange: (next: StepModelSelection) => void
   disabled: boolean
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const { hostId } = useHostScope()
   const entries = useAgentOptionsStore((s) => optionsOn(s, hostId))
@@ -1351,7 +1353,11 @@ function StepModelPicker({
       names.effort ??
       optionChoiceName(live, 'thought_level', lockedPick.effort) ??
       lockedPick.effort
-    return [agentName(lockedPick.agentId, hostId), modelLabel, effortLabel]
+    return [
+      agentName(lockedPick.agentId, hostId),
+      modelLabel,
+      lockedPick.effort && levelName(lockedPick.effort, effortLabel),
+    ]
       .filter(Boolean)
       .join(' · ')
   })()

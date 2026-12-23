@@ -138,7 +138,11 @@
     "islandShort": "灵动岛",
     "retryShort": "重试",
     "sizeBars": "条形",
-    "openSetting": "打开{{name}}设置"
+    "openSetting": "打开{{name}}设置",
+    "plugin": "插件",
+    "pluginFailed": "没有响应",
+    "pluginGone": "已关闭或移除",
+    "fromPlugin": "来自 {{plugin}}"
   },
   "catalog": {
     "new-session": {
