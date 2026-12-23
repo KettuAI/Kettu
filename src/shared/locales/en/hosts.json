@@ -106,6 +106,8 @@
     "officialRelayRestricted": "Remote desktop video streaming is not supported over the Sponsor Relay Pool or main fallback relay. Connect via P2P direct, LAN/VPN direct, the Quality Relay Pool, or a self-hosted kettu-relay."
   },
   "push": {
+    "stillRunning_one": "Replied, {{count}} background task still running · {{body}}",
+    "stillRunning_other": "Replied, {{count}} background tasks still running · {{body}}",
     "deviceRequestTitle": "{{device}} wants to connect to {{host}}",
     "deviceRequestBody": "Open to check the code and add it.",
     "deviceJoinedTitle": "{{device}} joined {{host}}",

@@ -72,6 +72,7 @@ import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
   REMOVED_WHILE_STARTING,
+  backgroundTaskCount,
   type AgentStatus,
   type ArchivedSessionsPage,
   type ArchivedSessionsStats,
@@ -32215,10 +32216,7 @@ export class SessionManager {
   ): void {
     const text = reply ?? turnEndText(stopReason)
     const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
-    const still = this.stillRunning(live)
-    const backgroundTasks = still
-      ? still.commands + still.subagents + (still.monitors ?? 0) + (still.workflows ?? 0)
-      : 0
+    const backgroundTasks = backgroundTaskCount(this.stillRunning(live))
     const attentionMeta =
       changed > 0 || backgroundTasks > 0 || soundScenario
         ? {
@@ -32230,7 +32228,8 @@ export class SessionManager {
     this.deps.events.attention(
       live.id,
       'turn-ended',
-      stopReason === 'end_turn'
+      // With work left in the background the session is not done, and every surface shows this title.
+      stopReason === 'end_turn' && backgroundTasks === 0
         ? t('attention.done', { title: this.titleOf(live) })
         : this.titleOf(live),
       changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
