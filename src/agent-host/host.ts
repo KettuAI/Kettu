@@ -357,6 +357,7 @@ import {
   ExtensionTools,
 } from './marketplace/extension-tools'
 import { BotManager } from './bots/manager'
+import { resultsSinceMessage } from './bots/routine-results'
 import type { BotRecordStore } from './bots/records/calls'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
@@ -4151,6 +4152,7 @@ export class AgentHost {
         recordRun: (params) => this.bots.recordRoutineRun(params),
         notifyRunEnded: (botId, routine, run) =>
           this.bots.notifyRoutineRunEnded(botId, routine, run),
+        deliverResult: (routine, run, text) => this.bots.routineResults.send(routine, run, text),
       },
       log,
       platform,
@@ -4280,6 +4282,8 @@ export class AgentHost {
           this.sessions.addBotChannelReplyEntry(sessionId, draft),
         updateChannelReplyEntry: (sessionId, entryId, changes) =>
           this.sessions.updateBotChannelReplyEntry(sessionId, entryId, changes),
+        routineResults: async (sessionId) =>
+          resultsSinceMessage((await this.sessions.snapshot(sessionId)).entries),
         botChatIdOf: (sessionId) => this.sessions.botChatIdOf(sessionId),
         folderOf: (sessionId) => this.sessions.folderOf(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
@@ -11939,6 +11943,11 @@ export class AgentHost {
       'routines.create': (draft) => routines.create(draft),
       'routines.update': ({ routineId, changes }) => routines.update(routineId, changes),
       'routines.delete': ({ routineId }) => routines.delete(routineId),
+      'routines.deliveryTargets': async ({ botId }) => ({
+        targets: await this.bots.routineResults.choices(botId),
+      }),
+      'routines.setDelivery': async ({ routineId, to }) =>
+        routines.setDelivery(routineId, to && (await this.bots.routineResults.pick(to))),
       'routines.runNow': ({ routineId }) => routines.runNow(routineId),
       'routines.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerRoutine(sessionId, entryId, decision, fromDevice(device)),

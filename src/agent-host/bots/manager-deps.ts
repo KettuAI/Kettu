@@ -28,6 +28,7 @@ import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import type { RoutineReportPolicy } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
+import type { ChannelRoutineResult } from '@shared/from-channel'
 import type {
   BotDeliveryEntry,
   BotHandoffDispatchRef,
@@ -213,6 +214,8 @@ export interface BotSessionBridge {
     sessionId: string,
     draft: Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>,
   ): Promise<string | null>
+  /** What Routines sent to the session's chat since the last message that came from it. */
+  routineResults?(sessionId: string): Promise<ChannelRoutineResult[]>
   /** The Bot chat a session was opened for, known before the chat names the session. */
   botChatIdOf?(sessionId: string): string | null
   /** The folder a session works in; null once it is gone. */

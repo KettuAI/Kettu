@@ -28,6 +28,7 @@ import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { resolveRoutineBot } from '@shared/routine-bot'
+import { hostSendsRoutineResults, type RoutineDelivery } from '@shared/routine-delivery'
 import {
   activeRoutineEditingError,
   displayedRoutineFields,
@@ -57,10 +58,12 @@ import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
+import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import {
   readHostDefaultAgent,
@@ -117,6 +120,7 @@ import {
   windowHost,
 } from '@renderer/stores/window-host'
 import { duplicateRoutine, openActiveRun } from './actions'
+import { DeliveryField } from './delivery-field'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { routineExample, type RoutineExampleId } from './examples'
 import { parseKeptRuns, useKeptRuns, useKeptRunsOptions, type KeptRunsOptions } from './kept-runs'
@@ -567,6 +571,14 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
                 ...(botId === null && routine.inheritBotAgent ? { inheritBotAgent: false } : {}),
               })
             }
+            deliverTo={routine.deliverTo ?? null}
+            onDeliverTo={(to) => {
+              setNonDraftError(null)
+              useRoutinesStore
+                .getState()
+                .setDelivery(routine.id, to)
+                .catch((failure: unknown) => setNonDraftError(errorMessage(failure)))
+            }}
             schedule={routine.trigger.schedule}
             savedSchedule={routine.trigger.schedule}
             done={routine.state === 'done'}
@@ -732,6 +744,7 @@ function NewRoutineForm({
   )
   const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
@@ -763,6 +776,7 @@ function NewRoutineForm({
       permissionMode,
       allowSubsessions,
       botId,
+      deliverTo,
       schedule,
     })
   }, [
@@ -785,6 +799,7 @@ function NewRoutineForm({
     permissionMode,
     allowSubsessions,
     botId,
+    deliverTo,
     schedule,
   ])
 
@@ -879,6 +894,13 @@ function NewRoutineForm({
         },
         targetHostId,
       )
+      if (botId && deliverTo) {
+        // The Routine is made by now: its page opens either way, without the chat it could not take.
+        await useRoutinesStore
+          .getState()
+          .setDelivery(routine.id, deliverTo)
+          .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
+      }
       discardingRef.current = true
       clearNewRoutineDraft(draftKey)
       openRoutine(routine.id, { replace: true })
@@ -1000,6 +1022,7 @@ function NewRoutineForm({
                 setValues(next.values)
                 setReadRoots(next.readRoots)
                 setBotId(next.botId)
+                setDeliverTo(null)
               }
             }}
             onProjectError={setError}
@@ -1058,6 +1081,12 @@ function NewRoutineForm({
               if (nextBotId !== null && resolveBotHome(nextBotId) !== hostId) return
               markDirty()
               setBotId(nextBotId)
+              setDeliverTo(null)
+            }}
+            deliverTo={deliverTo}
+            onDeliverTo={(to) => {
+              markDirty()
+              setDeliverTo(to)
             }}
             schedule={schedule}
             savedSchedule={null}
@@ -1178,6 +1207,8 @@ function RoutineFields({
   onAllowSubsessions,
   botId,
   onBotId,
+  deliverTo,
+  onDeliverTo,
   schedule,
   savedSchedule,
   scheduleValidatedAt,
@@ -1228,6 +1259,8 @@ function RoutineFields({
   onAllowSubsessions: (allow: boolean) => void
   botId: string | null
   onBotId: (botId: string | null) => void
+  deliverTo: RoutineDelivery | null
+  onDeliverTo: (to: RoutineDelivery | null) => void
   schedule: Schedule
   savedSchedule: Schedule | null
   scheduleValidatedAt?: number
@@ -1245,6 +1278,7 @@ function RoutineFields({
     useHostPlatformsStore((s) => hostPlatformById(s, hostId)) ??
     (hostId === null ? platform : 'linux')
   const hostOffline = useHostAway(hostId) !== null
+  const delivers = hostSendsRoutineResults(useProjectHostVersion(hostId))
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
   const botsLoaded = useBotsStore((s) => (hostId ?? '') in s.loadedHosts)
@@ -1354,6 +1388,9 @@ function RoutineFields({
               onChange={(value) => onBotId(value ? value : null)}
             />
           </Row>
+        )}
+        {botId !== null && delivers && (
+          <DeliveryField hostId={hostId} botId={botId} value={deliverTo} onChange={onDeliverTo} />
         )}
       </div>
       <Head title={t('routine.schedule')} note={t('routine.scheduleHint')} />

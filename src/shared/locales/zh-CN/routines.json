@@ -413,6 +413,21 @@
     "catchUp": "补运行",
     "schedule": "按计划"
   },
+  "delivery": {
+    "title": "完成后发到",
+    "note": "每次运行的完整结果由 Bot 发到这个会话，可以直接在那里回复、继续聊。只有你能设置。",
+    "emptyNote": "先在这个 Bot 的频道里配对私聊，或让它加入群。",
+    "goneNote": "Bot 已经不能往这个会话发消息，结果不会发出。请重新选择。",
+    "none": "不指定",
+    "private": "私聊",
+    "privateWith": "和 {{name}} 的私聊",
+    "group": "群",
+    "unavailable": "{{chat}}（已失效）",
+    "sent": "已发到 {{chat}}。",
+    "partial": "只有一部分发到了 {{chat}}。",
+    "failed": "没能发到 {{chat}}。",
+    "gone": "没有发出：Bot 已经不能往 {{chat}} 发消息。"
+  },
   "run": {
     "starting": "启动中",
     "running": "运行中",

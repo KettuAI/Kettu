@@ -411,7 +411,7 @@ import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import {
   chatTurnOrigin,
-  quotedDataBlock,
+  channelDataBlocks,
   senderBlock,
   type ChatTurnOrigin,
 } from './bots/channel-chats'
@@ -28053,7 +28053,7 @@ export class SessionManager {
         ? []
         : [{ type: 'text' as const, text: senderBlock(channel) }]),
       ...wire,
-      ...(channel.quoted ? [{ type: 'text' as const, text: quotedDataBlock(channel.quoted) }] : []),
+      ...channelDataBlocks(channel).map((text) => ({ type: 'text' as const, text })),
     ]
   }
 

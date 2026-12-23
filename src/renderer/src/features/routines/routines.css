@@ -1357,6 +1357,13 @@ button.k-run:focus-visible {
 .k-run[data-tone='quiet'] .k-run__line {
   color: var(--faint);
 }
+/* What became of a result is its own line, red only when it did not all arrive. */
+.k-run .k-run__line[data-delivery] {
+  color: var(--tone-red);
+}
+.k-run .k-run__line[data-delivery='sent'] {
+  color: var(--faint);
+}
 .k-runs__foot {
   display: flex;
   align-items: center;

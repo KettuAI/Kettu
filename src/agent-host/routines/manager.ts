@@ -16,6 +16,7 @@ import {
   receiveNewKeptRuns,
   withKeptRuns,
 } from '@shared/kept-runs'
+import type { RoutineDelivery, RunDelivery } from '@shared/routine-delivery'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from '@shared/schedule'
@@ -73,6 +74,7 @@ import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
+import { deliverRun } from './deliver'
 import { OldRuns } from './old-runs'
 import { cutOutput, fullResult, resultLine } from './results'
 import { askingModeForScope } from './scope'
@@ -176,6 +178,12 @@ export interface RoutineBotBridge {
   }): Promise<void>
   /** Updates Bot ledger on completion and alerts owner's paired IM on failure or timeout. */
   notifyRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void>
+  /** Sends all of a run's result to the chat the owner picked; resolves with what became of it. */
+  deliverResult?(
+    routine: Routine & { deliverTo: RoutineDelivery },
+    run: RoutineRun,
+    text: string,
+  ): Promise<RunDelivery>
 }
 
 export interface RoutinesDeps {
@@ -642,6 +650,8 @@ export class RoutinesManager {
       updatedAt: now,
       checkedThrough: now,
     }
+    // Only the owner's own pick sets it, whatever a draft holds.
+    delete made.deliverTo
     const routine = withHold(made, by)
     this.routines.set(routine.id, routine)
     this.save()
@@ -649,6 +659,24 @@ export class RoutinesManager {
     this.lastViews.set(routine.id, JSON.stringify(view))
     this.deps.events.changed(view)
     this.scheduler.refresh()
+    return view
+  }
+
+  /** The owner's pick of the chat the results go to, null for none. No other call sets it. */
+  async setDelivery(routineId: string, to: RoutineDelivery | null): Promise<RoutineView> {
+    if (!this.loaded) await this.load()
+    const routine = this.presentOf(routineId)
+    if (to && to.botId !== routine.botId) {
+      throw new HostError('invalid_params', t('routines.chatGone'))
+    }
+    const next: Routine = { ...routine, updatedAt: revisedAt(routine, this.now()) }
+    if (to) next.deliverTo = to
+    else delete next.deliverTo
+    this.routines.set(routineId, next)
+    this.save()
+    const view = await this.viewOf(next)
+    this.lastViews.set(routineId, JSON.stringify(view))
+    this.deps.events.changed(view)
     return view
   }
 
@@ -698,6 +726,8 @@ export class RoutinesManager {
       } else {
         next.botId = changes.botId
       }
+      // Another Bot has other chats. An agent's change leaves the owner's pick, which then sends none.
+      if (by === undefined && next.botId !== routine.botId) delete next.deliverTo
     }
     if (changes.inheritBotAgent !== undefined) {
       if (changes.inheritBotAgent === true && next.botId) next.inheritBotAgent = true
@@ -1791,6 +1821,15 @@ export class RoutinesManager {
       void this.deps.bots
         .notifyRunEnded(finishedRoutine.botId, finishedRoutine, run)
         .catch(() => {})
+    }
+    if (finishedRoutine) {
+      const { bots, log } = this.deps
+      void deliverRun(
+        { bots, log, now: this.now, note: (params) => this.call('deliver', params) },
+        finishedRoutine,
+        run,
+        fullResult(run, result.output ?? null),
+      ).then((noted) => noted && this.emit(noted))
     }
     if (finishedRoutine && this.shouldFinishOnce(finishedRoutine, live)) {
       this.finishOnce(run.routineId)
