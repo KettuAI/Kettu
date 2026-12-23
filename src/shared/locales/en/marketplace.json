@@ -864,6 +864,10 @@
         "search": {
           "source_one": "{{count}} source for Search",
           "source_other": "{{count}} sources for Search"
+        },
+        "notice": {
+          "kind_one": "{{count}} kind of notification",
+          "kind_other": "{{count}} kinds of notifications"
         }
       },
       "slotNote": {
@@ -920,6 +924,9 @@
         },
         "search": {
           "source": "Gets what you type in Search"
+        },
+        "notice": {
+          "kind": "You can turn each off"
         }
       },
       "syncBackend": "Cloud sync backend: {{title}}",
@@ -1188,6 +1195,9 @@
         },
         "search": {
           "source": "Search"
+        },
+        "notice": {
+          "kind": "Notifications"
         }
       },
       "openPage": "Open",
@@ -1219,7 +1229,8 @@
       "memoryProviderNote": "{{title}} · {{layers}}",
       "openMemory": "Settings › Memory",
       "switch": "Show {{title}}",
-      "macOnly": "Mac app only"
+      "macOnly": "Mac app only",
+      "itsComputer": "Set on its computer"
     },
     "field": {
       "notSet": "Not set",

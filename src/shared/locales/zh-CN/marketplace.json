@@ -825,6 +825,9 @@
         },
         "search": {
           "source_other": "{{count}} 个搜索来源"
+        },
+        "notice": {
+          "kind_other": "{{count}} 类通知"
         }
       },
       "slotNote": {
@@ -881,6 +884,9 @@
         },
         "search": {
           "source": "会拿到你在搜索中输入的内容"
+        },
+        "notice": {
+          "kind": "每一类都可以单独关掉"
         }
       },
       "syncBackend": "云同步存储后端：{{title}}",
@@ -1138,6 +1144,9 @@
         },
         "search": {
           "source": "搜索"
+        },
+        "notice": {
+          "kind": "通知"
         }
       },
       "openPage": "打开",
@@ -1167,7 +1176,8 @@
       "memoryProviderNote": "{{title}} · {{layers}}",
       "openMemory": "打开记忆设置",
       "switch": "显示“{{title}}”",
-      "macOnly": "仅 Mac 版"
+      "macOnly": "仅 Mac 版",
+      "itsComputer": "在它所在的电脑上设置"
     },
     "field": {
       "notSet": "未设置",

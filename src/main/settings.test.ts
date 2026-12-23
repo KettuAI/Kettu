@@ -1861,6 +1861,20 @@ describe('the pages the sidebar lists', () => {
     }
   })
 
+  it('keeps how the kinds of plugins’ notifications show, and drops what it does not know', async () => {
+    await save({ version: 1, notifications: { plugins: false } })
+    expect((await SettingsStore.load(dir)).get().notifications.pluginKinds).toEqual({})
+    const pluginKinds = { 'p0123456789ab/failed': { sound: 'chime', when: 'background' } }
+    const stored = { ...pluginKinds, 'p0123456789ab/a': { sound: 'gong' }, failed: {} }
+    await save({ version: 1, notifications: { pluginKinds: stored } })
+    expect((await SettingsStore.load(dir)).get().notifications.pluginKinds).toEqual(pluginKinds)
+    const change = { notifications: { pluginKinds } }
+    expect(validateSettingsPatch(change)).toEqual(change)
+    for (const bad of [[], null, stored]) {
+      expect(() => validateSettingsPatch({ notifications: { pluginKinds: bad } })).toThrow()
+    }
+  })
+
   it('keeps a plugin’s button and tile where the user put them, also while it is gone', async () => {
     const own = 'p0123456789ab/open'
     const toolbarLeft = ['pin', own]

@@ -2,15 +2,16 @@
 
 A slot is a place in Kettu's interface that holds a list of like things: the pages of the sidebar, the buttons on a message, the cards of Overview. A plugin adds an entry to a slot in its manifest, and Kettu draws it beside its own, in the same look, in the desktop app and in the web client.
 
-An entry holds one of five things:
+An entry holds one of six things:
 
 - **a view** of the plugin, which Kettu draws from the data its script gives ([views](./views.md)), or a [page of its own](./custom-views.md);
 - **an action**, which the plugin's script answers when the user clicks it ([`slot.run`](#slotrun-answering-a-click));
 - **an item**: a line its script sets, with a figure or how far something is ([items](#items-uisetitem-and-slotitem));
 - **a source** of results in Search ([`slot.search`](#slotsearch-results-in-search));
-- **a format** to export in ([`slot.export`](#slotexport-a-format-to-export-in)).
+- **a format** to export in ([`slot.export`](#slotexport-a-format-to-export-in));
+- **a kind of notification** its script sends ([`notice.kind`](#noticekind-kinds-of-notifications)).
 
-Slots need no permission. Before installing, the user sees how many entries a plugin adds to each slot and what it is told there. Everything a plugin adds is listed on its page under **Where it shows up**, with a switch for each entry.
+Slots need no permission, with two exceptions: `notice.kind` needs `system.notify`, and a session's menu `sessions.summary`. Before installing, the user sees how many entries a plugin adds to each slot and what it is told there. Everything a plugin adds is listed on its page under **Where it shows up**, with a switch for each entry.
 
 ## The slots
 
@@ -34,6 +35,7 @@ Slots need no permission. Before installing, the user sees how many entries a pl
 | `code.fence`       | A code block of a reply, in the languages it names                      | View   | `code`: the block                                                 |
 | `export.format`    | The export menus of conversations and artifacts                         | Format | What the user exports                                             |
 | `search.source`    | A group of its own in Search                                            | Source | What the user typed                                               |
+| `notice.kind`      | Settings › Notifications, beside Kettu's own                            | Kind   | —                                                                 |
 
 Desktop-only slots show nothing in the web client and on other systems. "The session" is told only with the permission `sessions.summary`.
 
@@ -62,7 +64,7 @@ Entries go into one list, `extensions["sh.kettu"].slots`, whatever their slot. T
 | `icon`        | `string`                           | No                    | One of Kettu's icons, or an SVG file of the package; see [Icons](#icons)                                                    |
 | `view`        | `string`                           | Where it holds a view | The `id` of a view under `views` that is not marked `page`. For an item and `topbar.action`: the view a click opens         |
 | `when`        | `object`                           | For some slots        | When the entry shows; see [Conditions](#conditions)                                                                         |
-| `of`          | `string`                           | No                    | The `id` of the entry this is another way to; not for `sidebar.page`                                                        |
+| `of`          | `string`                           | No                    | The `id` of the entry this is another way to; not for `sidebar.page` and `notice.kind`                                      |
 
 A page's view needs neither `pane` nor `page`. With `pane: true` it can also be opened in the side panel of a session.
 
@@ -398,13 +400,52 @@ kettu.on('slot.export', ({ title, text }) => ({
 }))
 ```
 
+## `notice.kind`: kinds of notifications
+
+A plugin that notifies of several things declares each as a kind, and names it when it calls [`system.notify`](./system.md#systemnotifynotice). The user then keeps the ones they want instead of turning off all of them. The package needs the permission `system.notify`. An entry has a `title`, a `description` that says when it comes, and no `view`, `when` or `of`.
+
+```json
+"permissions": ["system.notify"],
+"slots": [
+  {
+    "slot": "notice.kind",
+    "id": "build-failed",
+    "title": { "en": "Build failed", "zh-CN": "构建失败" },
+    "description": { "en": "A build of your branch did not pass.", "zh-CN": "你的分支有一次构建没有通过。" }
+  },
+  { "slot": "notice.kind", "id": "build-passed", "title": { "en": "Build passed", "zh-CN": "构建通过" } }
+]
+```
+
+```js
+async function failed(branch) {
+  const { shown } = await kettu.call('system.notify', {
+    kind: 'build-failed',
+    id: `build-${branch}`.slice(0, 64),
+    title: `The build of ${branch} failed`.slice(0, 120),
+  })
+  // Not shown is the user's choice: nothing to try again.
+  if (!shown) console.log(`Kept to itself that ${branch} failed`)
+}
+```
+
+**Settings › Notifications** in the desktop app lists the kinds of every plugin that is on, under the plugin's name. For each the user has:
+
+- a switch, the same one as on the plugin's page. A kind is on when the plugin is installed;
+- when it shows: always, or only while no Kettu window is in front;
+- its sound, once Kettu plays sounds: the one of a finished turn, another of Kettu's, or none.
+
+The switch **Plugins** above them turns off everything plugins notify of, with a kind or without. The choices are the user's alone: a script cannot read or change them, and learns only from `shown` that a notification did not show. They are kept when the plugin is off, removed or updated, also when an update drops a kind and a later one brings it back under the same `id`.
+
+These are the plugin's own notifications on the user's computer. To pass Kettu's notices on to another service, declare a [channel](../plugins.md) under `channels`; the user picks what it is sent on the plugin's page.
+
 ## Limits
 
 - As many entries as the plugin needs. A feature should still take one slot: more are offered with `of`.
 - `text` of a click is at most 150,000 characters. An answer is at most 1 MB of JSON; a `notice` and an `error` are short lines.
 - An action runs once at a time from one place: a second click while it runs does nothing.
 - What `ui.setItem` sets reaches the windows at most four times a second, the last one always.
-- Kettu's phone apps do not show slots yet.
+- Kettu's phone apps do not show slots yet, and get no notifications of plugins.
 
 ## Mistakes to avoid
 
@@ -412,6 +453,7 @@ kettu.on('slot.export', ({ title, text }) => ({
 - **Counting on `session` or `text`.** `session` is missing without `sessions.summary` and outside a session, and a click on another slot has no `text`. Look at `id` first.
 - **An item that says nothing new.** A line that is always there and never changes is noise: answer `null` until there is something to say.
 - **The same feature in five places.** Pick the one where the user needs it, and name it with `of` in the others.
+- **A new `id` for an old kind of notification.** The user's choice is kept by `id`, so a renamed kind is on again for someone who had turned it off.
 - **One `id` for two entries.** They are one list: `clip` cannot be both a message's and a page's.
 - **Writing the plugin's name into every title.** Kettu adds it wherever it is needed.
 - **Sending what was clicked to a server without saying so.** The plugin needs `network:<domain>` for it, and the title should say it: "Send to the team wiki", not "Clip".

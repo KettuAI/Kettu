@@ -1683,6 +1683,17 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop && ctx.platform !== 'linux',
     ...flag('notifications', 'badge', (file) => file.notifications.badge),
   },
+  'notifications.plugin-kinds': {
+    section: 'notifications',
+    row: 'plugin-kinds',
+    group: 'notifications.groups.when',
+    name: 'notifications.pluginKinds.name',
+    description: 'notifications.pluginKinds.description',
+    keywords: 'notifications.pluginKinds.keywords',
+    part: 'desktop',
+    kind: 'list',
+    on: (ctx) => ctx.desktop && ctx.plugins.length > 0,
+  },
   // Which notices a plugin's channel gets is set on the plugin's page, so the list only points there.
   'notifications.plugin-channels': {
     section: 'notifications',

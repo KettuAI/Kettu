@@ -51,7 +51,7 @@ import { PLUGIN_SLOT_IDS } from '@shared/plugin-slots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
-import { pluginIcon } from '@renderer/features/slots/plugin-icon'
+import { slotIcon } from '@renderer/features/slots/plugin-icon'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { SetButton } from '@renderer/features/settings/controls'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
@@ -411,7 +411,7 @@ function AddsLines({ contents }: { contents: PluginContents }) {
     lines.push(
       <Line
         key={`slot:${slot}`}
-        icon={pluginIcon(entries[0]!.icon)}
+        icon={slotIcon(entries[0]!)}
         title={t(`plugin.holds.slot.${slot}`, { count: entries.length })}
         note={[
           names(entries.map((entry) => ({ name: languageText(entry.title, locale) }))),

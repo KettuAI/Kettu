@@ -2138,6 +2138,7 @@
     "slotNeeds": "its entry {{entry}} in {{slot}} has to say what it is for, in {{names}}.",
     "slotTool": "its entry {{entry}} names the tool {{tool}}, which isn’t one of the plugin’s.",
     "slotPermission": "its entry {{entry}} is on sessions, so the package needs the permission {{permission}}.",
+    "slotNotice": "its entry {{entry}} is a kind of notification, so the package needs the permission {{permission}}.",
     "slotOf": "its entry {{entry}} says it’s another way to {{other}}, which isn’t one of its entries.",
     "linkHost": "its link pattern {{pattern}} is on {{host}}, which the plugin has no network permission for.",
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",

@@ -39,6 +39,10 @@ const WATCH = {
     ],
     background: { start: true, every: '1h' },
     requires: ['local:words'],
+    slots: [
+      { slot: 'notice.kind', id: 'loud', title: 'Loud words' },
+      { slot: 'search.source', id: 'words', title: 'Words' },
+    ],
     settings: [
       { type: 'section', title: 'Limits' },
       { key: 'limit', type: 'number', title: 'Limit', min: 1, max: 9 },
@@ -68,7 +72,9 @@ const WATCH = {
       await kettu.call('background.schedule', 'later', { every: '5m' })
       const { schedules } = await kettu.call('background.list')
       await kettu.call('system.notify', { id: 'n', title: loud, onClick: 'https://example.com/clicked' })
-      return { notice: JSON.stringify({ loud, hidden, names: schedules.map((s) => s.name), settings: await settings(), text: (await kettu.call('files.read', { setting: 'folder', path: 'notes.txt' })).text }) }
+      const { shown } = await kettu.call('system.notify', { id: 'k', kind: 'loud', title: loud })
+      const kind = await kettu.call('system.notify', { kind: 'words', title: loud }).catch((error) => error.message.slice(0, 40))
+      return { notice: JSON.stringify({ loud, shown, kind, hidden, names: schedules.map((s) => s.name), settings: await settings(), text: (await kettu.call('files.read', { setting: 'folder', path: 'notes.txt' })).text }) }
     })
   `,
 }
@@ -90,7 +96,7 @@ async function started() {
   const asked: PluginSystemCall[] = []
   const answer = (call: PluginSystemCall): PluginSystemAnswer => ({
     ok: true,
-    value: call.kind === 'notify' ? true : null,
+    value: call.kind === 'notify' ? call.noticeKind === undefined : null,
   })
   // Main's part: each call the host sends is answered as main would.
   let read = 0
@@ -173,6 +179,9 @@ describe('a plugin that runs in the background', () => {
     })) as { notice: string }
     expect(JSON.parse(notice)).toEqual({
       loud: 'HEY for local:watch',
+      // Main said that the user has this kind off, and an entry of another slot is no kind.
+      shown: false,
+      kind: 'words is not a kind of notification in t',
       hidden: expect.stringContaining('offers no function'),
       names: ['later', 'default'],
       settings: [4, ['tue'], host.project],

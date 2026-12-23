@@ -5,7 +5,7 @@
 import { createElement } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import { PuzzleIcon } from '@hugeicons/core-free-icons'
-import type { PluginIcon } from '@shared/plugin-slots'
+import type { PluginIcon, PluginSlotDecl } from '@shared/plugin-slots'
 import { isPluginViewIcon } from '@shared/plugin-views'
 import { readSvgIcon, type SvgIcon } from '@shared/svg-icon'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
@@ -47,4 +47,12 @@ export function pluginIcon(icon: PluginIcon | undefined): IconSvgElement {
   const drawn = checked ? drawing(checked) : PuzzleIcon
   drawings.set(icon, drawn)
   return drawn
+}
+
+/** An entry's icon where entries of every slot are listed: its own, its view's, or its slot's. */
+export function slotIcon(
+  { slot, icon }: Pick<PluginSlotDecl, 'slot' | 'icon'>,
+  view?: PluginIcon,
+): IconSvgElement {
+  return pluginIcon(icon ?? view ?? (slot === 'notice.kind' ? 'bell' : undefined))
 }
