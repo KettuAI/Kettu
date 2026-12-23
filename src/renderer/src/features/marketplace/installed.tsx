@@ -91,13 +91,19 @@ import {
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
-import { useInstalledPlugins, usePluginItemOff, usePluginPublisher } from './plugin-hooks'
+import {
+  useInstalledPlugins,
+  usePluginItemOff,
+  usePluginPublisher,
+  useWaitingSecrets,
+} from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
-import { openPluginPage } from './plugin-landing'
+import { openPluginPage, openPluginSetting } from './plugin-landing'
 import {
   heldWords,
   holdsProgramOnly,
   missingWords,
+  waitingSecrets,
   pluginDescription,
   pluginTitle,
   programDown,
@@ -490,7 +496,33 @@ function HostInstalledView({
         const needsSignIn =
           check?.state === 'needs-sign-in' ||
           (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected')
-        if (check?.state === 'error') {
+        const waiting = waitingSecrets(server, installedPlugins)
+        if (waiting) {
+          // A plugin that needs setting up is on the list itself, with the same way there.
+          if (pluginState(waiting.plugin) !== 'needsSetup') {
+            const what = missingWords(waiting.settings)
+            candidates.push({
+              itemKey: `mcp:${server.id}`,
+              kind: 'mcp',
+              entityId: server.id,
+              priority: 1,
+              meta: {
+                tile: <ItemTile subject={serverSubject({ ...listing, spec: server.spec })} />,
+                title: server.title,
+                marker: t('marketplace:redesign.installed.waitingFor', { what }),
+                note: t('marketplace:redesign.installed.waitingNote', {
+                  name: server.title,
+                  what,
+                  plugin: pluginTitle(waiting.plugin.contents, locale),
+                }),
+                action: <WaitingStep waiting={waiting} />,
+                onOpen: openServer,
+                shortKind: 'setup',
+                searchFields: [server.title, server.name, listing.description],
+              },
+            })
+          }
+        } else if (check?.state === 'error') {
           candidates.push({
             itemKey: `mcp:${server.id}`,
             kind: 'mcp',
@@ -1723,6 +1755,20 @@ function InstalledNativePluginRow({
   )
 }
 
+/** The way to the setting a server waits for. */
+function WaitingStep({ waiting }: { waiting: NonNullable<ReturnType<typeof waitingSecrets>> }) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <Button
+      size="sm"
+      variant="primary"
+      onClick={() => openPluginSetting(waiting.plugin.id, waiting.settings[0]!.key)}
+    >
+      {t('v5.installed.steps.openSettings')}
+    </Button>
+  )
+}
+
 function InstalledMcpRow({
   server,
   listing,
@@ -1739,6 +1785,7 @@ function InstalledMcpRow({
   const check = useMcpState(server)
   const conn = scope.useMarketplaceStore((s) => s.connections?.[server.id])
   const pluginOff = usePluginItemOff(server.id)
+  const waiting = useWaitingSecrets(server)
   const listingId = server.source === 'kettu' ? listingIdOf(server.id) : null
   const standing = scope.useMarketplaceStore((s) =>
     listingId ? s.communityInstalled?.standings[listingId] : undefined,
@@ -1768,6 +1815,10 @@ function InstalledMcpRow({
 
   const status = attention ? (
     <RowStatus tone="warn">{attention.meta.marker}</RowStatus>
+  ) : waiting ? (
+    <RowStatus tone="warn">
+      {t('redesign.installed.waitingFor', { what: missingWords(waiting.settings) })}
+    </RowStatus>
   ) : !server.on ? (
     <RowStatus tone="off">{t('installedView.off')}</RowStatus>
   ) : nextVer ? (
@@ -1784,6 +1835,8 @@ function InstalledMcpRow({
 
   const step = attention ? (
     attention.meta.action
+  ) : waiting ? (
+    <WaitingStep waiting={waiting} />
   ) : nextVer ? (
     <Button
       size="sm"

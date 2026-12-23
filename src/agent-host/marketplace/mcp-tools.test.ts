@@ -143,6 +143,7 @@ function harness(
     ],
     mask: () => (value) => value.split(KEY).join('<redacted>'),
     keysSet: () => [],
+    waitsFor: () => [],
     agents: () => AGENTS,
     project: async (path) => (path === '/p' || path === '/q' ? path : null),
     sessionFolder: () => '/p',

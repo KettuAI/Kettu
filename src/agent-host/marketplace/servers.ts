@@ -24,6 +24,8 @@ import { serverPath, type ServerCommand } from '../mcp-router/router'
 import type { Access } from './connections'
 import { getEnv, type Env } from '../find-command'
 import { literalPercents } from '../windows-batch'
+import { fillPluginSecrets, pluginSecretRef, serverSecretKeys } from '@shared/plugin-secret-refs'
+import { missingSecrets, waitingText } from './plugin-keys'
 import { isBridgeSpec } from './mcp-terminal-files'
 
 /** The values of each server's inputs, by server id and input name. */
@@ -95,20 +97,52 @@ export function resolveMcpReference(
   return { value: resolved, missing }
 }
 
-/** A spec's headers or environment with the inputs filled; null when a required one is empty. */
+/**
+ * A fixed value as a server gets it, with the user's variables and, for a plugin's server, the
+ * plugin's own secrets put in. Without `shell` the variables stay as they are written.
+ */
+export function resolveMcpValue(
+  server: MarketServer,
+  value: string,
+  keys: ReadonlyMap<string, string> | undefined,
+  shell?: { env: Env; platform: Platform },
+): { value: string; missing?: string; missingSecret?: string } {
+  if (server.source !== 'plugin') {
+    return shell ? resolveMcpReference(value, shell.env, shell.platform) : { value }
+  }
+  let missing: string | undefined
+  let missingSecret: string | undefined
+  const resolved = fillPluginSecrets(
+    value,
+    (key) => {
+      const found = keys?.get(pluginSecretRef(key))
+      if (found === undefined) missingSecret ??= key
+      return found ?? ''
+    },
+    (name, whole) => {
+      if (!shell) return whole
+      const found = getEnv(shell.env, name, shell.platform)
+      if (found === undefined) missing ??= name
+      return found ?? ''
+    },
+  )
+  return { value: resolved, missing, missingSecret }
+}
+
+/** A server's headers or environment with the inputs filled; null when a required one is empty. */
 function filled(
-  values: readonly McpValue[],
+  server: MarketServer,
   keys: ReadonlyMap<string, string> | undefined,
   shell?: { env: Env; platform: Platform },
 ): { values: { name: string; value: string }[]; secret: boolean } | null {
+  const values: readonly McpValue[] =
+    server.spec.type === 'http' ? server.spec.headers : server.spec.env
   const out: { name: string; value: string }[] = []
   let secret = false
   for (const item of values) {
     if (!('input' in item)) {
-      const resolved = shell
-        ? resolveMcpReference(item.value, shell.env, shell.platform)
-        : { value: item.value }
-      if (resolved.missing) return null
+      const resolved = resolveMcpValue(server, item.value, keys, shell)
+      if (resolved.missing || resolved.missingSecret) return null
       out.push({ name: item.name, value: resolved.value })
       if (resolved.value !== item.value) secret = true
       continue
@@ -180,7 +214,7 @@ export function serverMasker(
       if ('input' in item) continue
       values.push(item.value)
       // A reference reaches the process as what it names, which is masked as well.
-      if (shell) values.push(resolveMcpReference(item.value, shell.env, shell.platform).value)
+      if (shell) values.push(resolveMcpValue(server, item.value, keys.get(server.id), shell).value)
     }
   }
   // The longest first, so a value that holds another is masked whole.
@@ -189,14 +223,19 @@ export function serverMasker(
   return (text) => then(own(text))
 }
 
-/** A server's fixed headers and filled inputs, as its requests carry them. */
+/**
+ * A server's fixed headers and filled inputs, as its requests carry them. Throws while a secret of
+ * its plugin is not set, rather than ask the server without it.
+ */
 export function serverHeaders(
   server: MarketServer,
   keys: MarketKeys,
   shell?: { env: Env; platform: Platform },
 ): Record<string, string> {
   if (server.spec.type !== 'http') return {}
-  const values = filled(server.spec.headers, keys.get(server.id), shell)
+  const waits = missingSecrets(server, keys.get(server.id))
+  if (waits.length > 0) throw new Error(waitingText(server, waits))
+  const values = filled(server, keys.get(server.id), shell)
   return Object.fromEntries((values?.values ?? []).map((value) => [value.name, value.value]))
 }
 
@@ -214,7 +253,9 @@ export function serverCommand(
   const { spec } = server
   if (spec.type !== 'stdio') return `${server.name} is not a command`
   if (spec.runtime === 'node' && !node) return `${server.name} needs Kettu's Node.js`
-  const values = filled(spec.env, keys.get(server.id), { env, platform })
+  const waits = missingSecrets(server, keys.get(server.id))
+  if (waits.length > 0) return waitingText(server, waits)
+  const values = filled(server, keys.get(server.id), { env, platform })
   if (!values) return `${server.name} is missing a required value`
   const out: Record<string, string> = {}
   for (const [name, value] of Object.entries(env)) if (value !== undefined) out[name] = value
@@ -243,7 +284,7 @@ function direct(
 ): McpServer | null {
   const { spec } = server
   if (spec.type !== 'stdio') return null
-  const values = filled(spec.env, keys.get(server.id), env && { env, platform })
+  const values = filled(server, keys.get(server.id), env && { env, platform })
   if (!values) return null
   const runtime = spec.runtime === 'node' ? node : undefined
   const [command, args] = runtime
@@ -267,7 +308,7 @@ function direct(
 function runnable(server: MarketServer, keys: MarketKeys, node: NodeRuntime | undefined): boolean {
   const { spec } = server
   if (spec.type === 'stdio' && spec.runtime === 'node' && !node) return false
-  return filled(spec.type === 'http' ? spec.headers : spec.env, keys.get(server.id)) !== null
+  return filled(server, keys.get(server.id)) !== null
 }
 
 /** A server the agent's own configuration sets up, by where it connects or what it starts. */
@@ -293,7 +334,9 @@ export function endpointOf(spec: McpSpec): McpEndpoint {
  * The servers among `servers` that go to `agentId`, as its sessions get them. Each goes through
  * the router: by its path to an agent that speaks HTTP, by the bridge to one that speaks only
  * stdio. A command set to run by each agent goes to it directly, as does any command when there
- * is no bridge for a stdio-only agent, which `fellBack` hears of. A server whose required input
+ * is no bridge for a stdio-only agent, which `fellBack` hears of. One that names a secret of its
+ * plugin never does: several agents write what they are handed to a file, so it goes through the
+ * router or not at all. A server whose required input
  * has no value is left out, as is one that signs in while it is not connected; one whose name
  * another server already has, such as Kettu's own, gets a number after it. For an agent that
  * merges same-name servers, the agent's own copy of a server, or its server of the same name, is
@@ -425,9 +468,10 @@ export function libraryServers(
     const { spec } = server
     if (!runnable(server, keys, options.node)) continue
     if (spec.type === 'http' && spec.oauth && options.oauth?.access(server) === null) continue
-    const byAgent = spec.type === 'stdio' && runOf(server).mode === 'agent'
+    const keepsSecret = serverSecretKeys(server).length > 0
+    const byAgent = spec.type === 'stdio' && runOf(server).mode === 'agent' && !keepsSecret
     if (byAgent || !router) {
-      if (spec.type !== 'stdio' || !transports.mcpStdio) continue
+      if (spec.type !== 'stdio' || !transports.mcpStdio || keepsSecret) continue
       const entry = direct(
         server,
         nameOf(server),
@@ -467,7 +511,12 @@ export function libraryServers(
     }
     if (!transports.mcpStdio) continue
     if (!options.bridge) {
-      if (spec.type === 'stdio') {
+      if (keepsSecret) {
+        options.fellBack?.(
+          server,
+          'this build has no bridge, and a server with a secret is not handed to an agent to run',
+        )
+      } else if (spec.type === 'stdio') {
         const entry = direct(
           server,
           nameOf(server),

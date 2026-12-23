@@ -1037,6 +1037,11 @@ export class PluginsService {
     )
   }
 
+  /** Whether the plugin is on and declares a secret under this key, so its servers may get it. */
+  usesSecret(id: string, key: string): boolean {
+    return this.data?.plugins[id]?.enabled === true && this.declaresSecret(id, key)
+  }
+
   /** Sets a setting that is not a secret, to a value its declaration takes. */
   setSetting(id: string, key: string, value: unknown): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {

@@ -61,6 +61,7 @@ import {
   type PluginRemoteCall,
 } from '@shared/plugin-remote'
 import type { PluginSyncBackendCall } from '@shared/plugin-sync'
+import { serverSecretKeys } from '@shared/plugin-secret-refs'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
@@ -380,6 +381,7 @@ import {
   serverHeaders,
   type MarketKeys,
 } from './marketplace/servers'
+import { missingSecrets, withPluginSecrets } from './marketplace/plugin-keys'
 import {
   McpDiscoveryService,
   readConfiguredMcpNames,
@@ -831,6 +833,8 @@ export class AgentHost {
   private readonly browserAskAnsweredPending = new Set<string>()
   /** The values of the Marketplace servers' inputs from main, held only in memory. */
   private marketKeys: MarketKeys = new Map()
+  /** The servers' own inputs in the key store; `marketKeys` has the plugins' secrets as well. */
+  private marketInputs: MarketKeys = new Map()
   /**
    * Servers of a folder's own files the user let start, which Kettu runs as it does the library's,
    * by id, with the values their files give; kept in memory only, and read again at each attach.
@@ -1708,6 +1712,7 @@ export class AgentHost {
       mask: (serverId) => this.mcpMask(serverId),
       keysSet: (serverId) =>
         keyState(this.settings.marketplace.mcp, this.marketKeys)[serverId] ?? [],
+      waitsFor: (server) => missingSecrets(server, this.marketKeys.get(server.id)),
       agents: () => this.agents.statuses(),
       project: async (value) => {
         const found = this.projects.find(value)
@@ -2056,6 +2061,7 @@ export class AgentHost {
         ),
       headers: (server) =>
         serverHeaders(server, this.routedKeys(), { env: this.env.agentEnv(), platform }),
+      mask: (serverId) => this.mcpMask(serverId),
       signsIn,
       token: (serverId) => this.marketConnections.token(serverId),
       refused: (serverId, used) => this.marketConnections.refused(serverId, used),
@@ -5956,7 +5962,7 @@ export class AgentHost {
     if (JSON.stringify(previous.marketplace) !== JSON.stringify(next.marketplace)) {
       this.tasks.recheck()
     }
-    this.marketChanged(previous.marketplace.mcp, this.marketKeys)
+    this.marketKeysChanged(previous.marketplace.mcp)
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
       void this.marketBundles.sweep()
       for (const waiter of [...this.libraryWaiters])
@@ -7608,8 +7614,7 @@ export class AgentHost {
       this.diagnostics.log('warn', 'host:market-keys was not a map of values; ignored')
       return
     }
-    const previous = this.marketKeys
-    this.marketKeys = keys
+    this.marketInputs = keys
     const previousAgentEnv = this.agentEnvKeys
     if (typeof agentEnv === 'object' && agentEnv !== null && !Array.isArray(agentEnv)) {
       this.agentEnvKeys = Object.fromEntries(
@@ -7645,7 +7650,7 @@ export class AgentHost {
         })
       }
     }
-    this.marketChanged(this.settings.marketplace.mcp, previous)
+    this.marketKeysChanged()
     if (signIns) this.signInsPushed(signIns)
     this.hub.broadcast({ type: 'market.keysChanged' })
     const secrets = parseMarketKeys(pluginSecrets ?? {})
@@ -7662,6 +7667,7 @@ export class AgentHost {
       )
       if (changedIds.length > 0) {
         this.pluginSecrets = held
+        this.marketKeysChanged()
         const external = changedIds.filter((id) => !this.pendingPluginSecrets.has(id))
         if (firstLoad) {
           this.memory.invalidateOverviewCache()
@@ -7979,6 +7985,35 @@ export class AgentHost {
     })
   }
 
+  /**
+   * The servers, their inputs or the secrets their plugins may use changed: what the servers get
+   * follows. A server already checked is checked again when its plugin's secret changed.
+   */
+  private marketKeysChanged(servers = this.settings.marketplace.mcp): void {
+    const before = this.marketKeys
+    const now = this.settings.marketplace.mcp
+    const next = withPluginSecrets(this.marketInputs, now, (pluginId, key) =>
+      this.plugins.usesSecret(pluginId, key) ? (this.pluginSecrets[pluginId]?.[key] ?? null) : null,
+    )
+    const values = (held: MarketKeys) => JSON.stringify([...held].map(([id, of]) => [id, ...of]))
+    if (servers === now && values(before) === values(next)) return
+    this.marketKeys = next
+    this.marketChanged(servers, before)
+    for (const server of now) {
+      if (!server.on || serverSecretKeys(server).length === 0) continue
+      const held = (keys: MarketKeys) => JSON.stringify([...(keys.get(server.id) ?? [])])
+      if (held(before) === held(next) || !this.mcpCheckStates.has(server.id)) continue
+      const again = () => {
+        const current = this.settings.marketplace.mcp.find((item) => item.id === server.id)
+        if (current?.on)
+          void this.checkMcpServer(current, this.marketKeys.get(server.id) ?? new Map())
+      }
+      const going = this.mcpChecking.get(server.id)
+      if (going) void going.then(again)
+      else again()
+    }
+  }
+
   private marketChanged(servers: HostSettings['marketplace']['mcp'], keys: MarketKeys): void {
     // Routed servers compare by where they go, without a session's token.
     const oauth = { access: (server: MarketServer) => this.marketConnections.access(server) }
@@ -8230,6 +8265,7 @@ export class AgentHost {
 
     const seq = ++this.pluginSyncSeq
     this.memory.invalidateOverviewCache()
+    this.marketKeysChanged()
     this.externalQuotas?.reconcileSources()
     void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
