@@ -427,12 +427,14 @@ import {
   outsideWorkError,
   remoteError,
   setWorkError,
+  webhookRemoved,
   workErrorCause,
 } from './outside-reasons'
 import { RoutineResults } from './routine-results'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { WorkStall } from './work-stall'
+import { BotGroups } from './bot-groups'
 import { BotMoves } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
 import type { BotRequestStart } from './records/calls'
@@ -715,6 +717,7 @@ export class BotManager {
   private readonly routineRuns: BotRoutineRuns
   private readonly deliveryActions: DeliveryActions
   private readonly workStall: WorkStall
+  readonly groups: BotGroups
   private readonly moves: BotMoves
 
   constructor(private readonly deps: BotManagerDeps) {
@@ -875,6 +878,13 @@ export class BotManager {
       channels: this.channels,
       records: this.storage.records,
     })
+    this.groups = new BotGroups({
+      userDataPath: this.deps.userDataPath,
+      log: this.deps.log,
+      load: () => this.load(),
+      hasBot: (botId) => this.bots.has(botId),
+      changed: (state) => this.deps.emit({ type: 'bot.groupsChanged', state }),
+    })
     this.moves = new BotMoves({
       deps: this.deps,
       storage: this.storage,
@@ -892,6 +902,7 @@ export class BotManager {
       persistRequests: () => this.persistRequests(),
       persistBot: (botId) => this.persistBot(botId),
       syncChatArchived: (sessionId) => this.syncChatArchivedFromSession(sessionId),
+      groups: this.groups,
       removeBotRecord: (botId, mode) => this.removeBotRecord(botId, mode),
       callRemote: (call) => this.callRemote(call),
     })
@@ -5400,6 +5411,9 @@ export class BotManager {
       this.persistHandoffs(),
     ])
     this.deps.emit({ type: 'bot.removed', botId })
+    await this.groups.forget(botId).catch((error: unknown) => {
+      this.deps.log('warn', `Could not take Bot ${botId} out of its group: ${String(error)}`)
+    })
     if (releasedStartupSlot || this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
     }
@@ -13474,6 +13488,8 @@ export class BotManager {
     const at = call.receivedAt > 0 ? call.receivedAt : this.now()
     // The list keeps a cause it can say in the user's language, not the caller's English text.
     const record = (answer: WebhookAnswer, routed?: RoutedWebhookCall) => {
+      // Removed meanwhile, with its calls.
+      if (!this.findWebhook(hook.id)) return
       // Accepted for want of time, and then turned down after all.
       const late =
         answer.status === 'accepted' && routed !== undefined && routed.answer.status !== 'accepted'
@@ -13689,7 +13705,7 @@ export class BotManager {
   private webhookNow(botId: string, webhookId: string): { bot: Bot; hook: BotWebhook } {
     const bot = this.bots.get(botId)
     const hook = bot?.webhooks?.find((item) => item.id === webhookId)
-    if (!bot || !hook) throw invalidParams('No webhook entry has this address.')
+    if (!bot || !hook) throw webhookRemoved()
     if (!hook.enabled) {
       throw new HostError('restricted', `${hook.name} is off.`, { reason: 'off' })
     }

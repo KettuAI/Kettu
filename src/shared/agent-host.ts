@@ -305,6 +305,7 @@ import type {
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
+import type { BotGroup, BotGroupsState } from './bot-groups'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -387,6 +388,7 @@ import type {
   MarketPublished,
   MarketPublisher,
   MarketRuntimeTier,
+  MarketSharedListing,
   MarketVersionFiles,
   MineListing,
   PublishDraft,
@@ -408,6 +410,7 @@ import type {
   CommunityInstalled,
   CommunityItem,
   CommunityListing,
+  CommunityNeeds,
   CommunityWorkflow,
 } from './market-community'
 import type { WebLinkPreviewResult } from './plugin-refs'
@@ -2722,6 +2725,10 @@ export interface HostContract extends PluginContract {
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
+  /** The listing a `kettu://marketplace/...` link names; nothing is installed or counted. */
+  'market.sharedListing': { params: { address: string }; result: MarketSharedListing }
+  /** Whether the host's Kettu is too old to install a listing's current version. */
+  'market.communityNeeds': { params: { id: string }; result: CommunityNeeds }
   // What a person at Kettu picked for Discover's Featured, in order; empty when nobody did.
   'market.communityFeatured': { params: { refresh?: boolean }; result: CommunityItem[] }
   // A workflow listing's flow for its page, before it is added: only the current version's
@@ -3235,6 +3242,14 @@ export interface HostContract extends PluginContract {
   }
   /** Marks the named idle Bots dismissed until they work and go idle for 30 days again. */
   'bots.dismissIdle': { params: { botIds: string[] }; result: { dismissed: number } }
+  // The sidebar groups of the Bots that live on this host.
+  'bots.groups': { params: void; result: BotGroupsState }
+  'bots.createGroup': { params: { name: string; botIds?: string[] }; result: BotGroup }
+  'bots.renameGroup': { params: { id: string; name: string }; result: BotGroup }
+  // Dissolves a group; its Bots, their chats and settings stay as they are.
+  'bots.deleteGroup': { params: { id: string }; result: void }
+  'bots.reorderGroups': { params: { ids: string[] }; result: BotGroup[] }
+  'bots.setGroup': { params: { botId: string; groupId: string | null }; result: void }
   'bots.uploadAvatar': {
     params: {
       botId: string
@@ -5423,6 +5438,8 @@ export const HOST_METHODS = [
   'market.saveDraftEdits',
   'market.community',
   'market.communityListing',
+  'market.sharedListing',
+  'market.communityNeeds',
   'market.communityFeatured',
   'market.communityWorkflow',
   'market.communityInstalled',
@@ -5674,6 +5691,12 @@ export const HOST_METHODS = [
   'bots.deleteRequests',
   'bots.answerChange',
   'bots.dismissIdle',
+  'bots.groups',
+  'bots.createGroup',
+  'bots.renameGroup',
+  'bots.deleteGroup',
+  'bots.reorderGroups',
+  'bots.setGroup',
   'bots.uploadAvatar',
   'bots.applyPackAvatar',
   'bots.readAvatar',
@@ -6153,6 +6176,7 @@ export type HostEvent =
   | { type: 'routine.run'; run: RoutineRun } // a run's status changed
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
+  | { type: 'bot.groupsChanged'; state: BotGroupsState } // This host's Bot groups or who is in them changed
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user

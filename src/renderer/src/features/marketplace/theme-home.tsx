@@ -121,6 +121,7 @@ import { openPluginPage } from './plugin-landing'
 import { openPublishSource, type PublishSource } from './publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
+import { SourceCopyLink } from './share-link'
 import { setInspecting } from '@renderer/features/theme-components/sync'
 import { ThemeComponentsSection } from './theme-components'
 import { uninstallMarketplaceTheme } from './theme-hooks'
@@ -1112,6 +1113,7 @@ function ThemeHomeInner({
                 : t('marketplace:themes.home.exportAndPublish')}
             </Button>
           )}
+          <SourceCopyLink listingId={baseInstalled?.marketplace?.listingId ?? null} size="sm" />
           {overflowItems.length > 0 && (
             <Dropdown
               align="end"

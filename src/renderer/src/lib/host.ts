@@ -652,7 +652,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
     } else if (typeof value === 'string' && key === 'routineId' && method.startsWith('routines.')) {
       copy[key] = rawRoutineId(value)
     } else if (
-      ((key === 'botIds' && method === 'bots.dismissIdle') ||
+      ((key === 'botIds' && (method === 'bots.dismissIdle' || method === 'bots.createGroup')) ||
         (key === 'exceptions' && method === 'bots.update')) &&
       Array.isArray(value)
     ) {

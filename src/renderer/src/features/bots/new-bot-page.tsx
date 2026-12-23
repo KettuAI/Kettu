@@ -61,6 +61,7 @@ import {
   useViewStore,
   type BotPrefillDraft,
 } from '@renderer/stores/view'
+import { fileNewBot } from '@renderer/features/sidebar/bot-group-actions'
 import { AgentModelPicker, type AgentChoice } from './agent-model-picker'
 import {
   AvatarPicker,
@@ -153,12 +154,15 @@ export default function NewBotPage({
   example,
   prefill = null,
   hostId: home = null,
+  groupName = null,
 }: {
   example?: BotExampleId | null
   /** Draft fields filled in when opened from "Edit first" on a create_bot proposal card. */
   prefill?: BotPrefillDraft | null
   /** The host a new Bot is made on, null being this computer. */
   hostId?: string | null
+  /** The sidebar group the new Bot goes into, on whichever host it is made. */
+  groupName?: string | null
 }) {
   const { t } = useTranslation('bots')
   const createBot = useBotsStore((s) => s.create)
@@ -384,6 +388,7 @@ export default function NewBotPage({
           { sourceHostId: pendingPack.sourceHostId },
         ).catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       }
+      if (groupName) fileNewBot(home, outcome.bot, groupName)
       openBot(outcome.bot.id, { replace: true })
       if (outcome.kind === 'avatar_failed' && pendingAvatar) {
         notifyAvatarUploadFailure(outcome.state, pendingAvatar, home, answerProposal, outcome.error)
@@ -532,6 +537,7 @@ export default function NewBotPage({
                           hostId: next,
                           ...(example ? { example } : {}),
                           ...(prefill ? { prefill } : {}),
+                          ...(groupName ? { groupName } : {}),
                         })
                       }}
                     />
