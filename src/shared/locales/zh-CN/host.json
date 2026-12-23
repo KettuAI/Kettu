@@ -2159,6 +2159,7 @@
     "noPrevious": "这个插件没有可以退回的上一个版本。",
     "recalled": "Kettu 召回了这个插件：{{reason}}",
     "noRestore": "这个插件没有能恢复的东西。",
+    "notSaved": "这次改动没能保存，插件还是原来的样子。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
     "setting": {
       "noFolder": "{{path}} 不是一个文件夹。",

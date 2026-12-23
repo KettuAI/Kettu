@@ -2,7 +2,8 @@
 
 export const OPENCODE_WATCH_DEBOUNCE_MS = 400
 
-export const MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH = 2
+/** How many agents that do not run start at once to read their stale options again. */
+export const MAX_CONCURRENT_STALE_OPTIONS_READS = 2
 
 // A stop waits this long at most for a hidden session's removal, well under the 6 s main gives
 // the host to stop on quit; removing takes milliseconds unless the agent hangs.

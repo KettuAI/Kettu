@@ -51,3 +51,32 @@ it('keeps a reminder beside its session over a restart, an archive and until its
   await page.request('sessions.delete', { sessionId })
   expect(await page.request('reminders.list', {})).toEqual({ reminders: [] })
 })
+
+it('keeps a due reminder while its session is read, until a device opens the session', async () => {
+  const host = await startTestHost({
+    userDataPath: await tempFolder('kettu-reminders-data-'),
+    projectDir: await tempFolder('kettu-reminders-project-'),
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id: sessionId } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await window.open(sessionId)
+  await window.untilStatus(sessionId, 'ready')
+  await window.request('reminders.set', { sessionId, at: Date.now() + 200 })
+  const status = async () => (await window.request('reminders.list', {})).reminders[0]?.status
+  await window.until(() => changes(window).some((event) => event.reminder?.status === 'due'))
+
+  // Another client reads it, and one shows it again as it was, without having opened it.
+  const reader = host.connect({ id: 'device-1', name: 'Reader' })
+  await reader.request('sessions.watch', { sessionId })
+  await reader.request('sessions.open', { sessionId })
+  await reader.request('sessions.outline', { sessionId })
+  await reader.request('sessions.show', { sessionIds: [sessionId], opened: [] })
+  expect(await status()).toBe('due')
+
+  await reader.request('sessions.show', { sessionIds: [sessionId], opened: [sessionId] })
+  expect(await status()).toBe('done')
+}, 20_000)

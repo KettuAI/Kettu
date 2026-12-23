@@ -273,6 +273,7 @@ export async function startDaemonAdmin({
         thumbnails: false,
         partThumbnails: false,
         pinnedModels: true,
+        refreshOptions: true,
         maxPinnedModels: MAX_PINNED_MODELS,
         sessionImportV2: true,
         migration: true,

@@ -905,6 +905,12 @@ export interface AgentTask {
  */
 export type VersionMoveReason = 'registry' | 'manifest' | 'broken' | 'bundled'
 
+/**
+ * What came of reading an agent's options by hand: they were read, they are read once its running
+ * sessions are done, or the agent gives none without a session of the user's.
+ */
+export type OptionsRefresh = 'read' | 'later' | 'unread'
+
 /** The user's own program a start runs, such as Claude Code's or Codex's CLI. */
 export interface AgentCli {
   command: string // looked up on PATH, such as claude
@@ -2466,6 +2472,8 @@ export interface HostContract extends PluginContract {
   // Reads the options of an agent none are cached for, starting it if need be, before New session
   // has a folder; rejects with the reason.
   'agents.readFirstOptions': { params: { agentId: AgentId }; result: void }
+  // Reads an agent's options now, however fresh the kept ones are; rejects with the reason.
+  'agents.refreshOptions': { params: { agentId: AgentId }; result: OptionsRefresh }
   'agents.refreshLimits': { params: { agentId: AgentId; force?: boolean }; result: void }
   /** Spends one reset credit, which cannot be undone; `requestId` makes a retry spend no second. */
   'agents.spendReset': {
@@ -5362,6 +5370,7 @@ export const HOST_METHODS = [
   'agents.cancelTask',
   'agents.readOptions',
   'agents.readFirstOptions',
+  'agents.refreshOptions',
   'agents.refreshLimits',
   'agents.spendReset',
   'agents.details',

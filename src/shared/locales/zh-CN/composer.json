@@ -163,7 +163,18 @@
     "noModelNamed": "没有「{{query}}」",
     "noModelNamedHint": "已添加的服务商里都没有它。",
     "findProvider": "找能用它的服务商",
-    "retrying": "正在重试"
+    "retrying": "正在重试",
+    "refresh": {
+      "label": "刷新模型",
+      "reading": "正在读取模型…",
+      "later": "{{agent}} 正在工作，空闲后会刷新模型。",
+      "unread": "没能从 {{agent}} 读到模型。用它开始一个会话后再试。"
+    },
+    "newer": {
+      "text": "更新到 {{agent}} {{version}} 可能会有新模型",
+      "updating": "正在更新 {{agent}}…",
+      "update": "更新"
+    }
   },
   "heldOutside": {
     "strip": "这个会话正开在终端里。在那边输入 /exit 退出后，它的对话会同步到这里。"

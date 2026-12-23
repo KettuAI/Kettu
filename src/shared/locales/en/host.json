@@ -2175,6 +2175,7 @@
     "noPrevious": "There’s no earlier version of this plugin to go back to.",
     "recalled": "Kettu recalled this plugin: {{reason}}",
     "noRestore": "Nothing waits to be restored for this plugin.",
+    "notSaved": "The change couldn’t be saved, so the plugin is as it was before.",
     "noSetting": "This plugin has no setting {{key}} to set.",
     "setting": {
       "noFolder": "There’s no folder at {{path}}.",

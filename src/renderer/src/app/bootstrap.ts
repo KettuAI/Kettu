@@ -189,7 +189,12 @@ import {
   agentInboxHostOpened,
   useAgentInboxStore,
 } from '@renderer/stores/agent-inbox'
-import { loadReminders, receiveReminder, remindersHostClosed } from '@renderer/stores/reminders'
+import {
+  loadReminders,
+  receiveReminder,
+  remindedSessionsOpened,
+  remindersHostClosed,
+} from '@renderer/stores/reminders'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
@@ -896,7 +901,10 @@ function showFront(again = false): void {
       ? ''
       : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
   const opened = noteOpened()
-  if (opened.length > 0) clearOpenedMarks(opened)
+  if (opened.length > 0) {
+    clearOpenedMarks(opened)
+    remindedSessionsOpened(opened)
+  }
   const sessionsState = useSessionsStore.getState()
   const unreadShownSessions = windowHidden
     ? []
