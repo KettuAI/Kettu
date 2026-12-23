@@ -99,7 +99,7 @@ export const HostHeading = memo(function HostHeading({
         openTopology({ select: computerNodeId(host.id) })
       }}
     >
-      <HostStateText host={host} />
+      <HostStateText host={host} compact />
     </span>
   ) : null
   const platform = hostId === null ? hostPlatform() : (host?.platform ?? 'linux')
@@ -129,7 +129,7 @@ export const HostHeading = memo(function HostHeading({
       <span className="kettu-host-row__logo" aria-hidden>
         <HostIcon platform={platform} className="size-[13.5px]" />
       </span>
-      <span className="ui-as-side__text">{name}</span>
+      <HostHeadingName name={name} host={host} />
       <span className="ui-as-chat-folder__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
@@ -278,19 +278,42 @@ export const HostHeading = memo(function HostHeading({
   )
 })
 
-/** 展示远端主机在线路由、连接中、离线时长或异常停止状态。 */
-export function HostStateText({ host }: { host: OtherHost }) {
+/** The route of a host online, else why or since when it is not. */
+function useHostStateLabel(host: OtherHost | null): string {
   const { t } = useTranslation('settings')
   const needsRelayNodes =
-    host.connection.state === 'online' && 'relay' in host.connection && !host.connection.own
+    host?.connection.state === 'online' && 'relay' in host.connection && !host.connection.own
   const relayNodes = useHostsStore((s) => (needsRelayNodes ? (s.status?.relayNodes ?? null) : null))
   const now = useNow()
+  if (!host) return ''
+  return host.connection.state === 'online'
+    ? routeName(t, host, relayNodes)
+    : connectionText(t, host, now)
+}
+
+/** A heading's name. Its tooltip has it whole, with the state the row's end shortens. */
+function HostHeadingName({ name, host }: { name: string; host: OtherHost | null }) {
+  const state = useHostStateLabel(host)
+  return (
+    <span className="ui-as-side__text" title={state ? `${name} · ${state}` : name}>
+      {name}
+    </span>
+  )
+}
+
+/**
+ * 展示远端主机在线路由、连接中、离线时长或异常停止状态。
+ * With `compact` a host online shows its dot alone, and the route is left to screen readers.
+ */
+export function HostStateText({ host, compact = false }: { host: OtherHost; compact?: boolean }) {
+  const { t } = useTranslation('settings')
+  const label = useHostStateLabel(host)
   const { connection } = host
   if (connection.state === 'online') {
     return (
       <span className="inline-flex shrink-0 items-center gap-[5px]">
         <OnlineDot />
-        <span>{routeName(t, host, relayNodes)}</span>
+        <span className={compact ? 'sr-only' : undefined}>{label}</span>
         <span className="sr-only">{t('hosts.state.online')}</span>
       </span>
     )
@@ -314,7 +337,7 @@ export function HostStateText({ host }: { host: OtherHost }) {
       {connection.state === 'stopped' && (
         <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
       )}
-      <span className="truncate">{connectionText(t, host, now)}</span>
+      <span className="truncate">{label}</span>
     </span>
   )
 }

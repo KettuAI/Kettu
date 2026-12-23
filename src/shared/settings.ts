@@ -296,7 +296,8 @@ export interface SettingsFile {
     newSessionList: NewSessionList // what New session lists under the input
     confirmQuitWhileRunning: boolean
     openAtLogin: boolean // start at login, so routines keep their schedule
-    background: boolean // keep running with the tray icon after the last window closes
+    background: boolean // keep running after the last window closes
+    minimizeOnClose: boolean // with `background`, minimize that window instead of hiding it; see close-behavior.ts
     trayIcon: boolean // show the icon in the menu bar, notification area or system tray
     sessionTitles: boolean // a small model titles a session its agent leaves untitled
     promptSuggestions: boolean // the agent guesses the next message after a turn, filled with Tab
@@ -1292,6 +1293,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     confirmQuitWhileRunning: true,
     openAtLogin: false,
     background: false,
+    minimizeOnClose: false,
     trayIcon: true,
     sessionTitles: true,
     promptSuggestions: true,
