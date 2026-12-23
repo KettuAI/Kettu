@@ -1,0 +1,233 @@
+// Messages of a shared app that came while the work they go on in was still busy with an earlier
+// one. Each is handed over only once that turn is done, so an answer always belongs to the message
+// its turn was for, and every turn runs at its own sender's level. They are kept over a restart.
+
+import {
+  BOT_QUEUE_EXPIRE_MS,
+  BOT_TERMINAL_STATUSES,
+  isBotGrantLevel,
+  type BotGrantLevel,
+  type BotRequest,
+  type BotWorkSessionState,
+} from '@shared/bots'
+import type { LogFn } from '../storage'
+import { isRecord, parseAsk } from './channels/inbound-fields'
+import type { ChannelInboundMessage } from './channels/types'
+import type { RequestLedger } from './request-ledger'
+
+/** A message in line, its files already kept and named in its text. */
+export interface ChannelWaitingMessage {
+  /** The work it goes on in. */
+  requestId: string
+  at: number
+  /** What it might have done when it came; its level is looked at again when its turn comes. */
+  level: BotGrantLevel
+  message: ChannelInboundMessage
+}
+
+export type WorkProbe =
+  | { kind: 'found'; state: BotWorkSessionState }
+  | { kind: 'missing' | 'offline' | 'failed' | 'unavailable' }
+
+export interface ChannelWaitingHost {
+  readonly requests: RequestLedger
+  now(): number
+  disposed(): boolean
+  log: LogFn
+  /** Whether the start or the end of the work's turn is still being recorded. */
+  settling(request: BotRequest): boolean
+  /** Whether the owner's chat is about to be told how the work's last turn went. */
+  reporting(request: BotRequest): boolean
+  probe(request: BotRequest): Promise<WorkProbe>
+  /** Hands a message over in its conversation's order; false when it has to wait on after all. */
+  hand(item: ChannelWaitingMessage): Promise<boolean>
+  expired(item: ChannelWaitingMessage): Promise<void>
+  /** Work nothing waits for any more. */
+  over(request: BotRequest): void
+  changed(): void
+  save(): Promise<void>
+}
+
+export function isWorkOpen(request: BotRequest): boolean {
+  return !BOT_TERMINAL_STATUSES.has(request.status)
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value ? value : null
+}
+
+/** A message read from the runtime file; null when who sent it, or what it goes on in, is unclear. */
+export function parseChannelWaiting(raw: unknown): ChannelWaitingMessage | null {
+  if (!isRecord(raw) || !isRecord(raw.message)) return null
+  const { at, level, message: kept } = raw
+  const requestId = text(raw.requestId)
+  const [botId, channelKey, role] = [text(kept.botId), text(kept.channelKey), text(kept.role)]
+  if (!requestId || !botId || !channelKey || !role) return null
+  if (typeof at !== 'number' || !Number.isFinite(at) || !isBotGrantLevel(level)) return null
+  let fields: ReturnType<typeof parseAsk>
+  try {
+    fields = parseAsk(kept)
+  } catch {
+    return null
+  }
+  if (!fields) return null
+  return {
+    requestId,
+    at,
+    level,
+    message: {
+      ...fields,
+      // Whole, as the files kept for it are named at its end.
+      text: kept.text as string,
+      botId,
+      channelKey,
+      connectionId: null,
+      channelTitle: text(kept.channelTitle) ?? channelKey,
+      channelShortLabel: text(kept.channelShortLabel) ?? '',
+      capabilities: {},
+      role,
+      access: kept.access === 'act' ? 'act' : 'ask',
+    },
+  }
+}
+
+export class ChannelWaiting {
+  /** By Bot, in the order they came. */
+  private readonly bots = new Map<string, ChannelWaitingMessage[]>()
+  /** One pass at a time for each work; a change during it runs another. */
+  private readonly passes = new Map<string, Promise<void>>()
+  private readonly again = new Set<string>()
+
+  constructor(private readonly host: ChannelWaitingHost) {}
+
+  restore(state: Record<string, ChannelWaitingMessage[]>, hasBot: (botId: string) => boolean) {
+    this.bots.clear()
+    for (const [botId, items] of Object.entries(state)) {
+      const own = items.filter((item) => item.message.botId === botId)
+      if (hasBot(botId) && own.length > 0) this.bots.set(botId, own)
+    }
+  }
+
+  snapshot(): Record<string, ChannelWaitingMessage[]> {
+    return Object.fromEntries([...this.bots].map(([botId, items]) => [botId, [...items]]))
+  }
+
+  lineOf(request: Pick<BotRequest, 'id' | 'botId'>): ChannelWaitingMessage[] {
+    return (this.bots.get(request.botId) ?? []).filter((item) => item.requestId === request.id)
+  }
+
+  /** Whether messages wait to go on in this work, whose session is then kept. */
+  holds(request: Pick<BotRequest, 'id' | 'botId'>): boolean {
+    return this.lineOf(request).length > 0
+  }
+
+  /** When the next message expires, or null while none waits. */
+  nextExpiry(): number | null {
+    const first = Math.min(...[...this.bots.values()].flat().map((item) => item.at))
+    return Number.isFinite(first) ? first + BOT_QUEUE_EXPIRE_MS : null
+  }
+
+  /** Puts a message in line; it is saved once this resolves. */
+  async add(item: ChannelWaitingMessage): Promise<void> {
+    const { botId } = item.message
+    this.bots.set(botId, [...(this.bots.get(botId) ?? []), item])
+    this.host.changed()
+    await this.host.save()
+    // The work may have ended while it was saved.
+    void this.run(botId, item.requestId)
+  }
+
+  removeBot(botId: string): void {
+    if (this.bots.delete(botId)) this.host.changed()
+  }
+
+  /** Looks again at what waits for a request after its work or session changed. */
+  wake(request: BotRequest): void {
+    if (this.holds(request)) void this.run(request.botId, request.id)
+  }
+
+  wakeAll(): void {
+    for (const [botId, items] of this.bots) {
+      for (const id of new Set(items.map((item) => item.requestId))) void this.run(botId, id)
+    }
+  }
+
+  /** Resolves once nothing is being handed over. */
+  async settled(): Promise<void> {
+    while (this.passes.size > 0) await Promise.all(this.passes.values())
+  }
+
+  /** Whether a turn is under way in the work's session, or its end is still being recorded. */
+  async isBusy(request: BotRequest): Promise<boolean> {
+    if (this.isTurnOpen(request)) return true
+    const probe = await this.host.probe(request)
+    if (this.isTurnOpen(request)) return true
+    if (probe.kind !== 'found') return isWorkOpen(request)
+    const { status, permissionCount, workPending } = probe.state
+    return (
+      status === 'running' ||
+      status === 'starting' ||
+      status === 'awaiting_permission' ||
+      permissionCount > 0 ||
+      workPending
+    )
+  }
+
+  /** As far as the work itself tells. Work that waits for the user may have an idle session. */
+  isTurnOpen(request: BotRequest): boolean {
+    return this.host.settling(request) || (isWorkOpen(request) && request.status !== 'waiting_user')
+  }
+
+  private run(botId: string, requestId: string): Promise<void> {
+    const running = this.passes.get(requestId)
+    if (running) {
+      this.again.add(requestId)
+      return running
+    }
+    const pass = (async () => {
+      await Promise.resolve()
+      try {
+        do {
+          this.again.delete(requestId)
+          await this.pass(botId, requestId)
+        } while (this.again.has(requestId) && !this.host.disposed())
+      } catch (error) {
+        this.host.log('warn', `Messages for work ${requestId} still wait: ${String(error)}`)
+      } finally {
+        this.passes.delete(requestId)
+        this.again.delete(requestId)
+      }
+    })()
+    this.passes.set(requestId, pass)
+    return pass
+  }
+
+  /** Hands over what waits for a work, one turn at a time, until one has to wait. */
+  private async pass(botId: string, requestId: string): Promise<void> {
+    while (!this.host.disposed()) {
+      const [item] = this.lineOf({ id: requestId, botId })
+      if (!item) return
+      const request = this.host.requests.get(requestId)
+      if (this.host.now() - item.at >= BOT_QUEUE_EXPIRE_MS) {
+        this.take(botId, item)
+        await this.host.expired(item)
+      } else {
+        const open = request && request.archivedAt === null
+        if (open && (this.host.reporting(request) || (await this.isBusy(request)))) return
+        const handed = await this.host.hand(item)
+        // Cut short by the app's end, it is handed over after the next start.
+        if (!handed || this.host.disposed()) return
+        this.take(botId, item)
+      }
+      await this.host.save()
+      if (request && !this.holds(request)) this.host.over(request)
+    }
+  }
+
+  private take(botId: string, item: ChannelWaitingMessage): void {
+    const left = (this.bots.get(botId) ?? []).filter((other) => other !== item)
+    if (left.length > 0) this.bots.set(botId, left)
+    else this.bots.delete(botId)
+    this.host.changed()
+  }
+}

@@ -53,7 +53,7 @@ const CHAT_CHANNEL: InstalledBotChannel = {
   channel: {
     id: 'main',
     title: { en: 'Chat' },
-    capabilities: { direct: true, group: true, pairing: true },
+    capabilities: { sharedApp: true, direct: true, group: true, pairing: true },
     roles: [
       { id: 'member', title: { en: 'Member' }, default: 'ask' },
       { id: 'lead', title: { en: 'Lead' }, default: 'act' },
@@ -82,6 +82,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   await rm(dir, { recursive: true, force: true, maxRetries: 5 })
 })
+
+interface ChannelAnswer {
+  messageId: string
+  payload: { body: string }
+}
 
 interface FakeTurn {
   session: string
@@ -243,6 +248,8 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
   }
   /** What reached the callback address. */
   const posts: { deliveryId: string; key: string | null; status: string; error: string }[] = []
+  /** What went back to the channel. */
+  const answers: ChannelAnswer[] = []
   /** Kettu's own lines in the chats. */
   const notices: { sessionId: string; description?: string }[] = []
   const bridge = {
@@ -294,7 +301,10 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     reportDebounceMs: 1,
     channelPlugins: {
       installedChannels: () => [CHAT_CHANNEL],
-      deliver: async () => {},
+      deliver: async (_plugin, _trigger, _event, payload) => {
+        const { messageId, payload: said } = payload as ChannelAnswer
+        answers.push({ messageId, payload: { body: said.body } })
+      },
       hook: async () => [],
     },
     webhooks: {
@@ -383,7 +393,13 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     (await bots.workOf(botId)).sort((a, b) => a.createdAt - b.createdAt)
   let messages = 0
   /** A message from someone in a channel: a group of the Bot's own, or a thread of a shared app. */
-  const say = async (botId: string, text: string, place: 'group' | 'thread', role = 'member') => {
+  const say = async (
+    botId: string,
+    text: string,
+    place: 'group' | 'thread',
+    role = 'member',
+    messageId?: string,
+  ) => {
     const inside = bots as unknown as {
       channels: { roleLevel(bot: Bot, channelKey: string, chatId: string, role: string): string }
       channelInbound: { take(m: ChannelInboundMessage): Promise<InboundAnswer> }
@@ -400,8 +416,8 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
       dedupId: n,
       chatId: 'room-1',
       threadId: place === 'group' ? null : 'topic-1',
-      messageId: n,
-      deliveryId: n,
+      messageId: messageId ?? n,
+      deliveryId: messageId ?? n,
       senderId: 'someone',
       senderLabel: 'Someone',
       role,
@@ -426,6 +442,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     calls: async (botId: string) => (await bots.get(botId)).webhookDeliveries ?? [],
     modes,
     posts,
+    answers,
     notices,
     remoteCalls,
     far,
@@ -1033,6 +1050,7 @@ async function botOnChannel(
   if (more.maxConcurrent !== undefined) {
     await h.bots.update(bot.id, { limits: { ...bot.limits, maxConcurrent: more.maxConcurrent } })
   }
+  await h.bots.configureChannel(CHANNEL, { enabled: true, defaultBotId: bot.id })
   await h.bots.bindChannel(bot.id, CHANNEL, {
     enabled: true,
     access: { member: level === 'full' ? 'act' : 'ask' },
@@ -1262,6 +1280,113 @@ describe('a later message in a thread', { timeout: 30_000 }, () => {
     await h.reached('second')
     expect(h.modesFor('second')).toEqual([CODEX_FULL])
     expect(await h.work(botId)).toHaveLength(1)
+  })
+})
+
+describe('messages that come one after another in a thread', { timeout: 30_000 }, () => {
+  const answered = (h: Host) => h.answers.map((item) => item.messageId)
+  const settle = (h: Host, count: number) =>
+    vi.waitFor(() => expect(h.answers).toHaveLength(count), { timeout: 10_000 })
+
+  it('are each answered in the turn that was theirs', async () => {
+    const h = await startHost('codex', true)
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread', 'member', 'm1')
+    await h.reached('first')
+    expect(await h.say(botId, 'second', 'thread', 'member', 'm2')).toEqual({ accepted: true })
+    expect((await h.work(botId))[0]!.source.messageId).toBe('m1')
+    expect(h.modesFor('second')).toEqual([])
+    h.endTurn('first')
+    await h.reached('second')
+    expect(answered(h)).toEqual(['m1'])
+    expect((await h.work(botId))[0]).toMatchObject({
+      status: 'running',
+      source: { messageId: 'm2', repliedAt: null },
+    })
+    h.endTurn('second')
+    await settle(h, 2)
+    expect(answered(h)).toEqual(['m1', 'm2'])
+    expect(await h.work(botId)).toHaveLength(1)
+  })
+
+  it('never answer with what the owner asked in the session', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread', 'member', 'm1')
+    await h.reached('first')
+    const { sessionId } = (await h.work(botId))[0]!
+    h.endTurn('first')
+    await settle(h, 1)
+    h.sessions.setBotWorkVisibility(sessionId!, 'project')
+    await h.sessions.queue(sessionId!, [{ type: 'text', text: 'my own' }], 'port')
+    await h.reached('my own')
+    await h.say(botId, 'second', 'thread', 'member', 'm2')
+    h.endTurn('my own')
+    await h.reached('second')
+    expect(answered(h)).toEqual(['m1'])
+    h.endTurn('second')
+    await settle(h, 2)
+    expect(answered(h)).toEqual(['m1', 'm2'])
+  })
+
+  it('run at their own level, and never lift one that waits', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'read')
+    await h.say(botId, 'first', 'thread', 'lead', 'm1')
+    await h.reached('first')
+    await h.say(botId, 'second', 'thread', 'member', 'm2')
+    expect((await h.work(botId))[0]).toMatchObject({ level: 'full', source: { role: 'lead' } })
+    // Work of its own, which waits for the folder.
+    await h.say(botId, 'third', 'thread', 'lead', 'm3')
+    expect(await h.work(botId)).toHaveLength(2)
+    h.endTurn('first')
+    await Promise.all([h.reached('second'), h.reached('third')])
+    expect((await h.work(botId))[0]).toMatchObject({ level: 'read', source: { role: 'member' } })
+    expect([h.modesFor('first'), h.modesFor('second'), h.modesFor('third')]).toEqual([
+      [CODEX_FULL],
+      ['read-only'],
+      [CODEX_FULL],
+    ])
+  })
+
+  it('wait on over a restart, behind the turn it cut off', async () => {
+    const before = await startHost()
+    const botId = await botOnChannel(before, 'full')
+    await before.say(botId, 'first', 'thread', 'member', 'm1')
+    await before.reached('first')
+    await before.say(botId, 'second', 'thread', 'member', 'm2')
+    await LOWER['on the channel'](before, botId)
+    await before.stop()
+    const h = await startHost()
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 10_000 })
+    expect(h.modesFor('second')).toEqual([])
+    expect((await h.work(botId))[0]!.source.messageId).toBe('m1')
+    h.turns[0]!.end()
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['read-only'])
+    expect((await h.work(botId))[0]!.source.messageId).toBe('m2')
+    expect(await h.work(botId)).toHaveLength(1)
+  })
+
+  it.each([
+    ['puts back what it changed', false],
+    ['leaves what changed meanwhile', true],
+  ])('that cannot be sent %s', async (_what, taken) => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread', 'member', 'm1')
+    await h.reached('first')
+    await h.say(botId, 'second', 'thread', 'member', 'm2')
+    const request = [...(h.bots as unknown as Resumes).requests.values()][0]!
+    vi.spyOn(h.sessions, 'queue').mockImplementationOnce(async () => {
+      if (taken) request.source = { ...request.source, messageId: 'm3' }
+      throw new Error('The agent did not start')
+    })
+    h.endTurn('first')
+    await settle(h, 2)
+    expect(answered(h)).toEqual(['m1', 'm2'])
+    expect(request.source.messageId).toBe(taken ? 'm3' : 'm1')
+    expect(h.modesFor('second')).toEqual([])
   })
 })
 
@@ -2092,6 +2217,7 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
     async (replyMode) => {
       // An agent with a mode for the Bot's chat, which opens to hold the notice.
       const { h, botId } = await onFar(CHANNEL_SOURCE, replyMode, 'opencode')
+      await endFar(h, botId)
       expect(await h.say(botId, 'second', 'thread')).toEqual({
         accepted: false,
         reply: TOLD_OUTDATED,
@@ -2106,6 +2232,17 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
       expect(h.far.dispatched).toBe(1)
     },
   )
+
+  it('is answered in its thread once its turn comes', async () => {
+    const { h, botId } = await onFar(CHANNEL_SOURCE, undefined, 'opencode')
+    expect(await h.say(botId, 'second', 'thread', 'member', 'm2')).toEqual({ accepted: true })
+    expect(sent(h)).toEqual([])
+    await endFar(h, botId)
+    await vi.waitFor(() =>
+      expect(h.answers).toContainEqual({ messageId: 'm2', payload: { body: TOLD_OUTDATED } }),
+    )
+    expect(sent(h)).toHaveLength(1)
+  })
 
   it.each([
     ['X-Kettu-Key', {}, KEY],
