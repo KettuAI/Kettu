@@ -73,6 +73,35 @@ describe('workbookXlsx', () => {
     expect(formula(A2)).toBe(`='${second}'!A1+'It''s'!A1`)
     expect(book.sheets[0]!.charts).toHaveLength(1)
   })
+
+  it("keeps a filter's $ signs as they are written", async () => {
+    const values = ['$&', "$'", '$`', '$$', '$1', '<$&>']
+    const cells = Object.fromEntries([
+      ['A1', 'Pattern'],
+      ['B1', 'Price'],
+      ...values.flatMap((value, i) => [
+        [`A${i + 2}`, value],
+        [`B${i + 2}`, i],
+      ]),
+    ])
+    const filter = {
+      range: 'A1:B7',
+      columns: { A: { values }, B: { rules: [{ op: '!=', value: "$&$'$$" }] } },
+    } as const
+    const sheet = { name: 'S', cells, filter } as unknown as Workbook['sheets'][number]
+    const charts = [{ type: 'column', data: 'A1:B3', at: 'D1', title: "$& $' $$" } as const]
+    const bytes = await workbookXlsx('Test', { sheets: [{ ...sheet, charts }] })
+    const read = await xlsxWorkbook(bytes)
+    expect(read.book.sheets[0]).toMatchObject({ cells, filter, charts })
+    expect(read.lost).toEqual([])
+    const xml = await (
+      await JSZip.loadAsync(bytes)
+    )
+      .file('xl/worksheets/sheet1.xml')!
+      .async('string')
+    expect(xml.match(/<autoFilter/g)).toHaveLength(1)
+    expect(xml).toContain('<filter val="$&amp;"/><filter val="$\'"/>')
+  })
 })
 
 describe('xlsxWorkbook', () => {

@@ -10,6 +10,11 @@
 //    both are alive, which throws "Object has been destroyed" and ends the app.
 // 5. no-raw-error-text: no caught error turned into text by hand in the renderer. A failed host
 //    request rejects with a plain object, which String() shows as "[object Object]".
+// 6. no-replacement-text: no text worked out at runtime as the second argument of replace() or
+//    replaceAll(), which expand $&, $', $` and $$ in it, so content breaks the file it goes into.
+//    It catches a variable, a call, and a template or sum holding one; a function, a written-out
+//    string and a const that holds one pass. It does not see String.raw, or a replace() reached
+//    through a computed name.
 import { colorLiteralMessage, findColorLiterals } from './color-literals.mjs'
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -1012,6 +1017,74 @@ const sharedParts = {
   },
 }
 
+/**
+ * What a replace() call puts in, when it is a text only known at runtime.
+ * @param {any} argument
+ * @param {import('eslint').Scope.Scope} scope
+ * @returns {boolean}
+ */
+function isRuntimeText(argument, scope) {
+  const node = unwrapExpression(argument)
+  switch (node?.type) {
+    case 'Literal':
+    case 'ArrowFunctionExpression':
+    case 'FunctionExpression':
+      return false
+    case 'TemplateLiteral':
+      return node.expressions.some((/** @type {any} */ part) => isRuntimeText(part, scope))
+    case 'BinaryExpression':
+      return isRuntimeText(node.left, scope) || isRuntimeText(node.right, scope)
+    case 'ConditionalExpression':
+      return isRuntimeText(node.consequent, scope) || isRuntimeText(node.alternate, scope)
+    case 'Identifier': {
+      /** @type {import('eslint').Scope.Scope | null} */
+      let at = scope
+      while (at && !at.set.has(node.name)) at = at.upper
+      const variable = at?.set.get(node.name)
+      // A global such as encodeURIComponent is a function.
+      if (!variable || variable.defs.length === 0) return false
+      const [def] = variable.defs
+      if (def?.type === 'FunctionName') return false
+      if (def?.type !== 'Variable' || def.parent?.kind !== 'const' || !def.node.init) return true
+      if (def.node.id.type !== 'Identifier') return true
+      return isRuntimeText(def.node.init, variable.scope)
+    }
+    default:
+      return true
+  }
+}
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noReplacementText = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      text: "replace() expands $&, $' and $$ in the text it puts in. Pass a function: replace(pattern, () => text).",
+    },
+  },
+  create(context) {
+    return {
+      /** @param {any} node */
+      CallExpression(node) {
+        const callee = unwrapExpression(node.callee)
+        if (
+          callee.type !== 'MemberExpression' ||
+          callee.computed ||
+          !/^replace(?:All)?$/.test(callee.property.name) ||
+          node.arguments.length !== 2
+        ) {
+          return
+        }
+        const text = node.arguments[1]
+        if (isRuntimeText(text, context.sourceCode.getScope(node))) {
+          context.report({ node: text, messageId: 'text' })
+        }
+      },
+    }
+  },
+}
+
 export const rules = {
   'no-color-literals': noColorLiterals,
   'no-unstable-store-selector': noUnstableStoreSelector,
@@ -1019,6 +1092,7 @@ export const rules = {
   'no-unguarded-window-contents': noUnguardedWindowContents,
   'no-raw-error-text': noRawErrorText,
   'shared-parts': sharedParts,
+  'no-replacement-text': noReplacementText,
 }
 
 export default { meta: { name: 'kettu' }, rules }
