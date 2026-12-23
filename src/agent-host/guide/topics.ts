@@ -672,7 +672,7 @@ Use only what they name. When the guide has no way to do what the user wants, sa
 2. \`create_plugin\` with a new folder writes a plugin that already works, with a test and an \`AGENTS.md\`. Change it into what was asked.
 3. \`node --test\` in the folder runs its tests against a fake Kettu.
 4. \`install_extension\` with \`kind: plugin\` and \`source\` the folder adds it to this Kettu, once. The user agrees to its permissions in a card unless the session's mode lets it through.
-5. \`check_plugin\` with each \`view\` and \`action\` returns what it answers, or why Kettu would not show it, with the log. Fix it, \`reload_plugin\`, and check again until every one does what it should. When a reload needs the user's agreement, the answer says how to ask.
+5. \`check_plugin\` with each \`view\` and \`action\` returns what it answers, or why Kettu would not show it, with the log. Fix it, \`reload_plugin\`, and check again until every one does what it should. A reload that adds or changes a skill, command, role or workflow, or asks for more, needs the user's agreement: the answer says how to ask. Outside Full access the plugin's folder has to be inside the session's.
 6. Tell the user where to find it in Kettu, and that Reload on the plugin's page loads later changes.
 
 ${
