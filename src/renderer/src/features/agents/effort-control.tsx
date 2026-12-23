@@ -224,6 +224,10 @@ function useHorizontalScrub({
   }
 }
 
+/** What a level shown by its short name is called in full. */
+const fullName = (lv: EffortItem): { title?: string; 'aria-label'?: string } =>
+  lv.short ? { title: lv.label, 'aria-label': lv.label } : {}
+
 export function EffortControl({
   levels,
   value,
@@ -1007,9 +1011,10 @@ function VernierEffort({
               tabIndex={i === activeIdx ? 0 : -1}
               data-ef-idx={i}
               className="k-ef-vernier__btn"
+              {...fullName(lv)}
               onClick={() => onChoose(i)}
             >
-              {lv.label}
+              {lv.short ?? lv.label}
             </button>
           ))}
         </div>
@@ -1112,9 +1117,10 @@ function SpectrumEffort({
             data-passed={i < activeIdx ? '' : undefined}
             data-ef-idx={i}
             className="k-ef-spec__btn"
+            {...fullName(lv)}
             onClick={() => onChoose(i)}
           >
-            <span className="k-ef-spec__word">{lv.label}</span>
+            <span className="k-ef-spec__word">{lv.short ?? lv.label}</span>
           </button>
         ))}
       </div>
@@ -1445,9 +1451,10 @@ function HarmonicEffort({
               tabIndex={i === activeIdx ? 0 : -1}
               data-ef-idx={i}
               className="k-ef-wave__btn"
+              {...fullName(lv)}
               onClick={() => onChoose(i)}
             >
-              {lv.label}
+              {lv.short ?? lv.label}
             </button>
           ))}
         </div>
@@ -1500,9 +1507,10 @@ function ClassicEffort({
             tabIndex={i === activeIdx ? 0 : -1}
             data-ef-idx={i}
             className="k-ef-classic__btn"
+            {...fullName(lv)}
             onClick={() => onChoose(i)}
           >
-            {lv.label}
+            {lv.short ?? lv.label}
           </button>
         ))}
       </div>

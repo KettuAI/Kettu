@@ -1445,11 +1445,15 @@ const CLAUDE_PROVIDER_DEFAULT_EFFORT: readonly [pattern: RegExp, level: string][
   [/opus-4-7/, 'xhigh'],
 ]
 
+/** The choice of an agent that picks the level itself while none is chosen. */
+const UNSET_EFFORT = 'default'
+
 function defaultProviderEffort(
   harnessId: HarnessId,
   model: Pick<ProviderModel, 'id'> | null | undefined,
   levels: readonly string[],
 ): string {
+  if (levels.includes(UNSET_EFFORT)) return UNSET_EFFORT
   if (harnessId === 'claude-code') {
     const normalized = model?.id ? canonicalClaudeModel(model.id).replace(/[\s.]+/g, '-') : ''
     const documented =
@@ -1466,7 +1470,9 @@ function defaultProviderEffort(
 
 /**
  * Builds a `thought_level` `ConfigOption` for a third-party provider model on `harnessId`,
- * carrying `currentValue` when supported (or lowering to the nearest supported tier).
+ * carrying `currentValue` when supported (or lowering to the nearest supported tier). OpenCode is
+ * sent no level until one is chosen and then runs at its own, which only its session can tell, so
+ * its option has a choice for that, as the ones its sessions report do.
  */
 export function buildProviderEffortOption(
   harnessId: HarnessId,
@@ -1477,15 +1483,17 @@ export function buildProviderEffortOption(
   const optionId = providerEffortOptionId(harnessId)
   if (!optionId) return null
   if (levels.length === 0) return null
-  const carried = currentValue ? carriedEffort(levels, currentValue) : null
-  const value = carried ?? defaultProviderEffort(harnessId, model, levels)
+  const offered =
+    harnessId === 'opencode' && !levels.includes(UNSET_EFFORT) ? [UNSET_EFFORT, ...levels] : levels
+  const carried = currentValue ? carriedEffort(offered, currentValue) : null
+  const value = carried ?? defaultProviderEffort(harnessId, model, offered)
   return {
     id: optionId,
     name: harnessId === 'codex' ? 'Reasoning effort' : harnessId === 'pi' ? 'Thinking' : 'Effort',
     category: 'thought_level',
     type: 'select',
     value,
-    choices: levels.map((level) => ({ value: level, name: capitalizeEffort(level) })),
+    choices: offered.map((level) => ({ value: level, name: capitalizeEffort(level) })),
   }
 }
 

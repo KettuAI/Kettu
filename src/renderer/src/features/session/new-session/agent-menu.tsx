@@ -1194,7 +1194,7 @@ function resolveButtonLabels({
     const effortId = providerEffortOptionId(harnessOf(agentId))
     const rawEffort =
       effortId && typeof values?.[effortId] === 'string' ? (values[effortId] as string) : null
-    if (rawEffort) {
+    if (rawEffort && rawEffort !== 'default') {
       const name = resolveProviderChoiceEffortLabel(agentId, rawModelVal, rawEffort, providers)
       if (name) level = { value: rawEffort, name }
     }

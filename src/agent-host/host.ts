@@ -193,6 +193,7 @@ import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-option
 import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
+import { dispatchOnce } from './sessions/dispatch-once'
 import { toolAgentStatus } from './session-tools/status'
 import { FULL_ACCESS_RANK, isRanked, unrankedModeAllowed, type ModeRank } from './started-mode'
 import { workflowPermissionRank } from '@shared/permission-modes'
@@ -4325,6 +4326,7 @@ export class AgentHost {
         refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         chatTurn: (sessionId) => this.sessions.chatTurn(sessionId),
+        endedEmpty: (sessionId) => this.sessions.endedEmpty(sessionId),
         turnLevel: (sessionId) => this.sessions.turnLevel(sessionId),
         turnOrigin: (sessionId) => this.sessions.turnOrigin(sessionId),
         turnRole: (sessionId) => this.sessions.turnRole(sessionId),
@@ -11844,7 +11846,11 @@ export class AgentHost {
         await sessions.deleteBotWorkSession(sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
       },
-      'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
+      'sessions.dispatchRemote': (params) =>
+        dispatchOnce(sessions.sends, params, {
+          dispatch: () => this.dispatcher.dispatchRemoteManual(params),
+          inspect: (hostId, id) => this.dispatcher.inspectRemoteSession(hostId, id),
+        }),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
       'sessions.queue': (

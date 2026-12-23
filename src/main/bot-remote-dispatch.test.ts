@@ -25,6 +25,7 @@ import {
   deleteRemoteBotSession,
   dispatchRemoteBotSession,
   handleBotRemoteCall,
+  readRemoteBotSessionReply,
   listRemoteBotTargets,
   readRemoteBotSessionState,
   REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
@@ -2318,5 +2319,23 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         workPending: false,
       },
     })
+  })
+})
+
+describe('the reply of work on another computer', () => {
+  const user = (id: string) => ({ kind: 'user', id, content: [{ type: 'text', text: 'Go on' }] })
+  const agent = (id: string, markdown: string) => ({ kind: 'agent', id, markdown, attachments: [] })
+  const end = (id: string) => ({ kind: 'turn_end', id, stopReason: 'end_turn', durationMs: 1 })
+  const first = [user('u1'), agent('a1', 'First reply'), end('e1')]
+
+  it.each([
+    ['its latest turn', [...first, user('u2'), agent('a2', 'Second'), end('e2')], 'Second'],
+    ['nothing at all', [...first, user('u2'), agent('a2', '\n'), end('e2')], { empty: true }],
+    ['work without words', [...first, user('u2'), { kind: 'tool', id: 't2' }, end('e2')], null],
+    ['the turn that ended', [...first, user('u2'), { kind: 'tool', id: 't2' }], 'First reply'],
+  ])('is that of %s', async (_what, entries, data) => {
+    const call = { kind: 'read_session_reply', hostId: 'far', sessionId: 'work-1' } as const
+    const answer = await readRemoteBotSessionReply({ call, callHost: async () => ({ entries }) })
+    expect(answer).toEqual({ ok: true, data })
   })
 })

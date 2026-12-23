@@ -552,6 +552,7 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       type: 'select',
       value: 'max',
       choices: [
+        { value: 'default', name: 'Default' },
         { value: 'low', name: 'Low' },
         { value: 'high', name: 'High' },
         { value: 'max', name: 'Max' },

@@ -1,6 +1,8 @@
 export interface EffortItem {
   id: string
   label: string
+  /** For the styles whose levels share the width evenly, when the label is too long for that. */
+  short?: string
   trigger?: false
 }
 

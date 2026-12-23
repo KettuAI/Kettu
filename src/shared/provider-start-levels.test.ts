@@ -120,7 +120,21 @@ describe("OpenCode on a provider's model", () => {
     expect(unknown(provider({ ...model, reasoning: false }))).toBe(false)
     const listed = provider({ ...model, reasoningLevels: ['low', 'max'] })
     expect(unknown(listed)).toBe(false)
-    expect(shown('opencode', listed, { known })?.levels).toEqual(['low', 'max'])
+    expect(shown('opencode', listed, { known })?.levels).toEqual(['default', 'low', 'max'])
+  })
+
+  it("starts at the agent's default until a level is picked, whoever lists them", () => {
+    const levels = provider({ ...model, reasoningLevels: ['low', 'medium', 'high'] })
+    const reasons = provider({ ...model, reasoning: true })
+    for (const record of [levels, reasons]) {
+      expect(shown('opencode', record)?.value).toBe('default')
+      expect(shown('opencode', record, { picked: 'default' })?.value).toBe('default')
+      expect(shown('opencode', record, { picked: 'medium' })?.value).toBe('medium')
+      expect(shown('opencode', record, { picked: 'max' })?.value).toMatch(/^(high|max)$/)
+    }
+    // Nothing is lower than the picked level, so none is sent.
+    const high = provider({ ...model, reasoningLevels: ['high'] })
+    expect(shown('opencode', high, { picked: 'low' })?.value).toBe('default')
   })
 
   it('keeps what is known when the provider gets a new id', () => {

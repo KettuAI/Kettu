@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { emptyReplyPrompt, emptyReplyRetry } from './empty-reply'
+import { emptyReplyPrompt, emptyReplyRetry, endedEmpty } from './empty-reply'
 import type { SessionView, StopReason, ThreadEntry, ThreadState, UserContent } from './thread'
 
 type Of<K extends ThreadEntry['kind']> = Extract<ThreadEntry, { kind: K }>
@@ -130,6 +130,28 @@ describe('emptyReplyPrompt', () => {
     expect(
       emptyReplyPrompt(thread([user('ask'), agent('\n'), end(), ...later]), 'after'),
     ).toBeNull()
+  })
+})
+
+describe('a line about where a reply went', () => {
+  const line = other('bot_channel_reply')
+
+  it('hides no empty reply, before its end or after it', () => {
+    expect(empty(user('ask'), line, thought, end())).toBe(true)
+    expect(empty(user('ask'), thought, end(), line)).toBe(true)
+  })
+})
+
+describe('endedEmpty', () => {
+  it('looks at the latest turn that ended', () => {
+    const answered = [user('first'), agent('Because.', { id: 'a1' }), end('one')]
+    const nothing = [user('second'), agent('\n'), end('two')]
+    expect(endedEmpty([])).toBe(false)
+    expect(endedEmpty([user('first'), thought])).toBe(false)
+    expect(endedEmpty(answered)).toBe(false)
+    expect(endedEmpty([...answered, ...nothing])).toBe(true)
+    expect(endedEmpty([...answered, ...nothing, user('third')])).toBe(true)
+    expect(endedEmpty([...answered, user('second'), other('tool'), end('two')])).toBe(false)
   })
 })
 

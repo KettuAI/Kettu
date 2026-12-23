@@ -14,6 +14,7 @@ import {
   type BotTurnAccess,
   type PluginBotChannelRole,
 } from './bot-channel-roles'
+import type { BotPendingResume, BotRepeatable } from './bot-resume'
 import type { BotDelivery } from './bot-delivery'
 import type { BotHandoffAsk } from './bot-handoff-ask'
 import {
@@ -2256,6 +2257,8 @@ export interface BotRequest {
   reconnectedAt?: number
   /** How many times in a row its computer cut it off before it got any further. */
   interruptions?: number
+  /** Kettu's prompt to go on, sent to its session on another computer, until that is answered. */
+  resume?: BotPendingResume
   /** The first attempt's request id when this redoes earlier work (a retry or another review round). */
   taskId?: string
   /** Which attempt of its task this is, from 2; absent for a first attempt. */
@@ -2817,7 +2820,7 @@ export type BotRemoteCall =
       context?: string
     }
   | { kind: 'check_folder'; hostId: string; path: string }
-  | {
+  | ({
       kind: 'send_session'
       hostId: string
       sessionId: string
@@ -2826,11 +2829,12 @@ export type BotRemoteCall =
       from?: FromSession
       /** When true, steer into or interrupt a running turn instead of queuing behind it. */
       now?: boolean
-    }
+    } & BotRepeatable)
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string }
+  /** Answers the latest turn's text, `EMPTY_TURN` when it gave nothing, else null. */
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }
   | {
@@ -2902,8 +2906,11 @@ export type BotRemoteAnswer =
   | { ok: true; data: unknown }
   | {
       ok: false
-      code: 'offline' | 'timeout' | 'not_found' | 'outdated' | 'failed'
+      /** `unsure`: a message sent again did not go, since its computer cannot tell a repeat. */
+      code: 'offline' | 'timeout' | 'not_found' | 'outdated' | 'unsure' | 'failed'
       message: string
+      /** The computer was not connected, so the call never left this one. */
+      unsent?: true
     }
 
 /**

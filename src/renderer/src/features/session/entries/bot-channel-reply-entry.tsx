@@ -101,7 +101,9 @@ function ReplyLine({
   const files = useFilesText(entry)
   const key =
     entry.state === 'kept'
-      ? 'channelReply.kept'
+      ? entry.empty
+        ? 'channelReply.keptEmpty'
+        : 'channelReply.kept'
       : failed
         ? 'channelReply.failed'
         : entry.report
