@@ -28,6 +28,22 @@ export interface ModelRequestsReader {
   raw(target: RequestsTarget, raw: string, full: boolean): Promise<ModelRequestRaw>
 }
 
+/** Marks a handle of the agent's own record, where a session may also be read from memory. */
+export const RECORD_RAW_PREFIX = 'tr:'
+/** Marks a handle of the messages kept in memory, read when the agent has no record. */
+export const MEMORY_RAW_PREFIX = 'acp:'
+
+/** A page whose handles name where they are from, since both kinds look alike. */
+export function tagPage(page: ModelRequestsPage, prefix: string): ModelRequestsPage {
+  return {
+    ...page,
+    turns: page.turns.map((turn) => ({
+      ...turn,
+      requests: turn.requests.map((req) => ({ ...req, raw: `${prefix}${req.raw}` })),
+    })),
+  }
+}
+
 /** The most Raw reads for one request, folded or not. */
 const RAW_LIMIT = 64 << 20
 
