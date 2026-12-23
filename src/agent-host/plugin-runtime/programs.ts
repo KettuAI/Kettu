@@ -51,6 +51,8 @@ export interface AttachedProgram {
   readonly stdin: ProgramChild['stdin']
   /** Makes it wait before it writes more, or go on. */
   hold(held: boolean): void
+  /** Ends it with what it started, and nothing else of the plugin's. */
+  end(): Promise<void>
   /** Resolves once it has ended and what it wrote was read, `DRAIN_MS` after its end at most. */
   readonly ended: Promise<ProgramExit>
 }
@@ -201,6 +203,9 @@ export class PluginPrograms extends ProgramKeeper<Program> {
       hold: (held) => {
         if (held) child.stdout?.pause()
         else child.stdout?.resume()
+      },
+      end: async () => {
+        await this.end([program])
       },
       ended: this.ended(program),
     }

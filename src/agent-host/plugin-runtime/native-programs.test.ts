@@ -461,12 +461,20 @@ async function scripted(options: Partial<NativePlugin> = {}) {
     ...options,
   }
   const cwd = await tempFolder('kettu-native-')
-  const state = { installed: [plugin], loaded: true, loading: false }
+  const state = {
+    installed: [plugin],
+    loaded: true,
+    loading: false,
+    /** What the system takes until a program has started. */
+    starting: null as Promise<void> | null,
+  }
   const heard: Heard[] = []
   const logs: string[] = []
   const runs: {
     held: boolean
     holds: boolean[]
+    /** Whether it was ended by itself, not with all of the plugin's. */
+    ended: boolean
     say(...messages: unknown[]): void
     exit(code: number): Promise<void>
   }[] = []
@@ -478,6 +486,7 @@ async function scripted(options: Partial<NativePlugin> = {}) {
         const run = {
           held: false,
           holds: [] as boolean[],
+          ended: false,
           say: (...messages: unknown[]) =>
             take.stdout(messages.map((message) => `${JSON.stringify(message)}\n`).join('')),
           exit: async (code: number) => {
@@ -487,11 +496,16 @@ async function scripted(options: Partial<NativePlugin> = {}) {
           },
         }
         runs.push(run)
+        await state.starting
         const hold = (held: boolean): void => {
           run.held = held
           run.holds.push(held)
         }
-        return { pid: 1, stdin: null, hold, ended }
+        const stop = (): Promise<void> => {
+          run.ended = true
+          return run.exit(1)
+        }
+        return { pid: 1, stdin: null, hold, end: stop, ended }
       },
       stopped: async () => {},
       dispose: async () => {},
@@ -607,6 +621,71 @@ describe('one that ends while its script is not loaded', () => {
       await runs[0]!.exit(0)
     },
   )
+})
+
+describe('one that is stopped while the system starts it', () => {
+  const outcomes = (heard: Heard[]) => heard.map(({ payload }) => payload.outcome)
+
+  it('is ended, is no crash and does not keep the next from starting', async () => {
+    const { native, state, heard, runs, settle } = await scripted()
+    await runs[0]!.exit(1)
+    let go = (): void => {}
+    for (const n of [1, 2, 3]) {
+      state.starting = new Promise((resolve) => (go = resolve))
+      const start = expect(native.start('p')).rejects.toThrow(/stopped/)
+      await vi.waitFor(() => expect(runs).toHaveLength(n + 1))
+      const stop = native.stop('p')
+      go()
+      await Promise.all([start, stop])
+      expect(runs[n]!.ended).toBe(true)
+      runs[n]!.say('nobody asked')
+      expect(native.status('p')?.state).toBe('stopped')
+    }
+    await settle()
+    expect(outcomes(heard)).toEqual(['ended'])
+
+    state.starting = null
+    await native.start('p')
+    expect(runs).toHaveLength(5)
+    expect(native.status('p')?.state).toBe('running')
+    await runs[4]!.exit(1)
+    await settle()
+    expect(outcomes(heard)).toEqual(['ended', 'ended'])
+  })
+
+  it('leaves alone the next, asked for before the first was gone', async () => {
+    const { native, state, runs } = await scripted()
+    await runs[0]!.exit(1)
+    let go = (): void => {}
+    state.starting = new Promise((resolve) => (go = resolve))
+    const first = expect(native.start('p')).rejects.toThrow(/stopped/)
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    const stop = native.stop('p')
+    await expect(native.send('p', 1)).rejects.toThrow(/does not run/)
+    const second = native.start('p')
+    state.starting = null
+    go()
+    await Promise.all([first, stop, second])
+    expect(runs.map(({ ended }) => ended)).toEqual([false, true, false])
+    expect(native.status('p')?.state).toBe('running')
+  })
+
+  it('does not take the end of the one before from the script', async () => {
+    const { native, state, heard, runs, load, settle } = await scripted()
+    state.loaded = false
+    await runs[0]!.exit(3)
+    await settle()
+    let go = (): void => {}
+    state.starting = new Promise((resolve) => (go = resolve))
+    const start = expect(native.start('p')).rejects.toThrow(/stopped/)
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    const stop = native.stop('p')
+    go()
+    await Promise.all([start, stop])
+    load()
+    await settle()
+    expect(heard).toMatchObject([{ event: 'native.exited', payload: { exitCode: 3 } }])
+  })
 })
 
 describe('the output of one that exited', () => {
