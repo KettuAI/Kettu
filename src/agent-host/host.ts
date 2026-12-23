@@ -11889,6 +11889,13 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.steer(sessionId, itemId))
       },
+      'sessions.retryEmpty': (params, { portId, device }) => {
+        sessions.assertUserWritable(params.sessionId)
+        sessions.dropUnreadMark(params.sessionId)
+        return this.userSends.run(params.sessionId, () =>
+          sessions.emptyRetry.retry(params, portId, fromDevice(device)),
+        )
+      },
       'sessions.sendOriginal': ({ sessionId, entryId }, { portId }) =>
         this.userSends.run(sessionId, () => sessions.sendOriginal(sessionId, entryId, portId)),
       'sessions.sendNow': ({ sessionId, itemId }) => {

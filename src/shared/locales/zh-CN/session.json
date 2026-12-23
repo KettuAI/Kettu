@@ -1905,6 +1905,10 @@
     },
     "resume": "继续",
     "continuePrompt": "继续",
+    "emptyReply": {
+      "title": "智能体没有返回内容。",
+      "hostTooOld": "那台电脑上的 Kettu 版本太旧，无法重新发送，请先在那边更新。"
+    },
     "outOfCredit": {
       "details": "详情",
       "copy": "复制原始信息"
