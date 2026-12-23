@@ -1,0 +1,195 @@
+/* The Share button and its panel. The panel is parts on one edge, each opening and closing in
+   place, so nothing is swapped for something else when the artifact is published. */
+
+.k-share {
+  flex: none;
+}
+/* The words it may say lie on each other, so the widest one sets the width. */
+/* Opened from More, with no button of its own: as tall as one, so the panel clears the bar. */
+.avs-bar__share[data-folded] > .k-share {
+  height: calc(24px * var(--ui-scale));
+}
+.k-share-word {
+  display: inline-grid;
+  justify-items: center;
+}
+.k-share-word > span {
+  display: inline-flex;
+  grid-area: 1 / 1;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+.k-share-word > [aria-hidden] {
+  visibility: hidden;
+}
+.k-share__pop:is(.ui-as-popover, .k-anchored) {
+  z-index: var(--layer-menu);
+  width: calc(320px * var(--ui-scale));
+  padding: 0;
+  white-space: normal;
+}
+.k-share-panel {
+  --share-edge: calc(14px * var(--spacing-scale));
+  --share-gap: calc(10px * var(--spacing-scale));
+  display: flex;
+  flex-direction: column;
+  padding: calc(12px * var(--spacing-scale)) 0 var(--share-edge);
+  font-size: var(--ui-size);
+  color: var(--text-primary);
+}
+.k-share-panel:has(> .k-share-part:last-child[data-open='true']) {
+  padding-bottom: 0;
+}
+.k-share-part {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--duration-base) var(--ease-out-quint);
+}
+.k-share-part[data-open='false'] {
+  grid-template-rows: 0fr;
+}
+.k-share-part > div {
+  min-height: 0;
+  overflow: hidden;
+  transition: opacity var(--duration-fast) ease;
+}
+.k-share-part[data-open='false'] > div {
+  opacity: 0;
+}
+.k-share-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 var(--share-edge) var(--share-gap);
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
+  line-height: calc(20px * var(--ui-scale));
+}
+.k-share-head h2 {
+  margin: 0;
+  font: inherit;
+}
+.k-share-head small {
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.k-share-block {
+  display: grid;
+  gap: calc(8px * var(--spacing-scale));
+  padding: 0 var(--share-edge);
+}
+.k-share-block + .k-share-block {
+  padding-top: var(--share-gap);
+}
+/* The parts clip what is in them, so the rows leave room for a focus ring on both sides. */
+.k-share-row {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  padding: 3px var(--share-edge);
+}
+.k-share-row > [data-slot='input-group'] {
+  flex: 1;
+  width: auto;
+}
+.k-share-row--link {
+  margin-top: -3px;
+  padding-bottom: var(--share-gap);
+}
+.k-share-row--code {
+  padding-top: var(--share-gap);
+}
+/* Addresses and codes are in the code face, without the ligature that turns the x between two
+   digits into a multiplication sign. */
+.k-share-address,
+.k-share-code {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  font-feature-settings: 'calt' 0;
+  text-overflow: ellipsis;
+}
+.k-share-code {
+  letter-spacing: 0.06em;
+}
+.k-share-label {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-normal);
+}
+.k-share-line {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.k-share-line[data-tone='bad'] {
+  color: var(--danger);
+}
+.k-share-wait {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.k-share-wait > [data-slot='spinner'] {
+  flex: none;
+  margin-top: calc(2px * var(--ui-scale));
+}
+.k-share-panel > .k-share-wait,
+.k-share-why {
+  padding: 0 var(--share-edge);
+}
+.k-share-why {
+  padding-top: var(--share-gap);
+}
+.k-share-notice {
+  display: grid;
+  justify-items: start;
+  gap: calc(8px * var(--spacing-scale));
+  padding: var(--share-gap) var(--share-edge) 3px;
+}
+.k-share-notice p {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.k-share-notice[data-tone='bad'] p {
+  color: var(--danger);
+}
+.k-share-notice[data-tone='warn'] p {
+  color: var(--warning);
+}
+.k-share-act {
+  display: grid;
+  gap: var(--share-gap);
+  padding: calc(14px * var(--spacing-scale)) var(--share-edge) 0;
+}
+.k-share-foot {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  margin-top: calc(12px * var(--spacing-scale));
+  padding: calc(6px * var(--spacing-scale)) calc(8px * var(--spacing-scale))
+    calc(6px * var(--spacing-scale)) var(--share-edge);
+  border-top: var(--hairline) solid var(--border-default);
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.k-share-foot > span {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-share-part,
+  .k-share-part > div {
+    transition-duration: 1ms;
+  }
+}
+:root[data-reduce-motion='always'] :is(.k-share-part, .k-share-part > div) {
+  transition-duration: 1ms;
+}

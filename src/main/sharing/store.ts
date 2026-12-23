@@ -88,6 +88,8 @@ export interface PublishedPage {
   access: ShareAccess
   /** The access code while the level is `code`. */
   code: string | null
+  /** The widest level the page may have while a change to it is without an answer. */
+  unconfirmed?: ShareAccess
 }
 
 /**
@@ -235,6 +237,9 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
     ...(ownerAccountId ? { ownerAccountId } : {}),
     access: access as ShareAccess,
     code: code as string | null,
+    ...(target === 'kettu' && SHARE_ACCESS.includes(raw.unconfirmed as ShareAccess)
+      ? { unconfirmed: raw.unconfirmed as ShareAccess }
+      : {}),
   }
 }
 
