@@ -75,6 +75,7 @@
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "levelNotHeld": "The agent could not be set to ask you first, so this message was not run. Pick another agent for the Bot, or let this sender's messages run directly.",
     "readNotHeld": "{{agent}} cannot be kept to reading only, so this work was not started. Pick one of these agents for the Bot instead: {{agents}}.",
+    "runNotHeld": "{{agent}} cannot be kept to reading only, so this run was not started. Pick one of these agents for the routine instead: {{agents}}.",
     "messageDropped": {
       "title": "A message was not run",
       "description": "{{agent}} could not be set to ask first, so a message from {{from}} was not run here."

@@ -441,6 +441,7 @@ export class BotRoutineRuns {
         routineId: params.routine.id,
         runId: params.run.id,
         senderLabel: params.routine.name,
+        ...(params.routine.hold?.outside ? { outside: true as const } : {}),
         ...(params.routine.reportPolicy &&
         params.routine.reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY
           ? { reportPolicy: params.routine.reportPolicy }

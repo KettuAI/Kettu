@@ -117,6 +117,7 @@ import {
   ROUTINE_PATH_CHARS,
   ROUTINE_READ_ROOTS_LIMIT,
   type PermissionScope,
+  type RoutineHold,
   type RoutineRef,
   type RoutineReportPolicy,
   type Schedule,
@@ -2350,6 +2351,8 @@ export interface RoutineChangeEntry {
   before: RoutineCardFields | null
   /** For a deletion, the run sessions deleted with it; else null. */
   sessions: number | null
+  /** The turn that asks, when it is not the owner's own, with the level it leaves the runs. */
+  hold?: RoutineHold
   /** When an unanswered card counts as declined, in the host's milliseconds. */
   expiresAt: number
   outcome: RoutineChangeOutcome | null

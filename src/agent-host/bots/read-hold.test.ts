@@ -23,6 +23,7 @@ import { Diagnostics } from '../diagnostics'
 import type { InstalledBotChannel } from '../plugins/service'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
+import type { RoutineSessionStart } from '../routines/hooks'
 import { SessionManager } from '../sessions'
 import { levelOfPrompt } from '../sessions/outside-turns'
 import type { SessionEvents } from '../sessions/deps'
@@ -999,5 +1000,22 @@ describe('a webhook that takes no calls', { timeout: 30_000 }, () => {
     const answer = await h.call(webhookId, { step: 'first' })
     expect(answer).toMatchObject({ status: 'rejected' })
     expect(JSON.stringify(answer)).not.toMatch(PRIVATE)
+  })
+})
+
+describe('a run of a Routine that may only read', { timeout: 30_000 }, () => {
+  const start = (agentId: AgentId, outside?: BotGrantLevel) =>
+    ({
+      agentId,
+      projectPath: '/no/such/folder',
+      routine: { routineId: 'r-1', runId: 'run-1', ...(outside ? { outside } : {}) },
+    }) as unknown as RoutineSessionStart
+
+  it.each(['omp', 'opencode', 'cursor'] as const)('does not start with %s', async (agentId) => {
+    const { sessions } = await startHost(agentId)
+    await expect(sessions.createRun(start(agentId, 'read'))).rejects.toThrow('Claude Code')
+    // Nothing else is held back: these get as far as the folder that is not there.
+    await expect(sessions.createRun(start(agentId, 'write'))).rejects.not.toThrow('Claude Code')
+    await expect(sessions.createRun(start(agentId))).rejects.not.toThrow('Claude Code')
   })
 })

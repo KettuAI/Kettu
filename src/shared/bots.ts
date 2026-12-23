@@ -52,7 +52,7 @@ import {
   isPermissionScope,
   isTimeLimit,
   type PermissionScope,
-  type RoutineReportPolicy,
+  type RoutineRequestSource,
   type TimeLimitMinutes,
 } from './routines'
 import type {
@@ -2077,7 +2077,7 @@ export type BotRequestSourceKind =
   'main' | 'mention' | 'handoff' | 'channel' | 'routine' | 'webhook'
 
 /** Trigger provenance attached to a BotRequest for routing, UI badges and reply delivery. */
-export interface BotRequestSource {
+export interface BotRequestSource extends RoutineRequestSource {
   kind: BotRequestSourceKind
   /** Originating normal session and host when triggered via @Bot mention or handoff. */
   sessionId?: string
@@ -2106,11 +2106,6 @@ export interface BotRequestSource {
   webhookKey?: string | null
   /** The hand-off a job handed in through the tools serves, when kind === 'handoff'. */
   handoffId?: string
-  /** Linked Routine and run IDs when triggered from a scheduled Routine. */
-  routineId?: string
-  runId?: string
-  /** Completion report policy snapshot for a Routine run (`'always'` when omitted). */
-  reportPolicy?: RoutineReportPolicy
   /** What someone outside asked, or a webhook's instruction, for the notice in the main chat. */
   asked?: string
   /** What whoever asked from outside may do; its reports are answered at the same access. */

@@ -3039,6 +3039,17 @@
     "row": "{{what}}：{{from}} → {{to}}"
   },
   "routineChange": {
+    "outside": "这个请求来自 Kettu 外部。",
+    "held_read": "不管上面的权限怎么写，它运行时只能读取。",
+    "held_write": "它运行时最多只能读取和修改文件。",
+    "held_commands": "它运行时最多只能读取、修改文件和运行命令。",
+    "held_full": "它运行时按上面的权限来。",
+    "heldRun_read": "不管上面的权限怎么写，这次运行只能读取。",
+    "heldRun_write": "这次运行最多只能读取和修改文件。",
+    "heldRun_commands": "这次运行最多只能读取、修改文件和运行命令。",
+    "heldRun_full": "这次运行按上面的权限来。",
+    "heldOwn": "想放开的话，到定时任务页面自己改一下。",
+    "heldOnce": "以后的运行不受影响。",
     "title_create": "新建定时任务",
     "title_update": "修改定时任务",
     "title_delete": "删除定时任务",

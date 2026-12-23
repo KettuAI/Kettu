@@ -191,6 +191,8 @@ export interface HostSyncRoutineItem {
   keptRunSessions: Routine['keptRunSessions']
   /** Sent beside 200 only; versions before 0.1.98 omit it. */
   keepAllRunSessions?: boolean
+  /** The turn that made or changed it, null for the owner's own; an older Kettu omits it. */
+  hold?: Routine['hold'] | null
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: boolean
 }

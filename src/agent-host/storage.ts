@@ -27,6 +27,7 @@ import {
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
+import { isRoutineHold } from '@shared/routine-hold'
 import {
   isBotGrantLevel,
   isBotRequestSourceKind,
@@ -1143,6 +1144,7 @@ function routineOf(value: unknown): Routine | null {
       : {}),
     enabled: value.enabled,
     ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
+    ...(isRoutineHold(value.hold) ? { hold: value.hold } : {}),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     checkedThrough: value.checkedThrough,
@@ -1644,23 +1646,12 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
 }
 
 function routineRefOf(value: unknown): { routine?: RoutineRef } {
-  if (
-    !isRecord(value) ||
-    !isString(value.routineId) ||
-    !isString(value.runId) ||
-    !isRunTrigger(value.trigger) ||
-    !isNullable(isTime)(value.scheduledFor)
-  ) {
-    return {}
-  }
-  return {
-    routine: {
-      routineId: value.routineId,
-      runId: value.runId,
-      trigger: value.trigger,
-      scheduledFor: value.scheduledFor,
-    },
-  }
+  if (!isRecord(value)) return {}
+  const { routineId, runId, trigger, scheduledFor, outside } = value
+  if (!isString(routineId) || !isString(runId) || !isRunTrigger(trigger)) return {}
+  if (!isNullable(isTime)(scheduledFor)) return {}
+  const level = isBotGrantLevel(outside) ? { outside } : {}
+  return { routine: { routineId, runId, trigger, scheduledFor, ...level } }
 }
 
 function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermissionRecord } {
