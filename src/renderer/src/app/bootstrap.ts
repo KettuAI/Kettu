@@ -20,7 +20,10 @@ import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
+import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
+import { frameTold } from '@renderer/lib/plugin-frame/told'
+import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
 import {
   botHost,
   errorMessage,
@@ -499,6 +502,12 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'ssh.signInEnded':
       receiveSshSignInEnded(hostId, event.askId, event.reason)
       return
+    case 'plugins.frameTold':
+      frameTold(event.frames, event.message)
+      return
+    case 'plugins.viewChanged':
+      pluginViewChanged(hostId, event.pluginId, event.views)
+      return
   }
   receiveArtifactEvent(event, hostId)
   if (receivePluginProjectAddEvent(event, hostId) || receivePluginUiEvent(event, hostId)) return
@@ -507,6 +516,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
+  if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
     memoryChanged(hostId)

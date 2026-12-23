@@ -12,7 +12,50 @@
   "moreFor": "更多操作：{{title}}",
   "empty": "这里还没有内容",
   "truncated": "只显示前 {{count}} 项",
+  "stale": "刷新失败，下面是之前的内容。",
+  "chart": {
+    "plot": "图表“{{title}}”，用方向键查看数值",
+    "none": "还没有数据",
+    "unknown": "无数据",
+    "total": "合计",
+    "other": "其他"
+  },
+  "table": {
+    "rows_other": "共 {{shown}} 行",
+    "page": "第 {{page}} 页",
+    "pageOf": "第 {{page}} 页，共 {{pages}} 页",
+    "previous": "上一页",
+    "next": "下一页"
+  },
+  "form": {
+    "number": "请输入数字",
+    "least": "请输入不小于 {{number}} 的数",
+    "most": "请输入不大于 {{number}} 的数",
+    "url": "请输入以 https:// 或 http:// 开头的网址"
+  },
+  "image": "图片无法显示",
   "newerKettu": "这个视图需要更新的 Kettu 才能显示。",
+  "custom": {
+    "by": "插件 {{plugin}} 制作的页面",
+    "frame": "{{view}}，{{plugin}} 制作的页面",
+    "standsIn": "这个浏览器显示不了插件自制的页面，这里是它的简版。在 Kettu 应用里能看到完整页面。",
+    "reload": "重新加载页面",
+    "noAnswer": "插件没能处理刚才的操作",
+    "stopped": {
+      "failed": "页面没能打开",
+      "hung": "页面没有响应",
+      "flood": "页面已被停止",
+      "focus": "页面已被停止",
+      "left": "页面已被停止"
+    },
+    "stoppedText": {
+      "failed": "可能是页面太大，也可能是被拦下了。",
+      "hung": "已把它关掉，免得拖慢 Kettu。",
+      "flood": "它发给插件的消息超过了 Kettu 允许的量。",
+      "focus": "你在别处打字时，它一直抢走键盘。",
+      "left": "插件的页面不能打开别的网址，也不能自己重新加载。"
+    }
+  },
   "confirm": {
     "default": "",
     "title": "{{label}}？"
@@ -49,7 +92,18 @@
       "computer": "电脑",
       "gone": "这个页面现在打不开",
       "goneText": "对应的插件已关闭或移除，或者新版本不再提供这个页面。"
-    }
+    },
+    "hide": "隐藏",
+    "failed": "“{{plugin}}”没有回应",
+    "lines_other": "插件提供的 {{count}} 条信息",
+    "exportAs": "导出为",
+    "drawnBy": "由“{{plugin}}”绘制",
+    "setUp": "设置“{{plugin}}”",
+    "fromPlugins": "来自插件",
+    "showCall": "查看调用内容",
+    "showCard": "查看卡片",
+    "ownPreview": "Kettu",
+    "previewWith": "显示方式"
   },
   "projectAdd": {
     "confirm": "添加为项目",

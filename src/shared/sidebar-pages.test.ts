@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { pluginSlotKey } from './plugin-slot-key'
 import { PLUGIN_SLOT_ENTRY_ID } from './plugin-slots'
 import { PLUGIN_ID } from './plugins'
 import {
@@ -7,13 +8,12 @@ import {
   isPluginSidebarPage,
   isSidebarOrder,
   isSidebarPageList,
-  pluginSidebarPage,
   readSidebarOrder,
   SIDEBAR_PAGES,
 } from './sidebar-pages'
 
-const BOARD = pluginSidebarPage('p0123456789ab', 'board')
-const NOTES = pluginSidebarPage('p0123456789ab', 'notes')
+const BOARD = pluginSlotKey('p0123456789ab', 'board')
+const NOTES = pluginSlotKey('p0123456789ab', 'notes')
 
 describe('the order of the sidebar’s pages', () => {
   it('names a plugin’s page by a plugin and an entry a manifest may have', () => {

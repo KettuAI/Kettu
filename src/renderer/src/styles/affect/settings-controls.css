@@ -47,11 +47,13 @@
   font-weight: var(--weight-medium);
   color: var(--ink);
 }
-:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block) .ui-as-menu {
+:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block, [data-kc='settings.row']) .ui-as-menu {
   min-width: calc(210px * var(--ui-scale));
 }
 /* A choice that removes a safeguard keeps the select's red, focused too, as the menu opens on it. */
-:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block) .ui-as-menu__item[data-danger] {
+:is(.kettu-settings, .kettu-sd)
+  :is(.ui-sg-row, .k-block, [data-kc='settings.row'])
+  .ui-as-menu__item[data-danger] {
   color: var(--danger);
 }
 :is(.kettu-settings, .kettu-sd) .k-input:is(.ui-sg-input, [data-kc]) {

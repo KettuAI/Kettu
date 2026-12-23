@@ -142,6 +142,7 @@ The row under the composer: place, branch, speed, cache, limits and context. On 
 | `place` | Computer and project, with their menus |
 | `branch` | Branch or worktree, with its menu |
 | `agent` | Mark of the agent |
+| `plugins` | What plugins say about the session; left out, it does not show |
 | `mode` | Chat or workflow, on the New session page. Without a place of its own it follows the branch |
 
 | Layout | Values |
@@ -1879,8 +1880,15 @@ To start from:
 <k-each of="figures" as="figure">
   <div class="figure" k-if="figure.choice" k-action="{figure.id}" aria-pressed="{figure.selected}">
     <div class="top">
-      <span class="name">{figure.label}</span>
-      <span class="against" k-if="figure.against" title="{figure.against}">{figure.against}</span>
+      <span class="name"
+        ><k-icon
+          name="{figure.id == 'tokens' ? 'Activity01' : figure.id == 'requests' ? 'ArrowUpRight01' : figure.id == 'cost' ? 'Coins01' : 'Database'}"
+          size="13"
+        />{figure.label}</span
+      >
+      <span class="against" k-if="figure.against" title="{figure.against}"
+        ><span>{figure.against}</span></span
+      >
     </div>
     <strong data-none="{!figure.value}">{figure.value ? figure.value : '—'}</strong>
     <div class="bars">
@@ -1890,8 +1898,15 @@ To start from:
   </div>
   <div class="figure" k-if="!figure.choice">
     <div class="top">
-      <span class="name">{figure.label}</span>
-      <span class="against" k-if="figure.against" title="{figure.against}">{figure.against}</span>
+      <span class="name"
+        ><k-icon
+          name="{figure.id == 'tokens' ? 'Activity01' : figure.id == 'requests' ? 'ArrowUpRight01' : figure.id == 'cost' ? 'Coins01' : 'Database'}"
+          size="13"
+        />{figure.label}</span
+      >
+      <span class="against" k-if="figure.against" title="{figure.against}"
+        ><span>{figure.against}</span></span
+      >
     </div>
     <strong data-none="{!figure.value}">{figure.value ? figure.value : '—'}</strong>
     <div class="made">
@@ -1924,8 +1939,17 @@ The chart over time on the usage page. The numbers come as they are, so a templa
 | `note` | text | What to say then (may be missing) |
 | `top` | number | The highest total, to measure the others by |
 | `topText` | text | The same in words |
-| `average` | number | Average of the periods with any (may be missing) |
+| `average` | number | Average of the periods with any; missing when each bar has its `usual` (may be missing) |
 | `averageText` | text | The same in words (may be missing) |
+| `averageLabel` | text | What the average is, for the legend (may be missing) |
+| `ceiling` | number | The end of Kettu’s scale, a round number no bar and no average is above |
+| `scale` | list | The lines of that scale, from 0 up |
+| `scale[].text` | text | What it says |
+| `scale[].at` | number | How high it is, 0 to 1 |
+| `nowAt` | number | Where now is across the chart, 0 to 1, while hours are to come (may be missing) |
+| `nowText` | text | The word for it (may be missing) |
+| `facts` | texts | What to say under it, such as the busiest hour and how many hours were used |
+| `weekends` | text | The word for the shaded days (may be missing) |
 | `totals` | numbers | Total of each period up to now, for a line |
 | `bars` | list | The periods, oldest first |
 | `bars[].label` | text | Its date in full |
@@ -1936,6 +1960,7 @@ The chart over time on the usage page. The numbers come as they are, so a templa
 | `bars[].share` | number | Its total against the highest, 0 to 1 |
 | `bars[].later` | flag | Whether it is still to come |
 | `bars[].now` | flag | Whether it is under way |
+| `bars[].usual` | number | For an hour of today, its daily average over the last 30 days (may be missing) |
 | `bars[].peak` | flag | Whether it is the highest |
 | `bars[].weekend` | flag | Whether it is a day of the weekend |
 | `bars[].agents` | list | What each agent shown adds to it |
@@ -1965,36 +1990,52 @@ To start from:
         ><i style="background: {agent.color}"></i>{agent.name} <b>{agent.value}</b></span
       >
     </k-each>
+    <span class="mean" k-if="averageLabel" data-dashed="{average > 0}"><i></i>{averageLabel}</span>
   </div>
 </div>
 <p k-if="empty">{note}</p>
 <div class="plot" k-if="!empty">
-  <div class="line" style="bottom: 100%"><span>{topText}</span></div>
-  <div
-    class="line"
-    k-if="average && average < top * 0.9"
-    data-average=""
-    style="bottom: {(average / top) * 100}%"
-  >
-    <span>{averageText}</span>
+  <div class="scale">
+    <k-each of="scale" as="line"><span>{line.text}</span></k-each>
   </div>
-  <k-each of="bars" as="bar">
-    <div
-      class="slot"
-      data-weekend="{bar.weekend}"
-      data-now="{bar.now}"
-      data-later="{bar.later}"
-      title="{bar.label}: {bar.value}"
-    >
-      <div class="stack">
-        <k-each of="bar.agents" as="agent">
-          <i style="height: {agent.share * 100}%; background: {agent.color}"></i>
-        </k-each>
+  <div class="field">
+    <k-each of="scale" as="line"><div class="line" style="bottom: {line.at * 100}%"></div></k-each>
+    <k-each of="bars" as="bar">
+      <div
+        class="slot"
+        data-weekend="{bar.weekend}"
+        data-now="{bar.now}"
+        title="{bar.label}: {bar.value}"
+      >
+        <div
+          class="stack"
+          data-hour="{unit == 'hour'}"
+          style="height: {(bar.total / ceiling) * 100}%"
+        >
+          <k-each of="bar.agents" as="agent">
+            <i style="flex-grow: {agent.share}; background: {agent.color}"></i>
+          </k-each>
+        </div>
+        <i class="usual" k-if="!average" style="bottom: {(bar.usual / ceiling) * 100}%"></i>
+        <b
+          class="peak"
+          k-if="bar.peak"
+          data-beside="{bar.now && nowText && nowAt < 0.9}"
+          style="bottom: {(bar.total / ceiling) * 100}%"
+          >{bar.value}</b
+        >
+        <span class="axis" k-if="bar.axis">{bar.axis}</span>
       </div>
-      <b class="peak" k-if="bar.peak" style="bottom: {bar.share * 100}%">{bar.value}</b>
-      <span class="axis" k-if="bar.axis">{bar.axis}</span>
+    </k-each>
+    <div class="average" k-if="average" style="bottom: {(average / ceiling) * 100}%"></div>
+    <div class="now" k-if="nowText" data-start="{nowAt < 0.1}" style="left: {nowAt * 100}%">
+      <span>{nowText}</span>
     </div>
-  </k-each>
+  </div>
+</div>
+<div class="facts" k-if="facts.length > 0">
+  <k-each of="facts" as="fact"><span>{fact}</span></k-each>
+  <span class="weekends" k-if="weekends"><i></i>{weekends}</span>
 </div>
 ```
 
@@ -2123,6 +2164,221 @@ To start from:
 </div>
 ```
 
+### `artifacts.card`
+
+An artifact: on the Artifacts page, in a conversation, on the overview, in the side panel and in the card of a session. A press on it opens it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `page`, `thread`, `overview`, `panel` or `sidebar` |
+| `title` | text | Its title |
+| `kind` | text | `web`, `document`, `slides`, `sheet` or `canvas` (may be missing) |
+| `kindName` | text | The same in the language of the interface (may be missing) |
+| `version` | number | Its latest version (may be missing) |
+| `versionText` | text | The version or versions in words, such as `v3` or `v3 → v5` (may be missing) |
+| `did` | text | What the turn did, in a conversation: `created`, `updated` or `deleted`; else empty |
+| `facts` | texts | What to say of it, in order: its kind, what was done, its version |
+| `count` | text | Its slides or pages in words (may be missing) |
+| `time` | text | When it changed, or how long it can be restored (may be missing) |
+| `project` | text | Name of the project (may be missing) |
+| `host` | text | Name of the computer when it is another one (may be missing) |
+| `agent` | text | Agent that wrote it (may be missing) |
+| `note` | text | What the agent said about this version (may be missing) |
+| `state` | text | `live`, `deleted` or `erased` |
+| `shared` | text | `public` or `code` when it is published (may be missing) |
+| `sharedText` | text | The same in words (may be missing) |
+| `replies` | number | Comments that wait for you |
+| `unseen` | flag | Whether it changed since you last opened it |
+| `writing` | flag | Whether an agent writes it now |
+| `writingText` | text | That, and where it writes (may be missing) |
+| `open` | flag | Whether it is open beside the conversation |
+| `choosing` | flag | Whether the user is choosing several |
+| `chosen` | flag | Whether it is chosen |
+| `off` | flag | Whether it cannot be opened now |
+| `buttons` | list | What it offers, in order; the `id` is the action of its button |
+| `buttons[].id` | text | Its action |
+| `buttons[].label` | text | Its words |
+| `buttons[].main` | flag | Whether it is the one to press first |
+| `buttons[].danger` | flag | Whether it stops, cancels or removes something |
+| `buttons[].off` | flag | Whether it cannot be pressed now |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `check` | Its checkbox, while the user is choosing several |
+| `picture` | Its page, small, on the Artifacts page, in a conversation and in the sidebar |
+| `icon` | Mark of its kind |
+| `agent` | Mark of the agent that wrote it |
+| `changes` | What an update changed, in a conversation |
+| `dots` | The dots of an agent at work |
+| `menu` | The button of its menu, which also holds Share |
+
+To start from:
+
+```html
+<div class="{place}" data-did="{did}" data-state="{state}">
+  <span class="picture"><k-part name="picture" /></span>
+  <span class="sheet" k-if="place == 'overview'">
+    <span class="kind">{kindName}</span>
+    <span>{versionText}</span>
+  </span>
+  <div class="text">
+    <div class="head">
+      <k-part name="check" />
+      <k-part k-if="place == 'panel' || place == 'sidebar'" name="icon" size="12" />
+      <b><i class="new" k-if="unseen"></i>{title}</b>
+      <span class="end"><k-part name="menu" /></span>
+    </div>
+    <div class="meta" k-if="writing">
+      <k-part name="dots" />
+      <span class="writing">{writingText}</span>
+    </div>
+    <div class="meta" k-if="!writing">
+      <k-part k-if="place == 'page'" name="agent" size="12" />
+      <k-part k-if="place == 'thread'" name="icon" size="12" />
+      <span class="fact" k-if="project">{project}</span>
+      <span class="fact" k-if="place != 'overview' && facts.length > 0">{facts | join(' · ')}</span>
+      <span class="fact time" k-if="time">{time}</span>
+      <span class="fact" k-if="host">{host}</span>
+      <k-icon
+        k-if="shared"
+        name="{shared == 'public' ? 'Globe02' : 'LockPassword'}"
+        size="12"
+        title="{sharedText}"
+      />
+      <span class="replies" k-if="replies > 0"><k-icon name="Comment01" size="12" />{replies}</span>
+    </div>
+    <p k-if="note">{note}</p>
+    <k-part name="changes" />
+  </div>
+  <div class="buttons" k-if="buttons.length > 0">
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}">{button.label}</button>
+    </k-each>
+  </div>
+</div>
+```
+
+### `artifacts.bar`
+
+The bar over an open artifact, in the main area and in the side panel.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `main` or `panel` |
+| `title` | text | Its title |
+| `kind` | text | `web`, `document`, `slides`, `sheet` or `canvas` (may be missing) |
+| `room` | text | `wide`, `medium` or `narrow` |
+| `version` | number | The version shown (may be missing) |
+| `versionText` | text | The version in words, with its age (may be missing) |
+| `versionTone` | text | `earlier` for an older version, `new` when a newer one came (may be missing) |
+| `history` | flag | Whether the list of versions is open |
+| `view` | text | `view`, `comment` or `edit`: what the user does with it |
+| `comments` | number | Open comments |
+| `problems` | number | Errors of a web page |
+| `buttons` | list | What it offers, in order; the `id` is the action of its button |
+| `buttons[].id` | text | Its action |
+| `buttons[].label` | text | Its words |
+| `buttons[].main` | flag | Whether it is the one to press first |
+| `buttons[].danger` | flag | Whether it stops, cancels or removes something |
+| `buttons[].off` | flag | Whether it cannot be pressed now |
+
+| Action | What a press does |
+| --- | --- |
+| `history` | Shows or hides the versions |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `name` | Its mark and title, which switches artifacts; in the side panel, where in it you are |
+| `files` | The files of a web page |
+| `mode` | Switch between looking, commenting and editing |
+| `people` | Who is here |
+| `page` | Width and errors of a web page |
+| `ask` | Asks the agent about it |
+| `share` | Share, with its dialog |
+| `export` | Export, with its menu |
+| `plugins` | The buttons plugins add here |
+| `more` | Everything else, in a menu |
+
+To start from:
+
+```html
+<div class="{place}" data-room="{room}">
+  <div class="lead">
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'back'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="ArrowLeft01" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+    <k-part name="name" />
+    <button
+      class="version"
+      k-if="versionText"
+      k-action="history"
+      aria-pressed="{history}"
+      data-tone="{versionTone}"
+    >
+      {versionText}
+    </button>
+    <k-part name="files" />
+  </div>
+  <div class="tools">
+    <k-part name="people" />
+    <k-part name="page" />
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'reload'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="ArrowReloadHorizontal" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'browser'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="LinkSquare02" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+    <k-part name="mode" />
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'present'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="Play" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+    <k-part name="share" />
+    <k-part name="export" />
+    <k-part name="plugins" />
+    <k-part name="ask" />
+    <k-part name="more" />
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'chat'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="Message01" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+  </div>
+</div>
+```
+
 ### `market.card`
 
 Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workflow, a theme or an avatar pack. A press on it opens its page, where it has one.
@@ -2167,6 +2423,253 @@ To start from:
     <span class="why" k-if="why">{why}</span>
   </div>
   <k-part class="action" name="action" />
+</div>
+```
+
+### `routines.card`
+
+A routine on the Routines page. A press on it opens it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `name` | text | Its name |
+| `who` | text | The agent or Bot that runs it |
+| `project` | text | Name of the project (may be missing) |
+| `host` | text | Name of the computer, when it matters (may be missing) |
+| `away` | flag | Whether that computer is offline |
+| `on` | flag | Whether it is switched on |
+| `state` | text | `next`, `running`, `waiting`, `queued`, `paused`, `done`, `on` or `off` |
+| `status` | text | What it is doing or when it runs next, in words |
+| `detail` | text | Its schedule, or since when it runs (may be missing) |
+| `wait` | text | How long until the next run (may be missing) |
+| `hint` | text | More about it, such as why it is paused (may be missing) |
+| `progress` | number | How far it is to the next run, 0 to 1 (may be missing) |
+| `runs` | list | Its latest runs, oldest first |
+| `runs[].id` | text | Run; as an action it opens it |
+| `runs[].status` | text | `succeeded`, `failed`, `running`, `cancelled` or `skipped` |
+| `runs[].label` | text | When it ran and how it went |
+| `span` | text | The time those runs cover (may be missing) |
+| `verdict` | text | How they went together (may be missing) |
+| `verdictTone` | text | `ok`, `bad` or empty |
+| `last` | group | The latest run that ended (may be missing) |
+| `last.status` | text | How it went |
+| `last.bad` | flag | Whether it failed |
+| `last.when` | text | When, and how long it took (may be missing) |
+| `last.said` | text | What it said |
+| `noRuns` | text | That it never ran, until it does (may be missing) |
+| `noRunsHint` | text | What will show there then (may be missing) |
+| `news` | text | Results you have not seen, in words (may be missing) |
+| `newsBad` | flag | Whether one of them failed |
+| `buttons` | list | What it offers, in order; the `id` is the action of its button |
+| `buttons[].id` | text | Its action |
+| `buttons[].label` | text | Its words |
+| `buttons[].main` | flag | Whether it is the one to press first |
+| `buttons[].danger` | flag | Whether it stops, cancels or removes something |
+| `buttons[].off` | flag | Whether it cannot be pressed now |
+
+| Action | What a press does |
+| --- | --- |
+| `last` | Opens the latest run that ended |
+| `toggle` | Switches it on or off |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `mark` | Mark of the agent or picture of the Bot |
+| `switch` | Its switch |
+| `strip` | Its latest runs as a strip, each with its details and what it offers |
+| `menu` | The button of its menu |
+
+To start from:
+
+```html
+<div class="top">
+  <k-part name="mark" />
+  <span class="who">
+    <b>{who}</b>
+    <span class="host" k-if="host" data-away="{away}">{host}</span>
+    <span k-if="project">{project}</span>
+  </span>
+  <span class="menu"><k-part name="menu" /></span>
+  <k-part name="switch" />
+</div>
+<h3>{name}</h3>
+<div class="next" data-state="{state}">
+  <span class="when">
+    <b>{status}</b>
+    <small k-if="detail">{detail}</small>
+  </span>
+  <span class="end">
+    <span class="wait" k-if="wait">{wait}</span>
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}" aria-disabled="{button.off}" data-over="{wait != ''}">
+        {button.label}
+      </button>
+    </k-each>
+  </span>
+  <p k-if="hint">{hint}</p>
+</div>
+<div class="runs">
+  <div class="strip"><k-part name="strip" /></div>
+  <div class="caption">
+    <span>{span}</span>
+    <span k-if="verdict" data-tone="{verdictTone}">{verdict}</span>
+  </div>
+</div>
+<div class="last">
+  <button k-if="last" k-action="last">
+    <span class="head">
+      <i data-bad="{last.bad}"></i>
+      <b data-bad="{last.bad}">{last.status}</b>
+      <span k-if="last.when">{last.when}</span>
+      <em k-if="news" data-bad="{newsBad}">{news}</em>
+    </span>
+    <span class="said">{last.said}</span>
+  </button>
+  <div k-if="noRuns">
+    <span class="head"><i data-none="true"></i><b>{noRuns}</b></span>
+    <span class="said">{noRunsHint}</span>
+  </div>
+</div>
+```
+
+### `tasks.card`
+
+What shows over a workflow task in the sidebar.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `title` | text | The task |
+| `status` | text | `running`, `done`, `dropped` or `cancelled` |
+| `progress` | text | How far it is, such as `2/5` (may be missing) |
+| `at` | number | The step it is at, from 1 (may be missing) |
+| `steps` | list | Its steps, in order |
+| `steps[].id` | text | Step |
+| `steps[].name` | text | Its name |
+| `steps[].state` | text | `done`, `running`, `needs_you`, `error`, `waiting` or `not_reached` |
+| `steps[].word` | text | Its state in a word (may be missing) |
+| `steps[].current` | flag | Whether the task is at it |
+| `facts` | list | Its project, agents, branch and latest activity |
+| `facts[].id` | text | `project`, `agents`, `branch` or `activity` |
+| `facts[].label` | text | What it is |
+| `facts[].value` | text | What it says |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `ring` | Its steps as a ring |
+
+To start from:
+
+```html
+<div class="head">
+  <k-part name="ring" size="16" />
+  <b>{title}</b>
+  <span k-if="progress">{progress}</span>
+</div>
+<ol>
+  <k-each of="steps" as="step">
+    <li data-state="{step.state}" data-current="{step.current}">
+      <i></i>
+      <span class="name">{step.name}</span>
+      <span class="word" k-if="step.word">{step.word}</span>
+    </li>
+  </k-each>
+</ol>
+<dl>
+  <k-each of="facts" as="fact">
+    <div>
+      <dt>{fact.label}</dt>
+      <dd data-code="{fact.id == 'branch'}">{fact.value}</dd>
+    </div>
+  </k-each>
+</dl>
+```
+
+### `bots.profile`
+
+The top of a Bot’s own column: who it is, how it is and what it does.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `name` | text | Its name |
+| `state` | text | `replying`, `working`, `waiting`, `offline`, `paused` or `idle` |
+| `status` | text | The same in words |
+| `role` | text | What it does, in a sentence (may be missing) |
+| `agent` | text | Its agent |
+| `agentName` | text | Name of the agent |
+| `model` | text | Its model (may be missing) |
+| `host` | text | Name of the computer it lives on |
+| `running` | number | Tasks it works on |
+| `waiting` | number | What waits for you |
+| `today` | number | Tasks of today |
+
+| Action | What a press does |
+| --- | --- |
+| `settings` | Opens its settings |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `picture` | Its picture with its state; `size` sets how large |
+| `agent` | Mark of its agent |
+
+To start from:
+
+```html
+<k-part name="picture" size="64" />
+<h2>{name}</h2>
+<div class="status">
+  <i data-state="{state}"></i>
+  <span>{status}</span>
+  <span class="host">{host}</span>
+</div>
+<p k-if="role">{role}</p>
+```
+
+### `bots.task`
+
+A task of a Bot, in its own column: one that waits for you, one that runs, waits its turn or is done. A press on it opens it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | `session`, `workflow` or `handoff`: how it is done |
+| `state` | text | `needs_you`, `running`, `queued`, `waiting_host`, `done` or `ended` |
+| `title` | text | What it is about |
+| `detail` | text | What it waits for, or what came out (may be missing) |
+| `status` | text | How it stands, in a word (may be missing) |
+| `working` | flag | Whether the Bot works on it now |
+| `waiting` | flag | Whether it waits for you |
+| `full` | flag | Whether Kettu shows it as a card with everything in view, not as a row |
+| `time` | text | When, or for how long (may be missing) |
+| `project` | text | Name of the project (may be missing) |
+| `branch` | text | Its branch (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `mark` | Mark of the agent, the ring of a workflow, or how it ended |
+| `actions` | What it offers, such as Handle in chat, Stop or Details, with what each asks |
+
+To start from:
+
+```html
+<span class="mark" data-state="{state}"><k-part name="mark" /></span>
+<div class="text">
+  <div class="line">
+    <b title="{title}">{title}</b>
+    <span class="end" k-if="!full"><i class="dot" k-if="working && time"></i>{time}</span>
+  </div>
+  <p k-if="full && detail">{detail}</p>
+  <div class="slot" data-offers="{kind != 'handoff'}">
+    <div class="facts">
+      <span class="badge" k-if="status && waiting">{status}</span>
+      <span k-if="full && time">{time}</span>
+      <span class="lead" k-if="!full && detail && !(kind == 'session' && working && branch)"
+        >{detail}</span
+      >
+      <span k-if="kind == 'handoff' && status">{status}</span>
+      <span k-if="project">{project}</span>
+      <code k-if="branch && !full && kind == 'session' && (working || !detail)">{branch}</code>
+    </div>
+    <div class="actions"><k-part name="actions" /></div>
+  </div>
 </div>
 ```
 
@@ -2231,7 +2734,151 @@ To start from:
 </div>
 ```
 
+### `browser.bar`
+
+The bar over a page in Kettu’s own browser, in the side panel. A new tab and a browser joined from outside keep Kettu’s.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `url` | text | Address of the page (may be missing) |
+| `site` | text | The same as the address shows it, such as `example.com/news` (may be missing) |
+| `warning` | flag | Whether its certificate has a problem |
+| `loading` | flag | Whether it is loading |
+| `finding` | flag | Whether the search in the page is open |
+| `tools` | flag | Whether the developer tools are open |
+| `pointing` | flag | Whether the user is pointing at parts of the page |
+| `errors` | number | Errors in the console |
+| `readOnly` | flag | Whether the page can only be looked at |
+| `can` | group | What is there now |
+| `can.back` | flag | Going back |
+| `can.forward` | flag | Going forward |
+| `can.point` | flag | Pointing at parts of the page |
+| `can.open` | flag | Opening it in the user’s browser |
+| `labels` | group | Words for the buttons |
+| `labels.back` | text | Back |
+| `labels.forward` | text | Forward |
+| `labels.reload` | text | Reload |
+| `labels.stop` | text | Stop |
+| `labels.find` | text | Search in the page |
+| `labels.tools` | text | Developer tools |
+| `labels.point` | text | Point at parts of the page |
+| `labels.open` | text | Open in the user’s browser |
+
+| Action | What a press does |
+| --- | --- |
+| `back` | Goes back |
+| `forward` | Goes forward |
+| `reload` | Loads the page again |
+| `stop` | Stops loading |
+| `find` | Shows or hides the search in the page |
+| `tools` | Shows or hides the developer tools |
+| `point` | Starts or stops pointing at parts of the page |
+| `open` | Opens the page in the user’s browser |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `address` | The address, to read and to type in, with its certificate and sign-in |
+| `engine` | Which browser is used, with its menu |
+| `size` | The size of the page, with its menu |
+| `plugins` | The buttons plugins add here |
+
+To start from:
+
+```html
+<k-part name="engine" />
+<button
+  k-action="back"
+  title="{labels.back}"
+  aria-label="{labels.back}"
+  aria-disabled="{!can.back}"
+  k-if="!readOnly"
+>
+  <k-icon name="ArrowLeft01" size="15" />
+</button>
+<button
+  k-action="forward"
+  title="{labels.forward}"
+  aria-label="{labels.forward}"
+  aria-disabled="{!can.forward}"
+  k-if="!readOnly"
+>
+  <k-icon name="ArrowRight01" size="15" />
+</button>
+<button
+  k-action="reload"
+  title="{labels.reload}"
+  aria-label="{labels.reload}"
+  k-if="!readOnly && !loading"
+>
+  <k-icon name="Reload" size="15" />
+</button>
+<button
+  k-action="stop"
+  title="{labels.stop}"
+  aria-label="{labels.stop}"
+  k-if="!readOnly && loading"
+>
+  <k-icon name="Cancel01" size="15" />
+</button>
+<span class="address"><k-part name="address" /></span>
+<button
+  k-action="point"
+  title="{labels.point}"
+  aria-label="{labels.point}"
+  aria-disabled="{!can.point}"
+  aria-pressed="{pointing}"
+  k-if="!readOnly"
+>
+  <k-icon name="CursorRectangleSelection01" size="15" />
+</button>
+<k-part name="size" />
+<button k-action="find" title="{labels.find}" aria-label="{labels.find}" aria-pressed="{finding}">
+  <k-icon name="Search01" size="15" />
+</button>
+<button k-action="tools" title="{labels.tools}" aria-label="{labels.tools}" aria-pressed="{tools}">
+  <k-icon name="CodeSquare" size="15" />
+  <i k-if="errors > 0"></i>
+</button>
+<k-part name="plugins" />
+<button
+  k-action="open"
+  title="{labels.open}"
+  aria-label="{labels.open}"
+  aria-disabled="{!can.open}"
+>
+  <k-icon name="LinkSquare02" size="15" />
+</button>
+<span class="loading" k-if="loading"></span>
+```
+
 ## Settings, dialogs and menus
+
+### `settings.frame`
+
+The window of Settings: its box, its size and where the sections and the open page stand. The element around it is in the middle of the app and has a size of its own until the style gives it another; on a phone it fills the window and has `data-phone-view`. Kettu adds the sections and the page where the template leaves them out, and closes Settings on Escape or a press beside it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `phone` | flag | Whether it fills the window, as on a phone, where one of the two shows at a time |
+| `view` | text | `list`, `results` or `page`: what a phone shows now |
+
+| Action | What a press does |
+| --- | --- |
+| `close` | Closes Settings, for a button of the template in place of the part `close`; not on a phone, where the page's own bar has it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `nav` | The sections, drawn by `settings.nav` |
+| `page` | The open page, or what the search finds. It scrolls by itself |
+| `close` | Kettu's button that closes Settings |
+
+To start from:
+
+```html
+<k-part class="nav" name="nav" />
+<k-part class="page" name="page" />
+<button class="close" k-if="!phone" k-action="close"><k-icon name="Cancel01" size="16" /></button>
+```
 
 ### `settings.nav`
 
@@ -2528,6 +3175,72 @@ To start from:
   <k-part class="shortcut" name="shortcut" />
   <k-icon class="more" k-if="kind == 'submenu'" name="ArrowRight01" size="14" />
   <k-part class="check" k-if="choice" name="check" />
+</div>
+```
+
+### `menu.account`
+
+The menu of the account at the sidebar's foot: who is signed in, what the account uses of its plan, help, and signing in or out.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `name` | text | Name of the account, or what stands in its place |
+| `line` | text | Its email address, or what is going on |
+| `state` | text | `signed-in`, `signing-in`, `signed-out`, `self-hosted` without an account, or `host` where the web client shows a computer |
+| `plan` | text | Name of its plan (may be missing) |
+| `paid` | flag | Whether the plan is a paid one |
+| `groups` | list | Its entries in their groups |
+| `groups[].id` | text | Its place, such as `0` |
+| `groups[].note` | text | A line over its entries (may be missing) |
+| `groups[].entries` | list | Its entries |
+| `groups[].entries[].id` | text | Entry, such as `devices`, `storage`, `points` or `sign-out`: the name of its icon as a part and of its action |
+| `groups[].entries[].label` | text | What it says |
+| `groups[].entries[].look` | text | `primary` for the one thing to do, `soft` for a calm button (may be missing) |
+| `groups[].entries[].detail` | text | A word at its end, such as the version (may be missing) |
+| `groups[].entries[].shortcut` | text | Its shortcut (may be missing) |
+| `groups[].entries[].used` | text | How much of it is used, or how many there are (may be missing) |
+| `groups[].entries[].limit` | text | How much of it the plan gives (may be missing) |
+| `groups[].entries[].level` | text | `high` or `full` when little or nothing is left (may be missing) |
+| `groups[].entries[].unread` | flag | Whether it shows a number that is not known yet |
+
+| Action | What a press does |
+| --- | --- |
+| `profile` | Opens the account on the web; only when signed in |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `picture` | Picture of the account, its initials or a mark |
+
+To start from:
+
+```html
+<div class="card">
+  <div class="who" k-action="profile">
+    <k-part class="picture" name="picture" />
+    <span class="text">
+      <span class="name"><b>{name}</b><i k-if="plan" data-paid="{paid}">{plan}</i></span>
+      <span class="line">{line}</span>
+    </span>
+    <k-icon class="go" name="ArrowUpRight01" size="14" />
+  </div>
+  <k-each of="groups" as="group">
+    <div class="group" data-note="{group.note}">
+      <p k-if="group.note">{group.note}</p>
+      <k-each of="group.entries" as="entry">
+        <button class="entry" k-action="{entry.id}" data-look="{entry.look}">
+          <k-part class="icon" name="{entry.id}" size="16" />
+          <span class="label">{entry.label}</span>
+          <span class="value" k-if="entry.used" data-level="{entry.level}"
+            >{entry.used}<small k-if="entry.limit"> / {entry.limit}</small></span
+          >
+          <span class="faint" k-if="entry.unread">—</span>
+          <span class="faint" k-if="entry.detail || entry.shortcut"
+            >{entry.detail || entry.shortcut}</span
+          >
+        </button>
+      </k-each>
+    </div>
+  </k-each>
 </div>
 ```
 

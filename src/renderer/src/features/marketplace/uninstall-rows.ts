@@ -12,6 +12,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { settingTitle, type InstalledKettuPlugin } from '@shared/plugins'
 import { currentLocale } from '@renderer/lib/i18n'
+import { filledSettings } from './plugin-model'
 import type { RemovedRow } from './uninstall-parts'
 
 /** What goes with a plugin: its secrets, settings, items, Bot channels and the memory it keeps. */
@@ -19,9 +20,7 @@ export function usePluginRemovedRows(plugin: InstalledKettuPlugin): RemovedRow[]
   const { t } = useTranslation('marketplace')
   const locale = currentLocale()
   const rows: RemovedRow[] = []
-  const secrets = plugin.contents.settings.filter((setting) =>
-    plugin.secretsSet?.includes(setting.key),
-  )
+  const { secrets, others } = filledSettings(plugin)
   if (secrets.length > 0) {
     rows.push({
       key: 'secrets',
@@ -32,13 +31,12 @@ export function usePluginRemovedRows(plugin: InstalledKettuPlugin): RemovedRow[]
       note: t('get.uninstall.secretsNote'),
     })
   }
-  const values = Object.keys(plugin.values ?? {}).length
-  if (values > 0) {
+  if (others.length > 0) {
     rows.push({
       key: 'settings',
       icon: Settings02Icon,
       title: t('get.uninstall.settings'),
-      note: t('get.uninstall.settingsNote', { count: values }),
+      note: t('get.uninstall.settingsNote', { count: others.length }),
     })
   }
   if ((plugin.contents.botChannels?.length ?? 0) > 0) {

@@ -146,7 +146,11 @@
     "islandShort": "Island",
     "retryShort": "Retry",
     "sizeBars": "Bars",
-    "openSetting": "Open {{name}} settings"
+    "openSetting": "Open {{name}} settings",
+    "plugin": "Plugin",
+    "pluginFailed": "Didn't answer",
+    "pluginGone": "Off or removed",
+    "fromPlugin": "From {{plugin}}"
   },
   "catalog": {
     "new-session": {

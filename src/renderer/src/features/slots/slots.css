@@ -40,6 +40,195 @@
   color: var(--text-tertiary);
 }
 
+/* A figure or a state in the colour of what it means. */
+[data-tone].k-slot-menu__from,
+[data-tone].k-slot-line {
+  --k-slot-tone: var(--text-secondary);
+}
+[data-tone='success'].k-slot-menu__from,
+[data-tone='success'].k-slot-line {
+  --k-slot-tone: var(--success);
+}
+[data-tone='warning'].k-slot-menu__from,
+[data-tone='warning'].k-slot-line {
+  --k-slot-tone: var(--warning);
+}
+[data-tone='danger'].k-slot-menu__from,
+[data-tone='danger'].k-slot-line {
+  --k-slot-tone: var(--danger);
+}
+[data-tone].k-slot-menu__from {
+  color: var(--k-slot-tone);
+}
+
+/* Lines in the row under the composer. As the row narrows they lose their words, then stand in one
+   menu; more of them than fit side by side start there. */
+.k-slot-lines {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.k-slot-line {
+  flex: none;
+  gap: 5px;
+}
+.k-slot-line__text {
+  max-width: calc(130px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-slot-line__value {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.k-slot-line[data-tone] > :is(.k-slot-line__value, svg) {
+  color: var(--k-slot-tone);
+}
+.k-slot-bar {
+  --bar-height: 3px;
+  flex: none;
+  width: calc(36px * var(--ui-scale));
+}
+.kettu-tray--fold[data-fold-1] .k-slot-line__text,
+.kettu-tray--fold[data-fold-3] .k-slot-line,
+.kettu-tray--fold:not([data-fold-3]) .k-slot-lines:not([data-more]) > .k-slot-lines__all,
+.k-slot-lines[data-more] > .k-slot-line {
+  display: none;
+}
+
+/* A plugin's row on the board: its bar stands after what it says. */
+.k-slot-row__detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A plugin's view inside a card, a block or a row: as tall as what it shows, up to a limit past
+   which it scrolls. Its bar shows only once there is a view to go back to. */
+.k-slot-view {
+  min-width: 0;
+}
+.k-slot-view > .kpv {
+  height: auto;
+  max-height: var(--k-slot-most, calc(420px * var(--ui-scale)));
+}
+.k-slot-view > .kpv[data-state='loading'] {
+  /* As tall as the rows that stand for a view while it is read. */
+  min-height: var(--k-slot-height, calc(182px * var(--ui-scale)));
+}
+/* Kettu's own drawing needs no bar here; a page of the plugin's own keeps the one that says so. */
+.k-slot-view > .kpv > .kpv-bar:not([data-back], :has(.kpv-by)) {
+  display: none;
+}
+.k-slot-view .kpv-frame[data-fit] {
+  flex: 0 1 auto;
+}
+.k-slot-view > .kpv > .kpv-scroll > .kpv-state {
+  min-height: 0;
+  padding-block: 20px;
+}
+
+/* It stands on a surface of Kettu's already, in line with that one's head, so its cards are only
+   outlined. */
+.k-slot-view:not(.k-slot-file) .kpv-doc {
+  max-width: none;
+  padding: 14px;
+}
+.k-slot-card > .k-slot-view .kpv-doc {
+  padding-top: 2px;
+}
+.k-slot-view:not(.k-slot-file) :is(.kpv-panel, .kpv-doc .kpv-card) {
+  background: none;
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+}
+
+/* A file takes the whole body of its tab. */
+.k-slot-file {
+  --k-slot-most: 100%;
+  height: 100%;
+}
+.k-slot-file > .kpv {
+  height: 100%;
+}
+
+/* Whose it is, quiet until pointed at. */
+.k-slot-owner {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: 3px;
+  align-items: center;
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.k-slot-owner > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-slot-owner > svg {
+  flex: none;
+}
+.k-slot-owner:is(:hover, [data-popup-open]) {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+/* Cards of a page, one size in a row. */
+.k-slot-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(300px * var(--ui-scale))), 1fr));
+  gap: var(--space-3);
+}
+.k-slot-card {
+  --k-slot-most: calc(300px * var(--ui-scale));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.k-slot-card__head {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+  height: calc(40px * var(--ui-scale));
+  padding: 0 8px 0 14px;
+  color: var(--text-secondary);
+}
+.k-slot-card__head > h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.k-slot-card__head > .k-slot-owner {
+  max-width: 45%;
+}
+
+/* A call of a plugin's tool, in the body of its row. */
+.k-slot-tool {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.k-slot-tool__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 4px 6px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+
 /* A plugin's page: its view in one column, as wide as Kettu's own pages. */
 .kpv-page {
   flex: 1;

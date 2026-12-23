@@ -5,6 +5,7 @@ import { createRedactor } from '@shared/log/redact'
 import { tempFolder } from '../testing/temp'
 import {
   ACTIVITY_FILE,
+  ACTIVITY_WRITE_MS,
   PLUGIN_ACTIVITY_TARGETS,
   PluginActivityStore,
   type PluginActivityFact,
@@ -71,16 +72,24 @@ describe('what a plugin did', () => {
   })
 
   it('is written once for a busy plugin, not at each call', async () => {
-    vi.useFakeTimers()
+    // Its own timers only: other tests of the same worker may leave some behind.
+    const set = vi.spyOn(globalThis, 'setTimeout')
+    const cleared = vi.spyOn(globalThis, 'clearTimeout')
+    const timers = () =>
+      set.mock.calls.flatMap(([, ms], i) =>
+        ms === ACTIVITY_WRITE_MS ? [set.mock.results[i]?.value as unknown] : [],
+      )
     try {
       const activity = store()
       for (let i = 0; i < 10_000; i++) activity.record(PLUGIN, network('api.example.com'))
-      expect(vi.getTimerCount()).toBe(1)
+      expect(timers()).toHaveLength(1)
       await expect(stat(file())).rejects.toMatchObject({ code: 'ENOENT' })
       await activity.flush()
-      expect(vi.getTimerCount()).toBe(0)
+      expect(timers()).toHaveLength(1)
+      expect(cleared).toHaveBeenCalledWith(timers()[0])
     } finally {
-      vi.useRealTimers()
+      set.mockRestore()
+      cleared.mockRestore()
     }
     expect(JSON.parse(await readFile(file(), 'utf8'))).toMatchObject({
       entries: [{ count: 10_000 }],

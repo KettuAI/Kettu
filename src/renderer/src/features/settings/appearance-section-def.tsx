@@ -2,12 +2,17 @@
 
 import { PaintBoardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { DEFAULT_SETTINGS, isOwnSidebarPage, USER_FONT_ROLES } from '@shared/settings'
+import {
+  DEFAULT_SETTINGS,
+  isKettuToolbarItem,
+  isOwnSidebarPage,
+  USER_FONT_ROLES,
+} from '@shared/settings'
 import { fullSidebarOrder } from '@shared/sidebar-pages'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { formatShortcut, isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/toolbar-model'
+import { toolbarItemThere, toolbarRow } from '@renderer/features/shell/toolbar-model'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import { AppIconTiles } from './app-icon-section'
 import { EffortStyleSection } from './effort-style-section'
@@ -27,6 +32,7 @@ import {
 } from './appearance-controls'
 import { CodeBlockExpand, CodeBlockWrap, ConversationWidth } from './conversation-controls'
 import { useSidebarPages } from '@renderer/features/slots/sidebar-slot'
+import { useToolbarEntries, withOffered } from '@renderer/features/slots/toolbar-slot'
 import { SidebarCard } from './sidebar-pages'
 import { ToolbarCard } from './toolbar-settings'
 import { ThemeRow } from './theme-section'
@@ -58,8 +64,9 @@ export function useAppearanceSection(): SectionDef {
     sidebarOrder,
     pages.map((page) => page.key),
   ).flatMap((key) => pages.find((page) => page.key === key) ?? [])
-  const toolbarLeft = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarLeft)
-  const toolbarRight = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarRight)
+  const appearance = useHostScope().useSettingsStore((s) => s.settings.appearance)
+  const buttons = useToolbarEntries()
+  const { toolbarLeft, toolbarRight } = withOffered(appearance, buttons)
   const appIconDescription = t(
     isMac
       ? 'appearance.appIcon.description'
@@ -272,10 +279,18 @@ export function useAppearanceSection(): SectionDef {
         render: () => null,
       },
       ...[...toolbarLeft, ...toolbarRight]
-        .filter((item) => canCustomizeToolbarPin || item !== 'pin')
-        .map((item) => ({
+        .filter((item) => toolbarItemThere(item, buttons))
+        .map((item): RowDef => ({
           id: toolbarRow(item),
-          setting: `appearance.toolbar-${item}` as const,
+          ...(isKettuToolbarItem(item)
+            ? { setting: `appearance.toolbar-${item}` as const }
+            : {
+                setting: 'appearance.toolbar-plugin-buttons',
+                item: {
+                  name: buttons.get(item)?.label ?? '',
+                  description: buttons.get(item)?.plugin.title,
+                },
+              }),
           group: toolbar,
           render: () => null,
         })),

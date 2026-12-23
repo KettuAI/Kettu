@@ -23,6 +23,7 @@ import { css as prefsCss } from '@renderer/components/affect/settings-preference
 import { EmptyNote } from '@renderer/components/ui/empty'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
+import { offers } from '@renderer/features/theme-components/placed'
 import { useHasEnglish } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
@@ -68,6 +69,7 @@ import { GroupLabel, Notice, PageHeader, RowFrame, RowGroup, RowText, SectionBod
 import { SettingsDialogFrame } from './settings-dialog'
 import { attachCardGlide, useSettingsNavGlide } from './settings-glide'
 import { SETTINGS_CORE_STYLES } from './settings-styles'
+import { ThemedFrame } from './themed-frame'
 import { ThemedNav } from './themed-nav'
 import { webClusters } from './web-sections'
 import { useClientParts, useSettingsSections, type ClientParts } from './pages'
@@ -190,6 +192,7 @@ function SettingsLayout({
     return { sections: flat, groups: grouped }
   }, [all, scope.hostId])
   const themedNav = useThemeComponent('settings.nav')
+  const themedFrame = useThemeComponent('settings.frame')
   const navLayout = useThemeLayout('settings.nav')
   const arranged = useMemo(
     () =>
@@ -503,121 +506,136 @@ function SettingsLayout({
       </div>
     </nav>
   )
-  return (
-    <>
-      {themedNav ? (
-        <ThemedNav
-          of={themedNav}
-          // A phone shows one of the two at a time, and which one is not the theme's to say.
-          nav={
-            <nav
-              {...navProps}
-              data-phone-view={phone ? phoneView : undefined}
-              style={phone && phoneView === 'page' ? { display: 'none' } : undefined}
-            />
-          }
-          listRef={navList}
-          groups={arranged}
-          current={searching ? null : page.id}
-          counts={searching ? new Map(hits.map((hit) => [hit.id, hit.rows.length])) : null}
-          phone={phone}
-          title={
-            <h2 id={titleId} className="k-inherit">
-              {t('page.title')}
-            </h2>
-          }
-          search={<SettingsSearch value={query} onChange={setQuery} inputRef={search} />}
-          scope={picker && <HostPicker hostId={scope.hostId} />}
-          onChoose={choose}
-          fallback={ownNav}
+  const nav = themedNav ? (
+    <ThemedNav
+      of={themedNav}
+      // A phone shows one of the two at a time, and which one is not the theme's to say.
+      nav={
+        <nav
+          {...navProps}
+          data-phone-view={phone ? phoneView : undefined}
+          style={phone && phoneView === 'page' ? { display: 'none' } : undefined}
         />
-      ) : (
-        ownNav
-      )}
-      <div
-        ref={scroller}
-        data-kettu-region="settings-body"
-        data-phone-view={phoneView}
-        className="kettu-settings__page"
-      >
-        {phone && phoneView === 'page' ? (
-          <div className="kettu-settings__bar">
-            {/* Back to the list of sections, or from an item's page to its section, whose own way
+      }
+      listRef={navList}
+      groups={arranged}
+      current={searching ? null : page.id}
+      counts={searching ? new Map(hits.map((hit) => [hit.id, hit.rows.length])) : null}
+      phone={phone}
+      title={
+        <h2 id={titleId} className="k-inherit">
+          {t('page.title')}
+        </h2>
+      }
+      search={<SettingsSearch value={query} onChange={setQuery} inputRef={search} />}
+      scope={picker && <HostPicker hostId={scope.hostId} />}
+      onChoose={choose}
+      fallback={ownNav}
+    />
+  ) : (
+    ownNav
+  )
+  const closeButton = (
+    <button
+      type="button"
+      className="ui-as-icon-btn kettu-settings__close"
+      aria-label={t('page.close')}
+      onClick={closeSettings}
+    >
+      <Icon icon={Cancel01Icon} size={16} />
+    </button>
+  )
+  const pane = (
+    <div
+      ref={scroller}
+      data-kettu-region="settings-body"
+      data-phone-view={phoneView}
+      className="kettu-settings__page"
+    >
+      {phone && phoneView === 'page' ? (
+        <div className="kettu-settings__bar">
+          {/* Back to the list of sections, or from an item's page to its section, whose own way
                 back above its title the bar takes the place of. */}
-            <button type="button" onClick={settingsBack} className="k-back">
-              <Icon icon={ArrowLeft01Icon} size={16} />
-              {item ? page.title : t('page.title')}
-            </button>
-            <button
-              type="button"
-              className="ui-as-icon-btn"
-              aria-label={t('page.close')}
-              onClick={closeSettings}
+          <button type="button" onClick={settingsBack} className="k-back">
+            <Icon icon={ArrowLeft01Icon} size={16} />
+            {item ? page.title : t('page.title')}
+          </button>
+          <button
+            type="button"
+            className="ui-as-icon-btn"
+            aria-label={t('page.close')}
+            onClick={closeSettings}
+          >
+            <Icon icon={Cancel01Icon} size={18} />
+          </button>
+        </div>
+      ) : (
+        !phone && !(themedFrame && offers(themedFrame.template, 'close')) && closeButton
+      )}
+      <FlashContext.Provider value={flash}>
+        {/* A client's section shows this computer's own, whichever host the picker chose. */}
+        <HostScopeContext.Provider value={hostPage ? scope : LOCAL_SCOPE}>
+          <AgentMarkHost.Provider value={hostPage ? scope.hostId : null}>
+            <div
+              key={
+                (item ? `${page.id}/${item}` : page.id) + (hostPage ? `@${scope.hostId ?? ''}` : '')
+              }
+              className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body"
+              data-section={!searching && !item ? page.id : undefined}
             >
-              <Icon icon={Cancel01Icon} size={18} />
-            </button>
-          </div>
-        ) : (
-          !phone && (
-            <button
-              type="button"
-              className="ui-as-icon-btn kettu-settings__close"
-              aria-label={t('page.close')}
-              onClick={closeSettings}
-            >
-              <Icon icon={Cancel01Icon} size={16} />
-            </button>
-          )
-        )}
-        <FlashContext.Provider value={flash}>
-          {/* A client's section shows this computer's own, whichever host the picker chose. */}
-          <HostScopeContext.Provider value={hostPage ? scope : LOCAL_SCOPE}>
-            <AgentMarkHost.Provider value={hostPage ? scope.hostId : null}>
-              <div
-                key={
-                  (item ? `${page.id}/${item}` : page.id) +
-                  (hostPage ? `@${scope.hostId ?? ''}` : '')
-                }
-                className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body"
-                data-section={!searching && !item ? page.id : undefined}
-              >
-                {searching && (
-                  <SearchResults query={needle} hits={hits} count={hitCount} onGo={go} />
-                )}
-                {/* Keep the active settings page/editor mounted during search so unsaved drafts survive typing. */}
-                <div hidden={searching}>
-                  {item && page.itemPage ? (
-                    waiting ? (
+              {searching && <SearchResults query={needle} hits={hits} count={hitCount} onGo={go} />}
+              {/* Keep the active settings page/editor mounted during search so unsaved drafts survive typing. */}
+              <div hidden={searching}>
+                {item && page.itemPage ? (
+                  waiting ? (
+                    <SettingsSkeleton />
+                  ) : unread !== null ? (
+                    <SettingsUnread hostId={scope.hostId!} error={unread} />
+                  ) : (
+                    page.itemPage(item)
+                  )
+                ) : (
+                  <section aria-labelledby={`settings-${page.id}`}>
+                    {page.hero ?? (
+                      <PageHeader id={`settings-${page.id}`} title={page.title}>
+                        {page.description}
+                      </PageHeader>
+                    )}
+                    {waiting ? (
                       <SettingsSkeleton />
                     ) : unread !== null ? (
                       <SettingsUnread hostId={scope.hostId!} error={unread} />
                     ) : (
-                      page.itemPage(item)
-                    )
-                  ) : (
-                    <section aria-labelledby={`settings-${page.id}`}>
-                      {page.hero ?? (
-                        <PageHeader id={`settings-${page.id}`} title={page.title}>
-                          {page.description}
-                        </PageHeader>
-                      )}
-                      {waiting ? (
-                        <SettingsSkeleton />
-                      ) : unread !== null ? (
-                        <SettingsUnread hostId={scope.hostId!} error={unread} />
-                      ) : (
-                        <SectionBody section={page} />
-                      )}
-                      {!waiting && unread === null && page.footer}
-                    </section>
-                  )}
-                </div>
+                      <SectionBody section={page} />
+                    )}
+                    {!waiting && unread === null && page.footer}
+                  </section>
+                )}
               </div>
-            </AgentMarkHost.Provider>
-          </HostScopeContext.Provider>
-        </FlashContext.Provider>
-      </div>
+            </div>
+          </AgentMarkHost.Provider>
+        </HostScopeContext.Provider>
+      </FlashContext.Provider>
+    </div>
+  )
+  const own = (
+    <>
+      {nav}
+      {pane}
     </>
+  )
+  if (!themedFrame) return own
+  return (
+    <ThemedFrame
+      of={themedFrame}
+      phone={phone}
+      view={phoneView}
+      nav={nav}
+      page={pane}
+      close={closeButton}
+      closeLabel={t('page.close')}
+      fallback={own}
+    />
   )
 }
 

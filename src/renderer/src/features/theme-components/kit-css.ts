@@ -10,7 +10,10 @@ export const KIT_CSS = `
   --k-full: var(--danger);
   --k-track: color-mix(in srgb, var(--ink) 15%, transparent);
 }
-:where([data-kc='ui.segmented']) { grid-template-columns: none; }
+:where([data-kc='settings.frame']) { position: relative; display: flex; box-sizing: border-box; width: min(1060px * var(--ui-scale), calc(100% - 64px)); height: calc(100% - 112px); overflow: hidden; background: var(--panel); }
+@media (max-width: 759px) { :where([data-kc='settings.frame']) { width: calc(100% - 24px); height: calc(100% - 88px); } }
+:where([data-kc='settings.frame'][data-phone-view]) { width: 100%; height: 100%; }
+:where([data-kc='ui.segmented']) { grid-template-columns: none; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 :where([data-kc] [data-kc-folded]) { display: none !important; }
 :where([data-kc-measuring] .k-part) { flex-shrink: 0 !important; }
 :where([data-kc] [data-kc-action]) { cursor: default; user-select: none; }

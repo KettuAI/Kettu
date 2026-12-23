@@ -4,6 +4,25 @@
 import { flag, list, number, optional, text, type ComponentSpec } from '../schema'
 
 export const SETTINGS_COMPONENTS = {
+  'settings.frame': {
+    about:
+      'The window of Settings: its box, its size and where the sections and the open page stand. The element around it is in the middle of the app and has a size of its own until the style gives it another; on a phone it fills the window and has `data-phone-view`. Kettu adds the sections and the page where the template leaves them out, and closes Settings on Escape or a press beside it.',
+    fields: {
+      phone: flag(
+        'Whether it fills the window, as on a phone, where one of the two shows at a time',
+      ),
+      view: text('`list`, `results` or `page`: what a phone shows now'),
+    },
+    actions: {
+      close:
+        "Closes Settings, for a button of the template in place of the part `close`; not on a phone, where the page's own bar has it",
+    },
+    parts: {
+      nav: 'The sections, drawn by `settings.nav`',
+      page: 'The open page, or what the search finds. It scrolls by itself',
+      close: "Kettu's button that closes Settings",
+    },
+  },
   'settings.nav': {
     about:
       'The list of sections at the left of Settings, or its first page on a phone. The entry of the open section has `aria-current="page"`, and `layout` arranges the sections within their group; Appearance always stays. On a phone the element around it has `data-phone-view`, `list` or, while searching, `results`.',
@@ -181,6 +200,40 @@ export const SETTINGS_COMPONENTS = {
       shortcut: 'Its keys, or a short word at its end',
       check: 'A check mark, there while it is chosen',
     },
+  },
+  'menu.account': {
+    about:
+      "The menu of the account at the sidebar's foot: who is signed in, what the account uses of its plan, help, and signing in or out.",
+    fields: {
+      name: text('Name of the account, or what stands in its place'),
+      line: text('Its email address, or what is going on'),
+      state: text(
+        '`signed-in`, `signing-in`, `signed-out`, `self-hosted` without an account, or `host` where the web client shows a computer',
+      ),
+      plan: optional(text('Name of its plan')),
+      paid: flag('Whether the plan is a paid one'),
+      groups: list('Its entries in their groups', {
+        id: text('Its place, such as `0`'),
+        note: optional(text('A line over its entries')),
+        entries: list('Its entries', {
+          id: text(
+            'Entry, such as `devices`, `storage`, `points` or `sign-out`: the name of its icon as a part and of its action',
+          ),
+          label: text('What it says'),
+          look: optional(text('`primary` for the one thing to do, `soft` for a calm button')),
+          detail: optional(text('A word at its end, such as the version')),
+          shortcut: optional(text('Its shortcut')),
+          used: optional(text('How much of it is used, or how many there are')),
+          limit: optional(text('How much of it the plan gives')),
+          level: optional(text('`high` or `full` when little or nothing is left')),
+          unread: flag('Whether it shows a number that is not known yet'),
+        }),
+      }),
+    },
+    actions: {
+      profile: 'Opens the account on the web; only when signed in',
+    },
+    parts: { picture: 'Picture of the account, its initials or a mark' },
   },
   'popover.frame': {
     about:

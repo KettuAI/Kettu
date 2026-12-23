@@ -13,6 +13,7 @@ import { learnArtifactHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hydrateSessionSummaryResult } from '@renderer/stores/archived-sessions'
 import { receivePluginBadges } from '@renderer/stores/plugin-badges'
+import { receivePluginItems } from '@renderer/stores/plugin-items'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openArtifact, openSession } from '@renderer/stores/view'
@@ -87,6 +88,8 @@ function answer(
 export function receivePluginUiEvent(event: HostEvent, hostId: string | null): boolean {
   if (event.type === 'plugins.badges') receivePluginBadges(hostId, event.badges)
   else if (event.type === 'plugins.ui') answer(event, hostId)
+  else if (event.type === 'plugins.items')
+    receivePluginItems({ ...event, hostId }, event.shows, event.again)
   else return false
   return true
 }

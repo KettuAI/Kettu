@@ -47,6 +47,7 @@ import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
+import { MenuSlot } from '@renderer/features/slots/menu-slot'
 import { copyWithToast } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
@@ -344,6 +345,13 @@ export function ProjectMenuItems({
       <MenuWhat name={project.name} hostId={hostId} />
       {groups.map((group, index) => (
         <DropdownMenuGroup key={group[0]}>
+          {index === groups.length - 1 && (
+            <MenuSlot
+              place="project"
+              hostId={hostId}
+              subject={() => ({ kind: 'project', path: hostPath(project.path) })}
+            />
+          )}
           {index > 0 && <DropdownMenuSeparator />}
           {group.map(renderItem)}
         </DropdownMenuGroup>

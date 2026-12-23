@@ -263,6 +263,7 @@ export function sessionsValidators(
         throw invalidParams('requestId must not be blank')
       }
       const registerProject = optionalFlag(o, 'registerProject')
+      const routable = optionalFlag(o, 'routable')
       let authorizedRoots: string[] | undefined
       if (o.authorizedRoots !== undefined) {
         if (o.projectPath === null) {
@@ -325,6 +326,7 @@ export function sessionsValidators(
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
+        ...(routable ? { routable: true as const } : {}),
         ...(requestId !== undefined ? { requestId } : {}),
       }
     },
@@ -1259,6 +1261,10 @@ export function sessionsValidators(
     'sessions.restoreUnqueued': queueItem,
     'sessions.discardUnqueued': queueItem,
     'sessions.steer': queueItem,
+    'sessions.sendOriginal': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
+    },
     'sessions.sendNow': queueItem,
     'sessions.resumeQueue': session,
     'sessions.blob': (params) => {

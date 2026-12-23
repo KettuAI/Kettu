@@ -249,6 +249,8 @@
     }
   },
   "notice": {
+    "pluginRouted": "{{plugin}} sent this turn to {{to}}",
+    "pluginHeld": "{{plugin}} held your message",
     "worktreeKept": {
       "title": "Worktree kept",
       "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
@@ -679,6 +681,7 @@
     "reportTimeout": "{{command}} did not finish in {{seconds}} s",
     "unreadableReport": "{{agent}}'s {{command}} gave no report Kettu can read",
     "removed": "This agent was deleted, so this session cannot continue.",
+    "pluginGone": "The plugin that added this agent is off or was removed. Turn it on again to continue, or switch this session to another agent.",
     "providerBusy": "A provider account is being changed",
     "noProviders": "This agent has no provider accounts",
     "disabled": "{{agent}} is turned off. Turn it on in Settings › Agents to use it.",
@@ -759,6 +762,7 @@
     "crowMacosMcpNoteTitle": "Known macOS issue with default crow-mcp server",
     "crowMacosMcpNoteBody": "crow-cli's macOS build ships a broken `crow-cli mcp` subcommand (`ModuleNotFoundError: No module named 'crow_cli.mcp.execute'`), causing sessions to fail with the default `crow-mcp` entry. Until crow-cli ships a fixed build, set `mcpServers: {}` in `~/.agents/crow/config.yaml` to start sessions without built-in tools.",
     "hint": {
+      "pluginAgent": "The plugin that added this agent starts it with this command: see its page for how to install it.",
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",
       "opencode": "Install OpenCode, or choose its binary in Settings › Harnesses.",
@@ -979,6 +983,7 @@
     }
   },
   "permission": {
+    "pluginAsks": "{{plugin}} wants you to confirm this first: {{reason}}",
     "allowOnce": "Allow once",
     "allowAlways": "Always allow {{changes}}",
     "addRules": "{{rules}} {{place}}",
@@ -2122,10 +2127,18 @@
     "noScript": "its script, {{path}}, isn’t in the package.",
     "viewKind": "its view {{id}} is a {{kind}}, which this Kettu doesn’t draw. It draws {{kinds}}.",
     "viewsNeedScript": "its view {{view}} has no script to give it data, so the package needs one.",
+    "viewEntry": "its view {{view}} has to name the HTML file of its page as entry, inside ./{{folder}}.",
+    "viewFallback": "its view {{view}} has to name another of the plugin’s views as fallback, one that Kettu draws, for the apps that can’t show a page of the plugin’s own.",
+    "viewNoFile": "the page of its view {{view}}, {{path}}, isn’t in the package.",
+    "viewFiles": "the files in {{folder}} are larger than {{mb}} MB together.",
     "actionsNeedScript": "its action {{action}} has no script to run it, so the package needs one.",
     "slotsNeedScript": "its entry {{entry}} has no script to answer it, so the package needs one.",
     "slotView": "its entry {{entry}} in {{slot}} has to name one of the plugin’s views.",
     "slotPageView": "its entry {{entry}} names the view {{view}}, which only shows on the plugin’s own page.",
+    "slotNeeds": "its entry {{entry}} in {{slot}} has to say what it is for, in {{names}}.",
+    "slotTool": "its entry {{entry}} names the tool {{tool}}, which isn’t one of the plugin’s.",
+    "slotPermission": "its entry {{entry}} is on sessions, so the package needs the permission {{permission}}.",
+    "slotOf": "its entry {{entry}} says it’s another way to {{other}}, which isn’t one of its entries.",
     "linkHost": "its link pattern {{pattern}} is on {{host}}, which the plugin has no network permission for.",
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",
     "syncBackendNeedsScript": "its sync backend {{id}} has no script to store encrypted items, so the package needs one.",
@@ -2136,6 +2149,7 @@
     "tooLarge": "it holds more than {{files}} files or {{mb}} MB.",
     "noPlugin": "There’s no plugin.json in {{url}}",
     "noPlan": "That check of the plugin is no longer kept. Check the plugin again.",
+    "plainPage": "Update Kettu on this device to see this page as it is drawn on your computer.",
     "notFound": "That plugin isn’t installed.",
     "notDevelopment": "Only a plugin added from a folder can be reloaded.",
     "noUpdate": "No update is waiting for this plugin.",
@@ -2143,6 +2157,17 @@
     "recalled": "Kettu recalled this plugin: {{reason}}",
     "noRestore": "Nothing waits to be restored for this plugin.",
     "noSetting": "This plugin has no setting {{key}} to set.",
+    "setting": {
+      "noFolder": "There’s no folder at {{path}}.",
+      "noFile": "There’s no file at {{path}}.",
+      "noAgent": "There’s no agent {{id}} here.",
+      "noProvider": "There’s no model provider {{id}} here."
+    },
+    "activity": {
+      "notification": "Showed a notification",
+      "clipboardRead": "Read the clipboard",
+      "clipboardWrite": "Put text on the clipboard"
+    },
     "channelTitle": {
       "permission": "A request needs your answer",
       "turnEnded": "A turn ended",
@@ -2157,12 +2182,12 @@
       "timeoutDirect": "Timed out reaching {{host}} directly (no proxy active). Enable your system proxy or configure one in Settings › Advanced.",
       "timeoutProxy": "Timed out reaching {{host}} via proxy {{proxy}}. Check that the proxy is running or update Settings › Advanced.",
       "proxyFailed": "Proxy {{proxy}} could not reach {{host}} ({{detail}}). Check that the proxy is running or update Settings › Advanced.",
-      "tooManySockets_one": "This plugin already has {{count}} connection open, the most it may have. Turn it off and on again; if this comes back, tell its author.",
-      "tooManySockets_other": "This plugin already has {{count}} connections open, the most it may have. Turn it off and on again; if this comes back, tell its author.",
       "unreachable": "Could not reach {{host}} ({{detail}}). Check your network or configure a proxy in Settings › Advanced."
     },
     "updateChanged": "The update asks for more than it did when it was shown. Look at what it adds again.",
     "fromPlugin": "This comes with the plugin {{plugin}} and is removed with it.",
+    "providerOfPlugin": "The plugin {{plugin}} added this provider. Its name, address and key are set in the plugin, and it leaves with it.",
+    "removed": "A removed plugin",
     "warn": {
       "unknownField": "plugin.json has a field the plugin format doesn’t define, {{field}}. It’s ignored.",
       "extensions": "plugin.json’s extensions isn’t an object. It’s ignored.",
@@ -2172,6 +2197,7 @@
       "settingField": "The setting {{setting}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "viewField": "The view {{view}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "viewIcon": "The view {{view}} names an icon this Kettu doesn’t have. It’s left out.",
+      "backgroundPermission": "The background part is left out: it needs the permission background, which the plugin doesn’t ask for.",
       "toolsPermission": "The tools are left out: they need the permission tools, which the plugin doesn’t ask for.",
       "actionField": "The action {{action}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "actionIcon": "The action {{action}} names an icon this Kettu doesn’t have. It’s left out.",
@@ -2889,6 +2915,7 @@
     }
   },
   "modelProviders": {
+    "pluginGone": "The plugin that added this model provider is off or was removed. Turn it on again, or choose another model.",
     "addressChanged": "The addresses of this provider just changed. Check them and try again.",
     "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
   }

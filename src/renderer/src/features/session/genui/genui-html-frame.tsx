@@ -6,36 +6,7 @@ import {
   type GenUiHostTheme,
   type GenUiState,
 } from '@shared/genui'
-
-const THEME_TOKEN_NAMES = [
-  '--bg-app',
-  '--bg-surface',
-  '--bg-subtle',
-  '--bg-code-block',
-  '--bg-hover',
-  '--bg-raised',
-  '--border-default',
-  '--border-subtle',
-  '--border-strong',
-  '--text-primary',
-  '--text-secondary',
-  '--text-tertiary',
-  '--focus',
-  '--primary-from',
-  '--primary-hover-from',
-  '--primary-foreground',
-  '--success',
-  '--success-tint',
-  '--warning',
-  '--warning-tint',
-  '--danger',
-  '--danger-tint',
-  '--danger-border',
-  '--attention',
-  '--attention-dot',
-  '--merged',
-  '--agent-teal',
-] as const
+import { readFrameTheme, THEME_COLOR_TOKENS, watchFrameTheme } from '@renderer/lib/frame-theme'
 
 interface DesktopGenUiBridge {
   openFrame(html: string): Promise<string>
@@ -53,23 +24,8 @@ function isDesktopClient(): boolean {
 }
 
 function readHostTheme(): GenUiHostTheme {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return { mode: 'light', vars: {} }
-  }
-  const root = document.documentElement
-  const attr = root.getAttribute('data-theme')
-  const mode: 'light' | 'dark' =
-    attr === 'dark' ||
-    (attr !== 'light' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
-      ? 'dark'
-      : 'light'
-  const style = window.getComputedStyle(root)
-  const vars: Record<string, string> = {}
-  for (const name of THEME_TOKEN_NAMES) {
-    const val = style.getPropertyValue(name).trim()
-    if (val) vars[name] = val
-  }
-  return { mode, vars }
+  const { mode, tokens } = readFrameTheme(THEME_COLOR_TOKENS)
+  return { mode, vars: tokens }
 }
 
 export interface GenUiHtmlFrameProps {
@@ -204,19 +160,12 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
 
   // Sync Kettu theme changes live into the iframe without reloading it.
   useEffect(() => {
-    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
-    const pushTheme = () => {
+    return watchFrameTheme(() => {
       iframeRef.current?.contentWindow?.postMessage(
         { channel: 'kettu-genui-host', token, type: 'theme', theme: readHostTheme() },
         '*',
       )
-    }
-    const observer = new MutationObserver(pushTheme)
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'class', 'style'],
     })
-    return () => observer.disconnect()
   }, [token])
 
   // Receive validated bridge messages from this iframe instance only.

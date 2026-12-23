@@ -10,6 +10,9 @@ exports.digest = async () => {
   return byState
 }
 
+/** @type {number | null} */
+let postedAt = null
+
 /**
  * Posts the digest, or something else, to a webhook on the one domain the manifest names.
  * @param {unknown} [what]
@@ -21,6 +24,9 @@ exports.post = async (what) => {
     headers: { 'content-type': 'application/json' },
     body,
   })
+  postedAt = Date.now()
+  // The page says when it was last posted, so where it is open it is read again.
+  await kettu.call('views.refresh', { view: 'digest' })
   return status
 }
 
@@ -39,6 +45,39 @@ kettu.on('session.permissionRequested', ({ request }) => {
 // Views: `view.data` answers with what a view shows, in the shape of the kind the manifest gives it.
 kettu.on('view.data', async ({ view, params }) => {
   const byState = await exports.digest()
+  if (view === 'digest') {
+    const rows = Object.entries(byState)
+    return {
+      blocks: [
+        {
+          type: 'stats',
+          items: [
+            { label: 'Sessions', value: rows.reduce((sum, [, count]) => sum + count, 0) },
+            postedAt === null
+              ? { label: 'Last posted', value: 'Never' }
+              : { label: 'Last posted', value: postedAt, format: 'ago' },
+          ],
+        },
+        {
+          type: 'table',
+          columns: [
+            { key: 'state', label: 'State', sortable: true },
+            { key: 'count', label: 'Sessions', sortable: true },
+          ],
+          rows: rows.map(([state, count]) => ({
+            id: state,
+            cells: { state, count },
+            actions: [{ id: 'open', label: 'Details', open: { view: 'state', params: { state } } }],
+          })),
+          empty: { title: 'No sessions yet' },
+        },
+        {
+          type: 'buttons',
+          actions: [{ id: 'post', label: 'Post now', icon: 'play', primary: true }],
+        },
+      ],
+    }
+  }
   if (view === 'states') {
     return {
       rows: Object.entries(byState).map(([state, count]) => ({
@@ -86,8 +125,12 @@ kettu.on('action.run', async ({ action }) => {
 })
 
 // Slots: `slot.run` tells which entry was clicked and only what it was clicked on. The answer is one
-// of an action of a view: a notice, an error, or a view to open.
+// of an action of a view: a notice, an error, or a view to open; in the composer also a text.
 kettu.on('slot.run', async ({ id, text, artifact, page }) => {
+  if (id === 'insert-digest') {
+    const rows = Object.entries(await exports.digest())
+    return { insert: rows.map(([state, count]) => `${state}: ${count}`).join(', ') }
+  }
   if (id === 'count-words') {
     const words = (text ?? '').split(/\s+/).filter(Boolean).length
     return { notice: words === 1 ? '1 word' : `${words} words` }
@@ -98,12 +141,47 @@ kettu.on('slot.run', async ({ id, text, artifact, page }) => {
   return { error: `No action ${id}` }
 })
 
-// The badge of the sidebar's page: the sessions that wait for the user. It is gone when the script
-// stops, so the script sets it whenever it counts.
+/**
+ * The line under the composer: how many sessions wait for the user, or nothing when none does.
+ * @param {Record<string, number>} byState
+ * @returns {import('../../index').SlotItem | null}
+ */
+const waitingLine = ({ awaiting_permission: waiting = 0 }) =>
+  waiting === 0 ? null : { text: 'Waiting', value: String(waiting), tone: 'warning' }
+
+// `slot.item` gives the line when it comes on screen and none was set.
+kettu.on('slot.item', async () => waitingLine(await exports.digest()))
+
+// The badge of the sidebar's page, and the line from now on. Both are gone when the script stops, so
+// the script sets them whenever it counts.
 kettu.on('session.needsUser', async () => {
   const byState = await exports.digest()
   await kettu.call('ui.setBadge', 'digest', byState.awaiting_permission ?? 0)
+  await kettu.call('ui.setItem', 'waiting', waitingLine(byState))
 })
+
+// Search asks each source once the user pauses. A result opens its view, or is clicked: `slot.run`.
+kettu.on('slot.search', async ({ query }) => {
+  const wanted = query.trim().toLowerCase()
+  return Object.entries(await exports.digest())
+    .filter(([state]) => state.includes(wanted))
+    .map(([state, count]) => ({
+      id: state,
+      title: state,
+      subtitle: `${count} sessions`,
+      open: { view: 'state', params: { state } },
+    }))
+})
+
+// A long text comes in several parts, and what each gives is one piece of the file.
+kettu.on('slot.export', ({ title, text }) => ({
+  name: `${title}.md`,
+  text: text
+    .split('\n')
+    .filter((line) => /^#{1,6} /.test(line))
+    .map((line) => `${line}\n`)
+    .join(''),
+}))
 
 // Mentions: `mention.search` lists what an `@` offers, and `mention.content` gives what the item
 // the user chose adds to the message.

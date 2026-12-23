@@ -6,6 +6,7 @@ import type { ArtifactSummary } from '@shared/artifacts'
 import { githubReferenceOf, type GitHubReference } from '@shared/git'
 import { cn } from 'cn'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { artifactData } from '@renderer/features/artifacts/artifact-data'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { KindSketch } from '@renderer/features/artifacts/sketch'
@@ -15,6 +16,8 @@ import { ReferenceIcon } from '@renderer/features/git/gh-reference'
 import { referenceTitleOf, useReferenceData } from '@renderer/features/git/gh-reference-data'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { opensOnPress } from '@renderer/features/theme-components/opens-on-press'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { mediumAgo } from '@renderer/lib/format'
 import { hintArtifactHost } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
@@ -211,7 +214,7 @@ function ArtifactTile({
   wide: boolean
   onOpen?: () => void
 }) {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'artifacts'])
   const now = useNow()
   const kind = summary ? artifactKind(summary) : null
   const thumbnail = useThumbnail(
@@ -223,54 +226,93 @@ function ArtifactTile({
     },
     summary !== null,
   )
+  const press = () => {
+    onOpen?.()
+    openArtifact(id)
+  }
+  const picture =
+    thumbnail.state === 'ready' ? (
+      <span className="k-th k-th--image">
+        <img src={thumbnail.src} alt="" draggable={false} />
+      </span>
+    ) : thumbnail.state === 'failed' && kind ? (
+      <KindSketch kind={kind} title={title} />
+    ) : (
+      <span className="k-th k-th--loading" />
+    )
   return (
-    <button
-      type="button"
-      tabIndex={-1}
-      onClick={() => {
-        onOpen?.()
-        openArtifact(id)
-      }}
-      className="k-art group flex min-w-0 flex-col gap-1.5 text-left outline-none"
-      data-compact=""
-      data-kind={kind ?? undefined}
+    <ThemePart
+      id="artifacts.card"
+      draw={() => ({
+        data: artifactData({
+          place: 'sidebar',
+          title,
+          kind,
+          kindName: kind && t(`artifacts:page.kinds.${kind}`),
+          version: summary?.version,
+          versionText: summary && t('artifacts:card.version', { version: summary.version }),
+          facts: summary && wide ? [t('artifacts:card.version', { version: summary.version })] : [],
+          time: summary && wide ? mediumAgo(summary.updatedAt, now) : null,
+        }),
+        parts: {
+          check: null,
+          picture: <span className={cn('k-art__page', wide && 'aspect-[12/5]!')}>{picture}</span>,
+          icon: (size) => (kind ? <Glyph icon={KIND_ICON[kind]} size={size ?? 12} /> : null),
+          agent: null,
+          changes: null,
+          dots: null,
+          menu: null,
+        },
+        root: {
+          render: (
+            <div
+              {...opensOnPress(press)}
+              tabIndex={-1}
+              className="k-art"
+              data-compact=""
+              data-kind={kind ?? undefined}
+            />
+          ),
+        },
+      })}
     >
-      <span className="k-art__panel rounded-[10px]! p-[7px]!">
-        <span aria-hidden className="k-art__glow">
-          <i />
-          <i />
-          <i />
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={press}
+        className="k-art group flex min-w-0 flex-col gap-1.5 text-left outline-none"
+        data-compact=""
+        data-kind={kind ?? undefined}
+      >
+        <span className="k-art__panel rounded-[10px]! p-[7px]!">
+          <span aria-hidden className="k-art__glow">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span className={cn('k-art__page rounded-[4px]!', wide && 'aspect-[12/5]!')}>
+            {picture}
+          </span>
         </span>
-        <span className={cn('k-art__page rounded-[4px]!', wide && 'aspect-[12/5]!')}>
-          {thumbnail.state === 'ready' ? (
-            <span className="k-th k-th--image">
-              <img src={thumbnail.src} alt="" draggable={false} />
+        <span className="flex min-w-0 items-center gap-1 px-0.5 text-small font-medium text-secondary transition-colors duration-(--duration-fast) group-hover:text-primary">
+          {kind && (
+            // Inline, since the card's unlayered styles would win over a color utility.
+            <span className="grid shrink-0" style={{ color: `var(--kind-${kind})` }}>
+              <Glyph icon={KIND_ICON[kind]} size={12} />
             </span>
-          ) : thumbnail.state === 'failed' && kind ? (
-            <KindSketch kind={kind} title={title} />
-          ) : (
-            <span className="k-th k-th--loading" />
+          )}
+          <span className="truncate">{title}</span>
+          {wide && summary && (
+            <span className="ml-auto shrink-0 pl-2 font-normal text-tertiary tabular-nums">
+              {t('card.artifactFacts', {
+                version: summary.version,
+                time: mediumAgo(summary.updatedAt, now),
+              })}
+            </span>
           )}
         </span>
-      </span>
-      <span className="flex min-w-0 items-center gap-1 px-0.5 text-small font-medium text-secondary transition-colors duration-(--duration-fast) group-hover:text-primary">
-        {kind && (
-          // Inline, since the card's unlayered styles would win over a color utility.
-          <span className="grid shrink-0" style={{ color: `var(--kind-${kind})` }}>
-            <Glyph icon={KIND_ICON[kind]} size={12} />
-          </span>
-        )}
-        <span className="truncate">{title}</span>
-        {wide && summary && (
-          <span className="ml-auto shrink-0 pl-2 font-normal text-tertiary tabular-nums">
-            {t('card.artifactFacts', {
-              version: summary.version,
-              time: mediumAgo(summary.updatedAt, now),
-            })}
-          </span>
-        )}
-      </span>
-    </button>
+      </button>
+    </ThemePart>
   )
 }
 

@@ -1360,20 +1360,6 @@ export class BotChannelManager {
     return installed !== undefined && this.outbox.takesFiles(installed)
   }
 
-  /**
-   * How many of a plugin's channel connections run now, one whose credentials are being tested
-   * included. Each may hold a WebSocket.
-   */
-  runningConnectionCount(pluginId: string): number {
-    const prefix = botChannelKey(pluginId, '')
-    const keys = [
-      ...this.runningKeys,
-      ...[...this.runningConnections].map((id) => this.connections.get(id)?.channelKey ?? ''),
-      ...[...this.drafts.values()].map((draft) => draft.channelKey),
-    ]
-    return keys.filter((key) => key.startsWith(prefix)).length
-  }
-
   /** Delivers an outbound reply, with its files, back to the originating channel plugin. */
   async sendReply(
     target: ChannelReplyTarget,

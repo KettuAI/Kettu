@@ -17,6 +17,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import { shouldShowViewerBackButton } from '@shared/artifact-switcher'
+import type { ComponentData } from '@shared/theme-components/catalog'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneContext } from '@renderer/features/shell/panel-button'
@@ -27,6 +28,13 @@ import {
   type SlotPlace,
 } from '@renderer/features/slots/slot-actions'
 import { SlotButtons } from '@renderer/features/slots/slot-buttons'
+import {
+  buttonAction,
+  buttonData,
+  known,
+  type PartButton,
+} from '@renderer/features/theme-components/data'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { longAgo, shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { usePageWidth } from '@renderer/stores/artifact-page-width'
@@ -230,99 +238,159 @@ function MainRow(props: RowProps) {
   ]
   const extra = folded ? [...shownItems, ...slotItems(actions, shownItems.length > 0)] : []
 
-  return (
-    <div className="avs-bar">
-      <NoDrag className="avs-bar__lead">
-        {handleBack && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={backLabel}
-                  onClick={handleBack}
-                  className="avs-bar__btn avs-bar__back"
-                />
-              }
-            >
-              <Icon icon={ArrowLeft01Icon} size={15} />
-            </TooltipTrigger>
-            <TooltipContent>{backLabel}</TooltipContent>
-          </Tooltip>
-        )}
-        <Switcher kind={kind} title={title} items={switcher} />
-        {version && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-pressed={historyOpen}
-                  aria-label={t('viewer.versionChip', { version: version.number })}
-                  onClick={onVersion}
-                  className="avs-bar__ver"
-                />
-              }
-            >
-              {t('viewer.version', { version: version.number })}
-              {tier !== 'narrow' && version.at !== null && <> · {longAgo(version.at, now)}</>}
-            </TooltipTrigger>
-            <TooltipContent>{t('viewer.history')}</TooltipContent>
-          </Tooltip>
-        )}
-        {files && tier !== 'narrow' && (
-          <>
-            <span aria-hidden className="avs-bar__rule" />
-            <FilesChip files={files} />
-          </>
-        )}
-      </NoDrag>
-      <NoDrag className="avs-bar__tools">
-        {kind === 'web' && (
-          <>
-            <Pill {...props} />
-            <span aria-hidden className="avs-bar__rule" />
-          </>
-        )}
-        {!folded && presence}
-        {onPresent && !folded && (
-          <BarAction
-            label={t('viewer.present')}
-            icon={PlayIcon}
-            labelled={labels}
-            onClick={onPresent}
-          />
-        )}
-        {share && (
-          <span className="avs-bar__share" data-folded={tight || undefined}>
-            <ShareButton
-              {...share}
-              compact={!labels}
-              {...(tight ? { open: sharing, onOpenChange: setSharing } : {})}
-            />
-          </span>
-        )}
-        {exporting}
-        {!folded && <SlotButtons bar="viewer" actions={actions} />}
-        {menu && (
-          <MoreMenu
-            target={menu.target}
-            options={{
-              ...menu.options,
-              onShare: tight && share ? () => setSharing(true) : undefined,
-            }}
-            extra={extra}
-          />
-        )}
-        {onChat && (
-          <>
-            <span aria-hidden className="avs-bar__rule" />
-            <BarAction label={t('viewer.chat')} icon={Message01Icon} onClick={onChat} />
-          </>
-        )}
-      </NoDrag>
-    </div>
+  const shareButton = share && (
+    <span className="avs-bar__share" data-folded={tight || undefined}>
+      <ShareButton
+        {...share}
+        compact={!labels}
+        {...(tight ? { open: sharing, onOpenChange: setSharing } : {})}
+      />
+    </span>
   )
+  const moreMenu = menu && (
+    <MoreMenu
+      target={menu.target}
+      options={{
+        ...menu.options,
+        onShare: tight && share ? () => setSharing(true) : undefined,
+      }}
+      extra={extra}
+    />
+  )
+  const versionText =
+    version &&
+    (tier !== 'narrow' && version.at !== null
+      ? `${t('viewer.version', { version: version.number })} · ${longAgo(version.at, now)}`
+      : t('viewer.version', { version: version.number }))
+  const buttons: PartButton[] = [
+    ...(handleBack ? [{ id: 'back', label: backLabel, run: handleBack }] : []),
+    ...(onPresent && !folded
+      ? [{ id: 'present', label: t('viewer.present'), run: onPresent }]
+      : []),
+    ...(onChat ? [{ id: 'chat', label: t('viewer.chat'), run: onChat }] : []),
+  ]
+  return (
+    <ThemePart
+      id="artifacts.bar"
+      draw={() => ({
+        data: barData(props, tier, { versionText, buttons }),
+        actions: { history: version ? onVersion : undefined },
+        actionOf: buttonAction(buttons),
+        parts: {
+          name: <Switcher kind={kind} title={title} items={switcher} />,
+          files: files && tier !== 'narrow' ? <FilesChip files={files} /> : null,
+          mode: kind === 'web' ? <Pill {...props} /> : null,
+          people: folded ? null : presence,
+          page: null,
+          ask: null,
+          share: shareButton,
+          export: exporting,
+          plugins: folded ? null : <SlotButtons bar="viewer" actions={actions} />,
+          more: moreMenu,
+        },
+        root: { render: <div className="app-region-no-drag" /> },
+      })}
+    >
+      <div className="avs-bar">
+        <NoDrag className="avs-bar__lead">
+          {handleBack && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={backLabel}
+                    onClick={handleBack}
+                    className="avs-bar__btn avs-bar__back"
+                  />
+                }
+              >
+                <Icon icon={ArrowLeft01Icon} size={15} />
+              </TooltipTrigger>
+              <TooltipContent>{backLabel}</TooltipContent>
+            </Tooltip>
+          )}
+          <Switcher kind={kind} title={title} items={switcher} />
+          {version && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-pressed={historyOpen}
+                    aria-label={t('viewer.versionChip', { version: version.number })}
+                    onClick={onVersion}
+                    className="avs-bar__ver"
+                  />
+                }
+              >
+                {t('viewer.version', { version: version.number })}
+                {tier !== 'narrow' && version.at !== null && <> · {longAgo(version.at, now)}</>}
+              </TooltipTrigger>
+              <TooltipContent>{t('viewer.history')}</TooltipContent>
+            </Tooltip>
+          )}
+          {files && tier !== 'narrow' && (
+            <>
+              <span aria-hidden className="avs-bar__rule" />
+              <FilesChip files={files} />
+            </>
+          )}
+        </NoDrag>
+        <NoDrag className="avs-bar__tools">
+          {kind === 'web' && (
+            <>
+              <Pill {...props} />
+              <span aria-hidden className="avs-bar__rule" />
+            </>
+          )}
+          {!folded && presence}
+          {onPresent && !folded && (
+            <BarAction
+              label={t('viewer.present')}
+              icon={PlayIcon}
+              labelled={labels}
+              onClick={onPresent}
+            />
+          )}
+          {shareButton}
+          {exporting}
+          {!folded && <SlotButtons bar="viewer" actions={actions} />}
+          {moreMenu}
+          {onChat && (
+            <>
+              <span aria-hidden className="avs-bar__rule" />
+              <BarAction label={t('viewer.chat')} icon={Message01Icon} onClick={onChat} />
+            </>
+          )}
+        </NoDrag>
+      </div>
+    </ThemePart>
+  )
+}
+
+/** The bar as fields; what is folded into More, or not possible here, has no button. */
+function barData(
+  props: BarProps,
+  room: ReturnType<typeof useShell>['tier'],
+  { versionText, buttons }: { versionText: string | null; buttons: readonly PartButton[] },
+): ComponentData<'artifacts.bar'> {
+  return {
+    place: props.where,
+    title: props.title,
+    room,
+    ...known({
+      kind: props.kind,
+      version: props.version?.number,
+      versionText,
+      versionTone: props.versionTone,
+    }),
+    history: props.historyOpen,
+    view: props.mode,
+    comments: props.comments,
+    problems: props.web?.errors.length ?? 0,
+    buttons: buttons.map(buttonData),
+  }
 }
 
 function PanelBar(props: RowProps) {
@@ -504,12 +572,45 @@ function PanelBar(props: RowProps) {
           : t('viewer.version', { version: version.number })
     : null
 
+  const shareButton = share && (
+    <span className="avs-bar__share" data-folded={tight || undefined}>
+      <ShareButton
+        {...share}
+        compact={!wide}
+        {...(tight ? { open: sharing, onOpenChange: setSharing } : {})}
+      />
+    </span>
+  )
+  const moreMenu = menu && (
+    <MoreMenu
+      target={menu.target}
+      options={{
+        ...menu.options,
+        // Web reload lives in the context bar (and at the top of More when tight).
+        onReload: web ? undefined : menu.options.onReload,
+      }}
+      extra={extra}
+      panel
+    />
+  )
+  const widthMenu = web && (
+    <WidthMenu id={web.id} width={webWidth} scale={web.scale} side="bottom" variant="bar" />
+  )
+  const problems = web && web.errors.length > 0 && (
+    <ErrorChip
+      errors={web.errors}
+      agent={web.agent}
+      onCopy={web.onCopyErrors}
+      side="bottom"
+      variant="bar"
+    />
+  )
   const tools = (
     <>
       {wide && presence}
       {!tight && web && (
         <>
-          <WidthMenu id={web.id} width={webWidth} scale={web.scale} side="bottom" variant="bar" />
+          {widthMenu}
           <CtxIconButton
             icon={ArrowReloadHorizontalIcon}
             label={t('viewer.reload')}
@@ -522,15 +623,7 @@ function PanelBar(props: RowProps) {
               onClick={web.onBrowser}
             />
           )}
-          {web.errors.length > 0 && (
-            <ErrorChip
-              errors={web.errors}
-              agent={web.agent}
-              onCopy={web.onCopyErrors}
-              side="bottom"
-              variant="bar"
-            />
-          )}
+          {problems}
           <span aria-hidden className="avs-ctx__rule" />
         </>
       )}
@@ -548,58 +641,77 @@ function PanelBar(props: RowProps) {
         ) : (
           <CtxIconButton icon={PlayIcon} label={t('viewer.present')} onClick={onPresent} />
         ))}
-      {share && (
-        <span className="avs-bar__share" data-folded={tight || undefined}>
-          <ShareButton
-            {...share}
-            compact={!wide}
-            {...(tight ? { open: sharing, onOpenChange: setSharing } : {})}
-          />
-        </span>
-      )}
+      {shareButton}
       {wide && exporting}
       {wide && webAsk && webAsk.ask && (
         <CtxAskButton agent={webAsk} labelled onClick={webAsk.ask} />
       )}
       {wide && <SlotButtons bar="viewer-panel" actions={actions} />}
-      {menu && (
-        <MoreMenu
-          target={menu.target}
-          options={{
-            ...menu.options,
-            // Web reload lives in the context bar (and at the top of More when tight).
-            onReload: web ? undefined : menu.options.onReload,
-          }}
-          extra={extra}
-          panel
-        />
-      )}
+      {moreMenu}
     </>
   )
 
+  // The rest of these are in More while the panel is narrow.
+  const buttons: PartButton[] = [
+    ...(web && !tight ? [{ id: 'reload', label: t('viewer.reload'), run: web.onReload }] : []),
+    ...(web?.onBrowser && wide
+      ? [{ id: 'browser', label: t('viewer.openInBrowser'), run: web.onBrowser }]
+      : []),
+    ...(onPresent && !tight ? [{ id: 'present', label: t('viewer.present'), run: onPresent }] : []),
+  ]
   return (
-    <PaneContext className="avs-ctx" tools={tools}>
-      {placeEl}
-      {version && versionText && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                aria-pressed={historyOpen}
-                aria-label={t('viewer.versionChip', { version: version.number })}
-                data-tone={versionTone ?? undefined}
-                onClick={onVersion}
-                className="avs-ctx__ver"
-              />
-            }
-          >
-            {versionText}
-          </TooltipTrigger>
-          <TooltipContent>{t('viewer.history')}</TooltipContent>
-        </Tooltip>
-      )}
-    </PaneContext>
+    <ThemePart
+      id="artifacts.bar"
+      draw={() => ({
+        data: barData(props, tier, { versionText, buttons }),
+        actions: { history: version ? onVersion : undefined },
+        actionOf: buttonAction(buttons),
+        parts: {
+          name: placeEl,
+          files: null,
+          mode: <Pill {...props} size="sm" />,
+          people: wide ? presence : null,
+          page: tight ? null : (
+            <>
+              {widthMenu}
+              {problems}
+            </>
+          ),
+          ask:
+            webAsk?.ask && !tight ? (
+              <CtxAskButton agent={webAsk} labelled={wide} onClick={webAsk.ask} />
+            ) : null,
+          share: shareButton,
+          export: wide ? exporting : null,
+          plugins: wide ? <SlotButtons bar="viewer-panel" actions={actions} /> : null,
+          more: moreMenu,
+        },
+        root: { render: <div /> },
+      })}
+    >
+      <PaneContext className="avs-ctx" tools={tools}>
+        {placeEl}
+        {version && versionText && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-pressed={historyOpen}
+                  aria-label={t('viewer.versionChip', { version: version.number })}
+                  data-tone={versionTone ?? undefined}
+                  onClick={onVersion}
+                  className="avs-ctx__ver"
+                />
+              }
+            >
+              {versionText}
+            </TooltipTrigger>
+            <TooltipContent>{t('viewer.history')}</TooltipContent>
+          </Tooltip>
+        )}
+      </PaneContext>
+    </ThemePart>
   )
 }
 

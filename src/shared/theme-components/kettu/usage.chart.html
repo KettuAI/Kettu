@@ -9,34 +9,50 @@
         ><i style="background: {agent.color}"></i>{agent.name} <b>{agent.value}</b></span
       >
     </k-each>
+    <span class="mean" k-if="averageLabel" data-dashed="{average > 0}"><i></i>{averageLabel}</span>
   </div>
 </div>
 <p k-if="empty">{note}</p>
 <div class="plot" k-if="!empty">
-  <div class="line" style="bottom: 100%"><span>{topText}</span></div>
-  <div
-    class="line"
-    k-if="average && average < top * 0.9"
-    data-average=""
-    style="bottom: {(average / top) * 100}%"
-  >
-    <span>{averageText}</span>
+  <div class="scale">
+    <k-each of="scale" as="line"><span>{line.text}</span></k-each>
   </div>
-  <k-each of="bars" as="bar">
-    <div
-      class="slot"
-      data-weekend="{bar.weekend}"
-      data-now="{bar.now}"
-      data-later="{bar.later}"
-      title="{bar.label}: {bar.value}"
-    >
-      <div class="stack">
-        <k-each of="bar.agents" as="agent">
-          <i style="height: {agent.share * 100}%; background: {agent.color}"></i>
-        </k-each>
+  <div class="field">
+    <k-each of="scale" as="line"><div class="line" style="bottom: {line.at * 100}%"></div></k-each>
+    <k-each of="bars" as="bar">
+      <div
+        class="slot"
+        data-weekend="{bar.weekend}"
+        data-now="{bar.now}"
+        title="{bar.label}: {bar.value}"
+      >
+        <div
+          class="stack"
+          data-hour="{unit == 'hour'}"
+          style="height: {(bar.total / ceiling) * 100}%"
+        >
+          <k-each of="bar.agents" as="agent">
+            <i style="flex-grow: {agent.share}; background: {agent.color}"></i>
+          </k-each>
+        </div>
+        <i class="usual" k-if="!average" style="bottom: {(bar.usual / ceiling) * 100}%"></i>
+        <b
+          class="peak"
+          k-if="bar.peak"
+          data-beside="{bar.now && nowText && nowAt < 0.9}"
+          style="bottom: {(bar.total / ceiling) * 100}%"
+          >{bar.value}</b
+        >
+        <span class="axis" k-if="bar.axis">{bar.axis}</span>
       </div>
-      <b class="peak" k-if="bar.peak" style="bottom: {bar.share * 100}%">{bar.value}</b>
-      <span class="axis" k-if="bar.axis">{bar.axis}</span>
+    </k-each>
+    <div class="average" k-if="average" style="bottom: {(average / ceiling) * 100}%"></div>
+    <div class="now" k-if="nowText" data-start="{nowAt < 0.1}" style="left: {nowAt * 100}%">
+      <span>{nowText}</span>
     </div>
-  </k-each>
+  </div>
+</div>
+<div class="facts" k-if="facts.length > 0">
+  <k-each of="facts" as="fact"><span>{fact}</span></k-each>
+  <span class="weekends" k-if="weekends"><i></i>{weekends}</span>
 </div>

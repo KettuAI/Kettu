@@ -42,6 +42,9 @@ const MarketPublishEntry = lazyPart(() =>
 const PluginDenialEntry = lazyPart(() =>
   import('./plugin-denial-entry').then((m) => ({ default: m.PluginDenialEntry })),
 )
+const PluginApprovalEntry = lazyPart(() =>
+  import('./plugin-approval-entry').then((m) => ({ default: m.PluginApprovalEntry })),
+)
 const RoutineChangeEntry = lazyPart(() =>
   import('./routine-change-entry').then((m) => ({ default: m.RoutineChangeEntry })),
 )
@@ -263,6 +266,9 @@ export const Entry = memo(function Entry({
       break
     case 'plugin_denial':
       lazyEntry = <PluginDenialEntry {...props} />
+      break
+    case 'plugin_approval':
+      lazyEntry = <PluginApprovalEntry {...props} />
       break
     case 'remote_delegation':
       lazyEntry = <RemoteDelegationEntry {...props} />

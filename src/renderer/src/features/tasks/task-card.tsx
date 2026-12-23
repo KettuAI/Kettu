@@ -5,6 +5,8 @@ import type { StepState, TaskStepSummary, TaskSummary, TaskView } from '@shared/
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { known } from '@renderer/features/theme-components/data'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { longAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
@@ -35,63 +37,91 @@ export function TaskCard({ task, view }: { task: TaskSummary; view: TaskView | u
   const ownerProject = useProjectsStore((s) => findProjectForPath(s.projects, task.projectPath))
   const progress = progressText(task)
   const front = task.at !== null ? task.steps[task.at - 1]?.id : undefined
+  const agents = task.agents.map((agent) => agentName(agent, hostId)).join(t('list'))
   return (
-    <div className="flex flex-col text-hint text-secondary">
-      <div className="flex min-w-0 items-center gap-2">
-        <TaskRing task={task} size={16} />
-        <span className="min-w-0 flex-1 truncate text-[calc(13.5px*var(--ui-scale))] font-semibold text-primary">
-          {workflowTitle(task, view)}
-        </span>
-        {progress && <span className="shrink-0 text-tertiary tabular-nums">{progress}</span>}
+    <ThemePart
+      id="tasks.card"
+      draw={() => ({
+        data: {
+          title: workflowTitle(task, view),
+          status: task.status,
+          ...known({ progress, at: task.at }),
+          steps: task.steps.map((step) => {
+            const word = stepWord(step, view)
+            return {
+              id: step.id,
+              name: stepTitle(view?.workflow, step.id, step.name),
+              state: step.state,
+              ...known({ word: word && t(`state.${word}`) }),
+              current: step.id === front,
+            }
+          }),
+          facts: [
+            { id: 'project', label: t('card.project'), value: ownerProject?.name },
+            { id: 'agents', label: t('card.agents'), value: agents },
+            { id: 'branch', label: t('card.branch'), value: task.branch },
+            { id: 'activity', label: t('card.lastActivity'), value: longAgo(task.updatedAt, now) },
+          ].flatMap(({ id, label, value }) => (value ? [{ id, label, value }] : [])),
+        },
+        parts: { ring: (size) => <TaskRing task={task} size={size ?? 16} /> },
+        root: { render: <div /> },
+      })}
+    >
+      <div className="flex flex-col text-hint text-secondary">
+        <div className="flex min-w-0 items-center gap-2">
+          <TaskRing task={task} size={16} />
+          <span className="min-w-0 flex-1 truncate text-[calc(13.5px*var(--ui-scale))] font-semibold text-primary">
+            {workflowTitle(task, view)}
+          </span>
+          {progress && <span className="shrink-0 text-tertiary tabular-nums">{progress}</span>}
+        </div>
+        <ol className="my-2.5 flex flex-col gap-1 border-y border-(--shell-line-strong) py-2.5">
+          {task.steps.map((step) => (
+            <li
+              key={step.id}
+              className={cn(
+                'flex min-w-0 items-center gap-2',
+                step.state === 'done' || step.id === front ? 'text-secondary' : 'text-tertiary',
+                step.id === front && task.status === 'running' && 'font-medium text-primary',
+              )}
+            >
+              <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', DOT[step.state])} />
+              <span className="min-w-0 flex-1 truncate">
+                {stepTitle(view?.workflow, step.id, step.name)}
+              </span>
+              <StepWord step={step} view={view} />
+            </li>
+          ))}
+        </ol>
+        <dl className="flex flex-col gap-[5px]">
+          {ownerProject && (
+            <Line label={t('card.project')}>
+              <ProjectMark
+                icon={ownerProject.icon}
+                repo={isProjectRepository(ownerProject)}
+                size={12}
+              />
+              <span className="truncate">{ownerProject.name}</span>
+            </Line>
+          )}
+          {task.agents.length > 0 && (
+            <Line label={t('card.agents')}>
+              {task.agents.map((agent) => (
+                <AgentMark key={agent} agent={agent} size={13} hostId={hostId} />
+              ))}
+              <span className="truncate">{agents}</span>
+            </Line>
+          )}
+          {task.branch && (
+            <Line label={t('card.branch')}>
+              <Glyph icon={GitBranchIcon} size={12} className="shrink-0" />
+              <span className="truncate font-mono text-code">{task.branch}</span>
+            </Line>
+          )}
+          <Line label={t('card.lastActivity')}>{longAgo(task.updatedAt, now)}</Line>
+        </dl>
       </div>
-      <ol className="my-2.5 flex flex-col gap-1 border-y border-(--shell-line-strong) py-2.5">
-        {task.steps.map((step) => (
-          <li
-            key={step.id}
-            className={cn(
-              'flex min-w-0 items-center gap-2',
-              step.state === 'done' || step.id === front ? 'text-secondary' : 'text-tertiary',
-              step.id === front && task.status === 'running' && 'font-medium text-primary',
-            )}
-          >
-            <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', DOT[step.state])} />
-            <span className="min-w-0 flex-1 truncate">
-              {stepTitle(view?.workflow, step.id, step.name)}
-            </span>
-            <StepWord step={step} view={view} />
-          </li>
-        ))}
-      </ol>
-      <dl className="flex flex-col gap-[5px]">
-        {ownerProject && (
-          <Line label={t('card.project')}>
-            <ProjectMark
-              icon={ownerProject.icon}
-              repo={isProjectRepository(ownerProject)}
-              size={12}
-            />
-            <span className="truncate">{ownerProject.name}</span>
-          </Line>
-        )}
-        {task.agents.length > 0 && (
-          <Line label={t('card.agents')}>
-            {task.agents.map((agent) => (
-              <AgentMark key={agent} agent={agent} size={13} hostId={hostId} />
-            ))}
-            <span className="truncate">
-              {task.agents.map((agent) => agentName(agent, hostId)).join(t('list'))}
-            </span>
-          </Line>
-        )}
-        {task.branch && (
-          <Line label={t('card.branch')}>
-            <Glyph icon={GitBranchIcon} size={12} className="shrink-0" />
-            <span className="truncate font-mono text-code">{task.branch}</span>
-          </Line>
-        )}
-        <Line label={t('card.lastActivity')}>{longAgo(task.updatedAt, now)}</Line>
-      </dl>
-    </div>
+    </ThemePart>
   )
 }
 

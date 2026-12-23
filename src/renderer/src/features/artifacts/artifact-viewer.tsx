@@ -92,6 +92,7 @@ import {
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -1280,13 +1281,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const authorSession = useSessionsStore((s) =>
     shownEntry?.author ? (s.byId[shownEntry.author] ?? null) : null,
   )
+  const authorPlugin = usePluginNames(remoteHost)(shownEntry?.author ?? null)
   const docByline = useMemo(() => {
     if (!isDocument || !shown || !summary) return []
     const parts: string[] = []
     if (shownEntry?.author === null) parts.push(t('doc.byline.you'))
     else if (authorSession) {
       parts.push(agentName(authorSession.agentId, hostOfPath(authorSession.projectPath)))
-    }
+    } else if (authorPlugin !== null) parts.push(authorPlugin)
     if (!summary.scratch) parts.push(basename(summary.project))
     if (shownEntry) {
       const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium' })
@@ -1295,7 +1297,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     parts.push(t('viewer.version', { version: shown.version }))
     if (summary.projectFile) parts.push(t('doc.byline.synced', { path: summary.projectFile }))
     return parts
-  }, [isDocument, shown, summary, shownEntry, authorSession, t, i18n.language])
+  }, [isDocument, shown, summary, shownEntry, authorSession, authorPlugin, t, i18n.language])
   const writerAgent = writer?.agentId ?? null
   // Who wrote a version, as a changed cell's card names it.
   const bookWriterOf = useCallback(
@@ -2166,6 +2168,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           version={shown.version}
           files={shown.files}
           type={summary.type}
+          canvas={shown.canvas !== null}
           project={summary.scratch ? null : summary.project}
           projectFile={summary.projectFile ?? null}
           officeFile={summary.officeFile ?? null}

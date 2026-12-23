@@ -347,6 +347,14 @@ export interface PendingRequest {
   answer(answer: PermissionAnswer): void
 }
 
+/** The mode asked for a session somebody but the user starts, and the rank its starter has. */
+export interface StartedModeAsk {
+  starter: ModeRank | null
+  wanted: string | null
+  /** A plugin whose sessions stop at Auto, and at the agent's own mode: held as any other start. */
+  toAuto?: true
+}
+
 /**
  * The mode of a session another session's agent, plugin, or workflow started: the starter's
  * server-verified rank (null for an unranked harness), the mode it asked for, the server-verified
@@ -357,6 +365,11 @@ export interface StartedModeHold {
   wanted: string | null
   scope: StartedScope
   ceiling: ModeRank | null
+  /**
+   * A plugin starts it: it begins in the mode the user's own new session of the agent would, and
+   * goes no further than `starter`, or than that mode when the user set none for the plugin.
+   */
+  byPlugin?: true
 }
 
 export interface PendingRestart {

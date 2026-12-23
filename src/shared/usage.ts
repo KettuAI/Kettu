@@ -55,6 +55,20 @@ export interface ProjectUsage extends TokenParts {
   project: string | null
   /** The folder is one of Kettu's No project folders. */
   scratch: boolean
+  /** The name of the plugin that asked, when it was `models.ask` and no work in a project. */
+  plugin?: string
+}
+
+const PLUGIN_PROJECT = 'plugin:'
+
+/** What the record holds in place of a project for what a plugin asked models. */
+export function pluginProject(pluginId: string): string {
+  return `${PLUGIN_PROJECT}${pluginId}`
+}
+
+/** The plugin a recorded project stands for; null for a folder. */
+export function projectPlugin(project: string | null): string | null {
+  return project?.startsWith(PLUGIN_PROJECT) ? project.slice(PLUGIN_PROJECT.length) : null
 }
 
 /** A stretch of the asking page's clocks on one UTC offset, until the next zone starts. */

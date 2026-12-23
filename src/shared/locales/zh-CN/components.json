@@ -50,9 +50,11 @@
     "ui-bar": "进度条",
     "ui-spinner": "加载动画",
     "dialog-frame": "对话框",
+    "menu-account": "账号菜单",
     "menu-frame": "菜单",
     "menu-item": "菜单项",
     "popover-frame": "弹出面板",
+    "settings-frame": "设置窗口",
     "settings-group": "设置分组",
     "settings-header": "设置页标题",
     "settings-item": "设置列表项",
@@ -62,7 +64,14 @@
     "usage-limits": "套餐额度",
     "usage-totals": "用量数字",
     "usage-chart": "用量图表",
-    "board-card": "看板卡片"
+    "board-card": "看板卡片",
+    "routines-card": "定时任务卡片",
+    "tasks-card": "工作流任务详情",
+    "bots-profile": "Bot 资料",
+    "bots-task": "Bot 的任务",
+    "browser-bar": "浏览器工具栏",
+    "artifacts-card": "产物卡片",
+    "artifacts-bar": "产物工具栏"
   },
   "choose": {
     "title": "组件",

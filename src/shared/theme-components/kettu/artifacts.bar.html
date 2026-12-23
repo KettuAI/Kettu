@@ -1,0 +1,75 @@
+<div class="{place}" data-room="{room}">
+  <div class="lead">
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'back'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="ArrowLeft01" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+    <k-part name="name" />
+    <button
+      class="version"
+      k-if="versionText"
+      k-action="history"
+      aria-pressed="{history}"
+      data-tone="{versionTone}"
+    >
+      {versionText}
+    </button>
+    <k-part name="files" />
+  </div>
+  <div class="tools">
+    <k-part name="people" />
+    <k-part name="page" />
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'reload'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="ArrowReloadHorizontal" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'browser'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="LinkSquare02" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+    <k-part name="mode" />
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'present'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="Play" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+    <k-part name="share" />
+    <k-part name="export" />
+    <k-part name="plugins" />
+    <k-part name="ask" />
+    <k-part name="more" />
+    <k-each of="buttons" as="button">
+      <button
+        k-if="button.id == 'chat'"
+        k-action="{button.id}"
+        title="{button.label}"
+        aria-label="{button.label}"
+      >
+        <k-icon name="Message01" size="15" /><span class="word">{button.label}</span>
+      </button>
+    </k-each>
+  </div>
+</div>

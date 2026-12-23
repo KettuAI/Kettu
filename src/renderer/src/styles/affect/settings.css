@@ -42,6 +42,26 @@
   transform: translateY(-6px) scale(0.98);
 }
 
+/* A theme that draws the window gives it its box: the dialog is the whole window then, and a press
+   beside what the theme draws lands on the scrim, which closes it. */
+:root .kettu-settings.ui-as[data-settings-dialog]:has(> [data-kc='settings.frame']) {
+  top: 0;
+  left: 0;
+  place-content: center;
+  align-items: center;
+  width: 100%;
+  height: calc(100% - var(--keyboard-inset, 0px));
+  translate: none;
+  overflow: visible;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  pointer-events: none;
+}
+.kettu-settings > [data-kc='settings.frame'] {
+  pointer-events: auto;
+}
+
 /* The section list */
 .kettu-settings .kettu-settings__nav {
   display: flex;
@@ -199,6 +219,10 @@
 }
 .kettu-settings .kettu-settings__scope .ui-as-popover.ui-as-menu {
   width: var(--as-popover-anchor-w, 100%);
+}
+
+.kettu-settings .kettu-settings__scope .ui-as-popover[data-kc] .k-anchored {
+  width: var(--as-popover-anchor-w, auto);
 }
 
 /* The page */
@@ -790,7 +814,8 @@
 /* Narrow containers stack .ui-sg-row into a column for wide controls or status meters, but item
    rows that only carry a trailing chevron keep their horizontal layout with a centered chevron. */
 @container ui-as-main (max-width: 600px) {
-  :is(.kettu-settings, .kettu-sd) .k-item:has(> .k-end > .k-chevron:only-child) {
+  :is(.kettu-settings, .kettu-sd) .k-item:has(> .k-end > .k-chevron:only-child),
+  :is(.kettu-settings, .kettu-sd) .k-result.k-item {
     flex-direction: row;
     align-items: center;
     gap: var(--space-3);

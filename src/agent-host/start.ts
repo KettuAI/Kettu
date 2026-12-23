@@ -290,6 +290,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.openBrowserResult(message.callId, message.ok))
         }
         break
+      case 'plugin-system-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) => h.pluginSystem.answered(message.callId, message.answer))
+        }
+        break
+      case 'plugin-system-event':
+        withCreatedHost((h) => h.pluginSystem.happened(message.event))
+        break
       case 'decision-render-result':
         if (
           Number.isSafeInteger(message.callId) &&
