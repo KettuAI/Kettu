@@ -230,10 +230,19 @@ export function ProviderModelsSection({
       <ModelDialog
         open={dialogOpen}
         target={target}
+        models={provider.models}
         defaultCurrency={currency}
         onOpenChange={setDialogOpen}
+        onEditTaken={(model) => setTarget({ model })}
         onSave={async (model) => {
-          await change((models) => applyProviderModelUpsert(models, model))
+          if (target.model) await change((models) => applyProviderModelUpsert(models, model))
+          else {
+            await actions.addProviderModel(provider, model).catch(async (e: unknown) => {
+              // Shows the model that has the id by now, if that is why it failed.
+              await actions.refresh().catch(() => {})
+              throw e
+            })
+          }
           if (model.contextWindow === null) void readAgain().catch(() => {})
         }}
         onDelete={async (id) => {

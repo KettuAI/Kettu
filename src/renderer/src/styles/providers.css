@@ -416,6 +416,13 @@
   text-underline-offset: 3px;
 }
 
+/* The model that has the id already, and the way to it */
+.kmp-taken {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+}
+
 /* A model or a number of them that came since */
 .kmp-new {
   display: inline-flex;
