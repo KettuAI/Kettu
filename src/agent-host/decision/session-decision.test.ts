@@ -516,7 +516,9 @@ describe('SessionManager decision waiting & queue settlement', () => {
     expect(sent.delivered).toBe('interrupted')
     h.releasePrompt()
     await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
-    expect(['withdrawn', 'expired']).toContain((await first.answer).kind)
+    // It starts a turn of its own and never joins the one being stopped.
+    expect(h.steers).toHaveLength(0)
+    expect((await first.answer).kind).toBe('ended')
     await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
   })
 
