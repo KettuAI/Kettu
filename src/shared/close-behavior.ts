@@ -30,7 +30,7 @@ export function closeBehavior(settings: CloseSettings, keepRunning = false): Clo
 }
 
 /**
- * The patch that saves a choice. `background` keeps the meaning it has in 0.1.96 and earlier, which
+ * The patch that saves a choice. `background` keeps the meaning it has in 0.1.98 and earlier, which
  * sync it: they take minimizing as running in the background, and skip `minimizeOnClose`.
  */
 export function closeBehaviorPatch(choice: CloseBehavior): SettingsPatch {
