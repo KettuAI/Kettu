@@ -29,6 +29,8 @@ import { buildFeedbackDigest, buildTriggerDigest, synthesizeAutoFixPrompt } from
 
 const IDLE_RETENTION_MS = 24 * 60 * 60_000
 const SHUTDOWN_DRAIN_MS = 3_000
+// Room for the path of a worktree after what happened.
+const KEPT_SUMMARY_CHARS = 1_000
 const DEFAULT_AUTOFIX_MAX_CONCURRENT = 3
 
 function prStableTriggerKey(pr: PullRequest): string {
@@ -732,10 +734,24 @@ export class AutoFixService {
       })
     } finally {
       this.activeAborts.delete(pr.url)
-      await cleanupAutoFixWorkspace(this.deps.worktrees, workspace, this.deps.exec, this.platform)
+      const left = await cleanupAutoFixWorkspace(this.deps.worktrees, workspace)
+      if (left) await this.tellKept(pr.url, left)
       this.inFlight.delete(pr.url)
       this.drainDeferred()
     }
+  }
+
+  /** Says where the work of an attempt stays, since its worktree still holds some. */
+  private async tellKept(url: string, folder: string): Promise<void> {
+    this.deps.log?.('info', `AutoFix kept unfinished work in ${folder}`)
+    const watch = this.watches.get(url)
+    if (!watch || this.disposed) return
+    const summary = `${watch.summary ?? ''} Unfinished work is kept in ${folder}`
+    await this.saveAndNotify({
+      ...watch,
+      summary: sanitizeAutoFixSummary(summary, KEPT_SUMMARY_CHARS),
+      updatedAt: this.now(),
+    })
   }
 
   private currentMaxFailures(): number {

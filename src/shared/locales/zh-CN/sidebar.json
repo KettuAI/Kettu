@@ -1074,7 +1074,14 @@
     "branchKept": "已删除工作树。Git 没能确认分支 {{branch}} 已合并，所以保留了它。",
     "worktreeMeta": "工作树",
     "mergedMeta": "改动已在 {{base}} 里",
-    "notMergedMeta": "未合入 {{base}}，保留分支"
+    "notMergedMeta": "未合入 {{base}}，保留分支",
+    "onOtherBranch_other": "<files>{{count}} 个提交</files>还没推送。它们留在分支 {{branch}} 上。",
+    "lostCommits_other": "<files>{{count}} 个提交</files>将不在任何分支上：",
+    "moreCommits_other": "还有 {{count}} 个",
+    "unknownState": "有一部分读不到，里面可能还有别的东西。",
+    "recoverable": "它们会在仓库的 {{refs}} 下保留 {{days}} 天，期间可以找回。",
+    "copyRecover": "复制找回命令",
+    "savedToast_other": "{{count}} 个提交在 {{days}} 天内可以找回"
   },
   "worktreeSettings": {
     "title": "「{{project}}」的工作树设置",

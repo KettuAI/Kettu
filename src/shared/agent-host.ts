@@ -536,6 +536,7 @@ import type {
   TaskStepModelPolicy,
   TaskSummary,
   TaskView,
+  TaskWorktreeRemoved,
   TaskWorktreeChoice,
 } from './workflow'
 import type { ClockRequest, UsageScope, UsageStatus, UsageSummary, UsageTotal } from './usage'
@@ -3210,7 +3211,9 @@ export interface HostContract extends PluginContract {
   'bots.cancelRequest': { params: { requestId: string }; result: BotRequest }
   /** The user's answer on a delivery card. */
   'bots.deliveryAction': {
-    params: { requestId: string; action: BotDeliveryAction }
+    // `expected` is what the user was shown before `discard`; without it, a worktree whose work
+    // would be lost stays.
+    params: { requestId: string; action: BotDeliveryAction; expected?: WorktreeInspection }
     result: BotRequest
   }
   // Moves work waiting for its computer to another computer, null for this one.
@@ -3664,6 +3667,12 @@ export interface HostContract extends PluginContract {
     result: TaskView
   }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
+  // What removing a branch worktree an ended task left would lose, then its removal as shown.
+  'tasks.inspectWorktree': { params: { taskId: string; lane: string }; result: WorktreeInspection }
+  'tasks.removeWorktree': {
+    params: { taskId: string; lane: string; expected: WorktreeInspection }
+    result: TaskWorktreeRemoved
+  }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
   // A note for the running steps and every later one.
@@ -5805,6 +5814,8 @@ export const HOST_METHODS = [
   'tasks.setAutoPool',
   'tasks.allowSharedReview',
   'tasks.cancel',
+  'tasks.inspectWorktree',
+  'tasks.removeWorktree',
   'tasks.delete',
   'tasks.note',
   'tasks.pin',

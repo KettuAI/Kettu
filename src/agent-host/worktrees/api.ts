@@ -5,6 +5,7 @@ import type {
   WorktreeInspection,
   WorktreeKeptRepository,
   WorktreeRepositoryRecord,
+  WorktreeSavedCommits,
 } from '@shared/git'
 import type { WorktreeRecord } from '../storage'
 
@@ -55,28 +56,17 @@ export interface RemoveWorktreeOptions {
   branch: WorktreeBranchRemoval
   /** What was seen before: anything changed since stops the removal. */
   expected: WorktreeInspection
-  /** Checks again, as the last thing before deleting, that nothing in it would be lost. */
+  /**
+   * The user saw what `expected` says would be lost and agreed. Without it a worktree that holds
+   * anything not kept elsewhere is refused, so a cleanup nobody was asked about never takes work.
+   */
+  confirmed?: true
+  /** Refuses a branch that is pushed but not merged too. */
   onlySettled?: true
-  /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
+  /** Without `confirmed`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
   /** Asked once the removal's turn has come, after its checks and right before it deletes. */
   stillWanted?: () => boolean
-}
-
-/** Why a worktree still holds work that removing it could lose. */
-export type WorktreeUnsettled = 'uncommitted' | 'unpushed' | 'unknown'
-
-/** What in the worktree is not kept anywhere else; null when it can go. */
-export function worktreeUnsettled(
-  state: WorktreeInspection,
-  finishLeftover = false,
-): WorktreeUnsettled | null {
-  if (state.uncommitted > 0) return 'uncommitted'
-  if (state.unlisted && !finishLeftover) return 'unknown'
-  if (!state.branchExists) return 'unknown'
-  if (state.repositories?.some((entry) => entry.exists && !entry.branchExists)) return 'unknown'
-  if (!state.merged || state.unsavedHead) return 'unpushed'
-  return null
 }
 
 /** Outcome of removing a worktree or task folder. */
@@ -84,6 +74,8 @@ export interface RemoveWorktreeResult {
   branchDeleted: boolean
   /** Repositories left behind in a task folder (for example, due to uncommitted changes). */
   kept?: WorktreeKeptRepository[]
+  /** Commits nothing else led to, and the refs that keep them for now. */
+  saved?: WorktreeSavedCommits[]
 }
 
 /** A new worktree's branch to name again, from a slug a model wrote. */
@@ -195,8 +187,13 @@ export interface WorktreeGit {
     record: WorktreeRecord,
     options?: RecreateWorktreeOptions,
   ): Promise<void>
-  /** Drops git's entries for worktrees whose folders are gone. */
+  /**
+   * Drops git's entries for worktrees whose folders are gone, not those on a drive that is not
+   * there.
+   */
   prune(projectPath: string, record?: WorktreeRecord): Promise<void>
+  /** Drops the refs of removed commits whose time is over. */
+  sweepSaved?(repoPath: string): Promise<void>
   /** Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. */
   isIntact?(record: WorktreeRecord): Promise<boolean>
 }

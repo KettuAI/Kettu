@@ -258,6 +258,11 @@
   "notice": {
     "pluginRouted": "{{plugin}} sent this turn to {{to}}",
     "pluginHeld": "{{plugin}} held your message",
+    "commitsSaved": {
+      "title_one": "Kept 1 commit of the deleted worktree",
+      "title_other": "Kept {{count}} commits of the deleted worktree",
+      "description": "No branch leads to them any more. They stay for {{days}} days as {{ref}} in {{repo}}. To get them back, run there: git branch recovered {{ref}}"
+    },
     "worktreeKept": {
       "title": "Worktree kept",
       "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
@@ -972,6 +977,7 @@
     "outsideRoot": "Worktree folder outside its root",
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
     "changedSinceInspected": "The worktree changed since it was inspected",
+    "unsavedCommits": "The worktree has commits on no branch or on another one, which removing it could lose. Look at it again, with a current version of Kettu.",
     "notOfProject": "The folder is not a worktree of this project",
     "branchGone": "Branch {{branch}} no longer exists",
     "setupStopped": "stopped",

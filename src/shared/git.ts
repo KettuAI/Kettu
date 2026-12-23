@@ -1066,6 +1066,8 @@ export interface SessionWorktree {
   repositories?: WorktreeRepositoryRecord[]
   /** Repositories left behind after a partial removal (e.g. uncommitted changes). */
   kept?: WorktreeKeptRepository[]
+  /** Commits its removal left no branch for, until the app restarts. */
+  saved?: WorktreeSavedCommits[]
   state: WorktreeState
   failure?: WorktreeFailure // with state 'setup-failed'
   /**
@@ -1092,8 +1094,50 @@ export interface WorktreeRepositoryInspection {
   uncommitted: number
   unpushed: number
   merged: boolean
+  checkout?: string
+  commits?: WorktreeCommit[]
   unsavedHead?: true
+  unsaved?: WorktreeUnsavedCommits
   unlisted?: true
+  unreachable?: true
+}
+
+/** A commit as the question about removing a worktree lists it. */
+export interface WorktreeCommit {
+  oid: string
+  subject: string
+}
+
+/** The commits only the folder's own checkout leads to. */
+export interface WorktreeUnsavedCommits {
+  /** The other local branch checked out there, which keeps them; null when no branch does. */
+  branch: string | null
+  count: number
+  /** The newest of them. */
+  commits: WorktreeCommit[]
+}
+
+/** Commits a removal left no branch for, under a ref of Kettu's own until `until`. */
+export interface WorktreeSavedCommits {
+  repo: string
+  ref: string
+  count: number
+  until: number
+}
+
+/** How long removed commits stay reachable. */
+export const SAVED_COMMITS_DAYS = 30
+
+/** Why a repository of a worktree nobody was asked about stays on disk. */
+export interface WorktreeHold {
+  repo: string
+  path: string
+  /** `unknown`: it cannot be checked, such as on a drive that is not there. */
+  why: 'uncommitted' | 'unpushed' | 'unknown' | 'failed'
+  /** The files or commits. */
+  count?: number
+  /** What Git said, with `failed`. */
+  message?: string
 }
 
 /** A worktree's state when the user is asked what to remove. */
@@ -1110,13 +1154,21 @@ export interface WorktreeInspection {
   unpushed: number
   /** Every change of the branch is already in its base, by ancestry or as a squash merge. */
   merged: boolean
+  /** The commit checked out in the folder; absent when it cannot be read and from older hosts. */
+  checkout?: string
+  /** The newest of the branch's commits that are neither pushed nor merged. */
+  commits?: WorktreeCommit[]
   /**
    * Set when the folder has a commit checked out that is not the branch's and is neither pushed
    * nor merged, or cannot be read.
    */
   unsavedHead?: true
+  /** With `unsavedHead`, when it can be read: the commits. */
+  unsaved?: WorktreeUnsavedCommits
   /** Set when the folder is there but git no longer lists it, so its files cannot be checked. */
   unlisted?: true
+  /** Set when the folder may be on a drive that is not there, so nothing says it is gone. */
+  unreachable?: true
   /** Per-repository inspection entries for a task-folder worktree. */
   repositories?: WorktreeRepositoryInspection[]
 }
