@@ -997,6 +997,21 @@
       "description": "What your plugins have to say. Each shows under the plugin’s name.",
       "keywords": "plugin extension notice alert"
     },
+    "pluginKinds": {
+      "name": "Kinds from plugins",
+      "description": "What each plugin notifies you of. Turn a kind off, or choose its sound and when it shows.",
+      "keywords": "plugin extension kind notice sound mute background",
+      "badge": "Plugin",
+      "how": "How {{kind}} shows",
+      "when": {
+        "always": "Always",
+        "alwaysHint": "Shows even while a Kettu window is in front.",
+        "background": "Background",
+        "backgroundHint": "Shows only while no Kettu window is in front."
+      },
+      "sound": "Sound",
+      "sameSound": "Same as a finished turn"
+    },
     "sound": {
       "name": "Play a sound",
       "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",

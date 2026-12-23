@@ -133,6 +133,16 @@ describe('the slots of a manifest', () => {
     expect(() => read(entry, false, { ...OWN, permissions: [] })).toThrow('sessions.summary')
   })
 
+  it('takes a kind of notification only with the permission to show one', () => {
+    const entry = [{ slot: 'notice.kind', id: 'a', title: 'A', view: 'board', of: 'b' }]
+    const own = { ...OWN, permissions: ['system.notify'] }
+    expect(read(entry, false, own)).toEqual({
+      slots: [{ slot: 'notice.kind', id: 'a', title: { en: 'A' } }],
+      warnings: [expect.stringContaining('view'), expect.stringContaining('of')],
+    })
+    expect(() => read(entry)).toThrow('system.notify')
+  })
+
   it('refuses another way to an entry it does not declare', () => {
     expect(() => read([{ ...action, of: 'nope' }])).toThrow()
     expect(() => read([{ ...action, of: 'sum' }])).toThrow()

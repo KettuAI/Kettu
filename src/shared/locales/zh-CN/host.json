@@ -2116,6 +2116,7 @@
     "slotNeeds": "它放在 {{slot}} 的入口 {{entry}} 需要在 {{names}} 里写明用在什么上。",
     "slotTool": "它的入口 {{entry}} 写了工具 {{tool}}，插件里没有这个工具。",
     "slotPermission": "它的入口 {{entry}} 放在会话上，包里需要申请权限 {{permission}}。",
+    "slotNotice": "它的入口 {{entry}} 是一类通知，包里需要申请权限 {{permission}}。",
     "slotOf": "它的入口 {{entry}} 说自己是 {{other}} 的另一个入口，但插件没有这个入口。",
     "linkHost": "它的链接格式 {{pattern}} 在 {{host}} 上，而插件没有这个域名的联网权限。",
     "channelsNeedScript": "它的渠道 {{channel}} 没有脚本来接收通知，包里需要一个脚本。",

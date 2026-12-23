@@ -25,6 +25,14 @@ exports.post = async (what) => {
     body,
   })
   postedAt = Date.now()
+  // The user can turn this kind off in Settings; the call then answers `shown: false`.
+  if (status >= 400 && (await kettu.call('system.available')).notify) {
+    await kettu.call('system.notify', {
+      kind: 'post-failed',
+      id: 'post',
+      title: `The webhook answered ${status}`,
+    })
+  }
   // The page says when it was last posted, so where it is open it is read again.
   await kettu.call('views.refresh', { view: 'digest' })
   return status
