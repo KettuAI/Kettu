@@ -4,7 +4,6 @@
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
 import {
-  buildProviderEffortOption,
   classifyProviderSwitch,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
@@ -851,6 +850,7 @@ import {
   PER_SESSION_IDLE_HARNESSES,
   MINUTE,
   BRIDGE_ORIGIN_CHANGED_REASON,
+  PROVIDER_LEVELS_CHANGED_REASON,
   PROMPT_PREFIX_SWEEP_DELAY_MS,
   QUEUE_REQUEST_DEDUPE_TTL_MS,
   QUEUE_REQUEST_DEDUPE_MAX,
@@ -1050,6 +1050,7 @@ import { DecisionCards } from './sessions/decision-cards'
 import { SessionTitles } from './sessions/session-titles'
 import { FolderQuestions, folderQuestionsFile } from './sessions/folder-questions'
 import { ProjectGate } from './sessions/project-gate'
+import { ProviderEfforts } from './sessions/provider-efforts'
 import { BotTargetCards } from './sessions/bot-target-cards'
 import { SessionWorktrees } from './sessions/session-worktrees'
 import { RequestCards } from './sessions/request-cards'
@@ -1477,6 +1478,7 @@ export class SessionManager {
   private readonly decisions: DecisionCards
   private readonly titles: SessionTitles
   private readonly projectGate: ProjectGate
+  private readonly providerEfforts: ProviderEfforts
   private readonly botTargets: BotTargetCards
   private readonly worktrees: SessionWorktrees
   /** The chats kept here for Bots that live on another computer now. */
@@ -1589,6 +1591,16 @@ export class SessionManager {
       setConfigOptionInternal: (sessionId, optionId, value, opts) =>
         this.setConfigOptionInternal(sessionId, optionId, value, opts),
       gate: (sessionId, action) => this.gate(sessionId, action),
+    })
+    this.providerEfforts = new ProviderEfforts({
+      deps: this.deps,
+      live: this.live,
+      update: (live, changes) => this.update(live, changes),
+      persist: (live) => this.persist(live),
+      canReopen: (live) => this.canReopen(live),
+      holdReason: (live) => this.holdReason(live),
+      release: (live, why) => this.release(live, why),
+      dropPrepared: (live) => this.dropPrepared(live),
     })
     this.hostId = deps.hostId ?? 'local'
     this.promptPrefixes =
@@ -2078,6 +2090,8 @@ export class SessionManager {
         deps.agentProviders.onChange((agentId, config, meta) => {
           this.reconcileAgentProvidersChanged(agentId, config, meta)
         }),
+        deps.agentProviders.library.onProvidersChanged?.(() => this.providerEfforts.changed()) ??
+          (() => {}),
       )
     }
     deps.file.setSerializeRaw?.((data) => this.serializeSessionsFile(data))
@@ -11125,6 +11139,8 @@ export class SessionManager {
         this.saveIndex(record.id)
       }
       providerLaunch = prepared.launch
+      const own = options?.aside === true ? undefined : this.live.get(sessionId)
+      if (own) this.providerEfforts.starting(own)
     } else if (record.explicitOfficial === true && harness === 'claude-code') {
       if (this.shouldIsolateOfficialClaude(record.agentId)) {
         // 仅当用户显式切回官方订阅（或已开启 Kettu 终端写入且默认选官方）且原生配置允许隔离时
@@ -22550,7 +22566,8 @@ export class SessionManager {
     if (
       harnessOf(live.record.agentId) === 'claude-code' &&
       why !== ACCOUNT_CHANGED_REASON &&
-      why !== BRIDGE_ORIGIN_CHANGED_REASON
+      why !== BRIDGE_ORIGIN_CHANGED_REASON &&
+      why !== PROVIDER_LEVELS_CHANGED_REASON
     ) {
       this.idleReleased.add(live.id)
     }
@@ -22559,6 +22576,7 @@ export class SessionManager {
     }
     const reason = why === 'unused' && live.typed ? 'typed, nothing sent' : why
     this.deps.diagnostics.event(live.record.agentId, 'session released', `${live.id}: ${reason}`)
+    this.providerEfforts.keep(live)
     const run = this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true)
       .catch((error: unknown) => {
         this.deps.diagnostics.log(
@@ -25938,46 +25956,7 @@ export class SessionManager {
       delete live.record.cache
       live.lastCacheSample = null
     }
-    let nextConfig: ConfigOption[] | undefined
-    if (provider) {
-      const harnessId = harnessOf(live.record.agentId)
-      const providerRecord = await this.deps.agentProviders?.getProvider(provider.providerId)
-      const modelMeta = providerRecord?.models.find((m) => m.id === provider.model) ?? null
-      const curConfig = live.thread.session.config
-      const prevEffort = curConfig.find((o) => o.category === 'thought_level')
-      const prevEffortVal = typeof prevEffort?.value === 'string' ? prevEffort.value : null
-      const cachedKnownLevel =
-        harnessId !== 'deepseek' &&
-        harnessId !== 'antigravity' &&
-        modelMeta?.reasoning !== false &&
-        !modelMeta?.reasoningLevels?.length
-          ? this.deps.options?.get(live.record.agentId)?.levels?.[provider.model]
-          : undefined
-      const effectiveModelMeta =
-        modelMeta ?? (harnessId === 'antigravity' ? { id: provider.model } : null)
-      const nextEffort =
-        cachedKnownLevel && cachedKnownLevel.type === 'select' && cachedKnownLevel.choices?.length
-          ? {
-              ...cachedKnownLevel,
-              value:
-                (prevEffortVal && cachedKnownLevel.choices.some((c) => c.value === prevEffortVal)
-                  ? prevEffortVal
-                  : cachedKnownLevel.value) ?? cachedKnownLevel.choices[0]!.value,
-            }
-          : buildProviderEffortOption(harnessId, effectiveModelMeta, prevEffortVal)
-      if (nextEffort) {
-        const idx = curConfig.findIndex((o) => o.category === 'thought_level')
-        if (idx >= 0) {
-          nextConfig = curConfig.map((o, i) => (i === idx ? nextEffort : o))
-        } else {
-          const modelIdx = curConfig.findIndex((o) => o.category === 'model')
-          const insertAt = modelIdx >= 0 ? modelIdx + 1 : curConfig.length
-          nextConfig = [...curConfig.slice(0, insertAt), nextEffort, ...curConfig.slice(insertAt)]
-        }
-      } else if ((modelMeta?.reasoning === false || harnessId === 'antigravity') && prevEffort) {
-        nextConfig = curConfig.filter((o) => o.category !== 'thought_level')
-      }
-    }
+    const nextConfig = provider ? await this.providerEfforts.switched(live, provider) : undefined
     const modelChanged = prevPid !== nextPid || prev?.model !== provider?.model
     if (modelChanged) {
       live.contextRevision++
@@ -26010,9 +25989,10 @@ export class SessionManager {
         this.save(live)
       }
       if (provider && live.connection && prev?.model !== provider.model) {
-        // Codex keeps the context window a thread was opened with.
+        // Codex keeps the context window a thread was opened with, and Claude Code the effort levels.
         const staysOpen =
           harnessOf(live.record.agentId) !== 'codex' &&
+          this.providerEfforts.covers(live, provider) &&
           (!prev?.protocol || !provider.protocol || prev.protocol === provider.protocol)
         const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
         let appliedInPlace = false
@@ -26030,7 +26010,8 @@ export class SessionManager {
         // When a custom provider model is absent from the live option list, switches wire
         // protocol, or fails in-place switching, disconnect so the next turn relaunches with
         // the updated providerLaunch config.
-        if (!appliedInPlace && live.connection) {
+        if (appliedInPlace) this.providerEfforts.starting(live)
+        else if (live.connection) {
           await this.letGo(live)
           if (live.thread.session.status !== 'closed') {
             this.update(live, { status: 'closed' })
@@ -40315,6 +40296,7 @@ export class SessionManager {
     config: ConfigOption[],
   ): ConfigOption[] {
     if (config.length === 0) return config
+    if (record.provider) return this.providerEfforts.kept(record, config)
     const fresh = this.cachedCatalogFor(record)
     if (!fresh) return config
     return withFreshModels(config, fresh)?.config ?? config

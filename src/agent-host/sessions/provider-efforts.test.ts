@@ -1,0 +1,120 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { AgentId } from '@shared/agents'
+import type { ModelReasoningLevel, ProviderModel } from '@shared/providers'
+import type { ConfigOption, SessionView } from '@shared/thread'
+import { PROVIDER_LEVELS_CHANGED_REASON } from './constants'
+import type { Live } from './live'
+import { ProviderEfforts, type ProviderEffortsHost } from './provider-efforts'
+
+const effort = (value: string, levels: readonly string[]): ConfigOption => ({
+  id: 'effort',
+  name: 'Effort',
+  category: 'thought_level',
+  type: 'select',
+  value,
+  choices: levels.map((level) => ({ value: level, name: level })),
+})
+
+const levelsOf = (config: readonly ConfigOption[]) =>
+  config.find((o) => o.category === 'thought_level')?.choices?.map((c) => c.value)
+
+function setup(agentId: AgentId = 'claude-code', model = 'relay-model') {
+  const models: Partial<ProviderModel>[] = [{ id: model }]
+  const live = {
+    id: 's1',
+    record: { id: 's1', agentId, origin: 'user', provider: { providerId: 'p', model } },
+    connection: {},
+    saved: true,
+    releaseAfterIdle: null,
+    prepared: null,
+    thread: { session: { config: [effort('high', ['low', 'medium', 'high', 'max'])] } },
+  } as unknown as Live
+  let hold: string | null = null
+  const host = {
+    deps: {
+      agentProviders: {
+        library: { getProviderSync: (id: string) => (id === 'p' ? { models } : null) },
+        getProvider: async () => ({ models }),
+      },
+    },
+    live: new Map([[live.id, live]]),
+    update: (target: Live, changes: Partial<SessionView>) => {
+      Object.assign(target.thread.session, changes)
+    },
+    persist: vi.fn(),
+    canReopen: () => true,
+    holdReason: () => hold,
+    release: vi.fn(),
+    dropPrepared: vi.fn(async () => {}),
+  }
+  const efforts = new ProviderEfforts(host as unknown as ProviderEffortsHost)
+  const set = (levels: ModelReasoningLevel[], id = model): void => {
+    const found = models.find((item) => item.id === id)
+    if (found) found.reasoningLevels = levels
+    else models.push({ id, reasoningLevels: levels })
+    efforts.changed()
+  }
+  return { live, host, efforts, set, holds: (why: string | null) => (hold = why) }
+}
+
+describe('ProviderEfforts', () => {
+  it('starts an idle session again when the levels of its model changed, and no other', () => {
+    const { live, host, efforts, set } = setup()
+    efforts.starting(live)
+    set(['low', 'high'], 'another-model')
+    expect(host.release).not.toHaveBeenCalled()
+    set(['low', 'high', 'xhigh'])
+    expect(host.release).toHaveBeenCalledWith(live, PROVIDER_LEVELS_CHANGED_REASON)
+  })
+
+  it('waits for a session at work, and leaves it alone when the change is taken back', () => {
+    const { live, host, efforts, set, holds } = setup()
+    efforts.starting(live)
+    holds('turn')
+    set(['low', 'high', 'xhigh'])
+    expect(host.release).not.toHaveBeenCalled()
+    expect(live.releaseAfterIdle).toBe(PROVIDER_LEVELS_CHANGED_REASON)
+    set([])
+    expect(live.releaseAfterIdle).toBeNull()
+  })
+
+  it('gives a session without its agent the new levels at once, and carries its own', () => {
+    const { live, host, set } = setup()
+    live.connection = null
+    live.thread.session.config = [effort('max', ['low', 'medium', 'high', 'max'])]
+    set(['low', 'xhigh'])
+    expect(live.thread.session.config).toMatchObject([{ value: 'xhigh' }])
+    expect(levelsOf(live.thread.session.config)).toEqual(['low', 'xhigh'])
+    expect(host.persist).toHaveBeenCalledWith(live)
+  })
+
+  it('reads a stored Claude session with the levels its model has by name', () => {
+    const { live, efforts } = setup('claude-code', 'claude-opus-5-6')
+    const stored = [effort('high', ['low', 'medium', 'high', 'max'])]
+    expect(levelsOf(efforts.kept(live.record, stored))).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+  })
+
+  it('keeps what an agent listed itself for a model without levels of its own', () => {
+    const { live, efforts, set } = setup('opencode')
+    const stored = [effort('default', ['default', 'low', 'medium', 'high'])]
+    expect(efforts.kept(live.record, stored)).toBe(stored)
+    set(['low', 'max'])
+    const kept = efforts.kept(live.record, stored)
+    expect(levelsOf(kept)).toEqual(['default', 'low', 'max'])
+    expect(kept).toMatchObject([{ value: 'default' }])
+  })
+
+  it('takes a running session to another model only when it has the same levels', () => {
+    const { live, efforts, set } = setup()
+    efforts.starting(live)
+    set(['low'], 'other')
+    expect(efforts.covers(live, { providerId: 'p', model: 'same' })).toBe(true)
+    expect(efforts.covers(live, { providerId: 'p', model: 'other' })).toBe(false)
+  })
+})

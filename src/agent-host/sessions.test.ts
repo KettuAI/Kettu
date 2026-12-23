@@ -53269,6 +53269,7 @@ describe('Codex compaction failure model switch recovery (#7200)', () => {
     const agentProviders = {
       getConfig: () => ({ bindings: [{ providerId: 'magpie', mainModel: 'gpt-6.3-astra' }] }),
       getProvider: async (id: string) => (id === 'magpie' ? magpieProvider : null),
+      library: {},
       prepareSessionLaunch: async (input: {
         agentId: AgentId
         providerId: string

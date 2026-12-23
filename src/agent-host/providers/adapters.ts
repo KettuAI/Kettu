@@ -810,10 +810,7 @@ export function buildSessionProviderLaunch(
   const baseUrl = validateBaseUrl(input.baseUrl, input.protocol)
   const contextWindow = resolveBindingContextWindow(input.provider, input.binding, model)
   const modelMeta = input.provider.models.find((m) => m.id === model) ?? null
-  const effortLevels = providerModelEffortLevels(
-    input.harnessId,
-    modelMeta ?? (input.harnessId === 'antigravity' ? { id: model } : null),
-  )
+  const effortLevels = providerModelEffortLevels(input.harnessId, modelMeta ?? { id: model })
   const providerKey = managedProviderKey(input.provider.id)
   const customHeaders = sanitizeCustomHeaders(input.provider.headers)
 

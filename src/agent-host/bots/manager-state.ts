@@ -124,7 +124,7 @@ export interface BotRequestReworkSnapshot {
   waitingTitle: BotRequest['waitingTitle']
   escalatedEntryId: BotRequest['escalatedEntryId']
   escalatedSessionId: BotRequest['escalatedSessionId']
-  source: BotRequest['source']
+  reportPolicy: BotRequest['source']['reportPolicy']
   hadFolderReported: boolean
   hadPendingReport: boolean
   hadSuppressedDelivery: boolean
