@@ -442,6 +442,8 @@ export interface BotSessionBridge {
       stillWanted?: () => boolean
       workEndedAt?: number
       explain?: boolean
+      /** Called when the worktree could not be looked at, which says nothing of what it holds. */
+      onUnread?: () => void
       expected?: WorktreeInspection
     },
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>

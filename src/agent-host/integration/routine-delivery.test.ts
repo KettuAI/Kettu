@@ -2,6 +2,7 @@
 // still write there, and nothing but the owner's own call sets or changes that chat.
 
 import { mkdir, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -42,6 +43,8 @@ const TELEGRAM: InstalledBotChannel = {
   missingRequiredSettings: [],
 }
 
+/** As the log's masking knows it; each test host has a home folder of its own. */
+const HOME = os.homedir()
 const RESULT = '## Today\n\n- Task 1 is late\n- Task 2 is done'
 const GROUP = { channelKey: CHANNEL, chatId: 'g-1' }
 const PRIVATE = { channelKey: CHANNEL, chatId: 'dm-1' }
@@ -288,6 +291,25 @@ describe('the chat a Routine sends its results to', () => {
     const out = [hook, hookReply, deliverEvent].flatMap((each) => vi.mocked(each).mock.calls)
     expect(JSON.stringify(out)).toContain('Morning check failed')
     expect(JSON.stringify(out)).not.toContain('Routine failed')
+  })
+
+  it('hears of a run that could not start, without secrets or the home folder', async () => {
+    const h = await startHost()
+    const { id: routineId } = await h.makeRoutine()
+    await h.window.request('routines.setDelivery', { routineId, to: { ...GROUP, botId: h.botId } })
+    const { sessions } = (h.inside.routines as unknown as { deps: { sessions: object } }).deps
+    const key = `sk-ant-api03-${'a1B2'.repeat(12)}`
+    vi.spyOn(sessions as { createRun(): Promise<never> }, 'createRun').mockRejectedValue(
+      new Error(`No agent at ${path.join(HOME, 'work')} with ${key}`),
+    )
+    const run = await h.run(routineId)
+    expect(run).toMatchObject({ status: 'failed', sessionId: null, delivery: { state: 'sent' } })
+    expect(h.sent).toHaveLength(1)
+    const { title, body } = h.sent[0]!.payload
+    expect(title).toBe('Morning check failed')
+    expect(body).toMatch(/^Run of .+\n\nNo agent at ~/)
+    expect(body).not.toContain(key)
+    expect(body).not.toContain(HOME)
   })
 
   it.each([

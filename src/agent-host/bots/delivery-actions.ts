@@ -73,7 +73,7 @@ export interface DeliveryActionsHost {
   removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-    options?: { explain?: boolean; expected?: WorktreeInspection },
+    options?: { explain?: boolean; onUnread?: () => void; expected?: WorktreeInspection },
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   recheckProjectDeliveries(
     projectPath: string,
@@ -468,13 +468,13 @@ export class DeliveryActions {
    * use is tried again once it no longer is.
    */
   async cleanUpUndelivered(request: BotRequest, reason = 'undelivered'): Promise<void> {
-    if (
-      !request.sessionId ||
-      !this.host.requestHasWorktree(request) ||
-      this.host.deliveryCleaning.has(request.id) ||
-      // What comes next goes on in the same worktree; it is cleaned up once nothing leads to it.
-      this.host.goesOn(request)
-    ) {
+    if (!request.sessionId || !this.host.requestHasWorktree(request)) {
+      this.heldCleanups.drop(request.id)
+      return
+    }
+    // What comes next goes on in the same worktree; it is cleaned up once nothing leads to it.
+    if (this.host.deliveryCleaning.has(request.id) || this.host.goesOn(request)) {
+      if (this.heldCleanups.has(request.id)) this.heldCleanups.wait(request.id, true)
       return
     }
     const held = this.workSessionCleanupHold(request)
@@ -489,10 +489,16 @@ export class DeliveryActions {
     this.host.deliveryCleaning.add(request.id)
     let cleaned = false
     const { status } = request
+    // One that cannot be looked at now, such as on a computer that is offline, may still go later.
+    let unread = false
+    const waitsOn = () => unread && this.heldCleanups.has(request.id)
     try {
-      const result = await this.host.removeWorkWorktree(request, 'merged', { explain: true })
+      const result = await this.host.removeWorkWorktree(request, 'merged', {
+        explain: true,
+        onUnread: () => (unread = true),
+      })
       // Nothing in it would be lost, but it came to be in use, or is on the computer it is on.
-      if (result === 'merged_kept') this.heldCleanups.wait(request.id, true)
+      if (result === 'merged_kept' || waitsOn()) this.heldCleanups.wait(request.id, true)
       else this.heldCleanups.drop(request.id)
       if (result === 'removed') {
         this.host.deps.log(
@@ -505,7 +511,9 @@ export class DeliveryActions {
         this.host.cleanedUndeliveredWorktrees.add(request.id)
       }
     } catch (error) {
-      this.heldCleanups.drop(request.id)
+      if (waitsOn() && !isPermanentDeliveryCleanupError(error)) {
+        this.heldCleanups.wait(request.id, true)
+      } else this.heldCleanups.drop(request.id)
       this.host.deps.log(
         'warn',
         `Could not clean up the worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
