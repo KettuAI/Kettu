@@ -1045,6 +1045,26 @@ describe('ThemeStore refresh caching, single-flight coalescing, and invalidation
     })
   })
 
+  it('reads an unchanged file that is no theme once, and again when it changed', async () => {
+    const fx = await setupPackFixture()
+    const file = path.join(fx.dir, 'nord.json')
+    await writeFile(file, JSON.stringify({ name: 'Nord', colors: {} }), 'utf8')
+    await fx.store.refresh()
+    expect(fx.store.failedThemeIds()).toEqual(['nord'])
+    expect(fx.statsLog.at(-1)).toMatchObject({ filesOpened: 1 })
+    for (let time = 0; time < 2; time++) {
+      await fx.store.refresh()
+      expect(fx.store.failedThemeIds()).toEqual(['nord'])
+      expect(fx.statsLog.at(-1)).toMatchObject({ filesOpened: 0 })
+    }
+    await fx.store.refresh({ force: true })
+    expect(fx.statsLog.at(-1)?.filesOpened).toBeGreaterThan(0)
+
+    await writeFile(file, V1_MANIFEST('Nord'), 'utf8')
+    expect((await fx.store.refresh()).installed.map((t) => t.id)).toContain('nord')
+    expect(fx.store.failedThemeIds()).toEqual([])
+  })
+
   it('re-validates only the single modified or broken package while keeping untouched packages cached and retrying failures', async () => {
     const fx = await setupPackFixture()
 
