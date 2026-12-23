@@ -41,6 +41,7 @@ import {
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
+import { reportsBackground } from './protocol'
 import type {
   AssistantPart,
   EventData,
@@ -634,6 +635,11 @@ export class SessionMapper {
           break
         case 'assistant':
           this.assistantMessage(ctx, out, message.id, message.content ?? [])
+          break
+        case 'synthetic':
+          if (!own && reportsBackground(message.type, message.metadata)) {
+            out.effects.push({ kind: 'roundResumed', background: true })
+          }
           break
         case 'compaction':
           this.compaction(

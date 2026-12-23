@@ -1379,6 +1379,7 @@ function parseBotJson(raw: unknown): Bot | null {
     name: o.name,
     handle: o.handle,
     description,
+    ...(o.descriptionCleared === true ? { descriptionCleared: true } : {}),
     avatar,
     agentId: o.agentId,
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,

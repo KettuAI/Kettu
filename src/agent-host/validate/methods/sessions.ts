@@ -261,10 +261,6 @@ export function sessionsValidators(
           ...(refHostName !== undefined ? { hostName: refHostName } : {}),
         }
       }
-      const requestId = optionalString(o, 'requestId', ID_CHARS)
-      if (requestId !== undefined && !requestId.trim()) {
-        throw invalidParams('requestId must not be blank')
-      }
       const registerProject = optionalFlag(o, 'registerProject')
       const routable = optionalFlag(o, 'routable')
       let authorizedRoots: string[] | undefined
@@ -330,7 +326,7 @@ export function sessionsValidators(
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
         ...(routable ? { routable: true as const } : {}),
-        ...(requestId !== undefined ? { requestId } : {}),
+        ...optionalRequestId(o),
       }
     },
     'sessions.prepare': (params) => {
@@ -921,6 +917,7 @@ export function sessionsValidators(
         ...(fast === undefined ? {} : { fast }),
         ...(mode === undefined ? {} : { mode }),
         ...(images === undefined ? {} : { images }),
+        ...optionalRequestId(o),
       }
     },
     'sessions.sideUnqueue': queueItem,
@@ -1078,6 +1075,7 @@ export function sessionsValidators(
         text,
         ...(from !== undefined ? { from } : {}),
         ...(o.now !== undefined ? { now: o.now } : {}),
+        ...optionalRequestId(o),
       }
     },
     'sessions.botSend': (params) => {
@@ -1092,6 +1090,7 @@ export function sessionsValidators(
         text: string(o, 'text', PROMPT_BYTES),
         from,
         ...(o.now !== undefined ? { now: o.now } : {}),
+        ...optionalRequestId(o),
       }
     },
     'sessions.toolStop': (params) => {

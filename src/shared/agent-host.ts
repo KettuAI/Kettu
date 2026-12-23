@@ -1,4 +1,10 @@
 import type {
+  AgentCliManual,
+  InstalledCli,
+  HarnessReason,
+  UnusedProgramReason,
+} from './installed-program'
+import type {
   AvatarPackProblem,
   InstalledAvatarPack,
   MarketAvatarPackAsset,
@@ -103,6 +109,8 @@ import type {
   SessionImportTier,
   UnregisteredConfigDir,
 } from './session-import'
+
+export type * from './installed-program'
 
 export type {
   DiscoverImportableParams,
@@ -217,7 +225,7 @@ import type { ArtifactEditsContract } from './artifact-edits'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
-import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
+import type { ArtifactExportFormat, ArtifactOf, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
@@ -303,11 +311,13 @@ import type {
   RemoteToolMarkReadResult,
   RemoteToolStopResult,
   RemoteToolSwitchAgentResult,
+  ToolSendParams,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { BotGroup, BotGroupsState } from './bot-groups'
+import type { BotHandoffPayload } from './bot-handoff'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -936,55 +946,9 @@ export interface AgentCli {
   newerVersion?: string | null
   // Why no command updates it, beside `newerVersion`; absent on older hosts.
   manual?: AgentCliManual
+  // The command that installs a program that cannot run again, the way it was installed.
+  reinstall?: string
 }
-
-/**
- * Why Kettu runs no update for the user's own program: a manager it has no command for installed
- * it (`manager` names it), npm or pnpm installed it outside a global folder, as into a project, a
- * desktop app brings it, a launcher of the user's starts it, its route has no update command, or
- * how it was installed cannot be told.
- */
-export interface AgentCliManual {
-  reason: 'manager' | 'not-global' | 'app' | 'launcher' | 'unsupported' | 'unknown'
-  manager?: string
-}
-
-export interface InstalledCli {
-  path: string // as the adapter runs it, after resolving shims
-  version: string | null
-  variable: string | null // set by this variable in the environment, which then decides alone
-  problem: InstalledCliProblem | null // why it cannot run
-}
-
-export type InstalledCliProblem =
-  | { kind: 'unsupported'; reason?: 'windows-shim' } // cannot run without a shell, or Windows .cmd/.bat shim for a native-exe CLI
-  | { kind: 'failed'; reason: string } // its version could not be read
-  | { kind: 'too-old'; minimum: string }
-
-/**
- * Why detection found that a harness cannot run. `needs-node` carries the harness's own minimum
- * (null when it names none) and the version found (null when none was, or `unreadable` when
- * `node --version` did not answer); `needs-uv` the same for uv; `too-old` the user's program's;
- * `cannot-run` says why in the user's terms, with `missing` when the program picked in Settings is
- * no longer at `path`, and the one of its name `found` on PATH, if any; `no-version` is no version
- * for this computer.
- */
-export type HarnessReason =
-  | { kind: 'not-installed' }
-  | { kind: 'needs-node'; minimum: string | null; installed: string | null; unreadable?: true }
-  | { kind: 'needs-npm' }
-  | { kind: 'needs-uv'; minimum: string | null; installed: string | null }
-  | { kind: 'too-old'; minimum: string; installed: string | null }
-  | { kind: 'cannot-run'; why: string; missing?: { path: string; found: string | null } }
-  | { kind: 'no-version' }
-
-/**
- * Why the user's own program of a harness Kettu also installs does not run: its version is outside
- * `range`, the npm range of versions Kettu runs; Kettu's compatibility manifest says it does not
- * work; or it cannot be run or asked its version (`detail`, in the user's terms).
- */
-export type UnusedProgramReason =
-  { kind: 'range'; range: string } | { kind: 'manifest' } | { kind: 'unusable'; detail: string }
 
 /** A way Kettu can install a harness's program, such as OpenCode, in the order it prefers them. */
 export interface AgentInstallMethod {
@@ -3339,13 +3303,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: BotCheckFolderResult
   }
   'bots.handoff': {
-    params: {
-      botId: string
-      sessionId: string
-      text: string
-      content?: UserContent[]
-      contextSummary?: string
-    }
+    params: BotHandoffPayload & { requestId?: string }
     result: { botSessionId: string; entryId: string }
   }
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
@@ -3592,7 +3550,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: RoleCheck
   }
   // `from` is the session whose agent suggested it.
-  'tasks.start': { params: TaskStart & { from?: { sessionId: string } }; result: TaskView }
+  'tasks.start': {
+    params: TaskStart & { from?: { sessionId: string }; requestId?: string }
+    result: TaskView
+  }
   // Approves what a step handed in, or sends it back to the same step with a note.
   'tasks.review': {
     params: { taskId: string; roundId: string; approve: boolean; note?: string }
@@ -3879,7 +3840,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   }
   /**
    * Whether a message sent with `requestId` ran, for a client that got no answer to it. `scope` is
-   * what it was to: the id of its session, Bot or task.
+   * what it was to: the id of its session, Bot or task, or the method for a start of one.
    */
   'sessions.checkSend': {
     params: { scope: string; requestId: string }
@@ -3940,6 +3901,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       fast?: boolean
       mode?: 'queue' | 'steer'
       images?: SideChatImageInput[]
+      requestId?: string
     }
     result: SideChatAskResult
   }
@@ -4091,12 +4053,12 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   }
   // 统一跨机调度 RPC：向任意会话发送后续消息或紧急插话（含来源标注）。
   'sessions.toolSend': {
-    params: { sessionId: string; text: string; from?: FromSession; now?: boolean }
+    params: ToolSendParams
     result: RemoteToolDelivery
   }
   // A Bot's message into one of the user's sessions, as a turn of its own at most at the Bot's level.
   'sessions.botSend': {
-    params: { sessionId: string; text: string; from: FromSession; now?: boolean }
+    params: ToolSendParams & { from: FromSession }
     result: RemoteToolDelivery
   }
   // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
@@ -4643,12 +4605,12 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: ExternalQuotaRefreshInput | void
     result: ExternalQuotaSnapshot
   }
-  // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
-  'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
+  // Every artifact, newest first, or the deleted ones, latest first; `types` as in `ArtifactOf`.
+  'artifacts.list': { params: { deleted?: boolean; types?: string[] }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
   // The latest version without `version`.
-  'artifacts.read': { params: { id: string; version?: number }; result: ArtifactContent }
+  'artifacts.read': { params: ArtifactOf; result: ArtifactContent }
   // The bytes of one file of a version, as an export takes them.
   'artifacts.file': {
     params: { id: string; version: number; path: string }
@@ -4672,7 +4634,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // What changed from version `from` to `to`, any two versions, worked out from their content as
   // the shared comparison does; null when nothing did.
   'artifacts.changes': {
-    params: { id: string; from: number; to: number }
+    params: { id: string; from: number; to: number; types?: string[] }
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }

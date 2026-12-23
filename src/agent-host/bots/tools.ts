@@ -70,6 +70,7 @@ import {
   scopeOfLevel,
 } from '@shared/bot-grants'
 import type { BotReplyFile } from '@shared/bot-reply-files'
+import { roleSummary } from '@shared/bot-role-summary'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
@@ -3360,13 +3361,15 @@ export class BotTools {
     const agentId = o.agent !== undefined ? parseAgentArg(o.agent) : fallbackAgent
     if (!agentId) throw new Refusal('No enabled agent is available for this Bot.')
 
-    const description = o.description !== undefined ? parseDescriptionArg(o.description) : ''
     const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : null
     const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
     const parsedGrants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
     const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
     const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'fox', palette: 'fox' })
     const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
+    const description =
+      (o.description !== undefined ? parseDescriptionArg(o.description) : '') ||
+      roleSummary(roleMarkdown)
     let showWorkInProjects: boolean | undefined
     if (o.showWorkInProjects !== undefined) {
       if (typeof o.showWorkInProjects !== 'boolean') {

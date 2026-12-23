@@ -623,6 +623,13 @@
   flex: none;
   padding: 0 10px 8px;
 }
+/* Each as wide as its words ask, so a count does not cut the word before it. */
+.k-pages__filter .ui-segc.ui-segc[data-full] .ui-segc__track {
+  grid-auto-columns: auto;
+}
+.k-pages__filter .ui-segc.ui-segc[data-full] .ui-segc__opt {
+  padding-inline: 5px;
+}
 .k-pages__tree {
   flex: 0 1 auto;
   position: relative;

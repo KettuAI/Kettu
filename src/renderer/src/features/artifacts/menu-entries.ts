@@ -245,7 +245,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
                   artifactRefOf(target.id),
                   await savedVersion(taken),
                   format,
-                  format === 'csv' ? target.sheet : undefined,
+                  typed === 'diagram' || format === 'csv' ? target.sheet : undefined,
                 ),
               ),
           }

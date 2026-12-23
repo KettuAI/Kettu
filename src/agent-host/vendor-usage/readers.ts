@@ -5,6 +5,7 @@ import { readCursorUsage } from './cursor'
 import { readDevinUsage } from './devin'
 import { readFactoryLimits } from './droid'
 import { readKimiCodeUsage } from './kimi-code'
+import { readKiroUsage } from './kiro'
 import { readMiniMaxCodeUsage } from './minimax-code'
 import type { StoredSignInReader } from './stored-sign-in'
 
@@ -14,6 +15,7 @@ import type { StoredSignInReader } from './stored-sign-in'
  */
 const READERS: Partial<Record<HarnessId, StoredSignInReader>> = {
   kimi: { version: '2.6.2', read: readKimiCodeUsage },
+  kiro: { version: '3.11.0', read: readKiroUsage },
   minimax: { version: '0.7.0', read: readMiniMaxCodeUsage },
   droid: { version: '0.251.0', read: readFactoryLimits },
   cline: { version: '3.0.74', read: readClineUsage },

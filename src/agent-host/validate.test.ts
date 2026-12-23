@@ -2991,6 +2991,22 @@ describe('comment and direct edit requests', () => {
       posix['artifacts.comment']({ id, anchor: { ...anchor, text: 'x'.repeat(121) }, body: 'x' }),
     )
     rejects(() => posix['artifacts.comment']({ id, anchor, body: '  ' }))
+    const nodes = { page: 'refund', ids: ['pay', '\u68c0\u67e5'] }
+    expect(
+      posix['artifacts.comment']({ id, anchor: { ...anchor, nodes }, body: 'Hi' }).anchor.nodes,
+    ).toEqual(nodes)
+    for (const bad of [
+      null,
+      { page: 'a b', ids: ['pay'] },
+      { page: 'refund', ids: [] },
+      { page: 'refund', ids: ['pay', 'pay'] },
+      { page: 'refund', ids: ['<b>'] },
+      { page: 'refund', ids: Array.from({ length: 51 }, (_, i) => `n${i}`) },
+    ]) {
+      rejects(() =>
+        posix['artifacts.comment']({ id, anchor: { ...anchor, nodes: bad }, body: 'x' }),
+      )
+    }
   })
 
   it("takes an anchor on a document's block in its Markdown, and no other Markdown file", () => {
@@ -4236,6 +4252,17 @@ describe('worktree requests', () => {
       'sessions.switchAgent': { sessionId: 's', agentId: 'codex', content },
       'sessions.delegate': { sessionId: 's', agentId: 'codex', content },
       'bots.sendChat': { botId: 'b', chatId: 'c', text: 'x' },
+      'bots.handoff': { botId: 'b', sessionId: 's', text: 'x' },
+      'sessions.sideAsk': { sessionId: 's', question: 'Why?' },
+      'sessions.toolSend': { sessionId: 's', text: 'x' },
+      'sessions.create': { agentId: 'codex', projectPath: null },
+      'tasks.start': {
+        projectPath: '/repo',
+        workflowId: 'w-1',
+        text: 'x',
+        agentId: 'codex',
+        options: {},
+      },
       'tasks.retriggerStep': { taskId: 't-0123456789ab', stepId: 'build', text: 'x' },
     } as const
     for (const [method, params] of Object.entries(sends)) {

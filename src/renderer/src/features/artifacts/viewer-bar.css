@@ -314,6 +314,10 @@ button.avs-bar__switch:hover,
   background: var(--kind-canvas-tint);
   color: var(--kind-canvas);
 }
+:is(.avs-bar__mark, .avs-switcher__mark)[data-kind='diagram'] {
+  background: var(--kind-diagram-tint);
+  color: var(--kind-diagram);
+}
 .avs-bar__title {
   flex: 0 1 auto;
   min-width: 0;

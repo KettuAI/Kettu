@@ -4099,6 +4099,72 @@ describe('Pi managed-session gate decoupling when permissionModes is disabled (#
 })
 
 describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone offline load (#5556)', () => {
+  it('ends a foreground workflow with its call or, without one, with the turn (#9778)', async () => {
+    const { connection, spawned, cwd } = await connect({ version: '1.10.0' })
+    const { sessionId } = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const states = (run: string) => {
+      const id = piSubagentSessionId(sessionId, [run])
+      return seen.effects.flatMap((effect) =>
+        effect.kind === 'subagent' && effect.sessionId === id && effect.state
+          ? [effect.state.kind === 'idle' ? effect.state.stopReason : effect.state.kind]
+          : [],
+      )
+    }
+    const start = (toolCallId: string, runId: string) => [
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          timestamp: 1,
+          content: [
+            {
+              type: 'toolCall',
+              id: toolCallId,
+              name: 'subagent',
+              arguments: { workflow: 'review', async: false },
+            },
+          ],
+          stopReason: 'toolUse',
+        },
+      },
+      {
+        type: 'tool_execution_start',
+        toolCallId,
+        toolName: 'subagent',
+        args: { workflow: 'review', async: false },
+      },
+      {
+        type: 'tool_execution_update',
+        toolCallId,
+        toolName: 'subagent',
+        partialResult: { details: { mode: 'workflow', runId, status: 'running' } },
+      },
+    ]
+    pi.runs.push([
+      { type: 'agent_start' },
+      ...start('call-1', 'wf-1'),
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'call-1',
+        toolName: 'subagent',
+        result: { content: [{ type: 'text', text: 'Workflow script timed out' }] },
+        isError: true,
+      },
+      ...start('call-2', 'wf-2'),
+    ] as never)
+    const turn = connection.prompt(sessionId, text('Review it'))
+    await until(() => states('wf-2').length === 1)
+    expect(states('wf-1')).toEqual(['running', 'error'])
+    expect(states('call-1')).toEqual([])
+    expect(states('wf-2')).toEqual(['running'])
+    pi.send({ type: 'agent_settled', aborted: false })
+    await turn
+    expect(states('wf-2')).toEqual(['running', 'cancelled'])
+  })
+
   it('intercepts subagent-async widgets, maps subagent tree, and protects wakeup handoff with backgroundRunning', async () => {
     const { connection, spawned, cwd } = await connect({ version: '1.10.0' })
     const opened = await connection.newSession(cwd)

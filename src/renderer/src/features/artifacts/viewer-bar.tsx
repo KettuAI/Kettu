@@ -47,7 +47,7 @@ import { KIND_ICON } from './kinds'
 import { useArtifactMenu, type MenuOptions, type MenuTarget } from './menu-entries'
 import { ModeSegment, type OpenComments } from './mode-segment'
 import type { ArtifactKind } from './model'
-import { VIEWER_MODES } from './viewer-modes'
+import { modesOf } from './viewer-modes'
 import { ShareButton, type SharedWith } from './share-popover'
 import { useShell, type FoldedZoom } from './viewer-shell-context'
 import './viewer-bar.css'
@@ -235,7 +235,7 @@ function Bar(props: BarProps) {
     ['export', t('doc.export.button')],
     // The word on Share changes with who can open the page: the longest one sets its room.
     ...SHARE_WORDS.map((key) => [`share-${key}`, t(key)] as const),
-    ...VIEWER_MODES.map((mode) => [`mode-${mode}`, t(`viewer.modes.${mode}`)] as const),
+    ...modesOf(kind).map((mode) => [`mode-${mode}`, t(`viewer.modes.${mode}`)] as const),
   ]
 
   const name = (

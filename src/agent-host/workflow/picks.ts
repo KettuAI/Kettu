@@ -210,7 +210,7 @@ export function resolveStepPick(
   }
 
   const fast =
-    pick.fast !== undefined
+    pick.fast !== undefined || pick.serviceTier
       ? pick.fast
       : sameAgent && typeof inherited.fast === 'boolean'
         ? inherited.fast
@@ -221,6 +221,7 @@ export function resolveStepPick(
     model,
     effort,
     ...(fast !== undefined ? { fast } : {}),
+    ...(pick.serviceTier ? { serviceTier: pick.serviceTier } : {}),
     ...(pick.host !== undefined ? { host: pick.host } : {}),
     ...(pick.project !== undefined ? { project: pick.project } : {}),
     ...(pick.permissionMode !== undefined ? { permissionMode: pick.permissionMode } : {}),

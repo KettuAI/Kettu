@@ -1460,6 +1460,10 @@ export type ThreadEntry =
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
       restarted?: true
+      /** Background work ended here and set off the round below: a small line that opens it. */
+      backgroundEnded?: true
+      /** The session's model provider changed here, null for the agent's own sign-in: a small line. */
+      runsOn?: { providerId: string | null }
     }
   | {
       kind: 'compaction'
@@ -1601,6 +1605,8 @@ export interface TakeoverEntry {
   roleTitle?: string
   /** Display title of the role exited during this handover. */
   clearedRoleTitle?: string
+  /** The model provider it runs on, null once it left one for its own sign-in; absent without one. */
+  provider?: string | null
   after: string | null
 }
 
@@ -1947,6 +1953,8 @@ export interface ProjectMcpEntry {
   selfRun?: string[]
   /** The card asks only whether the folder's instruction files, such as `AGENTS.md`, may load. */
   instructions?: boolean
+  /** The card asks whether the harness may trust the folder, which may declare nothing at all. */
+  folderTrust?: boolean
   /** Only names what the harness runs anyway, with nothing to answer. */
   notice?: true
   decision: ProjectMcpAnswer | null
@@ -2961,6 +2969,12 @@ export type ToolKind =
   | 'switch_mode'
   | 'other'
 
+/**
+ * Why a question ended before the user answered: the user stopped it, the agent or Kettu stopped or
+ * restarted, or a new message took its place.
+ */
+export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced'
+
 export interface ToolEntry {
   kind: 'tool'
   id: string
@@ -2999,6 +3013,8 @@ export interface ToolEntry {
   label?: string
   // The agent's question, when the call asks the user to pick an answer rather than to allow it.
   question?: string
+  /** Why its question ended with no answer; absent when the agent went on without one. */
+  questionEnd?: QuestionEnd | null
   // A plan to approve: its number since the last approved plan, from 1; kept once answered.
   planVersion?: number
   // A request from an MCP server, kept once answered: what it asked, without the form's fields.
@@ -4515,7 +4531,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
             (value.providerKey.providerId === null ||
               typeof value.providerKey.providerId === 'string'))) &&
         (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
-        (value.restarted === undefined || value.restarted === true)
+        (value.restarted === undefined || value.restarted === true) &&
+        (value.runsOn === undefined ||
+          (isRecord(value.runsOn) &&
+            (value.runsOn.providerId === null || typeof value.runsOn.providerId === 'string')))
       )
     case 'compaction':
       return (
@@ -5013,6 +5032,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.selfRun === undefined ||
           isListOf(value.selfRun, (item): item is string => typeof item === 'string')) &&
         (value.instructions === undefined || typeof value.instructions === 'boolean') &&
+        (value.folderTrust === undefined || typeof value.folderTrust === 'boolean') &&
         (value.notice === undefined || value.notice === true) &&
         (value.decision === null || isProjectAnswer(value.decision)) &&
         (value.after === null || typeof value.after === 'string')

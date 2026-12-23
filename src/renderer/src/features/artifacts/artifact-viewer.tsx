@@ -109,10 +109,13 @@ import { CanvasEditor, type CanvasStates } from './canvas-editor'
 import { CanvasControls, useCanvasState } from './canvas-controls'
 import { saveCanvas, useCanvasUnsaved } from './canvas-unsaved'
 import { changeCount } from './change-words'
-import { canInlineDeckThread, canInlineDocThread } from './comment-threads'
+import { canInlineDeckThread, canInlineDiagramThread, canInlineDocThread } from './comment-threads'
 import type { PageActions } from './canvas-view'
 import { DeckPresent } from './deck-present'
 import { DeckSheet } from './deck-sheet'
+import { useDiagramPlace } from './diagram-place'
+import { DiagramPresent } from './diagram-present'
+import { DiagramSheet } from './diagram-sheet'
 import type { ContentsRow } from './contents-parts'
 import { DocumentSheet, type DocOutline } from './document-sheet'
 import { useWorkbook } from './use-workbook'
@@ -123,6 +126,7 @@ import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { ModeKeysContext } from './mode-keys'
 import { artifactKind, type ArtifactKind } from './model'
+import { modesOf } from './viewer-modes'
 import { takeVersion } from './saved-version'
 import { guardArtifactLeave, useArtifactTitle } from './unsaved'
 import { HeldCard } from './edit-panel'
@@ -143,6 +147,7 @@ import {
 } from './use-artifact'
 import { useComments } from './use-comments'
 import { useDeck, slideName } from './use-deck'
+import { pageIndexOf, useDiagram } from './use-diagram'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
 import { noteAuthor, usePresentAgents, useVisitors, useWriter } from './use-present-agents'
@@ -225,11 +230,16 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const isDocument = !!shown && summary?.type === 'document'
   const isDeck = !!shown && summary?.type === 'slides'
   const isBook = !!shown && summary?.type === 'sheet'
+  const isDiagram = !!shown && summary?.type === 'diagram'
   const book = useWorkbook(id, isBook && shown ? shown.version : null)
   const [bookPlaces, setBookPlaces] = useState<BookPlaces | null>(null)
   const bookSheet = bookPlaces?.current ?? 0
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
   const deckSlide = useDeckSlide(id)
+  const diagram = useDiagram(id, isDiagram && shown ? shown.version : null)
+  const diagramPage = diagram ? pageIndexOf(diagram.diagram, state.page) : 0
+  const diagramPages = diagram ? diagram.diagram.pages.length : 0
+  const diagramPageId = diagram?.diagram.pages[diagramPage]?.id ?? null
   // An agent's newest version, which what it changed compares with the version before: a frame,
   // the web page, a slide.
   const lastWrite = versions?.[0] ?? null
@@ -330,7 +340,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         page: `frame:${state.opened}`,
       }
     }
-    if (!shown.canvas && summary?.type && !isDeck && !isBook) {
+    if (!shown.canvas && summary?.type && !isDeck && !isBook && !isDiagram) {
       return { panel: viewerPanel, artifactId: id, version: shown.version, page: ARTIFACT_ENTRY }
     }
     return null
@@ -343,6 +353,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     summary?.type,
     isDeck,
     isBook,
+    isDiagram,
     viewerPanel,
     id,
   ])
@@ -415,11 +426,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
   )
   // Comment and Edit act on the latest version only; elsewhere the viewer only shows. Edit pauses
   // while the computer is away, and comes back on its own when it returns.
-  const mode: ViewerMode = !latest
-    ? 'view'
-    : offline && state.mode === 'edit'
-      ? 'comment'
-      : state.mode
+  const editable = modesOf(kind).includes('edit')
+  const mode: ViewerMode =
+    !latest || (state.mode === 'edit' && !editable)
+      ? 'view'
+      : offline && state.mode === 'edit'
+        ? 'comment'
+        : state.mode
   // Commenting on it or editing it keeps its tab, which a preview would give up to the next click;
   // a document opens ready to type in, so only what is typed in it keeps it.
   const besidePanel = panel?.panel ?? null
@@ -487,6 +500,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       }
     }
     if (webFile !== null) return { kind: 'file', path: webFile }
+    if (diagramPageId !== null) return { kind: 'page', id: diagramPageId }
     if (isDocument && docHereKey) return JSON.parse(docHereKey) as ArtifactPosition['place']
     return null
   }, [
@@ -501,6 +515,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     deckSlide,
     slideTitle,
     webFile,
+    diagramPageId,
   ])
   // The camera moves without a render: what it is when the place changes, zooms or the viewer
   // closes is kept.
@@ -725,12 +740,22 @@ export default function ArtifactViewer(place: ViewerPlace) {
                   return 'inline'
                 },
               }
-            : {
-                reveal: (thread) =>
-                  !thread.anchor.missing && thread.anchor.offset !== null && editor
-                    ? editor.revealPin(null, thread.anchor.offset)
-                    : null,
-              },
+            : isDiagram
+              ? {
+                  reveal: (thread) => {
+                    if (!canInlineDiagramThread(thread, { latest, commentsOpen: commentsShown })) {
+                      return null
+                    }
+                    setDocFocus((was) => ({ thread: thread.id, seq: (was?.seq ?? 0) + 1 }))
+                    return 'inline'
+                  },
+                }
+              : {
+                  reveal: (thread) =>
+                    !thread.anchor.missing && thread.anchor.offset !== null && editor
+                      ? editor.revealPin(null, thread.anchor.offset)
+                      : null,
+                },
     [
       id,
       doc,
@@ -740,6 +765,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       controls,
       isDocument,
       isDeck,
+      isDiagram,
       latest,
       commentsShown,
       deckSlides,
@@ -894,11 +920,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   const takeMode = useCallback(
     (next: ViewerMode): boolean => {
-      if (!latest || (next !== 'view' && !summary) || (next === 'edit' && offline)) return false
+      if (!latest || (next !== 'view' && !summary) || (next === 'edit' && (offline || !editable))) {
+        return false
+      }
       setMode(next)
       return true
     },
-    [latest, summary, offline, setMode],
+    [latest, summary, offline, editable, setMode],
   )
   // In View the page owns its keys; in Comment and Edit it passes V, C and E on.
   const pageModes = useMemo(
@@ -1464,8 +1492,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }))
 
   let body: React.ReactNode
-  // A canvas document draws its own dots, which follow its camera.
-  const dotted = kind === 'canvas' && (!!states.error || !(url && shown) || !docShown)
+  // A canvas document and a diagram draw their own dots.
+  const dotted =
+    (kind === 'canvas' && (!!states.error || !(url && shown) || !docShown)) ||
+    (kind === 'diagram' && (!!states.error || !diagram))
   // What shows beside the content where it makes room for a card, and before it arrives.
   const ground =
     kind === 'slides' ? 'stage' : kind === 'document' ? 'paper' : dotted ? 'dots' : 'plain'
@@ -1685,6 +1715,36 @@ export default function ArtifactViewer(place: ViewerPlace) {
             follow={agentFollow}
             onPlaces={setBookPlaces}
           />
+        ) : isDiagram && diagram !== null ? (
+          diagram ? (
+            <DiagramSheet
+              id={id}
+              read={diagram}
+              pageId={state.page}
+              latest={latest}
+              mode={mode}
+              walk={sheetWalk}
+              comments={{
+                threads,
+                shown: latest && (state.right === 'comments' || mode === 'comment'),
+                draft: tools.docDraft,
+                thread: tools.docThread,
+              }}
+              ask={dockAsk}
+              onAsk={(anchor) => toolsNow.current.askAnchor(anchor, null)}
+              asked={
+                diagram.version !== shown.version
+                  ? null
+                  : (walkAsk ??
+                    (pageAsked && { seq: pageAsked.seq, page: pageAsked.pageId, flash: false }))
+              }
+              onAsked={askShown}
+              focusThread={docFocus}
+              follow={agentFollow}
+            />
+          ) : (
+            <Waiting since={since} id={id} look="card" />
+          )
         ) : isDocument ? (
           <DocumentSheet
             id={id}
@@ -1780,7 +1840,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           />
         )}
         {legacyCanvas && pageName && <LegacyCanvasTools controls={controls} ask={dockAsk} />}
-        {typed && !isDocument && !isBook && !isDeck && !shown.canvas && (
+        {typed && !isDocument && !isBook && !isDeck && !diagram && !shown.canvas && (
           <ViewerDock tools={[]} ask={dockAsk} />
         )}
       </>
@@ -1801,6 +1861,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
     (writingFrame && doc?.pages.find((p) => p.id === writingFrame)?.canvas) || null
   // Where in it the user is, whose menu goes to another place.
   const counted = (at: number, count: number) => t('sheet.changeAt', { number: at + 1, count })
+  const diagramWhere = useDiagramPlace(
+    id,
+    diagram ?? null,
+    diagramPage,
+    writer && writerMark ? { name: writer.name, mark: writerMark } : null,
+    writing?.live && writing.place?.kind === 'node' ? writing.place.page : null,
+  )
   let where: BarPlace | null = null
   if (showing && doc) {
     const at = Math.max(
@@ -1830,6 +1897,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
             : null,
       }
     }
+  } else if (showing && diagramWhere) {
+    where = diagramWhere
   } else if (showing && pageName && shown?.canvas && canvasState.focused !== null) {
     const focused = canvasState.focused
     where = {
@@ -1907,6 +1976,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }
 
   const present = (): void => {
+    if (isDiagram) return setPresenting(diagramPageId)
     if (isDeck) {
       if (deck) setPresenting(String(Math.min(deckSlide, deck.slides.length)))
       return
@@ -1954,17 +2024,27 @@ export default function ArtifactViewer(place: ViewerPlace) {
                     frames: t('pages.frames', { count: doc.pages.length }),
                   }),
               }
-            : isDeck && deck && deck.slides.length > 0
+            : diagram
               ? {
                   title: contentsTitle(kind, t),
-                  count: t('card.slides', { count: deck.slides.length }),
+                  count: t('pages.heading', {
+                    pages: t('pages.chipTotal', { count: diagramPages }),
+                    frames: t('diagram.nodes', {
+                      count: diagram.diagram.pages.reduce((sum, p) => sum + p.nodes.length, 0),
+                    }),
+                  }),
                 }
-              : (isBook && bookPlaces && bookPlaces.sheets.length > 1) || htmlFiles.length > 1
+              : isDeck && deck && deck.slides.length > 0
                 ? {
                     title: contentsTitle(kind, t),
-                    count: String(isBook ? bookPlaces?.sheets.length : htmlFiles.length),
+                    count: t('card.slides', { count: deck.slides.length }),
                   }
-                : null
+                : (isBook && bookPlaces && bookPlaces.sheets.length > 1) || htmlFiles.length > 1
+                  ? {
+                      title: contentsTitle(kind, t),
+                      count: String(isBook ? bookPlaces?.sheets.length : htmlFiles.length),
+                    }
+                  : null
   const leftCard: LeftCard | null = contents && {
     title: (
       <>
@@ -2134,7 +2214,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
       place.where === 'main' && chatSession
         ? () => openSessionWithArtifact(chatSession.id, chatSession.projectPath, id)
         : null,
-    onPresent: showing && !states.gone && (shown?.canvas || (isDeck && deck)) ? present : null,
+    onPresent:
+      showing && !states.gone && (shown?.canvas || (isDeck && deck) || diagram) ? present : null,
     onOpenMain: panel ? () => openArtifact(id) : null,
     share:
       showing && shown && shares && !states.gone && !states.inTrash
@@ -2160,7 +2241,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             project: summary.scratch ? null : summary.project,
             projectFile: summary.projectFile ?? null,
             officeFile: summary.officeFile ?? null,
-            sheet: isBook ? bookSheet : undefined,
+            sheet: isBook ? bookSheet : isDiagram ? diagramPage : undefined,
             onDownloadPng: renders && !shown.canvas ? () => downloadPng(null) : undefined,
           }
         : null,
@@ -2181,6 +2262,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             type: summary.type,
             officeFile: summary.officeFile ?? null,
             ...(isBook && { sheet: bookSheet }),
+            ...(isDiagram && { sheet: diagramPage }),
           },
           options: {
             onReference,
@@ -2225,7 +2307,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         {opening && (
           <>
             <ViewerSlot slot="left">
-              <SkeletonRows nested={kind === 'canvas'} />
+              <SkeletonRows nested={kind === 'canvas' || kind === 'diagram'} />
             </ViewerSlot>
             <OpeningTools agent={targetName || null} />
           </>
@@ -2258,7 +2340,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
           }}
         />
       )}
-      {presenting !== null && url && shown && !isDeck && (
+      {presenting !== null && diagram && (
+        <DiagramPresent
+          read={diagram}
+          title={title}
+          start={presenting}
+          onExit={(last) => {
+            setViewerState(id, { page: last })
+            setPresenting(null)
+          }}
+        />
+      )}
+      {presenting !== null && url && shown && !isDeck && !isDiagram && (
         <CanvasPresent
           artifactId={id}
           url={url}
@@ -2290,6 +2383,7 @@ function contentsTitle(kind: ArtifactKind, t: TFunction<['artifacts', 'common']>
     case 'web':
       return t('sheet.files')
     case 'canvas':
+    case 'diagram':
       return t('pages.title')
   }
 }

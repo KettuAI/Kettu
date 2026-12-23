@@ -22,6 +22,7 @@ import { onAppEvent, type AppEvent, type CaptureAnswer } from '@renderer/app/eve
 import { toast } from '@renderer/components/ui/toast'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -769,6 +770,8 @@ export function usePromptBox({
     source.set(next, at)
     onActivity?.()
   })
+  /** Whether the draft `key` is the one on screen here now. */
+  const shows = useStableCallback((key: string) => key === draft && editor.current !== null)
 
   /** Empties the box for a send. */
   const take = useStableCallback((): Taken => {
@@ -827,7 +830,7 @@ export function usePromptBox({
       delegateTarget: delegate,
     }: Taken) =>
       (e: unknown) => {
-        setError(errorMessage(e))
+        setError(sendErrorMessage(e))
         restoreDraftQuotes(draft, quotes)
         restoreDraftSessionMentions(draft, sessionMentions)
         restoreDraftModelMentions(draft, modelMentions)
@@ -989,6 +992,7 @@ export function usePromptBox({
       take,
       restore,
       editor,
+      shows,
       focus,
       changed,
       historyPosition,
@@ -1036,6 +1040,7 @@ export function usePromptBox({
       update,
       take,
       restore,
+      shows,
       focus,
       changed,
       historyPosition,

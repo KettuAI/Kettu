@@ -6,21 +6,24 @@
       "slides": "幻灯片",
       "web": "页面",
       "canvas": "画布",
-      "sheet": "表格"
+      "sheet": "表格",
+      "diagram": "图"
     },
     "kindsPlural": {
       "document": "文档",
       "slides": "幻灯片",
       "web": "页面",
       "canvas": "画布",
-      "sheet": "表格"
+      "sheet": "表格",
+      "diagram": "图"
     },
     "askLine": {
       "document": "做一份文档 artifact：",
       "slides": "做一份幻灯片 artifact：",
       "web": "做一个网页 artifact：",
       "canvas": "做一个多页的画布 artifact：",
-      "sheet": "做一份表格 artifact："
+      "sheet": "做一份表格 artifact：",
+      "diagram": "画一张图 artifact："
     },
     "filterMenu": "筛选：{{value}}",
     "agent": "智能体",
@@ -68,12 +71,12 @@
     "backToRecentlyDeleted": "返回最近删除",
     "backToOverview": "返回总览",
     "backToPrevious": "返回上一页",
-    "description": "智能体在各个项目里做的文档、幻灯片、网页和画布。",
-    "descriptionOn": "智能体在 {{host}} 上各个项目里做的文档、幻灯片、网页和画布。",
-    "descriptionThisMac": "智能体在这台 Mac 上各个项目里做的文档、幻灯片、网页和画布。",
-    "descriptionThisComputer": "智能体在这台电脑上各个项目里做的文档、幻灯片、网页和画布。",
-    "descriptionAll": "智能体在所有电脑上各个项目里做的文档、幻灯片、网页和画布。",
-    "descriptionOnline": "智能体在当前在线电脑上各个项目里做的文档、幻灯片、网页和画布。",
+    "description": "智能体在各个项目里做的文档、幻灯片、表格、图、网页和画布。",
+    "descriptionOn": "智能体在 {{host}} 上各个项目里做的文档、幻灯片、表格、图、网页和画布。",
+    "descriptionThisMac": "智能体在这台 Mac 上各个项目里做的文档、幻灯片、表格、图、网页和画布。",
+    "descriptionThisComputer": "智能体在这台电脑上各个项目里做的文档、幻灯片、表格、图、网页和画布。",
+    "descriptionAll": "智能体在所有电脑上各个项目里做的文档、幻灯片、表格、图、网页和画布。",
+    "descriptionOnline": "智能体在当前在线电脑上各个项目里做的文档、幻灯片、表格、图、网页和画布。",
     "filterLabel": "筛选",
     "noMatchQuery": "没有与“{{query}}”匹配的产物。",
     "noMatchFilters": "没有符合这些筛选条件的产物。",
@@ -119,6 +122,10 @@
       "sheet": {
         "name": "表格",
         "line": "带公式的数字表格"
+      },
+      "diagram": {
+        "name": "图",
+        "line": "流程，或各部分怎么连起来"
       }
     },
     "importLine": "或者导入你已有的页面",
@@ -177,7 +184,10 @@
       "pptx": "导出为 PowerPoint…",
       "pdf": "导出为 PDF…",
       "xlsx": "导出为 Excel…",
-      "csv": "导出为 CSV…"
+      "csv": "导出为 CSV…",
+      "png": "导出为 PNG…",
+      "svg": "导出为 SVG…",
+      "mmd": "导出为 Mermaid…"
     },
     "rename": "重命名…",
     "versionHistory": "版本历史",
@@ -353,7 +363,8 @@
       "web": "打不开这个网页",
       "document": "打不开这个文档",
       "slides": "打不开这套幻灯片",
-      "sheet": "打不开这个表格"
+      "sheet": "打不开这个表格",
+      "diagram": "打不开这张图"
     },
     "openVersion": "打开 v{{version}}",
     "repair": "交给 {{agent}} 去修",
@@ -391,6 +402,11 @@
           "comment": "点一个单元格或选中一片区域来钉评论。",
           "edit": "直接在单元格和公式里输入，设格式、排序，每次停顿都会存成一个版本。"
         },
+        "diagram": {
+          "view": "浏览这张图；点一个节点，看它从哪来、往哪去。",
+          "comment": "点一个节点，或拖出一片区域选中几个，来钉评论。",
+          "edit": "添加、移动和修改节点，停下来就存成新版本。"
+        },
         "document": {
           "edit": "直接在文档里打字，每次停顿都会存成一个可以撤销的版本。",
           "view": "只读，不会改动内容。选中文字可以评论或问智能体。",
@@ -407,7 +423,8 @@
         "slides": "让智能体新建一份幻灯片…",
         "web": "让智能体新建一个网页…",
         "canvas": "让智能体新建一块画布…",
-        "sheet": "让智能体新建一张表格…"
+        "sheet": "让智能体新建一张表格…",
+        "diagram": "让智能体新建一张图…"
       }
     },
     "files": {
@@ -707,7 +724,9 @@
   "anchor": {
     "element": "{{tag}}“{{text}}”",
     "inPage": "{{page}} › {{element}}",
-    "page": "整个页面"
+    "page": "整个页面",
+    "node": "节点“{{text}}”",
+    "nodes": "“{{text}}”和另外 {{count}} 个节点"
   },
   "selection": {
     "label": "{{title}} › {{anchor}}",
@@ -1009,7 +1028,8 @@
     "files_other": "改了 {{count}} 个文件",
     "passages_other": "改了 {{count}} 段",
     "slides_other": "改了 {{count}} 张",
-    "cells_other": "改了 {{count}} 个单元格"
+    "cells_other": "改了 {{count}} 个单元格",
+    "nodes_other": "改了 {{count}} 个节点"
   },
   "pages": {
     "title": "页面",
@@ -1026,7 +1046,7 @@
     "versionEarlier": "v{{version}} / {{head}}",
     "versionNew": "v{{version}} · 新版",
     "noMatch": "没有与“{{query}}”匹配的画面",
-    "noChanged": "这个版本没有改动画面",
+    "noChanged": "上次看过以后没有改动",
     "noComments": "没有画面有评论",
     "chipTotal_other": "{{count}} 个页面",
     "chipPlace": "{{at}}/{{count}}",
@@ -1220,6 +1240,9 @@
     "powerpoint": "PowerPoint",
     "excel": "Excel 工作簿",
     "csv": "CSV",
+    "png": "PNG 图片",
+    "svg": "SVG 图片",
+    "mermaid": "Mermaid",
     "files": "文件",
     "fileCount_other": "{{count}} 个文件"
   },
@@ -1371,5 +1394,15 @@
       "protection_other": "{{count}} 项 Kettu 读不全的保护设置",
       "more_other": "另外 {{count}} 类内容"
     }
+  },
+  "diagram": {
+    "contents": "页面和节点",
+    "search": "查找节点",
+    "find": "查找节点…",
+    "noMatch": "没有节点匹配“{{query}}”",
+    "noChanged": "上次看过以后没有改动",
+    "noComments": "没有带评论的节点",
+    "empty": "没有节点",
+    "nodes_other": "{{count}} 个节点"
   }
 }

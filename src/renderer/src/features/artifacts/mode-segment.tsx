@@ -7,7 +7,7 @@ import { Kbd } from '@renderer/components/ui/kbd'
 import { SegmentedControl, type Segment } from '@renderer/components/segmented-control'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import type { ArtifactKind } from './model'
-import { VIEWER_MODES } from './viewer-modes'
+import { modesOf } from './viewer-modes'
 
 const ICONS: Record<ViewerMode, IconSvgElement> = {
   view: ViewIcon,
@@ -65,7 +65,7 @@ export function ModeSegment({
       ?.getBoundingClientRect()
     return !!part && event.clientX >= part.left && event.clientX <= part.right
   }
-  const segments = VIEWER_MODES.map((value): Segment<ViewerMode> => {
+  const segments = modesOf(kind).map((value): Segment<ViewerMode> => {
     const paused = why(value)
     const name = t(`viewer.modes.${value}`)
     const counted = value === 'comment' && comments.count > 0

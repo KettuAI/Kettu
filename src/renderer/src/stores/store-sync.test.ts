@@ -544,6 +544,108 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('diff lines attached to the preview chat (#10112)', () => {
+    const numbered = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`)
+    const edited = numbered.flatMap((line, i) =>
+      i === 24 ? ['new 25'] : i === 44 ? ['new 45', 'extra'] : [line],
+    )
+    const text = (lines: string[]) => lines.map((line) => `${line}\n`).join('')
+
+    async function setup() {
+      const { parseDiffFromFile, parsePatchFiles } = await import('@pierre/diffs')
+      const { extractDiffSelectionContext } =
+        await import('@renderer/features/files/diff-selection')
+      const full = parseDiffFromFile(
+        { name: 'a.txt', contents: text(numbered) },
+        { name: 'a.txt', contents: text(edited) },
+      )
+      const patch = [
+        'diff --git a/a.txt b/a.txt',
+        '--- a/a.txt',
+        '+++ b/a.txt',
+        '@@ -24,3 +24,3 @@',
+        ' line 24',
+        '-line 25',
+        '+new 25',
+        ' line 26',
+        '@@ -44,3 +44,4 @@',
+        ' line 44',
+        '-line 45',
+        '+new 45',
+        '+extra',
+        ' line 46',
+        '',
+      ].join('\n')
+      const partial = parsePatchFiles(patch)[0]!.files[0]!
+      type Range = NonNullable<Parameters<typeof extractDiffSelectionContext>[1]>
+      const pick = (range: Range, diff = full) => extractDiffSelectionContext(diff, range, 'a.txt')
+      return { pick, partial }
+    }
+    const marked = (lines: string[]) =>
+      lines.map((line) => (/^(new|extra)/.test(line) ? `+${line}` : ` ${line}`)).join('\n')
+
+    it('takes every line of a selection over the edge of a hunk, dragged either way', async () => {
+      const { pick } = await setup()
+      for (const [start, end] of [
+        [19, 25],
+        [25, 34],
+        [2, 58],
+      ] as const) {
+        const context = pick({ start, end, side: 'additions' })
+        expect(context).toMatchObject({ lines: [start, end], diffSide: 'additions' })
+        expect(context!.text).toBe(marked(edited.slice(start - 1, end)))
+        expect(pick({ start: end, end: start, side: 'additions' })).toEqual(context)
+      }
+      expect(pick({ start: 5, end: 7, side: 'additions' })!.text).toBe('line 5\nline 6\nline 7')
+      expect(pick({ start: 58, end: 61, side: 'additions' })!.text).toBe(
+        'line 57\nline 58\nline 59\nline 60',
+      )
+    })
+
+    it('does the same on the old side and from one side to the other', async () => {
+      const { pick } = await setup()
+      const old = (from: number, to: number) =>
+        numbered
+          .slice(from - 1, to)
+          .map((line) => (/ (25|45)$/.test(line) ? `-${line}` : ` ${line}`))
+          .join('\n')
+      const context = pick({ start: 19, end: 52, side: 'deletions' })
+      expect(context).toMatchObject({ lines: [19, 52], diffSide: 'deletions', text: old(19, 52) })
+      expect(pick({ start: 52, end: 19, side: 'deletions' })).toEqual(context)
+
+      const mixed = pick({ start: 23, side: 'deletions', end: 48, endSide: 'additions' })
+      const rows = marked(edited.slice(22, 48)).split('\n')
+      rows.splice(2, 0, '-line 25')
+      rows.splice(rows.indexOf('+new 45'), 0, '-line 45')
+      expect(mixed).toMatchObject({ lines: [23, 48], diffSide: 'mixed', text: rows.join('\n') })
+      expect(pick({ start: 48, side: 'additions', end: 23, endSide: 'deletions' })).toEqual(mixed)
+      expect(pick({ start: 19, side: 'deletions', end: 21, endSide: 'additions' })!.text).toBe(
+        'line 19\nline 20\nline 21',
+      )
+    })
+
+    it('says which lines are missing without the full file', async () => {
+      const { pick, partial } = await setup()
+      expect(partial.isPartial).toBe(true)
+      expect(pick({ start: 22, end: 47, side: 'additions' }, partial)!.text).toBe(
+        [
+          '[Lines 22-23 are missing: the full file could not be read]',
+          ' line 24',
+          '+new 25',
+          ' line 26',
+          '[Lines 27-43 are missing: the full file could not be read]',
+          ' line 44',
+          '+new 45',
+          '+extra',
+          ' line 46',
+        ].join('\n'),
+      )
+      expect(pick({ start: 46, end: 47, side: 'deletions' }, partial)!.text).toBe(
+        'line 46\n[Line 47 of the old version is missing: the full file could not be read]',
+      )
+    })
+  })
+
   describe('mixed line endings in CodeMirror editor buffer and save (#7248)', () => {
     async function createTrackedEditor(raw: string) {
       const { Text } = await import('@codemirror/state')
@@ -699,6 +801,39 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(state.doc.eq(baseDoc)).toBe(true)
       expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\r\nthree\r\nfour')
       expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(true)
+    })
+
+    it('keeps the line Enter adds next to every pair of line ends (#9817)', async () => {
+      const { insertNewlineAndIndent, undo } = await import('@codemirror/commands')
+      const { splitEditorText } = await import('@renderer/features/files/editor-text')
+      const kinds = ['\r', '\n', '\r\n']
+      for (const first of kinds) {
+        for (const second of kinds) {
+          for (const rest of kinds) {
+            const raw = `one${first}two${second}three${rest}four${rest}five`
+            const { state: start, lineBreaksMod } = await createTrackedEditor(raw)
+            for (let at = 0; at <= start.doc.length; at++) {
+              let state = start.update({ selection: { anchor: at } }).state
+              const dispatch = (tr: import('@codemirror/state').Transaction) => {
+                state = tr.state
+              }
+              expect(insertNewlineAndIndent({ state, dispatch })).toBe(true)
+              const saved = lineBreaksMod.serializeEditorState(state)
+              expect(splitEditorText(saved).lines).toEqual(state.doc.toJSON())
+              expect(undo({ state, dispatch })).toBe(true)
+              expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+            }
+            // Emptying the line between two untouched ends keeps the empty line too.
+            const two = start.doc.line(2)
+            const emptied = start.update({ changes: { from: two.from, to: two.to } }).state
+            const saved = lineBreaksMod.serializeEditorState(emptied)
+            expect(splitEditorText(saved).lines).toEqual(['one', '', 'three', 'four', 'five'])
+          }
+        }
+      }
+      const { state, lineBreaksMod } = await createTrackedEditor('one\rtwo\nthree\nfour')
+      const added = state.update({ changes: { from: 3, insert: '\n' } }).state
+      expect(lineBreaksMod.serializeEditorState(added)).toBe('one\r\r\ntwo\nthree\nfour')
     })
 
     it('splits pasted CRLF text cleanly inside an LF file and updates breaks on disk reload', async () => {
@@ -4192,10 +4327,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           },
           { workflowMode: true },
         ),
-      ).toEqual({ left: [secondaryProvider], right: [] })
+      ).toEqual({ left: [secondaryProvider], right: [], all: [secondaryProvider] })
       expect(composerOptionsMod.composerExtraSelectOptions(null, {})).toEqual({
         left: [],
         right: [],
+        all: [],
       })
 
       const setOptionCalls: Array<{ sessionId: string; optionId: string; value: unknown }> = []
