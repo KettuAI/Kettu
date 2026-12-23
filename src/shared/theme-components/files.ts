@@ -3,10 +3,10 @@
 import type { ThemeAssetKind } from '../theme-paths'
 import { collectThemeCssAssetRefs, validateThemeCss } from '../theme-css'
 import { componentId, componentSpec, type ComponentId } from './catalog'
-import { checkTemplate } from './check'
+import { checkTemplate, eachAttributes } from './check'
 import { TemplateError } from './expression'
-import { foreignProperties } from './scope-css'
-import { parseTemplate } from './template'
+import { foreignProperties, keywordAnimations } from './scope-css'
+import { parseTemplate, type Template } from './template'
 
 export const COMPONENTS_DIR = 'components/'
 export const THEME_COMPONENT_MAX_BYTES = 256 * 1024
@@ -19,6 +19,19 @@ export interface ThemeComponentProblem {
   /** A `TemplateErrorCode`, a code of the CSS check, or `css-property`. */
   code: string
   detail: string
+}
+
+/**
+ * Something to put right in a component that Kettu still draws as it is: a check that came after
+ * themes were installed and published with it never takes a part away from them.
+ */
+export interface ThemeComponentNote {
+  file: string
+  line: number
+  code: 'each-attribute' | 'css-url' | 'keyframes-keyword'
+  detail: string
+  /** Only advice: it does not keep the theme from being published. */
+  hint?: true
 }
 
 /** A component as a client gets it: checked again there before it draws. */
@@ -44,6 +57,36 @@ export function componentAssets(path: string, text: string): string[] {
   } catch {
     return []
   }
+}
+
+/** What `checkComponent` lets a part be drawn with, for the theme's page and the publish check. */
+export function componentNotes(
+  source: ThemeComponentSource,
+  assets: ReadonlyMap<string, ThemeAssetKind>,
+  svgFilterIds: ReadonlyMap<string, ReadonlySet<string>>,
+): ThemeComponentNote[] {
+  const notes: ThemeComponentNote[] = []
+  let template: Template | null = null
+  try {
+    template = parseTemplate(source.html)
+  } catch {
+    // `checkComponent` names the mistake.
+  }
+  for (const { name, line } of template ? eachAttributes(template) : []) {
+    const file = `${COMPONENTS_DIR}${source.id}.html`
+    notes.push({ file, line, code: 'each-attribute', detail: name })
+  }
+  const file = `${COMPONENTS_DIR}${source.id}.css`
+  if (!source.css.trim() || !validateThemeCss(source.css, assets, { file }).ok) return notes
+  // The rule `theme.css` is held to.
+  const checked = validateThemeCss(source.css, assets, { file, svgFilterIds })
+  if (!checked.ok) {
+    notes.push({ file, line: checked.error.line, code: 'css-url', detail: '' })
+  }
+  for (const { name, line } of keywordAnimations(source.css)) {
+    notes.push({ file, line, code: 'keyframes-keyword', detail: name, hint: true })
+  }
+  return notes
 }
 
 /** Checks one component's files and says everything wrong with them. */

@@ -1,5 +1,6 @@
 // Brings a provider's stored models in line with what the provider lists now.
 
+import { isDeepStrictEqual } from 'node:util'
 import {
   NEW_MODEL_MS,
   continuesSeries,
@@ -42,9 +43,43 @@ function expired(model: ProviderModel, now: number): ProviderModel {
   return rest
 }
 
+type ModelDetails = Pick<ProviderDiscoveredModel, 'id' | 'name' | 'contextWindow'> &
+  Partial<ProviderModel>
+
+/** Whether two states of a model agree on all that the user can edit, apart from the tick. */
+function sameDetails(a: ModelDetails, b: ModelDetails): boolean {
+  const details = (model: ModelDetails) => ({
+    name: model.name ?? model.id,
+    contextWindow: model.contextFilled ? null : model.contextWindow,
+    price: model.price ?? null,
+    priceCleared: model.priceCleared === true,
+    reasoningLevels: model.reasoning ? (model.reasoningLevels ?? []) : null,
+  })
+  return isDeepStrictEqual(details(a), details(b))
+}
+
+/**
+ * Marks the edited models of `models` whose details are still the provider's. Clients set
+ * `userModified` for a tick as well, and need not know the mark.
+ */
+export function markOnlyTicked(
+  models: readonly ProviderModel[],
+  before: readonly ProviderModel[],
+): ProviderModel[] {
+  const beforeById = new Map(before.map((model) => [model.id, model]))
+  return models.map((model) => {
+    const next = { ...model }
+    delete next.onlyTicked
+    const last = beforeById.get(model.id)
+    if (!next.userModified || !last || !sameDetails(next, last)) return next
+    return last.userModified && !last.onlyTicked ? next : { ...next, onlyTicked: true }
+  })
+}
+
 /**
  * Whether a model the provider stopped listing stays: one the user added or a preset has always,
- * a synced one while its tick says something the user chose and may want back.
+ * one whose details the user edited until they delete it or connect to another catalog, and any
+ * other synced one while its tick says something the user chose and may want back.
  */
 function staysMissing(
   model: ProviderModel,
@@ -52,11 +87,12 @@ function staysMissing(
   policy: ProviderNewModels,
 ): boolean {
   if (model.source !== 'synced') return true
+  // Another key or address has a catalog of its own.
+  if (options.reconnected) return false
+  if (model.userModified && !model.onlyTicked) return true
   if (model.missingSince !== undefined && options.now - model.missingSince >= MISSING_KEPT_MS) {
     return false
   }
-  // Another key or address has a catalog of its own.
-  if (options.reconnected) return false
   // What was in the menu may be in use, except that a proxy on this computer lists what it is
   // signed in to, which comes and goes. Of the rest, only what the user took out is remembered.
   return model.enabled
@@ -146,6 +182,8 @@ export function mergeUpstreamModels(
     ) {
       base.price = { ...match.price }
     }
+    // Earlier versions did not tell a tick from an edit.
+    if (base.userModified && !base.onlyTicked && sameDetails(base, match)) base.onlyTicked = true
     if (untouched && ticked(base.id)) base.enabled = true
     nextModels.push(withPublicContext(base))
   }

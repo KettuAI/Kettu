@@ -1633,6 +1633,28 @@ describe('permission requests', () => {
     ])
   })
 
+  it('offers always only for a command that later words cannot turn into a write', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    thread.answer = () => ({ optionId: 'reject' })
+    const offered = async (action: string, save: string[]) => {
+      setup.server.push({
+        type: 'permission.asked',
+        data: { id: `per_${thread.asked.length}`, sessionID: id, action, resources: ['x'], save },
+      })
+      await settle()
+      return thread.asked.at(-1)!.options.some((option) => option.kind === 'allow_always')
+    }
+    expect(await offered('shell', ['git status *'])).toBe(true)
+    expect(await offered('shell', ['pnpm test *', 'git diff *'])).toBe(false)
+    expect(await offered('shell', ['git stash show *'])).toBe(false)
+    expect(await offered('shell', ['git add -f .env'])).toBe(false)
+    expect(await offered('shell', ['awk *'])).toBe(false)
+    expect(await offered('shell', ['*'])).toBe(false)
+    expect(await offered('edit', ['*'])).toBe(true)
+    expect(thread.asked).toHaveLength(7)
+  })
+
   it('answers once, and denies with what the user wrote', async () => {
     const once = await start(() => ({ optionId: 'allow-once' }))
     expect(once.setup.server.posts(/\/permission\//)[0]!.body).toEqual({ decision: 'once' })
