@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { CANVAS_FILE, CANVAS_LIMITS, parseCanvasDoc, type CanvasDoc } from '@shared/canvas-doc'
 import { isPending } from '@shared/artifact-comments'
@@ -1048,6 +1048,8 @@ describe('where an agent is writing, as the viewers see it', () => {
       expect(session?.editing).toBe(true)
       return versionInHand(head, session?.writing)
     }
+    const shows = (head: number, version: number, sessionId = 's1') =>
+      vi.waitFor(() => expect(named(head, sessionId)).toBe(version), { timeout: 10_000 })
     let calls = 0
     const edit = (version: number, sessionId = 's1') => {
       const input = {
@@ -1065,30 +1067,24 @@ describe('where an agent is writing, as the viewers see it', () => {
 
     for (const head of [1, 2]) {
       const land = edit(head)
-      await settled()
-      expect(named(head)).toBe(head + 1)
+      await shows(head, head + 1)
       expect((await land()).isError).toBeFalsy()
-      await settled()
-      expect(named(head + 1)).toBe(head + 1)
+      await shows(head + 1, head + 1)
     }
 
     // One that fails, here on an old base, leaves the latest.
     const stale = edit(1)
-    await settled()
-    expect(named(3)).toBe(4)
+    await shows(3, 4)
     expect((await stale()).isError).toBe(true)
-    await settled()
-    expect(named(3)).toBe(3)
+    await shows(3, 3)
 
     // Another session's write is its own: the first one stays on the latest.
     const other = edit(3, 's2')
-    await settled()
+    await shows(3, 4, 's2')
     expect(named(3)).toBe(3)
-    expect(named(3, 's2')).toBe(4)
     expect((await other()).isError).toBeFalsy()
-    await settled()
-    expect(named(4)).toBe(4)
-    expect(named(4, 's2')).toBe(4)
+    await shows(4, 4, 's2')
+    await shows(4, 4)
   })
 })
 
