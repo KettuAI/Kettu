@@ -134,6 +134,7 @@ export interface BotPrefillDraft {
   effort: string | null
   grants: BotGrant[]
   limits: BotLimits
+  description?: string
   roleMarkdown: string
   createdBy?: BotCreatedBy
   /** Originating proposal card so Create on New Bot settles it and resumes the proposing turn. */
