@@ -14,6 +14,7 @@ import {
 } from '@univerjs/presets'
 import type { FRange, FWorkbook, FWorksheet } from '@univerjs/preset-sheets-core'
 import {
+  shownSheetIndex,
   cellName,
   chartData,
   parseCell,
@@ -32,6 +33,7 @@ import {
   type SheetResults,
   type ChartData,
   type ChartType,
+  type HiddenLines,
   type SheetChart,
   type Workbook,
 } from '@shared/artifact-sheet'
@@ -43,7 +45,14 @@ import {
   type BookSelection,
   type BookStats,
 } from '@shared/artifact-runtime/workbook-sheet'
-import { richText, sheetId, univerData, workbookOf } from './univer-data'
+import {
+  keptOfSheet,
+  richText,
+  sheetId,
+  univerData,
+  workbookOf,
+  type KeptOfSheet,
+} from './univer-data'
 
 /** The most cells a selection's sum, average and count read. */
 const STATS_CELLS = 20_000
@@ -84,12 +93,12 @@ function interfaceFace(): string {
 export class Grid {
   readonly face = interfaceFace()
   private book: FWorkbook | null = null
-  private title: string | undefined
+  /** What of the workbook the grid has no place for, and by its id of each sheet. */
+  private kept: Pick<Workbook, 'title' | 'protection'> = {}
+  private sheetsKept = new Map<string, KeptOfSheet>()
   private loading = 0
   private disposed = false
   private highlights: IDisposable[] = []
-  /** Each sheet's charts by its id, which the grid keeps no record of. */
-  private charts = new Map<string, SheetChart[]>()
   /** Who redraws what lies over the grid when it scrolls, switches sheet or recalculates. */
   private readonly watchers = new Set<() => void>()
   private readonly listeners: IDisposable[] = []
@@ -200,14 +209,12 @@ export class Grid {
   load(book: Workbook, sheet: number, keep: { selection: string | null } | null): void {
     this.loading++
     try {
-      this.title = book.title
+      this.kept = { title: book.title, protection: book.protection }
       this.clearHighlights()
       // Disposing the facade leaves the unit, whose id the next workbook takes.
       if (this.book) this.api.disposeUnit(this.book.getId())
       this.book = this.api.createWorkbook(univerData(book, this.face)) as FWorkbook
-      this.charts = new Map(
-        book.sheets.flatMap((s, i) => (s.charts?.length ? [[sheetId(i), s.charts] as const] : [])),
-      )
+      this.sheetsKept = new Map(book.sheets.map((s, i) => [sheetId(i), keptOfSheet(s)] as const))
       this.showSheet(sheet)
       if (keep?.selection) this.select(keep.selection, false)
       this.notify()
@@ -243,7 +250,7 @@ export class Grid {
 
   /** The workbook as the grid holds it now. */
   snapshot(): Workbook | null {
-    return this.book ? workbookOf(this.book.save(), this.title, this.face, this.charts) : null
+    return this.book ? workbookOf(this.book.save(), this.kept, this.face, this.sheetsKept) : null
   }
 
   sheetNames(): string[] {
@@ -259,9 +266,16 @@ export class Grid {
     return this.book?.getActiveSheet() ?? null
   }
 
+  /** Which sheets, from 0, have no tab. */
+  hiddenSheets(): number[] {
+    return (this.book?.getSheets() ?? []).flatMap((sheet, i) => (sheet.isSheetHidden() ? [i] : []))
+  }
+
+  /** Shows the sheet at `index`, or the nearest one that is not hidden. */
   showSheet(index: number): void {
     const sheets = this.book?.getSheets() ?? []
-    const target = sheets[Math.min(Math.max(0, index), sheets.length - 1)]
+    const hidden = sheets.map((sheet) => ({ hidden: sheet.isSheetHidden() }))
+    const target = sheets[shownSheetIndex(hidden, index)]
     if (target && target.getSheetId() !== this.sheet()?.getSheetId()) {
       this.book?.setActiveSheet(target)
       this.notify()
@@ -281,17 +295,22 @@ export class Grid {
     return this.sheetNames().length - 1
   }
 
+  /** Which rows and columns the grid does not show, hidden by hand or by the filter. */
+  private hiddenIn(sheet: FWorksheet): HiddenLines {
+    const lines = sheet.getSheet()
+    return {
+      row: (row) => !lines.getRowVisible(row),
+      column: (col) => !lines.getColVisible(col),
+    }
+  }
+
   /** The charts of the sheet shown and where each lies in the page, whether in view or not. */
   shownCharts(): ShownChart[] {
     const sheet = this.sheet()
     if (!sheet) return []
-    const charts = this.charts.get(sheet.getSheetId()) ?? []
+    const charts = this.sheetsKept.get(sheet.getSheetId())?.charts ?? []
     if (charts.length === 0) return []
-    const lines = sheet.getSheet()
-    const hidden = {
-      row: (row: number) => !lines.getRowVisible(row),
-      column: (col: number) => !lines.getColVisible(col),
-    }
+    const hidden = this.hiddenIn(sheet)
     return charts.flatMap((chart, index) => {
       const at = parseCell(chart.at)
       if (!at) return []
@@ -408,7 +427,7 @@ export class Grid {
     const range = this.book?.getActiveRange()?.getRange()
     if (!sheet || !range) return false
     const id = sheet.getSheetId()
-    const charts = this.charts.get(id) ?? []
+    const charts = this.sheetsKept.get(id)?.charts ?? []
     if (charts.length >= SHEET_LIMITS.charts) return false
     let data: CellRange = {
       r1: range.startRow,
@@ -446,18 +465,22 @@ export class Grid {
     }
     if (row >= SHEET_LIMITS.rows) return false
     const chart: SheetChart = { type, data: rangeName(data), at: cellName({ row, col }) }
-    this.charts.set(id, [...charts, chart])
+    this.setCharts(id, [...charts, chart])
     this.notify()
     this.events.edited()
     return true
   }
 
+  private setCharts(id: string, charts: SheetChart[]): void {
+    this.sheetsKept.set(id, { ...this.sheetsKept.get(id), charts })
+  }
+
   /** Takes a chart off the sheet shown. */
   removeChart(index: number): void {
     const id = this.sheet()?.getSheetId()
-    const charts = id ? this.charts.get(id) : undefined
+    const charts = id ? this.sheetsKept.get(id)?.charts : undefined
     if (!id || !charts?.[index]) return
-    this.charts.set(
+    this.setCharts(
       id,
       charts.filter((_, i) => i !== index),
     )
@@ -784,32 +807,38 @@ export class Grid {
     })
   }
 
-  /** Every sheet's shown text by cell, for a print; `used` the cells with content. */
+  /** The text of the cells that show, on every sheet that does, for a print. */
   shownSheets(book: Workbook): {
+    /** Its place among all of the workbook's sheets. */
+    index: number
     name: string
-    rows: string[][]
-    range: CellRange | null
+    rows: { row: number; cells: { col: number; text: string }[] }[]
     charts: { chart: SheetChart; data: ChartData }[]
   }[] {
-    return book.sheets.map((sheet, index) => {
+    return book.sheets.flatMap((sheet, index) => {
+      if (sheet.hidden) return []
       const fsheet = this.book?.getSheetBySheetId(sheetId(index)) ?? null
+      const hidden = fsheet ? this.hiddenIn(fsheet) : undefined
       const charts = fsheet
         ? (sheet.charts ?? []).flatMap((chart) => {
-            const data = chartData(chart, (cell) => this.valueAt(fsheet, cell))
+            const data = chartData(chart, (cell) => this.valueAt(fsheet, cell), hidden)
             return data ? [{ chart, data }] : []
           })
         : []
       const lastRow = fsheet?.getLastRow() ?? -1
       const lastColumn = fsheet?.getLastColumn() ?? -1
-      if (!fsheet || lastRow < 0 || lastColumn < 0)
-        return { name: sheet.name, rows: [], range: null, charts }
-      const values = fsheet.getRange(0, 0, lastRow + 1, lastColumn + 1).getDisplayValues()
-      return {
-        name: sheet.name,
-        rows: values.map((row) => row.map((value) => String(value ?? ''))),
-        range: { r1: 0, c1: 0, r2: lastRow, c2: lastColumn },
-        charts,
+      if (!fsheet || lastRow < 0 || lastColumn < 0) {
+        return [{ index, name: sheet.name, rows: [], charts }]
       }
+      const values = fsheet.getRange(0, 0, lastRow + 1, lastColumn + 1).getDisplayValues()
+      const rows = values.flatMap((cells, row) => {
+        if (hidden?.row(row)) return []
+        const shown = cells.flatMap((value, col) =>
+          hidden?.column(col) ? [] : [{ col, text: String(value ?? '') }],
+        )
+        return [{ row, cells: shown }]
+      })
+      return [{ index, name: sheet.name, rows, charts }]
     })
   }
 }

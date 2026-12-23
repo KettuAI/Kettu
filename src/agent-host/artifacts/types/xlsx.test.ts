@@ -350,7 +350,7 @@ describe('what xlsxWorkbook says it left out', () => {
       file.addWorksheet('Notes', { state: 'hidden' }).getCell('A1').value = 'x'
     })
     expect(ordinary.lost).toEqual([])
-    expect(ordinary.hiddenSheets).toBe(1)
+    expect(ordinary.book.sheets.map((s) => s.hidden)).toEqual([undefined, true])
     const written = await workbookXlsx('Test', {
       sheets: [
         {

@@ -7,6 +7,7 @@ import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
+  shownSheetIndex,
   CHART_HEIGHT,
   CHART_WIDTH,
   chartLegend,
@@ -352,6 +353,7 @@ function DrivenBook({
             t: 'layout',
             version: current.version,
             sheets: grid.sheetNames(),
+            hidden: grid.hiddenSheets(),
             sheet: grid.sheetIndex(),
             selection: grid.selection(),
             places,
@@ -598,7 +600,8 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
     hovered: () => {},
   })
   const grid = useGrid(container, events)
-  const [sheet, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
+  const [asked, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
+  const sheet = parsed && parsed !== 'invalid' ? shownSheetIndex(parsed.sheets, asked) : asked
   const [settled, setSettled] = useState(false)
   const [drawn, setDrawn] = useState(0)
   useEffect(() => {
@@ -628,21 +631,23 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
         <ChartLayer grid={grid} container={container} editable={false} onDrawn={setDrawn} />
         {(!grid || !book) && <Loading />}
       </div>
-      {view === 'normal' && book && book.sheets.length > 1 && (
+      {view === 'normal' && book && book.sheets.filter((s) => !s.hidden).length > 1 && (
         <div role="tablist" className="sheet-tabs">
-          {book.sheets.map((s, i) => (
-            <button
-              key={s.name}
-              type="button"
-              role="tab"
-              aria-selected={i === sheet}
-              data-on={i === sheet || undefined}
-              className="sheet-tab"
-              onClick={() => setSheet(i)}
-            >
-              {s.name}
-            </button>
-          ))}
+          {book.sheets.map((s, i) =>
+            s.hidden ? null : (
+              <button
+                key={s.name}
+                type="button"
+                role="tab"
+                aria-selected={i === sheet}
+                data-on={i === sheet || undefined}
+                className="sheet-tab"
+                onClick={() => setSheet(i)}
+              >
+                {s.name}
+              </button>
+            ),
+          )}
         </div>
       )}
     </div>
@@ -687,9 +692,9 @@ function PrintBook({ config }: { config: ViewerConfig }) {
       <div ref={container} className="sheet-grid sheet-grid--hidden" aria-hidden />
       {sheets && parsed && (
         <div className="sheet-print">
-          {sheets.map((sheet, index) => {
+          {sheets.map((sheet) => {
             const styles = new Map(
-              resolveCells(parsed, parsed.sheets[index]!).map((cell) => [
+              resolveCells(parsed, parsed.sheets[sheet.index]!).map((cell) => [
                 `${cell.row},${cell.col}`,
                 cell.style,
               ]),
@@ -699,15 +704,15 @@ function PrintBook({ config }: { config: ViewerConfig }) {
                 <h2>{sheet.name}</h2>
                 <table>
                   <tbody>
-                    {sheet.rows.map((row, r) => (
-                      <tr key={r}>
-                        {row.map((text, c) => {
-                          const style = styles.get(`${r},${c}`) ?? {}
+                    {sheet.rows.map(({ row, cells }) => (
+                      <tr key={row}>
+                        {cells.map(({ col, text }) => {
+                          const style = styles.get(`${row},${col}`) ?? {}
                           const numeric =
                             text !== '' && !Number.isNaN(Number(text.replace(/[$,%\s]/g, '')))
                           return (
                             <td
-                              key={c}
+                              key={col}
                               style={{
                                 fontWeight: style.bold ? 600 : undefined,
                                 fontStyle: style.italic ? 'italic' : undefined,
