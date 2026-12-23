@@ -16,6 +16,7 @@
 
 import type { PushContent } from './push'
 import { decodeRelayBytes, encodeRelayBytes, verifyRelaySignature, type RelayKey } from './relay'
+import { wholeJson } from '../whole-text'
 
 /** The welcome's feature of a host that takes a browser's Web Push subscription. */
 export const WEB_PUSH_FEATURE = 'web-push'
@@ -156,7 +157,7 @@ export async function signWebPush(
   p256dh: Uint8Array,
   hostKey: RelayKey,
 ): Promise<Uint8Array> {
-  const text = JSON.stringify(content)
+  const text = wholeJson(JSON.stringify(content))
   const signature = await hostKey.sign(signedText(p256dh, encoder.encode(text)))
   return encoder.encode(`${PAYLOAD_PREFIX}${encodeRelayBytes(signature)}.${text}`)
 }

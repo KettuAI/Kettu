@@ -27,6 +27,7 @@ import {
   type DiscoveredLoopbackPort,
   type UserForwardLoopbackHost,
 } from '@shared/remote/user-forwards'
+import { wholeJson } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
 
@@ -1072,7 +1073,7 @@ export class UserForwardsService {
     }
 
     const stream = request.accept()
-    const payload = textEncoder.encode(JSON.stringify(discovered))
+    const payload = textEncoder.encode(wholeJson(JSON.stringify(discovered)))
     // 消费并忽略可能来自客户端的空 EOF，写完 JSON 列表后立即半关闭
     stream.onData((chunk) => stream.consume(chunk.length))
     try {

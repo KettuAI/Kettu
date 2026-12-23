@@ -66,6 +66,7 @@ import type {
 } from './thread'
 
 export { normalizeBotRelocation, type BotRelocationInfo } from './bot-relocation'
+import { cutText } from './whole-text'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
@@ -1079,14 +1080,14 @@ export const BOT_HANDOFF_TITLE_CHARS = 80
 /** A hand-off's title: the one given, or else the first line of what was asked. */
 export function botHandoffTitle(title: string | null | undefined, text: string): string {
   const given = title?.replace(/\s+/g, ' ').trim()
-  if (given) return given.slice(0, BOT_HANDOFF_TITLE_CHARS)
+  if (given) return cutText(given, BOT_HANDOFF_TITLE_CHARS)
   const line =
     text
       .split('\n')
       .map((part) => part.trim())
       .find(Boolean) ?? ''
   return line.length > BOT_HANDOFF_TITLE_CHARS
-    ? `${line.slice(0, BOT_HANDOFF_TITLE_CHARS - 1)}…`
+    ? `${cutText(line, BOT_HANDOFF_TITLE_CHARS - 1)}…`
     : line
 }
 
@@ -1639,7 +1640,7 @@ export function botChannelChat(
 }
 
 function cleanChatText(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.trim().slice(0, max) : ''
+  return typeof value === 'string' ? cutText(value.trim(), max) : ''
 }
 
 function parseBotChatChannel(raw: unknown): BotChatChannel | null {

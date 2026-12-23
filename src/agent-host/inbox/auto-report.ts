@@ -4,6 +4,7 @@
 
 import { AGENT_INBOX_LIMITS, type AgentInboxFact, type AgentInboxOption } from '@shared/agent-inbox'
 import type { AgentId } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { extractExitCode } from '../attention'
 import type { SessionRecord } from '../storage'
 import type { CreateAgentInboxItemInput } from './store'
@@ -42,7 +43,7 @@ export interface AutoTurnFailureInput {
 function clamp(text: string, max: number): string {
   const trimmed = text.trim()
   if (trimmed.length <= max) return trimmed
-  return `${trimmed.slice(0, Math.max(1, max - 1)).trimEnd()}…`
+  return `${cutText(trimmed, Math.max(1, max - 1)).trimEnd()}…`
 }
 
 /**

@@ -3,6 +3,7 @@
 
 import { GENUI_LIMITS, validateGenUiHtml } from './genui'
 import { isAgentId, type AgentId } from './agents'
+import { cutText } from './whole-text'
 
 export const AGENT_INBOX_FORMAT = 1
 
@@ -845,7 +846,7 @@ export function defaultAgentInboxAnswerLabel(
   }
   if (answer.option !== undefined) return answer.option
   const text = answer.text?.trim() ?? ''
-  return text.length > 80 ? `${text.slice(0, 79)}…` : text || 'Replied'
+  return text.length > 80 ? `${cutText(text, 79)}…` : text || 'Replied'
 }
 
 /** Formats the Kettu follow-up message injected into the session when an inbox answer wakes it. */
