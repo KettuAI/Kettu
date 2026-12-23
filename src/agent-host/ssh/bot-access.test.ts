@@ -46,16 +46,29 @@ interface TestServer {
   server: ManagedSshServer
   open: Set<Connection>
   running: ServerChannel[]
+  /** Commands that reached the server, answered or not. */
+  asked: number
+  /** Leaves new channels unopened, so that no command is sent. */
+  holdChannels: boolean
+  held: number
   /** Leaves sign-ins unanswered, so that connecting never ends. */
   stall: boolean
   attempts: number
 }
 
-/** A server whose `wait` never ends and whose other commands do at once. */
+/** `wait` never ends, `silent` runs without the server saying so, and other commands end at once. */
 async function sshd(name: string, jump?: TestServer): Promise<TestServer> {
   const host = newKey()
   const open = new Set<Connection>()
-  const state = { open, running: [], stall: false, attempts: 0 } as unknown as TestServer
+  const state = {
+    open,
+    running: [],
+    asked: 0,
+    holdChannels: false,
+    held: 0,
+    stall: false,
+    attempts: 0,
+  } as unknown as TestServer
   const listener = new SshServer({ hostKeys: [host.pem] }, (client) => {
     open.add(client)
     client.on('error', () => {})
@@ -73,7 +86,13 @@ async function sshd(name: string, jump?: TestServer): Promise<TestServer> {
         stream.pipe(socket).pipe(stream)
       })
       client.on('session', (accept) => {
+        if (state.holdChannels) {
+          state.held++
+          return
+        }
         accept().on('exec', (acceptExec, _reject, info) => {
+          state.asked++
+          if (info.command === 'silent') return
           const stream = acceptExec()
           stream.write('started\n')
           if (info.command === 'wait') {
@@ -197,36 +216,75 @@ function expectRevoked(result: CallToolResult, words: RegExp): void {
 }
 
 describe('taking back what a Bot may use over SSH', { timeout: 20_000 }, () => {
-  it('stops its command on that server and leaves every other connection open', async () => {
-    const [a, b] = [await sshd('alpha'), await sshd('beta')]
-    const h = start([a.server, b.server])
-    const both: Grants = { [a.server.id]: 'exec', [b.server.id]: 'exec' }
-    for (const id of ['chat', 'work', 'other-bot']) h.set(id, both)
+  it.each([
+    { when: 'after', command: 'wait', output: 'started' },
+    { when: 'before', command: 'silent', output: '' },
+  ])(
+    'stops its command $when the server said it started, and leaves other connections open',
+    async ({ command, output }) => {
+      const [a, b] = [await sshd('alpha'), await sshd('beta')]
+      const h = start([a.server, b.server])
+      const both: Grants = { [a.server.id]: 'exec', [b.server.id]: 'exec' }
+      for (const id of ['chat', 'work', 'other-bot']) h.set(id, both)
 
-    const cut = [h.run('chat', a, 'wait'), h.run('work', a, 'wait')]
-    const kept = [h.run('chat', b, 'wait'), h.run('other-bot', a, 'wait'), h.run('me', a, 'wait')]
-    await vi.waitFor(() => expect([a.running.length, b.running.length]).toEqual([4, 1]))
+      const cut = [h.run('chat', a, command), h.run('work', a, command)]
+      const kept = [h.run('chat', b, 'wait'), h.run('other-bot', a, 'wait'), h.run('me', a, 'wait')]
+      await vi.waitFor(() => expect([a.asked, b.asked]).toEqual([4, 1]))
+      // What the server sent on a connection arrives in order, so its first answers are here too.
+      for (const id of ['chat', 'work']) expect(statusOf(await h.run(id, a, 'true'))).toBe('done')
 
-    h.set('chat', { [b.server.id]: 'exec' })
-    h.set('work', { [b.server.id]: 'exec' })
-    for (const result of await Promise.all(cut)) {
-      expectRevoked(result, /access to "alpha" was taken back.*may still be running/s)
-      expect(textOf(result)).toContain('started')
-    }
-    await vi.waitFor(() => expect(a.open.size).toBe(2))
-    expect(b.open.size).toBe(1)
-    expect(h.audits.filter((record) => record.action === 'revoke')).toMatchObject([
-      { sessionId: 'chat', servers: ['alpha'] },
-      { sessionId: 'work', servers: ['alpha'] },
-    ])
-
-    for (const stream of [...a.running.slice(-2), ...a.running.slice(0, 2), ...b.running]) {
-      if (stream.writable) {
-        stream.exit(0)
-        stream.end()
+      h.set('chat', { [b.server.id]: 'exec' })
+      h.set('work', { [b.server.id]: 'exec' })
+      for (const result of await Promise.all(cut)) {
+        expectRevoked(result, /access to "alpha" was taken back.*may still be running/s)
+        expect(textOf(result)).toContain(output)
+        expect(result.structuredContent).toMatchObject({
+          results: [{ remoteStarted: true, maybeStillRunning: true }],
+        })
       }
-    }
-    expect((await Promise.all(kept)).map(statusOf)).toEqual(['done', 'done', 'done'])
+      await vi.waitFor(() => expect(a.open.size).toBe(2))
+      expect(b.open.size).toBe(1)
+      expect(h.audits.filter((record) => record.action === 'revoke')).toMatchObject([
+        { sessionId: 'chat', servers: ['alpha'] },
+        { sessionId: 'work', servers: ['alpha'] },
+      ])
+
+      for (const stream of [...a.running, ...b.running]) {
+        if (stream.writable) {
+          stream.exit(0)
+          stream.end()
+        }
+      }
+      expect((await Promise.all(kept)).map(statusOf)).toEqual(['done', 'done', 'done'])
+    },
+  )
+
+  it('says nothing runs when the command was never sent', async () => {
+    const a = await sshd('alpha')
+    const h = start([a.server])
+    h.set('chat', { [a.server.id]: 'exec' })
+    await h.run('chat', a, 'true')
+    a.holdChannels = true
+    const cut = h.run('chat', a, 'wait')
+    await vi.waitFor(() => expect(a.held).toBe(1))
+    h.set('chat', {})
+    const result = await cut
+    expectRevoked(result, /access to "alpha" was taken back/)
+    expect(textOf(result)).not.toContain('may still be running')
+    expect(result.structuredContent).toMatchObject({
+      results: [{ remoteStarted: false, maybeStillRunning: false }],
+    })
+  })
+
+  it('says the same of a command cut off by a lost connection, in any session', async () => {
+    const a = await sshd('alpha')
+    const h = start([a.server])
+    const cut = h.run('me', a, 'silent')
+    await vi.waitFor(() => expect(a.asked).toBe(1))
+    for (const client of a.open) client.end()
+    const result = await cut
+    expect(statusOf(result)).toBe('disconnected_after_launch')
+    expect(textOf(result)).toContain('may still be running')
   })
 
   it('closes connections kept for the next turn, forwards and one still being opened', async () => {
