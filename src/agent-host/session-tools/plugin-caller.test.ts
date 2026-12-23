@@ -154,6 +154,7 @@ describe('how far a plugin’s sessions go on another computer', () => {
           agents: {},
           plugins: { controls: () => ({ widestMode }) },
         },
+        hold: () => null,
       } as unknown as PluginSteeringHost)
     const here = (mode: PluginWidestMode) => steering(mode).ceiling(PLUGIN, 'claude-code', null)
     const there = (mode: PluginWidestMode) => steering(mode).ceilingElsewhere(PLUGIN, 'claude-code')

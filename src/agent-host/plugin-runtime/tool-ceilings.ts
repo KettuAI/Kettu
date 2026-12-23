@@ -7,7 +7,6 @@ import { grantLevelRank } from '@shared/bot-grants'
 import {
   FULL_ACCESS_RANK,
   isWorkflowPermissionMode,
-  workflowPermissionForRank,
   workflowPermissionRank,
   type ModeRank,
   type WorkflowPermissionMode,
@@ -15,7 +14,7 @@ import {
 import type { PermissionScope } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import type { StandingTarget } from '../session-tools/plugin-caller'
-import { CHANGED_ON_PAGE } from '../sessions/plugin-steering'
+import { upTo } from '../sessions/plugin-steering'
 import { entries, need, type ToolInput } from './tool-input'
 
 export interface HeldRoutine {
@@ -80,9 +79,6 @@ const SCOPE_RANK: Readonly<Record<PermissionScope['level'], ModeRank>> = {
   commands: 3,
 }
 
-const allowed = (ceiling: ModeRank): string =>
-  `The user lets this plugin go up to "${workflowPermissionForRank(ceiling)}". ${CHANGED_ON_PAGE}`
-
 const named = (value: unknown): string | null =>
   typeof value === 'string' && value !== '' ? value : null
 
@@ -124,8 +120,8 @@ export async function refuseWiderRoutine(
     held
       ? `With ${what} this Routine goes further than this plugin may, so a plugin changes only ` +
           `its name, when it runs and whether it is on, or narrows it in the same call. ` +
-          allowed(ceiling)
-      : `A Routine with ${what} goes further than this plugin may. ${allowed(ceiling)}`,
+          upTo(ceiling)
+      : `A Routine with ${what} goes further than this plugin may. ${upTo(ceiling)}`,
   )
 }
 
@@ -151,7 +147,7 @@ export async function refuseWiderBot(
     const ceiling = await deps.ceiling(pluginId, agentId, placeOf(grant))
     if (ceiling >= FULL_ACCESS_RANK) continue
     throw new Error(
-      `A grant above read lets a Bot work in Full access there. ${allowed(ceiling)} Until then ` +
+      `A grant above read lets a Bot work in Full access there. ${upTo(ceiling)} Until then ` +
         'give it the level read; grants the Bot has already may stay as get_bot gives them.',
     )
   }
@@ -171,7 +167,7 @@ export async function refuseWiderBot(
     throw new Error(
       'This Bot may work in Full access, which goes further than this plugin may, so a plugin ' +
         'changes only its name, handle, picture, grants and where its work shows. ' +
-        allowed(ceiling),
+        upTo(ceiling),
     )
   }
 }
