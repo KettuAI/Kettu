@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Button } from '@renderer/components/ui/button'
 import {
   DialogCode,
   DialogLedger,
@@ -23,6 +24,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { bytes } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
+import { cn } from '@renderer/lib/utils'
 import {
   cancelFolderChange,
   changeProjectFolder,
@@ -203,7 +205,13 @@ function Confirm({ dialog, counts }: { dialog: Of<'confirm'>; counts: ProjectMov
       >
         {t(opening ? 'project.folder.open.body' : 'project.folder.body')}
       </Header>
-      <div className="flex max-h-[45vh] flex-col gap-2.5 overflow-y-auto">
+      {opening && <DialogNote tone="warn">{t('project.folder.open.away')}</DialogNote>}
+      <div
+        className={cn(
+          'flex flex-col gap-2.5 overflow-y-auto',
+          opening ? 'max-h-[32vh]' : 'max-h-[45vh]',
+        )}
+      >
         <DialogLedger
           rows={[
             { label: t('project.folder.from'), items: [<Path key="from">{dialog.path}</Path>] },
@@ -224,7 +232,6 @@ function Confirm({ dialog, counts }: { dialog: Of<'confirm'>; counts: ProjectMov
             },
           ]}
         />
-        {opening && <DialogNote tone="warn">{t('project.folder.open.away')}</DialogNote>}
         {opening && opening.others.length > 0 && (
           <DialogNote tone="info">
             {t('project.folder.open.others', { names: names.format(opening.others) })}
@@ -261,10 +268,11 @@ function Confirm({ dialog, counts }: { dialog: Of<'confirm'>; counts: ProjectMov
       <DialogNote tone="info">{t('project.folder.restart', { host })}</DialogNote>
       <AlertDialogFooter>
         <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        {/* No action of the dialog's, as the first of those has the focus. */}
         {opening && (
-          <AlertDialogAction variant="outline" disabled={dialog.starting} onClick={openFolderAsNew}>
+          <Button size="md" variant="outline" disabled={dialog.starting} onClick={openFolderAsNew}>
             {t('project.folder.open.asNew')}
-          </AlertDialogAction>
+          </Button>
         )}
         <AlertDialogAction disabled={dialog.starting} onClick={() => void confirmFolderChange()}>
           {t(
