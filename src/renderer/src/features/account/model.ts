@@ -337,7 +337,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
         harnessId: agent.harnessId,
         agentName: agent.name,
         name,
-        tier: planTier(agent.account),
+        tier: agent.balance ? null : planTier(agent.account),
         windows,
         ringWindows,
         exhaustedSecondary,

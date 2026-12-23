@@ -409,7 +409,8 @@ export function usageCards(
         email: account === null ? null : (agent.account?.email ?? null),
         accountId: account === null ? null : (agent.account?.id ?? null),
         plan: signedIn ? joinPlanTier(signedIn.label, signedIn.tier) : null,
-        tier: planTier(agent.account),
+        // An account that only holds money has no plan to name.
+        tier: agent.balance ? null : planTier(agent.account),
         rings,
         ...(unmeasured.length > 0 ? { unmeasured } : {}),
         balances,
