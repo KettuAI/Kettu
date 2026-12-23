@@ -2615,6 +2615,18 @@ describe('the host files', () => {
       version: 1,
       agents: { antigravity: { account: null, limits: [], acceptedEmail: 'a@example.com' } },
     })
+    // Whose the limits are is kept as hashes only.
+    const owned = (limitsOwner: unknown): unknown =>
+      parseAgentsFile({ agents: { antigravity: { account, limits: [], limitsOwner } } })
+    const hash = 'a1'.repeat(32)
+    expect(owned({ id: 'acct-1', email: hash })).toEqual({
+      version: 1,
+      agents: { antigravity: { account, limits: [], limitsOwner: { id: 'acct-1', email: hash } } },
+    })
+    expect(owned({ email: 'a@example.com' })).toEqual({
+      version: 1,
+      agents: { antigravity: { account, limits: [] } },
+    })
     // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(

@@ -1170,6 +1170,8 @@ export interface AgentStatus {
   harnessNote?: { title: string; body: string } | null
   limits: PlanLimit[] // subscription windows, see plan limits in the session model
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
+  /** The agent was switched to another account, whose limits are still being read. */
+  limitsPending?: true
   /** Structured recovery action paired with `limitsError`, such as vendor account verification. */
   limitsErrorAction?: LimitsErrorAction
   /** Codex's reset credits on a ChatGPT sign-in; absent when none were read or it holds none. */

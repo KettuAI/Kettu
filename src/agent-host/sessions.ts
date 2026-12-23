@@ -1062,6 +1062,7 @@ import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
 import { permissionSource } from './sessions/permission-source'
 import { StreamedText } from './sessions/streamed-text'
+import { tellsOwnPlan } from './sessions/own-plan'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -12910,13 +12911,13 @@ export class SessionManager {
         this.deps.artifactWrite?.(live.record.id, effect)
         break
       case 'limit':
-        if (!live.record.provider) this.deps.agents.setLimit(agentId, effect.limit)
+        if (tellsOwnPlan(live)) this.deps.agents.setLimit(agentId, effect.limit)
         break
       case 'limits-allowed':
-        if (!live.record.provider) this.deps.agents.allowLimits(agentId)
+        if (tellsOwnPlan(live)) this.deps.agents.allowLimits(agentId)
         break
       case 'extra-usage':
-        if (!live.record.provider) this.deps.agents.setExtraUsage(agentId, effect.inUse)
+        if (tellsOwnPlan(live)) this.deps.agents.setExtraUsage(agentId, effect.inUse)
         break
       case 'title': {
         if (
