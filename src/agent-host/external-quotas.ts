@@ -17,6 +17,7 @@ import {
   type ExternalQuotaSourceRef,
 } from '@shared/external-quotas'
 import type { ModelProvider } from '@shared/providers'
+import { hostFetch } from './network'
 import type { Fetch } from './proxy-fetch'
 import type { InstalledQuotaSource, PluginQuotaReadResult } from './plugin-runtime/quota-source'
 import { unconfirmedKeyError } from './providers/library'
@@ -314,7 +315,12 @@ export class ExternalQuotaRegistry {
       return { ok: false, code: 'failed', error: unconfirmedKeyError(provider.name).message }
     }
     const apiKey = this.deps.providerSecretKey(provider.id)
-    const res = await readProviderQuotas(provider, apiKey, this.deps.fetchFn ?? fetch, this.now())
+    const res = await readProviderQuotas(
+      provider,
+      apiKey,
+      this.deps.fetchFn ?? hostFetch,
+      this.now(),
+    )
     if (!res) return null
     if (res.ok) {
       return {

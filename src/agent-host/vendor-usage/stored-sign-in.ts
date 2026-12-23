@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
-import { proxyFetch } from '../proxy-fetch'
+import { fetchThrough } from '../network'
 import { versionAtLeast } from '../versions'
 import { readBody, type VendorUsage } from './common'
 
@@ -116,7 +116,7 @@ export async function askVendor(request: VendorRequest, place: SignInPlace): Pro
   const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? TIMEOUT_MS)
   let response: Response
   try {
-    const fetcher = place.fetch ?? proxyFetch(() => place.env, place.platform)
+    const fetcher = place.fetch ?? fetchThrough(() => place.env, place.platform)
     response = await fetcher(url.href, {
       method: request.method ?? 'GET',
       headers: { accept: 'application/json', ...request.headers },

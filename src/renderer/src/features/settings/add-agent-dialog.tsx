@@ -34,6 +34,7 @@ import {
   type AgentProxyMode,
   type AgentProxySettings,
 } from '@shared/settings'
+import { wrongBypassRanges } from '@shared/proxy-bypass'
 import { redactProxyCredentials } from '@shared/proxy-text'
 import { MULTI_AGENT_HARNESSES, type AgentId, type HarnessId } from '@shared/thread'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
@@ -226,6 +227,7 @@ export function AddAgentDialog({
     !useDefault && (takesKey || keyOnly) && (!supportsProviders || officialEnabled)
   const trimmedProxyUrl = proxyUrl.trim()
   const proxyUrlIssue = proxyMode === 'custom' ? checkCustomProxyUrl(trimmedProxyUrl) : null
+  const wrongRanges = wrongBypassRanges(proxyNoProxy)
   const shownProxyIssue =
     proxyUrlIssue === 'socks-credentials'
       ? 'socks-credentials'
@@ -1125,6 +1127,10 @@ export function AddAgentDialog({
                           : 'agents.proxy.invalid',
                       )}
                     </span>
+                  ) : proxyMode === 'custom' && wrongRanges.length > 0 ? (
+                    <span className="kettu-sd__error">
+                      {t('advanced.proxy.wrongRanges', { entries: wrongRanges.join(', ') })}
+                    </span>
                   ) : proxyMode === 'follow' ? (
                     globalProxy.mode === 'custom' ? (
                       t('agents.proxy.addFollowCustomHint', {
@@ -1175,6 +1181,7 @@ export function AddAgentDialog({
                         spellCheck={false}
                         disabled={controlsBusy}
                         aria-label={t('agents.proxy.noProxyFor')}
+                        aria-invalid={wrongRanges.length > 0 || undefined}
                         placeholder="localhost, 127.0.0.1, .internal"
                         className={DIALOG_MONO_FIELD}
                         onChange={(event) => setProxyNoProxy(event.target.value)}
