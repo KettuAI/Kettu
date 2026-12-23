@@ -3,6 +3,7 @@
 // of its own: the steps are the ones the role file asks for.
 
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { cutText } from '@shared/whole-text'
 import { isHostError } from '../errors'
 import {
   BOT_DELIVERY_CHECK_CHARS,
@@ -99,13 +100,13 @@ export function parseDeliveryReport(o: Record<string, unknown>): BotDeliveryRepo
     steps.push(step)
   }
   return {
-    summary: summary.slice(0, BOT_DELIVERY_SUMMARY_CHARS),
+    summary: cutText(summary, BOT_DELIVERY_SUMMARY_CHARS),
     checks: checks.map((check) => ({
       ...check,
-      name: check.name.slice(0, BOT_DELIVERY_CHECK_CHARS),
+      name: cutText(check.name, BOT_DELIVERY_CHECK_CHARS),
     })),
     checksMs: typeof seconds === 'number' ? Math.round(seconds * 1000) : null,
-    rule: rule ? rule.slice(0, BOT_DELIVERY_RULE_CHARS) : null,
+    rule: rule ? cutText(rule, BOT_DELIVERY_RULE_CHARS) : null,
     steps: orderedSteps(steps),
   }
 }

@@ -2,6 +2,8 @@
 // record of its own, never a state of the session, and wakes no agent. The session's computer
 // keeps it, and tells of it once when its time comes.
 
+import { cutText } from './whole-text'
+
 /** The first host version that keeps reminders. */
 export const SESSION_REMINDERS_SINCE = '0.1.99'
 
@@ -84,7 +86,7 @@ const isId = (value: unknown): value is string =>
 
 /** One line of a note, within its limit; undefined when nothing is left. */
 export function reminderNote(note: string | undefined): string | undefined {
-  const line = note?.replace(/\s+/g, ' ').trim().slice(0, REMINDER_LIMITS.maxNoteChars)
+  const line = cutText(note?.replace(/\s+/g, ' ').trim() ?? '', REMINDER_LIMITS.maxNoteChars)
   return line || undefined
 }
 

@@ -159,6 +159,7 @@ import {
 } from './decision'
 import type { SwarmMemberInfo, SwarmSnapshot } from './swarm'
 import type { SessionImportInfo } from './session-import'
+import { cutText } from './whole-text'
 
 export type {
   SwarmBadgeSummary,
@@ -834,7 +835,7 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     ) {
       return undefined
     }
-    const label = typeof raw.label === 'string' ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS) : ''
+    const label = typeof raw.label === 'string' ? cutText(raw.label, FROM_EVENT_LABEL_CHARS) : ''
     return { kind: 'work_asks', ask: raw.ask, label }
   }
   if (raw.kind === 'work_stall') {
@@ -879,7 +880,7 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     if (typeof raw.label !== 'string') return undefined
     const label = raw.label.trim()
     if (label === '' || CONTROL_CHAR_RE.test(label)) return undefined
-    return { kind: 'file_access_allowed', label: label.slice(0, FROM_EVENT_LABEL_CHARS) }
+    return { kind: 'file_access_allowed', label: cutText(label, FROM_EVENT_LABEL_CHARS) }
   }
   if (raw.kind === 'decision_answer') {
     if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
@@ -890,11 +891,11 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
         : undefined
     const optionLabel =
       typeof raw.optionLabel === 'string' && raw.optionLabel !== ''
-        ? raw.optionLabel.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.optionLabel, FROM_EVENT_LABEL_CHARS)
         : undefined
     const note =
       typeof raw.note === 'string' && raw.note !== ''
-        ? raw.note.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.note, FROM_EVENT_LABEL_CHARS)
         : undefined
     return {
       kind: 'decision_answer',
@@ -909,7 +910,7 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
     const title =
       typeof raw.title === 'string' && raw.title !== ''
-        ? raw.title.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.title, FROM_EVENT_LABEL_CHARS)
         : undefined
     return {
       kind: 'decision_undo',
@@ -922,15 +923,15 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     if (!isAgentInboxKind(raw.inboxKind)) return undefined
     const title =
       typeof raw.title === 'string' && raw.title !== ''
-        ? raw.title.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.title, FROM_EVENT_LABEL_CHARS)
         : undefined
     const label =
       typeof raw.label === 'string' && raw.label !== ''
-        ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.label, FROM_EVENT_LABEL_CHARS)
         : undefined
     const note =
       typeof raw.note === 'string' && raw.note !== ''
-        ? raw.note.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.note, FROM_EVENT_LABEL_CHARS)
         : undefined
     return {
       kind: 'inbox_answer',
