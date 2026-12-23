@@ -112,7 +112,10 @@ export function projectsValidators(
   }
   return {
     'projects.list': none,
-    'projects.add': folder,
+    'projects.add': (params) => {
+      const asNew = optionalFlag(fields(params), 'asNew')
+      return { ...folder(params), ...(asNew !== undefined ? { asNew } : {}) }
+    },
     'projects.update': (params) => {
       const o = fields(params)
       const path = absolutePath(o, 'path', platform)
@@ -252,6 +255,7 @@ export function projectsValidators(
         repositoryPath: absolutePath(o, 'repositoryPath', platform),
       }
     },
+    'projects.checkOpen': folder,
     'projects.checkFolder': folderChange,
     'projects.changeFolder': folderChange,
     'projects.folderChange': none,

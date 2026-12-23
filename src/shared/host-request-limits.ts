@@ -187,6 +187,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'projects.cancelDeepScan': HOST_MS,
   'projects.addRepository': HOST_MS,
   'projects.checkFolder': AGENT_MS,
+  'projects.checkOpen': AGENT_MS,
   'projects.changeFolder': AGENT_MS,
   'projects.folderChange': HOST_MS,
   'projects.cancelFolderChange': HOST_MS,

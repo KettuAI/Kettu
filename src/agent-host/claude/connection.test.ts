@@ -21,6 +21,7 @@ import {
   AgentRequestError,
   RewindPointMissingError,
   SideQuestionUnsupported,
+  type SessionOptions,
   type PermissionAnswer,
   type PermissionRequest,
   type SessionTarget,
@@ -8856,6 +8857,49 @@ describe('the connection', () => {
       email: null,
     })
     expect(s.sdk.calls.map((call) => call.method)).not.toContain('usage')
+  })
+
+  it('names the model of a session on a provider, not the one the settings give its alias', async () => {
+    const s = await setup()
+    const gateway = 'gw/deepseek-v4.1-flash'
+    s.sdk.settings = {
+      env: { ANTHROPIC_BASE_URL: 'https://gw.example', ANTHROPIC_DEFAULT_OPUS_MODEL: gateway },
+      modelPicker: {
+        replaceBuiltInOptions: true,
+        options: [
+          { model: gateway, label: 'DeepSeek V4.1 Flash' },
+          { model: 'opus', label: 'DeepSeek V4.1 Flash (Opus)' },
+        ],
+      },
+    }
+    // Claude Code keeps the picker's labels wherever the environment points the aliases.
+    const models = (opus: string) => [
+      { value: gateway, resolvedModel: gateway, displayName: 'DeepSeek V4.1 Flash' },
+      { value: 'opus', resolvedModel: opus, displayName: 'DeepSeek V4.1 Flash (Opus)' },
+    ]
+    const shown = async (opus: string, options: SessionOptions = {}) => {
+      s.sdk.init = {
+        ...s.sdk.init,
+        models: models(opus).map((model) => ({ ...model, description: 'via the gateway' })),
+      }
+      const { config } = await s.connection.newSession('/repo', options)
+      const model = config.find((option) => option.id === 'model')
+      const chosen = model?.choices?.find((choice) => choice.value === model.value)
+      const row = model?.choices?.find((choice) => choice.value === (chosen?.shownAs ?? 'opus'))
+      return row?.name
+    }
+    const env = {
+      ANTHROPIC_BASE_URL: 'https://provider.example',
+      ANTHROPIC_AUTH_TOKEN: 'provider-key',
+      ANTHROPIC_MODEL: 'gpt-6.3-astra',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-6.3-astra',
+    }
+    const providerLaunch = { env, claudeFlagEnv: env }
+    expect(await shown('gpt-6.3-astra', { providerLaunch })).toBe('gpt-6.3-astra')
+    // Back on the official account the alias is Claude's own again.
+    expect(await shown('claude-opus-5-6', { officialProviderIsolation: true })).toBe('Opus 5.6')
+    // Without either, the settings' own names hold.
+    expect(await shown(gateway)).toBe('DeepSeek V4.1 Flash (Opus)')
   })
 
   it('reads the plan limits and account away from a session on a model provider', async () => {

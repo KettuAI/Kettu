@@ -574,6 +574,7 @@ export const HOST_METHODS_CLOSED = {
     'projects.cancelDeepScan',
     'projects.touch',
     'projects.checkFolder',
+    'projects.checkOpen',
     'projects.folderChange',
     'projects.followMoves',
     'sessions.prepare',
