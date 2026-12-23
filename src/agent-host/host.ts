@@ -1606,6 +1606,7 @@ export class AgentHost {
         isUnreadable: (id) => this.sessions.isUnreadable(id),
         isSessionArchived: (id) => this.sessions.isSessionArchived(id),
         markUnread: (id, unread) => this.sessions.markUnread(id, unread),
+        lastReply: (id) => this.sessions.lastReply(id),
         summary: (id) => this.sessions.summary(id),
       },
       changed: (event) => this.hub.broadcast(event),
@@ -11010,6 +11011,7 @@ export class AgentHost {
       'reminders.set': (params) => this.reminders.set(params),
       'reminders.cancel': (params) => this.reminders.cancel(params),
       'reminders.complete': (params) => this.reminders.complete(params),
+      'reminders.lastReply': (params) => this.reminders.lastReply(params),
       'reminders.undo': (params) => this.reminders.undo(params),
       'agentInbox.archiveReports': (params) => ({
         count: this.agentInbox.archiveReports(params),

@@ -673,6 +673,7 @@ export const HOST_METHODS_CLOSED = {
     'reminders.set',
     'reminders.cancel',
     'reminders.complete',
+    'reminders.lastReply',
     'reminders.undo',
     'memory.backendStatus',
     'computer.show',

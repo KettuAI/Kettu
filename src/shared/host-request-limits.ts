@@ -722,6 +722,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'reminders.set': HOST_MS,
   'reminders.cancel': HOST_MS,
   'reminders.complete': HOST_MS,
+  'reminders.lastReply': HOST_MS,
   'reminders.undo': HOST_MS,
   'sessions.answerSshAccess': AGENT_MS,
   'sessions.answerSshExec': AGENT_MS,

@@ -4872,6 +4872,8 @@ export interface HostContract extends PluginContract {
     params: { sessionId: string; id: string; how: SessionReminderHow }
     result: { reminder: SessionReminder }
   }
+  // The start of the last thing the session's agent said, for a due reminder to show.
+  'reminders.lastReply': { params: { sessionId: string }; result: { text: string | null } }
   // Takes back the change that left the reminder at `updatedAt`, while nothing changed it since.
   'reminders.undo': {
     params: { sessionId: string; id: string; updatedAt: number }
@@ -5904,6 +5906,7 @@ export const HOST_METHODS = [
   'reminders.set',
   'reminders.cancel',
   'reminders.complete',
+  'reminders.lastReply',
   'reminders.undo',
   'browser.answerOrigin',
   'devices.answerAccess',

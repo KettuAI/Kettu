@@ -74,6 +74,8 @@ import {
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { liveActivityOf } from './inbox-model'
+import { PendingReminders } from './reminders'
+import { useReminders } from './use-reminders'
 import { OverviewCard, OverviewRow } from './overview-parts'
 import { matchesOverviewHostFilter, type LiveJobKind, type PanoramaLiveJob } from './use-overview'
 
@@ -557,6 +559,8 @@ export function PanoramaView({
     }
   }
 
+  const pendingReminders = useReminders('pending', hostFilter)
+
   if (loading) {
     return (
       <div className="k-ov-pano-scroll">
@@ -590,6 +594,8 @@ export function PanoramaView({
   const hasAnyDelivery = recentDeliveries.length > 0 || recentArtifacts.length > 0
   const showBots = enabledBots.length > 0
   const showRoutines = upcomingRoutines.length > 0
+  const showReminders = pendingReminders.length > 0
+  const bottomCount = [showBots, showRoutines, showReminders].filter(Boolean).length
   const showLive = () => liveSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
   const reviewText =
     reviewCounts.total === 0
@@ -1302,11 +1308,22 @@ export function PanoramaView({
           )}
         </section>
 
-        {/* 4. Bots & Upcoming Routines (2-column footer; hides empty column or entire block) */}
-        {(showBots || showRoutines) && (
-          <div className="k-ov-bottom-grid" data-single={!(showBots && showRoutines) || undefined}>
+        {/* 4. Reminders ahead, Bots & Upcoming Routines (2-column footer; an empty one is hidden) */}
+        {bottomCount > 0 && (
+          <div
+            className="k-ov-bottom-grid"
+            data-single={bottomCount === 1 || undefined}
+            data-three={bottomCount === 3 || undefined}
+          >
+            {showReminders && (
+              <PendingReminders items={pendingReminders} now={now} hostFilter={hostFilter} />
+            )}
             {showBots && (
-              <section className="k-ov-section" aria-label={t('workbench.panorama.bots.title')}>
+              <section
+                className="k-ov-section"
+                aria-label={t('workbench.panorama.bots.title')}
+                data-bots=""
+              >
                 <div className="k-ov-sec-head">
                   <div className="k-ov-sec-head__left">
                     <h2 className="k-ov-sec-title">{t('workbench.panorama.bots.title')}</h2>

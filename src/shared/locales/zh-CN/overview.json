@@ -281,10 +281,9 @@
     "sentArchived": "已归档",
     "sentDeclined": "已拒绝",
     "replySentToast": "已发送补充说明到会话",
-    "movedToEnd": "已移到列表末尾",
+    "movedToEnd": "已移到列表末尾，{{time}} 再排回来",
     "nudgeWriteAnswer": "请先写下回答",
     "nudgePickOption": "请先选一个选项",
-    "nudgeOnlyOne": "只剩这一条了",
     "listEmptyOpen": "现在没有待评审的条目",
     "listEmptyDone": "还没有已处理的条目",
     "caughtUp": "待评审已清空",
@@ -429,5 +428,28 @@
     "subSessions": "子会话",
     "openTask": "打开需求",
     "openSession": "打开会话"
+  },
+  "reminder": {
+    "tag": "稍后提醒",
+    "note": "你的备注",
+    "lastSaid": "它最后说",
+    "time": "提醒时间",
+    "timeSet": "{{time}}，{{set}} 设的",
+    "now": "会话现在",
+    "state": {
+      "idle": "空闲，提醒没有让它开始工作",
+      "running": "正在工作",
+      "waiting": "等你回答",
+      "failed": "出错了"
+    },
+    "again": "再推迟",
+    "done": "完成",
+    "open": "打开",
+    "cameDue": "{{ago}}到点",
+    "wasOpened": "已打开",
+    "wasDone": "已完成",
+    "pending_other": "{{count}} 个还没到点",
+    "change": "改时间",
+    "cancel": "取消"
   }
 }

@@ -5,6 +5,7 @@
 import type { HostToMain } from '@shared/host-control'
 import type { HostParams, HostResult, SessionSummary } from '@shared/agent-host'
 import type { SessionReminder } from '@shared/session-reminders'
+import { notFound } from '../errors'
 import { t } from '../i18n'
 import { SessionReminders, type RemindersDeps } from './store'
 
@@ -13,6 +14,7 @@ type Attention = Extract<HostToMain, { type: 'host:attention'; sessionId: string
 /** After the start, so the windows and devices that hear of what was missed are there again. */
 const START_DELAY_MS = 3_000
 const TITLE_CHARS = 60
+const REPLY_CHARS = 2_000
 
 export interface ReminderServiceDeps extends Pick<RemindersDeps, 'file' | 'changed' | 'now'> {
   sessions: {
@@ -20,6 +22,7 @@ export interface ReminderServiceDeps extends Pick<RemindersDeps, 'file' | 'chang
     isUnreadable(sessionId: string): boolean
     isSessionArchived(sessionId: string): boolean
     markUnread(sessionId: string, unread: boolean): void
+    lastReply(sessionId: string): Promise<string | null>
     summary(sessionId: string): Pick<SessionSummary, 'title' | 'agentId' | 'attention'>
   }
   front(sessionId: string): NonNullable<Attention['front']>
@@ -90,6 +93,14 @@ export class ReminderService {
     reminder: SessionReminder | null
   } {
     return { reminder: this.store.undo(sessionId, id, updatedAt) }
+  }
+
+  async lastReply({
+    sessionId,
+  }: HostParams<'reminders.lastReply'>): Promise<HostResult<'reminders.lastReply'>> {
+    if (!this.deps.sessions.has(sessionId)) throw notFound(t('session.notFound'))
+    const text = await this.deps.sessions.lastReply(sessionId)
+    return { text: text && text.length > REPLY_CHARS ? `${text.slice(0, REPLY_CHARS)}…` : text }
   }
 
   /** A device brought sessions to its front. */

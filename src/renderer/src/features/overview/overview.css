@@ -2592,6 +2592,12 @@
   grid-template-columns: 1fr;
 }
 
+/* The reminders stay beside the routines, over the Bots. */
+.k-ov-bottom-grid[data-three] > [data-bots] {
+  order: 1;
+  grid-column: 1 / -1;
+}
+
 .k-ov-bot-row {
   display: flex;
   align-items: center;

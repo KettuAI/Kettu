@@ -36,6 +36,7 @@ export const remindersValidators: ValidatorsOf<'reminders'> = {
     }
   },
   'reminders.cancel': (params) => ({ sessionId: id(fields(params), 'sessionId') }),
+  'reminders.lastReply': (params) => ({ sessionId: id(fields(params), 'sessionId') }),
   'reminders.complete': (params) => {
     const o = fields(params)
     if (o.how !== 'opened' && o.how !== 'done') throw invalidParams('how must be opened or done')
