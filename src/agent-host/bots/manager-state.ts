@@ -113,6 +113,7 @@ export interface BotRequestReworkSnapshot {
   endedAt: BotRequest['endedAt']
   summary: BotRequest['summary']
   error: BotRequest['error']
+  failureSeen: BotRequest['failureSeen']
   archivedAt: BotRequest['archivedAt']
   updatedAt: BotRequest['updatedAt']
   delivery: BotRequest['delivery']

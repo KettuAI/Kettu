@@ -40,7 +40,7 @@ import {
 import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
 
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 /** Claude Code's rows, whose sessions are looked up one by one; `claudf` is the next key after them. */
 const CLAUDE_KEYS = "source = 'log' AND key >= 'claude' AND key < 'claudf'"
@@ -91,7 +91,8 @@ const SCHEMA = `
     cache_write INTEGER NOT NULL,
     cache_write_1h INTEGER NOT NULL,
     turn        INTEGER NOT NULL,
-    cost        REAL
+    cost        REAL,
+    model_turn  INTEGER NOT NULL DEFAULT 0
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX usage_by_agent ON usage (source, agent_id);
   CREATE TABLE buckets (
@@ -110,6 +111,7 @@ const SCHEMA = `
     cache_write_1h INTEGER NOT NULL,
     turns       INTEGER NOT NULL,
     cost        REAL NOT NULL DEFAULT 0,
+    model_turns INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (quarter, source, agent_id, model, project, reported)
   ) STRICT, WITHOUT ROWID;
   CREATE TABLE cursors (
@@ -531,6 +533,67 @@ function upgradeToV9(db: DatabaseSync): void {
   `)
 }
 
+/**
+ * Version 10 counts a turn for every model it used, not only the first one reported. The rows of a
+ * turn share the start of their key, so the turns already recorded are filled in; a row whose key
+ * does not tell its turn keeps what it had. Buckets are added to, not summed again.
+ */
+function upgradeToV10(db: DatabaseSync): void {
+  for (const [table, column] of [
+    ['usage', 'model_turn'],
+    ['buckets', 'model_turns'],
+  ]) {
+    const columns = db.prepare('SELECT name FROM pragma_table_info(?)').all(table!)
+    if (columns.some((info) => info.name === column)) continue
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`)
+  }
+  db.exec(`
+    UPDATE usage SET model_turn = turn WHERE turn <> 0;
+    UPDATE buckets SET model_turns = turns WHERE turns <> 0;
+  `)
+  // What Kettu asked for itself has no turn, so its rows add up to none.
+  const rows = db
+    .prepare(
+      `WITH recorded AS (
+         SELECT *, substr(key, 1, length(key) - length(model)) AS turn_key FROM usage
+         WHERE source = 'kettu' AND key GLOB 'ob:*'
+           AND substr(key, length(key) - length(model)) = ':' || model
+       )
+       SELECT key, turn_key, model, agent_id, COALESCE(project, '') AS project, at,
+         CASE WHEN cost IS NULL THEN 0 ELSE 1 END AS reported
+       FROM recorded
+       WHERE turn_key IN (
+         SELECT turn_key FROM recorded GROUP BY turn_key HAVING COUNT(*) > 1 AND SUM(turn) = 1
+       )
+       ORDER BY turn_key, turn DESC, key`,
+    )
+    .all() as Row[]
+  const mark = db.prepare('UPDATE usage SET model_turn = 1 WHERE key = ?')
+  const count = db.prepare(`
+    UPDATE buckets SET model_turns = model_turns + 1
+    WHERE quarter = ? AND source = 'kettu' AND agent_id = ? AND model = ? AND project = ?
+      AND reported = ?`)
+  let turn: SQLOutputValue | undefined
+  const models = new Set<string>()
+  for (const row of rows) {
+    if (row.turn_key !== turn) models.clear()
+    turn = row.turn_key
+    // Older rows may name one model in two ways. The first row is the one already counted.
+    const model = canonicalModel(String(row.model))
+    if (!models.has(model) && models.size > 0) {
+      mark.run(String(row.key))
+      count.run(
+        quarterOf(num(row.at)),
+        String(row.agent_id),
+        String(row.model),
+        String(row.project),
+        num(row.reported),
+      )
+    }
+    models.add(model)
+  }
+}
+
 /** The price list the queries join, in a temporary table of this connection. */
 function fillPrices(db: DatabaseSync): Set<string> {
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS prices (
@@ -675,7 +738,8 @@ const num = (value: SQLOutputValue | undefined): number => Number(value ?? 0)
 const quarterOf = (at: number): number => Math.floor(at / QUARTER_MS)
 const QUARTERS_A_DAY = 96
 
-function parts(row: Row): TokenParts {
+/** A row's sums; `byModel` counts the turns that used its model, which other models may share. */
+function parts(row: Row, byModel = false): TokenParts {
   return {
     input: num(row.input),
     output: num(row.output),
@@ -683,7 +747,7 @@ function parts(row: Row): TokenParts {
     cacheRead: num(row.cache_read),
     cacheWrite: num(row.cache_write),
     requests: num(row.requests),
-    turns: num(row.turns),
+    turns: num(byModel ? row.model_turns : row.turns),
     // A sum over unpriced rows only is NULL: no model in it had a price.
     cost: row.cost === null || row.cost === undefined ? null : num(row.cost),
     unpricedTokens: num(row.unpriced_tokens),
@@ -709,6 +773,7 @@ const PRICED = 'COALESCE(p.model, pd.model) IS NOT NULL'
 const SUMS = `
   SUM(b.rows) AS requests,
   SUM(b.turns) AS turns,
+  SUM(b.model_turns) AS model_turns,
   SUM(b.input) AS input,
   SUM(b.output) AS output,
   SUM(b.reasoning) AS reasoning,
@@ -745,16 +810,17 @@ function prepareAll(db: DatabaseSync) {
     row: sql('SELECT * FROM usage WHERE key = ?'),
     insertRow: sql(`
       INSERT INTO usage (key, source, agent_id, session_id, project, model, at, input, output,
-        reasoning, cache_read, cache_write, cache_write_1h, turn, cost)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+        reasoning, cache_read, cache_write, cache_write_1h, turn, cost, model_turn)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateRow: sql(`
       UPDATE usage SET agent_id = ?, session_id = ?, project = ?, model = ?, at = ?, input = ?, output = ?,
-        reasoning = ?, cache_read = ?, cache_write = ?, cache_write_1h = ?, turn = ?, cost = ?
+        reasoning = ?, cache_read = ?, cache_write = ?, cache_write_1h = ?, turn = ?, cost = ?,
+        model_turn = ?
       WHERE key = ?`),
     addBucket: sql(`
       INSERT INTO buckets (quarter, source, agent_id, model, project, reported, rows, input, output,
-        reasoning, cache_read, cache_write, cache_write_1h, turns, cost)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        reasoning, cache_read, cache_write, cache_write_1h, turns, cost, model_turns)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (quarter, source, agent_id, model, project, reported) DO UPDATE SET
         rows = rows + excluded.rows,
         input = input + excluded.input,
@@ -764,7 +830,8 @@ function prepareAll(db: DatabaseSync) {
         cache_write = cache_write + excluded.cache_write,
         cache_write_1h = cache_write_1h + excluded.cache_write_1h,
         turns = turns + excluded.turns,
-        cost = cost + excluded.cost`),
+        cost = cost + excluded.cost,
+        model_turns = model_turns + excluded.model_turns`),
     dropEmptyBucket: sql(
       `DELETE FROM buckets
       WHERE quarter = ? AND source = ? AND agent_id = ? AND model = ? AND project = ? AND reported = ?
@@ -993,6 +1060,7 @@ export class UsageDb {
       if (from <= 5) upgradeToV6(db)
       if (from <= 7) upgradeToV8(db)
       if (from <= 8) upgradeToV9(db)
+      if (from <= 9) upgradeToV10(db)
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
   }
@@ -1057,6 +1125,7 @@ export class UsageDb {
       delta(row.cacheWrite1h),
       delta(row.turn),
       delta(cost ?? 0),
+      delta(row.modelTurn ?? row.turn),
     )
     if (sign < 0) {
       sql.dropEmptyBucket.run(quarter, row.source, row.agentId, row.model, project, reported)
@@ -1104,6 +1173,7 @@ export class UsageDb {
       row.cacheWrite1h,
       row.turn,
       cost,
+      row.modelTurn ?? row.turn,
     )
     this.bucket(sql, { ...row, cost }, 1)
   }
@@ -1204,6 +1274,7 @@ export class UsageDb {
             row.cacheWrite1h,
             row.turn,
             cost,
+            row.modelTurn ?? row.turn,
             row.key,
           )
           this.bucket(sql, previous, -1)
@@ -1358,6 +1429,7 @@ export class UsageDb {
               )
             : sql.clockBuckets.all(offsetQuarters, a, b)
 
+        const byModel = filter?.model !== undefined
         const counts = (row: Row): boolean =>
           sources[String(row.agent_id) as AgentId] === String(row.source)
         const days = new Map<string, DayUsage>()
@@ -1374,8 +1446,8 @@ export class UsageDb {
             const agentId = String(row.agent_id) as AgentId
             const key = `${day}\n${agentId}`
             const sum = days.get(key)
-            if (sum) addParts(sum, parts(row))
-            else days.set(key, { day, agentId, ...parts(row) })
+            if (sum) addParts(sum, parts(row, byModel))
+            else days.set(key, { day, agentId, ...parts(row, byModel) })
           }
         }
         const models = new Map<string, DbSummary['models'][number]>()
@@ -1384,8 +1456,8 @@ export class UsageDb {
           const model = canonicalModel(String(row.model))
           const key = `${agentId}\n${model}`
           const sum = models.get(key)
-          if (sum) addParts(sum, parts(row))
-          else models.set(key, { agentId, model, ...parts(row) })
+          if (sum) addParts(sum, parts(row, true))
+          else models.set(key, { agentId, model, ...parts(row, true) })
         }
         const projects = new Map<string, Omit<DbSummary['projects'][number], 'scratch'>>()
         for (const row of queryProjects(quarterOf(from), quarterOf(to)).filter(counts)) {
@@ -1393,8 +1465,8 @@ export class UsageDb {
           const project = row.project === '' ? null : String(row.project)
           const key = `${agentId}\n${project ?? ''}`
           const sum = projects.get(key)
-          if (sum) addParts(sum, parts(row))
-          else projects.set(key, { agentId, project, ...parts(row) })
+          if (sum) addParts(sum, parts(row, byModel))
+          else projects.set(key, { agentId, project, ...parts(row, byModel) })
         }
         const hours = new Map<string, HourUsage>()
         if (clock) {
@@ -1410,8 +1482,8 @@ export class UsageDb {
               const agentId = String(row.agent_id) as AgentId
               const key = `${hour}\n${agentId}`
               const sum = hours.get(key)
-              if (sum) addParts(sum, parts(row))
-              else hours.set(key, { hour, agentId, ...parts(row) })
+              if (sum) addParts(sum, parts(row, byModel))
+              else hours.set(key, { hour, agentId, ...parts(row, byModel) })
             }
           })
         }
@@ -1649,7 +1721,7 @@ export class UsageDb {
           const inLog = row.sessionId !== null && logged.has(row.sessionId)
           if (inLog === !shown) continue
           if (shown) this.remove(sql, fromRow(shown))
-          else this.insert(sql, { ...row, key, source: 'log', turn: 0 })
+          else this.insert(sql, { ...row, key, source: 'log', turn: 0, modelTurn: 0 })
           changed++
         }
       })
@@ -1849,6 +1921,7 @@ function fromRow(row: Row): UsageRow {
     cacheWrite: num(row.cache_write),
     cacheWrite1h: num(row.cache_write_1h),
     turn: num(row.turn),
+    modelTurn: num(row.model_turn),
     cost: row.cost === null || row.cost === undefined ? null : num(row.cost),
   }
 }

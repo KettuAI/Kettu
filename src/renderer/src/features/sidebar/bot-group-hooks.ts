@@ -270,7 +270,7 @@ export function useBotFoldStates(
         if (away) return null
         const counts = folderStatusCounts(trees.get(bot.id) ?? [])
         if (bot.needsYouCount > 0 || (counts?.waiting ?? 0) > 0) return 'waiting'
-        if ((counts?.failed ?? 0) > 0) return 'failed'
+        if (bot.workFailed ?? (counts?.failed ?? 0) > 0) return 'failed'
         const pending = botSendPending({ pendingMain, pendingChat }, bot, botChats(bot))
         const running =
           !bot.paused &&

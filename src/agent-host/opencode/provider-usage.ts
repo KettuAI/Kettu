@@ -2,6 +2,7 @@
 // vendors whose keys it stores. Secrets stay in the request headers and never reach a result.
 
 import type { AgentProvider, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import { hostFetch } from '../network'
 import { t } from '../i18n'
 import { readBody } from '../vendor-usage/common'
 import { parseKimiCodeUsage } from '../vendor-usage/kimi-code'
@@ -353,7 +354,7 @@ export async function readProviderUsage(query: UsageQuery): Promise<ProviderUsag
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), query.timeoutMs ?? DEFAULT_TIMEOUT)
   try {
-    const response = await (query.fetch ?? globalThis.fetch)(endpoint.url, {
+    const response = await (query.fetch ?? hostFetch)(endpoint.url, {
       method: 'GET',
       headers: {
         accept: 'application/json',

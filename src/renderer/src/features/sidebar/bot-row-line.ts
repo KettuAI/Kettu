@@ -365,7 +365,8 @@ export function botStatus(
       (!onlyPending && (bot.status === 'running' || Boolean(live?.isLiveWorking))))
   return {
     waiting: Math.max(counts?.waiting ?? 0, bot.needsYouCount, live?.liveWaitingCount ?? 0),
-    failed: !running && (counts?.failed ?? 0) > 0,
+    // Older hosts do not say, so there the work sessions still open do.
+    failed: !running && (bot.workFailed ?? (counts?.failed ?? 0) > 0),
     // Paused Bot avatars show their own paused state; the primary slot does not show running.
     running,
     interrupted: !running && (counts?.interrupted ?? 0) > 0,

@@ -447,6 +447,7 @@ import {
 import { RoutineResults } from './routine-results'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
+import { isUnseenFailure, UnseenFailures } from './unseen-failures'
 import { WorkStall } from './work-stall'
 import { BotGroups } from './bot-groups'
 import { BotMoves } from './bot-moves'
@@ -733,6 +734,7 @@ export class BotManager {
   private readonly workLevels: WorkLevels
   private readonly routineRuns: BotRoutineRuns
   private readonly deliveryActions: DeliveryActions
+  private readonly failures: UnseenFailures
   private readonly workStall: WorkStall
   readonly groups: BotGroups
   private readonly moves: BotMoves
@@ -767,6 +769,16 @@ export class BotManager {
       readWorkReply: (request) => this.readWorkReply(request),
       routineReportPolicyOf: (request) => this.routineReportPolicyOf(request),
       hasOpenChildWork: (request) => this.hasOpenChildWork(request),
+    })
+    this.failures = new UnseenFailures({
+      bots: this.bots,
+      requests: this.requests,
+      loadedAt: () => this.loadedAt,
+      isBotInFront: (bot) => this.isBotInFront(bot),
+      isSessionInFront: (sessionId) => this.deps.sessions.isSessionInFront?.(sessionId) === true,
+      persistRequests: () => this.persistRequests(),
+      emitRequest: (request) => this.emitRequest(request),
+      emitBotChanged: (bot) => this.emitBotChanged(bot),
     })
     this.chatCards = new ChatCards({
       deps: this.deps,
@@ -1535,6 +1547,7 @@ export class BotManager {
     if (bot.unread) {
       await this.setBotUnread(botId, false)
     }
+    await this.failures.botSeen(botId)
     if (shown) {
       if (opened ?? previous !== shown) this.deps.sessions.opened?.(shown)
       this.deps.sessions.markRead?.(shown)
@@ -1613,6 +1626,13 @@ export class BotManager {
       if (this.shownSessionOf(portId) === sessionId) ports.push(portId)
     }
     return ports
+  }
+
+  /** The user looked at a session: a Bot's chat shows what failed, a work session its own failure. */
+  async onSessionViewed(sessionId: string): Promise<void> {
+    if (!this.loaded) return
+    const botId = this.botIdOfChat(sessionId)
+    await (botId ? this.failures.botSeen(botId) : this.failures.sessionSeen(null, sessionId))
   }
 
   /** Clears a Bot's unread flag when a client views one of its chats directly. */
@@ -4107,6 +4127,7 @@ export class BotManager {
     const channelReplies = this.channelReplies.waitingOf(currentBot.id)
     needsYouCount += channelReplies.length + this.channels.askingGroups(currentBot.id)
     const memoryCount = await this.readMemoryCount(currentBot.id)
+    const workFailed = this.failures.has(currentBot.id)
     const grantAsks = this.deps.sessions.pendingTargetAsks?.(currentBot.id) ?? []
     needsYouCount += grantAsks.filter((ask) => !openSessions.has(ask.sessionId)).length
     for (const { sessionId } of [...channelReplies, ...grantAsks]) neededChats.add(sessionId)
@@ -4119,7 +4140,8 @@ export class BotManager {
       roleMarkdown: roleSnapshot?.markdown ?? '',
       roleHash: roleSnapshot?.hash ?? hashRoleMarkdown(''),
       status: computeBotStatus(currentBot, { needsYouCount, activeCount, mainRunning }),
-      unread: currentBot.unread === true,
+      unread: currentBot.unread === true || workFailed,
+      workFailed,
       activeCount,
       needsYouCount,
       pendingHostCount,
@@ -4441,6 +4463,7 @@ export class BotManager {
     this.syncRemoteEventsNeeded()
     this.sshAccessChanged()
     for (const request of this.requests.values()) {
+      this.failures.sync(request)
       this.syncClock(request)
       this.workStall.syncWorkStallMonitor(request)
       this.syncApprovalWait(request)
@@ -12416,6 +12439,7 @@ export class BotManager {
       endedAt: request.endedAt,
       summary: request.summary,
       error: request.error,
+      failureSeen: request.failureSeen,
       archivedAt: request.archivedAt,
       updatedAt: request.updatedAt,
       delivery: request.delivery,
@@ -12510,6 +12534,7 @@ export class BotManager {
     request.endedAt = snapshot.endedAt
     request.summary = snapshot.summary
     request.error = snapshot.error
+    if (snapshot.failureSeen !== undefined) request.failureSeen = snapshot.failureSeen
     request.archivedAt = snapshot.archivedAt
     request.updatedAt = snapshot.updatedAt
     if (snapshot.delivery === undefined) delete request.delivery
@@ -12854,6 +12879,7 @@ export class BotManager {
         req.status === 'approval_timeout'
       if (!dismissible) continue
       req.archivedAt = now
+      this.failures.dismiss(req)
       req.updatedAt = now
       this.dropPendingReport(req.botId, req.id)
       updated.push(req)
@@ -12908,6 +12934,7 @@ export class BotManager {
       if (deliveredClean) {
         if (req.archivedAt !== null) continue
         req.archivedAt = now
+        this.failures.dismiss(req)
         req.updatedAt = now
         if (req.targetHostId === null && req.sessionId) {
           this.deps.sessions.resolveWorkAutoInbox?.([req.sessionId], {
@@ -13012,6 +13039,7 @@ export class BotManager {
       }
 
       req.archivedAt = now
+      this.failures.dismiss(req)
       req.updatedAt = now
       updated.push(req)
       affectedBots.add(req.botId)
@@ -13258,7 +13286,7 @@ export class BotManager {
   /**
    * Synchronizes work record cleanup after a finished work session is deleted directly (e.g. from
    * Settings > Archived sessions), removing linked ended `BotRequest` entries so no orphan dead
-   * links remain.
+   * links remain. A failure the user has not seen stays, without its session.
    */
   async removeEndedRequestsForSession(
     hostId: string | null,
@@ -13276,12 +13304,22 @@ export class BotManager {
     if (this.disposed) return []
 
     const toDelete = new Map<string, BotRequest>()
+    const unseen: BotRequest[] = []
     for (const req of this.requests.values()) {
       if (excludeIds?.has(req.id)) continue
       if (req.targetHostId !== hostId || req.sessionId !== sessionId) continue
+      if (isUnseenFailure(req)) {
+        unseen.push(req)
+        continue
+      }
       if (canDeleteBotRequest(req) || Boolean(req.supersededBy)) {
         toDelete.set(req.id, req)
       }
+    }
+    if (unseen.length > 0) {
+      for (const req of unseen) req.sessionId = null
+      await this.persistRequests()
+      for (const req of unseen) this.emitRequest(req)
     }
     if (toDelete.size === 0) return []
 
@@ -15022,6 +15060,7 @@ export class BotManager {
       } else {
         await this.applySessionState(request, event)
       }
+      if (event.seen) await this.failures.sessionSeen(event.hostId, event.sessionId)
     }
   }
 

@@ -178,6 +178,22 @@ export default defineConfig([
     rules: { 'kettu/no-replacement-text': 'error' },
   },
   {
+    // The host's and the daemon's requests take the proxy from one place each. The files left out
+    // are that place and what it is made of: the proxy's own check, and the transports that are
+    // handed the way out.
+    files: ['src/agent-host/**/*.ts', 'src/daemon/**/*.ts'],
+    ignores: [
+      '**/*.test.ts',
+      'src/agent-host/testing/**',
+      'src/agent-host/network.ts',
+      'src/agent-host/proxy-{fetch,resolve,health}.ts',
+      'src/agent-host/plugin-runtime/{http-open,ws}.ts',
+      'src/daemon/proxy.ts',
+    ],
+    plugins: { kettu },
+    rules: { 'kettu/one-way-out': 'error' },
+  },
+  {
     // Where the shared parts themselves are drawn, and affectUI's own. A sheet's charts are the file's.
     files: ['src/renderer/src/**/*.tsx'],
     ignores: [

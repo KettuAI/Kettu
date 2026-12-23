@@ -115,6 +115,12 @@
       "input": "Input",
       "output": "Output",
       "reasoning": "Reasoning"
+    },
+    "costBefore": {
+      "unpriced": "The previous period's cost can't be estimated",
+      "unpricedShort": "Earlier cost unknown",
+      "partly": "Part of the previous period's cost can't be estimated",
+      "partlyShort": "Earlier cost partial"
     }
   },
   "cache": {
@@ -438,7 +444,8 @@
     "drillClear": "Clear",
     "filtered": "Filtered",
     "drillAction": "Filter usage by {{name}}",
-    "drillClearAction": "Remove {{name}} filter"
+    "drillClearAction": "Remove {{name}} filter",
+    "sharedTurns": "A turn can use several models, so their turns add up to more than the total."
   },
   "drill": {
     "label": "Active filters",
@@ -663,5 +670,10 @@
     "logs": "{{agents}} from their own logs",
     "kettu": "{{agents}} from Kettu’s record",
     "zone": "Times in {{zone}}"
+  },
+  "missing": {
+    "text": "{{names}} did not answer, so these figures are not complete.",
+    "unknown": "Usage unknown",
+    "why": "This account's usage is on {{names}}, which did not answer."
   }
 }

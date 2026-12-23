@@ -9,6 +9,8 @@ import {
   DEFAULT_BROWSER_PROXY,
   type CustomProxyUrlIssue,
 } from '@shared/settings'
+import { wrongBypassRanges } from '@shared/proxy-bypass'
+import { BypassNote } from './bypass-note'
 import { ProxyTestRow } from './proxy-test-row'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -58,6 +60,7 @@ export function Proxy({ label }: { label: ReactNode }) {
   const inUse = proxy.mode === 'custom'
   const urlInput = useRef<HTMLInputElement>(null)
   const noteId = useId()
+  const bypassNoteId = useId()
 
   const save = (nextApplyToBrowser = applyToBrowser): boolean => {
     const trimmed = url.trim()
@@ -165,6 +168,8 @@ export function Proxy({ label }: { label: ReactNode }) {
             </span>
             <SetInput
               value={noProxy}
+              aria-invalid={wrongBypassRanges(noProxy).length > 0 || undefined}
+              aria-describedby={bypassNoteId}
               placeholder="localhost, 127.0.0.1, .internal"
               spellCheck={false}
               onChange={(e) => setNoProxy(e.target.value)}
@@ -173,6 +178,7 @@ export function Proxy({ label }: { label: ReactNode }) {
               className="k-input--wide"
             />
           </label>
+          <BypassNote id={bypassNoteId} list={noProxy} />
           {showBrowserToggle && (
             <div className="k-subrow">
               <span className="ui-sg-label">
