@@ -1,6 +1,7 @@
 // Which turns of a Routine's session are the user's own: started by a message the user wrote there,
 // with nobody else's message in them. Only those get the tools that hand work to another Bot.
 
+import type { ToolSession } from '../session-tools/types'
 import { turnOriginOf, type TurnPrompt } from '../turn-origin'
 import type { Live } from './live'
 
@@ -28,6 +29,18 @@ export class RoutineOwnerTurns {
     if (owns) this.told.add(live)
     else this.told.delete(live)
     this.toolsChanged(live.id)
+  }
+
+  /** What the session tools are told of a Routine's session; nothing for any other. */
+  toolFields(
+    record: Live['record'],
+    live: OwnedLive | undefined,
+  ): Pick<ToolSession, 'routineAllowSubsessions' | 'routineOwnerTurn'> {
+    if (record.origin !== 'routine') return {}
+    return {
+      routineAllowSubsessions: record.routineAllowSubsessions === true,
+      routineOwnerTurn: this.owns(live),
+    }
   }
 
   /** Whether the session is a Routine's and its running turn is the user's own. */
