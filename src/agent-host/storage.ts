@@ -734,6 +734,8 @@ export interface SessionRecord {
   effort?: string
   /** 本会话显式选用的第三方模型服务商；缺省表示不注入服务商覆盖。 */
   provider?: SessionProviderView
+  /** Options picked while the agent was not open, which it has not taken yet. */
+  keptChoices?: string[]
   /** 仅当用户显式从第三方服务商切回官方订阅时置为 true，此时允许隔离终端第三方配置。 */
   explicitOfficial?: true
   /**
@@ -2188,6 +2190,9 @@ export function parseSessionsFile(
       ...cacheOf(item.cache),
       ...(isString(item.model) ? { model: item.model } : {}),
       ...sessionProviderOf(item.provider),
+      ...(Array.isArray(item.keptChoices)
+        ? { keptChoices: item.keptChoices.filter(isString) }
+        : {}),
       ...(item.explicitOfficial === true ? { explicitOfficial: true as const } : {}),
       ...(isString(item.codexStuckCompactionModel) && item.codexStuckCompactionModel.trim() !== ''
         ? { codexStuckCompactionModel: item.codexStuckCompactionModel.trim() }

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   parseCodebuddyBillingTime,
@@ -16,6 +17,7 @@ import {
   readCursorUsage,
   type CursorPlace,
 } from './cursor'
+import { parseKiroUsage, readKiroUsage } from './kiro'
 import { storedSignInReader } from './readers'
 import { askVendor, readerOpen, UsageReadError, type SignInPlace } from './stored-sign-in'
 
@@ -1097,5 +1099,137 @@ describe('Codebuddy Code stored sign-in usage reader (#7735)', () => {
 
     // 7. parseCodebuddyPackageExpiries rejects non-zero envelope codes cleanly.
     expect(parseCodebuddyPackageExpiries([{ code: 1, msg: 'err' }], NOW)).toBeNull()
+  })
+})
+
+describe('Kiro CLI credits', () => {
+  const NOW = Date.UTC(2026, 11, 20)
+  const RESET = Date.UTC(2027, 0, 1)
+  const ENDS = Date.UTC(2027, 1, 1)
+  const dirs: string[] = []
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  const answer = (credits: Record<string, unknown> = {}, root: Record<string, unknown> = {}) => ({
+    nextDateReset: RESET / 1000,
+    subscriptionInfo: { subscriptionTitle: 'KIRO PRO' },
+    usageBreakdownList: [
+      {
+        resourceType: 'CREDIT',
+        currentUsage: 12,
+        currentUsageWithPrecision: 12.5,
+        usageLimit: 1000,
+        usageLimitWithPrecision: 1000,
+        ...credits,
+      },
+    ],
+    ...root,
+  })
+  const bonus = {
+    displayName: 'Welcome bonus',
+    status: 'ACTIVE',
+    currentUsage: 100,
+    usageLimit: 500,
+    expiresAt: ENDS / 1000,
+  }
+
+  it('reads the plan, the credits and each bonus with its end', () => {
+    expect(parseKiroUsage(answer({ bonuses: [bonus] }), NOW)).toMatchObject({
+      tier: 'KIRO PRO',
+      limits: [{ amount: { used: 12.5, total: 1000, unit: 'credits' }, resetsAt: RESET }],
+      balances: [
+        { label: 'Balance', amount: 987.5, currency: 'credits' },
+        { label: 'Welcome bonus', amount: 400, currency: 'credits', expiresAt: ENDS },
+      ],
+    })
+  })
+
+  it('reads a reply without bonuses, and tells when paid overage is on', () => {
+    expect(parseKiroUsage(answer(), NOW)?.balances).toEqual([
+      { label: 'Balance', amount: 987.5, currency: 'credits' },
+    ])
+    const paid = parseKiroUsage(
+      answer(
+        { currentUsageWithPrecision: 1010, overageCharges: 0.4, currency: 'USD' },
+        { overageConfiguration: { overageStatus: 'ENABLED' } },
+      ),
+      NOW,
+    )
+    expect(paid?.limits).toMatchObject([{ state: 'reached', extraUsage: true }])
+    expect(paid?.balances).toEqual([
+      { label: 'Balance', amount: 0, currency: 'credits' },
+      { label: 'Paid overage on', amount: 0.4, currency: 'USD' },
+    ])
+  })
+
+  it('leaves out what it does not know', () => {
+    const plain = parseKiroUsage(answer({ bonuses: [bonus] }), NOW)
+    const more = answer({ bonuses: [{ ...bonus, tint: { a: 1 } }], tint: [1] }, { tint: 'x' })
+    more.usageBreakdownList.unshift({ resourceType: 'TINT', currentUsage: 3 } as never)
+    expect(parseKiroUsage(more, NOW)).toEqual(plain)
+    expect(parseKiroUsage({ tint: 1 }, NOW)).toBeNull()
+  })
+
+  /** A CLI database of the test's own with this social sign-in; none without one. */
+  async function kiroPlace(
+    token: Record<string, unknown> | null,
+    fetch: typeof globalThis.fetch,
+  ): Promise<SignInPlace> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-kiro-usage-'))
+    dirs.push(dir)
+    const file = path.join(dir, 'data.sqlite3')
+    const db = new DatabaseSync(file)
+    db.exec('CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)')
+    if (token) {
+      db.prepare('INSERT INTO auth_kv VALUES (?, ?)').run(
+        'kirocli:social:token',
+        JSON.stringify(token),
+      )
+    }
+    db.close()
+    return { env: { KIRO_TEST_DB_PATH: file }, home: dir, platform: 'linux', now: NOW, fetch }
+  }
+  const signIn = {
+    access_token: SECRET,
+    refresh_token: 'never-sent',
+    expires_at: '2026-12-21T00:00:00Z',
+    region: 'us-east-1',
+  }
+
+  it("sends the token only to AWS in the sign-in's region", async () => {
+    const profile_arn = 'arn:aws:codewhisperer:eu-central-1:123456789012:profile/ABC'
+    for (const [token, host] of [
+      [signIn, 'q.us-east-1.amazonaws.com'],
+      [{ ...signIn, profile_arn }, 'q.eu-central-1.amazonaws.com'],
+    ] as const) {
+      const fetch = reply(JSON.stringify(answer()))
+      const usage = await readKiroUsage(await kiroPlace(token, fetch))
+      expect(usage.tier).toBe('KIRO PRO')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const [url, init] = vi.mocked(fetch).mock.calls[0]!
+      expect(url).toBe(`https://${host}/`)
+      expect(init?.redirect).toBe('error')
+      expect(JSON.stringify(init)).not.toContain('never-sent')
+    }
+    const fetch = reply('{}')
+    const elsewhere = { ...signIn, region: 'evil.example/#' }
+    await expect(readKiroUsage(await kiroPlace(elsewhere, fetch))).rejects.toThrow(UsageReadError)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('asks for Kiro CLI to be run when the sign-in is missing, expired or refused', async () => {
+    const unsent = reply('{}')
+    for (const token of [null, { ...signIn, expires_at: '2026-12-19T00:00:00Z' }]) {
+      await expect(readKiroUsage(await kiroPlace(token, unsent))).rejects.toThrow(
+        /Run Kiro CLI once/,
+      )
+    }
+    expect(unsent).not.toHaveBeenCalled()
+    const refused = reply(`{"message":"${SECRET}"}`, 403)
+    const error = await readKiroUsage(await kiroPlace(signIn, refused)).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(UsageReadError)
+    expect((error as Error).message).toMatch(/Run Kiro CLI once/)
+    expect((error as Error).message).not.toContain(SECRET)
   })
 })

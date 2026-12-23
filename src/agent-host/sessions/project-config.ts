@@ -29,6 +29,7 @@ export function buildProjectConfigSkipped(
     settings,
     mcpCount,
     ...(skippedSettings?.instructionsOnly && !claudeHooksSkipped ? { instructions: true } : {}),
+    ...(skippedSettings?.folderTrust ? { folderTrust: true } : {}),
     ...(files.length > 0 ? { files } : {}),
   }
 }

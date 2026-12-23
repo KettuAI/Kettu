@@ -41,8 +41,9 @@ import {
   type DiffView,
 } from '@renderer/stores/files'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
+import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import type { DocTab } from '@renderer/stores/view'
-import { EncodingSubmenu } from './encoding-menu'
+import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
 import { Lines, Notice } from './file-preview'
@@ -103,6 +104,7 @@ export function DiffPreview({
       ) : (
         <>
           <Bar projectPath={projectPath} diff={tab} encoding={encoding} />
+          <PassedOver projectPath={projectPath} diff={tab} encoding={encoding} />
           <div className="kp-doc__body">
             <Body
               view={fallbackView}
@@ -186,6 +188,12 @@ function Bar({
   )
 }
 
+const encodingTargetOf = (projectPath: string, diff: DiffTarget): EncodingTarget => ({
+  projectPath: diff.repoPath ?? projectPath,
+  path: diff.path,
+  repository: true,
+})
+
 /** The diff's own menu, which has the encoding its text is shown in. */
 function More({
   projectPath,
@@ -219,16 +227,31 @@ function More({
       </Tooltip>
       <DropdownMenuContent align="end" className="w-56">
         <EncodingSubmenu
-          target={{
-            projectPath: diff.repoPath ?? projectPath,
-            path: diff.path,
-            repository: true,
-          }}
+          target={encodingTargetOf(projectPath, diff)}
           shown={encoding}
           onChosen={() => showOpenDiff(projectPath, diff)}
         />
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+function PassedOver({
+  projectPath,
+  diff,
+  encoding,
+}: {
+  projectPath: string
+  diff: DiffTarget
+  encoding?: ShownDiffEncoding
+}) {
+  if (!encoding?.passedOver) return null
+  return (
+    <EncodingPassedOver
+      target={encodingTargetOf(projectPath, diff)}
+      encoding={encoding.passedOver}
+      onChosen={() => showOpenDiff(projectPath, diff)}
+    />
   )
 }
 
@@ -484,6 +507,7 @@ function Changes({
           />
         }
       />
+      <PassedOver projectPath={projectPath} diff={diff} encoding={encoding} />
       <div
         ref={bodyRef}
         className="kp-doc__body flex flex-col"
