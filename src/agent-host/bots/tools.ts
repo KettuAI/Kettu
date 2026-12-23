@@ -2963,7 +2963,8 @@ export class BotTools {
     }
     const job = {
       botId: target.id,
-      sessionId: caller.sessionId,
+      sessionId:
+        caller.external?.transport === 'plugin' ? caller.external.starterId : caller.sessionId,
       text: o.text.trim(),
       contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
@@ -2974,10 +2975,10 @@ export class BotTools {
     const open = this.targetJobs.get(caller.sessionId)
     if (open?.key === key && !open.ended) return this.followTargetJob(caller.sessionId, open)
     const ask = (await this.deps.handoffAsk?.(job)) ?? null
-    if (!ask) return this.startHandoff(target, job)
+    if (!ask) return this.startHandoff(caller, target, job)
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
     return this.runTargetAccessCard(caller, key, ask, waitMs, {
-      onApproved: () => this.startHandoff(target, { ...job, allowedByOwner: true }),
+      onApproved: () => this.startHandoff(caller, target, { ...job, allowedByOwner: true }),
       onRejected: (decision) =>
         errResult(
           decision === 'decline'
@@ -2989,6 +2990,7 @@ export class BotTools {
   }
 
   private async startHandoff(
+    caller: Caller,
     target: Pick<BotView, 'name' | 'handle'>,
     job: Parameters<BotToolsDeps['handoff']>[0],
   ): Promise<CallToolResult> {
@@ -2996,10 +2998,12 @@ export class BotTools {
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`
       : 'The job waits in its queue and starts in a session of its own.'
+    const answer = caller.external
+      ? `Read its answer with ${READ_BOT_WORK}.`
+      : 'Its answer comes back here as a report that wakes this session. Send follow-ups for ' +
+        'this job with send_message to that session while it works; a new job is a new hand-off.'
     return okResult(
-      `Handed off to Bot "${target.name}" (@${target.handle}). ${where} Its answer comes back ` +
-        'here as a report that wakes this session. Send follow-ups for this job with ' +
-        'send_message to that session while it works; a new job is a new hand-off.',
+      `Handed off to Bot "${target.name}" (@${target.handle}). ${where} ${answer}`,
       res,
     )
   }

@@ -977,6 +977,11 @@
       "description": "A plan limit at 90%, used up, or reset after it was used up.",
       "keywords": "limit quota plan usage"
     },
+    "plugins": {
+      "name": "Plugins",
+      "description": "What your plugins have to say. Each shows under the plugin’s name.",
+      "keywords": "plugin extension notice alert"
+    },
     "sound": {
       "name": "Play a sound",
       "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",
@@ -2630,7 +2635,11 @@
         "description": "Add custom or relay model IDs that do not appear in the built-in list.",
         "addButton": "Add model ID…"
       }
-    }
+    },
+    "fromPlugin": "From {{plugin}}",
+    "plugin": "Plugin",
+    "pluginNote": "It added this agent, which leaves with it.",
+    "openPlugin": "Open plugin"
   },
   "about": {
     "version": {
@@ -4956,6 +4965,8 @@
   },
   "memory": {
     "keywords": "memory remember forget notes facts preferences global project",
+    "forgotten_one": "{{plugin}} removed a memory",
+    "forgotten_other": "{{plugin}} removed {{count}} memories",
     "switch": {
       "name": "Use memory",
       "on": "Every agent is handed memory when its session starts and can add to it. In Kettu’s sessions, each harness’s own memory is turned off.",
@@ -5051,6 +5062,8 @@
       "all": "All projects",
       "addTarget": "Add to project",
       "filterBy": "Show only {{project}}",
+      "failed_one": "Couldn’t read the latest memory of {{count}} project",
+      "failed_other": "Couldn’t read the latest memory of {{count}} projects",
       "count_one": "{{count}} entry",
       "count_other": "{{count}} entries"
     },
@@ -5070,6 +5083,7 @@
     },
     "loading": "Loading memory",
     "loadFailed": "Memory could not be read: {{error}}",
+    "refreshFailed": "Couldn’t refresh, so this list may be out of date: {{error}}",
     "retry": "Try again",
     "import": {
       "agents_one": "{{count}} agent",
@@ -5588,7 +5602,7 @@
       "modelCount_one": "{{count}} model",
       "modelCount_other": "{{count}} models",
       "usedBy": "Used by {{agents}}",
-      "notConnected": "Not assigned to an agent",
+      "notConnected": "No agent uses it yet",
       "localStopped": "Not running",
       "noBalance": "—",
       "turnedOn_one": "No agent used {{names}} before. It is in the model menu now.",
@@ -5836,7 +5850,8 @@
         "confirmAction": "Remove"
       },
       "offEverywhere": "Off, in no menu",
-      "rename": "Rename"
+      "rename": "Rename",
+      "pluginNote": "Its key and address are set in the plugin. An agent uses it once you turn it on for that agent."
     },
     "add": {
       "title": "Add provider",

@@ -14,6 +14,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
+import { pluginNameOf } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { isSurfaceKind } from '@renderer/stores/surface-tabs'
 import { showPanelSidePane, useViewStore } from '@renderer/stores/view'
@@ -76,7 +77,7 @@ function refusal(error: unknown): string {
       ? summary.title?.trim() || i18n.t('devices:row.holderUntitled')
       : isExternalStarter(holderId)
         ? i18n.t('devices:row.holderExternal')
-        : i18n.t('devices:row.holderUnknown')
+        : (pluginNameOf(holderId, null) ?? i18n.t('devices:row.holderUnknown'))
     return i18n.t('devices:row.holderBusy', {
       title,
       status: i18n.t(`devices:row.holderStatus.${statusKey}`),

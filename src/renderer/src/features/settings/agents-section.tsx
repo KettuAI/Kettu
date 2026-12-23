@@ -28,6 +28,7 @@ import {
   usesModelProviders,
   type AgentReadiness,
 } from '@renderer/features/agents/readiness'
+import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
 import { exhaustedSecondaryText } from '@renderer/lib/format'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
@@ -134,6 +135,7 @@ export function AgentListItem({
   const sources = useAgentProviderConfig(hostId, status.id)
   const { providers: hostProviders, config: providerConfig } = sources
   const dot = useScopedDot(status)
+  const pluginName = usePluginName(status.plugin?.id ?? '', status.plugin?.name ?? '')
   const hasOthers = useHasOtherAgents(status)
   const now = useNow()
   const ready = readiness(status)
@@ -166,7 +168,9 @@ export function AgentListItem({
             names: formatNameList(usableProviders.map((u) => u.provider.name)),
           })
         : t(sourcesLine(sources))
-      : [identity?.text, plan].filter(Boolean).join(' · ')
+      : [status.plugin && t('agents.fromPlugin', { plugin: pluginName }), identity?.text, plan]
+          .filter(Boolean)
+          .join(' · ')
   const secondaryNote =
     !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)

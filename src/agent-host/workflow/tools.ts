@@ -37,6 +37,7 @@ import {
 } from '@shared/workflow'
 import { kettuId, listingIdOf } from '@shared/market-community'
 import type { Platform } from '@shared/platform'
+import { pluginOfCaller } from '@shared/plugin-caller'
 import type { AgentId, ApprovedWorkflowNotice } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
@@ -1686,8 +1687,10 @@ export class WorkflowTools {
         if (saved && 'problems' in saved) return refused(saved.problems)
         if (saved) {
           return result(
-            `Saved "${saved.name}" to the user's library and approved it, as this session's mode ` +
-              'lets it. The thread shows it with Undo.',
+            `Saved "${saved.name}" to the user's library and approved it` +
+              (pluginOfCaller(sessionId) === null
+                ? ", as this session's mode lets it. The thread shows it with Undo."
+                : '.'),
             { saved: true, workflow_id: saved.id, name: saved.name },
           )
         }

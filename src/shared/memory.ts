@@ -32,7 +32,7 @@ export type MemoryLayer = 'global' | 'project' | 'bot'
 export type MemoryScope =
   { layer: 'global' } | { layer: 'project'; project: string } | { layer: 'bot'; botId: string }
 
-/** Who last wrote an entry: an agent in a session, or the user when both are null. */
+/** Who last wrote an entry: an agent in a session, a plugin (`plugin:<id>`), or the user when both are null. */
 export interface MemorySource {
   agentId: AgentId | null
   sessionId: string | null
@@ -86,7 +86,10 @@ export interface MemoryProject {
   path: string
   name: string
   count: number
-  /** True when the project layer is routed to an external backend whose count is not eagerly fetched. */
+  /**
+   * True when the count is not known: an external backend's is not eagerly fetched, and a built-in
+   * layer's folder could not be read.
+   */
   countUnknown?: boolean
 }
 

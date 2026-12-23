@@ -45,6 +45,7 @@ import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { PANEL } from './helpers'
+import { FromPluginCard } from './plugin-marks'
 import { openSessionReport, sessionReportDisplay, useSender } from './session-report'
 import { TurnEndTag } from './turn-end-tag'
 import './bot-cards.css'
@@ -71,6 +72,13 @@ export function FromSessionCard({
       <FromBotCard from={from} bot={from.bot} sessionId={sessionId}>
         {children}
       </FromBotCard>
+    )
+  }
+  if (from.plugin !== undefined && sessionId !== undefined) {
+    return (
+      <FromPluginCard pluginId={from.plugin} title={from.title} sessionId={sessionId}>
+        {children}
+      </FromPluginCard>
     )
   }
   const title = sender?.title ?? from.title

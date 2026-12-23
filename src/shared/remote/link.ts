@@ -48,6 +48,7 @@ import { bytesOf, isBinary } from './places'
 import {
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
+  PLUGIN_AGENTS_FEATURE,
   PLUGIN_FRAMES_FEATURE,
   PLUGIN_PAGES_FEATURE,
   MIN_PROTOCOL_VERSION,
@@ -321,8 +322,9 @@ export function hello(
     ...(device ? { device } : {}),
     // The web client loads stored images by hash, expands digested tool calls on demand,
     // applies incremental tool outputs, renders structured diff hunks natively, watches the
-    // device list only while a device list view is visible, and draws the pages of plugins. A
-    // plugin's own HTML needs a browser that can keep frames out of its frame (trusted types).
+    // device list only while a device list view is visible, draws the pages of plugins and takes
+    // the agents they add. A plugin's own HTML needs a browser that can keep frames out of its
+    // frame (trusted types).
     features: [
       IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
@@ -330,6 +332,7 @@ export function hello(
       STRUCTURED_DIFF_FEATURE,
       DEVICE_LIST_WATCH_FEATURE,
       PLUGIN_PAGES_FEATURE,
+      PLUGIN_AGENTS_FEATURE,
       ...('trustedTypes' in globalThis ? [PLUGIN_FRAMES_FEATURE] : []),
     ],
     ...(account ? { account } : {}),

@@ -32,7 +32,8 @@ import {
   TEXT_SIZE_PRESETS,
   TOKEN_UNITS,
 } from '@shared/settings'
-import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
+import { lockedNow } from '@shared/proxy-text'
+import { asksAlways, CATALOG, coerce, mergePatches } from '@shared/settings-catalog'
 import { readThemeMix } from '@shared/theme-mix'
 import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'

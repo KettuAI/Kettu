@@ -904,6 +904,11 @@
     "commandFromYours": "From Yours",
     "showSent": "Show what was sent",
     "hideSent": "Hide what was sent",
+    "changed": "Changed by {{plugins}}",
+    "showChanges": "Show what changed",
+    "hideChanges": "Hide what changed",
+    "changesLabel": "What you wrote, with what was taken out and added",
+    "sendOriginal": "Send as I wrote it",
     "attached": "Added by {{plugin}}",
     "attachedItems": "Added by {{plugin}}: {{items}}",
     "showAttached": "Show what was added",
@@ -919,6 +924,9 @@
       "invalid": "the plugin sent something Kettu can’t use",
       "too_large": "the message already holds as much as plugins may add"
     }
+  },
+  "pluginApproval": {
+    "text": "<plugin>{{plugin}}</plugin> approved <b>{{request}}</b> by its rules"
   },
   "pluginDenial": {
     "text": "<b>{{plugin}}</b> denied <b>{{request}}</b>: {{reason}}"

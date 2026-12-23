@@ -4117,7 +4117,8 @@
   background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
   color: var(--attention-dot);
 }
-.mx-row__text b .mx-tag {
+.mx-row__text b .mx-tag,
+.mk5-row__id b .mx-tag {
   margin-left: 6px;
   vertical-align: middle;
 }

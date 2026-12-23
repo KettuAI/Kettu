@@ -37,6 +37,7 @@ import { AddProviderDialog, type AddProviderStart } from './add-provider-dialog'
 import { enabledModelsCount, hostOfEndpoints, openExternalUrl } from './helpers'
 import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
+import { openProviderPlugin } from './provider-owner'
 import {
   DiscoveredStrip,
   EmptyProvidersCatalog,
@@ -216,6 +217,7 @@ export function useProvidersSection(): SectionDef {
 
   const openChangeKey = (provider: ModelProvider) => {
     if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+    if (openProviderPlugin(provider.id, hostId)) return
     setSectionState((prev) => setKeyDialogTarget(prev, currentTarget, provider))
   }
 
