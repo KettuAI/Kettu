@@ -3,6 +3,7 @@
 // account say it once, and every host words the key alike, so main can drop another host's copy.
 
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import { sharesEmailAcrossWorkspaces } from '@shared/plan-accounts'
 import {
   isLimitExhausted,
   limitLevel,
@@ -41,18 +42,20 @@ function levelOf(limit: PlanLimit, now: number): Level {
 }
 
 /**
- * The account the agent is signed in to, the same text on every host when email is known.
- * Agents without a confirmed email stay keyed by their own agent id so distinct unidentified
- * agents never collide or suppress each other's plan-limit notices.
+ * The account the agent is signed in to, the same text on every host when the vendor's id for it
+ * or its email is known. Agents without either stay keyed by their own agent id so distinct
+ * unidentified agents never collide or suppress each other's plan-limit notices.
  */
 function accountKey(status: AgentStatus): string {
-  const account = status.account
-  const email = account?.kind === 'account' ? account.email?.trim().toLowerCase() : null
-  return `${harnessOf(status.id)}:${email || status.id}`
+  const account = status.account?.kind === 'account' ? status.account : null
+  const email = account?.email?.trim().toLowerCase()
+  return `${harnessOf(status.id)}:${account?.id || email || status.id}`
 }
 
 export class LimitNotices {
   private readonly seen = new Map<string, Seen>()
+  /** Each agent's last status, to tell when one email has several workspaces. */
+  private readonly agents = new Map<AgentId, AgentStatus>()
 
   /**
    * What changed in an agent's windows since its last status. A window seen for the first time
@@ -61,7 +64,13 @@ export class LimitNotices {
   observe(status: AgentStatus, now: number): LimitNotice[] {
     if (status.officialDisabled === true) return []
     const notices: LimitNotice[] = []
-    const account = status.account?.label || status.name
+    this.agents.set(status.id, status)
+    const label = status.account?.label || status.name
+    const account = [...this.agents.values()].some((other) =>
+      sharesEmailAcrossWorkspaces(status, other),
+    )
+      ? `${label} · ${status.name}`
+      : label
     for (const limit of status.limits) {
       const key = `${accountKey(status)}:${limit.window}`
       if (limit.extraUsage) {

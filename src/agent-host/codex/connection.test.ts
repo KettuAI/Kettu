@@ -9832,3 +9832,54 @@ describe('Follow Codex local config inheritance and permission enforcement (#737
     await approvalPromise
   })
 })
+
+describe('the workspace of a ChatGPT sign-in', () => {
+  it('tells two workspaces of one email apart and one workspace on two computers alike', async () => {
+    const folder = async (accountId: string | null, tokenEmail = 'me@example.com') => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-workspace-'))
+      const claims = Buffer.from(JSON.stringify({ email: tokenEmail })).toString('base64url')
+      if (accountId) {
+        await writeFile(
+          path.join(dir, 'auth.json'),
+          JSON.stringify({ tokens: { id_token: `h.${claims}.s`, account_id: accountId } }),
+        )
+      }
+      return dir
+    }
+    const read = async (dir: string, email = 'me@example.com') => {
+      try {
+        const server = new FakeAppServer()
+        server.on('initialize', () => ({ userAgent: 'kettu/0.180.0', codexHome: dir }))
+        server.on('account/read', () => ({
+          account: { type: 'chatgpt', email, planType: 'team' },
+          requiresOpenaiAuth: true,
+        }))
+        const h = hooks()
+        const connection = new CodexConnection(server.transport, h.value, {
+          spec: SPEC,
+          env: { HOME: '/home' },
+          platform: 'darwin',
+        })
+        await connection.initialize('1.2.3')
+        await until(() => h.accounts.length > 0)
+        return h.accounts[0]!
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    }
+    const first = await read(await folder('workspace-one'))
+    const again = await read(await folder('workspace-one'), 'Me@Example.com')
+    const second = await read(await folder('workspace-two'))
+    const colleague = await read(
+      await folder('workspace-one', 'you@example.com'),
+      'you@example.com',
+    )
+    expect(first.id).toMatch(/^[0-9a-f]{64}$/)
+    expect(again.id).toBe(first.id)
+    expect(new Set([first.id, second.id, colleague.id]).size).toBe(3)
+
+    // Without a sign-in file, or with one of another account, only the email tells the account.
+    expect((await read(await folder(null))).id).toBeUndefined()
+    expect((await read(await folder('workspace-one', 'old@example.com'))).id).toBeUndefined()
+  })
+})
