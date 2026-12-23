@@ -34,6 +34,7 @@ import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { highestGrantLevel } from '@shared/bot-grants'
+import { orderBotChats } from '@shared/bot-chat-order'
 import { botChatCount, botHasMoreChats } from '@shared/bot-paging'
 import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
@@ -160,6 +161,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { useBotChatListStore } from '@renderer/stores/bot-chat-list'
 import { loadBotCommands, useBotCommands } from '@renderer/stores/bot-commands'
 import { loadKettuCommands, useKettuCommands } from '@renderer/stores/kettu-commands'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
@@ -1643,15 +1645,17 @@ function ChatStripRow({
       })),
     [chats, states, defaultChatId, untitled],
   )
+  const chatOrder = useBotChatListStore((s) => s.order[bot.id])
   const stripPlan = useMemo(
     () =>
       planBotChatStrip({
         chats: stripItems,
         defaultChatId,
         shownChatId: shown.id,
+        order: chatOrder,
         containerWidth: stripWidth,
       }),
-    [stripItems, defaultChatId, shown.id, stripWidth],
+    [stripItems, defaultChatId, shown.id, chatOrder, stripWidth],
   )
 
   return (
@@ -1952,11 +1956,8 @@ function AllChatsMenu({
   const openCount = botChatCount(bot, 'open')
   const now = useNow()
   const lead = chats.find((chat) => chat.id === defaultChatId) ?? chats[0]!
-  const others = chats.filter((chat) => chat.id !== lead.id)
-  const ordered = [
-    lead,
-    ...[...others].sort((a, b) => (states[b.id]?.at ?? 0) - (states[a.id]?.at ?? 0)),
-  ]
+  const chatOrder = useBotChatListStore((s) => s.order[bot.id])
+  const ordered = orderBotChats(chats, lead.id, chatOrder, (chat) => states[chat.id]?.at ?? 0)
   const fail = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
   const describe = (chat: BotChat): string => {
     const state = states[chat.id]
