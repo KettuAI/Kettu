@@ -1254,6 +1254,7 @@ export class AgentHost {
   private readonly pluginTools = new PluginTools({
     installed: () => this.plugins.tools(),
     agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
+    holdOf: (sessionId) => this.sessions.routineHold(sessionId),
     client: this.readyPluginHost,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
@@ -1926,7 +1927,7 @@ export class AgentHost {
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
       canCreateBot: (sessionId) =>
-        pluginOfCaller(sessionId) !== null ||
+        (pluginOfCaller(sessionId) !== null && this.sessions.turnOrigin(sessionId) !== 'outside') ||
         (this.sessions.isUserMessageTurn(sessionId) && !this.bots.isHandoffMainTurn(sessionId)),
       mustConfirmCreateBot: (sessionId) => this.sessions.isSubOrDerivedSession(sessionId),
       canOpenBotChat: (sessionId) =>
@@ -4335,6 +4336,7 @@ export class AgentHost {
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         chatTurn: (sessionId) => this.sessions.chatTurn(sessionId),
         turnLevel: (sessionId) => this.sessions.turnLevel(sessionId),
+        turnOrigin: (sessionId) => this.sessions.turnOrigin(sessionId),
         turnRole: (sessionId) => this.sessions.turnRole(sessionId),
         addChannelReplyEntry: (sessionId, draft) =>
           this.sessions.addBotChannelReplyEntry(sessionId, draft),
