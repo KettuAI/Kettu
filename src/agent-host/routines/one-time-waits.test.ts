@@ -85,10 +85,15 @@ class Computer {
   manager!: RoutinesManager
   private file!: JsonFile<RoutinesFile>
   private timer: (() => void) | null = null
+  /** The reads and writes of the file under way. */
+  private disk = 0
   private readonly live = new Map<string, string>()
 
   async boot(routines?: Routine[]): Promise<this> {
-    this.file = routinesFile(dir, () => {})
+    const file = routinesFile(dir, () => {})
+    const flush = file.flush.bind(file)
+    file.flush = () => this.onDisk(flush())
+    this.file = file
     if (routines) {
       this.file.save({ version: 1, routines })
       await this.file.flush()
@@ -118,7 +123,7 @@ class Computer {
       } as unknown as ThreadStore,
       sessions: {
         createRun: async ({ routine }) => {
-          const saved = JSON.parse(await readFile(this.file.file, 'utf8')) as RoutinesFile
+          const saved = JSON.parse(await this.onDisk(readFile(file.file, 'utf8'))) as RoutinesFile
           const owing = saved.routines.find((each) => each.id === routine.routineId)
           this.owedAtStart.push(owing?.waiting !== undefined)
           this.started.push(routine.routineId)
@@ -193,8 +198,20 @@ class Computer {
   }
 
   async settle(): Promise<void> {
-    // A run that starts writes and reads the file, which takes more than a turn of the loop.
-    for (let i = 0; i < 12; i++) await new Promise((done) => setTimeout(done, 2))
+    // A run that starts writes and reads the file, however long the disk takes for it.
+    for (let quiet = 0; quiet < 20; quiet++) {
+      await new Promise((done) => setImmediate(done))
+      if (this.disk > 0) quiet = 0
+    }
+  }
+
+  private async onDisk<T>(work: Promise<T>): Promise<T> {
+    this.disk++
+    try {
+      return await work
+    } finally {
+      this.disk--
+    }
   }
 
   private answer(name: RoutineCallName, params: unknown): unknown {
@@ -298,10 +315,11 @@ describe('a one-time routine that could not run at its time (#10187)', () => {
     const all = [1, 2, 3, 4].map((n) => ({ ...ONCE, id: `r-10187000000${n}`, createdAt: NOW + n }))
     const c = await held(all)
     await c.report([])
-    expect(c.started).toEqual([all[0]!.id, all[1]!.id])
+    // Two start side by side, in either order.
+    expect([...c.started].sort()).toEqual([all[0]!.id, all[1]!.id])
     // Two were queued behind them, and still owe their run after the restart.
     await c.restart()
-    expect(c.started).toEqual(all.map(({ id }) => id))
+    expect([...c.started].sort()).toEqual(all.map(({ id }) => id))
     for (const { id } of all.slice(2)) await c.end(id)
     await c.at(NOW + 40 * MINUTE)
     expect(c.started).toHaveLength(4)
@@ -343,7 +361,7 @@ describe('a one-time routine that could not run at its time (#10187)', () => {
     await c.report([])
     await c.manager.update(all[2]!.id, { enabled: false })
     await c.end(all[0]!.id)
-    expect(c.started).toEqual([all[0]!.id, all[1]!.id])
+    expect([...c.started].sort()).toEqual([all[0]!.id, all[1]!.id])
     expect(c.shown.get(all[2]!.id)?.lastRun?.status).toBe('cancelled')
   })
 
