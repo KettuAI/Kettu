@@ -341,6 +341,15 @@
       "description": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry.\n{{detail}}",
       "descriptionNoDetail": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry."
     },
+    "providerChanged": {
+      "provider": "Now runs on {{provider}}",
+      "own": "Now runs on {{agent}}’s own sign-in"
+    },
+    "choiceRefused": {
+      "title": "Could not switch {{option}} to {{value}}",
+      "description": "{{reason}} The session goes on with {{current}}.",
+      "notOffered": "The agent does not offer it."
+    },
     "pendingModelSwitchFailed": {
       "title": "Could not switch to the queued model",
       "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."

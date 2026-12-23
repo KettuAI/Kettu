@@ -15,7 +15,13 @@ import type { Platform } from '@shared/platform'
 import type { ShownDiffEncoding } from '@shared/text-encoding'
 import { LocalizedError } from '../localized-error'
 import { pathKey } from '../paths'
-import { decodePatch, decodeSides, NO_CHOICE, type EncodingChoice } from '../text-encoding/decode'
+import {
+  decodePatch,
+  decodeSides,
+  NO_CHOICE,
+  passedOverIn,
+  type EncodingChoice,
+} from '../text-encoding/decode'
 import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import {
   parseAuthoredLog,
@@ -459,6 +465,7 @@ export async function readFileDiff(
       before: before?.encoding ?? null,
       after: after?.encoding ?? null,
       chosen: before?.chosen ?? after?.chosen ?? (binary ? choice.file : null),
+      ...passedOverIn({ before, after }),
     },
   }
 }

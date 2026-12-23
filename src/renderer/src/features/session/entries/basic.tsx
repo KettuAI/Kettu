@@ -557,7 +557,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       />
     )
   }
-  if (entry.restarted) {
+  if (entry.restarted || entry.runsOn) {
     return (
       <Marker variant="separator" className={cn('text-xs', animation)}>
         <MarkerContent>

@@ -664,8 +664,13 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   gap: var(--space-1);
   padding-right: 8px;
 }
-.kettu-option > .kettu-option__icon {
+/* The options show as a menu each, or as one menu of them all where those do not fit
+   (features/session/composer/option-fold.ts). */
+.kettu-composer:not([data-options='folded']) .kettu-option--rest,
+.kettu-composer[data-options='folded'] .kettu-option:not(.kettu-option--rest) {
   display: none;
+}
+.kettu-option > .kettu-option__icon {
   flex: none;
   color: var(--ui-ccc-icon);
 }
@@ -678,9 +683,9 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   flex: none;
   color: var(--ui-ccc-faint);
 }
-/* Keep composer controls on a single clean row in narrow windows and split panes: yield on the
-   left first (option menus, then the permission button) while the model picker keeps a readable
-   floor (~118px) for glyph + ~6 characters of model name + effort label. */
+/* Keep composer controls on a single clean row in narrow windows and split panes: the
+   option menus yield first, into one, then the permission's name is cut, while the model picker
+   keeps a readable floor (~118px) for glyph + ~6 characters of model name + effort label. */
 .kettu-composer .ui-ccc__tools {
   min-width: 0;
 }
@@ -701,17 +706,12 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   overflow: hidden;
 }
 @container (max-width: 520px) {
-  .kettu-composer .kettu-option {
+  .kettu-composer .kettu-option--rest {
     flex: none;
-    width: auto;
-    max-width: none;
     gap: calc(2px * var(--spacing-scale));
     padding: 0 6px 0 8px;
   }
-  .kettu-composer .kettu-option > .kettu-option__icon {
-    display: block;
-  }
-  .kettu-composer .kettu-option > .ui-ccc__approval-text {
+  .kettu-composer .kettu-option--rest > .ui-ccc__approval-text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -719,9 +719,33 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
     clip-path: inset(50%);
   }
 }
-@container (max-width: 440px) {
+/* The permission's name shows down to a phone's narrowest split, over affectUI's own rule. */
+.kettu-composer .ui-ccc__approval:not(.kettu-option) {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: calc-size(max-content, min(size, 96px));
+  padding: 0 10px 0 8px;
+}
+.kettu-composer .ui-ccc__approval:not(.kettu-option) .ui-ccc__approval-face {
+  min-width: 0;
+}
+.kettu-composer .ui-ccc__approval:not(.kettu-option) .ui-ccc__approval-text {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: hidden;
+  clip-path: none;
+  text-overflow: ellipsis;
+}
+@container (max-width: 400px) {
+  .kettu-composer .kettu-option--rest > .kettu-option__chevron {
+    display: none;
+  }
+}
+@container (max-width: 330px) {
   .kettu-composer .ui-ccc__approval:not(.kettu-option) {
     width: 28px;
+    min-width: 28px;
     padding: 0;
     justify-content: center;
   }
@@ -729,16 +753,13 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
     position: absolute;
     width: 1px;
     height: 1px;
-    overflow: hidden;
     clip-path: inset(50%);
   }
 }
-@media (pointer: coarse) {
-  @container (max-width: 440px) {
-    .kettu-composer .ui-ccc__approval:not(.kettu-option) {
-      width: 34px;
-    }
-  }
+/* Last, over the rules above: every name whole, to see whether the row has room for them. */
+.kettu-composer[data-options='measure']
+  :is(.ui-ccc__group, .ui-ccc__swap, .ui-ccc__approval, .kettu-model-picker) {
+  flex: none;
 }
 /* Composer slot tokens bound onto ChatComposer so themes customize surface, border, radius and send. */
 .ui-ccc.ui-ccc {

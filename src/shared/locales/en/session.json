@@ -115,6 +115,9 @@
       "move": "Moved",
       "run": "Ran"
     },
+    "filesMore_one": "{{name}} and {{count}} more file",
+    "filesMore_other": "{{name}} and {{count}} more files",
+    "openFile": "Open {{path}}",
     "runInTerminal": "Run in terminal",
     "copyCommand": "Copy command",
     "showAll": "Show all",
@@ -1836,6 +1839,7 @@
     "credentialsClearedHint": "Cleared {{agent}}'s expired local credentials. Choose a sign-in method below to sign in again."
   },
   "takeover": {
+    "ownSignIn": "on its own sign-in",
     "title": "{{agent}} took over",
     "carried_one": "{{agent}} took over · with the earlier turn",
     "carried_other": "{{agent}} took over · with {{count}} earlier turns",
