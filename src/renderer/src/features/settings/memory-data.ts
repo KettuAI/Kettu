@@ -37,11 +37,12 @@ export interface MemoryRead<T> {
 
 /**
  * Reads from the Settings host again whenever its memory changes. `key` names what `read` reads,
- * null for nothing; a new key starts from nothing rather than show what the last one read.
+ * null for nothing; a new key starts from nothing rather than show what the last one read. `read`
+ * gets what the same key read before, null at first.
  */
 function useMemoryRead<T, TToken = undefined>(
   key: string | null,
-  read: (() => Promise<T>) | null,
+  read: ((previous: T | null) => Promise<T>) | null,
   options?: {
     extraDep?: number
     begin?: () => TToken
@@ -62,7 +63,7 @@ function useMemoryRead<T, TToken = undefined>(
     if (at === null || read === null) return
     let live = true
     const token = options?.begin?.() as TToken
-    read().then(
+    read(state.at === at ? state.value : null).then(
       (value) => {
         if (!live) return
         options?.onResolved?.(value, token)
@@ -153,7 +154,10 @@ export interface MemoryQueryRead {
   loading: boolean
   loadingMore: boolean
   error: string | null
+  /** The error is of the next page, the ones before it being up to date. */
+  moreFailed: boolean
   loadMore: () => void
+  /** Runs what failed again: the next page, else the query from its start. */
   retry: () => void
 }
 
@@ -165,6 +169,7 @@ interface QueryState {
   mode?: 'keyword' | 'semantic'
   loadingMore: boolean
   error: string | null
+  moreFailed: boolean
 }
 
 const EMPTY_QUERY_STATE: QueryState = {
@@ -173,6 +178,7 @@ const EMPTY_QUERY_STATE: QueryState = {
   hasMore: false,
   loadingMore: false,
   error: null,
+  moreFailed: false,
 }
 
 /**
@@ -239,6 +245,7 @@ export function useMemoryQuery(
           mode: page.mode,
           loadingMore: false,
           error: null,
+          moreFailed: false,
         })
       },
       (reason: unknown) => {
@@ -276,7 +283,9 @@ export function useMemoryQuery(
     }
     const seq = seqRef.current
     moreInFlightRef.current = true
-    setState((prev) => (prev.at === at ? { ...prev, loadingMore: true, error: null } : prev))
+    setState((prev) =>
+      prev.at === at ? { ...prev, loadingMore: true, error: null, moreFailed: false } : prev,
+    )
     request('memory.query', {
       scope: targetScope,
       query: debounced || undefined,
@@ -299,6 +308,7 @@ export function useMemoryQuery(
             mode: page.mode ?? prev.mode,
             loadingMore: false,
             error: null,
+            moreFailed: false,
           }
         })
       },
@@ -306,12 +316,15 @@ export function useMemoryQuery(
         moreInFlightRef.current = false
         if (seqRef.current !== seq) return
         setState((prev) =>
-          prev.at === at ? { ...prev, loadingMore: false, error: memoryErrorText(reason) } : prev,
+          prev.at === at
+            ? { ...prev, loadingMore: false, error: memoryErrorText(reason), moreFailed: true }
+            : prev,
         )
       },
     )
   }, [at, currentHasMore, currentItems, debounced, limit, request, resolvedScope])
 
+  const moreFailed = mine && state.moreFailed
   return {
     items: currentItems,
     hasMore: currentHasMore,
@@ -320,17 +333,30 @@ export function useMemoryQuery(
     loading: at !== null && (!mine || (state.items === null && state.error === null)),
     loadingMore: mine ? state.loadingMore : false,
     error: mine ? state.error : null,
+    moreFailed,
     loadMore,
-    retry: () => setAttempt((n) => n + 1),
+    retry: moreFailed ? loadMore : () => setAttempt((n) => n + 1),
   }
 }
 
+/** A project whose memory could not be read, and why. */
+export interface FailedProjectRead {
+  project: MemoryProject
+  error: string
+}
+
+export interface AllProjectMemories {
+  items: ProjectMemoryItem[]
+  failed: FailedProjectRead[]
+}
+
 /**
- * Entries across the given non-empty projects, newest updated first; pass null to read nothing.
+ * Entries across the given projects, newest updated first; pass null to read nothing. A project
+ * that cannot be read is listed in `failed` and keeps the entries read before.
  */
 export function useAllProjectMemories(
   projects: readonly MemoryProject[] | null,
-): MemoryRead<ProjectMemoryItem[]> {
+): MemoryRead<AllProjectMemories> {
   const { request } = useHostScope()
   const key =
     projects === null ? null : `all-projects\n${projects.map((project) => project.path).join('\n')}`
@@ -338,8 +364,7 @@ export function useAllProjectMemories(
     key,
     projects === null
       ? null
-      : async () => {
-          if (projects.length === 0) return []
+      : async (previous) => {
           const settled = await Promise.allSettled(
             projects.map(async (project) => {
               const entries = await request('memory.list', {
@@ -349,23 +374,27 @@ export function useAllProjectMemories(
             }),
           )
           const items: ProjectMemoryItem[] = []
-          let firstError: unknown = null
-          let succeeded = 0
-          for (const result of settled) {
+          const failed: FailedProjectRead[] = []
+          settled.forEach((result, index) => {
             if (result.status === 'fulfilled') {
-              succeeded += 1
               items.push(...result.value)
-            } else if (firstError === null) {
-              firstError = result.reason
+              return
             }
-          }
-          if (succeeded === 0 && firstError !== null) throw firstError
-          return items.sort(
+            const project = projects[index]!
+            failed.push({ project, error: memoryErrorText(result.reason) })
+            items.push(
+              ...(previous?.items.filter((item) => item.project.path === project.path) ?? []),
+            )
+          })
+          const first = settled[0]
+          if (first?.status === 'rejected' && failed.length === projects.length) throw first.reason
+          items.sort(
             (a, b) =>
               b.entry.updatedAt - a.entry.updatedAt ||
               a.entry.id.localeCompare(b.entry.id) ||
               a.project.path.localeCompare(b.project.path),
           )
+          return { items, failed }
         },
   )
 }

@@ -1001,14 +1001,22 @@ export class MemoryService {
       }
 
       const projectRoute = this.resolveLayerRoute('project')
+      let countFailed = false
       const readProjects = (): Promise<MemoryProject[]> =>
         Promise.all(
           this.deps.projects().map(async (project): Promise<MemoryProject> => {
             if (projectRoute.backendId === BUILTIN_MEMORY_BACKEND_ID) {
-              return {
-                path: project.path,
-                name: project.name,
-                count: (await this.builtin.ids(this.builtin.projectLayer(project))).length,
+              try {
+                const ids = await this.builtin.ids(this.builtin.projectLayer(project))
+                return { path: project.path, name: project.name, count: ids.length }
+              } catch (error) {
+                // One unreadable folder must not hide the memory of every other project.
+                countFailed = true
+                this.deps.log(
+                  'warn',
+                  `Could not count the memory of ${project.path}: ${(error as Error).message}`,
+                )
+                return { path: project.path, name: project.name, count: 0, countUnknown: true }
               }
             }
             // Avoid N fan-out HTTP calls to external backends when rendering overview.
@@ -1052,7 +1060,7 @@ export class MemoryService {
         availableBackends,
         layers,
       }
-      if (this.overviewVersion === startVersion) {
+      if (this.overviewVersion === startVersion && !countFailed) {
         this.overviewCache = { at: this.now(), key, value }
       }
       return value

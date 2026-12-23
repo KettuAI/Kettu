@@ -4964,6 +4964,7 @@
       "all": "全部项目",
       "addTarget": "添加到项目",
       "filterBy": "仅显示 {{project}}",
+      "failed_other": "{{count}} 个项目的最新记忆没能读取",
       "count_other": "{{count}} 条"
     },
     "you": "你",
@@ -4982,6 +4983,7 @@
     },
     "loading": "正在读取记忆",
     "loadFailed": "没能读取记忆：{{error}}",
+    "refreshFailed": "没能更新，列表可能不是最新的：{{error}}",
     "retry": "重试",
     "import": {
       "agents_other": "{{count}} 个智能体",
