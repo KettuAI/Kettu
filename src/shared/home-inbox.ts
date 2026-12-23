@@ -53,33 +53,50 @@ export function createEmptyAgentInboxState(): AgentInboxStoreState {
   }
 }
 
-/** Replaces every item belonging to `hostId` with the fresh list returned by `agentInbox.list`. */
-export function applyAgentInboxList(
-  state: AgentInboxStoreState,
-  hostId: string | null,
-  items: readonly AgentInboxItem[],
-): AgentInboxStoreState {
-  const byId: Record<string, AgentInboxItem> = {}
-  const hosts: Record<string, string | null> = {}
-  for (const [id, existingHost] of Object.entries(state.hosts)) {
-    if (existingHost === hostId) continue
-    const existing = state.byId[id]
-    if (existing) {
-      byId[id] = existing
-      hosts[id] = existingHost
+/**
+ * Reads one host's list a page at a time. Live events go on while it reads, and a small one may
+ * overtake a page sent before it, so a page never replaces what an event said since.
+ */
+export class AgentInboxPageLoad {
+  private readonly seen = new Set<string>()
+  private readonly removed = new Set<string>()
+  private readonly changed = new Set<string>()
+  /** Everything was marked read meanwhile, which the pages may not tell: read them again. */
+  stale = false
+
+  constructor(readonly hostId: string | null) {}
+
+  /** A live event of the host, applied as well. */
+  event(event: AgentInboxChangedPayload): void {
+    if (event.allRead) this.stale = true
+    else if (event.removedId) this.removed.add(event.removedId)
+    else if (event.item) this.changed.add(event.item.id)
+  }
+
+  /** Adds a page. With the last one, the items of the host that no page had are gone. */
+  page(
+    state: AgentInboxStoreState,
+    items: readonly AgentInboxItem[],
+    last: boolean,
+  ): AgentInboxStoreState {
+    const byId = { ...state.byId }
+    const hosts = { ...state.hosts }
+    for (const item of items) {
+      this.seen.add(item.id)
+      if (this.removed.has(item.id)) continue
+      const known = byId[item.id]
+      if (known && this.changed.has(item.id) && known.updatedAt > item.updatedAt) continue
+      byId[item.id] = item
+      hosts[item.id] = this.hostId
     }
-  }
-  for (const item of items) {
-    byId[item.id] = item
-    hosts[item.id] = hostId
-  }
-  return {
-    byId,
-    hosts,
-    loadedHosts: {
-      ...state.loadedHosts,
-      [agentInboxHostKey(hostId)]: true,
-    },
+    if (!last) return { ...state, byId, hosts }
+    for (const [id, hostId] of Object.entries(hosts)) {
+      if (hostId !== this.hostId || this.seen.has(id) || this.changed.has(id)) continue
+      delete byId[id]
+      delete hosts[id]
+    }
+    const loadedHosts = { ...state.loadedHosts, [agentInboxHostKey(this.hostId)]: true }
+    return { ...state, byId, hosts, loadedHosts }
   }
 }
 

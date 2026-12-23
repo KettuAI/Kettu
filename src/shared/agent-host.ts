@@ -4809,9 +4809,11 @@ export interface HostContract extends PluginContract {
     result: { dispatched: boolean }
   }
   // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
+  // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.99
+  // take no notice of it and answer everything, as every host does for a client that omits it.
   'agentInbox.list': {
-    params: { status?: AgentInboxListStatus; limit?: number }
-    result: { items: AgentInboxItem[] }
+    params: { status?: AgentInboxListStatus; limit?: number; page?: number; cursor?: string }
+    result: { items: AgentInboxItem[]; nextCursor?: string }
   }
   'agentInbox.answer': {
     params: { id: string; answer: AgentInboxAnswer; label?: string }

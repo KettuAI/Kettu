@@ -6767,6 +6767,15 @@ describe('static model provider requests', () => {
     rejects(() => posix['agentInbox.list']({ limit: 0 }))
     rejects(() => posix['agentInbox.list']({ limit: 501 }))
     rejects(() => posix['agentInbox.list']({ limit: 1.5 }))
+    expect(posix['agentInbox.list']({ page: 200, cursor: 'open:5:ibx-1' })).toEqual({
+      page: 200,
+      cursor: 'open:5:ibx-1',
+    })
+    rejects(() => posix['agentInbox.list']({ page: 0 }))
+    rejects(() => posix['agentInbox.list']({ page: 501 }))
+    rejects(() => posix['agentInbox.list']({ page: '200' }))
+    rejects(() => posix['agentInbox.list']({ cursor: 'open:5:ibx-1' }))
+    rejects(() => posix['agentInbox.list']({ page: 200, cursor: 'x'.repeat(201) }))
 
     // agentInbox.answer
     expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: 'approve' })).toEqual({
