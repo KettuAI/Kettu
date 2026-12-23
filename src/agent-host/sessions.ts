@@ -566,6 +566,7 @@ import {
   supportsCompactCommand,
 } from './context-overflow'
 import { isOutOfCredit } from './out-of-credit'
+import { isProviderKeyError } from './claude/request-errors'
 import { planRevision, reachesApprovedPlan, type PlanRevision } from './plan-revision'
 import { watchSettings } from './prepared'
 import { hashPromptPrefixPayload, PromptPrefixStore } from './prompt-prefix-store'
@@ -914,6 +915,7 @@ import {
   turnEndText,
   stepLimit,
   outOfCreditNotice,
+  providerKeyNotice,
   startedOver,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
@@ -35104,7 +35106,8 @@ export class SessionManager {
       trailingVisible?.id === turn.retryNoticeId &&
       trailingVisible.kind === 'notice' &&
       trailingVisible.severity === 'error' &&
-      trailingVisible.cause === 'turn_failed'
+      trailingVisible.cause === 'turn_failed' &&
+      Boolean(trailingVisible.providerKey) === isProviderKeyError(error)
         ? trailingVisible
         : null
     const reusedErrorNotice = reusedLimitNotice ?? reusedManualRetryNotice
@@ -35170,8 +35173,9 @@ export class SessionManager {
                         ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                       }
                     : {
-                        title: t('notice.turnFailed'),
-                        description: mapped.message,
+                        ...(isProviderKeyError(error)
+                          ? providerKeyNotice(live.record, mapped.message)
+                          : { title: t('notice.turnFailed'), description: mapped.message }),
                         // A turn of a message has Retry, which sends it again; the agent's own has none.
                         ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                       }

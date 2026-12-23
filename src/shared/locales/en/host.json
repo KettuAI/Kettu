@@ -296,6 +296,7 @@
       "compacting": "Context window reached its limit. Compacting context before continuing…"
     },
     "turnFailed": "The turn failed",
+    "providerKey": "The model provider refused the request. Check its API key.",
     "protocolConversionFailed": "Protocol conversion failed",
     "protocolBridgeDownloadFailed": "Couldn't download the protocol converter",
     "protocolBridgeUpstreamFailed": "Provider returned an error",

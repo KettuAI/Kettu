@@ -19,6 +19,7 @@ import {
   modelLists,
   rawChoiceModelId,
   resolveProviderModelName,
+  shownValue,
   splitChoiceName,
 } from '@renderer/features/session/composer/model-list'
 import { hostOfEndpoints } from './providers/helpers'
@@ -196,6 +197,12 @@ function appendDisambiguator(
   return `${providerName} · ${display} · ${disambiguator}`
 }
 
+/** The value whose row stands for a saved model now, which the lists hold in its place. */
+export function rowValue(options: AgentOptions | undefined, model: string): string {
+  const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
+  return shownValue(option?.choices ?? [], model) ?? model
+}
+
 /** The display name of an agent's official model or encoded Model API model choice. */
 export function modelName(
   options: AgentOptions | undefined,
@@ -203,7 +210,7 @@ export function modelName(
   providerCtx?: AgentModelProviderContext,
 ): string | null {
   const groups = modelGroups(options, providerCtx)
-  const listed = groups.flatMap((g) => g.models).find((m) => m.value === model)
+  const listed = groups.flatMap((g) => g.models).find((m) => m.value === rowValue(options, model))
   const decoded = decodeProviderModelChoice(model)
   if (decoded) {
     const provider = providerCtx?.providers.find((p) => p.id === decoded.providerId)
