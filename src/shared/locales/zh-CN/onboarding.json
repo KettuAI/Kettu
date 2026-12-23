@@ -90,6 +90,8 @@
     "title": "检测到本机装有 {{tools}}",
     "description": "可现在或稍后在「设置 › 存储 › 导入」里只读带入项目、历史会话与 Bot。",
     "notNow": "暂不",
-    "migrate": "去迁移…"
+    "migrate": "去迁移…",
+    "unavailable": "从其他工具迁移的功能暂未开放。现在可以打开项目文件夹，或导入会话。",
+    "importOptions": "查看导入方式…"
   }
 }

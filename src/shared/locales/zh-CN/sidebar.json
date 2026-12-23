@@ -701,6 +701,7 @@
     "emptyProjectTitle": "「{{project}}」下没有找到新的 CLI 会话",
     "emptyDescription": "如果你之前使用 Orca、T3 Code 或 Paseo 管理项目与历史记录，可以从外部工具一次性迁入。",
     "migrateFromAnotherTool": "前往外部工具迁移",
+    "migrationUnavailable": "从 Orca、T3 Code 或 Paseo 迁移的功能暂未开放。现在可以从侧边栏打开它们的项目文件夹。",
     "discoveryErrorTitle": "无法扫描本机 CLI 会话",
     "noSessionsAll": "{{agent}} 没有可导入的会话。",
     "noSessionsAllYet": "{{agent}} 在目前已检查的会话里还没有可导入的。",

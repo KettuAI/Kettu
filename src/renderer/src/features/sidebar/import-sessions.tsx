@@ -33,6 +33,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useCacheLeft } from '@renderer/features/prompt-cache/cache-phase'
+import { useMigrationAvailability } from '@renderer/features/migration/use-migration-availability'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
 import { glideRef } from '@renderer/lib/row-glide'
@@ -113,6 +114,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
     hostId,
     onOpenChange,
   })
+  const migration = useMigrationAvailability(hostId, open && state.viewState === 'empty')
 
   // Cmd/Ctrl+F focuses the dialog search input while open.
   useEffect(() => {
@@ -352,7 +354,12 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                 ? t('import.emptyProjectTitle', { project: state.scopedProjectName })
                 : t('import.emptyTitle')}
             </h3>
-            <p className="kettu-imp__center-desc">{t('import.emptyDescription')}</p>
+            {migration === 'available' && (
+              <p className="kettu-imp__center-desc">{t('import.emptyDescription')}</p>
+            )}
+            {migration === 'unavailable' && (
+              <p className="kettu-imp__center-desc">{t('import.migrationUnavailable')}</p>
+            )}
             <div className="kettu-imp__center-actions">
               <Button variant="outline" size="md" onClick={state.rescan}>
                 <HugeiconsIcon icon={RefreshGlyph} strokeWidth={1.9} className="size-3.5" />
@@ -363,9 +370,11 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                   {t('import.browseAllFolders')}
                 </Button>
               )}
-              <Button variant="default" size="md" onClick={state.openMigrationSettings}>
-                {t('import.migrateFromAnotherTool')}
-              </Button>
+              {migration === 'available' && (
+                <Button variant="default" size="md" onClick={state.openMigrationSettings}>
+                  {t('import.migrateFromAnotherTool')}
+                </Button>
+              )}
             </div>
             <UnreadableNote count={state.unreadableCount} />
           </div>

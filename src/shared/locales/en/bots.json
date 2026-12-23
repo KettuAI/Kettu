@@ -1921,6 +1921,7 @@
     "onDemandTag": "On-demand script",
     "scanningDetected": "Scanning external Bots…",
     "scanUnavailable": "Couldn’t scan automatically",
+    "orcaUnavailable": "Bots can’t be read from Orca yet. Choose a Kettu export or a Bot folder below.",
     "offlineHeading": "Offline packages & folders",
     "zipCardTitle": "Kettu export (.zip)",
     "zipCardSub": "Exported Bot archive",

@@ -1847,6 +1847,7 @@
     "onDemandTag": "按需脚本",
     "scanningDetected": "正在扫描外部 Bot…",
     "scanUnavailable": "无法自动扫描",
+    "orcaUnavailable": "暂时不能从 Orca 读取 Bot。请在下方选择 Kettu 导出包或 Bot 目录。",
     "offlineHeading": "离线包与目录",
     "zipCardTitle": "Kettu 导出包 (.zip)",
     "zipCardSub": "已导出的 Bot 压缩包",
