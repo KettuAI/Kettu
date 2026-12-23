@@ -2748,6 +2748,7 @@
       "permissionGranted": "已授权",
       "permissionPending": "未授权",
       "openSystemSettings": "打开系统设置",
+      "turnOnFirst": "请先打开此插件，并开启“允许已配对的主人设备控制此电脑”。",
       "pollingHint": "正在自动检测权限状态，请在系统设置中勾选后稍候…",
       "defaultQuality": "默认编码画质",
       "defaultQualityDesc": "新会话默认采用的画质档位；连接后仍可在查看器顶部随时切换。",

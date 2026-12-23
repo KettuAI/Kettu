@@ -78,7 +78,12 @@ export interface RemoteDesktopPluginBridge {
   readonly state: RemoteDesktopPluginState
   onStateChange(listener: (state: RemoteDesktopPluginState) => void): () => void
   onRunStateChange(listener: (runState: NativePluginRunState) => void): () => void
-  ensureStarted(binaryPath: string, version?: string): Promise<RemoteDesktopPluginState>
+  /** `assertAllowed` throws when the program may not start; it is asked right before the start. */
+  ensureStarted(
+    binaryPath: string,
+    version?: string,
+    assertAllowed?: () => void,
+  ): Promise<RemoteDesktopPluginState>
   probe(): Promise<RemoteDesktopPluginState>
   requestPermission(permission: RemoteDesktopPermissionKind): Promise<RemoteDesktopPluginState>
   openViewerStreams(params: {
@@ -438,13 +443,17 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
   }
 
-  async ensureStarted(binaryPath: string, version?: string): Promise<RemoteDesktopPluginState> {
+  async ensureStarted(
+    binaryPath: string,
+    version?: string,
+    assertAllowed?: () => void,
+  ): Promise<RemoteDesktopPluginState> {
     if (this.proc && this.startedBinary === binaryPath && this._runState.state === 'running') {
       return this.state
     }
     if (this.starting) return this.starting
 
-    this.starting = this.startInternal(binaryPath, version).finally(() => {
+    this.starting = this.startInternal(binaryPath, version, assertAllowed).finally(() => {
       this.starting = null
     })
     return this.starting
@@ -711,6 +720,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private async startInternal(
     binaryPath: string,
     version?: string,
+    assertAllowed?: () => void,
   ): Promise<RemoteDesktopPluginState> {
     if (this.proc) {
       await this.stop()
@@ -733,6 +743,15 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       token,
     })
     this.binding = binding
+
+    try {
+      assertAllowed?.()
+    } catch (error) {
+      await Promise.resolve(binding.dispose()).catch(() => {})
+      this.binding = null
+      this.setRunState({ state: 'off' })
+      throw error
+    }
 
     const spawnFn = this.options.spawnProcess ?? spawnManagedNativeProcess
     const env = sanitizedNativeEnv({ platform: this.platform })
