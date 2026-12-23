@@ -3223,8 +3223,6 @@
       "doneLiveTitle": "{{name}} is published",
       "doneLiveBody": "Version {{version}} is now available.",
       "viewListing": "View listing",
-      "copyLink": "Copy Marketplace link",
-      "linkCopied": "Copied Marketplace link",
       "calloutTitle": "Publish to the Kettu Marketplace",
       "calloutBody": "Sign in to publish plugins, themes, Skills, workflows, or MCP servers for everyone, or keep them private across your computers. Supports local folders, .zip archives, and GitHub repositories.",
       "calloutNotNow": "Not now",
@@ -4829,7 +4827,10 @@
       "privateBody": "Version {{version}} is ready on computers signed in to your account.",
       "heldTitle": "{{name}} is in review",
       "heldBody": "Version {{version}} was flagged by the safety scan and waits for review, usually within a day.",
-      "next": "Next item"
+      "next": "Next item",
+      "linkTitle": "{{name}} is ready",
+      "linkBody": "Version {{version}} stays out of the directory and search. Anyone with the link can see and install it.",
+      "heldLinkBody": "Version {{version}} was flagged by the safety scan and waits for review, usually within a day. Once it’s approved, you can copy its link from the listing’s page."
     }
   },
   "appearance": {
@@ -5560,6 +5561,7 @@
     "title": "Kettu recalled this plugin",
     "titleOn": "Kettu recalled this plugin, and you turned it back on",
     "stopped": "It’s off, with everything it added. Nothing was deleted.",
+    "stopFailed": "Kettu couldn’t stop it, so it may still be running. Kettu will try again.",
     "running": "It’s running again. This recall won’t turn it off a second time.",
     "why": "Why",
     "access": "It had access to",
@@ -5664,5 +5666,25 @@
       "plugin": "Plugin",
       "system": "System"
     }
+  },
+  "share": {
+    "copy": "Copy link",
+    "copied": "Copied",
+    "copiedToast": "Link copied",
+    "installed": "{{version}} installed.",
+    "installedUpdate": "{{version}} installed, {{update}} available.",
+    "needsKettu": "Needs Kettu {{needed}} or later. This is {{current}}.",
+    "needsNewer": "This kind of item needs a newer Kettu.",
+    "updateKettu": "Update Kettu",
+    "askTitle": "To see this listing, turn on the Marketplace",
+    "askText": "You turned the Marketplace off in Settings. Once it’s on, Kettu connects to kettu.sh.",
+    "openInBrowser": "View in browser",
+    "turnOn": "Turn on Marketplace",
+    "backToMarket": "Back to Marketplace",
+    "takenDownTitle": "Taken down",
+    "takenDown": "It was taken down from the Kettu Marketplace. If you already installed it, it keeps working.",
+    "goneTitle": "Listing not found",
+    "gone": "The link may be incomplete, or its author no longer shares it.",
+    "waitsForDialog": "The Marketplace listing opens once you close this dialog"
   }
 }

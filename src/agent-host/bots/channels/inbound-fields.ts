@@ -3,6 +3,7 @@
 import { BOT_OWNER_ROLE, type BotTurnAccess } from '@shared/bot-channel-roles'
 import { BOT_CHAT_TITLE_CHARS } from '@shared/bots'
 import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
+import { cutText } from '@shared/whole-text'
 import { inboundMarks, type ChannelInboundMarks } from './roles'
 import {
   CHANNEL_INBOUND_FILE_MAX_BYTES,
@@ -47,7 +48,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function shortString(value: unknown, max: number): string | null {
-  return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null
+  return typeof value === 'string' && value.trim() ? cutText(value.trim(), max) : null
 }
 
 const PRIVATE_TITLE_SCAN_CHARS = 2_000
@@ -80,7 +81,7 @@ export function privateChatTitle(value: unknown): string | null {
 export function parseQuotedMessage(raw: unknown): ChannelQuotedMessage | null {
   if (!isRecord(raw)) return null
   const authorLabel = shortString(raw.authorLabel, 120)
-  const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, 4000) : ''
+  const text = typeof raw.text === 'string' ? cutText(raw.text.trim(), 4000) : ''
   return authorLabel && text ? { authorLabel, text } : null
 }
 
@@ -135,7 +136,7 @@ export function parseAsk(raw: unknown): InboundFields | null {
     chatId,
     senderId,
     senderLabel,
-    text: raw.text.slice(0, 16_000),
+    text: cutText(raw.text, 16_000),
     isDirect: false,
     threadId: shortString(raw.threadId, 200),
     messageId: shortString(raw.messageId, 200),

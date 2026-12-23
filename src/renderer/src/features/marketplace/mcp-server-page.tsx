@@ -81,6 +81,8 @@ import { isPluginItem, missingWords } from './plugin-model'
 import { FromPlugin } from './plugin-ui'
 import { RunSettings } from './run-settings'
 import { serverSubject } from './tile-art'
+import { useInstalledLine } from './share-hooks'
+import { SourceCopyLink } from './share-link'
 import { ItemTile } from './tiles'
 
 const INITIAL_TOOLS_SHOWN = 5
@@ -133,6 +135,7 @@ export function McpInstalledPage({
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const catalogOff = useMarketplaceCatalogOffHere()
+  const installedLine = useInstalledLine()
   const hostName = useHostName()
   const agentName = useAgentName()
   const allAgents = useChoosableAgents()
@@ -487,6 +490,10 @@ export function McpInstalledPage({
       ? listingLinks(communityListingPage.listing)
       : authorLinks({ homepage: listing.website, repository: listing.repository })
 
+  const listedUpdate =
+    kettuListingId && !catalogOff ? updateFor(communityStanding, server.version) : null
+  const installedNote = listedUpdate ? installedLine(server.version, listedUpdate) : null
+
   const icon = tile ?? <ItemTile subject={serverSubject(listing)} size="big" />
   const actions = (
     <>
@@ -518,6 +525,7 @@ export function McpInstalledPage({
         disabled={pluginOff}
         onChange={(on) => void setServerOn(scope, server.id, on)}
       />
+      <SourceCopyLink listingId={kettuListingId} size="sm" />
       <Dropdown
         align="end"
         items={moreItems}
@@ -567,6 +575,11 @@ export function McpInstalledPage({
               {fromPlugin && <FromPlugin itemId={server.id} />}
             </div>
             {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
+            {installedNote && (
+              <div className="mx-hero__state" role="status">
+                <span>{installedNote}</span>
+              </div>
+            )}
             {lastUsedText && (
               <div className="mx-hero__state">
                 <span>{lastUsedText}</span>

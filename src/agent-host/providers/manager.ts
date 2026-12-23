@@ -13,6 +13,7 @@ import type {
 } from '@shared/agent-providers'
 import {
   decodeProviderModelChoice,
+  mergeProviderBindings,
   moveProviderRefs,
   resolveProviderRoute,
   routeModelOf,
@@ -1057,10 +1058,14 @@ export class AgentProviderManager {
     const mainModelChangedIds: string[] = []
     for (const sel of selections) {
       const provider = await this.port.getProvider(sel.providerId)
-      if (!provider) continue
+      const prev = byId.get(sel.providerId)
+      if (!provider) {
+        // The list may not have been read in full. Removing a provider takes its bindings away.
+        if (prev) nextBindings.push(prev)
+        continue
+      }
       // Verify the provider is reachable directly or via protocol conversion for this harness.
       // One that is bound already and cannot be reached any more does not block the others.
-      const prev = byId.get(sel.providerId)
       const routeWithConvert = (prev ? resolveProviderRoute : resolveRequiredProviderRoute)(
         ctx.harnessId,
         provider,
@@ -1155,8 +1160,10 @@ export class AgentProviderManager {
       if (!harnessId || !supportsModelProviders(harnessId)) return
       const current = this.getConfig(agentId)
       const bound = new Set(current.bindings.map((binding) => binding.providerId))
-      const added = providerIds
-        .filter((providerId) => !bound.has(providerId))
+      const unbound = providerIds.filter((providerId) => !bound.has(providerId))
+      const found = await Promise.all(unbound.map((id) => this.port.getProvider(id)))
+      const added = unbound
+        .filter((_, index) => found[index])
         .map((providerId): AgentProviderBinding => ({
           providerId,
           // Only the user's own choice goes into the file the agent's terminal reads.
@@ -1398,8 +1405,9 @@ export class AgentProviderManager {
       const agentId = id as AgentId
       await this.runConfigMutation(agentId, async () => {
         const current = this.getConfig(agentId)
-        const next = moveProviderRefs(current, fromId, toId)
-        if (next === current) return
+        const moved = moveProviderRefs(current, fromId, toId)
+        if (moved === current) return
+        const next = { ...moved, bindings: mergeProviderBindings(moved.bindings) }
         const terminal = current.bindings.find(
           (b) => b.providerId === fromId && b.terminal?.enabled,
         )

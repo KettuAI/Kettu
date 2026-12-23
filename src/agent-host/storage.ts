@@ -45,11 +45,12 @@ import {
   type ModeRank,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
-import type {
-  AgentDefaultProviderChoice,
-  AgentProviderBinding,
-  AgentProvidersConfig,
-  AgentProviderTerminalConfig,
+import {
+  mergeProviderBindings,
+  type AgentDefaultProviderChoice,
+  type AgentProviderBinding,
+  type AgentProvidersConfig,
+  type AgentProviderTerminalConfig,
 } from '@shared/agent-providers'
 import { isProviderProtocol } from '@shared/providers'
 import {
@@ -96,8 +97,10 @@ import {
   type Routine,
   type RoutineRef,
 } from '@shared/routines'
+import { repairCutText } from '@shared/whole-text'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
+import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
 import { isTurnOrigin, type TurnOrigin } from './turn-origin'
@@ -1538,16 +1541,6 @@ function cacheOf(value: unknown): { cache?: PromptCache } {
   return { cache: { lastRequestAt: value.lastRequestAt, ttl: value.ttl } }
 }
 
-const LAST_TURN_REASONS: ReadonlySet<unknown> = new Set<LastTurn['reason']>([
-  'end_turn',
-  'max_tokens',
-  'max_turn_requests',
-  'refusal',
-  'cancelled',
-  'failed',
-  'limit',
-])
-
 function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   if (!isRecord(value) || !LAST_TURN_REASONS.has(value.reason) || !isTime(value.endedAt)) return {}
   const limit = value.limit
@@ -1575,7 +1568,7 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
       value.changedFiles > 0
         ? { changedFiles: value.changedFiles }
         : {}),
-      ...(isString(value.summary) ? { summary: value.summary } : {}),
+      ...(isString(value.summary) ? { summary: repairCutText(value.summary) } : {}),
       ...(typeof value.exitCode === 'number' && Number.isInteger(value.exitCode)
         ? { exitCode: value.exitCode }
         : {}),
@@ -2951,11 +2944,8 @@ const AGENT_PROVIDERS_MIGRATIONS: Record<number, Migration> = {}
 function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null {
   if (!isRecord(value) || !Array.isArray(value.bindings)) return null
   const bindings: AgentProviderBinding[] = []
-  const seen = new Set<string>()
   for (const item of value.bindings) {
     if (!isRecord(item) || !isString(item.providerId) || item.providerId === '') continue
-    if (seen.has(item.providerId)) continue
-    seen.add(item.providerId)
     let terminal: AgentProviderTerminalConfig | undefined
     if (isRecord(item.terminal) && typeof item.terminal.enabled === 'boolean') {
       // 兼容旧版文件可能残留的 mode / gatewayKeyId 字段，反序列化后只保留纯静态直写字段。
@@ -3007,7 +2997,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
     }
   }
   return {
-    bindings,
+    bindings: mergeProviderBindings(bindings),
     ...(defaultSelection ? { defaultSelection } : {}),
     ...(value.officialDisabled === true ? { officialDisabled: true } : {}),
   }

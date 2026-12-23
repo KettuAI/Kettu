@@ -6,6 +6,7 @@ import type { BotGrantLevel } from './bots'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { RoutineDelivery, RunDelivery } from './routine-delivery'
 import type { AgentId, HarnessId, StopReason, TokenTotals } from './thread'
+import { cutText } from './whole-text'
 
 /** Every harness Kettu supports can run routines. */
 export const ROUTINE_HARNESSES: readonly HarnessId[] = HARNESS_IDS
@@ -278,7 +279,7 @@ export function runDigest(run: RoutineRun): RunDigest {
     workingMs: run.workingMs,
     stopReason: run.stopReason,
     error: run.error ? { message: run.error.message } : null,
-    output: run.output === null ? null : run.output.slice(0, RUN_DIGEST_OUTPUT_CHARS),
+    output: run.output === null ? null : cutText(run.output, RUN_DIGEST_OUTPUT_CHARS),
     seen: run.seen,
   }
 }

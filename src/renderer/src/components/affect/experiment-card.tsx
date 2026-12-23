@@ -86,6 +86,8 @@ export type ExperimentCardProps = {
   /** A last row to type an answer of your own into: picked like an answer (its `id`, default "other") once the
    * field is clicked, and let go again when it is left empty */
   other?: { id?: string; placeholder: string; value?: string; onChange?: (text: string) => void; secret?: boolean };
+  /** What goes with the title, over the rows, such as the rest of a long question */
+  detail?: ReactNode;
   /** Your own mark in the head, in place of the chart */
   mark?: ReactNode;
   /** Your own chip at the end of the head, in place of who is ahead – null leaves it out */
@@ -331,6 +333,7 @@ export function ExperimentCard({
   defaultPicks,
   onPicksChange,
   other,
+  detail,
   mark,
   lead,
   secondary,
@@ -732,6 +735,8 @@ export function ExperimentCard({
                   ))}
                 </div>
               )}
+
+              {detail}
 
               {children !== undefined ? (
                 children

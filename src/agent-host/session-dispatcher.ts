@@ -43,6 +43,7 @@ import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { HostError, invalidParams } from './errors'
 import { isAbsolutePath, samePath } from './paths'
 import { classifyRemoteSessionFailure } from './session-failure'
@@ -151,7 +152,7 @@ export interface SessionDispatcherDeps {
 function clampLine(text: string, maxChars: number): string {
   const cleaned = text.replace(/\s+/g, ' ').trim()
   if (cleaned.length <= maxChars) return cleaned
-  return `${cleaned.slice(0, maxChars - 1).trimEnd()}…`
+  return `${cutText(cleaned, maxChars - 1).trimEnd()}…`
 }
 
 function localAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {

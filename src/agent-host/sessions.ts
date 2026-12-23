@@ -755,6 +755,7 @@ import {
   knownExpiry,
 } from '@shared/prompt-cache'
 import { latestResponseStep, turnPhase, type ResponseStep } from '@shared/turn-phase'
+import { cutText } from '@shared/whole-text'
 import {
   estimateSessionCostFromTurns,
   hasKnownSessionTokens,
@@ -1056,6 +1057,7 @@ import {
 import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
 import { permissionSource } from './sessions/permission-source'
+import { StreamedText } from './sessions/streamed-text'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1449,6 +1451,7 @@ export class SessionManager {
   private readonly modelsReading = new Map<string, Promise<ConfigOption[] | null>>()
   /** Storage write sources currently failing due to ENOSPC / disk full. */
   private readonly fullSources = new Set<string>()
+  private readonly streamedText = new StreamedText()
   /** Timestamp of the last host-level disk-full attention notification, for cooldown throttling. */
   private diskFullAttentionAt = 0
   /** Server-authoritative identity of this host for cross-host scope checks. */
@@ -3980,6 +3983,7 @@ export class SessionManager {
       )
       return false
     }
+    patch = this.streamedText.whole(live, patch)
     const late = this.leftOut(live) > 0 ? leftEntryOf(live, patch) : null
     if (late !== null) {
       if (patch.op === 'entry.add') {
@@ -8747,7 +8751,7 @@ export class SessionManager {
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim()
-    return text.length > 0 ? text.slice(0, 240) : null
+    return text.length > 0 ? cutText(text, 240) : null
   }
 
   /** Display title of a session if recorded, or null. */
@@ -34245,7 +34249,7 @@ export class SessionManager {
         const changed = stopReason === 'end_turn' ? changedFiles(live.thread) : 0
         if (live.record.lastTurn && live.record.lastTurn.reason === stopReason) {
           if (changed > 0) live.record.lastTurn.changedFiles = changed
-          if (reply) live.record.lastTurn.summary = reply.slice(0, 140)
+          if (reply) live.record.lastTurn.summary = cutText(reply, 140)
         }
         if (!suppressTurnEndUnread && !alreadyNotifiedByWait) {
           this.emitTurnEndedAttention(live, stopReason, reply, changed)

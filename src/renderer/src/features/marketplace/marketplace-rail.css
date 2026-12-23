@@ -1885,6 +1885,12 @@
   flex: none;
 }
 
+.mk4-catalog__end--row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 @container ui-as-main (max-width: 620px) {
   .mk4-steps {
     grid-template-columns: minmax(0, 1fr);

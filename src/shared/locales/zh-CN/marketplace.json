@@ -3116,8 +3116,6 @@
       "doneLiveTitle": "{{name}} 已上架",
       "doneLiveBody": "版本 {{version}} 现已可用。",
       "viewListing": "查看条目页",
-      "copyLink": "复制市场链接",
-      "linkCopied": "已复制市场链接",
       "calloutTitle": "发布到 Kettu 市场",
       "calloutBody": "登录后可将你的插件、主题、Skill、工作流或 MCP 服务器公开分享给社区，或设为「仅自己可见」在多台电脑间同步。支持本地文件夹、.zip 与 GitHub 仓库。",
       "calloutNotNow": "暂不",
@@ -4662,7 +4660,10 @@
       "privateBody": "版本 {{version}} 已就绪，可在登录你账号的电脑上安装。",
       "heldTitle": "{{name}} 正在审核中",
       "heldBody": "版本 {{version}} 被安全扫描标记，正在等待人工审核，通常一天内完成。",
-      "next": "下一项"
+      "next": "下一项",
+      "linkTitle": "{{name}} 已就绪",
+      "linkBody": "版本 {{version}} 不进目录也搜不到，拿到链接的人能看到并安装。",
+      "heldLinkBody": "版本 {{version}} 被安全扫描标记，正在等待人工审核，通常一天内完成。通过后可以在条目页复制链接。"
     }
   },
   "appearance": {
@@ -5371,6 +5372,7 @@
     "title": "Kettu 召回了这个插件",
     "titleOn": "Kettu 召回了这个插件，你又打开了它",
     "stopped": "它和它添加的东西都已关掉，什么都没删。",
+    "stopFailed": "没能停下它，它可能还在运行。Kettu 会再试。",
     "running": "它又在运行了，这次召回不会再关掉它。",
     "why": "原因",
     "access": "它有过的权限",
@@ -5458,5 +5460,25 @@
       "plugin": "插件",
       "system": "系统"
     }
+  },
+  "share": {
+    "copy": "复制链接",
+    "copied": "已复制",
+    "copiedToast": "已复制链接",
+    "installed": "已安装 {{version}}。",
+    "installedUpdate": "已安装 {{version}}，可以更新到 {{update}}。",
+    "needsKettu": "需要 Kettu {{needed}} 或更新，现在是 {{current}}。",
+    "needsNewer": "这个种类需要更新版本的 Kettu。",
+    "updateKettu": "更新 Kettu",
+    "askTitle": "要看这个条目，得先打开市场",
+    "askText": "你在设置里关掉了市场。打开后 Kettu 会连接 kettu.sh。",
+    "openInBrowser": "在浏览器里看",
+    "turnOn": "打开市场",
+    "backToMarket": "返回市场",
+    "takenDownTitle": "已下架",
+    "takenDown": "它已从 Kettu 市场下架，已经装了的照常能用。",
+    "goneTitle": "找不到这个条目",
+    "gone": "链接可能不完整，或者作者不再分享它了。",
+    "waitsForDialog": "关掉这个对话框后，会打开市场条目"
   }
 }

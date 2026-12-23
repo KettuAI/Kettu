@@ -30,6 +30,7 @@ import {
 import { writeLog } from '@shared/log/process-log'
 import { logDevicePush } from '@shared/log/requests'
 import type { RelayKey } from '@shared/remote/relay'
+import { cutText } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 import {
@@ -196,7 +197,7 @@ function clipQuickOptions(quick: LiveQuickOptions, maxLabel: number): LiveQuickO
 type Failure = { retry: true; afterMs: number | null; reason: string } | { retry: false }
 
 export function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  return text.length > max ? `${cutText(text, max - 1)}…` : text
 }
 
 const REFUSALS: readonly string[] = [

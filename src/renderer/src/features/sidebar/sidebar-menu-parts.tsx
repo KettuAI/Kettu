@@ -23,7 +23,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
-import { useOtherHost } from '@renderer/stores/hosts'
+import { useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import {
   canSortProjectSessions,
   noProjectKey,
@@ -42,11 +42,31 @@ import {
  * A row menu's first line (R3): the thing's name and the computer it is on, faint and inert. Touch
  * and keyboard users have no hover card, so this line is how they tell which computer a row is on.
  */
-export function MenuWhat({ name, hostId }: { name: string; hostId: string | null }) {
-  const { t } = useTranslation('sidebar')
+export function MenuWhat({
+  name,
+  hostId,
+  hostIds,
+}: {
+  name: string
+  hostId: string | null
+  /** Every computer it is on, for a row that stands for something on several. */
+  hostIds?: readonly (string | null)[]
+}) {
+  const { t, i18n } = useTranslation('sidebar')
   const host = useOtherHost(hostId)
-  const where =
-    hostId === null
+  const others = useOtherHosts()
+  const several = hostIds && hostIds.length > 1 ? hostIds : null
+  const where = several
+    ? t('rowMenu.onHost', {
+        name: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
+          several.map((id) =>
+            id === null
+              ? t('rowMenu.thisComputer')
+              : (others.find((other) => other.id === id)?.name ?? t('hosts.unknown')),
+          ),
+        ),
+      })
+    : hostId === null
       ? t('rowMenu.thisComputer')
       : t('rowMenu.onHost', { name: host?.name ?? t('hosts.unknown') })
   return (

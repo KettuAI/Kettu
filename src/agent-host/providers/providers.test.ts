@@ -278,6 +278,34 @@ describe('provider preset manifest signing and merging', () => {
 })
 
 describe('ProviderLibrary security, persistence, local gateways, and sync', () => {
+  it('knows whether the saved list was read in full, also after a later write', async () => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'state', 'providers.json')
+    const open = async () => {
+      const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {} })
+      await library.load()
+      return library
+    }
+    const input = { name: 'One', endpoints: { chat: 'https://one.example.com/v1' } }
+    const missing = await open()
+    expect(missing.listComplete).toBe(false)
+    missing.trustList()
+    await missing.create(input)
+    expect((await open()).listComplete).toBe(true)
+
+    const saved = JSON.parse(await readFile(file, 'utf8')) as { providers: unknown[] }
+    await writeFile(file, JSON.stringify({ ...saved, providers: [...saved.providers, {}] }))
+    expect((await open()).listComplete).toBe(false)
+
+    await writeFile(file, '{')
+    const broken = await open()
+    expect(broken.listComplete).toBe(false)
+    await broken.create(input)
+    const later = await open()
+    expect(later.list()).toHaveLength(1)
+    expect(later.listComplete).toBe(false)
+  })
+
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {
     const dir = await makeTempDir()
     const secret = 'sk-live-very-secret-provider-key-7f3a'

@@ -33,6 +33,7 @@ import {
 import type { BotManagerDeps } from './manager-deps'
 import { mebibytes } from './chat-text'
 import { blankMainChat, withReturnedChats } from './moved-chats'
+import type { BotGroups } from './bot-groups'
 import type { RequestLedger } from './request-ledger'
 import type { BotTargets } from './bot-targets'
 
@@ -45,6 +46,7 @@ export interface BotMovesHost {
   readonly roles: Map<string, BotRoleSnapshot>
   readonly requests: RequestLedger
   readonly targets: BotTargets
+  readonly groups: BotGroups
   now(): number
   load(): Promise<void>
   writeBot(botId: string, write: () => Promise<void>): Promise<void>
@@ -171,6 +173,7 @@ export class BotMoves {
     if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
     const requests = new Map(older.map((request) => [request.id, request]))
     for (const r of this.host.requests.values()) if (r.botId === botId) requests.set(r.id, r)
+    const groupName = await this.host.groups.nameFor(botId).catch(() => null)
     const bundle: BotMoveBundle = {
       toHostId: hostId,
       // Chat sessions stay behind on this computer, so only the main chat goes along.
@@ -185,6 +188,7 @@ export class BotMoves {
       memory: memoryDir ? await collectMoveFiles(memoryDir, budget) : [],
       workspace: await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget),
       requests: [...requests.values()],
+      ...(groupName !== null ? { groupName } : {}),
     }
     const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
@@ -347,6 +351,11 @@ export class BotMoves {
     for (const request of requests) this.host.requests.set(request.id, request)
     await this.host.persistRequests()
     await this.bringBack(bot.id)
+    if (bundle.groupName !== undefined) {
+      await this.host.groups.join(bot.id, bundle.groupName).catch((error: unknown) => {
+        this.host.deps.log('warn', `Could not group Bot ${bot.id}: ${String(error)}`)
+      })
+    }
     await this.host.channels.syncAll()
     this.host.deps.log('info', `Bot ${bot.id} moved in from ${fromHostId}`)
     return this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)

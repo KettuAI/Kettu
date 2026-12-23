@@ -1,3 +1,4 @@
+import { cutText } from './whole-text'
 // How a Bot's code change is delivered: what its work session reports once it checked its change,
 // the steps its role file asks for, and what the user chose when the role file says nothing.
 
@@ -100,7 +101,7 @@ const count = (value: unknown): number | null =>
 const text = (value: unknown, max: number): string | null => {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
-  return trimmed ? trimmed.slice(0, max) : null
+  return trimmed ? cutText(trimmed, max) : null
 }
 
 export function parseBotDeliveryStep(raw: unknown): BotDeliveryStep | null {

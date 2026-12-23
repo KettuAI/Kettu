@@ -2196,6 +2196,7 @@ export class AgentHost {
     })
     this.marketCommunity = new MarketCommunityService({
       userDataPath: options.userDataPath,
+      appVersion: options.appVersion,
       log,
       account: () => this.marketAccount,
       catalogEnabled: () => this.settings.marketplaceCatalog !== false,
@@ -3282,6 +3283,13 @@ export class AgentHost {
       harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
       keysLoaded: () => this.providerLibrary.keysLoaded,
       providers: () => this.providerLibrary.list(),
+      listComplete: () => this.providerLibrary.listComplete,
+      trustList: () => this.providerLibrary.trustList(),
+      allBound: () =>
+        Object.values(this.agentProvidersData.agents).flatMap((config) =>
+          (config?.bindings ?? []).map((binding) => binding.providerId),
+        ),
+      unbind: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
       boundTo: (agentId) =>
         this.agentProviders.getConfig(agentId).bindings.map((binding) => binding.providerId),
       bind: (agentId, providerIds) => this.agentProviders.bindByDefault(agentId, providerIds),
@@ -5068,11 +5076,8 @@ export class AgentHost {
           this.projects.pin(record, patch.pinnedAt !== null)
         }
       },
-      moveProvider: async (fromId, toId) => {
-        await this.providerLibrary.move(fromId, toId)
-        // The provider and its key are safe now; a reference that fails is logged, not undone.
-        const steps: Array<() => Promise<void> | void> = [
-          () => this.providerAutoBind.moved(fromId, toId),
+      moveProvider: (fromId, toId) =>
+        this.providerAutoBind.moved(fromId, toId, () => this.providerLibrary.move(fromId, toId), [
           () => this.agentProviders.handleProviderMoved(fromId, toId),
           () => this.sessions.moveProvider(fromId, toId),
           () => this.agentOptions.moveProvider(fromId, toId),
@@ -5081,19 +5086,8 @@ export class AgentHost {
           () => this.tasks.moveProvider(fromId, toId),
           // Clients keep a list of recent models themselves.
           () => this.hub.broadcast({ type: 'providers.changed', moved: { fromId, toId } }),
-        ]
-        for (const step of steps) {
-          try {
-            await step()
-          } catch (error) {
-            log(
-              'warn',
-              `Could not update what uses provider ${fromId}: ${(error as Error).message}`,
-            )
-          }
-        }
-      },
-      onProviderRemoved: (providerId) => this.providerRemoved(providerId),
+        ]),
+      onProviderRemoved: (providerId) => this.providerAutoBind.removed(providerId),
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
         this.hub.broadcast({ type: 'market.skillTerminalChanged' })
@@ -5352,11 +5346,6 @@ export class AgentHost {
   private changeable(id: string, patch?: ProviderPatch): ProviderLibraryService {
     refuseOfPlugin(id, (plugin) => this.plugins.titleOf(plugin, this.settings.locale), patch)
     return this.providers
-  }
-
-  private async providerRemoved(providerId: string): Promise<void> {
-    this.providerAutoBind.removed(providerId)
-    await this.agentProviders.handleProviderRemoved(providerId)
   }
 
   /** 将曾使用旧版 API Key 表单的 Claude Code / Codex 平滑迁移至统一静态模型服务商库。 */
@@ -8263,7 +8252,7 @@ export class AgentHost {
         candidates: () => this.lightCandidates(null),
         withProvider: (target, run) => this.runLightWithProvider(target, null, null, run),
       },
-      providerRemoved: (providerId) => this.providerRemoved(providerId),
+      providerRemoved: (providerId) => this.providerAutoBind.removed(providerId),
       agentRemoved: async (agentId) => {
         if (!this.agents.has(agentId)) return
         await this.agents.removePluginAgent(agentId)
@@ -11206,6 +11195,8 @@ export class AgentHost {
       'market.community': ({ refresh, ...query }) =>
         this.marketCommunity.directory(query, refresh === true),
       'market.communityListing': ({ id }) => this.marketCommunity.listing(id),
+      'market.sharedListing': ({ address }) => this.marketCommunity.shared(address),
+      'market.communityNeeds': ({ id }) => this.marketCommunity.needs(id),
       'market.communityFeatured': ({ refresh }) => this.marketCommunity.featured(refresh === true),
       'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
@@ -12078,6 +12069,12 @@ export class AgentHost {
           createdBotId,
         ),
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
+      'bots.groups': () => this.bots.groups.list(),
+      'bots.createGroup': ({ name, botIds }) => this.bots.groups.create(name, botIds),
+      'bots.renameGroup': ({ id, name }) => this.bots.groups.rename(id, name),
+      'bots.deleteGroup': ({ id }) => this.bots.groups.delete(id),
+      'bots.reorderGroups': ({ ids }) => this.bots.groups.reorder(ids),
+      'bots.setGroup': ({ botId, groupId }) => this.bots.groups.assign(botId, groupId),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.applyPackAvatar': ({ botId, packId, avatarId, palette, bundle }) =>
@@ -13407,7 +13404,7 @@ export class AgentHost {
       'providers.clearKey': ({ providerId }) => this.changeable(providerId).clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
         await this.changeable(providerId).remove(providerId)
-        await this.providerRemoved(providerId)
+        await this.providerAutoBind.removed(providerId)
       },
       'providers.test': (input) => this.providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),

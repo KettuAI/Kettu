@@ -58,6 +58,22 @@
       "more_other": "另外 {{count}} 个 Bot，点开分区",
       "unread": "未读"
     },
+    "groups": {
+      "createTitle": "新建 Bot 分组",
+      "createAssignHint": "「{{bot}}」将自动加入此分组。",
+      "namePlaceholder": "例如：运维、评审、调研",
+      "new": "新建 Bot 分组…",
+      "newBot": "新建 Bot 到这个分组…",
+      "renameAria": "重命名 Bot 分组",
+      "emptyHint": "将 Bot 拖入此分组",
+      "empty": "暂无 Bot",
+      "offline": "这台电脑离线",
+      "unchanged": "分组「{{name}}」没有改动：{{hosts}}",
+      "renamedPartly": "已改名为「{{name}}」，这些电脑上没有改：{{hosts}}",
+      "dissolvedPartly": "已解散分组「{{name}}」，这些电脑上没有解散：{{hosts}}",
+      "restoreFailed": "分组「{{name}}」没有恢复：{{hosts}}",
+      "fileFailed": "已创建「{{bot}}」，但无法放入分组「{{group}}」：{{error}}"
+    },
     "menu": {
       "edit": "编辑 Bot…",
       "showIn": "在{{name}}中显示工作区",
