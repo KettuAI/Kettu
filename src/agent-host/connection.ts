@@ -910,6 +910,8 @@ export interface AgentConnection {
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>
   authenticate(methodId: string, client?: SignInClient): Promise<void>
   readAuthStatus?(options?: { force?: boolean }): Promise<void>
+  /** Drops the models it keeps, so the next session or options read asks the agent again. */
+  refreshModels?(): Promise<void>
   logout(): Promise<void>
 
   /**

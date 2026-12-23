@@ -436,6 +436,32 @@
 .kettu-agent-picker__head-link:hover {
   background: var(--ui-mdpc-wash);
 }
+.kettu-agent-picker__refresh {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+  margin-left: 4px;
+  border-radius: calc(var(--radius) * 0.75);
+  color: var(--ui-mdpc-muted);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-base) ease;
+}
+.kettu-agent-picker__refresh:hover {
+  background: var(--ui-mdpc-wash);
+  color: var(--ui-mdpc-ink);
+}
+/* The strength columns take its place while a rated row is pointed at. */
+.kettu-agent-picker
+  .ui-mdpc__card:has(.ui-mdpc__list[data-pointing])
+  .ui-mdpc__head:has(.kettu-agent-picker__cols)
+  .kettu-agent-picker__refresh {
+  opacity: 0;
+  pointer-events: none;
+}
 .kettu-agent-picker__roles-empty {
   padding: 24px 20px 20px;
 }

@@ -1437,7 +1437,7 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
           throw new Error('ACP launch should not be needed for cursor-agent --list-models')
         },
       },
-      settings: () => makeSettings(),
+      settings: () => makeSettings({ agents: { cursor: { enabled: true } } }),
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
       detect: async () => availableBinaryDetection(program),
@@ -1520,6 +1520,54 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
     }
   })
 
+  it('refreshes a list the CLI gave, never the fuller options of a session', async () => {
+    const h = await createCursorHarness(async () => ({
+      code: 0,
+      signal: null,
+      timedOut: false,
+      aborted: false,
+      output: new TextRing(1024),
+      stdout: 'auto - Auto (default)\ncomposer-3 - Composer 3',
+    }))
+    const model: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'auto',
+      choices: [{ value: 'auto', name: 'Auto' }],
+    }
+    const effort: ConfigOption = {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [{ value: 'high', name: 'High' }],
+    }
+    let kept: readonly ConfigOption[] = [model, effort]
+    let observedAt = 1
+    const { optionsSeen } = h.agents.hooks
+    h.agents.hooks = {
+      ...h.agents.hooks,
+      optionsKnown: () => true,
+      optionsMeta: () => ({ observedAt, configFingerprint: null, config: kept }),
+      optionsSeen: (id, config, folder) => {
+        observedAt += 1
+        optionsSeen(id, config, folder)
+      },
+    }
+    try {
+      expect(await h.agents.refreshOptions('cursor')).toBe('unread')
+      expect(h.seen).toEqual([])
+      kept = [model]
+      expect(await h.agents.refreshOptions('cursor')).toBe('read')
+      expect(h.seen[0]?.[0]?.choices?.map((choice) => choice.value)).toEqual(['auto', 'composer-3'])
+    } finally {
+      await h.cleanup()
+    }
+  })
+
   it('marks Cursor as signIn required instead of throwing when --list-models reports auth required', async () => {
     const h = await createCursorHarness(async () => {
       const output = new TextRing(1024)
@@ -1568,6 +1616,7 @@ describe('AgentManager Hermes model discovery from config.yaml (#5219)', () => {
     options: {
       baseEnv?: Env
       initiallyKnown?: boolean
+      kept?: { observedAt: number; config: ConfigOption[] }
     } = {},
   ) {
     const root = await tempFolder('kettu-agents-hermes-models-')
@@ -1624,7 +1673,7 @@ describe('AgentManager Hermes model discovery from config.yaml (#5219)', () => {
       accountChanged: () => {},
       optionsKnown: () => known,
       optionsMeta: () =>
-        known ? { observedAt: Date.now(), configFingerprint: fingerprint } : null,
+        known ? { observedAt: Date.now(), configFingerprint: fingerprint, ...options.kept } : null,
       optionsFingerprintSeen: (_id, fp) => {
         fingerprint = fp
       },
@@ -1760,8 +1809,38 @@ describe('AgentManager Hermes model discovery from config.yaml (#5219)', () => {
       await writeFile(path.join(h.root, '.hermes', 'config.yaml'), 'model: fallback-only\n', 'utf8')
       await h.agents.readFirstOptions('hermes')
       await h.agents.readOptions('hermes')
+      // By hand the file is looked at again, and what is kept is of the file as it is.
+      expect(await h.agents.refreshOptions('hermes')).toBe('read')
       expect(h.seen).toEqual([])
       expect(h.launchCount()).toBe(0)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('reads a config.yaml newer than options kept without its fingerprint (#9980)', async () => {
+    const mode: ConfigOption = {
+      id: 'edit_approval_policy',
+      name: 'Edits',
+      category: 'mode',
+      type: 'select',
+      value: 'ask',
+      choices: [{ value: 'ask', name: 'Ask' }],
+    }
+    const model: ConfigOption = { ...mode, id: 'model', category: 'model', value: 'gone' }
+    const h = await createHermesHarness({
+      initiallyKnown: true,
+      kept: { observedAt: Date.now() - 86_400_000, config: [mode, model] },
+    })
+    try {
+      await mkdir(path.join(h.root, '.hermes'), { recursive: true })
+      await writeFile(path.join(h.root, '.hermes', 'config.yaml'), 'model: brand-new\n', 'utf8')
+      expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(true)
+      await h.agents.readOptions('hermes')
+      expect(h.seen).toHaveLength(1)
+      expect(h.seen[0]?.find(({ id }) => id === 'model')?.value).toBe('brand-new')
+      expect(h.seen[0]).toContainEqual(mode)
+      expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(false)
     } finally {
       await h.cleanup()
     }
