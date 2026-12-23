@@ -315,6 +315,49 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
     expect(env.eventsNeededTransitions).toEqual([true, false])
   })
 
+  it('says of a call without an answer that it may have run, and how to check', async () => {
+    let failure: HostBridgeAnswer = {
+      ok: false,
+      code: 'failed',
+      message: 'Late',
+      remoteCode: 'timeout',
+    }
+    const env = await createDispatcher({
+      bridge: async (call) =>
+        call.kind === 'inspect_session'
+          ? { ok: true, data: { summary: makeSummary('ready', 100), lastReply: '' } }
+          : failure,
+    })
+    const send = () =>
+      env.dispatcher.sendRemoteFromTool({
+        originSessionId: 'origin',
+        targetHost: REMOTE_TARGET,
+        targetSessionId: 'child',
+        text: 'Follow up',
+        now: false,
+        report: false,
+      })
+    const create = () =>
+      env.dispatcher.startRemoteFromTool({
+        originSessionId: 'origin',
+        targetHost: REMOTE_TARGET,
+        targetProjectPath: null,
+        targetProjectName: null,
+        agentId: 'pi',
+        agentName: 'Pi',
+        prompt: 'Begin',
+        report: false,
+      })
+    await expect(send()).rejects.toThrow(/may still have arrived.*read_session_history/)
+    await expect(create()).rejects.toThrow(/may still have been started.*list_sessions/)
+
+    // What never went, or was refused there, did not run.
+    failure = { ok: false, code: 'offline', message: 'Far is offline.' }
+    await expect(send()).rejects.toThrow(/^Far is offline\.$/)
+    failure = { ok: false, code: 'conflict', message: 'Busy.', remoteCode: 'busy' }
+    await expect(send()).rejects.toThrow(/^Busy\.$/)
+  })
+
   it('tells the sender why another computer did not take its message', async () => {
     const message = 'Update Kettu on Far to 0.1.43 or later, then try again.'
     const env = await createDispatcher({

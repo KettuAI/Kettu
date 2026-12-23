@@ -84,6 +84,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneBody, PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { formatShortcut, isMac, isMod } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import {
@@ -475,6 +476,10 @@ const SideChat = memo(function SideChat({
       runningNow ? mode : undefined,
       images,
       askOverrides,
+      () => {
+        if (submittedDraft) clearSubmittedSideDraft(targetSessionId, submittedDraft)
+        setError(null)
+      },
     )
       .then((result) => {
         if (submittedDraft) {
@@ -485,7 +490,7 @@ const SideChat = memo(function SideChat({
           toast(t('sideChat.steerFallbackQueued'), undefined, { tone: 'info' })
         }
       })
-      .catch((reason: unknown) => setError(errorMessage(reason)))
+      .catch((reason: unknown) => setError(sendErrorMessage(reason)))
       .finally(() => setSending(false))
   }
 
@@ -638,7 +643,7 @@ const SideChat = memo(function SideChat({
         'queue',
         storedImageInputs(item.images),
         itemOverrides,
-      ).catch((reason: unknown) => offerUndo(item, errorMessage(reason)))
+      ).catch((reason: unknown) => offerUndo(item, sendErrorMessage(reason)))
     } else {
       const block = queuedSideBlock(sessionId, item)
       if (block !== null) {

@@ -202,6 +202,7 @@ import {
   useDraftBrowserAnnotations,
 } from './composer/browser-annotations'
 import { draftQuotes, serializeComposerQuotes } from './composer/draft-quotes'
+import { clearArrived } from './composer/draft-send'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
 import {
@@ -1377,6 +1378,7 @@ function DraftComposer({
           language: i18n.language || undefined,
         },
         hostId,
+        () => clearArrived(draftKey, taken),
       )
       taskStarted(taskPath)
       openTask(view.id)

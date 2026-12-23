@@ -3,8 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
+import type { HostEvent } from '@shared/agent-host'
 import { CONFIG_SYNC_CORE_DOMAINS, type ConfigSyncBackendOption } from '@shared/config-sync'
+import { watchSyncedChanges } from '../../agent-host/sync-changes'
 import { EXIT_FLUSH_MS, hasNetwork, PULL_INTERVAL_MS, SETTLE_MS } from './auto-sync'
+import { ChangeHandover } from './change-handover'
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { ConfigSyncManager } from './manager'
@@ -101,12 +104,22 @@ function setup() {
     id: string,
     settings: Record<string, Record<string, unknown>> = { general: {} },
     clockOffset = 0,
+    /** What the app that ran before on the same computer left. */
+    before?: { dir: string; adapter: SettingsAdapter; keyStore: InMemorySyncKeyStore },
   ) => {
-    const dir = await mkdtemp(join(tmpdir(), 'kettu-auto-sync-'))
-    dirs.push(dir)
-    const adapter = new SettingsAdapter(settings)
-    const computer = { online: true, hostReady: true, account: SIGNED_IN }
-    const keyStore = new InMemorySyncKeyStore()
+    const dir = before?.dir ?? (await mkdtemp(join(tmpdir(), 'kettu-auto-sync-')))
+    if (!before) dirs.push(dir)
+    const adapter = before?.adapter ?? new SettingsAdapter(settings)
+    const computer = { online: true, hostReady: true, account: SIGNED_IN, hostHangs: false }
+    const keyStore = before?.keyStore ?? new InMemorySyncKeyStore()
+    // The agent host tells of its changes a moment later, and of all of them when it is asked.
+    const hostChanges = watchSyncedChanges(() => service.localChanged())
+    const handover: ChangeHandover = new ChangeHandover((requestId) => {
+      if (computer.hostHangs) return true
+      hostChanges.flush()
+      handover.answered(requestId)
+      return true
+    })
     const warnings: string[] = []
     const service = new ConfigSyncService({
       userDataPath: dir,
@@ -124,7 +137,7 @@ function setup() {
     })
     services.push(service)
     // As the stores do for whoever writes to them, a sync included.
-    const { applyRemoteChanges } = adapter
+    const { applyRemoteChanges } = SettingsAdapter.prototype
     adapter.applyRemoteChanges = async (batch) => {
       await applyRemoteChanges.call(adapter, batch)
       service.localChanged()
@@ -134,7 +147,13 @@ function setup() {
     for (const domain of CONFIG_SYNC_CORE_DOMAINS) {
       await service.setDomainEnabled(domain, domain === 'settings' || domain === 'commands-roles')
     }
+    const write = (key: string, value: unknown) => {
+      const [section, field] = key.split('.') as [string, string]
+      const all = adapter.settings as Record<string, Record<string, unknown>>
+      adapter.settings = { ...all, [section]: { ...all[section], [field]: value } }
+    }
     return {
+      dir,
       adapter,
       computer,
       keyStore,
@@ -145,10 +164,13 @@ function setup() {
         return (adapter.settings as Record<string, Record<string, unknown>>)[section]?.[field]
       },
       set: (key: string, value: unknown) => {
-        const [section, field] = key.split('.') as [string, string]
-        const all = adapter.settings as Record<string, Record<string, unknown>>
-        adapter.settings = { ...all, [section]: { ...all[section], [field]: value } }
+        write(key, value)
         service.localChanged()
+      },
+      /** A change in one of the agent host's stores, such as a memory. */
+      setInHost: (key: string, value: unknown) => {
+        write(key, value)
+        hostChanges.saw({ type: 'memory.changed' } as HostEvent)
       },
       /** Turns sync on, by hand as in the settings. */
       join: async () => {
@@ -160,6 +182,7 @@ function setup() {
         service.startAutomatic({
           hostReady: () => computer.hostReady,
           online: () => computer.online,
+          handOver: () => handover.ask(),
         }),
     }
   }
@@ -573,6 +596,37 @@ describe('quitting (#8680)', () => {
     const { pulls } = vault
     await b.service.flushAutomatic()
     expect(vault.pulls).toBe(pulls)
+  })
+
+  it.each([0, 250, 999, 1_000])('uploads what the host changed %i ms before', async (ms) => {
+    const { vault, pair } = setup()
+    const [a] = await pair()
+    a.setInHost(TITLES, 'just before quitting')
+    await vi.advanceTimersByTimeAsync(ms)
+    await a.service.flushAutomatic()
+    expect(vault.writes).toBe(1)
+  })
+
+  it.each(['cloud', 'host'])('uploads first at the next start what the %s held up', async (who) => {
+    const { vault, device, pair } = setup()
+    const [a] = await pair()
+    if (who === 'cloud') vault.hang = true
+    else a.computer.hostHangs = true
+    a.setInHost(TITLES, 'kept')
+    let done = false
+    const flushed = a.service.flushAutomatic().then(() => (done = true))
+    await vi.advanceTimersByTimeAsync(EXIT_FLUSH_MS)
+    expect(done).toBe(true)
+    await flushed
+    a.service.stop()
+    services.splice(services.indexOf(a.service), 1)
+    expect(vault.writes).toBe(0)
+
+    vault.hang = false
+    const again = await device('a', undefined, 0, a)
+    again.automatic()
+    await pass(5_000, 1_000)
+    expect(vault.writes).toBe(1)
   })
 
   it('goes on after a few seconds when the cloud does not answer', async () => {

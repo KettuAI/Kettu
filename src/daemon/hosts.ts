@@ -136,6 +136,7 @@ import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
 import type { MarketKeysPush } from '../main/market-keys'
+import { ChangeHandover } from '../main/sync/change-handover'
 import {
   hostSettings,
   reachesHost,
@@ -471,6 +472,9 @@ export class Hosts {
     (snapshot: HostSyncSnapshot | null) => void
   >()
   private nextSyncSnapshotId = 1
+  readonly syncedChanges = new ChangeHandover((requestId) =>
+    this.agent.post({ type: 'host:sync-changes-request', requestId }),
+  )
   private readonly syncApplyRequests = new Map<
     number,
     (result: HostSyncApplyResult | null) => void
@@ -2691,6 +2695,9 @@ export class Hosts {
       case 'host:sync-local-changed':
         this.options.onSyncedDataChanged?.()
         break
+      case 'host:sync-changes':
+        this.syncedChanges.answered(message.requestId)
+        break
       case 'host:projects':
         if (isStringList(message.paths)) {
           this.projects = message.paths
@@ -3297,6 +3304,7 @@ export class Hosts {
     for (const answer of [...this.externalMcpRequests.values()]) answer(null)
     for (const answer of [...this.syncSnapshotRequests.values()]) answer(null)
     this.syncSnapshotRequests.clear()
+    this.syncedChanges.end()
     for (const answer of [...this.syncApplyRequests.values()]) answer(null)
     this.syncApplyRequests.clear()
     for (const answer of [...this.syncBackendRequests.values()]) {

@@ -27,6 +27,8 @@ export interface AutoSyncEnvironment {
   /** The agent host answers, without which most of the workspace cannot be read. */
   hostReady(): boolean
   online(): boolean
+  /** Has the agent host tell now of changes it holds back for a moment, through `localChanged`. */
+  handOver(): Promise<void>
 }
 
 export interface AutoSyncDeps extends AutoSyncEnvironment {
@@ -163,7 +165,7 @@ export class AutoSync {
 
   /** Uploads changes that still wait for their turn, for as long as a quit can wait, then stops. */
   async flush(timeoutMs = EXIT_FLUSH_MS): Promise<void> {
-    if (this.active && (this.running || this.waiting)) {
+    if (this.active) {
       let timer: Timer | undefined
       const timeout = new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)))
       const work = this.uploadWaiting().catch((error: unknown) => this.warn(error))
@@ -174,6 +176,7 @@ export class AutoSync {
   }
 
   private async uploadWaiting(): Promise<void> {
+    if (this.deps.hostReady()) await this.deps.handOver()
     await this.running?.done
     // Without these it would only fail, and the next start uploads the changes.
     if (!this.waiting || this.failures > 0 || this.blocked) return

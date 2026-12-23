@@ -2843,6 +2843,7 @@ async function start(): Promise<void> {
       configSync.startAutomatic({
         hostReady: () => agentHost.state === 'ready',
         online: () => net.isOnline(),
+        handOver: () => agentHost.syncedChanges.ask(),
       }),
     )
     .catch((error: unknown) => {
