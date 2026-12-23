@@ -14373,7 +14373,10 @@ export class BotManager {
       reporting: (request) =>
         (this.reportTimers.has(request.botId) || this.flushingReports.has(request.botId)) &&
         this.deliveryActions.hasPendingMainReport(request),
-      probe: (request) => this.readWorkStateProbe(request),
+      probe: async (request) =>
+        this.isSessionUnreadable(request)
+          ? { kind: 'unavailable' }
+          : this.readWorkStateProbe(request),
       gone: async (request) => {
         if (!this.hasOpenChildWork(request)) await this.failMissingWork(request)
       },
@@ -17252,6 +17255,15 @@ export class BotManager {
     return true
   }
 
+  /** Whether a local session is not known, but may be one of the stored ones that did not read. */
+  private isSessionUnreadable({ targetHostId, sessionId, botId }: BotRequest): boolean {
+    return (
+      targetHostId === null &&
+      sessionId !== null &&
+      this.deps.sessions.chatSessionState?.(sessionId, botId) === 'unreadable'
+    )
+  }
+
   /** Whether a local work session currently holds an active, unremoved Git worktree. */
   private hasActiveWorkWorktree(request: BotRequest, sessionId: string): boolean {
     if (!request.worktree || request.inPlace === true) return false
@@ -17439,20 +17451,25 @@ export class BotManager {
     why: 'merged' | 'discarded',
     /**
      * `explain`: the work is over, so its session says why a worktree stays. `expected`: what the
-     * user was shown of the work they discard.
+     * user was shown of the work they discard. `onUnread`: called when it could not be looked at.
      */
-    options: { explain?: boolean; expected?: WorktreeInspection } = {},
+    options: { explain?: boolean; onUnread?: () => void; expected?: WorktreeInspection } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     if (!request.sessionId) return 'gone'
     const { status, endedAt } = request
     // Follow-ups to delivered work may merge it, so only work that stopped short is tied to its turn.
     const stoppedShort = status === 'failed' || status === 'cancelled'
     if (request.targetHostId === null) {
+      if (why === 'merged' && this.isSessionUnreadable(request)) {
+        options.onUnread?.()
+        return 'kept'
+      }
       return (
         (await this.deps.sessions.removeBotWorktree?.(request.sessionId, why, {
           stillWanted: () => this.requests.get(request.id) === request && request.status === status,
           ...(stoppedShort && endedAt !== null ? { workEndedAt: endedAt } : {}),
           ...(options.explain ? { explain: true } : {}),
+          ...(options.onUnread ? { onUnread: options.onUnread } : {}),
           ...(options.expected ? { expected: options.expected } : {}),
         })) ?? 'kept'
       )
@@ -17475,6 +17492,7 @@ export class BotManager {
       ) {
         return 'gone'
       }
+      if (answer.code !== 'not_found' && answer.code !== 'outdated') options.onUnread?.()
       return 'kept'
     }
     const data = answer.data as { result?: unknown; merged?: unknown } | null
