@@ -7,6 +7,7 @@
 // answered from it: nobody should allow what they were not shown.
 
 import type { HostToMain } from '@shared/host-control'
+import { redactLogText } from '@shared/log/process-log'
 import {
   noticeKindOf,
   PLUGIN_CHANNEL_LIMITS,
@@ -69,9 +70,9 @@ export class PluginChannels {
   /**
    * Tells the channels the notice's kind was sent to. Never waits for one. `facts` is what a
    * permission request asks for: a plugin that may relay answers is told it, and only it can then
-   * answer that request.
+   * answer that request. `full` is all of what a finished Routine run said, its secrets masked.
    */
-  notice(message: Notice, facts?: RequestFacts): void {
+  notice(message: Notice, facts?: RequestFacts | null, full?: string): void {
     const kind = noticeKindOf(message.kind)
     const asked =
       facts && message.kind === 'permission' && message.request?.allow && message.request.deny
@@ -96,7 +97,11 @@ export class PluginChannels {
             ? clip(message.title, PLUGIN_CHANNEL_LIMITS.noticeTitle)
             : this.deps.plain(kind),
       }
-      if (words) notice.text = clip(message.body, PLUGIN_CHANNEL_LIMITS.noticeText)
+      if (words) {
+        const line = full === undefined ? message.body : redactLogText(message.body)
+        notice.text = clip(line, PLUGIN_CHANNEL_LIMITS.noticeText)
+        if (full !== undefined) notice.fullText = full
+      }
       if (asked && relays) {
         notice.request = {
           id: asked.id,

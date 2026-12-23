@@ -16,7 +16,6 @@ import {
   receiveNewKeptRuns,
   withKeptRuns,
 } from '@shared/kept-runs'
-import { markdownFirstLine } from '@shared/markdown-line'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from '@shared/schedule'
@@ -30,7 +29,6 @@ import {
   isTimeLimit,
   revisedAt,
   ROUTINE_ID,
-  RUN_OUTPUT_BYTES,
   RUNS_PAGE,
   ROUTINE_NAME_CHARS,
   ROUTINE_NAME_FROM_PROMPT,
@@ -76,6 +74,7 @@ import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
 import { OldRuns } from './old-runs'
+import { cutOutput, fullResult, resultLine } from './results'
 import { askingModeForScope } from './scope'
 import {
   LIMITS_FRESH_MS,
@@ -107,6 +106,8 @@ export interface RoutineEvents {
     sessionId: string,
     title: string,
     body: string,
+    /** All of what a run that ended says, for the plugin channels alone. */
+    full?: string,
   ): void
   /** An agent's routines paused at a plan limit, announced once per pause. */
   paused(agentId: AgentId, title: string, body: string): void
@@ -1784,7 +1785,7 @@ export class RoutinesManager {
     this.emit(run)
     void this.publish(run.routineId)
     this.setWorking()
-    this.notify(run)
+    this.notify(run, result.output ?? null)
     const finishedRoutine = this.routines.get(run.routineId)
     if (finishedRoutine?.botId && this.deps.bots) {
       void this.deps.bots
@@ -1853,25 +1854,20 @@ export class RoutinesManager {
     this.startNext()
   }
 
-  private notify(run: RoutineRun): void {
+  /** `output` is the whole answer, of which the run's record may keep only the start. */
+  private notify(run: RoutineRun, output: string | null): void {
     if (!run.sessionId) return
     const name = this.nameOf(run.routineId)
-    if (run.status === 'succeeded') {
-      this.deps.events.attention(
-        'routine-ended',
-        run.sessionId,
-        name,
-        firstLine(run.output) ?? t('routines.ended'),
-      )
-    } else if (run.status === 'failed' || run.status === 'timed_out') {
-      // A failed run ends too, so it follows the same switch and says why it failed.
-      this.deps.events.attention(
-        'routine-ended',
-        run.sessionId,
-        t('routines.failed', { name }),
-        run.error?.message ?? t('routines.timedOut'),
-      )
-    }
+    // A failed run ends too, so it follows the same switch and says why it failed.
+    const failed = run.status === 'failed' || run.status === 'timed_out'
+    if (!failed && run.status !== 'succeeded') return
+    this.deps.events.attention(
+      'routine-ended',
+      run.sessionId,
+      failed ? t('routines.failed', { name }) : name,
+      resultLine(run, output),
+      fullResult(run, output),
+    )
   }
 
   private startNext(): void {
@@ -2247,27 +2243,6 @@ export function routineName(name: string, prompt: string): string {
   return chars.length > ROUTINE_NAME_FROM_PROMPT
     ? chars.slice(0, ROUTINE_NAME_FROM_PROMPT).join('').trimEnd()
     : line
-}
-
-/** The first line of an output, as plain text, to say what a finished run found. */
-function firstLine(output: string | null): string | null {
-  if (!output) return null
-  return markdownFirstLine(output) || null
-}
-
-/** A run keeps at most 64 KB of output, on a character boundary. */
-function cutOutput(output: string | null): string | null {
-  if (output === null || output === '') return null
-  if (Buffer.byteLength(output, 'utf8') <= RUN_OUTPUT_BYTES) return output
-  let bytes = 0
-  let cut = ''
-  for (const char of output) {
-    const size = Buffer.byteLength(char, 'utf8')
-    if (bytes + size > RUN_OUTPUT_BYTES) break
-    bytes += size
-    cut += char
-  }
-  return cut
 }
 
 function messageOf(error: unknown): string {
