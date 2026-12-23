@@ -1206,6 +1206,17 @@ const reasoning: Scenario = async (turn) => {
   return 'end_turn'
 }
 
+// As a provider does that ends a long thought with nothing but a line break. A command shows no
+// notice for it, so start the agent with `FAKE_AGENT_SCENARIO=empty-reply` to see one.
+const emptyReply: Scenario = async (turn) => {
+  turn.session.emptyReply = !turn.session.emptyReply
+  if (!turn.session.emptyReply) return attachments(turn)
+  if (!(await stream(turn, THOUGHT_TEXT, { kind: 'thought' }))) return 'cancelled'
+  await stream(turn, '\n', { messageId: turn.messageId(), chunks: ['\n'] })
+  await sendUsage(turn)
+  return 'end_turn'
+}
+
 const svg: Scenario = async (turn) => {
   if (!(await stream(turn, SVG_REPLY, { messageId: turn.messageId() }))) return 'cancelled'
   return 'end_turn'
@@ -1723,6 +1734,7 @@ export const SCENARIO_RUNNERS: Record<ScenarioName, Scenario> = {
   error,
   'auth-required': authRequired,
   'out-of-credit': outOfCredit,
+  'empty-reply': emptyReply,
   'limit-stop': limitStop,
   'large-history': largeHistory,
   'slow-start': slowStart,

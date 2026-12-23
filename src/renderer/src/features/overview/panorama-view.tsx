@@ -39,7 +39,7 @@ import type { PartButton } from '@renderer/features/theme-components/data'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { CardSlot } from '@renderer/features/slots/card-slot'
+import { HostCardSlot } from '@renderer/features/slots/card-slot'
 import { opensOnPress } from '@renderer/features/theme-components/opens-on-press'
 import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { basename, clockTime, limitShort, longAgo, shortDuration } from '@renderer/lib/format'
@@ -225,21 +225,21 @@ export function PanoramaView({
     }
   }, [watchedHostIds, liveLoads, namesHosts, hostFilter, remotes])
 
-  // Tightest plan quota across visible hosts.
-  const quotaHostIds = useMemo<(string | null)[]>(() => {
+  // The hosts the filter leaves, for the tightest plan quota and the cards of plugins.
+  const shownHostIds = useMemo<(string | null)[]>(() => {
     if (hostFilter === THIS_COMPUTER) return [null]
     if (hostFilter !== null) return [hostFilter]
     return [null, ...remotes.map((h) => h.id)]
   }, [hostFilter, remotes])
   const hostAgentLists = useAgentsStore(
-    useShallow((s) => quotaHostIds.map((id) => agentsOn(s, id))),
+    useShallow((s) => shownHostIds.map((id) => agentsOn(s, id))),
   )
   const readings = usePlanReadings()
   const providersByHost = useAgentProvidersStore((s) => s.byHost)
 
   const quota = useMemo(() => {
     const accounts = accountAgents(
-      quotaHostIds.map((hostId, idx) => ({
+      shownHostIds.map((hostId, idx) => ({
         hostId,
         agents: withOfficialDisabledAgents(
           listedAgents(hostAgentLists[idx]!),
@@ -273,7 +273,7 @@ export function PanoramaView({
       windowLabel: limitShort(tightest.limit),
       resetShort,
     }
-  }, [quotaHostIds, hostAgentLists, providersByHost, readings, now, hostFilter])
+  }, [shownHostIds, hostAgentLists, providersByHost, readings, now, hostFilter])
 
   // Live jobs breakdown & filter.
   const jobCounts = useMemo(() => {
@@ -1505,7 +1505,7 @@ export function PanoramaView({
           </div>
         )}
 
-        <CardSlot slot="overview.card" card="k-ov-surface-card" />
+        <HostCardSlot slot="overview.card" hosts={shownHostIds} card="k-ov-surface-card" />
       </div>
       {cancelTargetTask && (
         <CancelTaskDialog

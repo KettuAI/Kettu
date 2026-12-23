@@ -5,6 +5,12 @@ import { canonicalClaudeModel, harnessOf } from './agents'
 import { documentedClaudeEfforts } from './claude-efforts'
 import { carriedEffort, modelHasNoLevels } from './effort'
 import {
+  hasOwnLevels,
+  listedByOpenCode,
+  providerStartLevels,
+  type EffortProvider,
+} from './provider-start-levels'
+import {
   defaultProviderModelId,
   isLoopbackUrl,
   modelProtocols,
@@ -968,7 +974,7 @@ export function decodeProviderModelChoice(
 
 /**
  * Points every reference to a model provider in stored data at its new id: `providerId` fields and
- * encoded model choices. Returns `value` itself when it holds none.
+ * encoded model choices, also those that are keys. Returns `value` itself when it holds none.
  */
 export function moveProviderRefs<T>(value: T, fromId: string, toId: string): T {
   const fromPrefix = encodeProviderModelChoice(fromId, '')
@@ -986,8 +992,9 @@ export function moveProviderRefs<T>(value: T, fromId: string, toId: string): T {
     let changed = false
     const next: Record<string, unknown> = {}
     for (const [key, item] of Object.entries(node)) {
-      next[key] = key === 'providerId' && item === fromId ? toId : visit(item)
-      if (next[key] !== item) changed = true
+      const at = visit(key) as string
+      next[at] = key === 'providerId' && item === fromId ? toId : visit(item)
+      if (at !== key || next[at] !== item) changed = true
     }
     return changed ? next : node
   }
@@ -1465,10 +1472,10 @@ export function buildProviderEffortOption(
   harnessId: HarnessId,
   model?: Pick<ProviderModel, 'id' | 'reasoning' | 'reasoningLevels'> | null,
   currentValue?: string | null,
+  levels: readonly string[] = providerModelEffortLevels(harnessId, model),
 ): ConfigOption | null {
   const optionId = providerEffortOptionId(harnessId)
   if (!optionId) return null
-  const levels = providerModelEffortLevels(harnessId, model)
   if (levels.length === 0) return null
   const carried = currentValue ? carriedEffort(levels, currentValue) : null
   const value = carried ?? defaultProviderEffort(harnessId, model, levels)
@@ -1485,7 +1492,7 @@ export function buildProviderEffortOption(
 export interface ResolveProviderEffortParams {
   harnessId: HarnessId | null
   providerView: SessionProviderView | null
-  providerRecord: Pick<ModelProvider, 'models'> | undefined
+  providerRecord: EffortProvider | undefined
   knownLevels: Readonly<Record<string, ConfigOption>> | undefined
   fallbackOption: SelectConfigOption | undefined
   pickedValue: string | undefined
@@ -1502,6 +1509,7 @@ export interface ResolveProviderEffortParams {
  * - An open session that reported its options (`sessionConfig`) shows its own levels.
  * - Custom provider models with `reasoning: false` return `undefined`.
  * - Custom provider models with explicit `reasoningLevels` always synthesize from those levels.
+ * - Pi's come from what its launch sets, OpenCode's from its earlier session on the same model.
  * - Otherwise reuses cached `knownLevels[model]` only when it exposes usable tunable levels
  *   (ignoring empty or single-choice `none`/`off`/`default` placeholders), falling back to
  *   `buildProviderEffortOption`.
@@ -1560,15 +1568,19 @@ export function resolveProviderEffortOption({
       ? String(fallbackOption.value)
       : undefined
   const effectivePicked = pickedValue ?? fallbackValue
-  // These three take the levels Kettu starts them with, so what they listed for an official model of
-  // the same name never applies.
+  // These take the levels Kettu starts them with, so what they listed for an official model of the
+  // same name never applies.
   if (
     harnessId !== 'claude-code' &&
     harnessId !== 'deepseek' &&
     harnessId !== 'antigravity' &&
-    !modelMeta?.reasoningLevels?.length
+    harnessId !== 'pi' &&
+    !hasOwnLevels(modelMeta)
   ) {
-    const known = findKnownProviderLevels(knownLevels, harnessId, providerView.model)
+    const known =
+      harnessId === 'opencode'
+        ? listedByOpenCode(providerView, knownLevels)
+        : findKnownProviderLevels(knownLevels, harnessId, providerView.model)
     if (hasUsableEffortChoices(known)) {
       const levels = known.choices.map((c) => c.value)
       const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
@@ -1579,7 +1591,14 @@ export function resolveProviderEffortOption({
     }
   }
   const effectiveModelMeta = modelMeta ?? { id: providerView.model }
-  const built = buildProviderEffortOption(harnessId, effectiveModelMeta, effectivePicked)
+  const built = buildProviderEffortOption(
+    harnessId,
+    effectiveModelMeta,
+    effectivePicked,
+    harnessId === 'pi'
+      ? providerStartLevels(harnessId, providerView, providerRecord, undefined)
+      : undefined,
+  )
   return built && built.type === 'select' && built.choices
     ? (built as SelectConfigOption)
     : undefined

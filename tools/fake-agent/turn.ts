@@ -22,6 +22,8 @@ export interface FakeSessionState {
   signedOut: boolean
   /** Its last prompt failed with the out-of-credit scenario. */
   outOfCredit: boolean
+  /** Its last prompt got the empty reply of the empty-reply scenario. */
+  emptyReply: boolean
   mode: string
   model: string
   thought: string

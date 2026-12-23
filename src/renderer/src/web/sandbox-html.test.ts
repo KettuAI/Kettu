@@ -123,6 +123,7 @@ describe('assembleHtml', () => {
     expect(assembled).toMatch(
       new RegExp(`<h1 ${SOURCE_ATTRIBUTE}="[a-z0-9]{8}:${h1Offset}" id="title">`),
     )
+    expect(assembled).toContain('<meta http-equiv="x-dns-prefetch-control" content="off">')
     // Verify the sandbox shim runs before page-runtime.
     expect(assembled.indexOf('__kettuSandboxShim.start')).toBeGreaterThan(-1)
     expect(assembled.indexOf('__kettuRuntime.start')).toBeGreaterThan(

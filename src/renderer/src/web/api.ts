@@ -69,6 +69,7 @@ import { ClipboardBlocked, writeClipboardItem } from '@renderer/lib/clipboard-ac
 import { copyPath } from '@renderer/lib/copy-path'
 import { blobOf } from '@renderer/lib/media-blobs'
 import { copyText } from '@renderer/lib/copy-text'
+import { onFrameKey } from '@renderer/lib/frame-keys'
 import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
@@ -556,7 +557,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return () => notices.delete(listener)
       },
       reportInteractive: () => {},
-      onShortcut: never,
+      onShortcut: onFrameKey,
     },
     artifacts: {
       open: (id) => openFrame(link, id),
@@ -971,6 +972,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       onChanged: (listener) =>
         adminEvent('diagnostics.changed', (event) => listener(event.status.debug)),
+    },
+    // The browser draws this client; Kettu's own graphics belong to the desktop app.
+    graphics: {
+      get: async () => ({ acceleration: true, active: true, crashedLastRun: false }),
+      setAcceleration: () => unsupported('change hardware acceleration'),
+      dismissNotice: async () => {},
+      restart: () => unsupported('restart Kettu'),
+      reportLoad: () => {},
     },
     report: webReports(admin, {
       diagnosticsStatus: () => readDiagnostics(),
@@ -1655,6 +1664,7 @@ function openWebRemoteDesktopBinaryViewer(
         ? { mapPrimaryModifier: params.mapPrimaryModifier }
         : {}),
       ...(typeof params?.localCursor === 'boolean' ? { localCursor: params.localCursor } : {}),
+      ...(params?.clipboard === true ? { clipboard: true } : {}),
     }
 
     let openedControl: Awaited<ReturnType<WebDataLane['openStream']>>

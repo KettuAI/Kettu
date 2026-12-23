@@ -1,13 +1,21 @@
 // An account's plan limits are its own, wherever it is signed in: each host reads them for its
 // agents, and every view shows the newest of those readings.
 
-import type { AgentStatus, PlanLimit, PlanResets, ResetsError } from '@shared/agent-host'
+import { readsOwnBalance } from '@shared/account-balances'
+import type {
+  AgentProvider,
+  AgentStatus,
+  PlanLimit,
+  PlanResets,
+  ResetsError,
+} from '@shared/agent-host'
 import {
   planAccountCardKey,
   planAccountKey,
   planAccountKeys,
   planOwnKey,
   workspaceNames,
+  workspaceUsageKey,
 } from '@shared/plan-accounts'
 import { isLimitExhausted, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import type { AgentId } from '@shared/thread'
@@ -17,7 +25,8 @@ import { planTier } from '@renderer/lib/plan-tier'
 export type PlanReadingAgent = Pick<
   AgentStatus,
   'harnessId' | 'account' | 'limits' | 'officialDisabled'
->
+> &
+  Partial<Pick<AgentStatus, 'providers'>>
 
 /** A computer's agents, null being this computer. */
 export interface HostAgentList {
@@ -49,13 +58,15 @@ export interface PlanReading {
   hostId: string | null
   limits: PlanLimit[]
   readAt: number
+  /** The provider's usage it is of, for an OpenCode workspace's. */
+  usage?: NonNullable<AgentProvider['usage']>
 }
 
 /**
  * The newest reading of each account on any of `hosts`. Limits belong to the account, so one
  * signed in on several computers shows one reading everywhere; windows of two readings are never
  * mixed, so a window only an older one has does not come back. A reading is found by each key its
- * account goes by on `hosts`.
+ * account goes by on `hosts`, and an OpenCode workspace's by its `workspaceUsageKey`.
  */
 export function newestReadings(hosts: readonly HostPlanList[]): Map<string, PlanReading> {
   const readings = new Map<string, PlanReading>()
@@ -63,6 +74,19 @@ export function newestReadings(hosts: readonly HostPlanList[]): Map<string, Plan
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
       if (agent.officialDisabled === true) continue
+      for (const provider of agent.providers ?? []) {
+        const workspace = workspaceUsageKey(provider)
+        const usage = provider.usage
+        const at = readAtOf(usage?.limits ?? [])
+        if (workspace === null || !usage || at === null) continue
+        const kept = readings.get(workspace)
+        // Of two readings of one time, the one whose computer has not failed since.
+        const fresher =
+          !kept ||
+          at > kept.readAt ||
+          (at === kept.readAt && kept.usage?.state === 'error' && usage.state !== 'error')
+        if (fresher) readings.set(workspace, { hostId, limits: usage.limits, readAt: at, usage })
+      }
       const key = keys.of(agent)
       const readAt = readAtOf(agent.limits)
       if (key === null || readAt === null) continue
@@ -85,6 +109,18 @@ export function newestLimits(
   if (agent.officialDisabled === true) return []
   const key = accountKey(agent)
   return (key === null ? undefined : readings.get(key)?.limits) ?? agent.limits
+}
+
+/** An OpenCode agent's providers, each with its workspace's usage as last read on any host. */
+export function newestProviders(
+  readings: ReadonlyMap<string, PlanReading>,
+  agent: Pick<AgentStatus, 'providers'>,
+): AgentProvider[] {
+  return (agent.providers ?? []).map((provider) => {
+    const key = workspaceUsageKey(provider)
+    const usage = key === null ? undefined : readings.get(key)?.usage
+    return usage && usage !== provider.usage ? { ...provider, usage } : provider
+  })
 }
 
 /** A key for what is one computer's own, such as an agent whose account cannot be told. */
@@ -175,7 +211,7 @@ export function accountAgents(
         key,
         hostId,
         hostIds: [hostId],
-        agent,
+        agent: agent.providers ? { ...agent, providers: newestProviders(readings, agent) } : agent,
         limits: newestLimits(readings, agent),
         resets: resetsOf(agent, hostId),
         name: agent.name,
@@ -322,8 +358,9 @@ export interface LimitWay {
 
 /**
  * What a refresh reads, by card key: an account once, through its computers in turn, an agent
- * that runs before one only installed; an OpenCode agent's providers and any other agent with
- * limits on their own computer. `reachable` says which computers answer now. `force`, for a
+ * that runs before one only installed; an OpenCode agent's providers on their own computer, or
+ * while that is away on another with one of their workspaces; and any other agent with limits on
+ * its own. `reachable` says which computers answer now. `force`, for a
  * refresh the user asked for, also reads accounts whose administrator manages their usage, since
  * one may have opened its numbers since.
  */
@@ -348,7 +385,14 @@ export function limitWays(
       // One that is not started is read too, or its card would keep an old reading.
       if (!running && agent.state !== 'available') continue
       const asked = options?.force === true && agent.limitsReason === 'administrator-managed'
-      if (agent.limits.length === 0 && !agent.capabilities.reports && !asked) continue
+      if (
+        agent.limits.length === 0 &&
+        !agent.capabilities.reports &&
+        !asked &&
+        !readsOwnBalance(agent)
+      ) {
+        continue
+      }
       if (account === null) {
         ways.set(ownKey(hostId, agent.id), [{ hostId, agentId: agent.id, running }])
         continue
@@ -357,6 +401,7 @@ export function limitWays(
       ways.set(key, [...(ways.get(key) ?? []), { hostId, agentId: agent.id, running }])
     }
   }
+  addWorkspaceWays(hosts, ways)
   const accountOf = new Map(
     hosts.flatMap(({ agents }) =>
       agents.flatMap((agent) => {
@@ -377,4 +422,26 @@ export function limitWays(
       return [key, ...aliases].map((each) => [each, ordered] as const)
     }),
   )
+}
+
+/** For an OpenCode agent that cannot be read, the ways to the others on one of its workspaces. */
+function addWorkspaceWays(
+  hosts: readonly HostAgentList[],
+  ways: Map<string, (LimitWay & { running: boolean })[]>,
+): void {
+  const listed = hosts.flatMap(({ hostId, agents }) =>
+    agents.flatMap((agent) => {
+      if (agent.disabled || agent.registered === false || agent.officialDisabled === true) return []
+      const workspaces = (agent.providers ?? []).flatMap((p) => workspaceUsageKey(p) ?? [])
+      const key = ownKey(hostId, agent.id)
+      return workspaces.length > 0 ? [{ key, workspaces, own: ways.get(key) }] : []
+    }),
+  )
+  for (const { key, workspaces, own } of listed) {
+    if (own) continue
+    const others = listed
+      .filter((other) => other.workspaces.some((workspace) => workspaces.includes(workspace)))
+      .flatMap((other) => other.own ?? [])
+    if (others.length > 0) ways.set(key, others)
+  }
 }

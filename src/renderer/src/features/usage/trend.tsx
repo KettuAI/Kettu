@@ -23,6 +23,7 @@ import {
   activeAverage,
   legendHidden,
   seriesOf,
+  shownBars,
   shownSeries,
   type MetricKind,
   type TrendBar,
@@ -148,7 +149,9 @@ function TrendDrawing({
   const now = useClock((at) => Math.floor(at / 300_000) * 300_000)
 
   const later = (bar: TrendBar) => begun !== null && bar.from >= begun
-  const past = bars.filter((bar) => !later(bar))
+  // What the bars as drawn say; whether there is any usage, and the scale, count every agent.
+  const seen = shownBars(bars, shown)
+  const past = seen.filter((bar) => !later(bar))
   const totals = useMemo(() => {
     const sums: Partial<Record<AgentId, number>> = {}
     for (const bar of bars) {
@@ -168,9 +171,9 @@ function TrendDrawing({
   const active = past.filter((bar) => bar.total > 0).length
   const perPeriod = activeAverage(past.map((bar) => bar.total))
   const above = hourAverage
-    ? past.filter((bar) => bar.total > 0 && bar.total > (averageAt(bar) ?? 0)).length
+    ? bars.filter((bar) => !later(bar) && bar.total > 0 && bar.total > (averageAt(bar) ?? 0)).length
     : null
-  const empty = !past.some((bar) => bar.total > 0)
+  const empty = !bars.some((bar) => !later(bar) && bar.total > 0)
 
   // The scale holds every agent's part and the averages, so hiding one moves nothing else.
   const width = size.width
@@ -181,14 +184,13 @@ function TrendDrawing({
   const yMax = top > 0 ? Math.ceil(top / step) * step : 1
   const y = (value: number) => PAD_TOP + plotH - (value / yMax) * plotH
   const n = bars.length
-  const stackTop = (bar: TrendBar) => shown.reduce((sum, id) => sum + (bar.byAgent[id] ?? 0), 0)
 
   const ticks: number[] = []
   for (let value = 0; value <= yMax + step / 1000; value += step) ticks.push(value)
   const tickLabels = ticks.map((value) => (value === 0 ? '0' : axisFormat(value)))
   const nowIndex = begun === null ? -1 : bars.findIndex((bar) => bar.from <= now && now < bar.to)
-  const peak = busiest && !later(busiest) ? bars.indexOf(busiest) : -1
-  const peakText = peak >= 0 ? format(stackTop(bars[peak]!)) : ''
+  const peak = busiest ? seen.indexOf(busiest) : -1
+  const peakText = busiest ? format(busiest.total) : ''
   const nowText = nowIndex >= 0 ? t('trend.now') : ''
   const measureKey = `${tickLabels.join('\0')}\n${peakText}\n${nowText}`
   const [measured, setMeasured] = useState<{
@@ -240,8 +242,8 @@ function TrendDrawing({
   const point = (index: number, target: SVGSVGElement | null) => {
     setChosen(index)
     if (!target || index < 0) return setTip(null)
-    const bar = bars[index]!
-    const value = later(bar) ? 0 : stackTop(bar)
+    const bar = seen[index]!
+    const value = later(bar) ? 0 : bar.total
     setTip(rectIn(target, xOf(index) + slot / 2, y(value) - 2, 0, 0))
   }
   const svgOf = () => plot.current?.querySelector('svg') ?? null
@@ -282,7 +284,7 @@ function TrendDrawing({
   const nowWidth = activeMeasured?.now || estimateAxisTextWidth(nowText)
   const peakWidth = activeMeasured?.peak || estimateAxisTextWidth(peakText)
   const peakX = xOf(peak) + slot / 2
-  const peakY = peak >= 0 ? y(stackTop(bars[peak]!)) - 7 : 0
+  const peakY = busiest ? y(busiest.total) - 7 : 0
   const plotRange = { minX: padLeft, maxX: width }
   const placed =
     nowX !== null && peak >= 0
@@ -304,7 +306,7 @@ function TrendDrawing({
       ? null
       : (placed?.peak ?? placePeakLabel({ centerX: peakX, labelWidth: peakWidth, ...plotRange }))
   const title = t(TITLE[kind][unit])
-  const chosenBar = chosen === null ? null : bars[chosen]
+  const chosenBar = chosen === null ? null : seen[chosen]
 
   return (
     <section
@@ -542,9 +544,9 @@ function TrendDrawing({
                         value={format(chosenBar.byAgent[id]!)}
                       />
                     ))}
-                  {stackTop(chosenBar) > 0 ? (
+                  {chosenBar.total > 0 ? (
                     shown.filter((id) => (chosenBar.byAgent[id] ?? 0) > 0).length > 1 && (
-                      <TipRow label={t('trend.total')} value={format(stackTop(chosenBar))} strong />
+                      <TipRow label={t('trend.total')} value={format(chosenBar.total)} strong />
                     )
                   ) : (
                     <TipRow label={t('figures.none')} value="" />
@@ -572,10 +574,7 @@ function TrendDrawing({
                 t={t}
                 i18nKey="trend.busiest"
                 values={{
-                  when:
-                    unit === 'hour'
-                      ? labels.short[bars.indexOf(busiest)]
-                      : labels.long[bars.indexOf(busiest)],
+                  when: unit === 'hour' ? labels.short[peak] : labels.long[peak],
                   value: format(busiest.total),
                 }}
                 components={{ b: <b /> }}
@@ -654,9 +653,9 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
   const shown = shownSeries(series, hidden)
 
   const later = (bar: TrendBar) => begun !== null && bar.from >= begun
-  const past = bars.filter((bar) => !later(bar))
-  const sum = (bar: TrendBar) => shown.reduce((all, id) => all + (bar.byAgent[id] ?? 0), 0)
-  const sums = bars.map(sum)
+  const seen = shownBars(bars, shown)
+  const past = seen.filter((bar) => !later(bar))
+  const sums = seen.map((bar) => bar.total)
   const { hourAverage } = props
   const usual = (bar: TrendBar) => hourAverage?.[new Date(bar.from).getHours()] ?? 0
   const active = past.filter((bar) => bar.total > 0)
@@ -679,7 +678,7 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
     (best, bar) => (!best || bar.total > best.total ? bar : best),
     null,
   )
-  const empty = !past.some((bar) => bar.total > 0)
+  const empty = !bars.some((bar) => !later(bar) && bar.total > 0)
   const axis = new Map(
     axisLabels(
       unit,
@@ -704,13 +703,15 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
   const facts = [
     busiest &&
       t('trend.busiest', {
-        when: (unit === 'hour' ? labels.short : labels.long)[bars.indexOf(busiest)],
+        when: (unit === 'hour' ? labels.short : labels.long)[seen.indexOf(busiest)],
         value: format(busiest.total),
       }),
     t(`trend.active.${unit}`, { active: active.length, count: past.length }),
     perPeriod !== null && t(`trend.per.${unit}`, { value: format(perPeriod) }),
     hourAverage &&
-      t('trend.above', { count: active.filter((bar) => bar.total > usual(bar)).length }),
+      t('trend.above', {
+        count: bars.filter((bar) => !later(bar) && bar.total > 0 && bar.total > usual(bar)).length,
+      }),
   ]
 
   return (

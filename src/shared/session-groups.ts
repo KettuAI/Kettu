@@ -4,6 +4,7 @@
 import {
   isActivelyRunning,
   isWaitingBackground,
+  repliedWithBackgroundWork,
   type AgentOptions,
   type AgentStatus,
   type PlanLimit,
@@ -21,6 +22,8 @@ export interface SessionGroups {
   needsYou: SessionSummary[]
   running: SessionSummary[]
   finished: SessionSummary[]
+  /** Replied, with background work still going on: neither running nor finished. */
+  background: SessionSummary[]
   /** The latest sessions, while none of the other groups has one. */
   recent: SessionSummary[]
 }
@@ -117,8 +120,19 @@ export function isGroupRunning(
 }
 
 /**
- * The groups: what waits for the user, what runs, what finished out of view, and while none of
- * these has a session, the latest sessions. `finished` and `recent` cap their groups.
+ * Whether a session has replied and only waits for its background work. A failed turn stays a
+ * failure, whatever it left running.
+ */
+export function waitsForBackground(summary: SessionSummary, subagentCount = 0): boolean {
+  if (summary.status !== 'ready' && !isWaitingBackground(summary)) return false
+  if (summary.attention === 'error' || needsYou(summary)) return false
+  return !isGroupRunning(summary, subagentCount) && repliedWithBackgroundWork(summary)
+}
+
+/**
+ * The groups: what waits for the user, what runs, what only waits for its background work, what
+ * finished out of view, and while none of these has a session, the latest sessions. `finished` and
+ * `recent` cap their groups.
  */
 export function groupSessions(
   summaries: readonly SessionSummary[],
@@ -127,27 +141,33 @@ export function groupSessions(
     recent?: number
     /** Optional host-scoped / offline-aware active sub-agent count override. */
     subagentCount?: (summary: SessionSummary) => number
+    /** Whether what a session last said still holds, as an offline host's does not. */
+    current?: (summary: SessionSummary) => boolean
   } = {},
 ): SessionGroups {
   const subagentCounts = rows.subagentCount ? null : runningSubagentCounts(summaries)
-  const isRunning = (summary: SessionSummary): boolean => {
-    const count = rows.subagentCount
+  const countOf = (summary: SessionSummary): number =>
+    rows.subagentCount
       ? rows.subagentCount(summary)
       : activeSubagentCount(summary, subagentCounts!.get(summary.id) ?? 0)
-    return isGroupRunning(summary, count)
-  }
+  const isRunning = (summary: SessionSummary): boolean => isGroupRunning(summary, countOf(summary))
   const shown = summaries.filter(listed).sort(newestFirst)
   const waiting = shown.filter(needsYou)
   const running = shown.filter((s) => !needsYou(s) && isRunning(s))
+  const background = shown.filter(
+    (s) => (rows.current?.(s) ?? true) && waitsForBackground(s, countOf(s)),
+  )
+  const inBackground = new Set(background)
   const finished = shown
-    .filter((s) => !needsYou(s) && !isRunning(s))
+    .filter((s) => !needsYou(s) && !isRunning(s) && !inBackground.has(s))
     .filter((s) => s.attention === 'unread' || s.attention === 'error')
     .slice(0, rows.finished ?? FINISHED_ROWS)
-  const busy = waiting.length + running.length + finished.length > 0
+  const busy = waiting.length + running.length + finished.length + background.length > 0
   return {
     needsYou: waiting,
     running,
     finished,
+    background,
     recent: busy
       ? []
       : shown.filter((s) => s.parentId === null).slice(0, rows.recent ?? RECENT_ROWS),

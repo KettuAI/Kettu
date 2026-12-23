@@ -138,6 +138,49 @@ export function buildBotSearchHaystack(params: {
   return haystackOf(params.name, handleTag, rawHandle, bio, params.host)
 }
 
+/** What a sub-session is found by beside its own text: its parent's title. */
+export interface SearchParent {
+  title: string
+  /** The folded text of the session without its parent's title. */
+  own: string
+}
+
+/**
+ * The folded text a session is found by. An archived one is also found by its parent's title and
+ * its Bot, as `sessions.listArchived` finds it on the host.
+ */
+export function buildSessionSearchText(params: {
+  title: string
+  project?: string | null
+  host?: string | null
+  branch?: string | null
+  description?: string | null
+  archived?: { parentTitle: string | null; bot?: SessionSummary['bot'] } | null
+}): { haystack: string; parent?: SearchParent } {
+  const { title, project, host, branch, description, archived } = params
+  const bot = archived?.bot
+  const own = haystackOf(
+    title,
+    project,
+    host,
+    branch,
+    description,
+    bot?.botName,
+    botHandleTag(bot?.botHandle),
+  )
+  const parentTitle = archived?.parentTitle
+  if (!parentTitle) return { haystack: own }
+  return { haystack: `${own}\n${foldBulk(parentTitle)}`, parent: { title: parentTitle, own } }
+}
+
+/** The parent's title when a session that matches `words` does so only with it, else null. */
+export function parentThatMatched(
+  parent: SearchParent | undefined,
+  words: readonly string[],
+): string | null {
+  return parent && !matchesSearchWords(parent.own, words) ? parent.title : null
+}
+
 /** Builds the folded search haystack for a launched workflow task instance. */
 export function buildTaskSearchHaystack(params: {
   title: string

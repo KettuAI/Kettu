@@ -167,8 +167,8 @@
     "choose": "Choose"
   },
   "notifications": {
-    "stillRunning_one": "{{count}} background task still running · {{body}}",
-    "stillRunning_other": "{{count}} background tasks still running · {{body}}",
+    "stillRunning_one": "Replied, {{count}} background task still running · {{body}}",
+    "stillRunning_other": "Replied, {{count}} background tasks still running · {{body}}",
     "testTitle": "Kettu",
     "testBody": "Notifications are on. This is how an agent that needs you will reach you while this page is open.",
     "openOnly": "Notifications need this page open in the browser, even in a background tab; a closed page gets none.",

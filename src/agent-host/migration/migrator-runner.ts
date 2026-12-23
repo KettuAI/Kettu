@@ -29,7 +29,7 @@ import type { Platform } from '@shared/platform'
 import { HostError, invalidParams } from '../errors'
 import type { Env } from '../find-command'
 import { t } from '../i18n'
-import { proxyFetch } from '../proxy-fetch'
+import { fetchThrough } from '../network'
 import { isLoopbackHost } from '../proxy-resolve'
 import { sanitizeMigrationPlanSecrets } from './secret-scan'
 
@@ -248,7 +248,7 @@ export class MigratorRunner {
   private fetcher(): typeof globalThis.fetch {
     if (this.options.fetchImpl) return this.options.fetchImpl
     const getEnv = this.options.getEnv ?? (() => process.env)
-    return proxyFetch(getEnv, this.options.platform)
+    return fetchThrough(getEnv, this.options.platform)
   }
 
   /** Inspects the cached `kettu-migrate.mjs` and checks it against the pinned size and SHA-256. */

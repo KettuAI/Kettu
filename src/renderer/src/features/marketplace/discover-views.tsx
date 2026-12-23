@@ -1,6 +1,7 @@
 // Discover presentation components: quiet GetPill, 3-up Featured cards, borderless 2-column
 // uniform-height row grid, Skills scenario page, and relevance-ranked Search results with Best matches.
 
+import { useListingText } from './use-item-text'
 import {
   useMemo,
   useRef,
@@ -19,14 +20,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  communityDescription,
-  communityName,
-  kettuId,
-  mergeCommunityLocales,
-  pluginContentsLocales,
-  type CommunityItem,
-} from '@shared/market-community'
+import { kettuId, type CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
@@ -92,6 +86,7 @@ import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
+import { useListMemory } from './list-memory'
 import { MarketPagination } from './pagination'
 import { useMarketPagination } from './pagination-model'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
@@ -112,12 +107,7 @@ import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useNativeInstall } from './native-install'
 import { useListingWorkflow, useWorkflowStanding } from './workflow-actions'
-import {
-  communityWorkflowDescription,
-  communityWorkflowName,
-  kettuPublisher,
-  workflowName,
-} from './workflow-model'
+import { kettuPublisher, workflowName } from './workflow-model'
 import { WorkflowUpdateButton } from './workflows'
 import { MarketCardPart, type MarketCardKind } from './item-parts'
 import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
@@ -870,11 +860,9 @@ function CommunityThemeDiscoverItem({
   first?: boolean
   whyText?: string | null
 }) {
-  const { t, i18n } = useTranslation('marketplace')
-  const locale = i18n.language
+  const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const name = communityName(item, locale)
-  const description = communityDescription(item, locale)
+  const { name, description } = useListingText(item)
   const publisher = formatPublisherLabel(item.handle, item.official)
   // A theme follows the account to every computer, so it has no picker of computers.
   const action = useMarketplaceThemeAction(item.id, name)
@@ -1005,22 +993,8 @@ function CommunityNonThemeDiscoverItem({
   first?: boolean
   whyText?: string | null
 }) {
-  const { t, i18n } = useTranslation('marketplace')
-  const locale = i18n.language
-  const addedWorkflow = useListingWorkflow(item.kind === 'workflow' ? item.id : null)
-  const installedPlugin = usePluginOfListing(item.kind === 'agent-plugin' ? item.id : null)
-  const localizedItem =
-    item.kind === 'agent-plugin'
-      ? mergeCommunityLocales(item, pluginContentsLocales(installedPlugin?.contents))
-      : item
-  const name =
-    item.kind === 'workflow'
-      ? communityWorkflowName(item, addedWorkflow?.workflow, locale)
-      : communityName(localizedItem, locale)
-  const description =
-    item.kind === 'workflow'
-      ? communityWorkflowDescription(item, addedWorkflow?.workflow, locale)
-      : communityDescription(localizedItem, locale)
+  const { t } = useTranslation('marketplace')
+  const { name, description } = useListingText(item)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const publisher = formatPublisherLabel(item.handle, item.official)
   const kindKey = COMMUNITY_KIND_KEY[item.kind]
@@ -1712,12 +1686,14 @@ const NO_COMMUNITY = {}
 
 /** Entries that are all here already, a page at a time: a list may hold several hundred. */
 export function PagedRows({
+  list,
   entries,
   scopeKey,
   tab,
   presenceCounts,
   query,
 }: {
+  list: string
   entries: readonly DiscoverEntry[]
   scopeKey: string
   tab: MarketplaceTab
@@ -1726,6 +1702,7 @@ export function PagedRows({
 }) {
   const sectionRef = useRef<HTMLDivElement | null>(null)
   const pager = useMarketPagination({
+    list,
     scopeKey,
     entries,
     totalCount: entries.length,
@@ -1783,14 +1760,15 @@ function RegistrySearchRow() {
 export function McpKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
-  const [category, setCategory] = useState<McpCategory | 'all'>('all')
-  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [category, setCategory] = useListMemory<McpCategory | 'all'>('mcp.category', 'all')
+  const [sort, setSort] = useListMemory<CatalogSort>('mcp.sort', 'popular')
 
   const model = useMemo(
     () => buildMcpPageModel(src, { category, sort }, i18n.language),
     [src, category, sort, i18n.language],
   )
   const pager = useMarketPagination({
+    list: 'mcp',
     scopeKey: `${category}|${sort}`,
     entries: model.entries,
     totalCount: model.totalCount,
@@ -1894,10 +1872,11 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
-  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [sort, setSort] = useListMemory<CatalogSort>('plugins.sort', 'popular')
 
   const model = buildPluginsPageModel(src, { sort }, i18n.language)
   const pager = useMarketPagination({
+    list: 'plugins',
     scopeKey: sort,
     entries: model.entries,
     totalCount: model.totalCount,
@@ -1973,10 +1952,11 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
-  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [sort, setSort] = useListMemory<CatalogSort>('workflow.sort', 'popular')
 
   const model = buildWorkflowsPageModel(src, { sort }, i18n.language)
   const pager = useMarketPagination({
+    list: 'workflow',
     scopeKey: sort,
     entries: model.entries,
     totalCount: model.totalCount,
@@ -2048,9 +2028,9 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
 export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
-  const [scenario, setScenario] = useState<SkillScenario | 'all'>('all')
-  const [publisher, setPublisher] = useState<string>('all')
-  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [scenario, setScenario] = useListMemory<SkillScenario | 'all'>('skills.scenario', 'all')
+  const [publisher, setPublisher] = useListMemory<string>('skills.publisher', 'all')
+  const [sort, setSort] = useListMemory<CatalogSort>('skills.sort', 'popular')
   const [pubOpen, setPubOpen] = useState(false)
 
   const model = useMemo(
@@ -2058,6 +2038,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
     [src, scenario, publisher, sort, i18n.language],
   )
   const pager = useMarketPagination({
+    list: 'skills',
     scopeKey: `${scenario}|${publisher}|${sort}`,
     entries: model.entries,
     totalCount: model.totalCount,
@@ -2240,7 +2221,7 @@ export function DiscoverSearchView({
   const { hasMultipleComputers, selectHost } = useMarketplaceScopeInfo()
   const chosen = useChosenComputerFacts()
   const { computers, things } = useComputerThings(hasMultipleComputers)
-  const [selected, setSelected] = useState<{ q: string; kind: DiscoverKind }>({
+  const [selected, setSelected] = useListMemory<{ q: string; kind: DiscoverKind }>('search.kind', {
     q: query,
     kind: 'all',
   })
@@ -2443,6 +2424,7 @@ export function DiscoverSearchView({
             </span>
           </div>
           <PagedRows
+            list="search"
             entries={activeEntries}
             scopeKey={`${effectiveKind}|${query}`}
             tab={effectiveKind}

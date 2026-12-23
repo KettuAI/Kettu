@@ -1,0 +1,258 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { MotionGlobalConfig } from 'motion/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ArchivedSessionItem, ConversationHit, SessionSummary } from '@shared/agent-host'
+import type { BotView } from '@shared/bots'
+import { SearchDialog } from '@renderer/features/search/search-dialog'
+import { applyLanguage } from '@renderer/lib/i18n'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
+import {
+  usePluginSurfacesStore,
+  type HostSurfaces,
+  type PluginSlotSource,
+} from '@renderer/stores/plugin-surfaces'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { useViewStore } from '@renderer/stores/view'
+import { seedStores } from './fixtures'
+
+MotionGlobalConfig.skipAnimations = true
+
+const PROJECT = '/work/atlas'
+const NOTHING = new Promise<never>(() => {})
+
+type Answer = (params: Record<string, unknown>) => unknown
+let answers: Record<string, Answer> = {}
+const request = vi.fn((method: string, params: Record<string, unknown>) => {
+  const answer = answers[method]
+  return answer ? Promise.resolve(answer(params)) : NOTHING
+})
+
+function session(id: string, title: string, rest: Partial<SessionSummary> = {}): SessionSummary {
+  const base = Object.values(useSessionsStore.getState().byId)[0]!
+  return {
+    ...base,
+    id,
+    title,
+    projectPath: PROJECT,
+    parentId: null,
+    origin: 'user',
+    archivedAt: null,
+    branch: null,
+    ...rest,
+  }
+}
+
+const work = (id: string, title: string, visibility: 'project' | 'bot_private' | undefined) =>
+  session(id, title, {
+    origin: 'bot_work',
+    bot: { botId: 'helper', role: 'work', ...(visibility ? { visibility } : {}) },
+  } as Partial<SessionSummary>)
+
+const hit = (summary: SessionSummary, archived = false): ConversationHit => ({
+  sessionId: summary.id,
+  pos: 0,
+  entryId: `${summary.id}-1`,
+  role: 'agent',
+  snippet: 'a pinecone fell',
+  ...(archived ? { archived, summary } : {}),
+})
+
+const page = (items: ArchivedSessionItem[]) => ({
+  items,
+  nextCursor: null,
+  total: items.length,
+  totalArchived: items.length,
+  projectFacets: [],
+  agentFacets: [],
+})
+
+const field = () => document.querySelector<HTMLInputElement>('[role="combobox"]')!
+const rows = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+const titles = () => rows().map((row) => row.querySelector('.ui-cmc__name')?.textContent)
+const count = (scope: string) =>
+  [...document.querySelectorAll('[role="tab"]')]
+    .find((tab) => tab.textContent?.startsWith(scope))
+    ?.querySelector('.ui-cmc__scope-count')?.textContent
+const type = (value: string) => fireEvent.change(field(), { target: { value } })
+const press = (name: string) =>
+  fireEvent.click([...document.querySelectorAll('button')].find((b) => b.textContent === name)!)
+
+function open(sessions: SessionSummary[], scope: string): void {
+  useSessionsStore.getState().setAll(sessions)
+  useViewStore.setState({ searchOpen: true, searchInit: { scope } as never })
+  render(<SearchDialog />)
+}
+
+beforeEach(() => {
+  applyLanguage('en')
+  seedStores()
+  request.mockClear()
+  answers = {}
+  Object.assign(window.kettu as unknown as Record<string, unknown>, { agents: { request } })
+  useHostsStore.setState({ status: null })
+  useBotsStore.setState({
+    byId: { helper: { id: 'helper', name: 'Helper', showWorkInProjects: true } as BotView },
+    loaded: true,
+  })
+  useProjectsStore.setState({
+    projects: [{ path: PROJECT, name: 'Atlas', missing: false, archivedAt: null } as never],
+  })
+})
+afterEach(() => {
+  cleanup()
+  usePluginSurfacesStore.setState({ byHost: {} })
+  useViewStore.setState({ searchOpen: false, searchInit: null } as never)
+})
+
+describe('Bot work in what was said (#10116)', () => {
+  it('lists and counts the work a project shows, by the rule of the titles', async () => {
+    const all = [
+      session('plain', 'Sample plain'),
+      work('shown', 'Sample shown', 'project'),
+      work('default', 'Sample default', undefined),
+      work('private', 'Sample private', 'bot_private'),
+    ]
+    answers['sessions.search'] = () => ({ hits: all.map((item) => hit(item)), indexing: null })
+    open(all, 'conversations')
+    type('pinecone')
+    await vi.waitFor(() => expect(rows()).toHaveLength(3))
+    expect(titles().sort()).toEqual(['Sample default', 'Sample plain', 'Sample shown'])
+    expect(count('Conversations')).toBe('3')
+
+    press('Sessions0')
+    type('sample')
+    await vi.waitFor(() => expect(rows()).toHaveLength(3))
+    expect(titles().sort()).toEqual(['Sample default', 'Sample plain', 'Sample shown'])
+  })
+
+  it('keeps private work out of every result and count, archived too', async () => {
+    const hidden = { ...work('private', 'Sample private', 'bot_private'), archivedAt: 1 }
+    const shown = { ...work('shown', 'Sample shown', 'project'), archivedAt: 1 }
+    answers['sessions.search'] = ({ includeArchived }) => ({
+      hits: includeArchived ? [hit(hidden, true), hit(shown, true)] : [],
+      indexing: null,
+    })
+    answers['sessions.listArchived'] = () =>
+      page([hidden, shown].map((summary) => ({ summary, parentTitle: null, subSessionCount: 0 })))
+    open([], 'sessions')
+    type('sample')
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('1 match in archived sessions'),
+    )
+    press('Search archived sessions')
+    await vi.waitFor(() => expect(titles()).toEqual(['Sample shown']))
+    press('All')
+    await vi.waitFor(() => expect(titles()).toEqual(['Sample shown', 'Sample shown']))
+    expect(document.body.textContent).not.toContain('Sample private')
+  })
+})
+
+describe('an archived sub-session found with its parent (#10136)', () => {
+  const parent = () => session('p', 'Orchid')
+  const child = () => session('c', 'Nebula', { parentId: 'p', archivedAt: 1 })
+  const item = (parentTitle: string | null) => ({
+    summary: child(),
+    parentTitle,
+    subSessionCount: 0,
+  })
+
+  it('lists what the hint counted and names the parent only when it matched', async () => {
+    answers['sessions.listArchived'] = () => page([item('Orchid')])
+    open([parent()], 'sessions')
+    type('Orchid Nebula')
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('1 match in archived sessions'),
+    )
+    press('Search archived sessions')
+    await vi.waitFor(() => expect(titles()).toEqual(['Nebula']))
+    expect(rows()[0]!.textContent).toContain('Sub-session of “Orchid”')
+
+    type('Atlas Nebula')
+    await vi.waitFor(() => expect(titles()).toEqual(['Nebula']))
+    expect(rows()[0]!.textContent).not.toContain('Orchid')
+  })
+
+  it('does not name a parent that is private Bot work', async () => {
+    answers['sessions.listArchived'] = () => page([item('Orchid')])
+    open([work('p', 'Orchid', 'bot_private')], 'sessions')
+    press('Include archived')
+    type('Nebula')
+    await vi.waitFor(() => expect(titles()).toEqual(['Nebula']))
+    type('Orchid Nebula')
+    await vi.waitFor(() => expect(document.body.textContent).toContain('No results for'))
+    expect(titles()).toEqual([])
+  })
+})
+
+describe('what a plugin found for the query before (#10103)', () => {
+  const source: PluginSlotSource = {
+    decl: { slot: 'search.source', id: 'find', title: { en: 'Notes' } } as never,
+    plugin: {
+      pluginId: 'notes',
+      name: 'notes',
+      title: 'Notes',
+      titles: {},
+      icon: null,
+      revision: '1',
+      views: [],
+      panes: [],
+      actions: [],
+      missing: [],
+    } as never,
+    offered: false,
+  }
+  const ran = () => request.mock.calls.filter(([method]) => method === 'plugins.slotRun')
+
+  it('is taken back at once, and neither a click nor Enter runs it', async () => {
+    usePluginSurfacesStore.setState({
+      byHost: {
+        '': {
+          plugins: [source.plugin],
+          settings: [],
+          installed: ['notes'],
+          names: {},
+          slots: { 'search.source': [source] },
+          loaded: true,
+        } as HostSurfaces,
+      },
+    })
+    let answerLate: (result: unknown) => void = () => {}
+    answers['sessions.search'] = () => ({ hits: [], indexing: null })
+    answers['sessions.listArchived'] = () => page([])
+    answers['plugins.slotSearch'] = ({ query }) =>
+      query === 'alpha'
+        ? { ok: true, rows: [{ id: 'a1', title: 'Old row' }] }
+        : new Promise((resolve) => (answerLate = resolve))
+    open([session('s', 'Alpine')], 'all')
+    type('alpha')
+    await vi.waitFor(() => expect(titles()).toContain('Old row'))
+    fireEvent.keyDown(field(), { key: 'ArrowDown' })
+
+    type('alphab')
+    expect(titles()).not.toContain('Old row')
+    expect(document.body.textContent).toContain('Plugins are searching')
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    expect(ran()).toEqual([])
+    expect(useViewStore.getState().searchOpen).toBe(true)
+
+    type('alp')
+    expect(titles()).toEqual(['Alpine'])
+    expect(document.body.textContent).toContain('Plugins are searching')
+    expect(rows()[0]!.getAttribute('aria-selected')).toBe('true')
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        'plugins.slotSearch',
+        expect.objectContaining({ query: 'alp' }),
+      ),
+    )
+    await act(async () => answerLate({ ok: true, rows: [{ id: 'a2', title: 'New row' }] }))
+    expect(titles()).toEqual(['Alpine', 'New row'])
+    expect(document.body.textContent).not.toContain('Plugins are searching')
+    fireEvent.click(rows()[1]!)
+    expect(ran()).toEqual([
+      ['plugins.slotRun', expect.objectContaining({ subject: { kind: 'result', id: 'a2' } })],
+    ])
+  })
+})

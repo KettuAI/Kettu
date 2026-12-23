@@ -12,6 +12,7 @@ export const SCENARIOS = [
   'error',
   'auth-required',
   'out-of-credit',
+  'empty-reply',
   'limit-stop',
   'large-history',
   'slow-start',
@@ -79,6 +80,10 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
   },
   'out-of-credit': {
     description: 'Fails the turn as a provider out of credit does; the retry answers',
+  },
+  'empty-reply': {
+    description:
+      'Thinks, then answers with only a line break; the next turn tells what it was sent',
   },
   'limit-stop': {
     description: 'Uses up the 5-hour window, then fails the turn as Claude Code does at a limit',

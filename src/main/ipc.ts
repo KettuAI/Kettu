@@ -148,7 +148,8 @@ import { applyLoginItemChange, loginItemStatus } from './login-item'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
-import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
+import { clearVerboseRecords } from './app-log'
+import { registerCrashIpc } from './crash-ipc'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
@@ -166,6 +167,7 @@ import {
   validateSettingsPatch,
 } from './settings-schema'
 import { parseScreenHandover, screenHostId } from '@shared/screen-window'
+import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import type { ScreenWindows } from './remote-desktop/screen-windows'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
@@ -422,6 +424,8 @@ const SCREEN_CHANNELS = new Set<string>([
   'themes:read-css',
   'themes:read-components',
   'remote-desktop:open-viewer',
+  'remote-desktop:read-clipboard',
+  'remote-desktop:write-clipboard',
   'screen-window:target',
   'screen-window:taken',
   'screen-window:give-back',
@@ -1496,8 +1500,7 @@ export function registerIpcHandlers({
     reports.stopRecording()
     return null
   })
-  handle('report:crash-notice', 0, () => unexpectedExitNotice())
-  handle('report:dismiss-crash-notice', 0, () => dismissUnexpectedExit())
+  registerCrashIpc(handle, on, quit)
 
   handle('diagnostics:clear-verbose', 0, async () => {
     const until = settings.get().diagnostics.verboseUntil
@@ -2581,6 +2584,7 @@ export function registerIpcHandlers({
       params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
     )
   })
+  registerPageClipboardIpc(handle, clipboard)
   handle('screen-windows:list', 0, () => screenWindows.list())
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
   on('screen-window:open', (_, value) => {

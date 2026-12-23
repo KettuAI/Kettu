@@ -268,6 +268,16 @@ export function activeAverage(values: readonly number[]): number | null {
   return used.length > 0 ? used.reduce((sum, value) => sum + value, 0) / used.length : null
 }
 
+/**
+ * What the cost of a period can be set against in the one before: nothing was used, some or all of
+ * what was used has no price, or its whole cost is known.
+ */
+export function costBefore({ tokens, parts }: Figures): 'unused' | 'unpriced' | 'partly' | 'known' {
+  if (tokens <= 0) return 'unused'
+  if (parts.cost === null) return 'unpriced'
+  return parts.unpricedTokens > 0 ? 'partly' : 'known'
+}
+
 export interface DayTotal {
   /** The day's start, or the hour's when summed over `hourStarts`. */
   day: number
@@ -562,6 +572,14 @@ export function seriesOf(bars: readonly TrendBar[], order: readonly AgentId[]): 
   return order.filter((id) => bars.some((bar) => (bar.byAgent[id] ?? 0) > 0))
 }
 
+/** The bars with only the agents in `shown` in their totals, as the chart draws them. */
+export function shownBars(bars: readonly TrendBar[], shown: readonly AgentId[]): TrendBar[] {
+  return bars.map((bar) => ({
+    ...bar,
+    total: shown.reduce((sum, id) => sum + (bar.byAgent[id] ?? 0), 0),
+  }))
+}
+
 /** The series the legend leaves shown; all of them when it would leave none. */
 export function shownSeries(series: readonly AgentId[], hidden: readonly AgentId[]): AgentId[] {
   const shown = series.filter((id) => !hidden.includes(id))
@@ -693,15 +711,18 @@ export function modelRows(
   return ranked(rows)
 }
 
-/** A row per agent, keyed by its id, from the models' usage. */
+/**
+ * A row per agent, keyed by its id, from the projects' usage: a turn is in one project, while it
+ * counts for each of its models.
+ */
 export function agentRows(
-  summary: Pick<UsageSummary, 'models'>,
+  summary: Pick<UsageSummary, 'projects'>,
   agent: AgentFilter,
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): BreakdownRow[] {
   const rows = new Map<string, RowSum>()
-  for (const row of summary.models) {
+  for (const row of summary.projects) {
     if (!matchesAgentFilter(row.agentId, agent)) continue
     addRow(rows, row.agentId, null, null, row, metric, scope)
   }
@@ -857,13 +878,13 @@ export function detailedProjectRows(
 }
 
 export function detailedAgentRows(
-  summary: Pick<UsageSummary, 'models'>,
+  summary: Pick<UsageSummary, 'projects'>,
   agent: AgentFilter,
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): DetailedBreakdownRow[] {
   const rows = new Map<string, DetailedRowSum>()
-  for (const row of summary.models) {
+  for (const row of summary.projects) {
     if (!matchesAgentFilter(row.agentId, agent)) continue
     addDetailedRow(rows, row.agentId, null, null, row, metric, scope)
   }

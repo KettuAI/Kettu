@@ -313,7 +313,9 @@ function HoverFloat({
     const side = row.closest('.ui-as-side, aside') ?? row
     const r = row.getBoundingClientRect()
     const left = side.getBoundingClientRect().right + 8
-    let top = r.top + r.height / 2 - 13
+    const line = card ? (el.firstElementChild as HTMLElement) : el
+    const middle = card ? line.offsetTop + line.offsetHeight / 2 : el.offsetHeight / 2
+    let top = r.top + r.height / 2 - middle
     const height = el.offsetHeight
     if (top + height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - height)
     el.style.left = `${left}px`
