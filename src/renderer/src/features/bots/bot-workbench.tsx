@@ -240,7 +240,9 @@ import { BotMemoryDocPage } from './bot-memory-doc'
 import { BotProfileColumn } from './bot-panel'
 import { BotColumnResizer } from './bot-panel-resizer'
 import { useBotColumnCounts, useBotOpenChatSummaries } from './bot-task-extras'
+import { BotWorkNow } from './bot-work-now'
 import { BotWorkRecord } from './bot-work-record'
+import { useBotOpenWork } from './use-bot-open-work'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
 import { useChannelChatHint } from './channel-roles'
@@ -2212,6 +2214,8 @@ export function BotEmptyComposer({
   // `pendingMain` is the default chat's, which the first chat need not be any more.
   const sendsToMain = isMain && isBotDefaultChat(bot, shownChat)
   const showHero = soleEmpty ?? isMain
+  const openWork = useBotOpenWork(bot.id, offline)
+  const workNow = isMain && openWork.length > 0 && <BotWorkNow bot={bot} work={openWork} />
   const pendingKey = botEmptyStartKey(bot.id, shownChat.id)
   const sendChat = useBotsStore((s) => s.sendChat)
   const storePending = useBotsStore((s) =>
@@ -2723,7 +2727,7 @@ export function BotEmptyComposer({
       >
         <div className="kbw-chat-empty">
           <div className="kbw-chat-empty__inner">
-            <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />
+            {workNow || <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />}
             <h2 className="kbw-chat-empty__title">{t('chats.emptyTitle')}</h2>
             <p className="kbw-chat-empty__desc">{t('chats.emptyBody', { name: bot.name })}</p>
             {!offline && (
@@ -2768,6 +2772,7 @@ export function BotEmptyComposer({
     >
       <div className="kbw-empty">
         <div className="kbw-empty__inner">
+          {workNow}
           <div className="kbw-hero">
             <BotAvatar
               avatar={bot.avatar}
@@ -2807,7 +2812,7 @@ export function BotEmptyComposer({
 
           {composer}
 
-          {!offline && (
+          {!offline && !workNow && (
             <div className="kbw-starters">
               {starters.map((starter) => (
                 <Button

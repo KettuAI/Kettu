@@ -13,7 +13,7 @@ import { resolveBotRequestSource, type ResolvedBotRequestSource } from './bot-ta
  */
 export function useBotRequestSource(
   bot: BotView,
-  request: BotRequest,
+  request: Pick<BotRequest, 'source'>,
   variant: 'record' | 'detail' = 'detail',
 ): ResolvedBotRequestSource {
   const { t } = useTranslation('bots')
