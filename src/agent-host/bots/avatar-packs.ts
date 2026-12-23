@@ -3,7 +3,7 @@
 // square PNG/WebP or sanitized SVG) before anything is written to disk.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   AVATAR_PACK_MANIFEST,
@@ -23,6 +23,7 @@ import {
   type PackAvatarBundle,
 } from '@shared/avatar-packs'
 import { collectAvatarRigAssets, type AvatarRig } from '@shared/avatar-rig'
+import { recoverFolders, removeFolder, replaceFolder } from '../replace-folder'
 
 const SOURCE_META_FILE = '.kettu-source.json'
 const STAGING_PREFIX = '.staging-'
@@ -108,6 +109,7 @@ export class AvatarPackStore {
 
   /** Lists all valid installed avatar packs along with preloaded `idle` preview data URLs. */
   async list(): Promise<InstalledAvatarPack[]> {
+    await recoverFolders(this.rootDir)
     let entries: string[]
     try {
       entries = await readdir(this.rootDir)
@@ -184,8 +186,7 @@ export class AvatarPackStore {
       }
       const meta: StoredSourceMeta = { source, installedAt: now }
       await writeFile(path.join(stagingDir, SOURCE_META_FILE), `${JSON.stringify(meta, null, 2)}\n`)
-      await rm(targetDir, { recursive: true, force: true })
-      await rename(stagingDir, targetDir)
+      await replaceFolder(stagingDir, targetDir)
     } catch (error) {
       await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
       throw error
@@ -220,8 +221,7 @@ export class AvatarPackStore {
 
   /** Removes an installed pack directory without touching any Bot's copied avatar files. */
   async remove(packId: string): Promise<void> {
-    const dir = this.packDir(packId)
-    await rm(dir, { recursive: true, force: true })
+    await removeFolder(this.packDir(packId))
   }
 
   /** Reads a single image asset from an installed pack as a data URL. */
@@ -247,6 +247,7 @@ export class AvatarPackStore {
     avatarId: string,
   ): Promise<ReadPackAvatarResult | null> {
     const dir = this.packDir(packId)
+    await recoverFolders(this.rootDir)
     const pack = await this.readInstalledPack(packId, dir).catch(() => null)
     if (!pack) return null
     const avatar = pack.avatars.find((a) => a.id === avatarId)

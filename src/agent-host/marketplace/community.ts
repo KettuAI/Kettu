@@ -50,7 +50,8 @@ import {
 } from '@shared/workflow'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { renameWithRetry, type LogFn } from '../storage'
+import { replaceFolder } from '../replace-folder'
+import type { LogFn } from '../storage'
 import { parseWorkflow, problemText, workflowHash } from '../workflow/format'
 import type { CommunityOrigin } from '../workflow/library'
 import { NEEDS_FILE_BYTES, neededKettu, needsFile } from './listing-needs'
@@ -175,27 +176,7 @@ export async function writeFolder(dir: string, files: readonly DownloadedFile[])
       await writeFile(target, file.data, { mode: modeOf(file.data) })
     }
     await mkdir(root, { recursive: true })
-    const backup = path.join(path.dirname(dir), `${PARTIAL}old-${randomUUID()}`)
-    let movedOld = false
-    try {
-      try {
-        await renameWithRetry(dir, backup)
-        movedOld = true
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-      await renameWithRetry(root, dir)
-      if (movedOld) {
-        await rm(backup, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(
-          () => {},
-        )
-      }
-    } catch (error) {
-      if (movedOld) {
-        await renameWithRetry(backup, dir).catch(() => {})
-      }
-      throw error
-    }
+    await replaceFolder(root, dir)
   } catch (error) {
     await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
     throw error

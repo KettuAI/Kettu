@@ -2411,6 +2411,9 @@
     "changed": "The listing changed while the bundle was downloading. Click Install again.",
     "notHttps": "not https"
   },
+  "replaceFolder": {
+    "notPutBack": "Replacing {{name}} failed: {{error}} The version before could not be put back either: {{reason}}. It is kept at {{path}}."
+  },
   "marketSkills": {
     "cancelled": "The download was cancelled. Nothing was installed.",
     "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove that one first: an agent keeps only one of two skills with the same name.",
@@ -2420,7 +2423,7 @@
     "sameName": "{{path}} has its name, {{name}}",
     "notInCatalog": "{{id}} is not in the skills catalog",
     "noRestore": "The copy of this skill is gone, so it cannot be restored.",
-    "notPutBack": "Changing the skill {{name}} failed: {{error}} Its previous files could not be put back either: {{reason}}. Try again to put them back.",
+    "notPutBack": "Changing the skill {{name}} failed: {{error}} Its previous files could not be put back either: {{reason}}. They are kept at {{path}}. Try again to put them back.",
     "noSuchSkill": "The catalog has no skill {{name}}",
     "needsGithub": "Give a github.com repository, or a folder in one",
     "noSkillFile": "There is no {{file}} in {{url}}",

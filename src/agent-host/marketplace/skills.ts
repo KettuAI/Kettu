@@ -12,7 +12,6 @@ import {
   readFile,
   readlink,
   realpath,
-  rename,
   rm,
   stat,
   symlink,
@@ -74,7 +73,8 @@ import {
 import { kettuSkillDirs, kettuSkillRoot, writeKettuSkills } from '../guide/skill-files'
 import { t, translate } from '../i18n'
 import { limiter } from '../map-limit'
-import { JsonFile, type LogFn } from '../storage'
+import { replacedName, replacedPath } from '../replace-folder'
+import { JsonFile, renameWithRetry, type LogFn } from '../storage'
 import { kettuId, listingIdOf } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { skillRoute, type SessionSkill } from './skill-tools'
@@ -102,6 +102,7 @@ import {
   type RepositorySkills,
   type SkillRepositorySpec,
 } from './skill-catalog'
+import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
 import { SkillCopies, type CopiedSkill, type KeepArchive } from './skill-copies'
 import {
   GithubLimitError,
@@ -158,6 +159,7 @@ const limitsOf = (spec: SkillRepositorySpec) => (spec.byFolder ? TREE_SKILL_LIMI
 const PROGRESS_MS = 250
 const MAX_CHILD_SKILL_SCAN = 256
 const PARTIAL = '.partial-'
+const RM_ASIDE = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
 /**
  * Ends the name of the list a skill read by folder has beside it in the catalog until all its files
  * are there. No skill's name holds a dot.
@@ -371,6 +373,8 @@ interface UnrestoredChange {
   moves: FolderMove[]
   /** Every folder the change holds, those already back too. */
   folders: string[]
+  /** Where the skill's own files are until they are back. */
+  kept: string
   error: string
 }
 
@@ -568,7 +572,7 @@ function sameName(kept: readonly MarketSkill[], id: string, name: string): Marke
 /** Moves folders back, last first; what is back leaves `moves`, so a retry goes on from there. */
 async function undoMoves(moves: FolderMove[]): Promise<void> {
   for (let move = moves.at(-1); move; move = moves.at(-1)) {
-    await rename(move.to, move.from)
+    await renameWithRetry(move.to, move.from)
     moves.pop()
   }
 }
@@ -737,6 +741,8 @@ export class MarketSkillsService {
   private readonly rollbackFile: JsonFile<SkillRollbacksFile>
   private rollbacks: SkillRollbacksFile | null = null
   private loadingRollbacks: Promise<SkillRollbacksFile> | null = null
+  /** What a crash left of a change to the folders, settled once before the first change. */
+  private recovering: Promise<void> | null = null
   /** The changes to kept skills' folders, one at a time. */
   private changing: Promise<unknown> = Promise.resolve()
   /** Folders a change still moves or may put back, which a sync leaves alone. */
@@ -927,35 +933,9 @@ export class MarketSkillsService {
 
     const parsedInfo = skillInfo(skillText(skillFiles), item.name)
     const localId = normalizeLocalCustomSkillId(item.id)
-    const current = this.deps.settings().find((skill) => skill.id === localId)
-    const folderName = keptFolder(current ?? { id: localId })
-    await mkdir(this.store, { recursive: true })
-    const storeReal = await realpath(this.store)
-    const partial = path.join(storeReal, `${PARTIAL}${randomUUID()}`)
-    const skillRoot = path.resolve(partial, item.name)
-
-    try {
-      await mkdir(skillRoot, { recursive: true })
-      for (const file of skillFiles) {
-        const target = path.resolve(skillRoot, ...file.path.split('/'))
-        if (!target.startsWith(skillRoot + path.sep)) {
-          throw new HostError('invalid_params', t('marketSkills.outside', { path: file.path }))
-        }
-        await mkdir(path.dirname(target), { recursive: true })
-        const parentReal = await realpath(path.dirname(target))
-        if (parentReal !== skillRoot && !parentReal.startsWith(skillRoot + path.sep)) {
-          throw new HostError('invalid_params', t('marketSkills.outside', { path: file.path }))
-        }
-        await writeFile(target, file.data, { mode: 0o644 })
-      }
-      const finalFolder = path.join(storeReal, folderName)
-      await rm(finalFolder, { recursive: true, force: true })
-      await rename(partial, finalFolder)
-    } catch (error) {
-      await rm(partial, { recursive: true, force: true }).catch(() => {})
-      throw error
-    }
-
+    const folderName = await this.changeSkill(localId, () =>
+      this.writeSynced(localId, item.name, skillFiles),
+    )
     this.present.add(folderName)
     return {
       originalId: item.id,
@@ -971,18 +951,44 @@ export class MarketSkillsService {
     }
   }
 
+  /** Writes a synced skill's files in place of the copy before, and gives its folder's name. */
+  private async writeSynced(id: string, name: string, files: SkillFiles): Promise<string> {
+    const folderName = keptFolder(this.deps.settings().find((skill) => skill.id === id) ?? { id })
+    await mkdir(this.store, { recursive: true })
+    const partial = path.join(await realpath(this.store), `${PARTIAL}${randomUUID()}`)
+    const target = path.join(this.store, folderName)
+    const aside = replacedPath(target)
+    try {
+      await writeSyncedFiles(path.join(partial, name), files)
+      const there = await lstat(target).catch(() => null)
+      const moves = [...(there ? [{ from: target, to: aside }] : []), { from: partial, to: target }]
+      await this.moveFolders(id, name, moves, async () => {})
+    } catch (error) {
+      await rm(partial, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+    await rm(aside, RM_ASIDE).catch(() => {})
+    return folderName
+  }
+
   /** 安全清理远端已删除的自建 Skill 托管目录。 */
   async syncDeleteCustomSkill(rawId: string): Promise<boolean> {
     const localId = normalizeLocalCustomSkillId(rawId)
     const folderName = skillFolder(localId)
+    await this.recovered()
     const entries = await readdir(this.store).catch(() => [])
-    const folders = entries.filter(
-      (name) => name === folderName || name.startsWith(`${folderName}-`),
-    )
+    const own = (name: string) => name === folderName || name.startsWith(`${folderName}-`)
+    // The old copies go first, so that none is put back for a skill that is gone.
+    const folders = [
+      ...entries.filter((name) => own(replacedName(name) ?? '')),
+      ...entries.filter(own),
+    ]
     for (const name of folders) {
       await rm(path.join(this.store, name), { recursive: true, force: true })
       this.present.delete(name)
     }
+    for (const folder of this.unrestored.get(localId)?.folders ?? []) this.held.delete(folder)
+    this.unrestored.delete(localId)
     return folders.length > 0
   }
 
@@ -1441,7 +1447,7 @@ export class MarketSkillsService {
       if (filesDigest(await readFolder(current.origin)) !== source.digest) {
         throw new HostError('conflict', t('marketSkills.sourceMoving', { folder: current.origin }))
       }
-      await rename(partial, path.join(this.store, keptFolder(next)))
+      await renameWithRetry(partial, path.join(this.store, keptFolder(next)))
     } catch (error) {
       await rm(partial, { recursive: true, force: true }).catch(() => {})
       throw error
@@ -2033,7 +2039,7 @@ export class MarketSkillsService {
 
     const dir = skillFolder(id)
     const target = path.join(this.store, dir)
-    const staged = path.join(this.store, `${PARTIAL}${randomUUID()}`)
+    const staged = replacedPath(target)
     const restored = { ...entry.previous, agents: current.agents, on: current.on }
     await mkdir(this.store, { recursive: true })
     const hasCurrent = (await stat(target).catch(() => null))?.isDirectory() === true
@@ -2048,13 +2054,25 @@ export class MarketSkillsService {
       },
     )
     this.present.add(dir)
-    await rm(staged, { recursive: true, force: true }).catch(() => {})
+    await rm(staged, RM_ASIDE).catch(() => {})
     return restored
+  }
+
+  private recovered(): Promise<void> {
+    const settle = async (): Promise<void> => {
+      const kept = this.deps.settings().map((skill) => ({ ...skill, dir: keptFolder(skill) }))
+      const { entries } = await this.loadRollbacks()
+      await recoverSkillFolders(this.store, this.rollbackStore, kept, entries)
+    }
+    return (this.recovering ??= settle().catch((error: unknown) => {
+      this.deps.log('warn', `Could not settle the skills' folders: ${logText(error)}`)
+    }))
   }
 
   /** Runs one change to a kept skill's folders, after undoing what a failed one left. */
   private changeSkill<T>(id: string, run: () => Promise<T>): Promise<T> {
     const next = this.changing.then(async () => {
+      await this.recovered()
       const left = this.unrestored.get(id)
       if (left) {
         await this.putBack(left)
@@ -2082,12 +2100,14 @@ export class MarketSkillsService {
     const done: FolderMove[] = []
     try {
       for (const move of moves) {
-        await rename(move.from, move.to)
+        await renameWithRetry(move.from, move.to)
         done.push(move)
       }
       await commit()
     } catch (error) {
-      const change = { name, moves: done, folders: paths, error: (error as Error).message }
+      const target = moves.at(-1)!.to
+      const kept = done.find((move) => move.from === target)?.to ?? target
+      const change = { name, moves: done, folders: paths, error: (error as Error).message, kept }
       this.unrestored.set(id, change)
       await this.putBack(change)
       this.unrestored.delete(id)
@@ -2098,13 +2118,16 @@ export class MarketSkillsService {
   }
 
   /** Undoes a failed change; what did not go back stays in it for the next try. */
-  private async putBack({ name, moves, error }: UnrestoredChange): Promise<void> {
+  private async putBack({ name, moves, error, kept }: UnrestoredChange): Promise<void> {
     try {
       await undoMoves(moves)
     } catch (undoError) {
       this.deps.log('error', `Could not put back the skill ${name}: ${logText(undoError)}`)
       const reason = (undoError as Error).message
-      throw new HostError('internal', t('marketSkills.notPutBack', { name, error, reason }))
+      throw new HostError(
+        'internal',
+        t('marketSkills.notPutBack', { name, error, reason, path: kept }),
+      )
     }
   }
 
@@ -2127,6 +2150,7 @@ export class MarketSkillsService {
     }
     try {
       await mkdir(this.store, { recursive: true })
+      await this.recovered()
       const entries = await readdir(this.store, { withFileTypes: true })
       const folders = await Promise.all(
         entries
@@ -2148,6 +2172,9 @@ export class MarketSkillsService {
       }
       for (const name of prunable(folders, kept, now)) {
         if (held.has(name) || this.held.has(path.join(this.store, name))) continue
+        // The copy before of a skill that is still there, which the next start settles.
+        const of = replacedName(name)
+        if (of !== null && (kept.has(of) || held.has(of))) continue
         await rm(path.join(this.store, name), { recursive: true, force: true })
       }
       this.present = new Set(
@@ -2542,7 +2569,6 @@ export class MarketSkillsService {
     const dir = skillFolder(id)
     const target = path.join(this.store, dir)
     const partial = path.join(this.store, `${PARTIAL}${randomUUID()}`)
-    const aside = path.join(this.store, `${PARTIAL}${randomUUID()}`)
     const existing = this.deps.settings().find((skill) => skill.id === id)
     const hasCurrent = (await stat(target).catch(() => null))?.isDirectory() === true
     const previous =
@@ -2550,6 +2576,7 @@ export class MarketSkillsService {
         ? { ...existing }
         : null
     const backupDir = path.join(this.rollbackStore, dir)
+    const aside = replacedPath(previous ? backupDir : target)
     const data = previous ? await this.loadRollbacks() : null
     const moves: FolderMove[] = []
     if (previous) {
@@ -2581,7 +2608,7 @@ export class MarketSkillsService {
       throw error
     }
     this.present.add(dir)
-    await rm(aside, { recursive: true, force: true }).catch(() => {})
+    await rm(aside, RM_ASIDE).catch(() => {})
   }
 
   private async pruneRollbacks(): Promise<void> {
@@ -2727,7 +2754,7 @@ export class MarketSkillsService {
       // The same commit read again goes beside the copy too, which is there until it is replaced.
       const dir = copy?.dir === name ? `${name}-${this.now()}` : name
       await rm(this.catalogDir(spec, dir), { recursive: true, force: true })
-      await rename(partial, this.catalogDir(spec, dir))
+      await renameWithRetry(partial, this.catalogDir(spec, dir))
       this.saveCopy(id, {
         fetchedAt: this.now(),
         commit,
