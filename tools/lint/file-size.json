@@ -70,7 +70,7 @@
   "src/renderer/src/features/artifacts/artifacts-page.tsx": 2150,
   "src/renderer/src/features/artifacts/canvas-editor.tsx": 2450,
   "src/renderer/src/features/board/board.css": 4450,
-  "src/renderer/src/features/bots/bot-pages.css": 4900,
+  "src/renderer/src/features/bots/bot-pages.css": 4850,
   "src/renderer/src/features/bots/bot-panel-views.tsx": 2150,
   "src/renderer/src/features/bots/bot-panel.tsx": 3250,
   "src/renderer/src/features/bots/bot-settings.tsx": 2300,

@@ -233,6 +233,37 @@ export interface GlidePanelElement {
   offsetWidth: number
 }
 
+/** Where an interrupted glide stands: how far right it holds the pane, and how much it shows. */
+export interface PaneGlidePosition {
+  mode: PaneGlideMode
+  x: number
+  opacity: number
+}
+
+/**
+ * Reads where the running glide stands as another direction takes over, for the next one to start
+ * there. React has put that direction on the area before an effect cleans up, which ends the
+ * running animation, so its own goes back while it is read. Null when nothing follows the glide.
+ */
+export function readPaneGlidePosition(
+  area: HTMLElement,
+  sidePanel: HTMLElement | null,
+  pane: HTMLElement | null,
+  glide: PaneGlideDirection,
+): PaneGlidePosition | null {
+  const next = area.dataset.glide
+  const mode = area.dataset.glideReady
+  if (!next || !sidePanel || !pane || (mode !== 'split' && mode !== 'overlay')) return null
+  area.dataset.glide = glide
+  const position: PaneGlidePosition = {
+    mode,
+    x: readTranslateX(getComputedStyle(mode === 'split' ? sidePanel : pane).transform),
+    opacity: Number.parseFloat(getComputedStyle(pane).opacity),
+  }
+  area.dataset.glide = next
+  return position
+}
+
 export interface PreparePaneGlideOptions {
   area: GlideDomElement
   content: GlidePanelElement | null
@@ -240,7 +271,7 @@ export interface PreparePaneGlideOptions {
   glide: PaneGlideDirection
   overlay: boolean
   gapPx: number
-  previousTx: number | null
+  interrupted: PaneGlidePosition | null
 }
 
 /**
@@ -254,20 +285,33 @@ export function preparePaneGlideDom({
   glide,
   overlay,
   gapPx,
-  previousTx,
+  interrupted,
 }: PreparePaneGlideOptions): PaneGlideMode {
   const sideWidth = sidePanel?.offsetWidth ?? 0
   const contentWidth = content?.offsetWidth ?? 0
   const safeGap = Number.isFinite(gapPx) && gapPx >= 0 ? gapPx : 8
-  if (overlay || sideWidth <= 0 || contentWidth <= 0) {
+  const mode = overlay || sideWidth <= 0 || contentWidth <= 0 ? 'overlay' : 'split'
+  const from = interrupted?.mode === mode ? interrupted : null
+  if (from && Number.isFinite(from.opacity)) {
+    area.style.setProperty('--kp-glide-from-opacity', `${from.opacity}`)
+  } else {
+    area.style.removeProperty('--kp-glide-from-opacity')
+  }
+  if (mode === 'overlay') {
     area.style.removeProperty('--kp-glide-w')
     area.style.removeProperty('--kp-glide-open-x')
     area.style.removeProperty('--kp-glide-from-x')
+    if (from) {
+      area.style.setProperty(
+        glide === 'open' ? '--kp-glide-open-x' : '--kp-glide-from-x',
+        `${from.x}px`,
+      )
+    }
     area.dataset.glideReady = 'overlay'
     return 'overlay'
   }
   const travel = sideWidth + safeGap
-  const clampedTx = previousTx === null ? null : Math.min(Math.max(previousTx, 0), travel)
+  const clampedTx = from && Math.min(Math.max(from.x, 0), travel)
   area.style.setProperty('--kp-glide-w', `${sideWidth}px`)
   if (glide === 'open') {
     const openX = clampedTx ?? travel
@@ -289,4 +333,5 @@ export function clearPaneGlideDom(area: GlideDomElement | null): void {
   area.style.removeProperty('--kp-glide-w')
   area.style.removeProperty('--kp-glide-open-x')
   area.style.removeProperty('--kp-glide-from-x')
+  area.style.removeProperty('--kp-glide-from-opacity')
 }
