@@ -421,9 +421,10 @@ export interface StoredHistory {
  */
 /**
  * 将条目收敛为会话离线/恢复后的终态表示。
+ * `waits` is the folder card the session still asks with, which outlives its time in memory.
  * 传入 `now` 时，已过期的未决 `bot_target_access` 卡片会按 `expired` 结算，其余未决卡片按 `ended` 结算。
  */
-export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
+export function settled(entry: ThreadEntry, now?: number, waits?: string): ThreadEntry {
   switch (entry.kind) {
     case 'user':
       return stripLegacyBotContextFromEntry(entry)
@@ -441,6 +442,10 @@ export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
       // A request still waiting went unanswered: the call that asked ended with the session.
       return entry.decision === null ? { ...entry, decision: 'timeout' } : entry
     case 'project_mcp':
+      // One the host holds no question for went unanswered: the session's next start asks again.
+      return entry.decision === null && entry.id !== waits
+        ? { ...entry, decision: 'timeout' }
+        : entry
     case 'project_hooks':
       // A card still waiting went unanswered: the session's next start asks again.
       return entry.decision === null ? { ...entry, decision: 'timeout' } : entry

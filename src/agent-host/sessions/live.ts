@@ -40,7 +40,6 @@ import type { ReplayKeeper } from '../artifacts/entries'
 import type { BotTargetAccessAnswer } from '../bots/tools'
 import type { AgentConnection, PermissionAnswer, SessionTarget } from '../connection'
 import { pathKey } from '../paths'
-import type { AnsweredServer } from '../project-mcp'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
@@ -803,14 +802,6 @@ export interface ProjectAsk {
   files: string[]
   /** The servers the harness runs itself once the folder's settings may apply. */
   selfRun?: string[]
-}
-
-/** A session's open card for its folder, with what its answer is kept for. */
-export interface ProjectCard {
-  entryId: string
-  folder: string
-  servers: AnsweredServer[]
-  settings: { harness: HarnessId; digest: string } | null
 }
 
 /** 单条 Bot 目标授权卡片的活跃等待者，按 `(sessionId, entryId)` 隔离以避免跨会话冲突并统一管理超时句柄。 */
