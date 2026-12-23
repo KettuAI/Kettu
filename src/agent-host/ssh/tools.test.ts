@@ -1373,3 +1373,86 @@ describe('SshTools content text output for content-only MCP clients (#6543)', ()
     h.tools.disconnectAll()
   })
 })
+
+describe('SshTools server names', () => {
+  const caller = { sessionId: 's-names' } as never
+  const NAMED = { ...STANDARD_SERVER, name: 'caf\u00E9' }
+  const text = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text
+
+  it('puts the name and the address of a server on its approval cards', async () => {
+    const askExec = vi.fn<SshToolsDeps['askExec']>(() => null)
+    const askBotAccess = vi.fn<NonNullable<SshToolsDeps['askBotAccess']>>(() => null)
+    const vault = () => ({ ...VAULT, servers: [NAMED, PROD_SERVER] })
+    const h = createHarness({ deps: { vault, askExec } })
+    h.tools.leases.grant({
+      ...{ sessionId: 's-names', agentName: 'agy', servers: [NAMED, PROD_SERVER] },
+      ...{ level: 'exec', durationMinutes: 15, approvedByDevice: 'Test Host' },
+    })
+    await h.tools.call(
+      SSH_EXEC,
+      { servers: ['cafe\u0301', 'prod-web-01'], command: 'reboot' },
+      caller,
+    )
+    const [first, second] = askExec.mock.calls[0]![1].targets
+    expect(first).toMatchObject({ name: 'caf\u00E9', endpoint: 'ops@10.0.0.11:22' })
+    expect(second).toMatchObject({ alias: 'prod-web-01', endpoint: 'ops@10.0.0.10:22' })
+    expect(second).not.toHaveProperty('name')
+
+    const bot = createHarness({
+      deps: {
+        ...{ vault, askBotAccess, grantBotAccess: async () => {} },
+        botGrants: () => ({ botName: 'Ops', canExec: true, servers: [] }),
+      },
+    })
+    const ask = { servers: ['caf\u00E9'], level: 'exec', reason: 'check' }
+    await bot.tools.call(SSH_REQUEST_ACCESS, ask, caller)
+    expect(askBotAccess.mock.calls[0]![1]).toMatchObject({
+      ...{ name: 'caf\u00E9', alias: 'stage-web-01', endpoint: 'ops@10.0.0.11:22' },
+    })
+    h.tools.disconnectAll()
+    bot.tools.disconnectAll()
+  })
+
+  it('names every server a name could mean and touches none', async () => {
+    const vault = () => ({ ...VAULT, servers: [NAMED, { ...PROD_SERVER, name: 'caf\u00E9' }] })
+    let granted: string[] | null = null
+    const h = createHarness({
+      deps: {
+        vault,
+        sessionMode: () => ({
+          ...{ mode: 'full_access', tier: 'full', unattended: false, agentName: 'agy' },
+        }),
+        botGrants: () =>
+          granted && {
+            ...{ botName: 'Ops', canExec: true },
+            servers: granted.map((serverId) => ({ serverId, level: 'exec' as const })),
+          },
+      },
+    })
+    const read = vi.spyOn(h.tools.pool, 'readFile')
+    const run = () => h.tools.call(SSH_EXEC, { servers: ['cafe\u0301'], command: 'uptime' }, caller)
+    const calls = [
+      await run(),
+      await h.tools.call(SSH_READ_FILE, { server: 'caf\u00E9', path: '/etc/hosts' }, caller),
+      await h.tools.call(SSH_REQUEST_ACCESS, { servers: ['caf\u00E9'], reason: 'x' }, caller),
+    ]
+    granted = []
+    calls.push(
+      await h.tools.call(SSH_REQUEST_ACCESS, { servers: ['caf\u00E9'], reason: 'x' }, caller),
+    )
+    for (const result of calls) {
+      expect(result.isError).toBe(true)
+      for (const part of ['ambiguous', 'stage-web-01', 'std-1', 'prod-web-01', 'prod-1']) {
+        expect(text(result)).toContain(part)
+      }
+    }
+    expect(h.execSpy).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+
+    // A Bot hears nothing of a server it has no grant for, so its own one is clear.
+    granted = [NAMED.id]
+    expect((await run()).isError).toBeUndefined()
+    expect(h.execSpy.mock.calls.map(([call]) => call.server.id)).toEqual([NAMED.id])
+    h.tools.disconnectAll()
+  })
+})

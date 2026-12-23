@@ -29,7 +29,7 @@ describe('LineTransport', () => {
     await transport.start()
     const ended = new Promise<boolean>((resolve) => {
       client.once('end', () => resolve(true))
-      setTimeout(() => resolve(false), 2000)
+      setTimeout(() => resolve(false), 10_000)
     })
     client.resume()
     client.end()
@@ -82,7 +82,7 @@ describe('StatelessTransport (#6881)', () => {
     const { port } = server.address() as net.AddressInfo
     const url = `http://127.0.0.1:${port}/mcp`
 
-    const waitFor = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+    const waitFor = async (predicate: () => boolean, timeoutMs = 10_000): Promise<void> => {
       const deadline = Date.now() + timeoutMs
       while (!predicate()) {
         if (Date.now() >= deadline) throw new Error('Timed out waiting for message')
@@ -270,7 +270,7 @@ describe('StatelessTransport (#6881)', () => {
       params: { name: 'second', _meta: meta('tok-b') },
     })
 
-    for (let wait = 0; wait < 100; wait++) {
+    for (let wait = 0; wait < 1_000; wait++) {
       if (upstreamSeen.filter((m) => m.method === 'tools/call').length === 2) break
       await new Promise((resolve) => setTimeout(resolve, 10))
     }

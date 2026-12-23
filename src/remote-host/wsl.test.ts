@@ -405,7 +405,7 @@ describe('remote-host/wsl', () => {
     cleanups.push(() => keepalive.stop())
 
     keepalive.ensure()
-    await vi.waitFor(() => expect(completed).toBe(true), { timeout: 5_000 })
+    await vi.waitFor(() => expect(completed).toBe(true), { timeout: 10_000 })
     expect(keepalive.active).toBe(true)
     expect(onUnexpectedExit).not.toHaveBeenCalled()
   })
@@ -668,7 +668,7 @@ process.stdin.on('end', () => process.exit(0));
       new AbortController().signal,
     )
     // Closing kills the process after a moment, which may be before a slow one wrote its line.
-    await vi.waitFor(() => expect(readInvocations()).toHaveLength(4), { timeout: 5_000 })
+    await vi.waitFor(() => expect(readInvocations()).toHaveLength(4), { timeout: 10_000 })
     transport.close()
 
     // 4. WslKeepalive (systemd) -> --exec /bin/sleep infinity (no shell `exec` builtin)

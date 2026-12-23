@@ -544,6 +544,8 @@ interface Reply {
   key: string
   startedAt: number
   firstOutputAt: number | null
+  /** Whether it streamed its thinking. */
+  thought: boolean
   /** The tool calls its blocks start, by block. */
   calls: Map<number, string>
 }
@@ -860,6 +862,7 @@ export class SessionMapper {
       key: String(message.timestamp ?? ctx.now),
       startedAt: ctx.now,
       firstOutputAt: null,
+      thought: false,
       calls: new Map(),
     }
   }
@@ -873,6 +876,11 @@ export class SessionMapper {
     const index = delta.contentIndex
     if (!reply || typeof index !== 'number') return
     switch (delta.type) {
+      case 'thinking_start':
+        // Comes before thinking the provider hides or only sums up later.
+        reply.firstOutputAt ??= ctx.now
+        reply.thought = true
+        return
       case 'text_delta':
       case 'thinking_delta': {
         const text = delta.delta ?? ''
@@ -986,6 +994,7 @@ export class SessionMapper {
       key: String(message.timestamp ?? ctx.now),
       startedAt: ctx.now,
       firstOutputAt: null,
+      thought: false,
       calls: new Map<number, string>(),
     }
     this.reply = null
@@ -999,7 +1008,8 @@ export class SessionMapper {
     // The reply's start comes with its first token; the request went out at its turn_start.
     const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
     this.sentAt = null
-    const sample = timeRequest(tokens.output, sentAt, reply.firstOutputAt, ctx.now)
+    const hidden = reply.thought ? 0 : tokens.thought
+    const sample = timeRequest(tokens.output, sentAt, reply.firstOutputAt, ctx.now, hidden)
     const session = ctx.thread.session
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     // Without a turn_start the reply's start still dates the request, but is too late to time it.

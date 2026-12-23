@@ -35,9 +35,16 @@ import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
+import { SshTargetLabel } from './ssh-target'
+import { shortSshTargetName } from './ssh-target-name'
 import { useAnswering } from './use-answering'
 
 const COLLAPSED_TARGETS = 6
+
+/** The short name of the server with this alias, which is all a run's progress records. */
+function shortNameOf(entry: Entry, alias: string): string {
+  return shortSshTargetName(entry.targets.find((target) => target.alias === alias) ?? { alias })
+}
 
 export const SshExecEntry = memo(function SshExecEntry({
   sessionId,
@@ -152,7 +159,7 @@ function SshExecApprovalCard({
 
   const primaryLabel =
     canCanary && canary
-      ? t('ssh.exec.runCanary', { alias: canaryAlias })
+      ? t('ssh.exec.runCanary', { alias: shortNameOf(entry, canaryAlias) })
       : entry.targets.length > 1
         ? t('ssh.exec.runAll', { count: entry.targets.length })
         : t('ssh.exec.runOne')
@@ -236,15 +243,15 @@ function SshExecApprovalCard({
                   <span
                     key={target.id}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))]',
+                      'inline-flex max-w-full flex-wrap items-center gap-x-1.5 rounded-md border px-2 py-0.5 text-[calc(11px*var(--ui-scale))]',
                       target.tier === 'production'
                         ? 'border-(--danger-border) bg-(--danger-tint) text-foreground'
                         : 'border-border-subtle bg-surface text-secondary',
                     )}
                   >
-                    <span className="font-medium text-foreground">{target.alias}</span>
+                    <SshTargetLabel target={target} />
                     {target.tier === 'production' && (
-                      <span className="font-sans text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
+                      <span className="text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
                         PROD
                       </span>
                     )}
@@ -289,11 +296,11 @@ function SshExecApprovalCard({
                     value={canaryAlias}
                     disabled={disabled}
                     onChange={(e) => setCanaryAlias(e.target.value)}
-                    className="h-7 rounded-md border border-border-default bg-surface px-2 font-mono text-[calc(11px*var(--ui-scale))] text-foreground outline-none focus:border-(--focus)"
+                    className="h-7 max-w-full min-w-0 rounded-md border border-border-default bg-surface px-2 text-[calc(11px*var(--ui-scale))] text-foreground outline-none focus:border-(--focus)"
                   >
                     {entry.targets.map((target) => (
                       <option key={target.id} value={target.alias}>
-                        {target.alias}
+                        {`${target.endpoint} \u00b7 ${shortSshTargetName(target)}`}
                       </option>
                     ))}
                   </select>
@@ -355,7 +362,7 @@ function SshExecRunningCard({ entry, className }: { entry: Entry; className?: st
         <p className="text-ui font-medium text-foreground">
           {entry.phase === 'canary_running'
             ? t('ssh.exec.runningCanary', {
-                alias: entry.canaryTargetAlias || entry.targets[0]?.alias || '',
+                alias: shortNameOf(entry, entry.canaryTargetAlias || entry.targets[0]?.alias || ''),
               })
             : t('ssh.exec.rollingProgress', { completed, total, failed: 0 })}
         </p>
@@ -432,6 +439,8 @@ function SshCanaryReviewCard({
   const failed =
     !canary || canary.status !== 'ok' || (canary.exitCode !== null && canary.exitCode !== 0)
   const remainingCount = Math.max(0, entry.targets.length - 1)
+  const canaryAlias = canary?.alias ?? entry.canaryTargetAlias
+  const canaryTarget = entry.targets.find((target) => target.alias === canaryAlias)
 
   useEffect(() => {
     revealWaiting(card.current)
@@ -477,13 +486,17 @@ function SshCanaryReviewCard({
             <div className="min-w-0 flex-1">
               <p className="text-ui font-semibold text-foreground">
                 {failed
-                  ? t('ssh.canary.failedTitle', {
-                      alias: canary?.alias ?? entry.canaryTargetAlias,
-                    })
-                  : t('ssh.canary.passedTitle', {
-                      alias: canary?.alias ?? entry.canaryTargetAlias,
-                    })}
+                  ? t('ssh.canary.failedTitle', { alias: shortNameOf(entry, canaryAlias) })
+                  : t('ssh.canary.passedTitle', { alias: shortNameOf(entry, canaryAlias) })}
               </p>
+              {canaryTarget && (
+                <p
+                  dir="ltr"
+                  className="font-mono text-[calc(11px*var(--ui-scale))] [overflow-wrap:anywhere] text-secondary"
+                >
+                  {canaryTarget.endpoint}
+                </p>
+              )}
               <p className="font-mono text-[calc(11px*var(--ui-scale))] text-secondary tabular-nums">
                 {t('ssh.canary.meta', {
                   code: canary?.exitCode ?? '—',
@@ -673,7 +686,7 @@ function SshExecSettledLine({ entry, className }: { entry: Entry; className?: st
         <div className="mt-1.5 mb-2 flex flex-col gap-1.5 pl-5">
           {hasCommand && <CommandBlock command={entry.command} />}
           {nodes.map((item) => (
-            <NodeResultRow key={item.serverId} item={item} />
+            <NodeResultRow key={item.serverId} entry={entry} item={item} />
           ))}
         </div>
       )}
@@ -688,21 +701,26 @@ export function SshExecDetails({ entry }: { entry: Entry }) {
     <div className="flex flex-col gap-1.5">
       {hasCommandText(entry.command) && <CommandBlock command={entry.command} />}
       {nodes.map((item) => (
-        <NodeResultRow key={item.serverId} item={item} />
+        <NodeResultRow key={item.serverId} entry={entry} item={item} />
       ))}
     </div>
   )
 }
 
-function NodeResultRow({ item }: { item: SshExecNodeOutcome }) {
+function NodeResultRow({ entry, item }: { entry: Entry; item: SshExecNodeOutcome }) {
   const { t } = useTranslation('session')
   const ok = item.status === 'ok'
   const skipped = item.status === 'skipped' || item.status === 'cancelled'
+  const target = entry.targets.find(({ id }) => id === item.serverId)
   const preview = [item.stdout, item.stderr, item.error].filter(Boolean).join('\n').trim()
   return (
     <div className="rounded-xl border border-border-subtle bg-surface px-3 py-2 text-[calc(12px*var(--ui-scale))]">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono font-semibold text-foreground">{item.alias}</span>
+        {target ? (
+          <SshTargetLabel target={target} />
+        ) : (
+          <span className="font-mono font-semibold text-foreground">{item.alias}</span>
+        )}
         <span
           className={cn(
             'rounded px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',

@@ -90,6 +90,29 @@ export function backspaceAttachmentStep<T extends KeyedAttachment>(
   return { kind: attachment.key === selected ? 'remove' : 'select', attachment }
 }
 
+/**
+ * Lets one press of Backspace or Delete in the attachment row remove one attachment, however long
+ * it is held. Removing moves the focus, to the next attachment or to the text, so the repeats of
+ * that press are held off wherever they arrive.
+ */
+export class AttachmentRemovalKey {
+  private held: string | null = null
+
+  /** What a key does in the row: `hold` for a repeat, null for a key that removes nothing. */
+  press(event: Pick<BackspaceAttachmentKey, 'key' | 'repeat'>): 'remove' | 'hold' | null {
+    if (event.key !== 'Backspace' && event.key !== 'Delete') return null
+    if (event.repeat) return 'hold'
+    this.held = event.key
+    return 'remove'
+  }
+
+  /** Whether a key that reached the text is still the press that removed an attachment. */
+  holds(event: Pick<BackspaceAttachmentKey, 'key' | 'repeat'>): boolean {
+    if (!event.repeat) this.held = null
+    return this.held !== null && this.held === event.key
+  }
+}
+
 /** Puts a removed item back at its old place, or at the end of a list that got shorter since. */
 export function putBackAt<T extends KeyedAttachment>(
   items: readonly T[],

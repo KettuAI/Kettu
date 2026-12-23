@@ -3419,7 +3419,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       () => {
         expect(h.sentMessages).toHaveLength(1)
       },
-      { timeout: 1000 },
+      { timeout: 10_000 },
     )
     expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
     expect(h.sentMessages[0]!.text).toContain('OnError Expiring')

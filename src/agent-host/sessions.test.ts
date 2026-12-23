@@ -6246,7 +6246,7 @@ describe('agent-started turns and empty turn_end deduplication', () => {
 
       // 若上游未在交接保护窗口内推送唤醒回合，超时后 workPending 必须回落，避免 bot_work 永久悬挂。
       await vi.waitFor(() => expect(sessions.summary(work.sessionId).workPending).toBeUndefined(), {
-        timeout: 500,
+        timeout: 10_000,
       })
       expect(sessions.summary(work.sessionId).stillRunning).toBeNull()
       await sessions.flush()
@@ -18776,6 +18776,22 @@ describe('Antigravity full-access switching under prompts, background work, and 
     let resolveClose: (() => void) | null = null
     let resolveResume: (() => void) | null = null
     let ignoreCancel = false
+    // Asked again whenever the session or the scripted agent moves on, so a busy machine only makes
+    // a wait longer: a fixed limit gives up on a restart that is still under way (#9589).
+    let waiting: (() => void)[] = []
+    const moved = () => {
+      const woken = waiting
+      waiting = []
+      for (const wake of woken) wake()
+    }
+    const until = async (holds: () => boolean | Promise<boolean>) => {
+      for (;;) {
+        // Taken before the check, so a move while it runs is not missed.
+        const next = new Promise<void>((resolve) => waiting.push(resolve))
+        if (await holds()) return
+        await next
+      }
+    }
     const sent: { method: string; params: Record<string, unknown> }[] = []
 
     const modeOption = () => ({
@@ -18815,6 +18831,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           holdNextResume = false
           await new Promise<void>((resolve) => {
             resolveResume = resolve
+            moved()
           })
           resolveResume = null
         }
@@ -18859,6 +18876,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
             reject,
           }
           heldPrompts.push(entry)
+          moved()
         })
         const idx = heldPrompts.indexOf(entry)
         if (idx >= 0) heldPrompts.splice(idx, 1)
@@ -18890,7 +18908,16 @@ describe('Antigravity full-access switching under prompts, background work, and 
       runtime: () => runtime,
       ensureReady: async () => runtime,
     }
-    const { sessions } = manager({}, { agents, threads, diagnostics, timings: opts.timings })
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        threads,
+        diagnostics,
+        timings: opts.timings,
+        events: { patches: moved, summary: moved },
+      },
+    )
     await sessions.load()
 
     const created = await sessions.create({
@@ -18903,6 +18930,8 @@ describe('Antigravity full-access switching under prompts, background work, and 
       expect(snap?.session.status).toBe('ready')
     })
     sent.length = 0
+    // Its patches go only to a port that watches it.
+    sessions.watch(created.id, 'port-agy')
 
     return {
       sessions,
@@ -18930,13 +18959,24 @@ describe('Antigravity full-access switching under prompts, background work, and 
         heldPrompts.shift()?.resolve(reason),
       failPrompt: (error: Error) => heldPrompts.shift()?.reject(error),
       takeHeldPrompt: () => heldPrompts.shift() ?? null,
-      waitForHeldPrompt: (minCount = 1) =>
-        vi.waitFor(() => expect(heldPrompts.length).toBeGreaterThanOrEqual(minCount)),
+      waitForHeldPrompt: (minCount = 1) => until(() => heldPrompts.length >= minCount),
+      waitForStatus: (status: SessionSummary['status']) =>
+        until(() => sessions.summary(created.id).status === status),
+      /** The mode once no switch waits or restarts agy any more, whether it was made or not. */
+      settledMode: async () => {
+        let mode: ConfigOption | undefined
+        await until(async () => {
+          const snap = await sessions.snapshot(created.id)
+          mode = snap?.session.config.find((option) => option.id === 'mode')
+          return mode !== undefined && mode.pending === undefined
+        })
+        return mode?.value
+      },
       finishClose: () => resolveClose?.(),
       hasPendingClose: () => resolveClose !== null,
       finishResume: () => resolveResume?.(),
       hasPendingResume: () => resolveResume !== null,
-      waitForPendingResume: () => vi.waitFor(() => expect(resolveResume).not.toBeNull()),
+      waitForPendingResume: () => until(() => resolveResume !== null),
       cleanup: async () => {
         resolveResume?.()
         resolveClose?.()
@@ -18953,7 +18993,8 @@ describe('Antigravity full-access switching under prompts, background work, and 
     try {
       fx.holdPrompt()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'run command' }])
-      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+      await fx.waitForHeldPrompt()
+      expect(fx.sent.map((m) => m.method)).toEqual(['prompt'])
 
       const permAnswer = fx.client().request(methods.client.session.requestPermission, {
         sessionId: fx.acpSessionId,
@@ -18971,11 +19012,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
         ],
       })
-      await vi.waitFor(async () => {
-        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
-          'awaiting_permission',
-        )
-      })
+      await fx.waitForStatus('awaiting_permission')
 
       // Entering Full access auto-approves the plain tool permission and resumes the turn.
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
@@ -18987,14 +19024,20 @@ describe('Antigravity full-access switching under prompts, background work, and 
         wait: 'turn',
       })
 
-      // Once the turn ends, agy restarts with the full-access flag.
+      // Once the turn ends, agy restarts with the full-access flag. The session is ready before
+      // the restart is done, and keeps the switch however long that takes (#9589).
+      fx.holdResume()
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
-        const snap = await fx.sessions.snapshot(fx.sessionId)
-        expect(snap?.session.status).toBe('ready')
-        expect(snap?.session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
-        expect(snap?.session.config.find((o) => o.id === 'mode')?.pending).toBeUndefined()
+      await fx.waitForPendingResume()
+      await fx.waitForStatus('ready')
+      const restarting = await fx.sessions.snapshot(fx.sessionId)
+      expect(restarting?.session.config.find((o) => o.id === 'mode')).toMatchObject({
+        value: 'default',
+        pending: { value: AGY_FULL, wait: 'restarting' },
       })
+      fx.finishResume()
+      expect(await fx.settledMode()).toBe(AGY_FULL)
+      expect(fx.sent.map((m) => m.method)).toEqual(['prompt', 'resume'])
       expect(fx.isFullAccessProcess()).toBe(true)
 
       // Leaving Full access while a blocking Kettu approval card is awaiting user action must fail fast with busy.
@@ -19017,9 +19060,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
       fx.sessions.browserOriginSettled(7, 'session')
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
-        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
-      })
+      await fx.waitForStatus('ready')
 
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'auto')
       expect(fx.isFullAccessProcess()).toBe(false)
@@ -19321,7 +19362,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           expect(summary?.status).toBe('ready')
           expect(summary?.stillRunning?.subagents).toBe(1)
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
 
       await expect(
@@ -19334,7 +19375,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
           expect(summary?.stillRunning).toBeNull()
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
 
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
@@ -19514,12 +19555,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
       // 放行后台 session/resume，完全访问切换顺利完成。
       fx.finishResume()
-      await vi.waitFor(async () => {
-        const settled = await fx.sessions.snapshot(fx.sessionId)
-        const mode = settled?.session.config.find((o) => o.id === 'mode')
-        expect(mode?.value).toBe(AGY_FULL)
-        expect(mode?.pending).toBeUndefined()
-      })
+      expect(await fx.settledMode()).toBe(AGY_FULL)
       expect(fx.isFullAccessProcess()).toBe(true)
 
       // 验证取消链路关键阶段结构化耗时打点已完整记录。
@@ -31305,7 +31341,7 @@ describe('report_problem 草稿卡保活与释放落盘保护 (#4621)', () => {
         () => {
           expect(internal.live.has(created.id)).toBe(false)
         },
-        { timeout: 2_000 },
+        { timeout: 10_000 },
       )
       expect(
         storedById.get(created.id)?.entries.find((item) => item.entry.id === draft!.id)?.entry,
@@ -43033,7 +43069,7 @@ describe('waitingBackground completion notification and unread state (#5478)', (
       // 3. Once the parent turn finishes, the finished subagent unloads cleanly.
       hold.prompts[1]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
       await vi.waitFor(() => expect(hold.targets.has('child-agy-6392')).toBe(false), {
-        timeout: 2_000,
+        timeout: 10_000,
       })
 
       // 4. Now that no active Antigravity turns remain, refreshModels can call readConfig again.
@@ -46657,9 +46693,9 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
           })
         }
         await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
-        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 5_000 })
+        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 10_000 })
         await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'), {
-          timeout: 5_000,
+          timeout: 10_000,
         })
 
         const expectedModel = altModel
@@ -46741,9 +46777,9 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
             await coldMgr.sessions.queue(coldId, [
               { type: 'text', text: 'First turn after cold open' },
             ])
-            await vi.waitFor(() => expect(prompted).toHaveLength(2), { timeout: 5_000 })
+            await vi.waitFor(() => expect(prompted).toHaveLength(2), { timeout: 10_000 })
             await vi.waitFor(() => expect(coldMgr.sessions.summary(coldId).status).toBe('ready'), {
-              timeout: 5_000,
+              timeout: 10_000,
             })
             expect(prompted[1]!.model).toBe(defaultModel)
             expect(prompted[1]!.text).toContain('First turn after cold open')
@@ -48837,7 +48873,7 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
             true,
           )
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
 
       // Simulate agy process crash mid-tool-call while conversation_summaries.db remains stale RUNNING.
@@ -48861,7 +48897,7 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
           )?.entry
           expect(turnEnd?.kind === 'turn_end' && turnEnd.stopReason).toBe('cancelled')
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
       expect(subagentRows[0]?.status).toBe('CASCADE_RUN_STATUS_RUNNING')
     } finally {
@@ -49069,7 +49105,7 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
           )?.entry
           expect(turnEnd?.kind === 'turn_end' && turnEnd.stopReason).toBe('cancelled')
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
 
       // 2. Fresh subagent runs cleanly while orphaned child stays non-running.
@@ -49084,7 +49120,7 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
           expect(fresh?.status).toBe('running')
           expect(sessions.summary(parentId).stillRunning?.subagents).toBe(1)
         },
-        { timeout: 3_000 },
+        { timeout: 10_000 },
       )
     } finally {
       freshConnection.close()

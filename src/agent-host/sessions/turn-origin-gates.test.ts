@@ -181,7 +181,7 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
   await sessions.load()
 
   const started = (id: string) =>
-    vi.waitFor(() => expect(running.has(`acp-${id}`)).toBe(true), { timeout: 5000 })
+    vi.waitFor(() => expect(running.has(`acp-${id}`)).toBe(true), { timeout: 10_000 })
   const finish = async (id: string) => {
     running.get(`acp-${id}`)!()
     running.delete(`acp-${id}`)

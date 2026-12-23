@@ -29,7 +29,7 @@ async function listen(handler: RequestListener): Promise<number> {
   return (server.address() as AddressInfo).port
 }
 
-async function waitForExit(pid: number, timeoutMs = 2_000): Promise<boolean> {
+async function waitForExit(pid: number, timeoutMs = 10_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {

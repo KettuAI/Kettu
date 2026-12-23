@@ -2,7 +2,8 @@
 // pages or the buttons on a message. A plugin declares what it puts there in one list, `slots`, and
 // Kettu draws its entries beside its own with the same fields. A slot is named `<region>.<part>`;
 // the region is the one a theme styles. What an entry holds is its slot's: a view of the plugin, an
-// action its script runs on a click, a short line its script sets, or answers its script gives.
+// action its script runs on a click, a short line its script sets, answers its script gives, or a
+// kind of notification it sends.
 // What passes between a window and a script about an entry is in `plugin-slot-content.ts`.
 
 import { artifactFileType } from './artifact-files'
@@ -19,9 +20,10 @@ import {
 /**
  * What an entry holds. `view`: one of the plugin's views. `action`: a button or a menu item its
  * script answers. `item`: a line its script sets, with a figure or how far something is. `source`:
- * rows for what the user searches. `format`: a file made of what the user exports.
+ * rows for what the user searches. `format`: a file made of what the user exports. `notice`: a kind
+ * of notification its script names in `system.notify`, for the user to choose what it does.
  */
-export type PluginSlotHolds = 'view' | 'action' | 'item' | 'source' | 'format'
+export type PluginSlotHolds = 'view' | 'action' | 'item' | 'source' | 'format' | 'notice'
 
 interface SlotSpec {
   holds: PluginSlotHolds
@@ -91,6 +93,8 @@ export const PLUGIN_SLOTS = {
   'export.format': { holds: 'format', when: ['of', 'types'] },
   /** Results of its own in Search. */
   'search.source': { holds: 'source', when: [] },
+  /** A kind of notification, listed in Settings beside Kettu's own. */
+  'notice.kind': { holds: 'notice', when: [], desktop: true },
 } as const satisfies Record<string, SlotSpec>
 
 export type PluginSlotId = keyof typeof PLUGIN_SLOTS

@@ -366,6 +366,8 @@ export class SessionMapper {
   /** When the request that is answering went out, and when its first output came. */
   private sentAt: number | null = null
   private firstOutputAt: number | null = null
+  /** Whether that request showed reasoning. */
+  private reasoned = false
 
   constructor(private readonly cwd: string) {}
 
@@ -444,9 +446,11 @@ export class SessionMapper {
       case 'iteration_start':
         this.sentAt = ctx.now
         this.firstOutputAt = null
+        this.reasoned = false
         return out
       case 'content_start':
         this.firstOutputAt ??= ctx.now
+        if (event.contentType === 'reasoning') this.reasoned = true
         if (event.contentType === 'text') this.text(ctx, out, event.text ?? '')
         else if (event.contentType === 'reasoning') this.thought(ctx, out, event.reasoning ?? '')
         else if (event.contentType === 'tool') this.toolStart(ctx, out, event)
@@ -724,7 +728,10 @@ export class SessionMapper {
     })
     const sentAt = latestTime(this.sentAt, session.turnStartedAt)
     const generated = usage.outputTokens + (usage.reasoningTokenCount ?? 0)
-    const sample = timeRequest(generated, sentAt, this.firstOutputAt, ctx.now)
+    // Shown reasoning may be a summary that comes after the reasoning itself, which Cline does not
+    // tell apart.
+    const hidden = this.reasoned ? null : (usage.reasoningTokenCount ?? null)
+    const sample = timeRequest(generated, sentAt, this.firstOutputAt, ctx.now, hidden)
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     const totals = tokenTotals(usage)
     const lastRequest = {

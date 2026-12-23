@@ -7,7 +7,7 @@ import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import type { PictureControls } from './picture-zoom'
-import { MAX_ZOOM } from './zoom'
+import { isZoomed, MAX_ZOOM } from './zoom'
 
 /** The picture's zoom and the fit it is measured against. */
 export interface ZoomLevel {
@@ -29,7 +29,7 @@ export function ZoomControls({
   size?: 'sm' | 'xs'
 }) {
   const { t } = useTranslation('session')
-  const fitted = zoom.z <= zoom.fit
+  const fitted = !isZoomed(zoom, zoom.fit)
   const viewer = size === 'sm'
   // The pane's header draws its icons at 14 px, as Save and the rest of it does.
   const icon = viewer ? 16 : 14
