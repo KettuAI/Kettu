@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenuGroup,
@@ -54,10 +54,7 @@ export function TimeItems({ ask }: { ask: TimeAsk }) {
       {ask.cancel && (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={ask.cancel}>
-            <Glyph icon={Cancel01Icon} size={15} className="shrink-0 text-icon" />
-            {t('remind.cancel')}
-          </DropdownMenuItem>
+          <DropdownMenuItem onClick={ask.cancel}>{t('remind.cancel')}</DropdownMenuItem>
         </>
       )}
     </>

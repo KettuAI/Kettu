@@ -8,6 +8,10 @@ import { usePendingReminder } from '@renderer/stores/reminders'
 import { openTimeMenu, sessionTimeAsk, subjectOf } from './model'
 import { reminderTime } from './times'
 
+const ROW = '.ui-as-chat-row'
+/** What has a row show its tools without the pointer, with the clock already beside them. */
+const TOOLS_SHOWN = ':has(:focus-visible), [data-menu], [data-badge-open]'
+
 /** The quiet clock at a row's end while its session has a reminder ahead; a press changes it. */
 export function RowClock({
   reminder,
@@ -45,6 +49,15 @@ export function RowClock({
             data-kettu-slot="row-badge"
             data-reminder-clock=""
             className="inline-flex h-5 shrink-0 items-center rounded px-[3px] text-(--faint) outline-none hover:text-(--ink)"
+            onPointerEnter={(event) => {
+              const row = event.currentTarget.closest<HTMLElement>(ROW)
+              const from = event.relatedTarget
+              if (!row || row.matches(TOOLS_SHOWN)) return
+              if (!(from instanceof Node && row.contains(from))) row.dataset.onClock = ''
+            }}
+            onPointerLeave={(event) => {
+              delete event.currentTarget.closest<HTMLElement>(ROW)?.dataset.onClock
+            }}
             onMouseDown={(event) => event.preventDefault()}
             onDoubleClick={(event) => event.stopPropagation()}
             onClick={(event) => {
