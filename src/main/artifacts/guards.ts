@@ -146,6 +146,8 @@ export interface ArtifactFrameDeps {
   shortcuts?(): CustomShortcutOverrides
   /** The shortcut that captures an area of the screen; empty when it has none. */
   captureArea?(): string
+  /** Whether app shortcuts typed in a frame that is no artifact's are passed on too. */
+  passesKeys?(frame: WebFrameMain | null): boolean
   blocked(event: ArtifactBlockedEvent): void
   stopped(event: ArtifactStoppedEvent): void
   failed(event: ArtifactFrameFailedEvent): void
@@ -184,7 +186,8 @@ export function guardArtifactFrames(contents: WebContents, deps: ArtifactFrameDe
   })
 
   contents.on('before-input-event', (event, input) => {
-    if (frameArtifact(contents.focusedFrame) === null) return
+    const { focusedFrame } = contents
+    if (frameArtifact(focusedFrame) === null && !deps.passesKeys?.(focusedFrame)) return
     const key = forwardedKey(input, deps.platform, deps.shortcuts?.(), deps.captureArea?.())
     if (!key) return
     event.preventDefault()

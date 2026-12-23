@@ -10,23 +10,44 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import type { SlotEntry, SlotPlugin } from './entry'
 import { openPluginHome } from './plugin-home'
 
-export function SlotSpot({ entry, children }: { entry: SlotEntry; children: ReactNode }) {
+export function SlotSpot({
+  entry,
+  wide = false,
+  children,
+}: {
+  entry: Pick<SlotEntry, 'key' | 'plugin'>
+  /** There is room for a line of text, not only an icon. */
+  wide?: boolean
+  children: ReactNode
+}) {
   const { plugin } = entry
   if (!plugin) return children
   return (
     <ErrorBoundary
       label={`slot:${entry.key}`}
       resetKey={plugin.surface.revision}
-      fallback={() => <BrokenSpot plugin={plugin} />}
+      fallback={() => <BrokenSpot plugin={plugin} wide={wide} />}
     >
       {children}
     </ErrorBoundary>
   )
 }
 
-function BrokenSpot({ plugin }: { plugin: SlotPlugin }) {
+function BrokenSpot({ plugin, wide }: { plugin: SlotPlugin; wide: boolean }) {
   const { t } = useTranslation('plugin-views')
   const label = t('slots.broken', { plugin: plugin.title })
+  if (wide) {
+    return (
+      <Button
+        variant="quiet"
+        className="m-2 text-(--tone-amber)"
+        onClick={() => openPluginHome(plugin)}
+      >
+        <Glyph icon={Alert02Icon} size={15} />
+        {label}
+      </Button>
+    )
+  }
   return (
     <Button
       variant="quiet"

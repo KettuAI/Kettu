@@ -504,3 +504,28 @@ button.kpv-row__main:disabled {
   flex: 1;
   height: auto;
 }
+
+/* The plugin's own page, and whose it is, which the page cannot cover */
+.kpv-by {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.kpv-by > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpv-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+}
+.kpv-frame[data-fit] {
+  flex: none;
+}
+/* The page has the theme from its first line on; before that a frame is a white sheet */
+.kpv-frame:not([data-live]) {
+  visibility: hidden;
+}

@@ -110,6 +110,7 @@ import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
 import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { ComposerSlot } from '@renderer/features/slots/composer-slot'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
@@ -2282,6 +2283,7 @@ function DraftComposer({
           models={[]}
           extra={
             <>
+              <ComposerSlot box={box} />
               <PromptStashTrigger
                 visible={stash.canStash && !stash.disabled}
                 onStash={stash.stashCurrent}

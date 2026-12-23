@@ -16,6 +16,7 @@ import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { nextCodeBlockFoldOverride, resolveCodeBlockFold } from '@shared/code-block-fold'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { FenceSlot } from '@renderer/features/slots/fence-slot'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { TurnDots } from '../turn-dots'
@@ -82,6 +83,7 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
       </PartBoundary>
     )
   }
+  if (reply !== null) return <FenceSlot sessionId={reply} {...props} />
   return <CodeFrame {...props} />
 }
 
@@ -100,7 +102,7 @@ function DiagramLoadingFallback() {
 function ReplyCommand({ sessionId, ...props }: BlockProps & { sessionId: string }) {
   const platform = useSessionPlatform(sessionId)
   if (platform === null || !isCommandLanguage(props.language, platform)) {
-    return <CodeFrame {...props} />
+    return <FenceSlot sessionId={sessionId} {...props} />
   }
   return <CommandBar sessionId={sessionId} platform={platform} {...props} />
 }

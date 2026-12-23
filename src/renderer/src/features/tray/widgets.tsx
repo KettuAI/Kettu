@@ -15,6 +15,7 @@ import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
 import PencilEdit02Icon from '@hugeicons/core-free-icons/PencilEdit02Icon'
 import PieChartIcon from '@hugeicons/core-free-icons/PieChartIcon'
 import PlusSignIcon from '@hugeicons/core-free-icons/PlusSignIcon'
+import PuzzleIcon from '@hugeicons/core-free-icons/PuzzleIcon'
 import StackStarIcon from '@hugeicons/core-free-icons/StackStarIcon'
 import Store01Icon from '@hugeicons/core-free-icons/Store01Icon'
 import Sun03Icon from '@hugeicons/core-free-icons/Sun03Icon'
@@ -22,9 +23,13 @@ import TimeScheduleIcon from '@hugeicons/core-free-icons/TimeScheduleIcon'
 import VolumeHighIcon from '@hugeicons/core-free-icons/VolumeHighIcon'
 import VolumeOffIcon from '@hugeicons/core-free-icons/VolumeOffIcon'
 import type { IconSvgElement } from '@hugeicons/react'
+import type { PluginSlotKey } from '@shared/plugin-slot-key'
+import type { PluginViewTone } from '@shared/plugin-views'
 import {
   matchingTrayPreset,
+  pluginWidgetMeta,
   TRAY_WIDGET_CATALOG,
+  type KettuTrayWidgetKind,
   type TrayPage,
   type TrayPresetId,
   type TraySwitch,
@@ -35,6 +40,7 @@ import {
 import { PlanRings } from '@renderer/components/plan-rings'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { pluginIcon } from '@renderer/features/slots/plugin-icon'
 import { windowPace } from '@renderer/features/usage/plan-cards'
 import { shownPercent, type LimitLevel, type LimitView } from '@renderer/lib/plan-limit'
 import {
@@ -80,7 +86,7 @@ const PAGE_ICON: Record<TrayPage, IconSvgElement> = {
   marketplace: Store01Icon,
 }
 
-const WIDGET_ICON: Record<TrayWidgetKind, IconSvgElement> = {
+const WIDGET_ICON: Record<KettuTrayWidgetKind, IconSvgElement> = {
   'new-session': PencilEdit02Icon,
   'open-kettu': ComputerIcon,
   pages: Store01Icon,
@@ -1570,7 +1576,109 @@ export function TrayWidgetView({
       return <PlanLimitsWidget size={item.size} editing={editing} now={now} />
     case 'routines':
       return <RoutinesWidget size={item.size} editing={editing} now={now} />
+    default:
+      return <PluginWidget kind={item.kind} size={item.size} editing={editing} />
   }
+}
+
+/* ===== A Plugin's Tile ===== */
+
+const TILE_TONE: Partial<Record<PluginViewTone, string>> = {
+  info: 'var(--tray-accent)',
+  success: 'var(--tray-accent)',
+  warning: 'var(--tray-warn-ink)',
+  danger: 'var(--tray-danger)',
+}
+
+/**
+ * What a plugin's script says on its tile. One that says nothing keeps its name, one that failed
+ * says so, and one whose plugin is off or gone waits for it, or to be taken off the panel.
+ */
+function PluginWidget({
+  kind,
+  size,
+  editing,
+}: {
+  kind: PluginSlotKey
+  size: TrayWidgetSize
+  editing: boolean
+}) {
+  const api = useContext(PanelApiContext)!
+  const entry = useTrayStore((s) => s.tiles.find((tile) => tile.key === kind))
+  const shows = entry?.shows ?? null
+  const item = shows?.ok ? shows.items[0] : undefined
+  const failed = shows?.ok === false
+  const title = item?.text ?? entry?.title ?? t('widgets.plugin')
+  const note = failed
+    ? t('widgets.pluginFailed')
+    : entry
+      ? (item?.detail ?? (item ? entry.title : entry.plugin))
+      : t('widgets.pluginGone')
+  const value =
+    item?.value ?? (item?.progress === undefined ? undefined : `${Math.round(item.progress)}%`)
+  const color = item?.tone && TILE_TONE[item.tone]
+  const open = () => {
+    if (editing || !entry) return
+    api.tray.open({
+      kind: 'plugin',
+      entry: kind,
+      ...(item?.id === undefined ? {} : { item: item.id }),
+    })
+  }
+  const icon = item?.icon ?? entry?.icon
+  const glyph = (
+    <span className="tray-sw-icon">
+      <Glyph
+        icon={failed ? Alert02Icon : icon ? pluginIcon(icon) : PuzzleIcon}
+        size={size === '4x1' ? 15 : 16}
+      />
+    </span>
+  )
+  const bar = item?.progress !== undefined && (
+    <span className="tray-plugin-bar" aria-hidden>
+      <i style={{ width: `${item.progress}%`, background: color }} />
+    </span>
+  )
+  const tip = entry ? `${entry.plugin} · ${entry.title}` : undefined
+  if (size === '4x1') {
+    return (
+      <button
+        type="button"
+        title={tip}
+        onClick={open}
+        className="tray-tile tray-click tray-bar-4x1"
+      >
+        <span className="tray-bar-left">
+          {glyph}
+          <span className="tray-bar-title">{title}</span>
+          <span className="tray-bar-sub">{note}</span>
+        </span>
+        {value !== undefined && (
+          <span className="tray-plugin-value" style={{ color }}>
+            {value}
+          </span>
+        )}
+        {bar}
+      </button>
+    )
+  }
+  return (
+    <button type="button" title={tip} onClick={open} className="tray-tile tray-click tray-tile-2x1">
+      {glyph}
+      <span className="tray-sw-text">
+        <span className="tray-sw-title">{title}</span>
+        <span className="tray-sw-note">
+          {value !== undefined && (
+            <span className="tray-plugin-value" style={{ color }}>
+              {value}
+            </span>
+          )}
+          <span className="tray-plugin-note">{note}</span>
+        </span>
+      </span>
+      {bar}
+    </button>
+  )
 }
 
 /* ===== Host Down Banner & Built-in 340px Add Widget Drawer ===== */
@@ -1604,8 +1712,24 @@ export function AddWidgetDrawer({
   onAdd(kind: TrayWidgetKind): void
   onPreset(preset: TrayPresetId): void
 }) {
+  const tiles = useTrayStore((s) => s.tiles)
   const placed = new Set(items.map((x) => x.kind))
-  const available = TRAY_WIDGET_CATALOG.filter((meta) => !placed.has(meta.kind))
+  const available = [
+    ...TRAY_WIDGET_CATALOG.map(({ kind, sizes }) => ({
+      kind: kind as TrayWidgetKind,
+      sizes,
+      icon: WIDGET_ICON[kind],
+      name: t(`catalog.${kind}.name`),
+      desc: t(`catalog.${kind}.desc`),
+    })),
+    ...tiles.map(({ key, icon, title, plugin }) => ({
+      kind: key as TrayWidgetKind,
+      sizes: pluginWidgetMeta(key).sizes,
+      icon: pluginIcon(icon),
+      name: title,
+      desc: t('widgets.fromPlugin', { plugin }),
+    })),
+  ].filter((widget) => !placed.has(widget.kind))
   const activePreset = matchingTrayPreset(items)
 
   return (
@@ -1630,24 +1754,24 @@ export function AddWidgetDrawer({
         {available.length === 0 ? (
           <div className="tray-drawer-empty">{t('edit.allPlaced')}</div>
         ) : (
-          available.map((meta) => (
-            <div key={meta.kind} className="tray-drawer-row">
+          available.map(({ kind, sizes, icon, name, desc }) => (
+            <div key={kind} className="tray-drawer-row">
               <div className="tray-drawer-left">
                 <span className="tray-sw-icon">
-                  <Glyph icon={WIDGET_ICON[meta.kind]} size={15} />
+                  <Glyph icon={icon} size={15} />
                 </span>
                 <div style={{ minWidth: 0 }}>
-                  <div className="tray-drawer-name">{t(`catalog.${meta.kind}.name`)}</div>
-                  <div className="tray-drawer-sub">{t(`catalog.${meta.kind}.desc`)}</div>
+                  <div className="tray-drawer-name">{name}</div>
+                  <div className="tray-drawer-sub">{desc}</div>
                 </div>
               </div>
               <div className="tray-drawer-right">
-                <span className="tray-drawer-sizes">{meta.sizes.map(sizeChip).join('·')}</span>
+                <span className="tray-drawer-sizes">{sizes.map(sizeChip).join('·')}</span>
                 <button
                   type="button"
                   className="tray-drawer-add"
-                  aria-label={t('edit.addWidget', { name: t(`catalog.${meta.kind}.name`) })}
-                  onClick={() => onAdd(meta.kind)}
+                  aria-label={t('edit.addWidget', { name })}
+                  onClick={() => onAdd(kind)}
                 >
                   <Glyph icon={PlusSignIcon} size={12} />
                 </button>

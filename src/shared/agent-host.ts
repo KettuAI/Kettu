@@ -395,8 +395,7 @@ import type {
   SourceDraft,
   SourceFollow,
 } from './market-publish'
-import type { PluginActivityEntry, PluginReportEntry } from './plugin-activity'
-import type { PluginNoticeKind } from './plugin-channels'
+import type { PluginReportEntry } from './plugin-activity'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
 import type {
   BundlePlan,
@@ -406,24 +405,12 @@ import type {
   CommunityListing,
   CommunityWorkflow,
 } from './market-community'
-import type {
-  PluginLinkResult,
-  PluginMentionResult,
-  PluginRefSource,
-  WebLinkPreviewResult,
-} from './plugin-refs'
-import type { PluginReportCategory, PluginReportInput } from './plugin-recalls'
-import { PLUGIN_CLICK_METHODS, type PluginClickContract, type PluginUiEvent } from './plugin-slots'
-import type { PluginViewChangedEvent, PluginViewContract } from './plugin-views'
-import type {
-  InstalledKettuPlugin,
-  PluginLogEntry,
-  PluginPlan,
-  PluginProjectAddAsk,
-  PluginResource,
-  PluginSource,
-  PluginTemplateSummary,
-} from './plugins'
+import type { WebLinkPreviewResult } from './plugin-refs'
+import { PLUGIN_METHODS, type PluginContract } from './plugin-contract'
+import type { PluginReportCategory } from './plugin-recalls'
+import type { PluginUiEvent } from './plugin-slot-content'
+import type { PluginFrameToldEvent, PluginViewChangedEvent } from './plugin-views'
+import type { PluginEvent } from './plugins'
 import type { MediaAuthorization, MediaOpenResult } from './media'
 import type {
   McpCallQuery,
@@ -1086,6 +1073,8 @@ export interface AgentStatus {
   harnessId: HarnessId
   harnessName: string
   isDefault: boolean
+  /** The plugin that added it, whose agent leaves with it; `icon` is an image URL. */
+  plugin?: { id: string; name: string; icon: string | null }
   registered?: boolean // absent on older hosts; catalog entries are not necessarily agents
   uninstalled?: boolean // removed from Kettu; Install brings it back
   /** The command that removes the user's own program, when its install route has one. */
@@ -2412,7 +2401,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginClickContract, PluginViewContract {
+export interface HostContract extends PluginContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -3049,6 +3038,9 @@ export interface HostContract extends PluginClickContract, PluginViewContract {
       // Optional client-generated id of the start; a retry with the same one gets the session an
       // earlier request made or is making, as when its answer was lost, instead of a second one.
       requestId?: string
+      // The user took the agent that was set instead of picking one for this session, so a plugin
+      // they let route turns may start it on an account that stands in for it.
+      routable?: true
     }
     result: SessionSummary
   }
@@ -3421,107 +3413,11 @@ export interface HostContract extends PluginClickContract, PluginViewContract {
     params: { botId: string; sessionId: string; entryId: string; decision: MemoryDecision }
     result: void
   }
-  // Kettu's plugins: packages in the Agent Plugins format, installed on the host. See plugins.
-  'plugins.list': { params: void; result: { plugins: InstalledKettuPlugin[] } }
-  // Reads a package from its source and says what it holds and would run. Nothing is installed
-  // and nothing of it runs; the answer's token names the package for plugins.install.
-  'plugins.inspect': { params: { source: PluginSource }; result: PluginPlan }
-  // Installs the package an inspection showed, once the user confirmed it: its skills and MCP
-  // servers go into settings.marketplace marked with the plugin, its workflows into the library.
-  // A plan with a recall is installed only with that recall's id as the user's yes to it.
-  'plugins.install': {
-    params: { token: string; acceptRecall?: string }
-    result: InstalledKettuPlugin
-  }
-  'plugins.discard': { params: { token: string }; result: void }
-  // Removes the plugin with every item it brought. An undoable uninstall keeps its folder, data
-  // and secrets for a while, so plugins.restore brings it back as it was.
-  'plugins.uninstall': { params: { pluginId: string; undoable?: boolean }; result: void }
-  'plugins.restore': { params: { pluginId: string }; result: InstalledKettuPlugin }
-  // A plugin a recall stopped is turned on only with that recall's id as the user's yes to it.
-  'plugins.setEnabled': {
-    params: { pluginId: string; enabled: boolean; acceptRecall?: string }
-    result: InstalledKettuPlugin
-  }
-  // Sets a setting the plugin declares, other than a secret, to a value its declaration takes.
-  'plugins.setSetting': {
-    params: { pluginId: string; key: string; value: string | boolean }
-    result: InstalledKettuPlugin
-  }
-  // Sets a secret the plugin declares, or with null clears it. The host keeps it in the system's
-  // key store and never gives it back: the plugin's `secretsSet` only says it is set.
-  'plugins.setSecret': {
-    params: { pluginId: string; key: string; value: string | null }
-    result: InstalledKettuPlugin
-  }
-  // Picks which kinds of notice go to one of the plugin's declared channels, in place of what it
-  // had; none turns the channel off.
-  'plugins.setChannelKinds': {
-    params: { pluginId: string; channel: string; kinds: PluginNoticeKind[] }
-    result: InstalledKettuPlugin
-  }
-  // Picks the agents the plugin's tools go to on Kettu's MCP service, in place of what it had.
-  'plugins.setToolAgents': {
-    params: { pluginId: string; agents: 'all' | AgentId[] }
-    result: InstalledKettuPlugin
-  }
-  // Copies a development plugin's folder again, in place of the copy installed.
-  'plugins.reload': { params: { pluginId: string }; result: InstalledKettuPlugin }
-  // Looks for newer versions, of one plugin or all: a newer one is installed and the one before
-  // kept, but one that adds a script or asks for more permissions waits as the plugin's `held`.
-  'plugins.checkUpdates': {
-    params: { pluginId?: string }
-    result: { plugins: InstalledKettuPlugin[] }
-  }
-  // The user's answer to an update that waits: install it, or stay on the version in place.
-  'plugins.applyUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
-  // Skips the version that waits: it is not offered again until restoreUpdate, and a newer one
-  // is offered as usual.
-  'plugins.declineUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
-  'plugins.restoreUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
-  // Goes back to the version before the last update.
-  'plugins.rollBack': { params: { pluginId: string }; result: InstalledKettuPlugin }
-  // What the plugins that are on declare for the composer's `@` menu and for links in replies.
-  'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
-  // The items a plugin's mention source offers for what was typed after the `@`. A script that
-  // fails, hangs or answers badly gives `ok: false` with why, never an error.
-  'plugins.mentionSearch': {
-    params: { pluginId: string; source: string; query: string }
-    result: PluginMentionResult
-  }
-  // The card a plugin gives for a link in a reply, when it names the address.
-  'plugins.linkCard': {
-    params: { pluginId: string; link: string; url: string }
-    result: PluginLinkResult
-  }
   // Automatic Open Graph / meta preview for an ordinary public web link in a reply.
   'links.preview': {
     params: { url: string }
     result: WebLinkPreviewResult
   }
-  // The commands, roles, themes or templates of the plugins that are on, with each one's file.
-  'plugins.resources': {
-    params: { kind: 'commands' | 'roles' | 'themes' | 'templates' }
-    result: { items: PluginResource[] }
-  }
-  // Validated artifact templates provided by enabled plugins.
-  'plugins.templates': { params: void; result: { templates: PluginTemplateSummary[] } }
-  // Recent redacted runtime and lifecycle log entries buffered in memory for one plugin.
-  'plugins.logs': {
-    params: { pluginId: string }
-    result: { logs: PluginLogEntry[]; limit: number }
-  }
-  // Clears the in-memory runtime log buffer for one plugin.
-  'plugins.clearLogs': { params: { pluginId: string }; result: void }
-  // What the plugin did on this host, the latest first: kept until the user clears it.
-  'plugins.activity': { params: { pluginId: string }; result: { entries: PluginActivityEntry[] } }
-  'plugins.clearActivity': { params: { pluginId: string }; result: void }
-  // Reports an installed plugin, wherever it came from, to the Kettu Marketplace.
-  'plugins.report': { params: { pluginId: string } & PluginReportInput; result: void }
-  // Currently pending `projects.add` confirmation cards waiting for the user on this host.
-  'plugins.pendingProjectAdds': { params: void; result: { asks: PluginProjectAddAsk[] } }
-  // The user's answer to a `plugins.projectAddAsked` card; the first answer settles it everywhere.
-  'plugins.answerProjectAdd': { params: { requestId: string; allow: boolean }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
@@ -4227,6 +4123,8 @@ export interface HostContract extends PluginClickContract, PluginViewContract {
     result: void
   }
   'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
+  /** Sends a message plugins changed again as the user wrote it, queued while a turn runs. */
+  'sessions.sendOriginal': { params: { sessionId: string; entryId: string }; result: void }
   // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
   'sessions.resumeQueue': { params: { sessionId: string }; result: void }
@@ -5069,6 +4967,7 @@ export interface HostContract extends PluginClickContract, PluginViewContract {
     result: MemoryEntry
   }
   'memory.remove': { params: { scope: MemoryScope; id: string }; result: void }
+  'memory.undo': { params: { undo: string }; result: 'undone' | 'changed' | 'gone' }
   // Moves a project's entry to global memory; the user asking is the consent global writes need.
   'memory.moveToGlobal': { params: { project: string; id: string }; result: MemoryEntry }
   // Off: no index and no memory tools, and each harness keeps its own memory as it had it.
@@ -5645,6 +5544,7 @@ export const HOST_METHODS = [
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',
+  'sessions.sendOriginal',
   'sessions.sendNow',
   'sessions.resumeQueue',
   'sessions.blob',
@@ -5761,39 +5661,8 @@ export const HOST_METHODS = [
   'bots.spaceAdd',
   'bots.memoryProposals',
   'bots.answerMemoryProposal',
-  'plugins.list',
-  'plugins.inspect',
-  'plugins.install',
-  'plugins.discard',
-  'plugins.uninstall',
-  'plugins.restore',
-  'plugins.setEnabled',
-  'plugins.setSetting',
-  'plugins.setSecret',
-  'plugins.setChannelKinds',
-  'plugins.setToolAgents',
-  'plugins.reload',
-  'plugins.checkUpdates',
-  'plugins.applyUpdate',
-  'plugins.declineUpdate',
-  'plugins.restoreUpdate',
-  'plugins.rollBack',
-  'plugins.viewData',
-  'plugins.viewAction',
-  ...PLUGIN_CLICK_METHODS,
-  'plugins.refs',
-  'plugins.mentionSearch',
-  'plugins.linkCard',
+  ...PLUGIN_METHODS,
   'links.preview',
-  'plugins.resources',
-  'plugins.templates',
-  'plugins.logs',
-  'plugins.clearLogs',
-  'plugins.activity',
-  'plugins.clearActivity',
-  'plugins.report',
-  'plugins.pendingProjectAdds',
-  'plugins.answerProjectAdd',
   'commands.list',
   'roles.list',
   'roles.listEditable',
@@ -6020,6 +5889,7 @@ export const HOST_METHODS = [
   'memory.get',
   'memory.save',
   'memory.remove',
+  'memory.undo',
   'memory.moveToGlobal',
   'memory.setEnabled',
   'memory.setBotEnabled',
@@ -6162,11 +6032,10 @@ export type HostEvent =
   | { type: 'market.publishedChanged' }
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
+  | PluginEvent
   | PluginUiEvent
-  | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | PluginFrameToldEvent
   | PluginViewChangedEvent // a plugin has new data for its views; a window showing one reads it again
-  | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
-  | { type: 'plugins.projectAddSettled'; requestId: string }
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.
   | {

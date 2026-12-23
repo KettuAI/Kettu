@@ -62,6 +62,7 @@ import type {
   PluginRemoteHostSummary,
   PluginRemoteInboxStatus,
 } from '@shared/plugin-remote'
+import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PortRequestError } from '@shared/port-rpc'
 import { protocolBridgeFile } from '@shared/protocol-bridge'
@@ -93,7 +94,13 @@ import { AgentHost } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
-import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
+import {
+  GenUiFrames,
+  genUiHost,
+  genUiScheme,
+  guardGenUiFrames,
+  serveGenUiFrames,
+} from './genui/frames'
 import { renderDecisionHtmlPng } from './genui/render-png'
 import { appPageUrl, appScheme, serveAppPage } from './app-page'
 import { AppStateStore } from './app-state'
@@ -277,6 +284,7 @@ import {
 import { hasPendingFrame, isRevoked, watchSubframes } from './subframes'
 import { DeviceHost } from './device-host'
 import { PluginHost } from './plugin-host'
+import { desktopPluginSystem } from './plugin-system-desktop'
 import { TerminalHost } from './terminal-host'
 import { serveThemeAssets, themeScheme } from './theme-protocol'
 import {
@@ -363,12 +371,16 @@ const HIDDEN_LOCAL_PACE_MS = 2_000
 const log = createLogger('main')
 const actionLog = createLogger('action')
 
-// Chromium draws classic scrollbars with arrow buttons on Linux; overlay ones take no room and
-// fade when idle, as on macOS. Windows reads the feature before this code runs, so the renderer
-// draws its scrollbars there (globals.css).
-if (process.platform === 'linux') {
-  app.commandLine.appendSwitch('enable-features', 'OverlayScrollbar')
-}
+const chromiumFeatures = [
+  // Lets the app refuse a frame the keyboard by its `allow`, which this Chromium has off: a
+  // plugin's page may not take the focus from where the user types.
+  'BlockingFocusWithoutUserActivation',
+  // Chromium draws classic scrollbars with arrow buttons on Linux; overlay ones take no room and
+  // fade when idle, as on macOS. Windows reads the feature before this code runs, so the renderer
+  // draws its scrollbars there (globals.css).
+  ...(process.platform === 'linux' ? ['OverlayScrollbar'] : []),
+]
+app.commandLine.appendSwitch('enable-features', chromiumFeatures.join(','))
 
 // Set before anything reads the data folder and before the single-instance lock, which Electron
 // keys on it.
@@ -1352,7 +1364,15 @@ async function start(): Promise<void> {
       )
     },
     updateStatus: () => updaterMade?.getStatus() ?? null,
+    pluginLines: () =>
+      Object.entries(settings.get().appearance.pluginSlots)
+        .filter(([, shown]) => shown)
+        .map(([key]) => key as PluginSlotKey),
     noticeAction: (action) => {
+      if (typeof action === 'object') {
+        openTrayTarget(action)
+        return
+      }
       if (action !== 'restart') {
         sendCommand({ kind: action === 'usage' ? 'open-usage' : 'open-updates' })
         return
@@ -1599,6 +1619,8 @@ async function start(): Promise<void> {
         .filter((id) => !isDraftBrowserSession(id) && browserSessionHostOf(id) === null),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     openBrowser: (url) => shell.openExternal(url),
+    pluginSystem: (tell) =>
+      desktopPluginSystem({ settings: () => settings.get(), showKettu: showMainWindow, tell }),
     focusWindow: () => {
       showMainWindow()
       if (process.platform === 'darwin') app.focus({ steal: true })
@@ -2841,6 +2863,7 @@ async function start(): Promise<void> {
     .catch((error: unknown) => {
       configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
     })
+  const genUiFrames = new GenUiFrames()
   const artifacts = new Artifacts({
     content: (ref, version) => {
       const { hostId, id } = artifactOn(ref)
@@ -2865,6 +2888,7 @@ async function start(): Promise<void> {
     viewersDir: join(__dirname, '../viewers'),
     shortcuts: () => settings.get().shortcuts.overrides,
     captureArea: () => settings.get().shortcuts.captureArea,
+    passesKeys: (frame) => genUiFrames.isPluginFrame(frame),
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
@@ -2874,7 +2898,6 @@ async function start(): Promise<void> {
   })
   await artifacts.install(session.defaultSession)
   renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
-  const genUiFrames = new GenUiFrames()
   serveGenUiFrames(session.defaultSession, genUiFrames)
   artifactsAccountChanged = () => artifacts.accountChanged()
   // The window's page only: the menu bar panel's shows no media.
@@ -3771,6 +3794,7 @@ async function start(): Promise<void> {
     watchSubframes(contents, {
       isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(contents, url),
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(contents, url),
+      mayHoldFrames: (url) => genUiFrames.kindOf(genUiHost(url) ?? '') === 'plugin',
       onRevoked: () => {
         browserViews.hideWindow(window)
         agentHost.revoke(contents)

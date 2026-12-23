@@ -249,6 +249,8 @@
     }
   },
   "notice": {
+    "pluginRouted": "{{plugin}} 把这一轮交给了 {{to}}",
+    "pluginHeld": "{{plugin}} 拦下了这条消息",
     "worktreeKept": {
       "title": "工作树已保留",
       "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
@@ -668,6 +670,7 @@
     "reportTimeout": "{{command}} 没有在 {{seconds}} 秒内完成",
     "unreadableReport": "{{agent}} 的 {{command}} 没有返回 Kettu 能读取的报告",
     "removed": "这个智能体已删除，这个会话无法继续。",
+    "pluginGone": "添加这个智能体的插件已关闭或移除。重新开启插件即可继续，也可以把这个会话切换到其他智能体。",
     "providerBusy": "有一个厂商账号正在更改",
     "noProviders": "这个智能体没有厂商账号",
     "disabled": "{{agent}} 已停用。到设置 › 智能体里启用后才能使用。",
@@ -748,6 +751,7 @@
     "crowMacosMcpNoteTitle": "macOS 已知问题：默认 crow-mcp 服务器启动失败",
     "crowMacosMcpNoteBody": "crow-cli 的 macOS 构建版自带的 `crow-cli mcp` 子命令缺少 `crow_cli.mcp.execute` 模块，会导致使用默认 `crow-mcp` 配置时无法启动会话。在官方发布修复版本前，可在 `~/.agents/crow/config.yaml` 中设置 `mcpServers: {}` 以正常启动会话（暂不含内置工具）。",
     "hint": {
+      "pluginAgent": "这个智能体由插件添加，用这个命令启动，安装方法见插件页面。",
       "node": "请从 nodejs.org 安装 Node.js，然后在设置中点击「重新加载环境」。",
       "uv": "请从 docs.astral.sh/uv 安装 uv，然后在设置中点击「重新加载环境」。",
       "opencode": "请安装 OpenCode，或在「设置 › Harness」中选择它的程序。",
@@ -967,6 +971,7 @@
     }
   },
   "permission": {
+    "pluginAsks": "{{plugin}} 要求先由你确认：{{reason}}",
     "allowOnce": "允许一次",
     "allowAlways": "始终允许{{changes}}",
     "addRules": "{{place}}中的 {{rules}}",
@@ -2105,10 +2110,18 @@
     "noScript": "它的脚本 {{path}} 不在包里。",
     "viewKind": "它的视图 {{id}} 是 {{kind}}，这个 Kettu 画不了。它能画：{{kinds}}。",
     "viewsNeedScript": "它的视图 {{view}} 没有脚本给它数据，包里需要一个脚本。",
+    "viewEntry": "它的视图 {{view}} 要用 entry 写明页面的 HTML 文件，文件要在 ./{{folder}} 里。",
+    "viewFallback": "它的视图 {{view}} 要用 fallback 写明插件另一个由 Kettu 绘制的视图，给显示不了插件自制页面的应用用。",
+    "viewNoFile": "包里没有视图 {{view}} 的页面 {{path}}。",
+    "viewFiles": "{{folder}} 里的文件加起来超过了 {{mb}} MB。",
     "actionsNeedScript": "它的操作 {{action}} 没有脚本来执行，包里需要一个脚本。",
     "slotsNeedScript": "它的入口 {{entry}} 没有脚本来响应，包里需要一个脚本。",
     "slotView": "它放在 {{slot}} 的入口 {{entry}} 需要写明用插件的哪个视图。",
     "slotPageView": "它的入口 {{entry}} 用的视图 {{view}} 只在插件自己的页上显示。",
+    "slotNeeds": "它放在 {{slot}} 的入口 {{entry}} 需要在 {{names}} 里写明用在什么上。",
+    "slotTool": "它的入口 {{entry}} 写了工具 {{tool}}，插件里没有这个工具。",
+    "slotPermission": "它的入口 {{entry}} 放在会话上，包里需要申请权限 {{permission}}。",
+    "slotOf": "它的入口 {{entry}} 说自己是 {{other}} 的另一个入口，但插件没有这个入口。",
     "linkHost": "它的链接格式 {{pattern}} 在 {{host}} 上，而插件没有这个域名的联网权限。",
     "channelsNeedScript": "它的渠道 {{channel}} 没有脚本来接收通知，包里需要一个脚本。",
     "syncBackendNeedsScript": "它的云同步存储后端 {{id}} 没有脚本来读写加密数据，包里需要一个脚本。",
@@ -2127,6 +2140,17 @@
     "recalled": "Kettu 召回了这个插件：{{reason}}",
     "noRestore": "这个插件没有能恢复的东西。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
+    "setting": {
+      "noFolder": "{{path}} 不是一个文件夹。",
+      "noFile": "{{path}} 不是一个文件。",
+      "noAgent": "这里没有 {{id}} 这个智能体。",
+      "noProvider": "这里没有 {{id}} 这个模型服务商。"
+    },
+    "activity": {
+      "notification": "显示了一条通知",
+      "clipboardRead": "读取了剪贴板",
+      "clipboardWrite": "往剪贴板放了文字"
+    },
     "channelTitle": {
       "permission": "有请求等你回复",
       "turnEnded": "一轮对话结束了",
@@ -2141,11 +2165,12 @@
       "timeoutDirect": "直连 {{host}} 超时（未检测到可用代理）。如需代理访问，请开启系统代理或在「设置 › 高级」中配置代理。",
       "timeoutProxy": "通过代理 {{proxy}} 连接 {{host}} 超时，请检查代理是否运行正常或在「设置 › 高级」中调整代理配置。",
       "proxyFailed": "代理 {{proxy}} 无法连接 {{host}}（{{detail}}），请检查代理运行状态或在「设置 › 高级」中调整代理配置。",
-      "tooManySockets_other": "这个插件已经开着 {{count}} 条连接，到上限了。把它关掉再打开；还这样就告诉它的作者。",
       "unreachable": "无法连接 {{host}}（{{detail}}），请检查网络连接或在「设置 › 高级」中配置代理。"
     },
     "updateChanged": "这个更新要的比上次显示的更多了，请重新看一下它多要了什么。",
     "fromPlugin": "它是插件 {{plugin}} 带来的，跟着插件一起移除。",
+    "providerOfPlugin": "这个模型服务商由插件 {{plugin}} 添加，名称、地址和密钥在插件里设置，也随它一起移除。",
+    "removed": "已移除的插件",
     "warn": {
       "unknownField": "plugin.json 里有插件格式没有定义的字段 {{field}}，已忽略。",
       "extensions": "plugin.json 的 extensions 不是对象，已忽略。",
@@ -2155,6 +2180,7 @@
       "settingField": "设置 {{setting}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "viewField": "视图 {{view}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "viewIcon": "视图 {{view}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "backgroundPermission": "没有带上后台运行：它需要权限 background，而插件没有申请。",
       "toolsPermission": "没有带上工具：它们需要权限 tools，而插件没有申请。",
       "actionField": "操作 {{action}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "actionIcon": "操作 {{action}} 用了一个这个 Kettu 没有的图标。已略去。",
@@ -2860,6 +2886,7 @@
     }
   },
   "modelProviders": {
+    "pluginGone": "添加这个模型服务商的插件已关闭或移除。重新开启插件，或选择其他模型。",
     "addressChanged": "这个服务商的地址刚刚又变了，请核对后重试。",
     "keyUnconfirmed": "{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」确认或重新填写 key。"
   }

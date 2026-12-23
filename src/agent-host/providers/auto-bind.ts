@@ -1,8 +1,10 @@
 // Turns every provider on for every agent that can use it, once: from then on the agent's own
 // switches decide. What each agent has been given is kept, so a provider the user switched off for
-// an agent stays off.
+// an agent stays off. One a plugin added is left to the user: an agent sends it what it works on,
+// and may do so without being told to, so somebody has to have chosen it first.
 
 import { resolveProviderRoute, supportsModelProviders } from '@shared/agent-providers'
+import { pluginProvider } from '@shared/plugin-additions'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 
@@ -88,6 +90,7 @@ export class ProviderAutoBind {
     return providers
       .filter(
         (provider) =>
+          pluginProvider(provider.id) === null &&
           usable(provider) &&
           resolveProviderRoute(harness, provider, { convert: true }).kind !== 'unavailable',
       )

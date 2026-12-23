@@ -76,6 +76,8 @@ import {
   PanelButton,
 } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { usePreviewChoice } from '@renderer/features/slots/preview-choice'
+import { FileSlot, PreviewChoiceMenu } from '@renderer/features/slots/preview-slot'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   canDownloadFromProject,
@@ -218,6 +220,7 @@ export function FilePreview({
       ? file.content.encoding
       : undefined
   const office = officeFormatOf(relPath)
+  const preview = usePreviewChoice(fileRoot, relPath, file)
   const local = useIsLocallyOpenablePath(fileRoot)
   const remoteDownloadable = canDownloadFromProject(fileRoot)
   const triggerDownload = (): void => downloadOpenFileTarget(fileTarget)
@@ -563,6 +566,7 @@ export function FilePreview({
                 </PanelButton>
               </>
             )}
+            <PreviewChoiceMenu choice={preview} />
             {picture?.pages && (
               <span className="px-1.5 text-xs text-tertiary tabular">
                 {t('preview.pageOf', picture.pages)}
@@ -708,38 +712,42 @@ export function FilePreview({
         {change && <ChangeBadge status={change} />}
       </PaneContext>
       <Notes projectPath={projectPath} file={file} />
-      {office && !file.agent && !file.root && !file.missing && (
+      {office && !preview.shown && !file.agent && !file.root && !file.missing && (
         <OfficeOpenBar projectPath={projectPath} panel={panel} path={relPath} format={office} />
       )}
       {showLargeHtmlBanner && file.content?.kind === 'text' && (
         <LargeHtmlBanner size={file.content.size} onDismiss={dismissLargeHtmlBanner} />
       )}
       <div ref={bodyRef} className="kp-doc__body">
-        <Body
-          projectPath={projectPath}
-          panel={panel}
-          file={file}
-          onPicture={onPicture}
-          reviews={fileReviews}
-          hoveredReviewId={hoveredReviewId}
-          draftRange={activeDraftPop?.range ?? null}
-          onGutterSelect={file.agent ? undefined : openGutterPop}
-          onEditorBlur={() => void autoSaveFile(projectPath, file.path)}
-          previewInitialAnchor={previewInitialAnchor}
-          editInitialAnchor={editInitialAnchor}
-          onConsumeModeAnchor={consumeModeAnchor}
-          registerModeAnchorCapture={registerModeAnchorCapture}
-          markdownToc={
-            hasMarkdownToc
-              ? {
-                  headings: tocHeadings,
-                  open: tocOpen,
-                  panelId: tocPanelId,
-                  onOpenChange: setTocOpen,
-                }
-              : undefined
-          }
-        />
+        {preview.shown ? (
+          <FileSlot entry={preview.shown} root={fileRoot} path={relPath} file={file} />
+        ) : (
+          <Body
+            projectPath={projectPath}
+            panel={panel}
+            file={file}
+            onPicture={onPicture}
+            reviews={fileReviews}
+            hoveredReviewId={hoveredReviewId}
+            draftRange={activeDraftPop?.range ?? null}
+            onGutterSelect={file.agent ? undefined : openGutterPop}
+            onEditorBlur={() => void autoSaveFile(projectPath, file.path)}
+            previewInitialAnchor={previewInitialAnchor}
+            editInitialAnchor={editInitialAnchor}
+            onConsumeModeAnchor={consumeModeAnchor}
+            registerModeAnchorCapture={registerModeAnchorCapture}
+            markdownToc={
+              hasMarkdownToc
+                ? {
+                    headings: tocHeadings,
+                    open: tocOpen,
+                    panelId: tocPanelId,
+                    onOpenChange: setTocOpen,
+                  }
+                : undefined
+            }
+          />
+        )}
         {activeCodeToolbar && (
           <PreviewSelectionToolbar
             rect={activeCodeToolbar.rect}

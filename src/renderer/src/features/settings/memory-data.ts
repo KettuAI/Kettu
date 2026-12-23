@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type {
   MemoryEntry,
   MemoryImportScan,
@@ -16,6 +17,7 @@ import {
   completeMemoryProvidersOverviewRead,
   useMemoryChanges,
 } from '@renderer/stores/memory'
+import { usePluginNames } from '@renderer/stores/plugin-names'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { resolveProvidersConfig } from './memory-providers'
 
@@ -376,9 +378,12 @@ export function useImportScan(on: boolean): MemoryRead<MemoryImportScan> {
   return useMemoryRead(on ? 'import' : null, () => request('memory.importScan', undefined))
 }
 
-/** Who wrote an entry last: its agent's name, or null for the user. */
-export function writerName(entry: MemoryEntry, hostId: string | null): string | null {
-  return entry.source.agentId === null ? null : agentName(entry.source.agentId, hostId)
+/** Who last wrote an entry: its agent's name, a plugin's, or "You". */
+export function useWriter({ source }: MemoryEntry, hostId: string | null): string {
+  const { t } = useTranslation('settings')
+  const pluginName = usePluginNames(hostId)
+  if (source.agentId !== null) return agentName(source.agentId, hostId)
+  return pluginName(source.sessionId) ?? t('memory.you')
 }
 
 /** A project's name as the window lists the host's projects, else its folder's name. */

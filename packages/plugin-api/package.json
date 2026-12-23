@@ -17,13 +17,19 @@
       "import": "./testing.mjs"
     },
     "./capabilities.json": "./capabilities.json",
+    "./kettu-tools.json": "./kettu-tools.json",
     "./package.json": "./package.json"
   },
   "files": [
     "index.d.ts",
     "capabilities.json",
+    "kettu-tools.json",
     "files.d.ts",
     "testing.mjs",
+    "testing-background.mjs",
+    "testing-computer.mjs",
+    "testing-sessions.mjs",
+    "testing-tools.mjs",
     "testing.d.ts",
     "create.mjs",
     "template",

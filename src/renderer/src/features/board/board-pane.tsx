@@ -35,6 +35,8 @@ import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-bu
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SortableList } from '@renderer/features/sidebar/sortable-list'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
+import { BoardLines } from '@renderer/features/slots/board-slot'
+import { usePluginLines } from '@renderer/features/slots/slot-items'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -114,6 +116,8 @@ const NO_REFS: string[] = []
 const NO_TOOL_ENTRIES: ToolEntry[] = []
 // Past this many live rows, those that do not wait for the user keep one line.
 const ROOMY = 6
+/** The rows of plugins that stand under Status; more of them wait in its drawer. */
+const PLUGIN_ROWS = 4
 
 /**
  * Keeps `+N` drawers closed by default and opens an expanded section's drawer for 5s when an item
@@ -407,6 +411,7 @@ export function BoardContent({
   const live = liveAgents.length + liveTasks.length
   const compact = live > ROOMY
 
+  const plugged = usePluginLines('board.status', hostId, summary ? sessionId : null)
   const statusPartition = useMemo(
     () =>
       collectBoardStatus({
@@ -552,7 +557,7 @@ export function BoardContent({
     git: boardGit.mode !== 'none',
     agents: subagents.length > 0,
     terminals: orderedTasks.length > 0 || plainCommandRuns.length > 0,
-    status: statusPartition.all.length > 0,
+    status: statusPartition.all.length > 0 || plugged.lines.length > 0,
     artifacts: artifacts.length > 0,
   }
 
@@ -974,8 +979,13 @@ export function BoardContent({
     if (id === 'status') {
       const { visible, folded, liveCount, attentionCount, backlogCount, settledCount } =
         statusPartition
-      const singleLayer = visible.length === 0 && folded.length > 0
+      const pluginRows = plugged.lines.slice(0, PLUGIN_ROWS)
+      const moreRows = plugged.lines.slice(PLUGIN_ROWS)
+      const singleLayer = visible.length === 0 && folded.length > 0 && pluginRows.length === 0
       const drawerOpen = isDrawerOpen(id)
+      const foldedFailure =
+        statusPartition.foldedHasAttention ||
+        moreRows.some(({ item, error }) => error !== null || item?.tone === 'danger')
       const rollupParts: ReactNode[] = []
       if (liveCount > 0) rollupParts.push(t('section.rollupLive', { count: liveCount }))
       if (attentionCount > 0) {
@@ -990,11 +1000,12 @@ export function BoardContent({
         rollupParts.push(t('section.rollupSettled', { count: settledCount }))
       }
       const foldedList =
-        folded.length > 0 ? (
+        folded.length > 0 || moreRows.length > 0 ? (
           <>
             {folded.map((entry) => (
               <BoardStatusRow key={entry.key} sessionId={sessionId} hostId={hostId} entry={entry} />
             ))}
+            <BoardLines lines={moreRows} />
           </>
         ) : undefined
       return (
@@ -1007,17 +1018,11 @@ export function BoardContent({
           onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
           rollup={joinRollup(rollupParts)}
           rollupDot={
-            attentionCount > 0
-              ? 'live'
-              : liveCount > 0
-                ? 'green'
-                : statusPartition.foldedHasAttention
-                  ? 'danger'
-                  : null
+            attentionCount > 0 ? 'live' : liveCount > 0 ? 'green' : foldedFailure ? 'danger' : null
           }
-          remainingCount={singleLayer ? 0 : folded.length}
-          remainingHasFailure={singleLayer ? false : statusPartition.foldedHasAttention}
-          moreLabel={t('section.moreArchived')}
+          remainingCount={singleLayer ? 0 : folded.length + moreRows.length}
+          remainingHasFailure={singleLayer ? false : foldedFailure}
+          moreLabel={t(moreRows.length > 0 ? 'section.more' : 'section.moreArchived')}
           drawerOpen={singleLayer ? false : drawerOpen}
           onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
           sectionRef={setSectionRef}
@@ -1027,9 +1032,11 @@ export function BoardContent({
           place={place}
           drawerContent={singleLayer ? undefined : foldedList}
         >
-          {singleLayer
-            ? foldedList
-            : visible.map((entry) => (
+          {singleLayer ? (
+            foldedList
+          ) : (
+            <>
+              {visible.map((entry) => (
                 <BoardStatusRow
                   key={entry.key}
                   sessionId={sessionId}
@@ -1037,6 +1044,9 @@ export function BoardContent({
                   entry={entry}
                 />
               ))}
+              <BoardLines lines={pluginRows} />
+            </>
+          )}
         </BoardSection>
       )
     }
@@ -1278,9 +1288,11 @@ export function BoardContent({
 
   if (layout === 'floating') {
     const hasProjectCard = Boolean(summary || workFolder)
-    if ((!hasProjectCard && empty) || summary?.origin === 'bot_main') return null
+    if (summary?.origin === 'bot_main') return null
+    if (!hasProjectCard && empty) return plugged.readers
     return (
       <>
+        {plugged.readers}
         <aside
           ref={railRef}
           data-kettu-pane="board"
@@ -1310,6 +1322,7 @@ export function BoardContent({
 
   return (
     <>
+      {plugged.readers}
       <PaneBody className="kb-pane" aria-label={t('title')}>
         {(summary || workFolder) && (
           <ProjectCard sessionId={sessionId} summary={summary} projectPath={workFolder} />

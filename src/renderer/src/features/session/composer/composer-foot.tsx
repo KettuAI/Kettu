@@ -19,6 +19,7 @@ import { BranchTrayLink } from '@renderer/features/git/git-status'
 import { useCacheLeft, useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
+import { StatusSlot } from '@renderer/features/slots/status-slot'
 import { usePaneFocused } from '@renderer/features/split/pane-context'
 import { opens, type ActiveComponent } from '@renderer/features/theme-components/active'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
@@ -159,6 +160,7 @@ const ComposerMeters = memo(function ComposerMeters(foot: ComposerFootProps) {
   const read = useReadings(foot)
   return (
     <span className="kettu-tray__group kettu-tray__group--end">
+      <StatusSlot hostId={foot.hostId} sessionId={foot.sessionId} />
       <SpeedButton {...speedOf(read)} />
       <CacheButton {...cacheOf(read, foot)} />
       <AgentMarkHost.Provider value={foot.hostId}>
@@ -308,6 +310,7 @@ function ThemedFoot({
         parts={{
           place: <SessionPlace sessionId={foot.sessionId} projectPath={foot.projectPath} />,
           branch: <FootBranch {...foot} />,
+          plugins: <StatusSlot hostId={foot.hostId} sessionId={foot.sessionId} />,
           agent: (size) => (
             <AgentMarkHost.Provider value={foot.hostId}>
               <AgentMark agent={foot.agentId} size={size ?? 14} />

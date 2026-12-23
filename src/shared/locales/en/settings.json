@@ -770,6 +770,7 @@
       "keywords": "toolbar title bar buttons icons customize order left right show hide more",
       "move": "Move {{name}}",
       "restore": "Restore default",
+      "plugins": "Buttons from plugins",
       "items": {
         "toggle": "Sidebar",
         "history": "Back and Forward",
@@ -975,6 +976,11 @@
       "name": "Plan limits",
       "description": "A plan limit at 90%, used up, or reset after it was used up.",
       "keywords": "limit quota plan usage"
+    },
+    "plugins": {
+      "name": "Plugins",
+      "description": "What your plugins have to say. Each shows under the plugin’s name.",
+      "keywords": "plugin extension notice alert"
     },
     "sound": {
       "name": "Play a sound",
@@ -2629,7 +2635,11 @@
         "description": "Add custom or relay model IDs that do not appear in the built-in list.",
         "addButton": "Add model ID…"
       }
-    }
+    },
+    "fromPlugin": "From {{plugin}}",
+    "plugin": "Plugin",
+    "pluginNote": "It added this agent, which leaves with it.",
+    "openPlugin": "Open plugin"
   },
   "about": {
     "version": {
@@ -4955,6 +4965,8 @@
   },
   "memory": {
     "keywords": "memory remember forget notes facts preferences global project",
+    "forgotten_one": "{{plugin}} removed a memory",
+    "forgotten_other": "{{plugin}} removed {{count}} memories",
     "switch": {
       "name": "Use memory",
       "on": "Every agent is handed memory when its session starts and can add to it. In Kettu’s sessions, each harness’s own memory is turned off.",
@@ -5587,7 +5599,7 @@
       "modelCount_one": "{{count}} model",
       "modelCount_other": "{{count}} models",
       "usedBy": "Used by {{agents}}",
-      "notConnected": "Not assigned to an agent",
+      "notConnected": "No agent uses it yet",
       "localStopped": "Not running",
       "noBalance": "—",
       "turnedOn_one": "No agent used {{names}} before. It is in the model menu now.",
@@ -5835,7 +5847,8 @@
         "confirmAction": "Remove"
       },
       "offEverywhere": "Off, in no menu",
-      "rename": "Rename"
+      "rename": "Rename",
+      "pluginNote": "Its key and address are set in the plugin. An agent uses it once you turn it on for that agent."
     },
     "add": {
       "title": "Add provider",

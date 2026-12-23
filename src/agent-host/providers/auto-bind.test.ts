@@ -67,6 +67,17 @@ function setup(
 }
 
 describe('ProviderAutoBind', () => {
+  it('leaves a provider of a plugin off until the user turns it on for an agent', async () => {
+    const added = provider('p0123456789ab-main')
+    const { state, autoBind } = setup({ providers: [added, provider('glm')] })
+    await autoBind.start()
+    expect(state.bound).toEqual({ 'claude-code': ['glm'], codex: ['glm'] })
+    state.bound.codex = ['glm', added.id]
+    await autoBind.decide('codex')
+    await autoBind.reconcile()
+    expect(state.bound).toEqual({ 'claude-code': ['glm'], codex: ['glm', added.id] })
+  })
+
   it('gives an added provider to every agent, and to an agent added later', async () => {
     const { state, autoBind } = setup()
     await autoBind.start()

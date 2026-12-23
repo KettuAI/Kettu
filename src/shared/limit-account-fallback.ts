@@ -439,8 +439,15 @@ function buildSwitchOptions(
 export function selectLimitBackupAccount(
   input: SelectLimitBackupAccountInput,
 ): SelectedLimitBackupAccount | null {
+  return limitBackupAccounts(input)[0] ?? null
+}
+
+/** Every account that `selectLimitBackupAccount` would accept, the best first. */
+export function limitBackupAccounts(
+  input: SelectLimitBackupAccountInput,
+): SelectedLimitBackupAccount[] {
   const source = resolveSourceModelIdentity(input.sourceConfig, input.summaryModel)
-  if (!source) return null
+  if (!source) return []
 
   const sourceHarness = harnessOf(input.currentAgentId)
   const eligible: {
@@ -484,8 +491,6 @@ export function selectLimitBackupAccount(
     })
   }
 
-  if (eligible.length === 0) return null
-
   eligible.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier
     if (a.tier === 0 && a.weeklyResetsAt !== b.weeklyResetsAt) {
@@ -499,5 +504,5 @@ export function selectLimitBackupAccount(
     return a.order - b.order
   })
 
-  return eligible[0]!.selected
+  return eligible.map((one) => one.selected)
 }

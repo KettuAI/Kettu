@@ -183,6 +183,7 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'conversation.restore-attachments-on-cancel',
   'appearance.sidebar-remoteDesktop',
   'appearance.sidebar-plugin-pages',
+  'appearance.toolbar-plugin-buttons',
   'account.plan',
   'account.devices',
   'account.storage',

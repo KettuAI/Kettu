@@ -25,6 +25,7 @@ import { shownSidePane, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useComposerItems } from '@renderer/features/slots/composer-items'
 import { insertSign } from './mentions'
 import type { PromptBoxState } from './use-prompt-box'
 
@@ -124,6 +125,7 @@ export function useAddMenu({
       : !pageShown
         ? t('attachments.openBrowser')
         : undefined
+  const added = useComposerItems(box)
   const rawSections: ComposerAddSection[] = [
     {
       rows: [
@@ -241,6 +243,7 @@ export function useAddMenu({
           },
         ]
       : []),
+    ...(added.section ? [added.section] : []),
   ]
   const sections = filterAddSectionsForAttachmentPolicy(rawSections, attachmentsDisabled)
   /** Types `sign` at the caret, as a word of its own, which opens its list. */
@@ -251,7 +254,7 @@ export function useAddMenu({
     update(next.text, next.caret)
   }
   const onAttach = (id: string) => {
-    if (attachmentsDisabled && isAttachmentAddAction(id)) return
+    if (added.pick(id) || (attachmentsDisabled && isAttachmentAddAction(id))) return
     if (id === 'files' || id === 'folder') box.pick(id)
     else if (id === 'remote-files') box.openRemoteFilePicker()
     else if (id === 'artifact') box.openArtifactPicker()

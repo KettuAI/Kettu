@@ -123,7 +123,12 @@ export class Harness {
   taskAbort: AbortController | null = null
   taskOutput = new TextRing(8 * 1024)
 
-  constructor(readonly def: AgentDefinition) {}
+  constructor(
+    /** Replaced only for an agent of a plugin, which can rename it while it runs. */
+    public def: AgentDefinition,
+    /** Its default agent; an agent a plugin adds has a harness to itself. */
+    readonly home: AgentId = def.id,
+  ) {}
 }
 
 export interface GenericOptionsCheck {

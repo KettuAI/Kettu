@@ -222,6 +222,7 @@ import { inFlightQueuedSend, resolveEmptyComposerQueueSend, runQueuedSendNow } f
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import { useClock } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { ComposerSlot } from '@renderer/features/slots/composer-slot'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChatOfSession } from '@renderer/stores/bot-pages'
@@ -3401,6 +3402,7 @@ function ComposerInner({
         }
         extra={
           <>
+            <ComposerSlot box={box} />
             <PromptStashTrigger
               visible={stash.canStash && !stash.disabled}
               onStash={stash.stashCurrent}

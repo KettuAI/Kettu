@@ -20,6 +20,7 @@ import {
   hydrateSessionSummaryResult,
 } from '@renderer/stores/archived-sessions'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { openPlacedLine } from '@renderer/features/slots/placed-line'
 import { confirmDebugRestart } from '@renderer/stores/debug'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -262,6 +263,10 @@ export function useAppCommands(): void {
         case 'open-artifacts':
           coordinator.cancel()
           openArtifacts()
+          break
+        case 'open-plugin-line':
+          coordinator.cancel()
+          void openPlacedLine(command.entry, command.item)
           break
         case 'open-marketplace':
           coordinator.cancel()

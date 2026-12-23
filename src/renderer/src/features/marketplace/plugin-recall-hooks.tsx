@@ -16,9 +16,12 @@ const list = (items: string[]) =>
 /** What a package's script and programs could reach, the most far-reaching first. */
 export function useRecallAccess(contents: PluginContents): string {
   const { t } = useTranslation('marketplace')
-  const programs = contents.servers.some((server) => server.type === 'stdio')
+  const programs =
+    contents.hooks ||
+    contents.servers.some((server) => server.type === 'stdio') ||
+    contents.permissions.includes('agents.register')
   const reach = [
-    ...(programs || contents.hooks ? [t('recall.programs')] : []),
+    ...(programs ? [t('recall.programs')] : []),
     ...permissionRows(contents.permissions)
       .reverse()
       .map((row) =>

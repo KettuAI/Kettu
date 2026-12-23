@@ -28,6 +28,7 @@ import {
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
+import { useArtifactFormats } from '@renderer/features/slots/export-slot'
 import { basename } from '@renderer/lib/format'
 import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
@@ -51,6 +52,7 @@ export function ArtifactExport({
   version,
   files,
   type,
+  canvas = false,
   project,
   projectFile,
   officeFile = null,
@@ -65,6 +67,8 @@ export function ArtifactExport({
   files: number
   /** The type it was made from; null for a page. */
   type: ArtifactTypeName | null
+  /** The page is a canvas. */
+  canvas?: boolean
   /** The project's folder a document may be saved into; null for one under No project. */
   project: string | null
   /** The file of the project the document is kept in sync with, relative to the project. */
@@ -90,6 +94,18 @@ export function ArtifactExport({
       <Icon icon={icon} size={15} />
     </span>
   )
+  const added = useArtifactFormats({
+    id,
+    title,
+    version,
+    type: type ?? (canvas ? null : 'page'),
+    sheet,
+  }).map((format): MenuItem => ({
+    label: format.label,
+    logo: tile('plugin', format.icon),
+    description: format.plugin.title,
+    onSelect: format.open,
+  }))
   const items: MenuItem[] = []
   if (type) {
     for (const format of EXPORT_FORMATS[type]) {
@@ -117,6 +133,7 @@ export function ArtifactExport({
           ),
       })
     }
+    items.push(...added)
     if (type === 'document' && project !== null && savesToProject) {
       const saveTo = (): void =>
         askArtifactDialog({
@@ -218,6 +235,7 @@ export function ArtifactExport({
         onSelect: onDownloadPng,
       })
     }
+    items.push(...added)
   }
   if (items.length === 0) return null
   return (

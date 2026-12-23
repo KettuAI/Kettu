@@ -27,6 +27,8 @@ import {
   useThoughtTranslationsStore,
 } from '@renderer/stores/thought-translations'
 import { isFresh, useThreadsStore } from '@renderer/stores/threads'
+import { useToolCard } from '@renderer/features/slots/tool-card'
+import { ToolCard } from '@renderer/features/slots/tool-slot'
 import { sshExecOfCall } from '../thread-items'
 import { FileAccessDoneBadge } from './file-access-entry'
 import { GeneratedImageGallery } from './generated-images'
@@ -231,7 +233,9 @@ export function StepCard({
   const [fresh] = useState(() => isFresh(sessionId, entry.id))
   const prefs = useThreadExpandPrefs()
   const revealNonce = useFindRevealNonce(sessionId, entry.id)
-  const autoOpen = shouldAutoExpandStep(entry, status, prefs)
+  const card = useToolCard(sessionId, entry)
+  const autoOpen =
+    shouldAutoExpandStep(entry, status, prefs) || (!!card && prefs.autoExpandTools !== 'none')
   const { open, opened, onOpenChange, opening } = useAutoExpand(
     autoOpen,
     expandPrefsKey(prefs),
@@ -301,6 +305,8 @@ export function StepCard({
   if (entry.kind === 'tool') {
     const label = toolLabel(entry, projectPath, entry.status === 'completed')
     const pictures = entryPictures(entry, projectPath)
+    const hasBody = toolHasBody(entry, projectPath)
+    const body = <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
     const showGeneratedGallery =
       !rail && !open && pictures.length > 0 && isCompletedImageGenerationTool(entry)
     if (note === undefined && deniedOnItsOwn) {
@@ -342,9 +348,18 @@ export function StepCard({
             ) : undefined
           }
         >
-          {toolHasBody(entry, projectPath) ? (
+          {card || hasBody ? (
             opened ? (
-              <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
+              card ? (
+                <ToolCard
+                  sessionId={sessionId}
+                  entry={card}
+                  call={entry}
+                  body={hasBody ? body : null}
+                />
+              ) : (
+                body
+              )
             ) : null
           ) : (
             false
