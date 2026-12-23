@@ -28,9 +28,9 @@ import { harnessOf, isFullAccessMode } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
 import { isSpeedOption } from '@shared/speed-option'
 import {
-  explicitFastFromValues,
   fallbackFastOptionId,
-  fastValueFromConfig,
+  stepSpeedFromConfig,
+  stepSpeedFromValues,
 } from '@shared/workflow-fast'
 import {
   CODEX_COLLABORATION_OPTION_ID,
@@ -114,6 +114,7 @@ import { readWorktreeSettings } from '@renderer/stores/worktree-settings'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
+import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
 import { readFirstOptions } from '../new-session/prepared'
 import {
@@ -388,10 +389,10 @@ function resolveLockedPick(params: {
       : typeof levelOpt?.value === 'string'
         ? levelOpt.value
         : null
-  const fast = isProviderModel
-    ? undefined
+  const speed = isProviderModel
+    ? {}
     : entry
-      ? fastValueFromConfig(
+      ? stepSpeedFromConfig(
           startConfig(
             entry,
             modelValue !== null && values[modelId] !== modelValue
@@ -399,13 +400,15 @@ function resolveLockedPick(params: {
               : values,
           ),
         )
-      : (explicitFastFromValues(values, liveConfig, fallbackFastOptionId(harnessOf(agentId))) ??
-        (liveConfig ? fastValueFromConfig(liveConfig) : undefined))
+      : {
+          ...(liveConfig ? stepSpeedFromConfig(liveConfig) : {}),
+          ...stepSpeedFromValues(values, liveConfig, fallbackFastOptionId(harnessOf(agentId))),
+        }
   return {
     agentId,
     model: modelValue,
     effort: effortValue,
-    ...(fast !== undefined ? { fast } : {}),
+    ...speed,
   }
 }
 
@@ -1543,6 +1546,15 @@ function StepModelPicker({
                 }
               />
             </div>
+            <StepSpeedNote
+              pick={resolveLockedPick({
+                ...value,
+                entry: value.agentId
+                  ? optionsOn(useAgentOptionsStore.getState(), hostId)[value.agentId]
+                  : undefined,
+              })}
+              taskHostId={hostId}
+            />
             {value.agentId !== null && (
               <input
                 type="text"

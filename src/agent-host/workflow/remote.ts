@@ -194,7 +194,9 @@ export function remoteSessionOptions(
   if (pick.effort !== null && fallback.level !== null) {
     options[fallback.level] = pick.effort
   }
-  if (typeof pick.fast === 'boolean' && fallback.fast !== null) {
+  if (pick.serviceTier) {
+    options['service-tier'] = pick.serviceTier
+  } else if (typeof pick.fast === 'boolean' && fallback.fast !== null) {
     options[fallback.fast] = pick.fast
   }
 

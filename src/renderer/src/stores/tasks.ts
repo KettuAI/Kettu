@@ -26,6 +26,7 @@ import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/w
 import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
 import { errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { tooOldForTask } from '@renderer/lib/older-host'
 import { useSessionsStore } from './sessions'
 
 export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
@@ -251,6 +252,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
       get().receive(view, hostId)
       return view
+    } catch (error) {
+      throw tooOldForTask(error)
     } finally {
       pendingRequests.delete(pending)
     }

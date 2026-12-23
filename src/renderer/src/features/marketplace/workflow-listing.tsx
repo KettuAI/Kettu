@@ -53,6 +53,8 @@ import {
   useMarketplaceCatalogOffHere,
 } from '@renderer/features/settings/use-cloud-off-here'
 import { splitName } from '@renderer/features/session/composer/levels'
+import { useStepSpeedName } from '@renderer/features/session/new-session/step-speed-name'
+import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
@@ -1397,6 +1399,7 @@ function PinLabel({ pick }: { pick: StepPick }) {
   const { providers } = useHostModelProviders(hostId)
   const names = pinNames(entry, pick, providers)
   const levelName = useLevelName()
+  const speed = useStepSpeedName(pick, hostId)
   const hostName = pick.host
     ? (others.find((h) => h.id === pick.host || h.name === pick.host)?.name ?? pick.host)
     : null
@@ -1411,6 +1414,7 @@ function PinLabel({ pick }: { pick: StepPick }) {
           {levelName(pick.effort ?? names.effort, names.effort)}
         </span>
       )}
+      {speed && <span className="k-workflow-agent__effort">{speed}</span>}
       {hostName && <span className="k-workflow-agent__effort">@{hostName}</span>}
     </span>
   )
@@ -1427,6 +1431,8 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
   const saved = entry.pins[step.id] ?? null
   // What was just chosen, shown until the library says it was kept.
   const [wanted, setWanted] = useState<{ pick: StepPick | null } | null>(null)
+  // The last choice; an older computer keeps it without its speed, which the note then explains.
+  const [asked, setAsked] = useState<StepPick | null>(null)
   const [seen, setSeen] = useState(saved)
   if (seen !== saved) {
     setSeen(saved)
@@ -1436,6 +1442,10 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const pin = wanted ? wanted.pick : saved
+  const noted =
+    !pin?.serviceTier && asked?.agentId === pin?.agentId && asked?.model === pin?.model
+      ? asked
+      : pin
   const stepTitle = entry.workflow ? stepName(entry.workflow, step.id, i18n.language) : step.name
 
   if (awaitsApproval(entry) || !entry.workflow) {
@@ -1460,6 +1470,7 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
       return
     }
     setWanted({ pick })
+    setAsked(pick)
     setBusy(true)
     setError(null)
     try {
@@ -1537,6 +1548,7 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
           />
         )}
       </span>
+      <StepSpeedNote pick={noted} taskHostId={hostId} />
       {error && (
         <small className="k-mkt-error" role="alert">
           {error}

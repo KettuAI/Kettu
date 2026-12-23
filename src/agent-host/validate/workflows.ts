@@ -77,6 +77,7 @@ export function stepPickOf(value: unknown): StepPick | null {
     model: value.model,
     effort: value.effort,
     ...(value.fast !== undefined ? { fast: value.fast } : {}),
+    ...(value.serviceTier ? { serviceTier: value.serviceTier.trim() } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(project !== undefined ? { project } : {}),
     ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),
