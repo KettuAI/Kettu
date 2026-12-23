@@ -211,7 +211,7 @@ describe('the charts of a previewed workbook', () => {
           (all) => `${all.replace(' state="visible"', '')} state="hidden"`,
         ),
     })
-    expect((await xlsxWorkbook(hidden)).hiddenSheets).toBe(1)
+    expect((await xlsxWorkbook(hidden)).book.sheets[1]!.hidden).toBe(true)
     expect(await shown(hidden)).toEqual(await shown(bytes))
     expect(await drawn(hidden)).toEqual([
       { categories: ['East', 'West'], series: [{ name: 'Amount', values: [10, 90] }] },

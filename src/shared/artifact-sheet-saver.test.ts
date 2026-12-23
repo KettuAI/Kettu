@@ -691,6 +691,58 @@ describe('sheet save queue across versions, failures and reverts', () => {
   })
 })
 
+describe('what a sheet says it has not saved (#10237)', () => {
+  function sheet() {
+    let text = 'before'
+    let version = 1
+    const states: [string, number | null][] = []
+    const saver = createSheetSaveController({
+      readSnapshot: (baseline) => ({ text, unchanged: text === baseline }),
+      write: async () => ({ ok: true, version: ++version }),
+      onSaveState: (state, saved) => states.push([state, saved]),
+    })
+    saver.syncLoaded({ version: 1, text })
+    return { saver, states, type: (next: string) => (text = next) }
+  }
+
+  it('counts a cell still being typed in, past the save of an earlier one', async () => {
+    vi.useFakeTimers()
+    const { saver, states, type } = sheet()
+    type('one')
+    saver.markEdited(true)
+    saver.markTyping(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(states).toEqual([
+      ['editing', null],
+      ['saving', null],
+      ['saved', 2],
+      ['editing', null],
+    ])
+    // Entered as the viewer is asked to save.
+    type('two')
+    saver.markEdited(true)
+    saver.markTyping(false)
+    await saver.retry()
+    expect(states.at(-1)).toEqual(['saved', 3])
+  })
+
+  it('holds nothing once a cell is left as it was, or an edit is taken back', () => {
+    const { saver, states } = sheet()
+    saver.markTyping(true)
+    saver.markTyping(false)
+    expect(states).toEqual([
+      ['editing', null],
+      ['saved', 1],
+    ])
+    const again = sheet()
+    again.type('one')
+    again.saver.markEdited(true)
+    again.type('before')
+    again.saver.markEdited(true)
+    expect(again.states.at(-1)).toEqual(['saved', 1])
+  })
+})
+
 describe('workbook kept diff helpers', () => {
   it('detects landed edits, applies matching spans, and detects conflicts for insertions, deletions, and CJK text', () => {
     const base = sheetJson({ A1: '销售额', B1: 100 })

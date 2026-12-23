@@ -3,7 +3,7 @@ import type { AgentId } from '@shared/agents'
 import { AgentRequestError } from './connection'
 import { HostError } from './errors'
 import { setLocale, t } from './i18n'
-import { resumeFailure } from './resume-failure'
+import { resumeFailure, sessionGone } from './resume-failure'
 
 const ID = '0f4e5030-4290-4c1e-9429-503503429401'
 
@@ -67,5 +67,36 @@ describe('resumeFailure', () => {
     ['gemini', new Error('Something broke')],
   ])('%s leaves it open: %s', (agent, error) => {
     expect(resumeFailure(agent, ID, error)).toBe('unclear')
+  })
+})
+
+describe('sessionGone', () => {
+  it.each<[AgentId, AgentRequestError]>([
+    // OMP 19.8.11, whose id and words are the same on Windows.
+    [
+      'omp',
+      said(`ACP session not found: ${ID}`, -32603, { details: `ACP session not found: ${ID}` }),
+    ],
+    ['omp', said('ACP session not found', -32603)],
+    ['gemini', said(`No session ${ID} in C:\\Users\\me\\Proj`, -32603)],
+    ['gemini', said('Resource not found', -32002, { uri: ID })],
+    ['gemini', said('Not here', -32002)],
+    ['claude-code', said('Query closed before response received', -32002)],
+  ])('%s no longer has it: %s', (agent, error) => {
+    expect(sessionGone(agent, ID, error)).toBe(true)
+  })
+
+  it.each<unknown>([
+    new HostError('agent_unavailable', 'The agent did not start'),
+    new AgentRequestError('closed', 'The agent connection closed'),
+    new AgentRequestError('auth_required', `Session not found: ${ID}`),
+    said(`Session not found: ${ID} (network error)`, -32002),
+    said(`ACP session load was cancelled: ${ID}`, -32603),
+    said('MCP server "docs": Session not found', -32603),
+    said('Resource not found: C:\\Users\\me\\Proj\\a.md', -32002),
+    said('Request timed out', -32603),
+    new Error(`Session not found: ${ID}`),
+  ])('keeps it after %s', (error) => {
+    expect(sessionGone('omp', ID, error)).toBe(false)
   })
 })

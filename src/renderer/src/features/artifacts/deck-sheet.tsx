@@ -384,6 +384,7 @@ export function DeckSheet({
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'slides',
+    version: Math.max(version, save?.version ?? 0),
     failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
     onRetry: () => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'retry' }),
     onDiscard: () => {
@@ -503,7 +504,7 @@ export function DeckSheet({
             pendingKeptRef.current = report.kept.length > 0 ? report.kept : null
             if (report.kept.length === 0) dropUnsaved(id, 'slides')
           }
-          reportSaveState(report.state, Boolean(report.kept && report.kept.length > 0))
+          reportSaveState(report.state, Boolean(report.kept && report.kept.length > 0), report.held)
       }
     }
   })

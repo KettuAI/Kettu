@@ -21,6 +21,7 @@ import {
   AgentRequestError,
   RewindPointMissingError,
   SideQuestionUnsupported,
+  type SessionOptions,
   type PermissionAnswer,
   type PermissionRequest,
   type SessionTarget,
@@ -59,6 +60,7 @@ import {
   REJECTED,
 } from './permissions'
 import type {
+  ApiUsage,
   PostModelSwitchHookInput,
   PreToolUseHookInput,
   SdkMessage,
@@ -1601,6 +1603,92 @@ describe('a turn', () => {
       cacheRead: 900,
       cacheWrite: 40,
       output: 7,
+    })
+  })
+
+  describe("the latest request's input as its message_delta counts it", () => {
+    const usageOf = (input: number, read: number, written: number, output: number) => ({
+      input_tokens: input,
+      cache_read_input_tokens: read,
+      cache_creation_input_tokens: written,
+      output_tokens: output,
+    })
+    /** One request that starts with `start` and ends with `delta`, and the turn's result. */
+    const play = async (start: ApiUsage, delta: ApiUsage) => {
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(
+          stream(query, { type: 'message_start', message: { id: 'msg_1', usage: start } }),
+          assistant(query, 'msg_1', [{ type: 'text', text: 'Hello' }], {
+            message: {
+              id: 'msg_1',
+              model: 'claude-opus-5',
+              content: [{ type: 'text', text: 'Hello' }],
+              usage: start,
+            },
+          }),
+          // A subagent's request is its own, not the main thread's.
+          stream(
+            query,
+            { type: 'message_delta', usage: usageOf(1, 2, 3, 4) },
+            { parent_tool_use_id: 'toolu_1' },
+          ),
+          stream(query, { type: 'message_delta', usage: delta }),
+          stream(query, { type: 'message_stop' }),
+        )
+        query.finish({ usage: usageOf(12, 900, 40, 7) })
+      }
+      return await s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+    }
+
+    it.each([
+      {
+        name: 'the official API, which repeats the counts of the start',
+        start: usageOf(12, 900, 40, 1),
+        delta: usageOf(12, 900, 40, 7),
+        expected: { input: 12, cacheRead: 900, cacheWrite: 40, output: 7 },
+      },
+      {
+        name: 'the official API, when only the output is counted at the end',
+        start: usageOf(12, 900, 40, 1),
+        delta: { output_tokens: 7 },
+        expected: { input: 12, cacheRead: 900, cacheWrite: 40, output: 7 },
+      },
+      {
+        name: 'a compatible gateway, which starts with an estimate',
+        start: usageOf(950, 0, 0, 0),
+        delta: usageOf(12, 900, 40, 7),
+        expected: { input: 12, cacheRead: 900, cacheWrite: 40, output: 7 },
+      },
+      {
+        name: 'a gateway that sends some of the counts, zero among them',
+        start: usageOf(950, 0, 40, 0),
+        delta: {
+          input_tokens: 0,
+          cache_read_input_tokens: 900,
+          cache_creation_input_tokens: null,
+          output_tokens: 7,
+        },
+        expected: { input: 0, cacheRead: 900, cacheWrite: 40, output: 7 },
+      },
+    ])('follows $name', async ({ start, delta, expected }) => {
+      await play(start, delta)
+      expect(target.thread.session.lastRequest).toMatchObject(expected)
+    })
+
+    it('counts the request and its tokens once', async () => {
+      const outcome = async (delta: ApiUsage) => {
+        const effects = target.effects.length
+        const result = await play(usageOf(950, 0, 0, 0), delta)
+        const requests = target.effects.slice(effects).filter(({ kind }) => kind === 'request')
+        const { used, tokens, cost } = target.thread.session.usage!
+        return { result, requests, used, tokens, cost }
+      }
+      const without = await outcome({ output_tokens: 7 })
+      const counted = await outcome(usageOf(12, 900, 40, 7))
+      expect(counted).toEqual(without)
+      expect(counted.requests).toHaveLength(1)
+      expect(counted.result.tokens).toMatchObject({ input: 12, cacheRead: 900, cacheWrite: 40 })
     })
   })
 
@@ -8856,6 +8944,49 @@ describe('the connection', () => {
       email: null,
     })
     expect(s.sdk.calls.map((call) => call.method)).not.toContain('usage')
+  })
+
+  it('names the model of a session on a provider, not the one the settings give its alias', async () => {
+    const s = await setup()
+    const gateway = 'gw/deepseek-v4.1-flash'
+    s.sdk.settings = {
+      env: { ANTHROPIC_BASE_URL: 'https://gw.example', ANTHROPIC_DEFAULT_OPUS_MODEL: gateway },
+      modelPicker: {
+        replaceBuiltInOptions: true,
+        options: [
+          { model: gateway, label: 'DeepSeek V4.1 Flash' },
+          { model: 'opus', label: 'DeepSeek V4.1 Flash (Opus)' },
+        ],
+      },
+    }
+    // Claude Code keeps the picker's labels wherever the environment points the aliases.
+    const models = (opus: string) => [
+      { value: gateway, resolvedModel: gateway, displayName: 'DeepSeek V4.1 Flash' },
+      { value: 'opus', resolvedModel: opus, displayName: 'DeepSeek V4.1 Flash (Opus)' },
+    ]
+    const shown = async (opus: string, options: SessionOptions = {}) => {
+      s.sdk.init = {
+        ...s.sdk.init,
+        models: models(opus).map((model) => ({ ...model, description: 'via the gateway' })),
+      }
+      const { config } = await s.connection.newSession('/repo', options)
+      const model = config.find((option) => option.id === 'model')
+      const chosen = model?.choices?.find((choice) => choice.value === model.value)
+      const row = model?.choices?.find((choice) => choice.value === (chosen?.shownAs ?? 'opus'))
+      return row?.name
+    }
+    const env = {
+      ANTHROPIC_BASE_URL: 'https://provider.example',
+      ANTHROPIC_AUTH_TOKEN: 'provider-key',
+      ANTHROPIC_MODEL: 'gpt-6.3-astra',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-6.3-astra',
+    }
+    const providerLaunch = { env, claudeFlagEnv: env }
+    expect(await shown('gpt-6.3-astra', { providerLaunch })).toBe('gpt-6.3-astra')
+    // Back on the official account the alias is Claude's own again.
+    expect(await shown('claude-opus-5-6', { officialProviderIsolation: true })).toBe('Opus 5.6')
+    // Without either, the settings' own names hold.
+    expect(await shown(gateway)).toBe('DeepSeek V4.1 Flash (Opus)')
   })
 
   it('reads the plan limits and account away from a session on a model provider', async () => {

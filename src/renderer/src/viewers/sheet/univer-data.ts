@@ -22,6 +22,9 @@ import {
   columnName,
   DEFAULT_COLUMN_WIDTH,
   DEFAULT_ROW_HEIGHT,
+  EXCEL_LAST_COLUMN,
+  EXCEL_LAST_ROW,
+  isTextOf,
   normalColor,
   normalFormula,
   parseRange,
@@ -37,12 +40,13 @@ import {
   type FilterColumn,
   type FilterOperator,
   type FilterRule,
+  type LineSpan,
   type ResolvedCell,
-  type SheetChart,
   type SheetFilter,
   type Workbook,
   type WorkbookSheet,
 } from '@shared/artifact-sheet'
+import { hiddenSpans, linesText } from '@shared/sheet-lines'
 
 import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './metrics'
 
@@ -207,6 +211,30 @@ function styleData(style: CellStyle): IStyleData {
   return data
 }
 
+/** What of a cell the grid neither shows nor changes, which it carries along with the cell. */
+type KeptOfCell = Pick<ResolvedCell, 'text'> & Pick<CellStyle, 'unlocked' | 'hideFormula'>
+
+/** What of a sheet the grid has no place for, by the sheet's id. */
+export type KeptOfSheet = Pick<WorkbookSheet, 'charts' | 'hidden' | 'protection'> & {
+  /** Where rows or columns hidden to Excel's last one, past the grid, start. */
+  endless?: { rows?: number; columns?: number }
+}
+
+export function keptOfSheet(sheet: WorkbookSheet): KeptOfSheet {
+  const { charts, hidden, protection } = sheet
+  const rows = hiddenSpans(sheet, 'rows').at(-1)
+  const columns = hiddenSpans(sheet, 'columns').at(-1)
+  return {
+    ...(charts?.length && { charts }),
+    ...(hidden && { hidden }),
+    ...(protection && { protection }),
+    endless: {
+      ...(rows?.to === EXCEL_LAST_ROW && { rows: rows.from }),
+      ...(columns?.to === EXCEL_LAST_COLUMN && { columns: columns.from }),
+    },
+  }
+}
+
 function cellData(cell: ResolvedCell): ICellData {
   const data: ICellData = {}
   if (cell.formula !== null) data.f = cell.formula
@@ -220,6 +248,13 @@ function cellData(cell: ResolvedCell): ICellData {
     }
   }
   if (Object.keys(cell.style).length > 0) data.s = styleData(cell.style)
+  const { text, style } = cell
+  const kept: KeptOfCell = {
+    ...(text !== undefined && { text }),
+    ...(style.unlocked && { unlocked: true }),
+    ...(style.hideFormula && { hideFormula: true }),
+  }
+  if (Object.keys(kept).length > 0) data.custom = kept
   return data
 }
 
@@ -240,14 +275,32 @@ function sheetData(book: Workbook, sheet: WorkbookSheet, id: string): Partial<IW
     columns = Math.max(columns, range.c2 + 1)
     return [{ startRow: range.r1, endRow: range.r2, startColumn: range.c1, endColumn: range.c2 }]
   })
-  const columnData: Record<number, { w: number }> = {}
+  // Lines hidden past the content are in the grid too, and the start of a stretch to the end.
+  const hidden = { rows: hiddenSpans(sheet, 'rows'), columns: hiddenSpans(sheet, 'columns') }
+  for (const { from, to } of hidden.rows) {
+    rows = Math.max(rows, (to === EXCEL_LAST_ROW ? from : to) + 1)
+  }
+  for (const { from, to } of hidden.columns) {
+    columns = Math.max(columns, (to === EXCEL_LAST_COLUMN ? from : to) + 1)
+  }
+  const rowCount = Math.min(SHEET_LIMITS.rows, Math.max(rows + ROOM_ROWS, 200))
+  const columnCount = Math.min(SHEET_LIMITS.columns, Math.max(columns + 4, ROOM_COLUMNS))
+  const columnData: Record<number, { w?: number; hd?: BooleanNumber }> = {}
   for (const [letters, width] of Object.entries(sheet.columns ?? {})) {
     const col = columnIndex(letters)
     if (col >= 0) columnData[col] = { w: width }
   }
-  const rowData: Record<number, { h: number }> = {}
+  const rowData: Record<number, { h?: number; hd?: BooleanNumber }> = {}
   for (const [row, height] of Object.entries(sheet.rows ?? {}))
     rowData[Number(row) - 1] = { h: height }
+  for (const [spans, data, count] of [
+    [hidden.rows, rowData, rowCount],
+    [hidden.columns, columnData, columnCount],
+  ] as const) {
+    for (const { from, to } of spans) {
+      for (let i = from; i <= Math.min(to, count - 1); i++) (data[i] ??= {}).hd = BooleanNumber.TRUE
+    }
+  }
   const frozenRows = sheet.freeze?.rows ?? 0
   const frozenColumns = sheet.freeze?.columns ?? 0
   return {
@@ -257,8 +310,9 @@ function sheetData(book: Workbook, sheet: WorkbookSheet, id: string): Partial<IW
     mergeData,
     columnData,
     rowData,
-    rowCount: Math.min(SHEET_LIMITS.rows, Math.max(rows + ROOM_ROWS, 200)),
-    columnCount: Math.min(SHEET_LIMITS.columns, Math.max(columns + 4, ROOM_COLUMNS)),
+    rowCount,
+    columnCount,
+    hidden: sheet.hidden ? BooleanNumber.TRUE : BooleanNumber.FALSE,
     defaultColumnWidth: DEFAULT_COLUMN_WIDTH,
     defaultRowHeight: DEFAULT_ROW_HEIGHT,
     rowHeader: { width: ROW_HEADER_WIDTH },
@@ -407,6 +461,26 @@ function valueOf(data: ICellData): CellValue {
   return text.slice(0, SHEET_LIMITS.text)
 }
 
+/** The lines the grid hides by hand, the last of them run on from `endless` past the grid. */
+function hiddenOf(
+  kind: 'rows' | 'columns',
+  data: Record<number, { hd?: BooleanNumber } | null | undefined> | undefined,
+  count: number | undefined,
+  endless: number | undefined,
+): string[] {
+  const spans: LineSpan[] = Object.keys(data ?? {})
+    .map(Number)
+    .filter((n) => n < SHEET_LIMITS[kind] && data?.[n]?.hd === BooleanNumber.TRUE)
+    .sort((a, b) => a - b)
+    .map((n) => ({ from: n, to: n }))
+  if (endless === undefined) return linesText(kind, spans)
+  const to = kind === 'rows' ? EXCEL_LAST_ROW : EXCEL_LAST_COLUMN
+  const last = spans.at(-1)
+  if (endless >= SHEET_LIMITS[kind]) spans.push({ from: endless, to })
+  else if (last && last.to === Math.min(count ?? 0, SHEET_LIMITS[kind]) - 1) last.to = to
+  return linesText(kind, spans)
+}
+
 function savedFilters(data: IWorkbookData): Record<string, unknown> {
   const saved = data.resources?.find((r) => r.name === FILTER_RESOURCE)?.data
   if (!saved) return {}
@@ -419,15 +493,15 @@ function savedFilters(data: IWorkbookData): Record<string, unknown> {
 }
 
 /**
- * The grid's saved data as a workbook, with the title of the workbook it was made from; `face`,
- * the font it gave every cell, is left out of the cells' styles. The grid draws no charts, so each
- * sheet's are given by its id.
+ * The grid's saved data as a workbook, with the title and protection of the workbook it was made
+ * from; `face`, the font it gave every cell, is left out of the cells' styles. What the grid does
+ * not hold of a sheet, such as its charts, is given by the sheet's id.
  */
 export function workbookOf(
   data: IWorkbookData,
-  title: string | undefined,
+  { title, protection }: Pick<Workbook, 'title' | 'protection'>,
   face: string,
-  charts: ReadonlyMap<string, SheetChart[]>,
+  kept: ReadonlyMap<string, KeptOfSheet>,
 ): Workbook {
   const styles = new Map<string, { name: string; style: CellStyle }>()
   const filters = savedFilters(data)
@@ -448,6 +522,9 @@ export function workbookOf(
         const colIndex = Number(colKey)
         if (!cell || colIndex >= SHEET_LIMITS.columns || total >= SHEET_LIMITS.cells) continue
         const style = styleOf(typeof cell.s === 'string' ? named[cell.s] : cell.s, face)
+        const { text, unlocked, hideFormula } = (cell.custom ?? {}) as KeptOfCell
+        if (unlocked) style.unlocked = true
+        if (hideFormula) style.hideFormula = true
         const formula =
           typeof cell.f === 'string' && cell.f.length > 1 && cell.f.length <= SHEET_LIMITS.formula
             ? normalFormula(cell.f)
@@ -457,7 +534,11 @@ export function workbookOf(
         if (value !== cell.v && typeof value === 'string' && value.includes('\n')) style.wrap = true
         if (value === null && formula === null && Object.keys(style).length === 0) continue
         total++
-        cells.push({ row: rowIndex, col: colIndex, value, formula, style })
+        const same = text !== undefined && isTextOf(text, { v: value, f: formula })
+        cells.push({
+          ...{ row: rowIndex, col: colIndex, value, formula, style },
+          ...(same && { text }),
+        })
       }
     }
     cells.sort((a, b) => a.row - b.row || a.col - b.col)
@@ -503,14 +584,23 @@ export function workbookOf(
     }
     const filter = filterOf(filters[id])
     if (filter) out.filter = filter
-    const sheetCharts = charts.get(id)
-    if (sheetCharts && sheetCharts.length > 0) out.charts = sheetCharts
+    const its = kept.get(id)
+    if (its?.charts && its.charts.length > 0) out.charts = its.charts
+    if (its?.protection) out.protection = its.protection
+    if (sheet.hidden === BooleanNumber.TRUE) out.hidden = its?.hidden ?? true
+    const hiddenRows = hiddenOf('rows', sheet.rowData, sheet.rowCount, its?.endless?.rows)
+    if (hiddenRows.length > 0) out.hiddenRows = hiddenRows
+    const hiddenColumns = hiddenOf(
+      ...(['columns', sheet.columnData, sheet.columnCount, its?.endless?.columns] as const),
+    )
+    if (hiddenColumns.length > 0) out.hiddenColumns = hiddenColumns
     sheets.push(out)
   }
   return {
     ...(title !== undefined && { title }),
     ...(styles.size > 0 && { styles: stylesOf(styles) }),
     sheets: sheets.length > 0 ? sheets : [{ name: 'Sheet1', cells: {} }],
+    ...(protection && { protection }),
   }
 }
 

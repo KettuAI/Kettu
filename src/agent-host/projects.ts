@@ -58,6 +58,7 @@ import {
 } from './project-repositories'
 import { detectProjectIcons, prepareProjectIconImage, ProjectIconCache } from './project-icons'
 import { moveClientPath } from '@shared/client-moves'
+import { folderGone } from './project-move/gone'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
 
@@ -72,6 +73,8 @@ export interface ProjectsDeps {
   now?: () => number
   realpath?: (value: string) => Promise<string>
   isDirectory?: (value: string) => Promise<boolean>
+  /** Whether a folder that is not there is gone, not only out of reach. */
+  folderGone?: (value: string) => Promise<boolean>
   /** Runs git, to leave out the found repositories a project's own repository ignores. */
   exec?: Exec
   /** Replaces the folder watching that keeps the found repositories current, for tests. */
@@ -991,8 +994,42 @@ export class Projects {
     return pending
   }
 
-  /** Adds a folder, or marks an existing project (primary or additional folder) as opened now. */
-  async add(value: string, options?: { name?: string }): Promise<Project> {
+  /** The projects that have the folder as an extra one, when no project has it as its own. */
+  private extraOwners(canonical: string): ProjectRecord[] {
+    if (this.findPrimary(canonical)) return []
+    const key = this.key(canonical)
+    return this.records.filter((record) => record.folders?.some((item) => this.key(item) === key))
+  }
+
+  /**
+   * The projects a canonical folder is an extra one of, the last opened first, when the own folder
+   * of each of them is gone. Empty as soon as one still has its folder, or may only not reach it.
+   */
+  async lostOwners(canonical: string): Promise<ProjectRecord[]> {
+    const owners = this.extraOwners(canonical)
+    const gone = this.deps.folderGone ?? ((folder) => folderGone(folder, this.deps.platform))
+    const lost = await Promise.all(owners.map((owner) => gone(owner.path)))
+    if (lost.includes(false)) return []
+    return owners.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+  }
+
+  /** The project a canonical folder opens; of several that share it, one that has its own folder. */
+  private async projectToOpen(canonical: string): Promise<ProjectRecord | undefined> {
+    const owners = this.extraOwners(canonical)
+    if (owners.length > 1) {
+      const there = await Promise.all(owners.map((owner) => this.isDirectory(owner.path)))
+      const usable = owners[there.indexOf(true)]
+      if (usable) return usable
+    }
+    return this.find(canonical)
+  }
+
+  /**
+   * Adds a folder, or marks an existing project (primary or additional folder) as opened now. With
+   * `asNew`, a folder that only projects without their own folder have becomes a project too; they
+   * stay as they are.
+   */
+  async add(value: string, options?: { name?: string; asNew?: boolean }): Promise<Project> {
     let trimmedName: string | undefined
     if (options?.name !== undefined) {
       trimmedName = options.name.trim()
@@ -1001,7 +1038,8 @@ export class Projects {
       }
     }
     const canonical = await this.resolveDirectory(value)
-    const existing = this.find(canonical)
+    const asNew = options?.asNew === true && (await this.lostOwners(canonical)).length > 0
+    const existing = asNew ? undefined : await this.projectToOpen(canonical)
     if (existing) {
       const wasArchived = existing.archivedAt !== undefined
       existing.lastOpenedAt = this.now()
@@ -1147,7 +1185,8 @@ export class Projects {
           throw invalidParams(t('project.duplicateFolder', { path: raw }))
         }
         const owner = this.find(canonical)
-        if (owner && owner !== record) {
+        // One it has already stays, also after the folder was opened as a project of its own.
+        if (owner && owner !== record && existing === undefined) {
           throw invalidParams(t('project.folderInOtherProject', { path: raw, name: owner.name }))
         }
         if (existing === undefined) {

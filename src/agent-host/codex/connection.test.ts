@@ -2,7 +2,8 @@
 // each turn carries, streaming into the thread, approvals, steering, forks, hidden sessions,
 // limits and sign-in.
 
-import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -38,6 +39,7 @@ import {
   threadResponse,
   turn,
 } from '../testing/fake-app-server'
+import { FakeCodexCli } from '../testing/fake-codex-cli'
 import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
@@ -5858,6 +5860,68 @@ describe('speed tiers (Fast and Ultrafast)', () => {
         title: metadataWarning,
       }),
     ])
+  })
+
+  it('gives each thread the window of its model, and tells once when Codex uses another (#9916)', async () => {
+    const { server, connection } = await connect({ run: new FakeCodexCli().run })
+    const launch = (model: string, tokens: number) => ({
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_example',
+          model,
+          config: { model_provider: 'kettu_example', model, model_context_window: tokens },
+          window: { tokens, guessed: false },
+        },
+      },
+    })
+    const catalogOf = (method: string) =>
+      (server.sent(method).at(-1)!.config as Record<string, unknown>).model_catalog_json as string
+    const windowIn = async (file: string, slug: string) => {
+      const { models } = JSON.parse(await readFile(file, 'utf8')) as {
+        models: { slug: string; context_window: number }[]
+      }
+      return models.find((model) => model.slug === slug)?.context_window
+    }
+
+    const { sessionId } = await connection.newSession('/project', launch('glm-5.4', 1_000_000))
+    const first = catalogOf('thread/start')
+    await connection.newSession('/project', launch('gpt-5.5', 500_000))
+    expect(await windowIn(first, 'glm-5.4')).toBe(1_000_000)
+    expect(await windowIn(catalogOf('thread/start'), 'gpt-5.5')).toBe(500_000)
+    await connection.newSession('/project')
+    expect(server.sent('thread/start').at(-1)!.config).not.toHaveProperty('model_catalog_json')
+    await connection.forkSession(sessionId, '/project', launch('glm-5.4', 1_000_000))
+    expect(catalogOf('thread/fork')).toBe(first)
+
+    const view = threadTarget()
+    connection.register(sessionId, view.target)
+    const report = (modelContextWindow: number) => {
+      const last = usage(11, 10, 0, 1)
+      const params = {
+        threadId: sessionId,
+        turnId: 't',
+        tokenUsage: { total: last, last, modelContextWindow },
+      }
+      server.notify('thread/tokenUsage/updated', params)
+      return until(() => view.thread().session.usage?.size === modelContextWindow)
+    }
+    const notices = () => view.entries().filter((entry) => entry.kind === 'notice')
+    await report(950_000)
+    expect(notices()).toEqual([])
+    await report(258_400)
+    await until(() => notices().length > 0)
+    await report(950_000)
+    await report(258_400)
+    await tick()
+    expect(notices()).toEqual([expect.objectContaining({ severity: 'warning' })])
+
+    await connection.closeSession(sessionId)
+    await connection.resumeSession(sessionId, '/project', launch('glm-5.4', 600_000))
+    expect(await windowIn(catalogOf('thread/resume'), 'glm-5.4')).toBe(600_000)
+    const last = catalogOf('thread/resume')
+    connection.close()
+    await until(() => !existsSync(last))
   })
 
   it('resets serviceTier to default on thread/start and thread/resume when launching with a third-party provider', async () => {

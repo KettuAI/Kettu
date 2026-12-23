@@ -1520,6 +1520,29 @@ describe('the host files', () => {
     await store.flush()
     expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [routine] })
 
+    // Only a one-time routine that is on owes a run; a wait that does not read is left out.
+    const owed = { for: 'plan_limit' as const, at: 3 }
+    const once = {
+      ...routine,
+      trigger: {
+        kind: 'schedule' as const,
+        schedule: { kind: 'once' as const, at: '2026-11-25T12:01' },
+      },
+    }
+    expect(
+      parseRoutinesFile({
+        routines: [
+          { ...once, waiting: owed },
+          { ...once, waiting: { for: 'rain', at: 3 } },
+          { ...once, enabled: false, waiting: owed },
+          { ...routine, waiting: owed },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      routines: [{ ...once, waiting: owed }, once, { ...once, enabled: false }, routine],
+    })
+
     // A routine saved before the setting existed keeps the sessions of its latest 100 runs.
     const older = Object.fromEntries(
       Object.entries(routine).filter(([key]) => key !== 'keptRunSessions'),
@@ -2614,6 +2637,18 @@ describe('the host files', () => {
     ).toEqual({
       version: 1,
       agents: { antigravity: { account: null, limits: [], acceptedEmail: 'a@example.com' } },
+    })
+    // Whose the limits are is kept as hashes only.
+    const owned = (limitsOwner: unknown): unknown =>
+      parseAgentsFile({ agents: { antigravity: { account, limits: [], limitsOwner } } })
+    const hash = 'a1'.repeat(32)
+    expect(owned({ id: 'acct-1', email: hash })).toEqual({
+      version: 1,
+      agents: { antigravity: { account, limits: [], limitsOwner: { id: 'acct-1', email: hash } } },
+    })
+    expect(owned({ email: 'a@example.com' })).toEqual({
+      version: 1,
+      agents: { antigravity: { account, limits: [] } },
     })
     // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')

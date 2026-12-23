@@ -186,7 +186,12 @@ export function AgentListItem({
   ) : limitSummary.primary ? (
     <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
   ) : status.capabilities.reports ? (
-    <ListMeter limits={[]} harnessId={status.harnessId} now={now} reading={reading} />
+    <ListMeter
+      limits={[]}
+      harnessId={status.harnessId}
+      now={now}
+      reading={reading || status.limitsPending}
+    />
   ) : null
   const moveLabel = t('agents.order.move', { name: status.name })
   const lead =

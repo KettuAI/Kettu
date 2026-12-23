@@ -56,6 +56,22 @@ export interface ProjectFolderCheck {
   counts: ProjectMoveCounts | null
 }
 
+/**
+ * What the host answers about a folder before it is opened as a project. `lost` is the project that
+ * has it as an extra folder and whose own folder is gone: the user chooses between pointing that
+ * project at the folder and opening the folder as a project of its own.
+ */
+export interface ProjectOpenCheck {
+  lost: {
+    path: string
+    name: string
+    archived: boolean
+    /** Other projects that have the folder and lost their own; it leaves their lists as well. */
+    others: string[]
+    check: ProjectFolderCheck
+  } | null
+}
+
 /** Work that must end first. A `terminal` is a command in a terminal, such as a project script. */
 export interface ProjectMoveWait {
   kind: 'session' | 'routine' | 'task' | 'terminal'

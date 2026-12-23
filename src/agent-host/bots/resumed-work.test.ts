@@ -15,7 +15,7 @@ import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptResult } from '../connection'
 import { Diagnostics } from '../diagnostics'
-import { createExec } from '../git/exec'
+import { createExec, type Exec } from '../git/exec'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
@@ -23,6 +23,7 @@ import type { SessionEvents } from '../sessions/deps'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
+import { oldGit } from '../worktrees/old-git-fixture'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { DELIVERY_WATCH_MS, HELD_CLEANUP_CHECK_MS, HELD_CLEANUP_MAX_MS } from './manager-timings'
@@ -75,7 +76,7 @@ async function counted<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** One run of the host on `dir`; a second one on the same folder is a restart. */
-async function startHost(dir: string, repo: string) {
+async function startHost(dir: string, repo: string, wrap: (exec: Exec) => Exec = (exec) => exec) {
   const projects = new Projects({
     file: projectsFile(dir, () => {}),
     platform: PLATFORM,
@@ -84,7 +85,7 @@ async function startHost(dir: string, repo: string) {
   await projects.load()
   await projects.add(repo)
 
-  const { exec } = createExec(() => GIT_ENV)
+  const exec = wrap(createExec(() => GIT_ENV).exec)
   let beforeRemoval: (() => Promise<void>) | null = null
   const worktrees = new WorktreeManager({
     git: createWorktreeGit({
@@ -887,4 +888,112 @@ describe('cleaning up once a worktree is no longer held (#9927)', { timeout: 30_
     expect(existsSync(file)).toBe(true)
     expect(h.sessions.worktreeState(sessionId)).toBe('active')
   })
+})
+
+describe('a base without an upstream, with a git that ends with 128 (#10248)', () => {
+  const LONG = 30_000
+
+  /** Work that is over and reported a delivery its project has no rule for. */
+  async function deliveredWork(h: Host, repo: string) {
+    const work = await startWork(h, repo)
+    const folder = h.folder(work.sessionId)
+    await writeFile(path.join(folder, 'new.txt'), 'work\n')
+    git(folder, 'add', '.')
+    git(folder, 'commit', '-q', '-m', 'work')
+    await h.bots.reportDelivery(work.sessionId, {
+      summary: 'Done',
+      checks: [],
+      checksMs: null,
+      rule: null,
+      steps: [],
+    })
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await settle()
+    return { ...work, folder }
+  }
+  const sweep = (h: Host): Promise<void> =>
+    (
+      h.bots as unknown as { deliveryActions: { sweepDeliveries(): Promise<void> } }
+    ).deliveryActions.sweepDeliveries()
+  const cleaned = async (h: Host, work: { botId: string; id: string }): Promise<boolean> =>
+    (await h.request(work.botId, work.id)).delivery?.cleanedAt !== undefined
+
+  it(
+    'cleans up work that ended with nothing to keep',
+    async () => {
+      const { dir, repo } = await makeRepo()
+      await cancelledWork(await startHost(dir, repo, oldGit), repo)
+    },
+    LONG,
+  )
+
+  it(
+    'cleans up a delivered change once it is merged, not before',
+    async () => {
+      const { dir, repo } = await makeRepo()
+      const h = await startHost(dir, repo, oldGit)
+      const work = await deliveredWork(h, repo)
+      await sweep(h)
+      expect(existsSync(path.join(work.folder, 'new.txt'))).toBe(true)
+      expect(await cleaned(h, work)).toBe(false)
+
+      git(repo, 'merge', '-q', h.sessions.summary(work.sessionId).branch!)
+      await sweep(h)
+      expect(existsSync(work.folder)).toBe(false)
+      expect(await cleaned(h, work)).toBe(true)
+    },
+    LONG,
+  )
+
+  it(
+    'removes the worktree of a change the user discards',
+    async () => {
+      const { dir, repo } = await makeRepo()
+      const h = await startHost(dir, repo, oldGit)
+      const work = await deliveredWork(h, repo)
+      const shown = await h.sessions.inspectWorktree(work.sessionId)
+      expect(shown.commits).toHaveLength(1)
+      await h.bots.deliveryAction(work.id, 'discard', shown)
+      expect(existsSync(work.folder)).toBe(false)
+      expect(await cleaned(h, work)).toBe(true)
+    },
+    LONG,
+  )
+
+  it(
+    'cleans up what an earlier discard left, only when nothing in it would be lost',
+    async () => {
+      const { dir, repo } = await makeRepo()
+      let failing = false
+      const h = await startHost(dir, repo, (exec) => async (file, args, options) => {
+        const result = await exec(file, args, options)
+        return failing && args[0] === 'for-each-ref' ? { ...result, code: 128 } : result
+      })
+      const work = await deliveredWork(h, repo)
+      failing = true
+      await h.bots.deliveryAction(work.id, 'discard')
+      failing = false
+      expect(await h.request(work.botId, work.id)).toMatchObject({
+        delivery: { choice: 'discard' },
+      })
+      expect(await cleaned(h, work)).toBe(false)
+
+      await sweep(h)
+      expect(existsSync(path.join(work.folder, 'new.txt'))).toBe(true)
+      expect(await cleaned(h, work)).toBe(false)
+
+      git(repo, 'merge', '-q', h.sessions.summary(work.sessionId).branch!)
+      await writeFile(path.join(work.folder, 'more.txt'), 'more\n')
+      await sweep(h)
+      expect(existsSync(path.join(work.folder, 'more.txt'))).toBe(true)
+
+      await rm(path.join(work.folder, 'more.txt'))
+      await sweep(h)
+      expect(existsSync(work.folder)).toBe(false)
+      expect(await cleaned(h, work)).toBe(true)
+      expect((await h.request(work.botId, work.id)).delivery?.choice).toBe('discard')
+    },
+    LONG,
+  )
 })

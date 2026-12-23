@@ -120,6 +120,7 @@
     }
   },
   "sheet": {
-    "removeChart": "Remove chart"
+    "removeChart": "Remove chart",
+    "opening": "Opening…"
   }
 }

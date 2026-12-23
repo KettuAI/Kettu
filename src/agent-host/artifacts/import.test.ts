@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { parseWorkbook, sheetCsv, type Workbook } from '@shared/artifact-sheet'
+import { parseWorkbook, type Workbook } from '@shared/artifact-sheet'
+import { sheetCsv } from '@shared/sheet-csv'
 import { readSheetFile } from './import'
 
 const read = (name: string, csv: string) => readSheetFile(name, new TextEncoder().encode(csv))
@@ -18,7 +19,10 @@ describe('readSheetFile on a CSV file', () => {
     const book = await imported('IDs.csv', csv)
     expect(sheetCsv(book, book.sheets[0]!)).toBe(csv)
     const numbers = await imported('Numbers.csv', '9007199254740991,1.5,1e21')
-    expect(numbers.sheets[0]!.cells).toEqual({ A1: 9007199254740991, B1: 1.5, C1: 1e21 })
+    expect(numbers.sheets[0]!.cells).toEqual({
+      ...{ A1: 9007199254740991, B1: 1.5 },
+      C1: { v: 1e21, text: '1e21' },
+    })
   })
 
   it('says what lies past the last column or row', async () => {

@@ -271,6 +271,10 @@
       "unknown": "Kettu 无法确认 {{path}} 里是否还有未保存的工作，没有清理它。",
       "turn": "这项工作结束后会话又继续了，Kettu 没有清理 {{path}}。"
     },
+    "sessionGone": {
+      "title": "{{agent}} 里已经没有这个会话了",
+      "description": "Kettu 新开了一个 {{agent}} 会话，并带上这里保存的对话继续。"
+    },
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
@@ -1346,7 +1350,8 @@
     },
     "notice": {
       "rerouted": "Codex 从 {{from}} 换到了 {{to}}",
-      "configWarning": "Codex 配置警告"
+      "configWarning": "Codex 配置警告",
+      "contextWindow": "Codex 实际给这个模型用的上下文窗口是 {{reported}}，不是设置的 {{configured}}。"
     },
     "command": {
       "plan": {

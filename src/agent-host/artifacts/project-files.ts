@@ -60,6 +60,11 @@ export interface OfficeLink extends ArtifactOfficeFile {
   /** For a CSV file. */
   csv?: CsvShape
   /**
+   * What the file hides and protects was kept or counted; absent from links made before it was,
+   * whose sheet would show it all.
+   */
+  hides?: true
+  /**
    * The file when it was opened or Kettu last wrote it; absent from links made before it was
    * kept, whose next save writes without asking.
    */
@@ -196,6 +201,7 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
       ...(isStamp(stamp) && { stamp: { mtime: stamp.mtime, size: stamp.size } }),
       ...(stopped === 'changed' && !sync && { stopped }),
       ...(lost && { lost }),
+      ...(value.hides === true && { hides: true }),
     }
   }
   return { version: 1, synced, office }
@@ -227,8 +233,11 @@ export interface ProjectFilesDeps {
   read(id: string, version?: number): Promise<FoundVersion>
   /** The version's Markdown and its pictures under their artifact paths, as an export makes them. */
   markdown(found: FoundVersion): Promise<{ path: string; bytes: Uint8Array }[]>
-  /** The version as one file in `format`, as an export makes it; a CSV of its first sheet. */
-  office(found: FoundVersion, format: OfficeFormat): Promise<Uint8Array>
+  /**
+   * The version as one file in `format`; a CSV of its first sheet, written as `file`, the one on
+   * disk, writes what is the same.
+   */
+  office(found: FoundVersion, format: OfficeFormat, file: Uint8Array | null): Promise<Uint8Array>
   /**
    * Writes a file of the project at `project`, a path relative to it, making the folders above it,
    * and refuses one that leads out of the project; `replace` overwrites, else a file there is
@@ -244,8 +253,13 @@ export interface ProjectFilesDeps {
   ): Promise<void>
   /** The file at `relative` in the project at `project` as it is on disk; null when it is gone. */
   stamp(project: string, relative: string): Promise<FileStamp | null>
-  /** What of the file at `relative` opening it as an artifact leaves out; throws when unread. */
-  lost(project: string, relative: string): Promise<OfficeLoss[]>
+  /** The file at `relative` in the project at `project`; throws when it does not read. */
+  bytes(project: string, relative: string): Promise<Uint8Array>
+  /**
+   * What of a file named `relative` opening it as an artifact leaves out, `before` for one opened
+   * before what a sheet hides was kept; throws when it is no such file.
+   */
+  lost(relative: string, bytes: Uint8Array, before: boolean): Promise<OfficeLoss[]>
   /** Whether `project` is a scratch folder, which has no project to save into. */
   scratch(project: string): boolean
   /** Which file an artifact keeps in sync changed. */
@@ -356,6 +370,7 @@ export class ArtifactProjectFiles {
       sync: sync && lost.length === 0,
       ask: true,
       lost,
+      hides: true,
       ...(format === 'csv' && csv && { csv }),
       ...(stamp && { stamp }),
     })
@@ -899,9 +914,11 @@ export class ArtifactProjectFiles {
         throw new HostError('conflict', `${link.path} changed outside Kettu since it was opened`)
       }
     }
-    let bytes = await this.deps.office(found, link.format)
+    const csv = link.format === 'csv'
+    const file = csv ? await this.deps.bytes(project, link.path).catch(() => null) : null
+    let bytes = await this.deps.office(found, link.format, file)
     if (shouldWrite && !shouldWrite()) return false
-    if (link.format === 'csv') bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
+    if (csv && !file) bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
     if (expectedStamp) {
       const now = await this.deps.stamp(project, link.path)
       if (shouldWrite && !shouldWrite()) return false
@@ -927,12 +944,13 @@ export class ArtifactProjectFiles {
    */
   private async refuseIncomplete(id: string, link: OfficeLink, project: string): Promise<void> {
     let lost = link.lost
-    if (!lost) {
+    const before = link.format === 'xlsx' && !link.hides
+    if (!lost || before) {
       // A file that is gone has nothing left to lose.
       if ((await this.deps.stamp(project, link.path)) === null) return
-      lost = await this.deps.lost(project, link.path)
+      lost = await this.deps.lost(link.path, await this.deps.bytes(project, link.path), before)
       const latest = this.data.office?.[id]
-      if (latest?.path === link.path) await this.setOffice(id, { ...latest, lost })
+      if (latest?.path === link.path) await this.setOffice(id, { ...latest, lost, hides: true })
     }
     if (lost.length === 0) return
     throw new HostError('invalid_params', t('artifacts.officeIncomplete', { path: link.path }))

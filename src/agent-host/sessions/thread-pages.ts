@@ -91,6 +91,7 @@ export interface ThreadPagesHost {
   readonly now: () => number
   readonly botTargets: BotTargetCards
   readonly folderQuestions: FolderQuestions
+  dropSettledDecisions(sessionId: string): Promise<void>
   recordOf(sessionId: string): SessionRecord
   has(sessionId: string): boolean
   summary(sessionId: string): SessionSummary
@@ -678,6 +679,7 @@ export class ThreadPages {
       if (record.archivedAt !== undefined || (!record.waitingDecisions?.length && !asks)) {
         return { entries: [] }
       }
+      await this.host.dropSettledDecisions(sessionId)
       const stored = await this.host.readThread(record).catch(() => null)
       if (!stored) return { entries: [] }
       const pending = new Set(record.waitingDecisions)

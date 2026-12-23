@@ -10,7 +10,12 @@ import {
   type WebContents,
   type WebFrameMain,
 } from 'electron'
-import type { PageErrorMessage, SelectMessage } from '@shared/artifact-runtime/page-messages'
+import {
+  SELECT_RATES,
+  selectRate,
+  type PageErrorMessage,
+  type SelectMessage,
+} from '@shared/artifact-runtime/page-messages'
 import { type ArtifactImportResult, parseArtifactRef, parseThumbnailPart } from '@shared/artifacts'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { type ArtifactExportFormat, type ExportedFile } from '@shared/artifact-types'
@@ -36,10 +41,6 @@ const log = createLogger('artifacts')
 
 const MAX_URL_CHARS = 2_048
 const NAME_CHARS = 200
-/** The picks a page may report each second; a page that sends more loses the rest. */
-export const PICKS_PER_SECOND = 20
-/** The anchor bounds updates a page may report each second while a popover tracks scrolling. */
-export const ANCHOR_UPDATES_PER_SECOND = 70
 /** The errors the frames of one artifact may report each second; more are dropped. */
 export const PAGE_ERRORS_PER_SECOND = 10
 
@@ -110,8 +111,11 @@ export class Artifacts {
   private readonly thumbnails: Thumbnails
   private readonly files: ArtifactFiles
   private readonly windows = new Set<WebContents>()
-  private readonly picks = new ReportLimit(PICKS_PER_SECOND)
-  private readonly anchors = new ReportLimit(ANCHOR_UPDATES_PER_SECOND)
+  private readonly selects = {
+    pick: new ReportLimit(SELECT_RATES.pick),
+    anchor: new ReportLimit(SELECT_RATES.anchor),
+    save: new ReportLimit(SELECT_RATES.save),
+  }
   private readonly errors = new ReportLimit(PAGE_ERRORS_PER_SECOND)
   /** The origin ids whose latest version declares what reads beyond the page, as last served. */
   private readonly declaredStrict = new Set<string>()
@@ -175,9 +179,7 @@ export class Artifacts {
 
   /** A page's pick, for the windows that opened its origin; the page's data is checked already. */
   private selected(host: string, message: SelectMessage): void {
-    const limiter =
-      message.anchor !== undefined || message.scroll !== undefined ? this.anchors : this.picks
-    if (!limiter.allow(host)) return
+    if (!this.selects[selectRate(message)].allow(host)) return
     const origin = `${ARTIFACT_SCHEME}://${host}`
     for (const contents of this.windows) {
       if (!contents.isDestroyed() && this.origins.isOpenedIn(contents, origin)) {

@@ -6,6 +6,19 @@
 import type { AgentSessionHooks, AgentTimings } from './deps'
 import type { Slot } from './slot'
 
+/**
+ * How long a list waits after `failures` reads in a row that gave nothing: twice as long each time,
+ * up to as long as a list stays fresh, so an agent that is offline starts no more than any other.
+ */
+export function retryWait(
+  timings: Pick<AgentTimings, 'optionsStaleMs' | 'optionsStaleRetryMs'>,
+  failures: number,
+): number {
+  const { optionsStaleMs, optionsStaleRetryMs } = timings
+  const wait = optionsStaleRetryMs * 2 ** Math.max(0, failures - 1)
+  return Math.max(optionsStaleRetryMs, Math.min(wait, optionsStaleMs))
+}
+
 export interface ModelListCheck {
   /** The program the agent starts with now, or null when it cannot be told. */
   program: string | null
@@ -89,6 +102,7 @@ export class ModelLists {
   observed(slot: Slot, check: ModelListCheck): void {
     slot.modelListHeldUntil = 0
     slot.modelListHeldFor = null
+    slot.optionsFailures = 0
     // The first read of an agent installs it, so only the process it started knows the program.
     const program = check.oldProcess ? slot.runtimeProgram : (check.program ?? slot.runtimeProgram)
     if (program !== null) this.host.hooks().optionsProgramSeen?.(slot.id, program)
@@ -97,9 +111,10 @@ export class ModelLists {
   /** A read gave nothing: the next one waits, or never comes when this program answers none. */
   unread(slot: Slot, check: ModelListCheck | undefined, unsupported = false): void {
     if (!check?.stale) return
+    slot.optionsFailures++
     slot.modelListHeldUntil = unsupported
       ? Number.POSITIVE_INFINITY
-      : Date.now() + this.host.timings.optionsStaleRetryMs
+      : Date.now() + retryWait(this.host.timings, slot.optionsFailures)
     slot.modelListHeldFor = check.program
   }
 }

@@ -747,6 +747,19 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     }
   })
 
+  it("lets a Routine's session list Bots and hand off only in a turn of the user's own (#10232)", () => {
+    const names = (role: object) =>
+      botToolsForRole({ origin: 'routine', isDerived: false, ...role }).map((tool) => tool.name)
+    expect(names({ routineOwnerTurn: true })).toEqual([LIST_BOTS, HANDOFF_TO_BOT])
+    expect(names({ routineOwnerTurn: false })).toEqual([])
+    expect(names({})).toEqual([])
+    expect(names({ routineOwnerTurn: true, isDerived: true })).toEqual([])
+    expect(names({ routineOwnerTurn: true, isSubsession: true })).toEqual([])
+    for (const origin of ['subagent', 'task'] as const) {
+      expect(botToolsForRole({ origin, isDerived: false, routineOwnerTurn: true })).toEqual([])
+    }
+  })
+
   it('refuses self-handoff when a Bot tries to hand off work to itself', async () => {
     const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
     const handoffSpy = vi.fn()

@@ -138,14 +138,19 @@ export class DeliveryActions {
     } else {
       latest.delivery = deliveryCleaned(latest.delivery, this.host.now(), outcome === 'removed')
     }
-    latest.updatedAt = this.host.now()
-    await this.host.persistRequests()
-    await this.host.syncRemoteDelivery(latest)
-    const bot = this.host.bots.get(latest.botId)
-    if (bot) this.host.syncDeliveryCard(bot, latest)
-    this.host.emitRequest(latest)
-    if (bot) await this.host.emitBotChanged(bot)
+    await this.settleDelivery(latest)
     return true
+  }
+
+  /** Stores a delivery that changed and shows it everywhere. */
+  private async settleDelivery(request: BotRequest): Promise<void> {
+    request.updatedAt = this.host.now()
+    await this.host.persistRequests()
+    await this.host.syncRemoteDelivery(request)
+    const bot = this.host.bots.get(request.botId)
+    if (bot) this.host.syncDeliveryCard(bot, request)
+    this.host.emitRequest(request)
+    if (bot) await this.host.emitBotChanged(bot)
   }
 
   /**
@@ -425,6 +430,39 @@ export class DeliveryActions {
   }
 
   /**
+   * Tries again for work the user discarded whose worktree could not be removed then. Nobody is
+   * asked now, so it goes only when it holds nothing that would be lost.
+   */
+  private async cleanUpDiscarded(request: BotRequest): Promise<void> {
+    if (this.host.deliveryCleaning.has(request.id) || this.workSessionInUse(request) !== null) {
+      return
+    }
+    this.host.deliveryCleaning.add(request.id)
+    try {
+      const result = await this.host.removeWorkWorktree(request, 'merged')
+      this.host.deliveryCleanupFailures.delete(request.id)
+      const latest = this.host.requests.get(request.id)
+      if (
+        (result !== 'removed' && result !== 'gone') ||
+        latest?.delivery?.choice !== 'discard' ||
+        latest.delivery.cleanedAt !== undefined
+      ) {
+        return
+      }
+      latest.delivery = { ...latest.delivery, cleanedAt: this.host.now() }
+      await this.settleDelivery(latest)
+    } catch (error) {
+      this.recordDeliveryCleanupFailure(request.id, error)
+    } finally {
+      this.host.deliveryCleaning.delete(request.id)
+    }
+    const latest = this.host.requests.get(request.id)
+    if (latest?.delivery?.cleanedAt !== undefined && this.canAutoArchiveFinishedWork(latest)) {
+      await this.maybeAutoArchiveFinishedWork(latest)
+    }
+  }
+
+  /**
    * Removes the worktree of ended work that reported no delivery once nothing in it is left to
    * keep: no commit outside its base and no uncommitted file. One holding a change stays. One in
    * use is tried again once it no longer is.
@@ -633,7 +671,6 @@ export class DeliveryActions {
           !req?.delivery ||
           !this.host.requestHasWorktree(req) ||
           req.delivery.cleanedAt !== undefined ||
-          req.delivery.choice === 'discard' ||
           (req.endedAt ?? req.updatedAt) < since
         ) {
           this.host.deliveryCleanupFailures.delete(requestId)
@@ -643,7 +680,6 @@ export class DeliveryActions {
         (request) =>
           request.delivery !== undefined &&
           request.delivery.cleanedAt === undefined &&
-          request.delivery.choice !== 'discard' &&
           this.host.requestHasWorktree(request) &&
           BOT_TERMINAL_STATUSES.has(request.status) &&
           (request.endedAt ?? request.updatedAt) >= since &&
@@ -668,7 +704,8 @@ export class DeliveryActions {
       }
       for (const request of watched) {
         if (this.host.disposed()) return
-        await this.cleanUpDelivery(request)
+        if (request.delivery?.choice === 'discard') await this.cleanUpDiscarded(request)
+        else await this.cleanUpDelivery(request)
       }
     } finally {
       this.deliverySweepInFlight = false

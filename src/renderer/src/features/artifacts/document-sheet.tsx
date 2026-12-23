@@ -335,6 +335,7 @@ export function DocumentSheet({
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'document',
+    version: Math.max(version, save?.version ?? 0),
     failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
     onRetry: () => ask('retry'),
     onDiscard: () => {
