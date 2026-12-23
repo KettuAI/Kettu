@@ -605,13 +605,14 @@ function LimitsVerifyNotice({
 /** Plan usage, one row per window, read afresh while the page shows. */
 export function UsageGroup({
   status,
-  reading,
+  reading: asked,
   running,
 }: {
   status: AgentStatus
   reading: boolean
   running: boolean
 }) {
+  const reading = asked || status.limitsPending === true
   const { request } = useHostScope()
   const { t } = useTranslation(['settings', 'composer', 'usage'])
   const view = useLimitView()

@@ -2280,6 +2280,8 @@ export interface BotRequest {
   escalatedEntryId?: string | null
   /** The chat session that card is in: the chat the work came from, or else the main chat. */
   escalatedSessionId?: string | null
+  /** The chat session its notice and delivery cards are in, whichever chat is the main one later. */
+  cardSessionId?: string
   /** How its code change is delivered, once its work session checked it and reported. */
   delivery?: BotDelivery
 }

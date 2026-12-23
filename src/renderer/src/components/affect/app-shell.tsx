@@ -433,6 +433,7 @@ export function AppShell({
     root.current?.toggleAttribute("data-resizing", dragging);
   };
   const sideRef = useRef<HTMLElement>(null);
+  const cornerRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const [narrow, setNarrow] = useState(false);
@@ -828,7 +829,7 @@ export function AppShell({
         </>
       )}
       {chrome === "mac" && (
-        <div className="ui-as-corner" data-lights={lights ? undefined : "window"}>
+        <div ref={cornerRef} className="ui-as-corner" data-lights={lights ? undefined : "window"}>
           {/* The traffic lights are the window's own; the prototype runs in a browser, so it draws stand-ins */}
           <span className="ui-as-lights" aria-hidden="true">
             {lights && (
@@ -1132,6 +1133,7 @@ export function AppShell({
           onDrag={setResizing}
           root={root}
           sideRef={sideRef}
+          cornerRef={cornerRef}
           mainRef={mainRef}
           panelRef={panelRef}
           onCollapse={onCollapsedChange && (() => setCollapsed(true))}
@@ -1151,6 +1153,7 @@ export function AppShell({
           onDrag={setResizing}
           root={root}
           sideRef={sideRef}
+          cornerRef={cornerRef}
           mainRef={mainRef}
           panelRef={panelRef}
         />
@@ -1175,8 +1178,9 @@ export function AppShell({
 /**
  * The edge between the main area and a sidebar: drag it, use the arrow keys, or double-click it for the default width.
  * On hover the whole edge of the page darkens. During pointer dragging it writes `grid-template-columns`, the adjacent
- * column width, and the handle offset synchronously in `pointermove` without mutating custom properties on `.ui-as-app`
- * or spamming `aria-valuenow`, eliminating extra-frame pipeline lag and per-frame accessibility / root invalidations.
+ * column width, the width of the corner's row over the sidebar, and the handle offset synchronously in `pointermove`
+ * without mutating custom properties on `.ui-as-app` or spamming `aria-valuenow`, eliminating extra-frame pipeline lag
+ * and per-frame accessibility / root invalidations.
  */
 function Resizer({
   edge,
@@ -1190,6 +1194,7 @@ function Resizer({
   onDrag,
   root,
   sideRef,
+  cornerRef,
   mainRef,
   panelRef,
   onCollapse,
@@ -1205,6 +1210,8 @@ function Resizer({
   onDrag: (dragging: boolean) => void;
   root: RefObject<HTMLDivElement | null>;
   sideRef: RefObject<HTMLElement | null>;
+  /** The corner's row, which ends at the sidebar's right edge in Kettu's frame */
+  cornerRef: RefObject<HTMLElement | null>;
   mainRef: RefObject<HTMLElement | null>;
   panelRef: RefObject<HTMLElement | null>;
   /** Dragged well past the minimum, the sidebar folds away */
@@ -1238,12 +1245,14 @@ function Resizer({
   const clearDirectOverrides = (resizerEl: HTMLDivElement | null, deferTransitionRestore: boolean) => {
     const app = root.current;
     const sideEl = sideRef.current;
+    const cornerEl = cornerRef.current;
     const mainEl = mainRef.current;
     const panelEl = panelRef.current;
 
     if (app) app.style.gridTemplateColumns = "";
     if (edge === "left") {
       if (sideEl) sideEl.style.width = "";
+      if (cornerEl) cornerEl.style.width = "";
       if (resizerEl) resizerEl.style.left = "";
     } else {
       if (panelEl) panelEl.style.width = "";
@@ -1358,6 +1367,8 @@ function Resizer({
             : clamped;
         app.style.gridTemplateColumns = `${effective}px minmax(0, 1fr) ${s.otherCol}px`;
         if (sideRef.current) sideRef.current.style.width = `${effective}px`;
+        // Its buttons fold as it narrows (features/shell/use-toolbar-layout.ts)
+        if (s.isKettuFrame && cornerRef.current) cornerRef.current.style.width = `${effective}px`;
         e.currentTarget.style.left = `${effective - 6}px`;
       } else {
         app.style.gridTemplateColumns = `${s.otherCol}px minmax(0, 1fr) ${clamped}px`;

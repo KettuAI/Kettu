@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_WORKTREE_SETTINGS, type SetupMinutes } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { WorktreeRecord } from '../storage'
 import type { WorktreeGit, WorktreeInspection } from './api'
@@ -603,5 +604,54 @@ describe('WorktreeManager.createDefault explicit deep repositories (#7852)', () 
     expect(record?.base).toBe('release/v1')
     expect(receivedBases).toEqual(['release/v1'])
     expect(defaultBaseCalls).toBe(1)
+  })
+})
+
+describe('WorktreeManager setup time limit (#10196)', () => {
+  const failing = async (setupMinutes?: SetupMinutes, timedOut = true) => {
+    const limits: number[] = []
+    const manager = new WorktreeManager({
+      git: makeGitStub({
+        runSetup: async (_command, options) => {
+          limits.push(options.timeoutMs)
+          return { exitCode: timedOut ? null : 1, timedOut, tail: 'Resolving packages' }
+        },
+      }),
+      platform: PLATFORM,
+      settings: () => ({
+        ...DEFAULT_WORKTREE_SETTINGS,
+        setup: 'pnpm install',
+        ...(setupMinutes === undefined ? {} : { setupMinutes }),
+      }),
+      root: () => null,
+      env: async () => ({}),
+      log: () => undefined,
+    })
+    const state = await manager.prepare('/work/project', makeRecord(), () => undefined)
+    return { limits, failure: state.state === 'setup-failed' ? state.failure : null }
+  }
+
+  it('stops after 10 minutes when the project names no limit, and says so', async () => {
+    expect(await failing()).toEqual({
+      limits: [600_000],
+      failure: {
+        stage: 'setup',
+        exitCode: null,
+        message: 'Resolving packages',
+        timedOut: true,
+        minutes: 10,
+      },
+    })
+  })
+
+  it("uses the project's own limit", async () => {
+    const { limits, failure } = await failing(60)
+    expect(limits).toEqual([3_600_000])
+    expect(failure).toMatchObject({ timedOut: true, minutes: 60 })
+  })
+
+  it('does not call a command that failed on its own out of time', async () => {
+    const { failure } = await failing(30, false)
+    expect(failure).toEqual({ stage: 'setup', exitCode: 1, message: 'Resolving packages' })
   })
 })

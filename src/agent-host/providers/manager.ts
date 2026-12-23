@@ -48,6 +48,7 @@ import {
   resolveRequiredProviderRoute,
   scanDiscoveredProvidersWithSecrets,
   writeTerminalProviderConfig,
+  type TerminalWriteParams,
   type ClaudeNativeEndpointInfo,
   type DiscoverContext,
   type SessionBridgeLease,
@@ -57,6 +58,7 @@ import {
 import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
+import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
 import { providerGoneError, unconfirmedKeyError } from './library'
 import type { ProviderLibraryPort } from './port'
 
@@ -88,6 +90,7 @@ export interface AgentProviderManagerDeps {
   home?: string
   port: ProviderLibraryPort
   backups: SealedConfigBackups
+  codexCatalogs?: CodexTerminalCatalogs
   /** Optional local protocol conversion supervisor; started only when a session needs conversion. */
   bridge?: ProtocolBridgeSupervisor
   /** Kettu's folder for the homes a harness on a provider runs with instead of the user's. */
@@ -317,6 +320,11 @@ export class AgentProviderManager {
     }
   }
 
+  /** What the providers list now, and when that changes. */
+  get library(): Pick<ProviderLibraryPort, 'getProviderSync' | 'onProvidersChanged'> {
+    return this.port
+  }
+
   /** Whether the user unticked every model of the provider, so nothing may pick one by itself. */
   isProviderClearedSync(providerId: string): boolean {
     const provider = this.port.getProviderSync?.(providerId)
@@ -496,8 +504,11 @@ export class AgentProviderManager {
   /** Ensures every added Codex instance with bound providers has its isolated config.toml synced. */
   async refreshAddedCodexConfigs(): Promise<void> {
     for (const agentId of this.deps.agents.listAgentIds()) {
-      if (!this.isAddedCodexAgent(agentId)) continue
-      await this.syncAddedCodexConfigForAgent(agentId)
+      if (this.isAddedCodexAgent(agentId)) await this.syncAddedCodexConfigForAgent(agentId)
+      else if (this.deps.agents.harnessOf(agentId) === 'codex') {
+        const ctx = this.terminalContext(agentId)
+        await this.deps.codexCatalogs?.refresh(ctx, this.deps.backups)
+      }
     }
   }
 
@@ -537,7 +548,7 @@ export class AgentProviderManager {
             ...ctx,
             backups: this.deps.backups,
           })
-          if (cleared) await this.deps.onTerminalConfigChanged?.(agentId, true)
+          if (cleared) await this.terminalCleared(agentId)
           return
         }
       }
@@ -608,12 +619,12 @@ export class AgentProviderManager {
             ...ctx,
             backups: this.deps.backups,
           })
-          if (cleared) await this.deps.onTerminalConfigChanged?.(agentId, true)
+          if (cleared) await this.terminalCleared(agentId)
         }
         return
       }
 
-      const { written } = await writeTerminalProviderConfig({
+      const { written } = await this.writeTerminal({
         ...ctx,
         provider: chosen.provider,
         binding: chosen.binding,
@@ -2141,7 +2152,7 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
-    const { backupId, written } = await writeTerminalProviderConfig({
+    const { backupId, written } = await this.writeTerminal({
       ...ctx,
       provider,
       binding,
@@ -2159,6 +2170,18 @@ export class AgentProviderManager {
     }
   }
 
+  private writeTerminal(params: TerminalWriteParams) {
+    const { codexCatalogs } = this.deps
+    return codexCatalogs && params.harnessId === 'codex'
+      ? codexCatalogs.writeConfig(params)
+      : writeTerminalProviderConfig(params)
+  }
+
+  private async terminalCleared(agentId: AgentId): Promise<void> {
+    await this.deps.codexCatalogs?.remove(agentId)
+    await this.deps.onTerminalConfigChanged?.(agentId, true)
+  }
+
   private async disableTerminalForBinding(
     ctx: TerminalConfigContext,
     binding: AgentProviderBinding,
@@ -2170,7 +2193,7 @@ export class AgentProviderManager {
         backups: this.deps.backups,
       }).catch(() => false)
       if (cleared) {
-        await this.deps.onTerminalConfigChanged?.(ctx.agentId, true)
+        await this.terminalCleared(ctx.agentId)
       }
     }
   }

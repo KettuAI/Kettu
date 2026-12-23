@@ -47,7 +47,9 @@
     "deleteBodyBranch": "需求和各步骤的会话会删掉，找不回来；分支 {{branch}} 和工作树会留着。",
     "renameTitle": "重命名需求",
     "archived": "已归档「{{title}}」",
-    "deleteTitle": "删除需求「{{title}}」？"
+    "deleteTitle": "删除需求「{{title}}」？",
+    "deleteManyTitle_other": "删除 {{count}} 个需求？",
+    "deleteManyBody": "这些需求和各步骤的会话会删掉，找不回来；归档可以留着它们。"
   },
   "crumb": {
     "back": "回到 {{title}}"
@@ -573,5 +575,20 @@
     "removeBody": "里面有没有保存在别处的内容，所以任务结束时留下了它。",
     "removed": "已删除 {{branch}} 的工作树",
     "partlyRemoved": "{{branch}} 的工作树保留了一部分"
+  },
+  "leftBehind": {
+    "checking": "正在检查工作树…",
+    "checkFailed": "没能检查有哪些工作树会留在磁盘上：{{message}}",
+    "title_other": "磁盘上还有 {{count}} 个工作树",
+    "own": "需求自己的工作树",
+    "nothing": "里面的内容别处都有",
+    "unchecked": "没能检查：{{message}}",
+    "inUse_other": "有 {{count}} 个需求之外的会话在用它",
+    "along_other": "把这 {{count}} 个工作树一起删掉",
+    "stay_other": "不选的话它们会留在磁盘上，Kettu 里不再列出。",
+    "others_other": "另外 {{count}} 个会留下：正在使用，或者没能检查。",
+    "deleteBoth": "连同工作树一起删除",
+    "removed": "已连同工作树一起删除",
+    "stopped": "需求还没删除就停下了，没有再删别的：{{message}}"
   }
 }

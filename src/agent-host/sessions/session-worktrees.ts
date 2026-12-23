@@ -654,6 +654,32 @@ export class SessionWorktrees {
     return { ...state, others }
   }
 
+  /** The sessions outside the task that work in the folder. */
+  usersBesideTask(folder: string, taskId: string): string[] {
+    return this.worktreeUsers(folder)
+      .filter(
+        (user) =>
+          user.origin !== 'subagent' &&
+          !this.host.live.get(user.id)?.prepared &&
+          !this.host.isArchived(user) &&
+          this.topOf(user).task?.taskId !== taskId,
+      )
+      .map((user) => user.id)
+  }
+
+  /** Ends what the folder's sessions run, so that nothing holds the folder when it is removed. */
+  async closeUsers(folder: string): Promise<void> {
+    const users = this.worktreeUsers(folder)
+    const live = users.flatMap((user) => this.host.live.get(user.id) ?? [])
+    await Promise.all(
+      live.filter((user) => user.prepared).map((user) => this.host.dropPrepared(user)),
+    )
+    await this.host.closeAll(
+      live.filter((user) => !user.prepared).map((user) => user.record),
+      true,
+    )
+  }
+
   /** Throws `restricted` if `sessionId` is an imported external worktree (never eligible for cleanup). */
   assertNotExternalWorktree(sessionId: string): void {
     const record = this.host.recordOf(sessionId)

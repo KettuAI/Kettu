@@ -224,7 +224,6 @@ export interface SheetRead {
   /** The workbook as `workbook.json` holds it. */
   data: Uint8Array
   lost: OfficeLoss[]
-  hiddenSheets: number
 }
 
 /**
@@ -238,7 +237,7 @@ export async function convertSheetFile(
   const { name, ext } = path.parse(chosen)
   const extension = ext.toLowerCase()
   if (extension !== '.xlsx' && extension !== '.csv') return null
-  let read: { book: Workbook; lost: OfficeLoss[]; hiddenSheets?: number }
+  let read: { book: Workbook; lost: OfficeLoss[] }
   if (extension === '.csv') {
     const csv = text(bytes)
     if (csv === null) return { failed: 'not_utf8' }
@@ -255,7 +254,7 @@ export async function convertSheetFile(
   if ('problems' in parseWorkbook(written)) return { failed: 'unreadable' }
   const data = new TextEncoder().encode(written)
   if (data.length > DISK_FILE_BYTES) return { failed: 'too_large' }
-  return { book: read.book, data, lost: read.lost, hiddenSheets: read.hiddenSheets ?? 0 }
+  return { book: read.book, data, lost: read.lost }
 }
 
 /**

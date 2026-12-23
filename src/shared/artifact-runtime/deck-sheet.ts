@@ -81,6 +81,11 @@ export type DeckReport =
        * once nothing waits. Older viewers leave it out.
        */
       kept?: DeckKept[]
+      /**
+       * Whether the viewer still holds changes to save, places moved included; false for a change
+       * that was refused outright. Older viewers leave it out.
+       */
+      held?: boolean
     }
 
 /** How the window wants the deck shown. */
@@ -357,6 +362,7 @@ export function parseDeckReport(value: unknown): DeckReport | null {
         state,
         version: version as number | null,
         undo: value.undo,
+        ...(typeof value.held === 'boolean' && { held: value.held }),
       } as const
       return value.kept === undefined ? save : { ...save, kept: parseDeckKept(value.kept) }
     }

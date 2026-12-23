@@ -1035,6 +1035,10 @@ export interface WorktreeFailure {
   stage: 'copy' | 'setup'
   exitCode: number | null // null when the command did not exit on its own
   message: string
+  /** Set when the setup command ran out of time and was stopped. */
+  timedOut?: true
+  /** With `timedOut`: the limit it ran into. */
+  minutes?: number
 }
 
 /** One linked repository worktree inside a multi-repository session task folder. */
@@ -1182,6 +1186,11 @@ export interface ProjectWorktreeSettings {
   copy: string[] // literal paths relative to the project, besides its .worktreeinclude
   setup: string | null // the command run in a new worktree
   waitForSetup: boolean // the first message waits for the command
+  /**
+   * How long the command may run before it is stopped. Hosts that know it always answer it; when a
+   * client leaves it out of a save, the host keeps what it has.
+   */
+  setupMinutes?: SetupMinutes
   /** Default repositories selected for multi-repo worktrees; omitted uses the <= 8 rule. */
   repositories?: 'all' | string[]
   /** Project-level override for new sessions' default workspace; omitted or 'inherit' follows global. */
@@ -1192,6 +1201,15 @@ export interface ProjectWorktreeSettings {
    * save, the host keeps what it has.
    */
   botsOnCurrentBranch?: boolean
+}
+
+/** The limits a project can choose for its setup command. */
+export const SETUP_MINUTES = [10, 30, 60] as const
+export type SetupMinutes = (typeof SETUP_MINUTES)[number]
+export const DEFAULT_SETUP_MINUTES: SetupMinutes = 10
+
+export function isSetupMinutes(value: unknown): value is SetupMinutes {
+  return (SETUP_MINUTES as readonly unknown[]).includes(value)
 }
 
 export const DEFAULT_BRANCH_TEMPLATE = 'kettu/{slug}'

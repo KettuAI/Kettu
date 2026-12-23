@@ -739,12 +739,22 @@ async function withIsolatedProbeHome<T>(
     withHome(baseEnv, probeHome, deps.platform),
     deps.platform,
   )
+  const removeProbeSessions = async (): Promise<void> => {
+    const files = [
+      p.join(probeCliDir, AGY_UNIFIED_SESSION_FILENAME),
+      p.join(probeCliDir, AGY_LEGACY_UNIFIED_SESSION_FILENAME),
+      p.join(probeHome, '.gemini', AGY_LEGACY_UNIFIED_SESSION_FILENAME),
+    ]
+    await Promise.all(files.map((file) => rm(file, { force: true }).catch(() => {})))
+  }
   let prepared = false
   // Copying is inside too, so a failure halfway leaves no token copy behind.
   try {
     await mkdir(probeCliDir, { recursive: true, mode: 0o700 })
     // 清理任何意外残留的 conversations 目录，彻底杜绝上游启动恢复逻辑干扰在线会话。
     await rm(p.join(probeCliDir, 'conversations'), { recursive: true, force: true }).catch(() => {})
+    // A read that was cut short may have left the session of an account signed in before.
+    await removeProbeSessions()
 
     const copiedByFile = new Map(copiedTokens.map((entry) => [entry.filename, entry]))
     for (const candidate of tokenCandidates) {
@@ -781,11 +791,7 @@ async function withIsolatedProbeHome<T>(
       ...tokenCandidates.map((candidate) =>
         rm(candidate.probePath, { force: true }).catch(() => {}),
       ),
-      rm(p.join(probeCliDir, AGY_UNIFIED_SESSION_FILENAME), { force: true }).catch(() => {}),
-      rm(p.join(probeCliDir, AGY_LEGACY_UNIFIED_SESSION_FILENAME), { force: true }).catch(() => {}),
-      rm(p.join(probeHome, '.gemini', AGY_LEGACY_UNIFIED_SESSION_FILENAME), { force: true }).catch(
-        () => {},
-      ),
+      removeProbeSessions(),
     ])
     for (const { entry, updated } of updatedTokens) {
       if (prepared && updated !== null && updated !== entry.original) {

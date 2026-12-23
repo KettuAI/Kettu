@@ -186,6 +186,7 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { rawBotIdFromKey, synthesizeOfflineBackupBotView } from '@shared/bot-sidebar-dedupe'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
+  botEmptyStartKey,
   isDefaultBotEmptyStart,
   resolveBotEmptyStart,
   useBotsStore,
@@ -2206,13 +2207,15 @@ export function BotEmptyComposer({
   const { t: tc } = useTranslation('composer')
   const shownChat = chat ?? botChats(bot)[0]!
   const isMain = shownChat.kind === 'main'
+  // `pendingMain` is the default chat's, which the first chat need not be any more.
+  const sendsToMain = isMain && isBotDefaultChat(bot, shownChat)
   const showHero = soleEmpty ?? isMain
-  const sendMain = useBotsStore((s) => s.sendMain)
+  const pendingKey = botEmptyStartKey(bot.id, shownChat.id)
   const sendChat = useBotsStore((s) => s.sendChat)
   const storePending = useBotsStore((s) =>
-    isMain
-      ? (s.pendingMain?.[bot.id] ?? s.pendingChat?.[shownChat.id] ?? null)
-      : (s.pendingChat?.[shownChat.id] ?? null),
+    sendsToMain
+      ? (s.pendingMain?.[bot.id] ?? s.pendingChat?.[pendingKey] ?? null)
+      : (s.pendingChat?.[pendingKey] ?? null),
   )
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const gutter = useScrollbarGutter()
@@ -2402,9 +2405,9 @@ export function BotEmptyComposer({
   }, [])
   useEffect(() => {
     const botsState = useBotsStore.getState()
-    const pendingInStore = isMain
-      ? Boolean(botsState.pendingMain?.[bot.id] ?? botsState.pendingChat?.[shownChat.id])
-      : Boolean(botsState.pendingChat?.[shownChat.id])
+    const pendingInStore = sendsToMain
+      ? Boolean(botsState.pendingMain?.[bot.id] ?? botsState.pendingChat?.[pendingKey])
+      : Boolean(botsState.pendingChat?.[pendingKey])
     if (sendingRef.current || pendingInStore) return
     if (offline) {
       prepareBotChatFor(null)
@@ -2419,8 +2422,8 @@ export function BotEmptyComposer({
     offline,
     hostId,
     bot.id,
-    shownChat.id,
-    isMain,
+    pendingKey,
+    sendsToMain,
     composerTarget.botId,
     start.agentId,
     start.model,
@@ -2483,17 +2486,11 @@ export function BotEmptyComposer({
           }
         : undefined
     try {
-      const res = isMain
-        ? await sendMain(bot.id, text, {
-            content,
-            ...(picked ? { start: picked } : {}),
-            ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
-          })
-        : await sendChat(bot.id, shownChat.id, text, {
-            content,
-            ...(picked ? { start: picked } : {}),
-            ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
-          })
+      const res = await sendChat(bot.id, shownChat.id, text, {
+        content,
+        ...(picked ? { start: picked } : {}),
+        ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
+      })
       const createdSessionId = resolveBotChatSessionId(
         { mainSessionId: res.bot.mainSessionId, chats: botChats(res.bot) },
         shownChat,

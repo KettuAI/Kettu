@@ -495,6 +495,7 @@ describe('Claude native side-chat boundary framing', () => {
 
     const agentProviders = {
       onChange: () => () => {},
+      library: {},
       getConfig: () => ({ bindings: [{ providerId: 'opencode' }] }),
       isOfficialDisabled: () => false,
       inspectClaudeNativeEndpoint: () => null,

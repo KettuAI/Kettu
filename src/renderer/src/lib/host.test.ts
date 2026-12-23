@@ -574,6 +574,31 @@ describe('project update and multi-folder host path qualification', () => {
       cancelled: false,
     })
 
+    const openParams = { path: onHost(HOST_A, '/work/extra') }
+    expect(routeOf('projects.checkOpen', openParams)).toBe(HOST_A)
+    expect(toHost('projects.checkOpen', openParams, 0)).toEqual({ path: '/work/extra' })
+    const lost = { name: 'App', archived: false, others: [] }
+    expect(
+      fromHost(HOST_A, 'projects.checkOpen', {
+        lost: {
+          ...lost,
+          path: '/work/app',
+          check: { to: '/work/extra', refusal: { reason: 'missing' }, counts: null },
+        },
+      }),
+    ).toEqual({
+      lost: {
+        ...lost,
+        path: onHost(HOST_A, '/work/app'),
+        check: {
+          to: onHost(HOST_A, '/work/extra'),
+          refusal: { reason: 'missing' },
+          counts: null,
+        },
+      },
+    })
+    expect(fromHost(HOST_A, 'projects.checkOpen', { lost: null })).toEqual({ lost: null })
+
     const addRepoParams = {
       path: onHost(HOST_A, '/work/app'),
       repositoryPath: onHost(HOST_A, '/work/app/packages/nested/too-deep'),

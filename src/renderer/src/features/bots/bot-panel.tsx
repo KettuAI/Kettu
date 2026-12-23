@@ -113,7 +113,12 @@ import {
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { ensureBotChat, useBotChatOfSession, useBotRequest } from '@renderer/stores/bot-pages'
-import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
+import {
+  botSendPending,
+  requestsOfBot,
+  useBotsStore,
+  useBotWorkVisibility,
+} from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
@@ -258,11 +263,7 @@ function useBotAvatarStatus(
   away: boolean,
 ): BotStatus {
   const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
-  const hasPendingSend = useBotsStore(
-    (s) =>
-      Boolean(s.pendingMain?.[bot.id]) ||
-      openChats.some((chat) => Boolean(s.pendingChat?.[chat.id])),
-  )
+  const hasPendingSend = useBotsStore((s) => botSendPending(s, bot, openChats))
   return useSessionsStore(
     (s) =>
       resolveBotLiveSidebarState({

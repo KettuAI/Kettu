@@ -7257,7 +7257,7 @@ steps:
     }
     const { remove: removeWorktree } = taskWorktreeRemoval(
       createWorktreeGit({ exec, platform: process.platform as Platform, homeDir: fixture }),
-      () => [],
+      { worktreeUsers: () => [], usersBesideTask: () => [], closeUsers: async () => {} },
     )
 
     return { fixture, repo, runGit, commitFile, realGit, createWorktree, removeWorktree }

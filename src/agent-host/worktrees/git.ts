@@ -78,6 +78,7 @@ import {
   taskFolderNameFor,
 } from './task-folder'
 import { worktreeTurns } from './turns'
+import { upstreamRef } from './upstream'
 
 /** Checking out a large repository takes a while. */
 export const WORKTREE_ADD_TIMEOUT_MS = 300_000
@@ -2032,7 +2033,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         : null
     const targets = await Promise.all([
       resolveCommit(repoPath, baseRefName),
-      resolveCommit(repoPath, `${baseRefName}@{upstream}`),
+      upstreamRef((args) => git(repoPath, args), baseRefName, gitError).then((ref) =>
+        ref === null ? null : resolveCommit(repoPath, ref),
+      ),
       remoteOriginRef !== null ? resolveCommit(repoPath, remoteOriginRef) : Promise.resolve(null),
       resolveCommit(repoPath, 'refs/remotes/origin/HEAD'),
     ])

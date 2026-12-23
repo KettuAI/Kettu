@@ -1063,7 +1063,8 @@ describe('Session Import 2.0 host engine (#8559 + #8300)', () => {
       }
     } finally {
       while (hosts.length > 0) await hosts.pop()!.stop()
-      await rm(dir, { recursive: true, force: true })
+      // A copy the stop cut off may still write its last file.
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   }, 60_000)
 })

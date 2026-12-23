@@ -1784,6 +1784,13 @@ describe('createValidators', () => {
     rejects(() => posix['projects.addRepository']({ path: '/a', repositoryPath: 'relative' }))
     rejects(() => windows['projects.addRepository']({ path: 'C:\\a', repositoryPath: '/posix' }))
 
+    expect(posix['projects.checkOpen']({ path: '/a' })).toEqual({ path: '/a' })
+    rejects(() => posix['projects.checkOpen']({ path: 'relative' }))
+    expect(posix['projects.add']({ path: '/a' })).toEqual({ path: '/a' })
+    expect(posix['projects.add']({ path: '/a', asNew: true })).toEqual({ path: '/a', asNew: true })
+    rejects(() => posix['projects.add']({ path: '/a', asNew: 'yes' }))
+    rejects(() => posix['projects.add']({ path: 'relative', asNew: true }))
+
     for (const method of ['projects.checkFolder', 'projects.changeFolder'] as const) {
       expect(posix[method]({ path: '/a', to: '/b' })).toEqual({ path: '/a', to: '/b' })
       rejects(() => posix[method]({ path: '/a' }))
@@ -4149,6 +4156,15 @@ describe('worktree requests', () => {
     for (const badWorkspace of ['remember', 'auto', '', null, 1]) {
       rejects(() => set({ ...settings, defaultWorkspace: badWorkspace }))
     }
+    for (const setupMinutes of [10, 30, 60]) {
+      expect(set({ ...settings, setupMinutes })).toEqual({
+        path: '/repo',
+        settings: { ...settings, setupMinutes },
+      })
+    }
+    for (const setupMinutes of [0, -10, 11, 1e9, '10', null, Number.NaN]) {
+      rejects(() => set({ ...settings, setupMinutes }))
+    }
     rejects(() => set({ ...settings, waitForSetup: 'yes' }))
     rejects(() => posix['projects.setWorktreeSettings']({ path: 'repo', settings }))
 
@@ -4162,6 +4178,8 @@ describe('worktree requests', () => {
       path: '/repo',
       changes: { copy: ['.env'], setup: null, botsOnCurrentBranch: false },
     })
+    expect(change({ setupMinutes: 30 })).toEqual({ path: '/repo', changes: { setupMinutes: 30 } })
+    rejects(() => change({ setupMinutes: 45 }))
     rejects(() => change({ branchTemplate: '{user}/{slug}' }))
     rejects(() => change({ copy: ['../secret'] }))
     rejects(() => change({ setup: 'a\0b' }))

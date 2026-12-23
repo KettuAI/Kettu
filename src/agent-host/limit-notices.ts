@@ -13,7 +13,7 @@ import {
 } from '@shared/plan-limits'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { t } from './i18n'
-import { resetTime, windowName } from './routines/manager'
+import { resetTime, windowName } from './routines/limit-text'
 
 export interface LimitNotice {
   agentId: AgentId

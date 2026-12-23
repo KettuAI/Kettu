@@ -3,7 +3,7 @@
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { BotChangeFailReason } from '@shared/bots'
-import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
+import { unattendedLimits } from '@shared/plan-limits'
 import type { HostSettings } from '@shared/settings'
 import type { ConfigOption } from '@shared/thread'
 import { HostError, invalidParams } from '../errors'
@@ -15,14 +15,9 @@ export function highPlanUsage(
   model: string | null | undefined,
   now: number,
 ): string | null {
-  if (!agent || agent.limits.length === 0) return null
-  const configured = typeof model === 'string' && model.trim() !== '' ? model.trim() : null
-  const targetModel = configured ? modelOptionForValue(modelOption, configured) : modelOption
-  // 跳过已开启按量付费兜底的窗口；holdingLimit 会按模型池过滤并自动忽略已过重置时间的过期窗口。
-  const eligible = agent.limits.filter((limit) => !limit.extraUsage)
-  const held = holdingLimit(eligible, targetModel, now)
-  if (!held) return null
-  const { limit } = held
+  if (!agent) return null
+  const limit = unattendedLimits(agent.limits, modelOption, model, now)[0]
+  if (!limit) return null
   const percent = typeof limit.usedPercent === 'number' ? Math.round(limit.usedPercent) : 100
   return `${agent.name} (${limit.label}: ${percent}%)`
 }

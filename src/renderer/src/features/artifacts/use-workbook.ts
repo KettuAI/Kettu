@@ -12,6 +12,8 @@ import { host } from '@renderer/lib/host'
 export interface WorkbookOutline {
   version: number
   sheets: string[]
+  /** Which of them, from 0, are hidden. */
+  hidden: number[]
 }
 
 const KEPT = 40
@@ -24,9 +26,13 @@ function readWorkbook(id: string, version: number): Promise<WorkbookOutline | nu
     found = host('artifacts.file', { id, version, path: CONTENT_ENTRIES.sheet }).then(
       ({ bytes }) => {
         const parsed = parseWorkbook(new TextDecoder().decode(bytes))
-        return 'book' in parsed
-          ? { version, sheets: parsed.book.sheets.map((sheet) => sheet.name) }
-          : null
+        if (!('book' in parsed)) return null
+        const { sheets } = parsed.book
+        return {
+          version,
+          sheets: sheets.map((sheet) => sheet.name),
+          hidden: sheets.flatMap((sheet, i) => (sheet.hidden ? [i] : [])),
+        }
       },
       () => {
         read.delete(key)

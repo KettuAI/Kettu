@@ -120,6 +120,7 @@
     }
   },
   "sheet": {
-    "removeChart": "移除图表"
+    "removeChart": "移除图表",
+    "opening": "正在打开…"
   }
 }

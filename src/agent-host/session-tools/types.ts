@@ -13,6 +13,8 @@ import type { BotAvatar, BotGrantLevel, BotHostTarget, BotWorkVisibility } from 
 import type {
   AgentLimitWindows,
   RemoteSessionPermission,
+  RemoteStopFailure,
+  RemoteStoppedSession,
   RemoteToolMarkReadResult,
   RemoteToolSwitchAgentResult,
 } from '@shared/host-dispatch'
@@ -24,6 +26,7 @@ import type { AgentId, FromSession, SessionStatus } from '@shared/thread'
 import type { HistoryPage } from '../carried-context'
 import type { SessionDispatcher } from '../session-dispatcher'
 import type { ModeRank, StartedScope } from '../started-mode'
+import type { RemoteStopRefusal, RemoteStops } from '../sessions/remote-cascade'
 import type { SessionToolErrorCode } from './errors'
 import type { PluginSessionReach } from './plugin-caller'
 
@@ -87,6 +90,8 @@ export interface ToolSession {
   origin?: ToolSessionOrigin
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
+  /** Whether a routine session's running turn is the user's own, with nobody else's message in it. */
+  routineOwnerTurn?: boolean
 }
 
 /** What start_session returns for a Bot, whose work goes through its queue and work record. */
@@ -205,9 +210,10 @@ export interface SessionToolsDeps {
   /**
    * Stops a session's active turn and clears its queued turns; when `cascade` is true, also stops
    * nested subagents, descendant sessions, and running background tasks so archiving can succeed
-   * immediately afterward.
+   * immediately afterward. What the stopped sessions started on paired computers is stopped too,
+   * unless `refusal` gives a reason not to.
    */
-  stop(sessionId: string, cascade: boolean): Promise<ToolStopResult>
+  stop(sessionId: string, cascade: boolean, refusal?: RemoteStopRefusal): Promise<ToolStopResult>
   /** Notifies work tracking that `stop_session` is starting for a local or remote target. */
   beginStop?(params: {
     callerSessionId: string
@@ -217,7 +223,7 @@ export interface SessionToolsDeps {
   }): string
   /**
    * Finalizes work tracking once `stop_session` succeeds, cancelling matching work requests and
-   * suppressing pending or queued completion reports.
+   * suppressing pending or queued completion reports. Tells what it stopped on other computers.
    */
   finishStop?(params: {
     stopId?: string
@@ -225,7 +231,7 @@ export interface SessionToolsDeps {
     targetHostId: string | null
     sessionIds: readonly string[]
     cascade: boolean
-  }): Promise<void>
+  }): Promise<RemoteStops>
   /** Releases a `beginStop` guard if `stop_session` fails before stopping the target. */
   cancelStop?(stopId: string): void
   /**
@@ -366,6 +372,17 @@ export interface SessionToolsDeps {
     sessionId: string,
     callerSessionId: string,
   ): boolean
+  /**
+   * Keeps whether the Bot chat wants a report on work it sent a follow-up to; `rearmed` when that
+   * reopened ended work.
+   */
+  botFollowUpReport?(
+    targetHostId: string | null,
+    sessionId: string,
+    options: { report: boolean; rearmed: boolean },
+  ): void
+  /** Whether the session's agent has `handoff_to_bot` now. */
+  canHandOff?(sessionId: string): boolean
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
@@ -399,6 +416,8 @@ export interface SessionToolsDeps {
     retryOf?: string
     /** Earlier work that must be done before this work starts. */
     after?: string
+    /** Wake the chat only when the work fails, expires or needs an answer. */
+    report?: false
   }): Promise<BotDispatchBridgeResult>
   now?(): number
 }
@@ -422,6 +441,9 @@ export interface ToolStopResult {
   stoppedSubagents: StoppedSessionRef[]
   stoppedSessions: StoppedSessionRef[]
   stoppedTasks: string[]
+  /** Descendants on paired computers, and those there that could not be stopped. */
+  remoteStopped?: RemoteStoppedSession[]
+  remoteFailed?: RemoteStopFailure[]
   alreadyIdle: boolean
 }
 
