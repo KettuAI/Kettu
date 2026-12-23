@@ -716,7 +716,8 @@
     "video": "Video",
     "subagent": "Sub-agent",
     "startedSession": "Started {{title}}",
-    "startedSessionMissing": "Started a session"
+    "startedSessionMissing": "Started a session",
+    "emptyReply": "The agent returned nothing."
   },
   "work": {
     "turn": "Current turn",

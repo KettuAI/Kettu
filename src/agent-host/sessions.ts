@@ -1006,6 +1006,7 @@ import {
   type Offered,
   type SentMessage,
 } from './sessions/plugin-messages'
+import { EmptyRetry } from './sessions/empty-retry'
 import { PluginRequests } from './sessions/plugin-requests'
 import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
 import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
@@ -1483,6 +1484,7 @@ export class SessionManager {
   readonly pluginRouting: PluginRouting
   private toolPlugins = false
   readonly pluginMessages: PluginMessages
+  readonly emptyRetry: EmptyRetry
   private readonly botLevels: BotLevels
   private readonly imports: SessionImports
   private readonly decisions: DecisionCards
@@ -2049,6 +2051,12 @@ export class SessionManager {
       },
       queue: (sessionId, content, portId) => this.queue(sessionId, content, portId),
     })
+    this.emptyRetry = new EmptyRetry({
+      sends: this.sends,
+      revive: (sessionId) => this.revive(sessionId),
+      queue: (sessionId, content, portId, device, language) =>
+        this.queue(sessionId, content, portId, device, undefined, { language }),
+    })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
@@ -2073,6 +2081,7 @@ export class SessionManager {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
       optionsProgramSeen: (agentId, program) => deps.options?.setProgram(agentId, program),
+      modelsNamed: (agentId, ids) => deps.options?.modelsNamed(agentId, ids),
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.isDegradedAgyConfig(agentId, config, { requireModelOption: true })) return
         if (
@@ -9665,6 +9674,7 @@ export class SessionManager {
       }
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
+    if (next.config) this.providerEfforts.reported(live, next.config)
     if (
       prevStatus === 'awaiting_permission' &&
       next.status === 'running' &&

@@ -108,6 +108,16 @@ export class ModelLists {
     if (program !== null) this.host.hooks().optionsProgramSeen?.(slot.id, program)
   }
 
+  /**
+   * The program named its models and the kept options stay, since they hold more than names: they
+   * are current for as long as a list that was read.
+   */
+  compared(slot: Slot, check: ModelListCheck): void {
+    this.observed(slot, check)
+    slot.modelListHeldUntil = Date.now() + this.host.timings.optionsStaleMs
+    slot.modelListHeldFor = check.program
+  }
+
   /** A read gave nothing: the next one waits, or never comes when this program answers none. */
   unread(slot: Slot, check: ModelListCheck | undefined, unsupported = false): void {
     if (!check?.stale) return

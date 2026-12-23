@@ -1,7 +1,7 @@
 import type { WindowSideKind } from '@shared/window-content'
 import { placeOf, shownSidePane, useViewStore } from '@renderer/stores/view'
 
-const WITH_SIDE_PANEL: ReadonlySet<string> = new Set(['session', 'new', 'bot'])
+export const WINDOW_KINDS_WITH_SIDE: ReadonlySet<string> = new Set(['session', 'new', 'bot'])
 
 /** Tells main what the window shows, by kind only, whenever that changes. */
 export function reportWindowContent(): void {
@@ -9,7 +9,7 @@ export function reportWindowContent(): void {
   const report = (): void => {
     const state = useViewStore.getState()
     const main = placeOf(state).kind
-    const side: WindowSideKind | null = WITH_SIDE_PANEL.has(main)
+    const side: WindowSideKind | null = WINDOW_KINDS_WITH_SIDE.has(main)
       ? (shownSidePane(state) ?? null)
       : null
     const key = `${main}/${side}`

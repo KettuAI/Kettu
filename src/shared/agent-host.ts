@@ -1303,6 +1303,10 @@ export interface AgentOptions {
   pinned?: string[]
   // The models its sessions last started on or switched to, by value, the latest first.
   recent?: string[]
+  // Models the agent's program names that `config` lacks, by their ids there: Cursor lists them only
+  // once a session is opened. `passedModels` are those a session was opened without.
+  newModels?: string[]
+  passedModels?: string[]
   // The permission mode its new sessions start in, from the host's settings: sent with the
   // options, never stored with them.
   startMode?: string
@@ -4201,6 +4205,14 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
   /** Sends a message plugins changed again as the user wrote it, queued while a turn runs. */
   'sessions.sendOriginal': { params: { sessionId: string; entryId: string }; result: void }
+  /**
+   * Sends the message of the latest turn again as it was, where that turn ended with an empty
+   * reply; `entryId` is its `turn_end`. Refused while a turn runs.
+   */
+  'sessions.retryEmpty': {
+    params: { sessionId: string; entryId: string; language?: string; requestId?: string }
+    result: void
+  }
   // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
   'sessions.resumeQueue': { params: { sessionId: string }; result: void }
@@ -5641,6 +5653,7 @@ export const HOST_METHODS = [
   'sessions.discardUnqueued',
   'sessions.steer',
   'sessions.sendOriginal',
+  'sessions.retryEmpty',
   'sessions.sendNow',
   'sessions.resumeQueue',
   'sessions.blob',

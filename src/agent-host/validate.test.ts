@@ -4249,6 +4249,7 @@ describe('worktree requests', () => {
     rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: 42 }))
     const sends = {
       'sessions.prompt': { sessionId: 's', content },
+      'sessions.retryEmpty': { sessionId: 's', entryId: 'e' },
       'sessions.switchAgent': { sessionId: 's', agentId: 'codex', content },
       'sessions.delegate': { sessionId: 's', agentId: 'codex', content },
       'bots.sendChat': { botId: 'b', chatId: 'c', text: 'x' },
