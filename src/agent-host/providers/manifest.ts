@@ -710,6 +710,7 @@ export function mergePresetIntoProvider(
           ...presetModel,
           enabled: current.enabled,
           source: current.source,
+          ...(current.priceCleared ? { price: null, priceCleared: true } : {}),
           ...(isNew !== undefined ? { isNew } : {}),
           ...(newSince !== undefined ? { newSince } : {}),
           ...(missingUpstream !== undefined ? { missingUpstream } : {}),

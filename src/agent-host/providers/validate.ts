@@ -255,6 +255,7 @@ function validateModel(value: unknown): ProviderModel {
   if (reasoningLevels !== undefined) out.reasoningLevels = reasoningLevels
   if (protocols !== undefined) out.protocols = protocols
   if (typeof o.recommended === 'boolean') out.recommended = o.recommended
+  if (o.priceCleared === true && out.price === null) out.priceCleared = true
   if (o.contextFilled === true && contextWindow !== null) out.contextFilled = true
   if (typeof o.isNew === 'boolean') out.isNew = o.isNew
   if (isTime(o.newSince)) out.newSince = o.newSince

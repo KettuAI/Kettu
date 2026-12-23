@@ -211,6 +211,21 @@
   min-width: 0;
 }
 
+.k-ov-topbar[data-fold~='archive'] .k-ov-archive__label,
+.k-ov-topbar[data-fold~='context'] .k-ov-context__label {
+  display: none;
+}
+
+/* As in a narrow window, below. */
+.k-ov-topbar[data-fold~='name'] {
+  grid-template-columns: auto 1fr auto;
+}
+
+.k-ov-topbar[data-fold~='name'] :is(.k-ov-topbar__icon, .k-ov-topbar__title, .k-ov-host-btn),
+.k-ov-topbar[data-fold~='name'] .k-ov-seg-count--muted {
+  display: none;
+}
+
 /* ==========================================================================
    2. On-Demand 36px System Alert Strip (0px when healthy)
    ========================================================================== */

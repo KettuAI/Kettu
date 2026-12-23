@@ -8,6 +8,9 @@ import { resolveProviderRoute } from '@shared/agent-providers'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import { redactLogText } from '@shared/log/process-log'
 import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
+import { applyProviderModelUpsert } from '@shared/provider-mutation-queue'
+import { withEditedPrice } from '@shared/provider-price'
+import { sanitizeModelProviderStructure } from '../../main/sync/provider'
 import { matchExistingProvider } from './backup'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import {
@@ -1095,6 +1098,84 @@ describe('the cached provider list and the bundled one (#9872)', () => {
     expect(await library.refreshManifest()).toBe(true)
     expect(library.get(id)?.endpoints.chat).toBe('https://newest.example.com/v1')
     expect(changes).toBe(1)
+  })
+})
+
+describe('a price the user took out (#9904)', () => {
+  it('stays out over listings, preset updates, restarts, phones and sync until one is set', async () => {
+    const upstream = {
+      data: ['deepseek-chat', 'extra'].map((id) => ({
+        id,
+        pricing: { prompt: '0.000003', completion: '0.000015' },
+      })),
+    }
+    const open = async (dir: string) => {
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        bundledManifest: SAMPLE_MANIFEST,
+        fetch: async () =>
+          new Response(JSON.stringify(upstream), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      })
+      await library.load()
+      return library
+    }
+    const dir = await makeTempDir()
+    const library = await open(dir)
+    const { id } = await library.create({
+      name: 'DeepSeek',
+      presetId: 'deepseek',
+      endpoints: { chat: 'https://api.deepseek.com/v1' },
+    })
+    const refresh = (on: ProviderLibrary) => on.refreshModels({ providerIds: [id], force: true })
+    const chat = (on: ProviderLibrary) => on.get(id)!.models.find((m) => m.id === 'deepseek-chat')!
+    const save = (on: ProviderLibrary, model: ProviderModel) =>
+      on.update(
+        id,
+        validateProviderUpdate({
+          providerId: id,
+          patch: { models: applyProviderModelUpsert(on.get(id)!.models, model) },
+        }).patch,
+      )
+    await refresh(library)
+    expect(library.get(id)!.models.find((m) => m.id === 'extra')?.price).toMatchObject({ input: 3 })
+
+    await save(library, { ...withEditedPrice(chat(library), null), userModified: true })
+    await refresh(library)
+    expect(chat(library)).toMatchObject({ price: null, priceCleared: true })
+
+    // A phone sends the models it knows the fields of, so without this one.
+    const fromPhone = { ...chat(library), enabled: false }
+    delete fromPhone.priceCleared
+    await save(library, fromPhone)
+    const restarted = await open(dir)
+    await refresh(restarted)
+    expect(chat(restarted)).toMatchObject({ price: null, priceCleared: true, enabled: false })
+
+    // Another computer gets it by sync, without the mark of an edited model.
+    const synced = sanitizeModelProviderStructure(restarted.get(id)!)
+    const other = await open(await makeTempDir())
+    await other.syncUpsertStructure(synced)
+    await refresh(other)
+    expect(chat(other)).toMatchObject({ price: null, priceCleared: true })
+    const merged = mergePresetIntoProvider(other.get(id)!, SAMPLE_MANIFEST.presets[0]!)
+    expect(merged.models.find((m) => m.id === 'deepseek-chat')).toMatchObject({
+      price: null,
+      priceCleared: true,
+    })
+
+    // A price set again ends it, also from a client that leaves the mark on.
+    await save(other, { ...chat(other), price: { currency: 'USD', input: 1, output: 2 } })
+    expect(chat(other).priceCleared).toBeUndefined()
+    // Restoring the provider's data does too.
+    const { id: modelId, enabled, source } = chat(restarted)
+    await save(restarted, { id: modelId, enabled, source, contextWindow: null, price: null })
+    await refresh(restarted)
+    expect(chat(restarted).priceCleared).toBeUndefined()
+    expect(chat(restarted).price).toMatchObject({ input: 3, output: 15 })
   })
 })
 

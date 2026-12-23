@@ -2225,6 +2225,7 @@
       "slot": "没有带上 {{entry}}：这个 Kettu 没有叫 {{slot}} 的位置。",
       "slotField": "{{entry}} 有一个在它的位置上没有作用的字段：{{field}}。已忽略。",
       "slotWhen": "{{entry}} 有一个这个 Kettu 不认识的条件：{{name}}。已忽略。",
+      "slotOf": "没有带上 {{entry}}：它是 {{other}} 的另一个入口，而 {{other}} 没有带上。",
       "slotIcon": "{{entry}} 用了一个这个 Kettu 没有的图标。已略去。",
       "slotIconFile": "没有带上图标 {{path}}：{{reason}}",
       "mentionsPermission": "没有带上 @ 引用来源：它们需要权限 prompt.attach，而插件没有申请。",

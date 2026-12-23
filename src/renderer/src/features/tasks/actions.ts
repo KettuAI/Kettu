@@ -2,7 +2,7 @@
 
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { TaskSummary } from '@shared/workflow'
-import { Archive01Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon } from '@hugeicons/core-free-icons'
 import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
@@ -57,7 +57,7 @@ export function archiveTask(task: TaskSummary): void {
           label: i18n.t('sidebar:row.undo'),
           onClick: () => void updateTask(task.id, { archived: false }).catch(() => {}),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       ),
     () => {},
   )

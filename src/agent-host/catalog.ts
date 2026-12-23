@@ -297,9 +297,10 @@ export interface AgentDefinition {
   sharesSignIn?: true
   /**
    * A sign-in method that reads a key Kettu keeps from `variable`: shown as a key, and run once the
-   * key is set, since the agent switches to the key only through `authenticate`.
+   * key is set, since the agent switches to the key only through `authenticate`. `name` is what the
+   * agent calls it, for before its first start, when it has declared no methods yet.
    */
-  keySignIn?: { method: string; variable: string }
+  keySignIn?: { method: string; variable: string; name: string }
   /** Its sign-in runs the program itself in a terminal, in place of the declared `replaces`. */
   terminalSignIn?: { replaces: readonly string[] }
   /**

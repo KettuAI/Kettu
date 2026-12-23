@@ -1,6 +1,7 @@
 // Shared SSRF, DNS-rebinding, and redirect guards for remote MCP and OAuth HTTP requests.
 // Non-local servers are pinned to public HTTPS addresses resolved through `publicLookup()`, while
-// manual and curated local MCP servers may still reach user-intended localhost or LAN endpoints.
+// manual and curated local MCP servers may still reach user-intended localhost or LAN endpoints,
+// and a plugin's server the address on this computer that the plugin declares.
 
 import type { LookupFunction } from 'node:net'
 import type { MarketServer } from '@shared/marketplace'
@@ -32,9 +33,20 @@ export class McpEndpointError extends Error {
   }
 }
 
-/** Whether `server` is allowed to connect to local/LAN or plain HTTP MCP addresses. */
-export function allowsLocalMcpFetch(server: Pick<MarketServer, 'id' | 'source' | 'spec'>): boolean {
-  return server.source === 'manual' || isCuratedLocalServer(server)
+/**
+ * Whether `server` is allowed to connect to local/LAN or plain HTTP MCP addresses. `declared` says
+ * that its plugin declares its address on this computer: only for a caller that keeps every request
+ * to the server's origin and follows no redirect, so signing in, which goes elsewhere, passes none.
+ */
+export function allowsLocalMcpFetch(
+  server: Pick<MarketServer, 'id' | 'source' | 'spec'>,
+  declared = false,
+): boolean {
+  return (
+    server.source === 'manual' ||
+    isCuratedLocalServer(server) ||
+    (server.source === 'plugin' && declared)
+  )
 }
 
 /** Whether `url` is a public HTTPS address without embedded userinfo. */

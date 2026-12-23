@@ -349,7 +349,7 @@ function toolsOf(value: unknown): PluginTool[] {
     : []
 }
 
-/** The slot entries a stored package declares; none when they no longer read. */
+/** The slot entries a stored package declares; ones that no longer read are left out. */
 function slotsOf(value: unknown, own: SlotContext): NonNullable<PluginContents['slots']> {
   try {
     return parseSlots(value ?? undefined, 'slots', own, [], true)

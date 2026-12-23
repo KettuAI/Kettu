@@ -16,7 +16,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -133,6 +133,7 @@ import { PanoramaView } from './panorama-view'
 import { QueueChunks } from './queue-chunks'
 import { HomeMark, QueueBlockingRow, QueueBotDeliveryRow, QueueMessageRow } from './queue-rows'
 import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
+import { useTopbarFit } from './topbar-fit'
 import { useReviewContextChips, type ContextDrawerSubject } from './use-context-drawer'
 import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
 import {
@@ -1913,6 +1914,8 @@ export default function OverviewPage() {
   const showDetail = !narrow || narrowView === 'detail'
   const canToggleContext =
     tab === 'review' && !picking && Boolean(selectedReview) && !answeredHold && !messageSentHold
+  const canArchiveReports = tab === 'review' && archivableReportsCount > 0
+  const topbarRef = useTopbarFit(`${tab} ${canArchiveReports} ${canToggleContext}`)
 
   // Build selected review item's top source header + semantic title block.
   const renderSelectedHeader = (entry: UnifiedReviewItem): ReactNode => {
@@ -2070,6 +2073,7 @@ export default function OverviewPage() {
     >
       {/* ---------- 1. 3-Column Head in the Title Row ---------- */}
       <header
+        ref={topbarRef}
         data-kettu-region="topbar"
         className={cn('k-ov-topbar app-region-drag', SHEET_HEAD)}
         data-cornered={cornered || undefined}
@@ -2118,16 +2122,17 @@ export default function OverviewPage() {
         </div>
 
         <div className="k-ov-topbar__right app-region-no-drag">
-          {tab === 'review' && archivableReportsCount > 0 && (
+          {canArchiveReports && (
             <Button
               variant="ghost"
               size="sm"
               disabled={archivingReports}
+              aria-label={t('workbench.topbar.archiveReports')}
               title={t('workbench.topbar.archiveReportsHint')}
               onClick={() => void handleArchiveReports()}
             >
-              <Icon icon={Archive01Icon} size={14} />
-              <span>{t('workbench.topbar.archiveReports')}</span>
+              <Icon icon={Archive03Icon} size={14} />
+              <span className="k-ov-archive__label">{t('workbench.topbar.archiveReports')}</span>
             </Button>
           )}
           {canToggleContext && (
@@ -2135,12 +2140,13 @@ export default function OverviewPage() {
               variant="quiet"
               size="sm"
               aria-pressed={drawerOpen}
+              aria-label={t('workbench.topbar.context')}
               aria-keyshortcuts="I"
               title={`${t('workbench.topbar.contextHint')} (I)`}
               onClick={toggleDrawer}
             >
               <Icon icon={SidebarRightIcon} size={14} />
-              <span>{t('workbench.topbar.context')}</span>
+              <span className="k-ov-context__label">{t('workbench.topbar.context')}</span>
             </Button>
           )}
           {tab === 'panorama' && (

@@ -707,6 +707,9 @@ describe('pure state transform helpers', () => {
     expect(patched.bindings[1]!.terminal?.enabled).toBe(true)
     expect(patched.bindings[1]!.fastModel).toBe('fast-1')
 
+    // A provider the agent does not use stays off.
+    expect(applyAgentProviderBindingPatch(cfg, 'prov-c', { contextWindow: 1000 })).toBe(cfg)
+
     const disabledOfficial = applyAgentOfficialDisabled(patched, true)
     expect(disabledOfficial.officialDisabled).toBe(true)
     expect(applyAgentOfficialDisabled(disabledOfficial, false).officialDisabled).toBeUndefined()

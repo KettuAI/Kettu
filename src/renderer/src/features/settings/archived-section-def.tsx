@@ -1,6 +1,6 @@
 // Settings, Archived as data.
 
-import { Archive01Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { ArchivedSection } from './archived-section'
 import type { SectionDef } from './model'
@@ -11,7 +11,7 @@ export function useArchivedSection(): SectionDef {
     id: 'archived',
     title: t('sections.archived'),
     description: t('pages.archived'),
-    icon: Archive01Icon,
+    icon: Archive03Icon,
     rows: [
       {
         id: 'archived',

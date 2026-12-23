@@ -564,7 +564,7 @@ describe('a request', () => {
     expect(timed.state.session.speed!.last.firstTokenMs).toBeGreaterThanOrEqual(4_000)
   })
 
-  it('counts what streamed after its first token, unless a tool ran before its end', () => {
+  it('counts what streamed after its first token', () => {
     const last = (events: ServerEvent[], reasoning: number) => {
       const mapper = new SessionMapper(CWD)
       const timed = new TestThread()
@@ -585,10 +585,75 @@ describe('a request', () => {
       type: 'session.reasoning.started',
       data: { assistantMessageID: 'msg_1', ordinal: 0 },
     }
-    const called = { type: 'session.tool.called', data: { id: 'call_1', input: {} } }
     expect(last([], 100)).toMatchObject({ tokens: 500, streamedTokens: 400 })
     expect(last([reasoning], 100)).toMatchObject({ tokens: 500, streamedTokens: 500 })
-    expect(last([called], 0).streamedTokens).toBeUndefined()
+  })
+
+  /**
+   * Plays a recorded step on a clock of its own: 4 s to its first token, 1 s to each event the
+   * model writes after it, and 60 s to each of the rest, such as an approval or a tool's run.
+   */
+  const playStep = (name: string, index: number, change = (step: ServerEvent[]) => step) => {
+    const all = recorded(name)
+    const starts = all.flatMap((event, at) => (event.type === 'session.step.started' ? [at] : []))
+    const start = starts[index]!
+    const end = all.findIndex((event, at) => at > start && event.type === 'session.step.ended')
+    const written = /^session\.(text|reasoning|tool\.input)\.|^session\.tool\.called$/
+    const mapper = new SessionMapper(CWD)
+    const timed = new TestThread()
+    let now = 14_000
+    let lastWritten = now
+    for (const event of change(all.slice(start, end + 1))) {
+      const data = event.data as Record<string, unknown>
+      let sent = event
+      if (event.type === 'session.step.started') {
+        sent = { ...event, data: { ...data, started: 10_000 } }
+      } else if (event.type === 'session.step.ended') {
+        now += timed.state.order.some((id) => timed.state.byId[id]?.kind === 'tool') ? 60_000 : 0
+        sent = { ...event, data: { ...data, tokens } }
+      } else if (written.test(event.type)) {
+        now += 1_000
+        if (/\.delta$|\.called$/.test(event.type)) lastWritten = now
+      } else if (event.type !== 'session.step.first-token') {
+        now += 60_000
+      }
+      timed.now = now
+      step(timed, mapper, [sent])
+    }
+    const { speed, lastRequest } = timed.state.session
+    return { speed: speed!.last, lastRequest: lastRequest!, ms: lastWritten - 10_000, end: now }
+  }
+
+  it('ends before an approval and the run of its tool', () => {
+    const { speed, lastRequest, ms } = playStep('permission', 0)
+    expect(speed).toMatchObject({ tokens: 400, ms, streamedTokens: 400 })
+    expect(lastRequest).toMatchObject({ at: 10_000, ms, output: 400 })
+    expect(ms).toBeLessThan(60_000)
+  })
+
+  it('ends at the call after the text before it', () => {
+    const { speed, lastRequest, ms } = playStep('tools', 0)
+    expect(speed.ms).toBe(ms)
+    expect(lastRequest.ms).toBe(ms)
+  })
+
+  it('ends at the last of the calls it makes together', () => {
+    const { speed, lastRequest, ms } = playStep('permission', 0, (events) => {
+      const at = events.findIndex((event) => event.type === 'session.tool.called')
+      const second = events
+        .filter((event) => /tool\.(input|called)/.test(event.type))
+        .map((event) => ({ ...event, data: { ...(event.data as object), id: 'call_2' } }))
+      return [...events.slice(0, at + 1), ...second, ...events.slice(at + 1)]
+    })
+    expect(speed.ms).toBe(ms)
+    expect(lastRequest.ms).toBe(ms)
+    expect(ms).toBeLessThan(60_000)
+  })
+
+  it('ends with its step when it calls no tool', () => {
+    const { speed, lastRequest, end } = playStep('permission', 1)
+    expect(speed.ms).toBe(end - 10_000)
+    expect(lastRequest.ms).toBe(end - 10_000)
   })
 
   it('names the model a subagent runs on in its own session', () => {

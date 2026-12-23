@@ -1,7 +1,7 @@
 // The Idle sessions group's rows: the warning while a Claude Code version is in fallback, and the
 // choice of when idle sessions let their agent go.
 
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
@@ -86,7 +86,9 @@ export function IdleRelease({ text, state }: { text: ReactNode; state: IdleRelea
   const idle = useSettingsStore((s) => s.settings.idleSessions) ?? DEFAULT_SETTINGS.idleSessions
   const [apply, error] = useApply()
   const set = (change: Partial<IdleSessionsSettings>) => apply({ idleSessions: change })
-  const line = idle.release === 'auto' && state ? autoLine(t, state) : null
+  // The host reads its memory on a switch to Auto; until it answers, `state` is the old mode's.
+  const [outdated, setOutdated] = useState<IdleReleaseState | null>(null)
+  const line = idle.release === 'auto' && state && state !== outdated ? autoLine(t, state) : null
   return (
     <>
       <BlockLine text={text}>
@@ -98,7 +100,10 @@ export function IdleRelease({ text, state }: { text: ReactNode; state: IdleRelea
             value: mode,
             label: t(`agents.idle.release.${mode}`),
           }))}
-          onChange={(release) => set({ release })}
+          onChange={(release) => {
+            if (release !== idle.release) setOutdated(state)
+            set({ release })
+          }}
         />
       </BlockLine>
       {line && <p className="k-block-note">{line}</p>}

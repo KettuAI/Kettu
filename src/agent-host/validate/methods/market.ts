@@ -169,7 +169,7 @@ export function marketValidators(
     'market.importMcp': mcpChoices,
     'market.previewMcp': (params) => ({ text: string(fields(params), 'text', 131072) }),
     'market.addMcp': mcpChoices,
-    'market.checkMcp': (params) => ({ serverId: marketServerId(fields(params)) }),
+    'market.checkMcp': (params) => ({ serverId: libraryServerId(fields(params)) }),
     'market.mcpChecks': none,
     'market.connect': (params) => {
       const o = fields(params)

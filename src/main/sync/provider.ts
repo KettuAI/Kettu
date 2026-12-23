@@ -636,6 +636,8 @@ export interface PortableProviderModel {
   reasoningLevels?: readonly NonNullable<ProviderModel['reasoningLevels']>[number][]
   protocols?: readonly ProviderProtocol[]
   price: ModelPrice | null
+  /** The user took the price out (see `ProviderModel.priceCleared`). */
+  priceCleared?: boolean
   enabled: boolean
   recommended?: boolean
   source: ProviderModel['source']
@@ -1909,6 +1911,7 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
     ...(model.reasoningLevels !== undefined ? { reasoningLevels: [...model.reasoningLevels] } : {}),
     ...(model.protocols !== undefined ? { protocols: [...model.protocols] } : {}),
     price: model.price ? cloneJson(model.price) : null,
+    ...(model.priceCleared && !model.price ? { priceCleared: true } : {}),
     enabled: Boolean(model.enabled),
     ...(model.recommended !== undefined ? { recommended: model.recommended } : {}),
     source: model.source,
