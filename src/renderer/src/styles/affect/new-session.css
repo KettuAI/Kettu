@@ -330,6 +330,8 @@
 .ui-as .ui-as-menu__item:disabled .ui-as-menu__label small {
   overflow: visible;
   white-space: normal;
+  /* The item is dimmed as a whole already, so faint text on top of that could not be read. */
+  color: inherit;
 }
 .ui-as.ui-as,
 .ui-as.ui-as .ui-as-side__item,

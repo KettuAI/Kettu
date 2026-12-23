@@ -13,8 +13,11 @@ import { isSheetName, parseRange, SHEET_LIMITS } from '../artifact-sheet'
 export const BOOK_TRACKED = 100
 /** The most characters of a cell's text a report carries. */
 export const BOOK_TEXT_CHARS = 120
-/** The most characters the formula bar hands or a selection reports of a cell's input. */
-export const BOOK_INPUT_CHARS = SHEET_LIMITS.formula
+/**
+ * The most characters the formula bar hands or a selection reports of a cell's input: all a cell
+ * holds, since a report left out would have the bar go on showing the cell before it.
+ */
+export const BOOK_INPUT_CHARS = SHEET_LIMITS.text
 /** The most characters of each side of a kept workbook diff span. */
 export const BOOK_KEPT_CHARS = 16_000
 
@@ -162,8 +165,11 @@ export interface BookState {
 export type BookDrive =
   | { v: typeof RUNTIME_VERSION; kind: 'select-book'; channel: string; state: BookState }
   | { v: typeof RUNTIME_VERSION; kind: 'select-book-do'; do: 'undo' | 'retry' | 'add-sheet' }
-  /** What the formula bar typed into the active cell, a formula when it starts with `=`. */
-  | { v: typeof RUNTIME_VERSION; kind: 'select-book-input'; text: string }
+  /**
+   * What the formula bar typed into `cell`, a formula when it starts with `=`. The bar hands it
+   * over as it loses the focus too, when a click has already made another cell the active one.
+   */
+  | { v: typeof RUNTIME_VERSION; kind: 'select-book-input'; text: string; cell: string }
   /** A format the tools apply to the selection; `color` for a fill. */
   | { v: typeof RUNTIME_VERSION; kind: 'select-book-format'; format: BookFormat; color?: string }
 

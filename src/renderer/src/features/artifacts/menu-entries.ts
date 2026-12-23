@@ -35,7 +35,7 @@ import { openSessionWithArtifact } from '@renderer/stores/view'
 import { useArtifactPublished } from './artifact-host'
 import { removeCard } from './card-dust'
 import type { ArtifactKind } from './model'
-import { saveBack, stopSaveBackSync } from './save-back'
+import { saveBack, saveBackBlocked, stopSaveBackSync } from './save-back'
 import { editInNewSession, referenceText } from './send-targets'
 
 /** Whether this browser can save a folder, which exporting a version of several files needs. */
@@ -268,12 +268,15 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
   }
   const office = target.officeFile ?? null
   if (office) {
+    const blocked = saveBackBlocked(office)
     exports.push(
       {
         key: 'save-back',
         label: t('saveBack.menu', { file: basename(office.path) }),
         icon: FolderExportIcon,
         divider: true,
+        disabled: blocked !== undefined,
+        note: blocked,
         run: () => saveBack(target.id, target.version, office, office.sync),
       },
       {
@@ -281,6 +284,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
         label: t('saveBack.sync'),
         icon: RefreshIcon,
         checked: office.sync,
+        disabled: blocked !== undefined,
         note:
           !office.sync && office.stopped === 'changed' ? t('saveBack.stoppedChanged') : undefined,
         run: () =>

@@ -165,6 +165,7 @@ describe('monotonic version notifications across concurrent writes', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
