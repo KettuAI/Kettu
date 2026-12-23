@@ -1,13 +1,15 @@
 // Pure parsers for the machine-readable output of git, gh, and glab.
 
-import type {
-  BranchGraphRef,
-  BranchGraphRefKind,
-  ChangedFile,
-  ChangeStatus,
-  GitLabRepository,
-  GitRemoteHost,
-  PushTarget,
+import {
+  sameGithubRepository,
+  sameGitlabProject,
+  type BranchGraphRef,
+  type BranchGraphRefKind,
+  type ChangedFile,
+  type ChangeStatus,
+  type GitLabRepository,
+  type GitRemoteHost,
+  type PushTarget,
 } from '@shared/git'
 import { LocalizedError } from '../localized-error'
 
@@ -186,9 +188,105 @@ function lastValue(entries: readonly [string, string][], key: string): string | 
   return value
 }
 
+/** The remotes by name, those with only a `pushurl` too, since git can push to them. */
+function remoteNames(entries: readonly [string, string][]): Set<string> {
+  const names = new Set<string>()
+  for (const [key] of entries) {
+    const remote = /^remote\.(.+)\.(?:url|pushurl)$/.exec(key)
+    if (remote) names.add(remote[1]!)
+  }
+  return names
+}
+
+/** `url` after git's `url.<base>.insteadof` or `.pushinsteadof`: the longest prefix wins. */
+function rewriteUrl(
+  entries: readonly [string, string][],
+  url: string,
+  setting: 'insteadof' | 'pushinsteadof',
+): string {
+  let base = ''
+  let prefix = ''
+  for (const [key, value] of entries) {
+    if (!key.startsWith('url.') || !key.endsWith(`.${setting}`)) continue
+    if (value.length <= prefix.length || !url.startsWith(value)) continue
+    prefix = value
+    base = key.slice('url.'.length, -setting.length - 1)
+  }
+  return prefix === '' ? url : base + url.slice(prefix.length)
+}
+
+type RemoteRepository = Pick<Extract<PushTarget, { kind: 'remote' }>, 'github' | 'gitlab'>
+
 /**
- * Where Push sends `branch`, from the entries of `remote.<name>.url`, `branch.<name>.remote`,
- * `.merge` and `.pushremote`, `remote.pushdefault` and `push.default`, as `git push` would.
+ * The repositories fetches from and pushes to `remote` reach. Git pushes to each `pushurl`, else
+ * to what `pushinsteadof` makes of the `url`s, else to the `url`s. Of several push addresses the
+ * fetched repository counts when it is one of them, else the first on a known host.
+ */
+function remoteRepositories(
+  entries: readonly [string, string][],
+  remote: string,
+  gitlabOptions?: ParseGitlabRemoteOptions,
+): { fetch: RemoteRepository; push: RemoteRepository } {
+  const parse = (url: string): RemoteRepository => ({
+    github: parseGithubRemote(url),
+    gitlab: parseGitlabRemote(url, gitlabOptions),
+  })
+  // An address may be rewritten to a proxy or an SSH alias, which names no known host: then the
+  // other spelling tells the repository.
+  const firstKnown = (...urls: string[]): RemoteRepository =>
+    urls.map(parse).find(isKnown) ?? { github: null, gitlab: null }
+  const values = (key: string): string[] => {
+    let list: string[] = []
+    // An empty value clears those before it.
+    for (const [k, v] of entries) if (k === key) list = v === '' ? [] : [...list, v]
+    return list
+  }
+
+  const urls = values(`remote.${remote}.url`)
+  const fetch = firstKnown(...urls.slice(0, 1))
+  const path = fetch.github
+    ? `${fetch.github.owner}/${fetch.github.repo}`
+    : fetch.gitlab?.projectPath
+  // `git@github-work:owner/repo` is how an SSH configuration picks a key for the same repository.
+  const isAlias = (url: string): boolean => {
+    const address = url.toLowerCase().replace(/(?:\.git)?\/?$/, '')
+    return (
+      path !== undefined && ['/', ':'].some((mark) => address.endsWith(mark + path.toLowerCase()))
+    )
+  }
+
+  let pushes = values(`remote.${remote}.pushurl`).map((url) => {
+    const known = firstKnown(rewriteUrl(entries, url, 'insteadof'), url)
+    return !isKnown(known) && isAlias(url) ? fetch : known
+  })
+  if (pushes.length === 0) {
+    pushes = urls.flatMap((url) => {
+      const rewritten = rewriteUrl(entries, url, 'pushinsteadof')
+      return rewritten === url ? [] : [firstKnown(rewritten, url)]
+    })
+  }
+  if (pushes.length === 0) {
+    // The same address as for a fetch, so it is read the same way first.
+    pushes = urls.map((url) => firstKnown(url, rewriteUrl(entries, url, 'insteadof')))
+  }
+  const push = pushes.find((repository) => isSameRepository(repository, fetch)) ??
+    pushes.find(isKnown) ?? { github: null, gitlab: null }
+  return { fetch, push }
+}
+
+function isKnown({ github, gitlab }: RemoteRepository): boolean {
+  return github !== null || !!gitlab
+}
+
+function isSameRepository(a: RemoteRepository, b: RemoteRepository): boolean {
+  if (a.github && b.github) return sameGithubRepository(a.github, b.github)
+  return !!a.gitlab && !!b.gitlab && sameGitlabProject(a.gitlab, b.gitlab)
+}
+
+/**
+ * Where Push sends `branch`, from the entries of `remote.<name>.url` and `.pushurl`,
+ * `url.<base>.insteadof` and `.pushinsteadof`, `branch.<name>.remote`, `.merge` and
+ * `.pushremote`, `remote.pushdefault` and `push.default`, as `git push` would.
  * The one difference: with no upstream and no `origin`, an only remote is used.
  */
 export function resolvePushTarget(
@@ -197,23 +295,22 @@ export function resolvePushTarget(
   gitlabOptions?: ParseGitlabRemoteOptions,
   remoteBranchExists = false,
 ): PushTarget {
-  const urls = remoteUrls(entries)
+  const names = remoteNames(entries)
   const upstreamRemote = lastValue(entries, `branch.${branch}.remote`)
   const merge = lastValue(entries, `branch.${branch}.merge`)
   const remote =
     lastValue(entries, `branch.${branch}.pushremote`) ??
     lastValue(entries, 'remote.pushdefault') ??
     upstreamRemote ??
-    (urls.has('origin') ? 'origin' : urls.size === 1 ? [...urls.keys()][0] : undefined)
+    (names.has('origin') ? 'origin' : names.size === 1 ? [...names][0] : undefined)
   if (remote === '.') return { kind: 'localUpstream' }
-  if (urls.size === 0) return { kind: 'noRemote' }
-  const url = remote === undefined ? undefined : urls.get(remote)
-  if (remote === undefined || url === undefined) return { kind: 'unknownRemote' }
+  if (names.size === 0) return { kind: 'noRemote' }
+  if (remote === undefined || !names.has(remote)) return { kind: 'unknownRemote' }
+  const { fetch, push } = remoteRepositories(entries, remote, gitlabOptions)
   const to = (name: string, setUpstream: boolean): PushTarget => ({
     kind: 'remote',
     remote,
-    github: parseGithubRemote(url),
-    gitlab: parseGitlabRemote(url, gitlabOptions),
+    ...push,
     branch: name,
     setUpstream,
   })
@@ -227,7 +324,12 @@ export function resolvePushTarget(
   const mode = lastValue(entries, 'push.default') ?? 'simple'
   if (mode === 'upstream' || mode === 'tracking') return to(upstreamBranch, false)
   if (upstreamBranch === branch || mode === 'current') return to(branch, false)
-  return { kind: 'otherName', upstream: `${remote}/${upstreamBranch}` }
+  const elsewhere = isKnown(push) && !isSameRepository(push, fetch)
+  return {
+    kind: 'otherName',
+    upstream: `${remote}/${upstreamBranch}`,
+    ...(elsewhere ? push : {}),
+  }
 }
 
 export interface GithubRepo {
