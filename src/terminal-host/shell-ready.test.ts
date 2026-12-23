@@ -56,8 +56,15 @@ describe('whether a shell waits for a command', () => {
 })
 
 const unix = process.platform !== 'win32'
+// CI installs without building node-pty for Linux; there the fake pty's cases stand in.
+const pty = unix
+  ? await loadNodePty(process.platform as 'darwin' | 'linux').then(
+      () => true,
+      () => false,
+    )
+  : false
 
-describe.runIf(unix && existsSync('/bin/bash'))('a real shell whose startup file asks', () => {
+describe.runIf(pty && existsSync('/bin/bash'))('a real shell whose startup file asks', () => {
   let home: string
   let manager: TerminalManager | null = null
   beforeEach(async () => {
