@@ -63,6 +63,7 @@ import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
+import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   openMarketplace,
@@ -1103,6 +1104,7 @@ function Problems({
 
 function Facts({ entry }: { entry: WireWorkflowEntry }) {
   const { t } = useTranslation('marketplace')
+  const pluginName = usePluginNames(useHostScope().hostId)
   const agents = useChoosableAgents()
   const workflow = entry.workflow
   const origin = entry.origin
@@ -1117,7 +1119,9 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
           : origin?.kind === 'file'
             ? origin.name
             : origin?.kind === 'agent'
-              ? t('workflow.from.agent', { agent: agentName(origin.agentId) })
+              ? t('workflow.from.agent', {
+                  agent: pluginName(origin.sessionId) ?? agentName(origin.agentId),
+                })
               : t('workflow.from.you')
   const backs = workflow ? workflow.steps.flatMap((step) => backArrowsOf(workflow, step)) : []
   const marks = agents.slice(0, 6).map((agent) => agent.id)
@@ -1733,6 +1737,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
   const session = useSessionsStore((s) =>
     origin?.kind === 'agent' ? (s.byId[origin.sessionId] ?? null) : null,
   )
+  const pluginName = usePluginNames(useHostScope().hostId)
   const none = t('workflow.side.none')
   return (
     <aside className="k-mkt-side">
@@ -1804,7 +1809,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
                   <span>{session.title || t('workflow.approval.untitled')}</span>
                 </button>
               ) : (
-                t('workflow.side.sessionGone')
+                (pluginName(origin.sessionId) ?? t('workflow.side.sessionGone'))
               )}
             </dd>
           </>

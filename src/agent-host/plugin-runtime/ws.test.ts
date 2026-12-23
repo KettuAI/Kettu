@@ -1,63 +1,112 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import type WebSocket from 'ws'
+import type { PluginActivityFact } from './activity'
 import { PluginWebSockets } from './ws'
 
-const CHANNEL = 'p111111111111'
-const OTHER = 'p222222222222'
-const PERMISSIONS = ['network:gateway.example.com']
+const PLUGIN = 'p111111111111'
+const NAMED = ['network:gateway.example.com']
+const ANY = ['network:*']
 
 class FakeSocket extends EventEmitter {
   readyState = 1
+  constructor(
+    readonly url: string,
+    readonly headers: Record<string, string>,
+  ) {
+    super()
+  }
+  send(): void {}
   terminate(): void {
     this.readyState = 3
   }
   close(): void {
     this.terminate()
   }
+  redirect(statusCode: number, location?: string): void {
+    this.emit('unexpected-response', {}, { statusCode, headers: { location } })
+  }
 }
 
-describe('how many sockets a plugin may hold', () => {
-  it('has one for each running channel connection and a few to reconnect with', () => {
-    const created: FakeSocket[] = []
-    let connections = 10
-    let changes = 0
-    const sockets = new PluginWebSockets({
-      deliver: () => {},
-      connections: (pluginId) => (pluginId === CHANNEL ? connections : 0),
-      refusalChanged: () => changes++,
-      createSocket: () => {
-        const ws = new FakeSocket()
-        created.push(ws)
-        return ws as unknown as WebSocket
-      },
+function setup(customOrigins: string[] = []) {
+  const created: FakeSocket[] = []
+  const told: { event: string; payload: Record<string, unknown> }[] = []
+  const facts: PluginActivityFact[] = []
+  const sockets = new PluginWebSockets({
+    deliver: (_, event, payload) =>
+      void told.push({ event, payload: payload as Record<string, unknown> }),
+    customOrigins: () => customOrigins,
+    createSocket: (url, _, options) => {
+      const ws = new FakeSocket(url, options.headers as Record<string, string>)
+      created.push(ws)
+      return ws as unknown as WebSocket
+    },
+  })
+  const open = (url: string, permissions = ANY, headers?: Record<string, string>) =>
+    sockets.open(PLUGIN, permissions, { url, headers }, (fact) => facts.push(fact)).id
+  return { created, facts, open, sockets, told }
+}
+
+describe("a plugin's WebSockets", () => {
+  it('may be as many as it opens, and all end with it', () => {
+    const { created, open, sockets } = setup()
+    for (let i = 0; i < 40; i++) open('wss://gateway.example.com/ws', NAMED)
+    expect(created).toHaveLength(40)
+    sockets.closeAll(PLUGIN)
+    expect(created.every((ws) => ws.readyState === 3)).toBe(true)
+  })
+
+  it('reach any public address with network:*, and none on this computer or a private network', () => {
+    const { created, open } = setup()
+    open('wss://anything.example.org:8443/ws')
+    open('ws://anything.example.org/ws')
+    expect(created).toHaveLength(2)
+    for (const url of [
+      'ws://127.0.0.1:9229/',
+      'ws://localhost:9229/',
+      'wss://192.168.1.1/',
+      'wss://169.254.169.254/',
+      'wss://[::1]/',
+      'wss://[::ffff:10.0.0.1]/',
+      'wss://2130706433/',
+    ]) {
+      expect(() => open(url), url).toThrow('private network')
+    }
+    expect(() => open('https://example.org/')).toThrow('Only wss and ws')
+    expect(created).toHaveLength(2)
+  })
+
+  it('follow a redirect only to an address that passes the same check', () => {
+    const { created, facts, open, sockets, told } = setup()
+    const id = open('wss://one.example.org/ws', ANY, { Authorization: 'Bearer x', 'X-App': '1' })
+    created[0]!.redirect(307, 'https://two.example.org/other')
+    expect(created[1]).toMatchObject({
+      url: 'wss://two.example.org/other',
+      headers: { 'X-App': '1' },
     })
-    const open = (pluginId: string) =>
-      sockets.open(pluginId, PERMISSIONS, { url: 'wss://gateway.example.com/ws' }).id
+    expect(created[1]!.headers).not.toHaveProperty('Authorization')
+    created[1]!.emit('open')
+    created[1]!.emit('message', Buffer.from('hello'), false)
+    expect(told.map(({ event }) => event)).toEqual(['network.ws.open', 'network.ws.message'])
+    sockets.send(PLUGIN, { id, data: 'abc' })
+    expect(facts).toEqual([
+      { kind: 'network', target: 'one.example.org', sent: expect.any(Number) },
+      { kind: 'network', target: 'two.example.org', sent: expect.any(Number) },
+      { kind: 'network', target: 'two.example.org', count: 0, received: 5 },
+      { kind: 'network', target: 'two.example.org', count: 0, sent: 3 },
+    ])
 
-    const ids = Array.from({ length: 10 }, () => open(CHANNEL))
-    // Dropped ones reconnect while the others stay, even before the old sockets are gone.
-    const again = Array.from({ length: 4 }, () => open(CHANNEL))
-    expect(() => open(CHANNEL)).toThrow('14')
-    expect(() => open(CHANNEL)).toThrow('14')
-    // Its page says so until it gets a socket again.
-    expect(sockets.refusal(CHANNEL)).toContain('14')
-    expect(changes).toBe(1)
-    for (const id of ids.slice(0, 4)) sockets.close(CHANNEL, { id })
-    expect(open(CHANNEL)).toBeTruthy()
-    expect(sockets.refusal(CHANNEL)).toBeNull()
-    expect(changes).toBe(2)
-    expect(created.filter((ws) => ws.readyState === 1)).toHaveLength(11)
-    expect(again).toHaveLength(4)
+    told.length = 0
+    open('wss://one.example.org/ws')
+    created[2]!.redirect(302, 'http://127.0.0.1:9229/')
+    expect(created).toHaveLength(3)
+    expect(told.map(({ event }) => event)).toEqual(['network.ws.error', 'network.ws.close'])
+    expect(told[0]!.payload.message).toContain('private network')
+  })
 
-    // A plugin without connections keeps the fixed guard.
-    for (let i = 0; i < 4; i++) open(OTHER)
-    expect(() => open(OTHER)).toThrow('4')
-    expect(sockets.refusal(OTHER)).toContain('4')
-    sockets.closeAll(OTHER)
-    expect(sockets.refusal(OTHER)).toBeNull()
-
-    connections = 0
-    expect(() => open(CHANNEL)).toThrow('4')
+  it('follow no redirect with a permission for one domain', () => {
+    const { created, open } = setup()
+    open('wss://gateway.example.com/ws', NAMED)
+    expect(created[0]!.listenerCount('unexpected-response')).toBe(0)
   })
 })

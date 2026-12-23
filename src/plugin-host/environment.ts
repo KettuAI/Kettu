@@ -17,6 +17,8 @@ import {
   PLUGIN_PENDING_LIMIT,
   PLUGIN_STACK_LIMIT_BYTES,
   PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
+  PLUGIN_TOOL_ANSWER_MAX_MS,
+  PLUGIN_TOOL_CALL,
   PluginRequestError,
   type PluginCrashReason,
   type PluginDeadline,
@@ -256,6 +258,9 @@ export class PluginEnvironment {
   private readonly timers = new Map<number, NodeJS.Timeout>()
   private nextCall = 1
   private hostCalls = 0
+  /** The calls of Kettu's own tools the script waits for, and when the last one ended. */
+  private toolCalls = 0
+  private toolsEndedAt = -Infinity
   private deadline = Infinity
   private interrupted = false
   private outOfMemory = false
@@ -362,12 +367,24 @@ export class PluginEnvironment {
         : this.limits.answerMs
     return new Promise((resolve, reject) => {
       const id = this.nextCall++
-      const timer = setTimeout(() => {
+      const startedAt = performance.now()
+      const expire = (): void => {
+        const left = quick ? 0 : this.answerLeft(startedAt, answerMs)
+        if (left > 0) {
+          pending.timer = setTimeout(expire, left)
+          return
+        }
         this.calls.delete(id)
         this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`, 'host')
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
-      }, answerMs)
-      this.calls.set(id, { resolve, reject, timer, maxChars })
+      }
+      const pending: PendingCall = {
+        resolve,
+        reject,
+        timer: setTimeout(expire, answerMs),
+        maxChars,
+      }
+      this.calls.set(id, pending)
       const failed = this.dispatch(quick ? this.limits.beforeSendMs : this.limits.callMs, [
         kind,
         id,
@@ -376,6 +393,16 @@ export class PluginEnvironment {
       ])
       if (failed !== null) this.finish(id)?.reject(failure('failed', failed))
     })
+  }
+
+  /**
+   * How much longer the script's answer is waited for once its time is up: while it waits for one
+   * of Kettu's own tools, which may take minutes, its time does not run, and starts over after.
+   */
+  private answerLeft(startedAt: number, answerMs: number): number {
+    const now = performance.now()
+    const due = this.toolCalls > 0 ? answerMs : this.toolsEndedAt + answerMs - now
+    return Math.min(due, startedAt + PLUGIN_TOOL_ANSWER_MAX_MS - now)
   }
 
   /** Delivers an event to the listeners the script registered for it. */
@@ -520,9 +547,15 @@ export class PluginEnvironment {
     if (json.length > maxChars) throw new Error('The arguments are too large')
     const args: unknown = JSON.parse(json)
     if (!Array.isArray(args)) throw new Error('The arguments must be a list')
+    const tool = name === PLUGIN_TOOL_CALL
     this.hostCalls++
+    if (tool) this.toolCalls++
     const answer = (ok: boolean, text: string): void => {
       this.hostCalls--
+      if (tool) {
+        this.toolCalls--
+        this.toolsEndedAt = performance.now()
+      }
       if (this.disposed) return
       const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text])
       if (failed !== null) this.options.log('error', failed, 'host')

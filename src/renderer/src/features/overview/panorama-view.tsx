@@ -39,6 +39,7 @@ import type { PartButton } from '@renderer/features/theme-components/data'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { CardSlot } from '@renderer/features/slots/card-slot'
 import { opensOnPress } from '@renderer/features/theme-components/opens-on-press'
 import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { basename, clockTime, limitShort, longAgo, shortDuration } from '@renderer/lib/format'
@@ -1486,6 +1487,8 @@ export function PanoramaView({
             )}
           </div>
         )}
+
+        <CardSlot slot="overview.card" card="k-ov-surface-card" />
       </div>
       {cancelTargetTask && (
         <CancelTaskDialog

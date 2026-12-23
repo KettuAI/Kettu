@@ -4,6 +4,7 @@ import type { LimitView } from '@shared/plan-limits'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { UpdateStatus } from '@shared/updates'
 import { LimitNotices, limitNoticeText } from '../agent-host/limit-notices'
+import type { PlacedEntry } from '@shared/plugin-placed'
 import { setLocale } from './i18n'
 import { COALESCE_MS, IslandBridge, type HelperProcess } from './island/bridge'
 import { buildNotices } from './island/notices'
@@ -837,6 +838,35 @@ describe('Dynamic Island offline remote host notice exclusion (#8413)', () => {
     const built = buildNotices(appUpdateStatus, [makeHost([]), offlineHost], NOW, 'used')
     expect(built.notices.map((n) => n.key)).toEqual(['app-update'])
     expect(built.actions.get('app-update')).toBe('updates')
+  })
+
+  it('names the plugin beside its line, and leaves out one that says nothing', () => {
+    const line = (id: string, shows: PlacedEntry['shows']): PlacedEntry => ({
+      key: `p0123456789ab/${id}`,
+      pluginId: 'p0123456789ab',
+      entryId: id,
+      plugin: 'Release Watch',
+      title: 'Release',
+      shows,
+    })
+    const built = buildNotices(null, [], NOW, 'used', [
+      line('build', {
+        ok: true,
+        items: [{ id: 'b1', text: 'Kettu 9.9 is ready', progress: 41.6 }],
+      }),
+      line('failed', { ok: false, error: { code: 'timeout' } }),
+      line('quiet', { ok: true, items: [] }),
+      line('asked', null),
+    ])
+    expect(built.notices.map(({ title, detail }) => [title, detail])).toEqual([
+      ['Kettu 9.9 is ready', '42% · Release Watch'],
+      ['Release', "Didn't answer · Release Watch"],
+    ])
+    expect(built.actions.get('p0123456789ab/build')).toEqual({
+      kind: 'plugin',
+      entry: 'p0123456789ab/build',
+      item: 'b1',
+    })
   })
 
   it('prevents an offline host stale reached limit from shadowing an online or local warning limit', () => {

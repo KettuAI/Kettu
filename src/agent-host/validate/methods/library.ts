@@ -66,6 +66,7 @@ export function libraryValidators(
       const o = fields(params)
       return { scope: memoryScope(o.scope, platform), id: memoryId(o) }
     },
+    'memory.undo': (params) => ({ undo: string(fields(params), 'undo', ID_CHARS) }),
     'memory.moveToGlobal': (params) => {
       const o = fields(params)
       return { project: absolutePath(o, 'project', platform), id: memoryId(o) }

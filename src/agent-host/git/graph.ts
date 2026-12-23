@@ -17,6 +17,8 @@ const NO_COMMITS_RE = /does not have any commits yet|bad default revision 'HEAD'
 export interface BranchGraphOptions {
   limit?: number
   skip?: number
+  /** Only the commits HEAD reaches, instead of those of every branch and tag. */
+  head?: boolean
 }
 
 /** Snapshot of HEAD and refs reused across paginated branch graph reads in the same refs epoch. */
@@ -40,10 +42,12 @@ function clampInt(value: number, min: number, max: number): number {
 export function normalizeBranchGraphOptions(options: BranchGraphOptions = {}): {
   limit: number
   skip: number
+  head: boolean
 } {
   return {
     limit: clampInt(options.limit ?? GIT_GRAPH_DEFAULT_LIMIT, 1, GIT_GRAPH_MAX_LIMIT),
     skip: clampInt(options.skip ?? 0, 0, GIT_GRAPH_MAX_SKIP),
+    head: options.head === true,
   }
 }
 
@@ -99,12 +103,12 @@ export async function readBranchGraph(
   options: BranchGraphOptions = {},
   refsSnapshot?: BranchGraphRefsSnapshot,
 ): Promise<BranchGraphPage> {
-  const { limit, skip } = normalizeBranchGraphOptions(options)
+  const { limit, skip, head } = normalizeBranchGraphOptions(options)
   const { headOid, currentBranch, detached, refsByOid } =
     refsSnapshot ?? (await readBranchGraphRefs(exec, root))
 
   // Empty repository with no commits on any branch/tag/remote.
-  if (headOid === null && refsByOid.size === 0) {
+  if (headOid === null && (head || refsByOid.size === 0)) {
     return {
       commits: [],
       headOid: null,
@@ -115,10 +119,8 @@ export async function readBranchGraph(
     }
   }
 
-  const revArgs =
-    headOid !== null
-      ? ['--branches', '--remotes', '--tags', 'HEAD']
-      : ['--branches', '--remotes', '--tags']
+  const everything = ['--branches', '--remotes', '--tags']
+  const revArgs = head ? ['HEAD'] : headOid !== null ? [...everything, 'HEAD'] : everything
   const log = await git(exec, root, [
     'log',
     ...revArgs,

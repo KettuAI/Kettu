@@ -1,5 +1,5 @@
-// Isolated per-frame protocol and guards for Tier-2 GenUI HTML micro-apps.
-// Each rendered HTML card gets a one-off `kettu-genui://<random-host>/` URL bound strictly to the
+// Isolated per-frame protocol and guards for Tier-2 GenUI HTML micro-apps and the own pages of
+// plugins, which differ only in their policy and size. Each rendered HTML document gets a one-off `kettu-genui://<random-host>/` URL bound strictly to the
 // requesting `webContents`, served with an offline CSP + `sandbox allow-scripts` response header so
 // it neither triggers the subframe guard's `about:srcdoc` revocation nor inherits the packaged
 // window's `script-src 'self'` CSP.
@@ -14,6 +14,11 @@ import type {
 } from 'electron'
 import { ARTIFACT_PERMISSIONS_POLICY } from '@shared/artifact-policy'
 import { GENUI_FRAME_MAX_HTML_BYTES, GENUI_SANDBOX_CSP } from '@shared/genui'
+import {
+  NO_CONNECTIONS,
+  PLUGIN_FRAME_DOCUMENT_BYTES,
+  PLUGIN_FRAME_HEADER_CSP,
+} from '@shared/plugin-frame/policy'
 import { refuseRequests } from '../request-filter'
 
 export const GENUI_SCHEME = 'kettu-genui'
@@ -39,11 +44,23 @@ export const genUiScheme: CustomScheme = {
  */
 export const GENUI_FRAME_CSP = `sandbox allow-scripts; ${GENUI_SANDBOX_CSP}`
 
+/** What a frame shows: a card of an agent's reply, or a plugin's own page. */
+export type GenUiFrameKind = 'card' | 'plugin'
+
+const MAX_BYTES: Readonly<Record<GenUiFrameKind, number>> = {
+  card: GENUI_FRAME_MAX_HTML_BYTES,
+  plugin: PLUGIN_FRAME_DOCUMENT_BYTES,
+}
+
 /** Security headers returned on every `kettu-genui://` response. */
-export function genUiHeaders(contentType = 'text/html; charset=utf-8'): Record<string, string> {
+export function genUiHeaders(
+  contentType = 'text/html; charset=utf-8',
+  kind: GenUiFrameKind = 'card',
+): Record<string, string> {
   return {
     'Content-Type': contentType,
-    'Content-Security-Policy': GENUI_FRAME_CSP,
+    'Content-Security-Policy': kind === 'plugin' ? PLUGIN_FRAME_HEADER_CSP : GENUI_FRAME_CSP,
+    ...(kind === 'plugin' ? NO_CONNECTIONS : {}),
     'Permissions-Policy': ARTIFACT_PERMISSIONS_POLICY,
     'Cross-Origin-Resource-Policy': 'same-origin',
     'X-Content-Type-Options': 'nosniff',
@@ -74,6 +91,7 @@ export function genUiExactUrlHost(url: string | undefined | null): string | null
 interface GenUiFrameEntry {
   owner: WebContents
   html: string
+  kind: GenUiFrameKind
 }
 
 /**
@@ -92,13 +110,13 @@ export class GenUiFrames {
   }
 
   /** Registers an HTML document for `contents` and returns its unique `kettu-genui://<host>/` URL. */
-  open(contents: WebContents, html: unknown): string {
+  open(contents: WebContents, html: unknown, kind: GenUiFrameKind = 'card'): string {
     if (contents.isDestroyed()) throw new Error('Window is no longer available')
     if (typeof html !== 'string' || html.length === 0) {
       throw new Error('GenUI frame HTML must be a non-empty string')
     }
-    if (Buffer.byteLength(html, 'utf8') > GENUI_FRAME_MAX_HTML_BYTES) {
-      throw new Error(`GenUI frame HTML exceeds ${GENUI_FRAME_MAX_HTML_BYTES} bytes`)
+    if (Buffer.byteLength(html, 'utf8') > MAX_BYTES[kind]) {
+      throw new Error(`GenUI frame HTML exceeds ${MAX_BYTES[kind]} bytes`)
     }
     this.watch(contents)
 
@@ -117,7 +135,7 @@ export class GenUiFrames {
       this.entries.delete(oldest)
     }
 
-    this.entries.set(host, { owner: contents, html })
+    this.entries.set(host, { owner: contents, html, kind })
     owned.add(host)
     return `${GENUI_SCHEME}://${host}/`
   }
@@ -165,6 +183,16 @@ export class GenUiFrames {
     if (!entry || entry.owner.isDestroyed()) return undefined
     return entry.html
   }
+
+  kindOf(host: string): GenUiFrameKind | undefined {
+    return this.entries.get(host)?.kind
+  }
+
+  /** Whether `frame` is a plugin's own page, or a frame inside one. */
+  isPluginFrame(frame: WebFrameMain | null | undefined): boolean {
+    const host = frameGenUi(frame)
+    return host !== null && this.kindOf(host) === 'plugin'
+  }
 }
 
 function answerStatus(status: number): Response {
@@ -175,13 +203,19 @@ function answerStatus(status: number): Response {
 }
 
 /** Answers one request on the `kettu-genui` protocol with strict method, path, and CSP checks. */
-export function respondGenUi(request: Request, frames: Pick<GenUiFrames, 'htmlOf'>): Response {
+export function respondGenUi(
+  request: Request,
+  frames: Pick<GenUiFrames, 'htmlOf' | 'kindOf'>,
+): Response {
   if (request.method !== 'GET') return answerStatus(405)
   const host = genUiExactUrlHost(request.url)
   if (!host) return answerStatus(404)
   const html = frames.htmlOf(host)
   if (html === undefined) return answerStatus(404)
-  return new Response(html, { status: 200, headers: genUiHeaders() })
+  return new Response(html, {
+    status: 200,
+    headers: genUiHeaders(undefined, frames.kindOf(host)),
+  })
 }
 
 /** The GenUI frame host a frame belongs to, walking ancestors by URL and origin. */

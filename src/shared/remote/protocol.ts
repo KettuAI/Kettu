@@ -83,6 +83,18 @@ export const STRUCTURED_DIFF_FEATURE = 'structured-diff'
 export const PLUGIN_PAGES_FEATURE = 'plugin-pages'
 
 /**
+ * The hello's feature of a client that draws a plugin's own page in a closed frame (the view kind
+ * `custom`). One without it gets the view the plugin names for it instead.
+ */
+export const PLUGIN_FRAMES_FEATURE = 'plugin-frames'
+
+/**
+ * The hello's feature of a client that takes agents plugins added, whose ids start with `plugin~`.
+ * One without it is told of none, and takes their sessions for those of an agent that was removed.
+ */
+export const PLUGIN_AGENTS_FEATURE = 'plugin-agents'
+
+/**
  * The welcome's feature of a host that reads its load: `host.load.watch` and `host.load.unwatch`.
  * An older host has neither.
  */

@@ -653,6 +653,7 @@ export function configLocations(
         'AGENTS.md',
       )
     }
+    case 'plugin':
     case 'fake-agent':
       return []
   }

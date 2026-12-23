@@ -22,7 +22,7 @@ export interface PluginDataSources {
 export interface PluginData {
   refs: PluginProjectRefs
   infos: PluginSessionInfos
-  sessions: Pick<PluginSessionsDeps, 'list' | 'get' | 'turns' | 'infos' | 'projectFolders'>
+  sessions: Pick<PluginSessionsDeps, 'list' | 'get' | 'turns' | 'infos' | 'refs' | 'projectFolders'>
   buckets: PluginUsageBuckets
   /** What a task's plugins are told of it: its project by key and name, its path only by permission. */
   taskEvent<T extends object>(
@@ -47,6 +47,7 @@ export function createPluginData(from: () => PluginDataSources): PluginData {
     infos,
     sessions: {
       infos,
+      refs,
       list: (filter) => from().sessions.pluginSessions.list(filter),
       get: (sessionId) => from().sessions.pluginSessions.get(sessionId),
       turns: (sessionId, before, limit, tools) =>

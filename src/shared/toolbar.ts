@@ -1,5 +1,8 @@
 // Title bar toolbar layout: movable button ids, defaults, validation and lenient normalization
-// shared across main, preload and renderer.
+// shared across main, preload and renderer. A button of a plugin is only in a list once the user put
+// it there, and keeps its place while the plugin is off or gone.
+
+import { isPluginSlotKey, type PluginSlotKey } from './plugin-slot-key'
 
 /** Movable buttons that can sit in the toolbar's left or right group, in catalog order. */
 export const TOOLBAR_ITEMS = [
@@ -13,11 +16,12 @@ export const TOOLBAR_ITEMS = [
   'settings',
 ] as const
 
-export type ToolbarItem = (typeof TOOLBAR_ITEMS)[number]
+export type KettuToolbarItem = (typeof TOOLBAR_ITEMS)[number]
+export type ToolbarItem = KettuToolbarItem | PluginSlotKey
 
 /** Toolbar entries that can be hidden: Back and Forward (`history`) plus every movable button. */
 export const TOOLBAR_HIDEABLE_ITEMS = ['history', ...TOOLBAR_ITEMS] as const
-export type ToolbarHideableItem = (typeof TOOLBAR_HIDEABLE_ITEMS)[number]
+export type ToolbarHideableItem = (typeof TOOLBAR_HIDEABLE_ITEMS)[number] | PluginSlotKey
 
 export type ToolbarSide = 'left' | 'right'
 
@@ -50,17 +54,21 @@ export const DEFAULT_TOOLBAR_HIDDEN: readonly ToolbarHideableItem[] = [
 const TOOLBAR_ITEM_SET = new Set<string>(TOOLBAR_ITEMS)
 const TOOLBAR_HIDEABLE_SET = new Set<string>(TOOLBAR_HIDEABLE_ITEMS)
 
-export function isToolbarItem(value: unknown): value is ToolbarItem {
+export function isKettuToolbarItem(value: unknown): value is KettuToolbarItem {
   return typeof value === 'string' && TOOLBAR_ITEM_SET.has(value)
 }
 
+export function isToolbarItem(value: unknown): value is ToolbarItem {
+  return isKettuToolbarItem(value) || isPluginSlotKey(value)
+}
+
 export function isToolbarHideableItem(value: unknown): value is ToolbarHideableItem {
-  return typeof value === 'string' && TOOLBAR_HIDEABLE_SET.has(value)
+  return (typeof value === 'string' && TOOLBAR_HIDEABLE_SET.has(value)) || isPluginSlotKey(value)
 }
 
 /** Strict check for a list of distinct movable toolbar item ids. */
 export function isToolbarItemList(value: unknown): value is ToolbarItem[] {
-  if (!Array.isArray(value) || value.length > TOOLBAR_ITEMS.length) return false
+  if (!Array.isArray(value)) return false
   const seen = new Set<ToolbarItem>()
   for (const entry of value) {
     if (!isToolbarItem(entry) || seen.has(entry)) return false
@@ -71,7 +79,7 @@ export function isToolbarItemList(value: unknown): value is ToolbarItem[] {
 
 /** Strict check for a list of distinct hideable toolbar ids (including `history`). */
 export function isToolbarHiddenList(value: unknown): value is ToolbarHideableItem[] {
-  if (!Array.isArray(value) || value.length > TOOLBAR_HIDEABLE_ITEMS.length) return false
+  if (!Array.isArray(value)) return false
   const seen = new Set<ToolbarHideableItem>()
   for (const entry of value) {
     if (!isToolbarHideableItem(entry) || seen.has(entry)) return false
@@ -80,22 +88,13 @@ export function isToolbarHiddenList(value: unknown): value is ToolbarHideableIte
   return true
 }
 
-/** Whether `left` and `right` partition `TOOLBAR_ITEMS` with every item appearing once. */
+/** Whether `left` and `right` hold every one of Kettu's buttons, and no button twice. */
 export function isToolbarPartition(
   left: readonly ToolbarItem[],
   right: readonly ToolbarItem[],
 ): boolean {
-  if (left.length + right.length !== TOOLBAR_ITEMS.length) return false
-  const seen = new Set<ToolbarItem>()
-  for (const item of left) {
-    if (seen.has(item)) return false
-    seen.add(item)
-  }
-  for (const item of right) {
-    if (seen.has(item)) return false
-    seen.add(item)
-  }
-  return seen.size === TOOLBAR_ITEMS.length
+  const seen = new Set<ToolbarItem>([...left, ...right])
+  return seen.size === left.length + right.length && TOOLBAR_ITEMS.every((item) => seen.has(item))
 }
 
 function readUniqueItems(value: readonly unknown[]): ToolbarItem[] {

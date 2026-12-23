@@ -58,6 +58,7 @@ const ACTIVITY_ICON = {
   model: AiBrain01Icon,
   setting: Settings01Icon,
   plugin: PuzzleIcon,
+  called: PuzzleIcon,
   system: ComputerIcon,
 } as const satisfies Record<PluginActivityKind, IconSvgElement>
 

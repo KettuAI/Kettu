@@ -27,6 +27,7 @@ import {
   type InstalledKettuPlugin,
   type PluginSource,
 } from '@shared/plugins'
+import { pluginOfCaller } from '@shared/plugin-caller'
 import type { ThemeMarketplaceInstallResult } from '@shared/themes'
 import type {
   ExtensionChangeEntry,
@@ -1377,6 +1378,17 @@ export class ExtensionTools {
       )
     }
 
+    const needed = plan.requires?.filter((item) => item.state === 'missing') ?? []
+    if (needed.length > 0) {
+      this.deps.discardPlugin(plan.token)
+      throw new Refusal(
+        `Nothing was done: plugin "${plan.contents.title}" needs ` +
+          `${needed.map((item) => item.plugin).join(', ')}, which would be installed with it, each ` +
+          'with permissions of its own. Install those first, or ask the user to install it from the ' +
+          'Marketplace, which shows them together.',
+      )
+    }
+
     const { contents } = plan
     const isNative = contents.native === true
     const hasMcp = contents.servers.length > 0
@@ -1722,6 +1734,13 @@ export class ExtensionTools {
       }
     }
 
+    if (alwaysAsk && pluginOfCaller(sessionId) !== null) {
+      discard?.()
+      throw new Refusal(
+        'Nothing was done: Kettu asks the user before it adds this skill, and a plugin has no ' +
+          'session to ask them in. Only they add it, in the Marketplace.',
+      )
+    }
     const canDirect = this.passes(sessionId) || (!alwaysAsk && this.deps.directAccess(sessionId))
     return {
       ask: { action: 'install', install: preview, items: [] },

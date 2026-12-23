@@ -278,7 +278,8 @@ export function ProviderConnectionSection({
   actions: ProvidersScopeActions
   onError: (message: string | null) => void
   onChangeKey: () => void
-  onEdit: () => void
+  /** Null for a provider whose addresses are not the user's to change. */
+  onEdit: (() => void) | null
   onSelectRoute: (route: ProviderPresetRoute) => void
 }) {
   const { t } = useTranslation('settings')
@@ -293,23 +294,25 @@ export function ProviderConnectionSection({
         <InterfacesRow provider={provider} testing={testing} />
         <BalanceRow provider={provider} preset={preset} actions={actions} onError={onError} />
         <QuotaRow provider={provider} />
-        <div className="kmp-row">
-          <span className="kmp-row__l">
-            {t('providers.connection.advanced')}
-            <small>
-              {t(
-                provider.isLocal
-                  ? 'providers.connection.advancedHintLocal'
-                  : 'providers.connection.advancedHint',
-              )}
-            </small>
-          </span>
-          <span className="kmp-row__r">
-            <SetButton size="sm" onClick={onEdit}>
-              {t('providers.detail.connection.editEndpoints')}
-            </SetButton>
-          </span>
-        </div>
+        {onEdit && (
+          <div className="kmp-row">
+            <span className="kmp-row__l">
+              {t('providers.connection.advanced')}
+              <small>
+                {t(
+                  provider.isLocal
+                    ? 'providers.connection.advancedHintLocal'
+                    : 'providers.connection.advancedHint',
+                )}
+              </small>
+            </span>
+            <span className="kmp-row__r">
+              <SetButton size="sm" onClick={onEdit}>
+                {t('providers.detail.connection.editEndpoints')}
+              </SetButton>
+            </span>
+          </div>
+        )}
       </div>
     </section>
   )
