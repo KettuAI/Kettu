@@ -39,6 +39,7 @@ import {
   type StashedPrompt,
   type StashedPromptInput,
 } from '@shared/prompt-stash'
+import { randomId } from '@shared/random-id'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 
 export {
@@ -79,10 +80,7 @@ interface PromptStashStore {
 
 function nextStashId(used: ReadonlySet<string>): string {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const random =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
-        : Math.random().toString(36).slice(2, 14)
+    const random = randomId().replace(/-/g, '').slice(0, 12)
     const id = `stash_${random}`
     if (!used.has(id)) return id
   }
