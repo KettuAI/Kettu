@@ -172,6 +172,7 @@ import type { LogFn } from '../agent-host/storage'
 import { compareVersions } from '../agent-host/versions'
 import { updaterUserAgent } from '../main/update-sources'
 import { ClientForwards } from './client-forwards'
+import { MainPort } from './client-main-port'
 import {
   ClientDataLanePool,
   resolveDataLaneRelayPolicy,
@@ -286,9 +287,6 @@ const CLEANUP_REMOVE_TIMEOUT_MS = 5_000
 
 /** 存量未登录 daemon 后台静默补登失败后的指数退避间隔（毫秒）。 */
 const DAEMON_BACKFILL_RETRY_MS: readonly number[] = [30_000, 120_000, 600_000, 3_600_000]
-
-/** Host protocol messages kept for main's port while it is on its way; more are dropped. */
-const MAX_QUEUED = 1000
 
 /** How long a try through SSH has, which may log in through jump hosts first. */
 const SSH_TIMEOUT_MS = 45_000
@@ -438,7 +436,7 @@ export interface HostClientOptions {
    * none. Hosts of another account are folded away and not connected.
    */
   account?(): string | null
-  /** A port to main for a welcomed host's session, or null when there is none. */
+  /** A port to main for a welcomed host's session; null when there is none yet, and asked again. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
   /** 可选直连事件路由钩子：高频事件直发渲染窗口，主进程仅保留控制面和轻量元数据。 */
   dispatchToMain?(hostId: string, message: unknown, toMain: (msg: unknown) => void): void
@@ -836,17 +834,13 @@ class HostLink {
   private failures = 0
   private closed = false
   /** Main's port for the host's session, kept while the host keeps the session. */
-  private port: PortChannel | null = null
-  /** What came for main before its port did. */
-  private readonly queued: unknown[] = []
+  private readonly mainPort: MainPort
   /** Main's requests not answered yet, sent again when the host did not read them. */
   private readonly requests: LinkRequests
   /** The token of the last welcome, while the host keeps the session for this link to resume. */
   private resumeToken: string | null = null
   private keptTimer: ReturnType<typeof setTimeout> | null = null
   private keptUntil = 0
-  /** Counts the host's sessions, so a port for one that went is closed when it comes. */
-  private sessions = 0
   /** A host reached over SSH was asked for its port since it was last online. */
   private askedPort = false
   private readonly acks = new Acknowledger((ack) => this.session?.send(ack))
@@ -920,6 +914,13 @@ class HostLink {
       ...(client.options.isForwardPortReserved
         ? { isPortReserved: client.options.isForwardPortReserved }
         : {}),
+      log: client.options.log,
+    })
+    this.mainPort = new MainPort({
+      hostId: id,
+      open: client.options.openMainPort,
+      retryDelay: (failures) => client.retryDelay(failures),
+      received: (data) => this.fromMain(data),
       log: client.options.log,
     })
     this.requests = new LinkRequests({
@@ -1307,7 +1308,7 @@ class HostLink {
     forward: BrowserForward,
     reservedPorts?: readonly number[],
   ): Promise<number | null> {
-    if (!this.port) return Promise.resolve(null)
+    if (!this.mainPort.opened) return Promise.resolve(null)
     return this.forwards.listen(sessionId, forward, reservedPorts)
   }
 
@@ -2211,7 +2212,7 @@ class HostLink {
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
-    if (!resumed) void this.openPort(session, ++this.sessions)
+    if (!resumed) this.mainPort.open()
     this.sendPreference()
     this.resumable = welcome.protocol >= RESUME_VERSION
     this.standbys = welcome.features.includes(STANDBY_FEATURE)
@@ -2403,15 +2404,6 @@ class HostLink {
     if (prefer) session.send(prefer)
   }
 
-  private async openPort(session: HostSession, sessions: number): Promise<void> {
-    const port = (await this.client.options.openMainPort?.(this.id).catch(() => null)) ?? null
-    if (!port) return
-    if (this.sessions !== sessions || this.port || !session.welcome) return port.close()
-    this.port = port
-    port.onMessage((data) => this.fromMain(data))
-    for (const value of this.queued.splice(0)) port.send(value)
-  }
-
   /** A request from main goes now, or once the host is back; it is kept until answered. */
   private fromMain(data: unknown): void {
     const { type, id } = (data ?? {}) as { type?: unknown; id?: unknown }
@@ -2519,10 +2511,7 @@ class HostLink {
   }
 
   private toMain(message: unknown): void {
-    const sendMain = (payload: unknown): void => {
-      if (this.port) this.port.send(payload)
-      else if (this.queued.length < MAX_QUEUED) this.queued.push(payload)
-    }
+    const sendMain = (payload: unknown): void => this.mainPort.send(payload)
     const dispatch = this.client.options.dispatchToMain
     if (dispatch) dispatch(this.id, message, sendMain)
     else sendMain(message)
@@ -2754,17 +2743,13 @@ class HostLink {
     this.clearFailbackTimer()
     this.closeAsides()
     this.closeP2pOffers()
-    this.sessions++
     if (this.keptTimer) clearTimeout(this.keptTimer)
     this.keptTimer = null
     this.resumeToken = null
     this.acks.reset()
     this.requests.lose()
-    this.queued.length = 0
     this.forwards.closeAll()
-    const port = this.port
-    this.port = null
-    port?.close()
+    this.mainPort.close()
     this.client.options.hostPortClosed?.(this.id)
   }
 
