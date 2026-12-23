@@ -1,4 +1,5 @@
 import path from 'node:path'
+import type { SessionSummary } from '@shared/agent-host'
 import type { HarnessId } from '@shared/agents'
 import type { AnsweredServer } from '../project-mcp'
 import { JsonFile, type LogFn, type SessionRecord } from '../storage'
@@ -144,12 +145,13 @@ export class FolderQuestions {
     return true
   }
 
-  /** Whether the session, or one started from it at any depth, holds a card that waits. */
-  asks(sessionId: string): boolean {
+  /** Where a card waits: in the session itself, or only below, in one started from it. */
+  asks(sessionId: string): SessionSummary['folderAsk'] {
+    if (this.open.has(sessionId) && this.shown(sessionId)) return 'here'
     for (const id of this.open.keys()) {
-      if (this.shown(id) && (id === sessionId || this.starters(id).includes(sessionId))) return true
+      if (this.shown(id) && this.starters(id).includes(sessionId)) return 'below'
     }
-    return false
+    return undefined
   }
 
   /**

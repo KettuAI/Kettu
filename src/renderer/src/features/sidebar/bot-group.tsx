@@ -1209,7 +1209,7 @@ function BotSubChats({
           const selected = viewing && activeChatId === chat.id
           const isWaiting =
             (summary?.permissionCount ?? 0) > 0 ||
-            summary?.folderAsk === true ||
+            summary?.folderAsk !== undefined ||
             chatReqState.waiting.has(chat.id)
           const isPending =
             Boolean(pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) || (isDefault && pendingMain)

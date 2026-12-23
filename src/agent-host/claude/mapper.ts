@@ -57,6 +57,7 @@ import {
   type SubagentState,
 } from '../session-updates'
 import type {
+  ApiUsage,
   AssistantMessage,
   ContentBlock,
   ModelRefusalFallbackMessage,
@@ -569,9 +570,11 @@ export class ClaudeMapper {
         return [ended, this.artifactWrite(sessionId, write, 'done')]
       }
       case 'message_delta': {
-        const tokens = event.usage?.output_tokens
-        if (lane === '' && this.timing && typeof tokens === 'number') this.timing.tokens = tokens
-        return []
+        const { usage } = event
+        if (lane !== '' || !this.timing || !usage) return []
+        const tokens = usage.output_tokens
+        if (typeof tokens === 'number') this.timing.tokens = tokens
+        return [{ sessionId, map: (ctx) => this.requestCounts(ctx, usage) }]
       }
       case 'message_stop': {
         const timing = this.timing
@@ -876,6 +879,29 @@ export class ClaudeMapper {
         },
       })
     }
+    return out
+  }
+
+  /**
+   * The latest request's input as its end counts it: a compatible gateway may start with an
+   * estimate. Counts it leaves out stay, and zero is a count. Only the request's own numbers
+   * change; the turn's totals come with its result.
+   */
+  private requestCounts(ctx: MapperContext, usage: ApiUsage): MapperOutput {
+    const out = output()
+    const last = ctx.thread.session.lastRequest
+    // One with its output has ended: this request was not noted as the latest.
+    if (ctx.replaying || !last || last.output !== null) return out
+    const input = usage.input_tokens ?? last.input
+    const cacheRead = usage.cache_read_input_tokens ?? last.cacheRead
+    const cacheWrite = usage.cache_creation_input_tokens ?? last.cacheWrite
+    if (last.input === input && last.cacheRead === cacheRead && last.cacheWrite === cacheWrite) {
+      return out
+    }
+    out.patches.push({
+      op: 'session.update',
+      changes: { lastRequest: { ...last, input, cacheRead, cacheWrite } },
+    })
     return out
   }
 

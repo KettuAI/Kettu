@@ -66,6 +66,11 @@ export interface SheetSaveController {
   syncLoaded(loaded: SheetLoaded): 'same-version' | 'same-text' | 'load'
   /** Records a user edit in edit mode and resets the debounce timer. */
   markEdited(editable: boolean): void
+  /**
+   * Whether the user is typing in a cell that is still open, which no snapshot holds yet: it is
+   * told as editing until the cell closes.
+   */
+  markTyping(open: boolean): void
   /** Flushes scheduled debounced edits immediately (idempotent, ignores resting failed drafts). */
   flushIfScheduled(): Promise<void>
   /** Flushes urgently on pagehide / unmount before the grid is disposed (idempotent). */
@@ -203,6 +208,7 @@ export function createSheetSaveController(
   let before: SheetLoaded | null = null
   let saveState: BookSaveState | null = null
   let savedVersion: number | null = null
+  let typing = false
   let disposed = false
 
   function clearTimer(): void {
@@ -221,6 +227,17 @@ export function createSheetSaveController(
     saveState = next
     if (kept !== undefined) hadReportedKept = kept !== null
     if (!disposed) handlers.onSaveState(next, version, undo, kept)
+    if (typing && next === 'saved') reportSave('editing', null, false)
+  }
+
+  function markTyping(open: boolean): void {
+    if (disposed || !shownState || typing === open) return
+    typing = open
+    if (open) {
+      if (saveState !== 'editing') reportSave('editing', null, false)
+    } else if (!scheduled && !busy && saveState === 'editing') {
+      reportSave('saved', savedVersion ?? shownState.version, !!before)
+    }
   }
 
   function readDirtySnapshot(baseline: SheetLoaded): { text: string; unchanged: boolean } | null {
@@ -386,7 +403,7 @@ export function createSheetSaveController(
       pendingText = null
       pendingKept = null
       if (saveState === 'editing') {
-        reportSave(savedVersion ? 'saved' : 'editing', savedVersion, !!before, null)
+        reportSave('saved', savedVersion ?? base.version, !!before, null)
       } else if (
         opts.force &&
         (saveState === 'failed' || saveState === 'conflict' || saveState === 'refused')
@@ -432,7 +449,7 @@ export function createSheetSaveController(
       pendingText = null
       pendingKept = null
       if (saveState === 'editing') {
-        reportSave(savedVersion ? 'saved' : 'editing', savedVersion, !!before, null)
+        reportSave('saved', savedVersion ?? shownState.version, !!before, null)
       }
       return
     }
@@ -557,6 +574,7 @@ export function createSheetSaveController(
     shown: () => shownState,
     syncLoaded,
     markEdited,
+    markTyping,
     flushIfScheduled,
     flushUrgent,
     retry,

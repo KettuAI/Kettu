@@ -60,6 +60,7 @@ import {
   REJECTED,
 } from './permissions'
 import type {
+  ApiUsage,
   PostModelSwitchHookInput,
   PreToolUseHookInput,
   SdkMessage,
@@ -1602,6 +1603,92 @@ describe('a turn', () => {
       cacheRead: 900,
       cacheWrite: 40,
       output: 7,
+    })
+  })
+
+  describe("the latest request's input as its message_delta counts it", () => {
+    const usageOf = (input: number, read: number, written: number, output: number) => ({
+      input_tokens: input,
+      cache_read_input_tokens: read,
+      cache_creation_input_tokens: written,
+      output_tokens: output,
+    })
+    /** One request that starts with `start` and ends with `delta`, and the turn's result. */
+    const play = async (start: ApiUsage, delta: ApiUsage) => {
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(
+          stream(query, { type: 'message_start', message: { id: 'msg_1', usage: start } }),
+          assistant(query, 'msg_1', [{ type: 'text', text: 'Hello' }], {
+            message: {
+              id: 'msg_1',
+              model: 'claude-opus-5',
+              content: [{ type: 'text', text: 'Hello' }],
+              usage: start,
+            },
+          }),
+          // A subagent's request is its own, not the main thread's.
+          stream(
+            query,
+            { type: 'message_delta', usage: usageOf(1, 2, 3, 4) },
+            { parent_tool_use_id: 'toolu_1' },
+          ),
+          stream(query, { type: 'message_delta', usage: delta }),
+          stream(query, { type: 'message_stop' }),
+        )
+        query.finish({ usage: usageOf(12, 900, 40, 7) })
+      }
+      return await s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+    }
+
+    it.each([
+      {
+        name: 'the official API, which repeats the counts of the start',
+        start: usageOf(12, 900, 40, 1),
+        delta: usageOf(12, 900, 40, 7),
+        expected: { input: 12, cacheRead: 900, cacheWrite: 40, output: 7 },
+      },
+      {
+        name: 'the official API, when only the output is counted at the end',
+        start: usageOf(12, 900, 40, 1),
+        delta: { output_tokens: 7 },
+        expected: { input: 12, cacheRead: 900, cacheWrite: 40, output: 7 },
+      },
+      {
+        name: 'a compatible gateway, which starts with an estimate',
+        start: usageOf(950, 0, 0, 0),
+        delta: usageOf(12, 900, 40, 7),
+        expected: { input: 12, cacheRead: 900, cacheWrite: 40, output: 7 },
+      },
+      {
+        name: 'a gateway that sends some of the counts, zero among them',
+        start: usageOf(950, 0, 40, 0),
+        delta: {
+          input_tokens: 0,
+          cache_read_input_tokens: 900,
+          cache_creation_input_tokens: null,
+          output_tokens: 7,
+        },
+        expected: { input: 0, cacheRead: 900, cacheWrite: 40, output: 7 },
+      },
+    ])('follows $name', async ({ start, delta, expected }) => {
+      await play(start, delta)
+      expect(target.thread.session.lastRequest).toMatchObject(expected)
+    })
+
+    it('counts the request and its tokens once', async () => {
+      const outcome = async (delta: ApiUsage) => {
+        const effects = target.effects.length
+        const result = await play(usageOf(950, 0, 0, 0), delta)
+        const requests = target.effects.slice(effects).filter(({ kind }) => kind === 'request')
+        const { used, tokens, cost } = target.thread.session.usage!
+        return { result, requests, used, tokens, cost }
+      }
+      const without = await outcome({ output_tokens: 7 })
+      const counted = await outcome(usageOf(12, 900, 40, 7))
+      expect(counted).toEqual(without)
+      expect(counted.requests).toHaveLength(1)
+      expect(counted.result.tokens).toMatchObject({ input: 12, cacheRead: 900, cacheWrite: 40 })
     })
   })
 

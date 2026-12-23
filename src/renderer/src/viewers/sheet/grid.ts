@@ -67,6 +67,8 @@ export interface GridEvents {
   moved: () => void
   /** The user changed the workbook. */
   edited: () => void
+  /** The user typed in a cell that is still open, or that cell closed. */
+  typing: (open: boolean) => void
   /** A pointer let go over the cells, as a comment's pick takes it. */
   released: () => void
   /** The pointer came to rest on a cell, or left the cells. */
@@ -167,6 +169,8 @@ export class Grid {
       this.events.moved()
       this.notify()
     })
+    on('SheetEditChanging', () => this.events.typing(true))
+    on('SheetEditEnded', () => this.events.typing(false))
     on('CellPointerUp', () => this.events.released())
     const hover = (api.Event as unknown as Record<string, string>).CellHover
     if (hover) {
@@ -189,6 +193,11 @@ export class Grid {
         this.events.edited()
       }),
     )
+  }
+
+  /** Enters what is typed in a cell that is still open, as Enter does. */
+  async finishTyping(): Promise<void> {
+    if (this.book?.isCellEditing()) await this.book.endEditingAsync(true)
   }
 
   /** Calls `fn` when what lies over the grid should be drawn again; returns the stop. */

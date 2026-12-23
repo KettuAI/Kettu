@@ -464,6 +464,16 @@ describe('sidebar-activity-signals', () => {
       }),
     ).toEqual({ waitingCount: 1, hasError: false, hasUnread: true })
 
+    // One folder question counts once, however many sessions above its card show it.
+    const folder = (id: string, folderAsk: 'here' | 'below') =>
+      makeSession({ id, attention: 'permission', folderAsk })
+    const waitingOf = (...sessions: ActivitySessionSignalSummary[]) =>
+      aggregateActivitySessionsSignal({ sessions, bots: [] }).waitingCount
+    expect(waitingOf(folder('top', 'below'), folder('mid', 'below'), folder('low', 'here'))).toBe(1)
+    expect(waitingOf(folder('a', 'here'), folder('b', 'here'))).toBe(2)
+    expect(waitingOf(folder('top', 'below'))).toBe(1)
+    expect(waitingOf(folder('a', 'here'), makeSession({ id: 'b', permissionCount: 2 }))).toBe(3)
+
     // Regular session + Bot errors and unread both surface cleanly.
     expect(
       aggregateActivitySessionsSignal({

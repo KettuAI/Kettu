@@ -6095,6 +6095,8 @@ export class BotManager {
       if (!tracked || !bot || tracked.escalatedSessionId !== chatSessionId) {
         const held = this.findHeldAnswerByRequestId(requestId)
         if (held) throw this.alreadyAnsweredError(held.device ?? null)
+        // Nobody waits for it any more, so its card must not stay with buttons that do nothing.
+        this.deps.sessions.settleBotWorkRequestEntry?.(chatSessionId, requestId, 'withdrawn')
         throw notFound(t('session.waiting.permission.gone'))
       }
       return await this.answerTrackedPermission(tracked, answer, device)

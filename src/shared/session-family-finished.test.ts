@@ -95,6 +95,26 @@ describe('session family Finished folding (#3999)', () => {
     expect(isFinishedFamilyMember({ isRoot: false, status: 'running' })).toBe(false)
   })
 
+  it('counts as waiting only what the user can answer in the member itself (#10216)', () => {
+    const status = (overrides: Partial<SessionSummary>) =>
+      familyMemberStatus(makeSummary('one', overrides), false)
+    const asked = { permissionCount: 1, attention: 'permission' } as const
+    expect(status(asked)).toBe('waiting')
+    expect(status({ status: 'awaiting_permission' })).toBe('waiting')
+    // A Bot answers for its work session's tools, but not for what only the user can allow.
+    const work = { ...asked, origin: 'bot_work' } as const
+    expect(status({ ...work, status: 'awaiting_permission' })).toBe('running')
+    expect(status(work)).toBe('running')
+    expect(status({ ...work, directPermissionCount: 1 })).toBe('waiting')
+    // A folder question waits where its card is.
+    expect(status({ attention: 'permission', folderAsk: 'here' })).toBe('waiting')
+    expect(status({ attention: 'permission', folderAsk: 'here', origin: 'bot_work' })).toBe(
+      'waiting',
+    )
+    expect(status({ attention: 'permission', folderAsk: 'below' })).toBe('idle')
+    expect(status({ ...asked, folderAsk: 'below' })).toBe('waiting')
+  })
+
   it('folds idle/failed/interrupted/unread sub-sessions and sub-agents while keeping root, active, current, and ancestors in primary', () => {
     const root = makeSummary('root', { createdAt: 100, updatedAt: 100 })
     const runningChild = makeSummary('running-child', {
