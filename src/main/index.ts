@@ -62,6 +62,7 @@ import type {
   PluginRemoteHostSummary,
   PluginRemoteInboxStatus,
 } from '@shared/plugin-remote'
+import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PortRequestError } from '@shared/port-rpc'
 import { protocolBridgeFile } from '@shared/protocol-bridge'
@@ -1362,7 +1363,15 @@ async function start(): Promise<void> {
       )
     },
     updateStatus: () => updaterMade?.getStatus() ?? null,
+    pluginLines: () =>
+      Object.entries(settings.get().appearance.pluginSlots)
+        .filter(([, shown]) => shown)
+        .map(([key]) => key as PluginSlotKey),
     noticeAction: (action) => {
+      if (typeof action === 'object') {
+        openTrayTarget(action)
+        return
+      }
       if (action !== 'restart') {
         sendCommand({ kind: action === 'usage' ? 'open-usage' : 'open-updates' })
         return

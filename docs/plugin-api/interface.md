@@ -1,4 +1,4 @@
-# The interface: notices, views, badges and going somewhere
+# The interface: notices, views, badges, items and going somewhere
 
 Calls that let a script say something to the user or take them somewhere. None needs a permission: they read nothing, and none takes the screen unasked. To add pages and buttons, see [slots](slots.md).
 
@@ -6,6 +6,7 @@ Calls that let a script say something to the user or take them somewhere. None n
 | ------------------------------------ | ------------------------ | --------------------- |
 | [`ui.toast`](#uitoast)               | Always                   | `null`                |
 | [`ui.setBadge`](#uisetbadge)         | Always                   | `null`                |
+| [`ui.setItem`](#uisetitem)           | Always                   | `null`                |
 | [`ui.openView`](#uiopenview)         | Always; opens on a click | `{ opened: boolean }` |
 | [`ui.focusSession`](#uifocussession) | Only on a click          | `null`                |
 | [`ui.openArtifact`](#uiopenartifact) | Only on a click          | `null`                |
@@ -14,7 +15,7 @@ Calls that let a script say something to the user or take them somewhere. None n
 
 ## The answer to a click
 
-A script never moves the user on its own. `ui.focusSession` and `ui.openArtifact` work only as the answer to a user's click, and `ui.openView` opens at once only then. A click is the user running one of the plugin's actions: in a slot (`slot.run`), in one of its views (`view.action`) or from Search (`action.run`). In a [page of its own](./custom-views.md) it is a click or a key just before the page's message (`ui.message`).
+A script never moves the user on its own. `ui.focusSession` and `ui.openArtifact` work only as the answer to a user's click, and `ui.openView` opens at once only then. A click is the user running one of the plugin's actions: in a slot (`slot.run`), an item or a result that asks the script included, in one of its views (`view.action`) or from Search (`action.run`). In a [page of its own](./custom-views.md) it is a click or a key just before the page's message (`ui.message`).
 
 - It lasts from the click until **5 seconds after your listener answered**, and never longer than **30 seconds after the click**.
 - It is good for **one** jump of any kind, which also uses up any click before it.
@@ -90,6 +91,33 @@ kettu.on('view.data', async ({ view }) => {
 })
 ```
 
+## `ui.setItem`
+
+`await kettu.call('ui.setItem', entry, item, options?)`
+
+Says what one of the plugin's entries in `statusbar.item`, `board.status`, `tray.widget` or `island.item` shows.
+
+| Argument                 | Type                        | Meaning                                                                                                       |
+| ------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `entry`                  | `string`                    | The `id` of the entry                                                                                         |
+| `item`                   | `object`, a list, or `null` | One [item](slots.md#items-uisetitem-and-slotitem), up to 50 of them for `board.status`, or `null` for nothing |
+| `options.session`        | `string`                    | Only in this session, for `statusbar.item` and `board.status`. Needs the permission `sessions.summary`        |
+| `options.refreshSeconds` | `number`                    | Ask `slot.item` this many seconds later, while the entry is on screen: 15 to 86,400                           |
+
+- Without `session` it shows in every session that was given nothing of its own.
+- It stays until the next call. When the script stops, windows keep the last line and ask `slot.item` when they next show the entry.
+- `null` hides the entry, and it is not asked for: a line with nothing to say takes no room.
+- It fails for an entry that shows no items, for a field that is too long, and for a session `sessions.get` does not know.
+
+```js
+kettu.on('session.turnEnded', async ({ session, durationMs }) => {
+  const item = { text: 'Last turn', value: `${Math.round(durationMs / 1000)} s` }
+  await kettu.call('ui.setItem', 'turn', item, { session: session.id })
+})
+```
+
+This example needs `"events": ["session.turnEnded"]` and the permission `sessions.summary`.
+
 ## `ui.openView`
 
 `const { opened } = await kettu.call('ui.openView', view, params?)`
@@ -149,5 +177,6 @@ const plugin = loadPlugin('./my-plugin')
 await plugin.emit('slot.run', { slot: 'message.action', id: 'clip-text', locale: 'en', text: 'Hi' })
 plugin.toasts // [{ text, tone }]
 plugin.badges.get('clippings') // 1
+plugin.items.get('build') // { text: 'Build 1284', progress: 68 }, by `id/session` for one session
 plugin.opened // [{ kind: 'view', view, params, clicked }, { kind: 'session', id }]
 ```

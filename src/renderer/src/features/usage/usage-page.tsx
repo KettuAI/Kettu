@@ -59,6 +59,7 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PageHead } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { CardSlot } from '@renderer/features/slots/card-slot'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, bytes, clockTime, longAgo, tokens, usd } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -1899,6 +1900,7 @@ function Body({
         scope={scope}
         rangeLabel={rangeText(shownDays.from, shownDays.to)}
       />
+      <CardSlot slot="usage.card" card="k-u-card" />
       <Footnote page={page} agent={agent} unpriced={facts.parts.unpricedTokens} />
     </div>
   )

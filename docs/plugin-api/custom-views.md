@@ -48,6 +48,8 @@ None. A page can do nothing by itself, and what it asks of the script is held to
 
 The other fields are those of [every view](./views.md#declaring-a-view). A custom view is shown where a large view is: as a page of the sidebar, in the side panel with `pane`, and on the plugin's own page with `page`. There it is as high as its content, from 80 to 1,200 pixels; elsewhere it has the whole space and scrolls by itself.
 
+It can also fill a [slot that shows a view](./slots.md#views-in-slots): a card, a code block, a call of a tool or a file. A file gives it the whole space; the others are as high as the page up to the slot's limit, past which the page scrolls by itself.
+
 `sh.kettu/ui/` holds the page and everything it uses. Refer to the files by relative paths, as on any page: stylesheets, scripts, ES modules and what they import, pictures, fonts. Kettu puts them into the page when it opens, so a file is found only when a tag, a stylesheet or an `import` names it, not when code makes up its path. Bundle packages from npm; an `import` of a package's name finds nothing.
 
 ## The page
@@ -130,9 +132,12 @@ What a page said. It needs no permission and no entry under `events`, and it wak
 | `frame`   | `string`                 | This one page, for an answer to it alone. It lasts as long as the page is open.                               |
 | `params`  | `Record<string, string>` | What it was opened with.                                                                                      |
 | `locale`  | `string`                 | The language of the interface.                                                                                |
+| `subject` | `object`                 | In a [slot](./slots.md#views-in-slots): the card, file, code block or call of a tool the page is shown for.   |
 | `context` | `object`                 | Only with `sessions.summary`: [the session and project](./views.md#what-a-view-is-shown-beside) it is beside. |
 
 The messages of a page come in the order it sent them, and a listener does not wait for the one before. What a listener returns is ignored; answer with `ui.postMessage`. When it throws, or when nothing listens, its message is shown in a line above the page. It has 115 seconds.
+
+`subject` comes with every message of the page, a whole file included, so keep a page about a large file from sending one for each move of the mouse. It does not change while the page is open: when the file is saved or the call ends, the page starts over.
 
 A message sent while the user is clicking or typing in the page is [the answer to a click](./interface.md#the-answer-to-a-click), so `ui.focusSession`, `ui.openArtifact` and `ui.openView` work from its listener.
 

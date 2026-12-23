@@ -8,6 +8,8 @@ import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { IslandState } from '@shared/island'
 import type { Locale } from '@shared/locale'
 import { formatPortErrorMessage, type PortConnectionState } from '@shared/port-rpc'
+import { PlacedEntries, type PlacedEntry } from '@shared/plugin-placed'
+import { isPluginSlotKey, type PluginSlotKey } from '@shared/plugin-slot-key'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { RoutineView } from '@shared/routines'
 import type { SettingsFile } from '@shared/settings'
@@ -104,6 +106,8 @@ export interface TrayState {
   usageToday: TrayUsageSlice
   usageWeek: TrayUsageSlice
   usageStatus: UsageStatus | null
+  /** The tiles plugins offer, with what those on the panel show. */
+  tiles: PlacedEntry[]
   /** Remote access is starting again after a failure, until it next reports. */
   remoteRetrying: boolean
   /** The language the panel shows, once its strings are read. */
@@ -123,6 +127,7 @@ const INITIAL: TrayState = {
   usageToday: EMPTY_SLICE,
   usageWeek: EMPTY_SLICE,
   usageStatus: null,
+  tiles: [],
   remoteRetrying: false,
   language: null,
 }
@@ -155,6 +160,12 @@ function hasUsageWidget(settings: SettingsFile | null): boolean {
   return Array.isArray(widgets) && widgets.some((w) => w.kind === 'usage')
 }
 
+/** The plugins' tiles on the panel. */
+function pinnedTiles(settings: SettingsFile | null): PluginSlotKey[] {
+  const widgets = settings?.appearance?.trayWidgets
+  return Array.isArray(widgets) ? widgets.map(({ kind }) => kind).filter(isPluginSlotKey) : []
+}
+
 export function trayController(
   api: TrayPanelApi,
   store: TrayStore = useTrayStore,
@@ -172,12 +183,30 @@ export function trayController(
   let statusReadSeq = 0
   let requestedKey: string | null = null
 
+  const tiles = new PlacedEntries({
+    slot: 'tray.widget',
+    request: (method, params) => api.agents.request(method, params),
+    changed: (entries) => store.setState({ tiles: entries }),
+    warn: (error) => console.warn('The menu bar panel could not read a tile of a plugin', error),
+  })
+  let followed: string | null = null
+
+  /** Follows the plugins' tiles that are on the panel now; again only once those change. */
+  function followTiles(again = false): void {
+    const pinned = pinnedTiles(store.getState().settings)
+    if (!again && followed === pinned.join()) return
+    followed = pinned.join()
+    void tiles.follow(pinned)
+  }
+
   const set = (read: Read, patch: Partial<TrayState>): void => {
     changed.add(read)
     store.setState(patch)
+    if (read === 'settings' && followed !== null) followTiles()
   }
 
   function receive(event: HostEvent): void {
+    tiles.event(event)
     if (held) held.push(event)
     apply(event)
   }
@@ -387,6 +416,7 @@ export function trayController(
     )
     const [read] = await Promise.all([readHost(live), others, settingsRead])
     if (!read || !live()) return
+    followTiles()
     const followups: Promise<void>[] = [readLimits(live)]
     if (hasUsageWidget(store.getState().settings)) followups.push(readUsage(live))
     await Promise.all(followups)
@@ -423,6 +453,7 @@ export function trayController(
         // A host that came back after a restart is read again; the first connection is read below.
         if (connection === 'connected' && before !== null && before !== 'connected') {
           void readHost(live).then((ok) => {
+            if (ok && live()) followTiles(true)
             if (ok && live() && hasUsageWidget(store.getState().settings)) void readUsage(live)
           })
         }
@@ -436,6 +467,8 @@ export function trayController(
     held = null
     for (const stop of stops) stop()
     stops = []
+    tiles.stop()
+    followed = null
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
     requestedKey = null

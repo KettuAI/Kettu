@@ -7,7 +7,7 @@ import { PLUGIN_CHANNEL_EVENT } from './plugin-channels'
 import { PLUGIN_MEMORY_EVENTS } from './plugin-memory'
 import { PLUGIN_REF_EVENTS } from './plugin-refs'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from './plugin-remote'
-import { PLUGIN_SLOT_EVENT } from './plugin-slots'
+import { PLUGIN_SLOT_EVENTS } from './plugin-slot-content'
 import { PLUGIN_SYNC_EVENTS } from './plugin-sync'
 import { PLUGIN_VIEW_EVENTS } from './plugin-views'
 import { PLUGIN_HOOK_EVENTS } from './plugins'
@@ -26,7 +26,7 @@ export const PLUGIN_EVENT_PERMISSIONS: Readonly<Record<string, EventPermission>>
   Object.fromEntries([
     ...all(PLUGIN_EVENTS, null),
     ...all(PLUGIN_VIEW_EVENTS, null),
-    [PLUGIN_SLOT_EVENT, null],
+    ...all(Object.values(PLUGIN_SLOT_EVENTS), null),
     ...PLUGIN_REF_EVENTS.map((name): [string, EventPermission] => [
       name,
       name.startsWith('mention.') ? 'prompt.attach' : null,

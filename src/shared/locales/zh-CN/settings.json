@@ -768,6 +768,7 @@
       "keywords": "工具栏 顶栏 标题栏 按钮 图标 自定义 顺序 左右 显示 隐藏 更多 toolbar title bar",
       "move": "移动{{name}}",
       "restore": "恢复默认",
+      "plugins": "插件的按钮",
       "items": {
         "toggle": "侧边栏",
         "history": "后退与前进",

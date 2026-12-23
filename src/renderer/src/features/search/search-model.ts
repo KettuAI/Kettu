@@ -178,6 +178,8 @@ export type SearchEntry = EntryBase &
         pluginId: string
         actionId: string
         viewId?: string
+        /** What it does, for a row a plugin's source found. */
+        run?: () => void
         icon: PluginIcon | null
         plugin: SearchPlugin
       }

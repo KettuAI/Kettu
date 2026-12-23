@@ -344,12 +344,25 @@ function AddsLines({ contents }: { contents: PluginContents }) {
     const entries = (contents.slots ?? []).filter((entry) => entry.slot === slot)
     if (entries.length === 0) continue
     const locale = currentLocale()
+    const takes = [
+      ...new Set(
+        entries.flatMap(({ when = {} }) => [
+          ...(when.extensions ?? []).map((extension) => `.${extension}`),
+          ...(when.languages ?? []),
+          ...(when.hosts ?? []),
+        ]),
+      ),
+    ]
     lines.push(
       <Line
         key={`slot:${slot}`}
         icon={pluginIcon(entries[0]!.icon)}
         title={t(`plugin.holds.slot.${slot}`, { count: entries.length })}
-        note={`${names(entries.map((entry) => ({ name: languageText(entry.title, locale) })))} · ${t(`plugin.holds.slotNote.${slot}`)}`}
+        note={[
+          names(entries.map((entry) => ({ name: languageText(entry.title, locale) }))),
+          ...(takes.length > 0 ? [names(takes.map((name) => ({ name })))] : []),
+          t(`plugin.holds.slotNote.${slot}`),
+        ].join(' · ')}
       />,
     )
   }

@@ -150,58 +150,46 @@ export const TOOLBAR_RIGHT_DIVIDER = '__toolbar-right__'
 
 export type ToolbarSortEntry = ToolbarItem | typeof TOOLBAR_RIGHT_DIVIDER
 
+/** `list` with each item of `full` that `there` leaves out back at the place it had. */
+function withAbsent(
+  list: ToolbarItem[],
+  full: readonly ToolbarItem[],
+  there: (item: ToolbarItem) => boolean,
+): ToolbarItem[] {
+  full.forEach((item, at) => {
+    if (!there(item)) list.splice(at, 0, item)
+  })
+  return list
+}
+
 /**
- * Reorders the combined sortable list `[...visibleLeft, DIVIDER, ...visibleRight]` by moving the
- * entry at `from` to `to`, then splits it back into full left and right lists while preserving
- * any platform-omitted items (such as `pin` on Windows, Linux or Web) in their original side.
+ * Reorders the combined sortable list `[...left, DIVIDER, ...right]` of the items that are there by
+ * moving the entry at `from` to `to`, then splits it back into full left and right lists. An item
+ * that is not there now (such as `pin` on Windows, Linux or Web, or a plugin's while it is off)
+ * keeps its side and place.
  */
 export function reorderToolbarLists(
   fullLeft: readonly ToolbarItem[],
   fullRight: readonly ToolbarItem[],
   from: number,
   to: number,
-  options: { includePin?: boolean } = {},
+  there: (item: ToolbarItem) => boolean = () => true,
 ): { toolbarLeft: ToolbarItem[]; toolbarRight: ToolbarItem[] } {
-  const includePin = options.includePin ?? true
-  const keep = (item: ToolbarItem): boolean => includePin || item !== 'pin'
-  const visibleLeft = fullLeft.filter(keep)
-  const visibleRight = fullRight.filter(keep)
-  const entries: ToolbarSortEntry[] = [...visibleLeft, TOOLBAR_RIGHT_DIVIDER, ...visibleRight]
-  if (
-    from === to ||
-    from < 0 ||
-    from >= entries.length ||
-    to < 0 ||
-    to >= entries.length ||
-    entries[from] === TOOLBAR_RIGHT_DIVIDER
-  ) {
+  const entries: ToolbarSortEntry[] = [
+    ...fullLeft.filter(there),
+    TOOLBAR_RIGHT_DIVIDER,
+    ...fullRight.filter(there),
+  ]
+  const moved = entries[from]
+  if (from === to || to < 0 || to >= entries.length || !moved || moved === TOOLBAR_RIGHT_DIVIDER) {
     return { toolbarLeft: [...fullLeft], toolbarRight: [...fullRight] }
   }
-  const [moved] = entries.splice(from, 1)
-  if (!moved) return { toolbarLeft: [...fullLeft], toolbarRight: [...fullRight] }
+  entries.splice(from, 1)
   entries.splice(to, 0, moved)
 
   const splitAt = entries.indexOf(TOOLBAR_RIGHT_DIVIDER)
-  const nextLeft = entries
-    .slice(0, splitAt)
-    .filter((entry): entry is ToolbarItem => entry !== TOOLBAR_RIGHT_DIVIDER)
-  const nextRight = entries
-    .slice(splitAt + 1)
-    .filter((entry): entry is ToolbarItem => entry !== TOOLBAR_RIGHT_DIVIDER)
-
-  if (!includePin) {
-    const pinLeftAt = fullLeft.indexOf('pin')
-    if (pinLeftAt >= 0) {
-      nextLeft.splice(Math.min(pinLeftAt, nextLeft.length), 0, 'pin')
-    } else {
-      const pinRightAt = fullRight.indexOf('pin')
-      nextRight.splice(
-        Math.min(pinRightAt >= 0 ? pinRightAt : nextRight.length, nextRight.length),
-        0,
-        'pin',
-      )
-    }
+  return {
+    toolbarLeft: withAbsent(entries.slice(0, splitAt) as ToolbarItem[], fullLeft, there),
+    toolbarRight: withAbsent(entries.slice(splitAt + 1) as ToolbarItem[], fullRight, there),
   }
-
-  return { toolbarLeft: nextLeft, toolbarRight: nextRight }
 }

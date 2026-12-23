@@ -70,6 +70,8 @@
     "exportConversation": "导出对话",
     "exportUsage": "导出用量",
     "exportBot": "导出 Bot",
+    "exportPlugin": "导出",
+    "exportRuns": "{{name}} 会被当成程序运行，因此没有保存",
     "chooseAgentFolder": "选择智能体的配置目录",
     "chooseMcpbFile": "选择本地 MCP 包（.mcpb）",
     "chooseExtensionFile": "选择扩展文件（.zip / .json / .yaml / .mcpb）",

@@ -42,7 +42,11 @@ import {
   pluginFrameSay,
   pluginViewAction,
   pluginActionRun,
+  pluginSlotExport,
+  pluginSlotItems,
   pluginSlotRun,
+  pluginSlotSearch,
+  pluginsPlaced,
   refId,
 } from '../marketplace'
 import { invalidParams } from '../../errors'
@@ -845,7 +849,11 @@ export function marketValidators(
     },
     'plugins.frameClose': (params) => ({ frame: frameId(fields(params)) }),
     'plugins.actionRun': (params) => pluginActionRun(params, platform),
-    'plugins.slotRun': pluginSlotRun,
+    'plugins.slotRun': (params) => pluginSlotRun(params, platform),
+    'plugins.slotItems': pluginSlotItems,
+    'plugins.placed': pluginsPlaced,
+    'plugins.slotSearch': pluginSlotSearch,
+    'plugins.slotExport': pluginSlotExport,
     'plugins.badges': none,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {

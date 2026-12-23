@@ -7,6 +7,7 @@
 // actions that Search lists and that run its script.
 
 import type { PluginPageBlock, PluginTableAsks } from './plugin-page'
+import type { PluginViewAbout, PluginViewSubject } from './plugin-slot-content'
 
 /** The version of the view format. A version only ever adds fields, so Kettu passes over ones it does not know. */
 export const PLUGIN_VIEW_FORMAT = 1
@@ -403,6 +404,8 @@ export interface PluginViewPlace {
   sessionId?: string
   /** The project of a new session that has not started. */
   projectPath?: string
+  /** What a view in a content slot is shown for. */
+  about?: PluginViewAbout
 }
 
 /** What the script is asked on `view.data`. */
@@ -414,6 +417,8 @@ export interface PluginViewDataRequest {
   context?: PluginViewContext
   /** What the user picked in the tables of a page that have `paging`. */
   tables?: PluginTableAsks
+  /** For a view in a content slot: the entry that holds it, and the file, code or call it shows. */
+  subject?: PluginViewSubject
 }
 
 /** The session is as `sessions.list` gives it to the same plugin. */

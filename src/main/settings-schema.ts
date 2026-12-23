@@ -184,6 +184,7 @@ import {
   DEFAULT_BOT_GLOBAL_SETTINGS,
 } from '@shared/bots'
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS, relayOrigin } from '@shared/remote/relay'
+import { isPluginSlotChoices, readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { isTrayWidgetList, readTrayWidgets } from '@shared/tray-widgets'
 import {
   isRegionId,
@@ -604,6 +605,12 @@ const isSidebarPages: Check = (value, path) =>
 const isOrder: Check = (value, path) =>
   isSidebarOrder(value) ? null : `"${path}" must list each of ${PAGES_LIST} once`
 
+/** By entry of a plugin, whether the user has it shown. */
+const isPluginSlots: Check = (value, path) =>
+  isPluginSlotChoices(value)
+    ? null
+    : `"${path}" must say true or false for entries of plugins, by name`
+
 /** Menu bar panel widgets: valid { kind, size } items, each kind at most once. */
 const isTrayWidgets: Check = (value, path) =>
   isTrayWidgetList(value)
@@ -616,12 +623,12 @@ const TOOLBAR_HIDEABLE_LIST = TOOLBAR_HIDEABLE_ITEMS.map((item) => JSON.stringif
 const isToolbarItems: Check = (value, path) =>
   isToolbarItemList(value)
     ? null
-    : `"${path}" must list items of ${TOOLBAR_LIST}, each at most once`
+    : `"${path}" must list items of ${TOOLBAR_LIST} or of plugins, each at most once`
 
 const isToolbarHidden: Check = (value, path) =>
   isToolbarHiddenList(value)
     ? null
-    : `"${path}" must list items of ${TOOLBAR_HIDEABLE_LIST}, each at most once`
+    : `"${path}" must list items of ${TOOLBAR_HIDEABLE_LIST} or of plugins, each at most once`
 
 const TOOLBAR_APPEARANCE_KEYS = new Set(['toolbarLeft', 'toolbarRight', 'toolbarHidden'])
 
@@ -722,6 +729,7 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
     sidebarStyle: readSidebarStyle,
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
+    pluginSlots: readPluginSlotChoices,
     trayWidgets: readTrayWidgets,
   },
   usage: {
@@ -959,6 +967,7 @@ const SECTION_FIELDS = {
     thisComputerName: oneOf(...THIS_COMPUTER_NAMES),
     sidebarOrder: isOrder,
     sidebarHidden: isSidebarPages,
+    pluginSlots: isPluginSlots,
     toolbarLeft: isToolbarItems,
     toolbarRight: isToolbarItems,
     toolbarHidden: isToolbarHidden,
@@ -3424,7 +3433,8 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         continue
       }
       const lenient = LENIENT_FIELDS[section]?.[key]
-      if (lenient && Array.isArray(value[key])) {
+      const holds = Array.isArray(value[key]) || (key === 'pluginSlots' && isRecord(value[key]))
+      if (lenient && holds) {
         target[key] = lenient(value[key])
         continue
       }

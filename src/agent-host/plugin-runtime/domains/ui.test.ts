@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
 import type { PluginHostParts } from '../../host/plugin-domains'
 import { PluginBadgeBoard } from '../badges'
+import { PluginItemBoard } from '../slot-items'
 import { UserActions } from '../user-actions'
 import { uiDomain } from './ui'
 
@@ -19,6 +20,7 @@ function ui() {
   const sent: { ports: readonly string[]; event: HostEvent }[] = []
   const badges = vi.fn()
   const tell = vi.fn(() => 2)
+  const told = vi.fn()
   const parts = {
     hub: {
       interactivePorts: () => ['one', 'two'],
@@ -34,6 +36,8 @@ function ui() {
       slots: () => [
         { slot: 'sidebar.page', id: 'board', title, view: 'board' },
         { slot: 'message.action', id: 'sum', title },
+        { slot: 'statusbar.item', id: 'line', title },
+        { slot: 'tray.widget', id: 'tile', title },
       ],
     },
     sessions: { pluginSessions: { get: (id: string) => (id === 's1' ? { id } : null) } },
@@ -45,12 +49,14 @@ function ui() {
     },
     userActions: new UserActions(() => Date.now()),
     badges: new PluginBadgeBoard(badges),
+    items: new PluginItemBoard(told),
     pluginViews: { refreshes: { stopped: () => {}, dispose: () => {} } },
     pluginFrames: { stopped: () => {}, tell },
   } as unknown as PluginHostParts
   const domain = uiDomain(() => parts)
+  const permissions: string[] = []
   const call = async (name: string, ...args: unknown[]) =>
-    domain.calls[name]!.run({ pluginId: PLUGIN, permissions: [] } as never, args)
+    domain.calls[name]!.run({ pluginId: PLUGIN, permissions } as never, args)
   /** Runs a script's calls as the answer to a click in the window `two`. */
   const clicked = <T>(answer: () => Promise<T>) => parts.userActions.during(PLUGIN, 'two', answer)
   const requests = () =>
@@ -58,7 +64,18 @@ function ui() {
       ports,
       ...(event as Extract<HostEvent, { type: 'plugins.ui' }>).request,
     }))
-  return { domain, call, clicked, requests, sent, badges, tell }
+  return {
+    domain,
+    call,
+    clicked,
+    requests,
+    sent,
+    badges,
+    tell,
+    told,
+    permissions,
+    items: parts.items,
+  }
 }
 
 describe('a message to the plugin’s own pages', () => {
@@ -194,5 +211,41 @@ describe('a badge', () => {
       await expect(call('ui.setBadge', 'board', value)).rejects.toThrow('badge must be')
     }
     expect(badges).not.toHaveBeenCalled()
+  })
+})
+
+describe('the line an entry shows', () => {
+  it('is set everywhere or in one session, and gone with its script', async () => {
+    const { domain, call, told, permissions, items } = ui()
+    await call('ui.setItem', 'line', { text: 'Idle' }, { refreshSeconds: 60 })
+    expect(told).toHaveBeenLastCalledWith(PLUGIN, 'line', null, {
+      items: [{ text: 'Idle' }],
+      refreshSeconds: 60,
+    })
+    permissions.push('sessions.summary')
+    await call('ui.setItem', 'line', { text: 'Busy' }, { session: 's1' })
+    expect(items.get(PLUGIN, 'line', 's1')).toEqual({ items: [{ text: 'Busy' }] })
+    expect(items.get(PLUGIN, 'line', 's2')).toMatchObject({ items: [{ text: 'Idle' }] })
+    await call('ui.setItem', 'line', null, { session: 's1' })
+    expect(items.get(PLUGIN, 'line', 's1')).toEqual({ items: [] })
+    domain.stopped!(PLUGIN)
+    expect(items.get(PLUGIN, 'line', 's1')).toBeNull()
+    expect(told).toHaveBeenLastCalledWith(PLUGIN, 'line', 's1', null)
+  })
+
+  it('names no session without the permission to see them, nor one that is not there', async () => {
+    const { call, told, permissions } = ui()
+    const line = { text: 'a' }
+    await expect(call('ui.setItem', 'line', line, { session: 's1' })).rejects.toThrow('permission')
+    permissions.push('sessions.summary')
+    await expect(call('ui.setItem', 'line', line, { session: 'gone' })).rejects.toThrow('gone')
+    await expect(call('ui.setItem', 'tile', line, { session: 's1' })).rejects.toThrow('session')
+    for (const entry of ['sum', 'board', 'nope']) {
+      await expect(call('ui.setItem', entry, line)).rejects.toThrow()
+    }
+    for (const more of [{ refreshSeconds: 1 }, { every: 5 }, 7]) {
+      await expect(call('ui.setItem', 'line', line, more)).rejects.toThrow()
+    }
+    expect(told).not.toHaveBeenCalled()
   })
 })

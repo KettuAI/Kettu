@@ -2,16 +2,21 @@
 // when a view asks since most of them are made after it, and who reads a view.
 
 import type { PluginViewContext, PluginViewPlace } from '@shared/plugin-views'
+import { PLUGIN_FILE_BYTES } from '@shared/plugin-slot-content'
+import type { FilesService } from '../files'
 import type { CardImageProxy } from '../plugin-runtime/card-images'
 import { framePage } from '../plugin-runtime/frame-page'
 import { PageImages } from '../plugin-runtime/page-images'
 import { PATHS_PERMISSION } from '../plugin-runtime/session-info'
 import { ViewRefreshes } from '../plugin-runtime/view-refreshes'
+import { ViewSubjects, type SubjectFile } from '../plugin-runtime/view-subjects'
 import { PluginViews, type ViewClient, type ViewReader } from '../plugin-runtime/views'
 import type { PluginHostParts } from './plugin-domains'
 
 type Parts = Pick<
   PluginHostParts,
+  | 'activity'
+  | 'files'
   | 'hub'
   | 'log'
   | 'pluginHost'
@@ -61,11 +66,55 @@ export async function viewContext(
   }
 }
 
+/** Runs a read in a folder the user has open, or that the session's Bot was given. */
+type InFolder = <T>(
+  folder: string,
+  sessionId: string | undefined,
+  read: (root: string) => Promise<T>,
+) => Promise<T>
+
+/** A file for a preview: its text, or its bytes when it is not one and few enough to cross. */
+async function subjectFile(
+  files: FilesService,
+  root: string,
+  path: string,
+): Promise<SubjectFile | null> {
+  const at = `${root}/${path}`
+  const content = await files.read(root, path, true)
+  switch (content.kind) {
+    case 'text':
+      return { at, size: content.size, text: content.text }
+    case 'binary': {
+      const crosses = content.size <= PLUGIN_FILE_BYTES
+      const bytes = crosses ? await files.fileBytes(root, path, PLUGIN_FILE_BYTES) : undefined
+      return { at, size: content.size, ...(bytes ? { bytes } : {}) }
+    }
+    case 'too-large':
+      return { at, size: content.size }
+    default:
+      return null
+  }
+}
+
 export function createPluginViews(
   parts: () => Parts,
-  own: { client: ViewClient; images: Pick<CardImageProxy, 'resolve'> },
+  own: { client: ViewClient; images: Pick<CardImageProxy, 'resolve'>; inFolder: InFolder },
 ): PluginViews {
+  const subjects = new ViewSubjects({
+    slots: (pluginId) => parts().plugins.slots(pluginId),
+    tools: () => parts().plugins.tools(),
+    file: ({ projectPath, path, sessionId }) =>
+      own
+        .inFolder(projectPath, sessionId, (root) => subjectFile(parts().files, root, path))
+        .catch(() => null),
+    entry: (sessionId, entryId) =>
+      parts()
+        .sessions.entry(sessionId, entryId)
+        .catch(() => null),
+    record: (pluginId, fact) => parts().activity.record(pluginId, fact),
+  })
   return new PluginViews({
+    subjects,
     client: own.client,
     views: (pluginId) => parts().plugins.views(pluginId),
     actions: (pluginId) => parts().plugins.actions(pluginId),
