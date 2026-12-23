@@ -47,5 +47,4 @@ export const KIRO: AgentDefinition = {
     KIRO_TEST_DB_PATH: path.join(folder, 'data', 'data.sqlite3'),
   }),
   mcpConfig: { project: '.kiro/settings/mcp.json' },
-  limitsReason: 'not-yet-supported',
 }

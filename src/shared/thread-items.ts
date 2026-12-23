@@ -10,6 +10,7 @@
 // k SSH command that succeeded (folds with the ones next to it), K SSH command that runs, failed or
 // was stopped (a row of its own, never folded),
 // i agent/extension info notice (folds alongside turn work, stays top-level when standalone),
+// b line that opens a round set off by background work that ended,
 // o anything else (warnings, errors, Kettu notices, questions, cards -- never folded).
 
 const HIDDEN = /[nvxd]/g
@@ -380,7 +381,8 @@ function buildSegmentItems(
 }
 
 /**
- * The turns: [start, end) indexes into the signature. Each starts at a user message, or after a
+ * The turns: [start, end) indexes into the signature. Each starts at a user message, at the line
+ * of background work that ended, which history can have with no turn's end before it, or after a
  * turn's end where the agent goes on with no message, as when its background command ended.
  */
 function turnsOf(signature: string): [number, number][] {
@@ -388,7 +390,7 @@ function turnsOf(signature: string): [number, number][] {
   let ended = isTurnEnd(signature[0]) ? 0 : -1
   for (let i = 1; i < signature.length; i++) {
     const char = signature[i]
-    if (char === 'u') {
+    if (char === 'u' || char === 'b') {
       starts.push(i)
       ended = -1
     } else if (isTurnEnd(char)) {

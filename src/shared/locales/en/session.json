@@ -315,6 +315,11 @@
     "swarm_wait": "Wait for Swarm updates"
   },
   "permission": {
+    "untrusted": {
+      "why": "There is no “Always allow” because {{agent}} does not trust this folder yet.",
+      "show": "Show folder request",
+      "trust": "Trust folder"
+    },
     "outsideScope": "Outside this routine's permissions: {{level}}.",
     "autoReview": {
       "escalated": "Auto review · Escalated",
@@ -522,12 +527,23 @@
         "timeout": "Not answered, project instructions not loaded. The session asks again when it next starts"
       }
     },
+    "folderTrust": {
+      "title": "Trust this folder for <b>{{agent}}</b>?",
+      "where": "Once trusted, {{agent}} follows your own permission settings here and loads this folder’s settings, hooks and servers. Until then it asks before every command and loads none of them. You are asked again when this folder’s {{agent}} config changes.",
+      "loads": "What this folder loads or runs",
+      "answer": {
+        "use": "Folder trusted",
+        "skip": "Folder not trusted",
+        "timeout": "Not answered, folder not trusted"
+      }
+    },
     "skippedBanner": {
       "messageSettings": "Project config was skipped for this folder — project skills and settings are not loaded",
       "messageMcp": "Project MCP config was skipped for this folder — project MCP servers are not loaded",
       "messageBoth": "Project config was skipped for this folder — project skills and MCP servers are not loaded",
       "messageInstructions": "Project instructions are not loaded because this folder is not trusted",
       "messageInstructionsMcp": "Project instructions and MCP servers are not loaded because they were skipped for this folder",
+      "messageFolderTrust": "This folder is not trusted, so the agent asks before every command and does not load the folder’s settings, hooks and servers",
       "filesTooltip": "{{message}} ({{files}})",
       "allowReload": "Allow & reload",
       "reloading": "Reloading…",
