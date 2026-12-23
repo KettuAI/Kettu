@@ -298,7 +298,7 @@ function ModelForm({
       </SettingsDialogBody>
       <SettingsDialogFooter
         start={
-          model?.source === 'custom' ? (
+          model?.source === 'custom' || (model?.source === 'synced' && model.missingUpstream) ? (
             <SetButton
               variant="ghost"
               disabled={busy}
