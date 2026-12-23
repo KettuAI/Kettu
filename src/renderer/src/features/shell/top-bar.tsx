@@ -61,6 +61,7 @@ export function TopBar({
   return (
     <header
       data-kettu-region="topbar"
+      data-corner-head={(given ?? true) ? '' : undefined}
       className={cn(
         '@container/top-bar app-region-drag flex h-top-bar shrink-0 items-center gap-2.5 pr-3 pl-5',
         SHEET_HEAD,
@@ -187,21 +188,38 @@ export function CornerDragHole() {
   )
 }
 
+interface HoleRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
 function DragHole({ over }: { over: string }) {
-  const [rect, setRect] = useState<DOMRect | null>(null)
+  const [rect, setRect] = useState<HoleRect | null>(null)
+  // The right group closes up to the left one with the sidebar hidden, which resizes neither.
+  const collapsed = useViewStore((s) => s.sidebarCollapsed)
+  const travel = useToolbarStore((s) => s.cornerTravel)
   const fullScreen = useWindowFullScreen()
   const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   const uiSize = useSettingsStore((s) => s.settings.appearance.uiSize)
   useLayoutEffect(() => {
-    const group = document.querySelector(over)
+    const group = document.querySelector<HTMLElement>(over)
     const row = group?.parentElement
     if (!group || !row) return
     // While the sidebar's edge is dragged no head is under the row, so its end is soon enough.
     const drag = createShellResizeDeferrer(row, () => update())
     const update = (): void => {
       if (drag.defer()) return
-      const next = group.getBoundingClientRect()
+      // Its place in the row, not on screen: while the sidebar slides it is still on its way there.
+      const origin = row.getBoundingClientRect()
+      const next: HoleRect = {
+        left: origin.left + group.offsetLeft,
+        top: origin.top + group.offsetTop,
+        width: group.offsetWidth,
+        height: group.offsetHeight,
+      }
       setRect((prev) =>
         prev &&
         prev.left === next.left &&
@@ -212,7 +230,7 @@ function DragHole({ over }: { over: string }) {
           : next,
       )
     }
-    update()
+    // Observing measures it first, after the frame's own layout: a toggle never waits for one here.
     const observer = new ResizeObserver(update)
     observer.observe(group)
     observer.observe(row)
@@ -222,7 +240,7 @@ function DragHole({ over }: { over: string }) {
       observer.disconnect()
       window.removeEventListener('resize', update)
     }
-  }, [over, fullScreen, sidebarStyle, uiSize, zoom])
+  }, [over, collapsed, travel, fullScreen, sidebarStyle, uiSize, zoom])
   if (!rect || rect.width === 0) return null
   return (
     <div

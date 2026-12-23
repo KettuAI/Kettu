@@ -196,8 +196,13 @@ export function visibleToolbarItems(
 export interface ToolbarRuntimeState {
   /** Optional buttons currently folded into the More button, in fold order. */
   folded: readonly ToolbarItem[]
-  /** Measured room the corner's row takes in a head that starts after it (with a gap), or null. */
+  /**
+   * Measured room the corner's row takes in a head that starts after it (with a gap), or null. Such
+   * a head is there only with the sidebar hidden, so it is the closed-up row's, sidebar shown or not.
+   */
   cornerControlsWidth: number | null
+  /** How far the right group and a head's title move left when the sidebar hides (px). */
+  cornerTravel: number
   /** Last measured or configured sidebar width, used for the live preview in Settings. */
   sidebarWidth: number
 }
@@ -205,6 +210,7 @@ export interface ToolbarRuntimeState {
 export const useToolbarStore = create<ToolbarRuntimeState>()(() => ({
   folded: [],
   cornerControlsWidth: null,
+  cornerTravel: 0,
   sidebarWidth: clampSidebarWidth(readJson(SIDEBAR_WIDTH_STORAGE_KEY, 0)) ?? SIDEBAR_WIDTH_DEFAULT,
 }))
 
