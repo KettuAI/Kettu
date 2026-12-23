@@ -206,11 +206,10 @@ export interface DecodedPatch {
   passedOver?: TextEncoding
 }
 
-/** The choice a change's sides left aside, unless one of them was still read by it. */
+/** The choice either side of a change left aside. */
 export function passedOverIn({ before, after }: DecodedSides): { passedOver?: TextEncoding } {
   const passedOver = before?.passedOver ?? after?.passedOver
-  if (!passedOver || before?.chosen === passedOver || after?.chosen === passedOver) return {}
-  return { passedOver }
+  return passedOver ? { passedOver } : {}
 }
 
 const MINUS = 0x2d

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { encodeAs } from '../testing/encode'
-import { decodePatch, decodeSides, decodeText, type EncodingChoice } from './decode'
+import { decodePatch, decodeSides, decodeText, passedOverIn, type EncodingChoice } from './decode'
 
 const AUTO: EncodingChoice = { file: null, project: null }
 const own = (file: EncodingChoice['file']): EncodingChoice => ({ file, project: null })
@@ -223,6 +223,12 @@ describe('decodeSides', () => {
         after: { text: SAMPLES.big5, encoding: 'utf-8' },
       })
     }
+  })
+
+  it('says when one side left the choice aside, though the other was read by it (#9818)', () => {
+    const sides = decodeSides(utf8, legacy, own('utf-8'))
+    expect(sides).toMatchObject({ before: { chosen: 'utf-8' }, after: { text, chosen: null } })
+    expect(passedOverIn(sides)).toEqual({ passedOver: 'utf-8' })
   })
 
   it('reads a side with too little to tell as the other one', () => {
