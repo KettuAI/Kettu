@@ -71,6 +71,8 @@ function AgentProviderSettings({
     (route.kind === 'unavailable' && route.reason === 'conversion-disabled')
   const upstream = route.kind === 'direct' ? null : route.upstreamProtocol
   const showsFastModel = status.harnessId === 'claude-code'
+  // A provider the agent does not use has nothing to set until its switch is on.
+  const locked = busy || !binding
 
   const modelField = (label: string, key: 'fastModel' | 'subagentModel') => {
     const chosen = binding?.[key]
@@ -84,7 +86,7 @@ function AgentProviderSettings({
           label={label}
           value={chosen || FOLLOW_SESSION}
           fullWidth
-          disabled={busy}
+          disabled={locked}
           options={[
             { value: FOLLOW_SESSION, label: t('agents.modelProviders.followSessionModel') },
             ...(chosen && !models.some(({ value }) => value === chosen)
@@ -108,7 +110,7 @@ function AgentProviderSettings({
             label={t('agents.modelProviders.contextLength')}
             value={binding?.contextWindow ? String(binding.contextWindow) : CONTEXT_AUTO}
             fullWidth
-            disabled={busy}
+            disabled={locked}
             options={contextOptions(binding?.contextWindow, t('agents.modelProviders.contextAuto'))}
             onChange={(value) =>
               onPatch({ contextWindow: value === CONTEXT_AUTO ? null : Number(value) })
@@ -122,7 +124,7 @@ function AgentProviderSettings({
           <SettingSwitch
             label={t('agents.modelProviders.convertToggleLabel')}
             checked={isProviderConversionEnabled(binding)}
-            disabled={busy}
+            disabled={locked}
             onChange={(convert) => onPatch({ convert })}
           />
           <span>
@@ -146,7 +148,7 @@ function AgentProviderSettings({
             <SettingSwitch
               label={t('agents.modelProviders.terminalWriteLabel')}
               checked={binding?.terminal?.enabled === true}
-              disabled={busy || !binding}
+              disabled={locked}
               onChange={(enabled) => onPatch({ terminal: { enabled } })}
             />
             <span>

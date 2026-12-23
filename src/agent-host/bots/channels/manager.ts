@@ -119,6 +119,7 @@ const POLICY_IGNORED_ROUTE_REASONS: ReadonlySet<string> = new Set([
   'direct_not_supported',
   'private',
   'paused',
+  'not_allowed',
 ])
 /** 单条出站回执失败摘要的最大保留字符数。 */
 const MAX_REPLY_ERROR_CHARS = 260
@@ -2665,7 +2666,7 @@ export class BotChannelManager {
     installed: InstalledBotChannel,
     bot: Bot,
     conn: StoredConnection | null,
-    m: InboundFields,
+    m: Pick<InboundFields, 'chatId' | 'senderId' | 'role'>,
     paired = conn !== null &&
       this.isConnectionOwner(conn, installed.channel.connection!, m.senderId),
   ): ChannelSender {
@@ -2678,6 +2679,25 @@ export class BotChannelManager {
       paired,
       claimed: m.role,
     })
+  }
+
+  /**
+   * Who sent a message that waited and what they may do now; null once its connection, its group or
+   * the shared app no longer takes messages for `bot`.
+   */
+  senderNow(bot: Bot, message: ChannelInboundMessage): ChannelSender | null {
+    const { channelKey, connectionId, chatId, senderId } = message
+    const installed = this.findInstalled(channelKey)
+    if (!installed) return null
+    if (connectionId === null) {
+      const cfg = this.configOf(channelKey)
+      if (!cfg.enabled || !botAllowsSharedChannel(bot, channelKey, cfg.defaultBotId)) return null
+      return this.senderOf(installed, bot, null, message, cfg.ownerIds.includes(senderId))
+    }
+    const conn = this.connections.get(connectionId)
+    if (!conn || bot.channels?.[channelKey]?.enabled !== true) return null
+    if (!message.isDirect && conn.groups[chatId]?.state !== 'joined') return null
+    return this.senderOf(installed, bot, conn, message)
   }
 
   /** A command, else the message for the Bot. */
