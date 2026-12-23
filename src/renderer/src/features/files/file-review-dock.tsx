@@ -11,13 +11,15 @@ import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { NEW_SESSION, sendToSession } from '@renderer/features/artifacts/send-targets'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { errorMessage } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
+import { mayHaveArrived } from '@shared/pending-send'
 import {
   clearFileReviews,
   editFileReview,
   fileReviewTabId,
   hoverFileReview,
   removeFileReview,
+  reviewsOf,
   useFileReviews,
   type FileReviewItem,
 } from '@renderer/stores/file-reviews'
@@ -76,7 +78,11 @@ export function FileReviewDock({ panel, projectPath }: FileReviewDockProps) {
     try {
       const prompt = formatFileReviewsPrompt(reviews)
       const target = sessionId ?? NEW_SESSION
-      const how = await sendToSession(projectPath, target, prompt)
+      const how = await sendToSession(projectPath, target, prompt, [], {
+        onArrived: () => {
+          if (formatFileReviewsPrompt(reviewsOf(panel)) === prompt) clearFileReviews(panel)
+        },
+      })
       clearFileReviews(panel)
       toast(
         how === 'sent'
@@ -84,12 +90,17 @@ export function FileReviewDock({ panel, projectPath }: FileReviewDockProps) {
           : t('files:review.movedToComposer', { count: reviews.length }),
       )
     } catch (error: unknown) {
+      // It may have arrived: in the composer it would be another message, sent twice.
+      if (mayHaveArrived(error)) {
+        toast(sendErrorMessage(error))
+        return
+      }
       const missed = sessionId ? quoteInComposer(sessionId, formatFileReviewsPrompt(reviews)) : null
       if (missed === null && sessionId) {
         clearFileReviews(panel)
         toast(t('files:review.movedToComposer', { count: reviews.length }))
       } else {
-        toast(errorMessage(error))
+        toast(sendErrorMessage(error))
       }
     } finally {
       setSending(false)

@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { errorMessage } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { formatShortcut } from '@renderer/lib/platform'
 import type { AskChip, AskMessage } from './ask-subject'
 import { ToolPop } from './comment-pop'
@@ -57,6 +57,10 @@ export function AskPop({
 }) {
   const { t } = useTranslation('artifacts')
   const [text, setText] = useState('')
+  const latestText = useRef(text)
+  useEffect(() => {
+    latestText.current = text
+  }, [text])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [sent, setSent] = useState<string | null>(null)
@@ -72,7 +76,15 @@ export function AskPop({
     setError(null)
     const to = target
     message(text)
-      .then(({ text: body, images }) => sendToSession(project, to, body, images))
+      .then(({ text: body, images }) =>
+        sendToSession(project, to, body, images, {
+          onArrived: () => {
+            if (latestText.current !== text) return
+            setError(null)
+            setSent(to)
+          },
+        }),
+      )
       .then(
         (how) => {
           setBusy(false)
@@ -81,7 +93,7 @@ export function AskPop({
         },
         (reason: unknown) => {
           setBusy(false)
-          setError(errorMessage(reason))
+          setError(sendErrorMessage(reason))
         },
       )
   }

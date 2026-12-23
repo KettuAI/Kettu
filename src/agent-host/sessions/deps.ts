@@ -70,6 +70,7 @@ import type { ModelRequestsReader } from '../model-requests/reader'
 import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import type { SessionStart } from '../turn-origin'
+import type { SendsFile } from '../sends'
 import type { TurnSender } from './outside-turns'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { StepPathsGit } from '../workflow/step-paths'
@@ -496,6 +497,8 @@ export interface SessionManagerDeps {
   runningSessions?: JsonFile<RunningSessionsFile>
   /** Messages no session took, kept until a window takes them back. */
   returned: JsonFile<ReturnedFile>
+  /** The messages sent with an id, by which one sent again runs once; in memory without it. */
+  sends?: JsonFile<SendsFile>
   /** Hands a streamed artifact write's arguments to the artifacts' viewers. */
   artifactWrite?: (
     sessionId: string,

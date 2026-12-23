@@ -4,6 +4,7 @@ import {
   string,
   ID_CHARS,
   optionalString,
+  optionalRequestId,
   optionalFlag,
   none,
   flag,
@@ -377,6 +378,7 @@ export function botsValidators(
         ...(content === undefined ? {} : { content }),
         ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
         ...(preparedId === undefined ? {} : { preparedId }),
+        ...optionalRequestId(o),
       }
     },
     'bots.archiveChat': (params) => {

@@ -50,6 +50,7 @@
     "hostRestarted": "Kettu 的后台进程已重启，请重试。",
     "hostOffline": "这台电脑没有连上，等它回来后再试。",
     "hostTimeout": "Kettu 没有及时得到响应，请重试。",
+    "sendUnsure": "Kettu 没有及时得到响应，还不确定消息有没有送达。",
     "terminalNotAllowed": "这台电脑不允许设备使用它的终端。",
     "windowRevoked": "当前窗口已断开连接，请重新加载窗口。后台运行中的任务不受影响。",
     "windowRevokedTitle": "当前窗口已断开连接",

@@ -88,6 +88,8 @@ import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { basename, longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
+import { sendNote } from './send-note'
 import { hostPath } from '@renderer/lib/host-paths'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { isMod, isWeb } from '@renderer/lib/platform'
@@ -1520,12 +1522,8 @@ export default function OverviewPage() {
       const prompt = t('inbox.answered.undoPrompt')
       const summary = await undoOverviewSessions(
         hold.targets,
-        (sessionId) =>
-          host('sessions.prompt', {
-            sessionId,
-            content: [{ type: 'text', text: prompt }],
-          }),
-        errorMessage,
+        (sessionId) => sendNote(sessionId, prompt),
+        sendErrorMessage,
       )
       const nextHold = applyOverviewUndoResult(hold, summary)
       if (summary.status === 'ok') {

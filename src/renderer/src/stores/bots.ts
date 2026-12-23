@@ -351,6 +351,13 @@ function cleanupDeletedBotPromptStash(botId: string, bot?: BotView): void {
   if (removed.length > 0) releaseStashedAttachments(removed)
 }
 
+interface BotSendOptions {
+  content?: UserContent[]
+  start?: BotChatStart
+  preparedId?: string
+  requestId?: string
+}
+
 interface BotsStore {
   /** Every host's Bots, this computer's and those of the hosts it connects to. */
   byId: Record<string, BotView>
@@ -419,7 +426,7 @@ interface BotsStore {
     botId: string,
     chatId: string,
     text: string,
-    options?: { content?: UserContent[]; start?: BotChatStart; preparedId?: string },
+    options?: BotSendOptions,
   ): Promise<{ sessionId: string; bot: BotView }>
   archiveChat(botId: string, chatId: string): Promise<BotView>
   restoreChat(botId: string, chatId: string): Promise<BotView>
@@ -432,7 +439,7 @@ interface BotsStore {
     botId: string,
     chatId: string,
     text: string,
-    options?: { content?: UserContent[]; start?: BotChatStart; preparedId?: string },
+    options?: BotSendOptions,
   ): Promise<{ sessionId: string; bot: BotView }>
   dispatch(params: {
     botId: string
@@ -1354,6 +1361,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
         ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
+        ...(options?.requestId ? { requestId: options.requestId } : {}),
       })
       const scopedBot = scopeBotView(home, res.bot)
       get().receiveBot(scopedBot, home)
@@ -1489,6 +1497,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
         ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
+        ...(options?.requestId ? { requestId: options.requestId } : {}),
       })
       const scopedBot = scopeBotView(home, res.bot)
       get().receiveBot(scopedBot, home)

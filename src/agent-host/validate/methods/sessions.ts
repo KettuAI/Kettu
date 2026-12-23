@@ -9,6 +9,7 @@ import {
   sessionId,
   optionalString,
   optionalLanguageTag,
+  optionalRequestId,
   type Fields,
   harnessIdField,
   agentIdField,
@@ -712,7 +713,12 @@ export function sessionsValidators(
         sessionId: sessionId(o),
         content: promptContent(o.content),
         ...(language !== undefined ? { language } : {}),
+        ...optionalRequestId(o),
       }
+    },
+    'sessions.checkSend': (params) => {
+      const o = fields(params)
+      return { scope: string(o, 'scope', ID_CHARS), requestId: string(o, 'requestId', ID_CHARS) }
     },
     'sessions.attachEarly': session,
     'sessions.cancel': session,
@@ -959,6 +965,7 @@ export function sessionsValidators(
         ...(role !== undefined ? { role } : {}),
         ...(o.summarize === true ? { summarize: true } : {}),
         ...(language !== undefined ? { language } : {}),
+        ...optionalRequestId(o),
       }
     },
     'sessions.delegateAgents': session,
@@ -977,6 +984,7 @@ export function sessionsValidators(
         ...(mode !== undefined ? { mode } : {}),
         ...(title !== undefined ? { title } : {}),
         ...(language !== undefined ? { language } : {}),
+        ...optionalRequestId(o),
       }
     },
     'sessions.recordRemoteDelegation': (params) => {
@@ -1221,11 +1229,6 @@ export function sessionsValidators(
         )
       }
       const language = optionalLanguageTag(o)
-      let requestId: string | undefined
-      if (o.requestId !== undefined) {
-        requestId = string(o, 'requestId', ID_CHARS)
-        if (!requestId.trim()) throw invalidParams('requestId must not be blank')
-      }
       return {
         sessionId: sessionId(o),
         content: promptContent(o.content),
@@ -1233,7 +1236,7 @@ export function sessionsValidators(
           ? {}
           : { comments: { count: o.comments.count, text: o.comments.text } }),
         ...(language !== undefined ? { language } : {}),
-        ...(requestId !== undefined ? { requestId } : {}),
+        ...optionalRequestId(o),
       }
     },
     'sessions.runCommand': (params) => {

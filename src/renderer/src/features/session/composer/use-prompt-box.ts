@@ -13,6 +13,7 @@ import { resolveComposerPasteAction } from '@shared/composer-attachments'
 import { SESSION_MENTION_LIMIT, type SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { ModelMentionRef } from '@shared/model-mentions'
+import type { PendingSend } from '@shared/pending-send'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { applySlashChoice, leadingCommands, leadingNames, mentionedSkills } from '@shared/slash'
 import { isSkillCommand, isStackableCommand } from '@shared/thread'
@@ -70,7 +71,15 @@ import {
   pasteAsText,
   pickAttachments,
 } from './attachments'
-import { clearDraft, flushDraft, readDraft, writeDraft, type DraftQuote } from './drafts'
+import { showsDraft, watchDraftSend } from './draft-send'
+import {
+  clearDraft,
+  flushDraft,
+  readDraft,
+  readPendingSend,
+  writeDraft,
+  type DraftQuote,
+} from './drafts'
 import {
   CLIPBOARD_QUOTES_MIME,
   addDraftQuote,
@@ -123,6 +132,8 @@ export interface Taken {
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
+  /** The send of this draft that got no answer. */
+  pending?: PendingSend | null
 }
 
 export type PromptBoxState = ReturnType<typeof usePromptBox>
@@ -247,7 +258,10 @@ export function usePromptBox({
     hydrateDraftDelegateTarget(draft)
     return new BoxText(readDraft(draft))
   })
-  const [error, setError] = useState<string | null>(null)
+  const unsureText = t('prompt.sendUnsure')
+  const [error, setError] = useState<string | null>(() =>
+    readPendingSend(draft)?.unsure ? unsureText : null,
+  )
   // Each Mod+Shift+A for this composer asks the plus menu to open once more.
   const [addRequest, setAddRequest] = useState(0)
   const [artifactPickerOpen, setArtifactPickerOpen] = useState(false)
@@ -313,8 +327,11 @@ export function usePromptBox({
     setDelegatePickerOpen(false)
     setRemoteFolderPickerOpen(false)
     setRemoteFilePickerOpen(false)
-    setError(null)
-  }, [draft, source, closeHistory])
+    setError(readPendingSend(draft)?.unsure ? unsureText : null)
+  }, [draft, source, closeHistory, unsureText])
+  useEffect(() => showsDraft(draft, () => editor.current?.text() ?? source.text), [draft, source])
+  // A send that got no answer, from before the app restarted or the session was left, too.
+  useEffect(() => watchDraftSend(draft, hostId), [draft, hostId])
 
   const activeHostId = useRef(hostId)
   useEffect(() => {
@@ -676,6 +693,9 @@ export function usePromptBox({
           editor.current?.setText(next)
           if (event.focus) editor.current?.focus()
         }
+        if (event.kind === 'send-arrived' && event.draft === draft) {
+          setError(null)
+        }
         if (
           event.kind === 'insert-into-composer' &&
           (event.paneId != null
@@ -763,6 +783,7 @@ export function usePromptBox({
     const attachedArtifacts = draftArtifactAttachments(draft)
     const annotations = draftBrowserAnnotations(draft)
     const delegate = draftDelegateTarget(draft)
+    const pending = readPendingSend(draft)
     editor.current?.setText('')
     // A draft put back after a failed send opens no mention until the caret moves.
     source.set('', null)
@@ -789,6 +810,7 @@ export function usePromptBox({
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
+      pending,
     }
   })
   /** A failed send's handler: its error, and its message back in the draft above what is there. */
