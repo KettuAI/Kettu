@@ -58,6 +58,7 @@ import { newSession } from '@renderer/app/actions'
 import { opens } from '@renderer/features/theme-components/active'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
+import { SidebarFold } from './sidebar-fold'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { retryHostState } from '@renderer/app/bootstrap'
@@ -1510,7 +1511,7 @@ export const HostSection = memo(function HostSection({
       disabled={Boolean(statusMatches)}
       as="section"
       label={label}
-      className="ui-as-side__group kettu-host-section"
+      className={cn('ui-as-side__group kettu-host-section', open && 'kettu-host-section--open')}
     >
       {(handleRef) => (
         <>
@@ -1526,8 +1527,8 @@ export const HostSection = memo(function HostSection({
             menu={menu}
             addMenu={away ? undefined : addMenu}
           />
-          {open &&
-            (botCount > 0 || hasShownPins || hasProjects || (!statusMatches && !hasPins)) && (
+          <SidebarFold open={open}>
+            {(botCount > 0 || hasShownPins || hasProjects || (!statusMatches && !hasPins)) && (
               <div className="kettu-host-body" data-row-host={key}>
                 <HostBots hostId={hostId} away={away} />
                 <PinnedGroup
@@ -1566,6 +1567,7 @@ export const HostSection = memo(function HostSection({
                 {!statusMatches && botCount === 0 && !hasPins && !hasProjects && <HostEmpty />}
               </div>
             )}
+          </SidebarFold>
           {projectDialog}
         </>
       )}
@@ -2071,7 +2073,7 @@ const ProjectGroup = memo(function ProjectGroup({
   const listRef = useRef<HTMLUListElement>(null)
   useEffect(() => {
     const element = listRef.current
-    if (!canSort || hasStatusFilters || !element || rows.length < 2) {
+    if (!open || !canSort || hasStatusFilters || !element || rows.length < 2) {
       registerSidebarSortGroup(key, null)
       return
     }
@@ -2471,7 +2473,7 @@ const ProjectGroup = memo(function ProjectGroup({
         )}
       </div>
       {project && <ProjectFolderState project={project} away={away} />}
-      {open && rows.length > 0 && (
+      <SidebarFold open={open}>
         <ul ref={listRef} className="ui-as-chat-folder__chats">
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
@@ -2506,7 +2508,7 @@ const ProjectGroup = memo(function ProjectGroup({
           )}
           <GroupRenameHints scope={key} />
         </ul>
-      )}
+      </SidebarFold>
     </>
   )
 })
