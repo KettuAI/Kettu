@@ -2994,6 +2994,8 @@
       "signInNote": "重新登录后，智能体才能继续使用 {{name}}",
       "connError": "连接异常",
       "connErrorNote": "Kettu 暂时无法连接到该服务器",
+      "waitingFor": "等待填写 {{what}}",
+      "waitingNote": "在 {{plugin}} 的设置里填写 {{what}} 后，智能体才能使用 {{name}}",
       "toolsChanged_other": "{{count}} 个工具发生变更",
       "toolsChangedNote": "审阅确认后，智能体才能使用变更后的工具",
       "waitingReview": "等待你的审阅",

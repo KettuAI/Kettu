@@ -895,7 +895,7 @@ export function loadPluginFromSource(input, options = {}) {
   const refreshes = []
   /** @type {{ message: any, view?: string, frame?: string }[]} */
   const posted = []
-  const tools = toolCalls(permissions, options)
+  const tools = toolCalls(permissions, options, declared)
 
   /** @param {unknown} input */
   const addProvider = (input) => {

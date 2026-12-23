@@ -21,7 +21,7 @@ import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { openPluginPage } from './plugin-landing'
-import { pluginDescription, pluginTitle } from './plugin-model'
+import { missingWords, pluginDescription, pluginTitle, waitingSecrets } from './plugin-model'
 import { useInstalledThemesForHost } from './theme-hooks'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -203,15 +203,18 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
         (check?.state === 'needs-sign-in' ||
           (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected'))
       const hasError = server.on && check?.state === 'error'
-      const warnText = hasError
-        ? t('redesign.installed.connError')
-        : needsSignIn
-          ? t(
-              conn?.state === 'needs-reconnect'
-                ? 'redesign.installed.signInExpired'
-                : 'redesign.installed.needsSignIn',
-            )
-          : null
+      const waiting = waitingSecrets(server, installedPlugins)
+      const warnText = waiting
+        ? t('redesign.installed.waitingFor', { what: missingWords(waiting.settings) })
+        : hasError
+          ? t('redesign.installed.connError')
+          : needsSignIn
+            ? t(
+                conn?.state === 'needs-reconnect'
+                  ? 'redesign.installed.signInExpired'
+                  : 'redesign.installed.needsSignIn',
+              )
+            : null
 
       const okDetails =
         toolCount > 0

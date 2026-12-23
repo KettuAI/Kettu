@@ -49,6 +49,8 @@ my-plugin/
 - `stdio`: bare executable name on `PATH` or bundled path starting with `./` (must exist in the package; executable bit preserved). Supports `args` (up to 100), `env` (up to 60; `PLUGIN_ROOT` and `PLUGIN_DATA` are reserved and injected by Kettu), and `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` placeholder expansion.
 - `streamable-http` / `sse`: requires `https://` (or `http://` on loopback `localhost` / `127.x.x.x` / `[::1]`) without embedded credentials or URL fragments, plus optional `headers`.
 
+A value of `env` or `headers` may name one of the plugin's own `secret` settings as `{{secret:key}}`, such as `"Authorization": "Bearer {{secret:apiKey}}"` (from Kettu 0.1.99), or a variable of the user's environment as `${VARIABLE}`. Kettu keeps the name and fills in the value only when it starts or connects to the server; see [a server that needs a key](./plugin-api/extensions.md#a-server-that-needs-a-key).
+
 ## 3. Manifest Reference (`plugin.json`)
 
 ### Top-Level Fields
