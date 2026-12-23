@@ -4490,6 +4490,11 @@
       "check": "确认 {{name}} 上显示的是同一个验证码。",
       "reject": "不添加",
       "waiting": "等 {{name}} 确认验证码…",
+      "adding": "正在添加 {{name}}…",
+      "addedAnyway": "撤回晚了，{{name}} 已经添加",
+      "lost": "和 {{host}} 的连接断开了，它可能还会添加 {{name}}",
+      "mayAdd": "没能撤回，这台电脑可能还会添加 {{name}}",
+      "mayAddOn": "没能撤回，{{host}} 可能还会添加 {{name}}",
       "ended": {
         "cancelled": "{{name}} 取消了连接请求",
         "expired": "{{name}} 的连接请求已过期",
