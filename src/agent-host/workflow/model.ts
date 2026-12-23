@@ -230,6 +230,8 @@ export interface TaskRecord {
     lane: string
     conflicts: string[]
     error: string | null
+    /** The round's agent was told to resolve it; the user is asked only once that agent stops. */
+    byAgent?: boolean
   } | null
   /** It needed the person when last looked at, so a notification went out. */
   needing: boolean
