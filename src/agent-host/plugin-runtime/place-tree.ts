@@ -22,7 +22,8 @@ import {
   FileError,
   fileError,
   grants,
-  placeWord,
+  ownRoot,
+  placeFolder,
   reachOf,
   shownPath,
   type PlacePaths,
@@ -264,7 +265,7 @@ export class PlaceTree {
 
   private async openBelow(spot: Spot, real: string): Promise<OpenBelow> {
     const look = await this.paths.closed.look()
-    const own = spot.place?.root ?? null
+    const own = ownRoot(spot)
     const at = (relative: string): string => this.paths.p.join(real, ...relative.split('/'))
     const git = (relative: string): boolean => relative.split('/').some(isGitName)
     return {
@@ -383,7 +384,7 @@ export class PlaceTree {
     }
     if (!source.info.isDirectory()) return
     if (spot.folders.some((folder) => this.paths.contains(source.real, folder))) {
-      throw new FileError(`This cannot be done to the ${placeWord(spot)} folder itself`)
+      throw new FileError(`This cannot be done to the ${placeFolder(spot)} itself`)
     }
     let held: Held | null
     try {
@@ -490,7 +491,7 @@ export class PlaceTree {
       const next = this.paths.p.join(target, name)
       // Asked of each entry, since it may have come meanwhile, or be a closed folder mounted here.
       // A link is copied as one, and gives nothing of what it leads to.
-      if (!child.isSymbolicLink() && (await look.closes(at, from.place?.root ?? null))) {
+      if (!child.isSymbolicLink() && (await look.closes(at, ownRoot(from)))) {
         throw notWhole(from, 'closed')
       }
       if (await look.lands(next, reachOf(to), child.isSymbolicLink() ? 'comes' : null)) {

@@ -25,9 +25,9 @@ export interface PluginContract
   'plugins.inspect': { params: { source: PluginSource }; result: PluginPlan }
   // Installs the package an inspection showed, once the user confirmed it: its skills and MCP
   // servers go into settings.marketplace marked with the plugin, its workflows into the library.
-  // A plan with a recall is installed only with that recall's id as the user's yes to it.
+  // The user's yes to a plan's recall is its id; to the plugins it needs, their plans' tokens.
   'plugins.install': {
-    params: { token: string; acceptRecall?: string }
+    params: { token: string; acceptRecall?: string; required?: string[] }
     result: InstalledKettuPlugin
   }
   'plugins.discard': { params: { token: string }; result: void }

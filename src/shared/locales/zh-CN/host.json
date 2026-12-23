@@ -2140,6 +2140,17 @@
     "recalled": "Kettu 召回了这个插件：{{reason}}",
     "noRestore": "这个插件没有能恢复的东西。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
+    "setting": {
+      "noFolder": "{{path}} 不是一个文件夹。",
+      "noFile": "{{path}} 不是一个文件。",
+      "noAgent": "这里没有 {{id}} 这个智能体。",
+      "noProvider": "这里没有 {{id}} 这个模型服务商。"
+    },
+    "activity": {
+      "notification": "显示了一条通知",
+      "clipboardRead": "读取了剪贴板",
+      "clipboardWrite": "往剪贴板放了文字"
+    },
     "channelTitle": {
       "permission": "有请求等你回复",
       "turnEnded": "一轮对话结束了",
@@ -2169,6 +2180,7 @@
       "settingField": "设置 {{setting}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "viewField": "视图 {{view}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "viewIcon": "视图 {{view}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "backgroundPermission": "没有带上后台运行：它需要权限 background，而插件没有申请。",
       "toolsPermission": "没有带上工具：它们需要权限 tools，而插件没有申请。",
       "actionField": "操作 {{action}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "actionIcon": "操作 {{action}} 用了一个这个 Kettu 没有的图标。已略去。",

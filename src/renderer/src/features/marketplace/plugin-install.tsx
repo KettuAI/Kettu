@@ -8,15 +8,20 @@ import {
   ArrowDown01Icon,
   AtIcon,
   Cancel01Icon,
+  ClipboardIcon,
+  Clock01Icon,
   CloudUploadIcon,
   DashboardSpeed02Icon,
   GlobeIcon,
   InformationCircleIcon,
+  KeyboardIcon,
   LayoutLeftIcon,
   Link01Icon,
+  LinkSquare02Icon,
   Message01Icon,
   Notification01Icon,
   PlugSocketIcon,
+  PuzzleIcon,
   Search01Icon,
   Settings01Icon,
   Shield01Icon,
@@ -32,10 +37,12 @@ import {
   type PluginInstallStay,
 } from '@shared/marketplace-computers'
 import {
+  declaredSettings,
   settingTitle,
   type InstalledKettuPlugin,
   type PluginContents,
   type PluginPlan,
+  type PluginRequiredPlan,
   type PluginSource,
 } from '@shared/plugins'
 import { PLUGIN_SLOT_IDS } from '@shared/plugin-slots'
@@ -168,6 +175,15 @@ export function Group({
   )
 }
 
+const PERMISSION_ICON: Partial<Record<string, IconSvgElement>> = {
+  background: Clock01Icon,
+  'system.notify': Notification01Icon,
+  'system.open': LinkSquare02Icon,
+  'system.clipboard': ClipboardIcon,
+  'system.shortcuts': KeyboardIcon,
+  'plugins.call': PuzzleIcon,
+}
+
 /** A permission as the consent sheet lists it; caution and high risk carry inline risk labels. */
 export function PermissionLine({ row }: { row: PermissionRow }) {
   const { t } = useTranslation('marketplace')
@@ -175,11 +191,12 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
   const caution = row.risk === 'caution'
   const icon = row.domain
     ? GlobeIcon
-    : row.permission.includes('session') || row.permission.includes('read')
-      ? ViewIcon
-      : high
-        ? Shield01Icon
-        : InformationCircleIcon
+    : (PERMISSION_ICON[row.permission] ??
+      (row.permission.includes('session') || row.permission.includes('read')
+        ? ViewIcon
+        : high
+          ? Shield01Icon
+          : InformationCircleIcon))
   return (
     <Line
       icon={icon}
@@ -250,14 +267,15 @@ function AddsLines({ contents }: { contents: PluginContents }) {
       />,
     )
   }
-  if (contents.settings.length > 0) {
+  const settings = declaredSettings(contents)
+  if (settings.length > 0) {
     const locale = currentLocale()
     lines.push(
       <Line
         key="settings"
         icon={Settings01Icon}
         title={t('plugin.holds.settings')}
-        note={contents.settings
+        note={settings
           .slice(0, 4)
           .map((setting) => settingTitle(setting, locale))
           .join(', ')}
@@ -447,6 +465,105 @@ function ConnectsLines({ contents }: { contents: PluginContents }) {
   )
 }
 
+/** Everything a package brings: what it adds, where it connects and what its script may do. */
+function PackageLines({ plan }: { plan: PluginPlan }) {
+  const { t } = useTranslation('marketplace')
+  const { contents } = plan
+  const rows = permissionRows(contents.permissions)
+  return (
+    <>
+      <AddsLines contents={contents} />
+      {plan.skipped?.map((skill) => (
+        <p key={skill.name} className="k-plug-quiet" data-selectable="">
+          <Icon icon={Alert02Icon} size={13} />
+          {t('plugin.install.skipsSkill', { name: skill.name, from: skill.from })}
+        </p>
+      ))}
+      <ConnectsLines contents={contents} />
+      {contents.script && (
+        <Group heading={t('installSheet.plugin.itsScriptCan')}>
+          {rows.length > 0 ? (
+            rows.map((row) => <PermissionLine key={row.permission} row={row} />)
+          ) : (
+            <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
+          )}
+        </Group>
+      )}
+      {contents.hooks && (
+        <p className="k-plug-quiet">
+          <Icon icon={InformationCircleIcon} size={13} />
+          {t('plugin.note.hooks')}
+        </p>
+      )}
+      {contents.warnings.length > 0 && (
+        <p className="k-plug-quiet" data-selectable="">
+          <Icon icon={InformationCircleIcon} size={13} />
+          {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
+        </p>
+      )}
+    </>
+  )
+}
+
+const NEEDED_NOTE = {
+  installed: 'plugin.needs.installed',
+  off: 'plugin.needs.off',
+  missing: 'plugin.needs.unavailable',
+  unavailable: 'plugin.needs.unavailable',
+} as const
+
+/** The plugins the package needs: those here already, then each one it installs, in full. */
+function NeededPlugins({ requires }: { requires: readonly PluginRequiredPlan[] }) {
+  const { t } = useTranslation('marketplace')
+  const locale = currentLocale()
+  const { useMarketplaceStore } = useHostScope()
+  const installed = useMarketplaceStore((s) => s.plugins)
+  const nameOf = ({ plugin, pluginId, title }: PluginRequiredPlan): string => {
+    const here = installed?.find((item) => item.id === pluginId)
+    return here ? pluginTitle(here.contents, locale) : (title ?? plugin)
+  }
+  const rest = requires.filter((needed) => needed.plan === null)
+  return (
+    <>
+      {rest.length > 0 && (
+        <Group heading={t('plugin.needs.heading')}>
+          {rest.map((needed) => (
+            <Line
+              key={needed.plugin}
+              icon={PuzzleIcon}
+              risk={needed.state === 'installed' ? undefined : 'caution'}
+              title={nameOf(needed)}
+              note={t(NEEDED_NOTE[needed.state])}
+            />
+          ))}
+        </Group>
+      )}
+      {requires.map(
+        ({ plugin, plan }) =>
+          plan && (
+            <section key={plugin} className="k-plug-needed">
+              <header className="k-plug-needed__head">
+                <ItemTile
+                  subject={kettuPluginSubject({
+                    name: plan.contents.name,
+                    icon: plan.contents.icon,
+                  })}
+                />
+                <span>
+                  <b>
+                    {t('plugin.needs.alsoInstalls', { name: pluginTitle(plan.contents, locale) })}
+                  </b>
+                  <small>{[plugin, plan.contents.version].filter(Boolean).join(' · ')}</small>
+                </span>
+              </header>
+              <PackageLines plan={plan} />
+            </section>
+          ),
+      )}
+    </>
+  )
+}
+
 /** The words the card's header gives under the plugin's name. */
 function useByline(plan: PluginPlan, meta: PluginMeta, where: string | null): string {
   const { t } = useTranslation('marketplace')
@@ -574,7 +691,6 @@ export function PluginConsent({
   useEffect(() => {
     stayRef.current = stay
   }, [stay])
-  const rows = permissionRows(contents.permissions)
   const targetHostLabel =
     hasMultipleComputers || scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
   const ownByline = useByline(plan, meta, targetHostLabel)
@@ -625,6 +741,8 @@ export function PluginConsent({
       if (mountedRef.current) setBusy(false)
     }
   }
+  // Those it needs may stand below the fold, so the button says that it installs more than one.
+  const count = 1 + (plan.requires?.filter((needed) => needed.plan).length ?? 0)
   return (
     <Dialog
       protected
@@ -657,35 +775,8 @@ export function PluginConsent({
             </div>
           )}
           {plan.recall && <RecallWarning recall={plan.recall} />}
-          <AddsLines contents={contents} />
-          {plan.skipped?.map((skill) => (
-            <p key={skill.name} className="k-plug-quiet" data-selectable="">
-              <Icon icon={Alert02Icon} size={13} />
-              {t('plugin.install.skipsSkill', { name: skill.name, from: skill.from })}
-            </p>
-          ))}
-          <ConnectsLines contents={contents} />
-          {contents.script && (
-            <Group heading={t('installSheet.plugin.itsScriptCan')}>
-              {rows.length > 0 ? (
-                rows.map((row) => <PermissionLine key={row.permission} row={row} />)
-              ) : (
-                <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
-              )}
-            </Group>
-          )}
-          {contents.hooks && (
-            <p className="k-plug-quiet">
-              <Icon icon={InformationCircleIcon} size={13} />
-              {t('plugin.note.hooks')}
-            </p>
-          )}
-          {contents.warnings.length > 0 && (
-            <p className="k-plug-quiet" data-selectable="">
-              <Icon icon={InformationCircleIcon} size={13} />
-              {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
-            </p>
-          )}
+          <PackageLines plan={plan} />
+          {plan.requires && <NeededPlugins requires={plan.requires} />}
           {error && (
             <div className="mx-errbox" role="alert">
               <span className="mx-errbox__ic" aria-hidden="true">
@@ -702,13 +793,15 @@ export function PluginConsent({
           <span className="mx-sheet-foot__note">
             <Icon icon={contents.script ? Shield01Icon : InformationCircleIcon} size={14} />
             <span>
-              {t(
-                !contents.script
-                  ? 'installSheet.plugin.noScriptRuns'
-                  : contents.permissions.includes(RUNS_PROGRAMS)
-                    ? 'installSheet.plugin.programsOutsideSandbox'
-                    : 'installSheet.plugin.runsInSandbox',
-              )}
+              {count > 1 && (plan.recall || queued)
+                ? t('plugin.needs.install', { count })
+                : t(
+                    !contents.script
+                      ? 'installSheet.plugin.noScriptRuns'
+                      : contents.permissions.includes(RUNS_PROGRAMS)
+                        ? 'installSheet.plugin.programsOutsideSandbox'
+                        : 'installSheet.plugin.runsInSandbox',
+                  )}
             </span>
           </span>
           <div className="mx-sheet-foot__acts">
@@ -739,7 +832,9 @@ export function PluginConsent({
                 ? t('recall.installAnyway')
                 : queued
                   ? t('get.queue.installNext')
-                  : t('get.verb.install')}
+                  : count > 1
+                    ? t('plugin.needs.install', { count })
+                    : t('get.verb.install')}
             </SetButton>
           </div>
         </div>

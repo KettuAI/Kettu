@@ -2,7 +2,7 @@
 
 import type { PluginHostParts } from '../host/plugin-domains'
 import { PlacePaths, type PlacePathsOptions } from './place-paths'
-import { PluginPlaces } from './places'
+import { PluginPlaces, type PlacesParts } from './places'
 import { ProtectedPaths } from './protected-paths'
 
 export interface PlaceEngine {
@@ -14,7 +14,8 @@ export function placeEngine(
   parts: () => Pick<
     PluginHostParts,
     'platform' | 'homeDir' | 'userDataPath' | 'projects' | 'sessions' | 'agents' | 'env'
-  >,
+  > &
+    Pick<PlacesParts, 'plugins'>,
   options: PlacePathsOptions = {},
 ): PlaceEngine {
   const { platform, homeDir, userDataPath } = parts()

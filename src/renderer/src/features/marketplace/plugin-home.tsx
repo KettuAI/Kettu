@@ -33,6 +33,7 @@ import { TOOL_STOP_AGENTS } from '@shared/plugin-controls'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import { slotOffered, slotSpec } from '@shared/plugin-slots'
 import {
+  declaredSettings,
   missingSettings,
   PLUGIN_LOG_BUFFER_LIMIT,
   pluginItemId,
@@ -93,6 +94,7 @@ import {
   restoreSkippedUpdate,
   setPluginOn,
 } from './plugin-actions'
+import { PluginBackgroundSection } from './plugin-background'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { PluginListenersSection } from './plugin-listeners'
@@ -109,8 +111,9 @@ import {
   settingRow,
 } from './plugin-model'
 import { PluginControlsSection } from './plugin-controls'
+import { PluginNeedsSection } from './plugin-needs'
 import { PluginRecallPanel } from './plugin-recall-panel'
-import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
+import { PluginChannelSection, PluginSettingCards } from './plugin-settings'
 import {
   PluginControls,
   PluginInstalledSide,
@@ -885,19 +888,10 @@ function PluginBody({
     <FlashContext.Provider value={flash}>
       <div className="k-mkt-body__main kettu-sd k-plug-home">
         <PluginDiagnosticsSection plugin={plugin} state={state} logsHandle={logsHandle} />
-        {contents.settings.length > 0 && (
-          <section className="k-plug-sec" data-attention={attention || undefined}>
+        {declaredSettings(contents).length > 0 && (
+          <section className="k-plug-sec">
             <h3>{t('plugin.page.settings')}</h3>
-            <div className="ui-sg-card">
-              {contents.settings.map((setting) => (
-                <PluginSettingRow
-                  key={setting.key}
-                  plugin={plugin}
-                  setting={setting}
-                  focus={setting.key === focus}
-                />
-              ))}
-            </div>
+            <PluginSettingCards plugin={plugin} missing={attention ? missing : []} focus={focus} />
             {attention && (
               <p className="k-plug-missing" role="status">
                 <Icon icon={Alert02Icon} size={14} />
@@ -912,7 +906,9 @@ function PluginBody({
         ))}
         <StatusSection plugin={plugin} />
         <PluginListenersSection plugin={plugin} />
+        <PluginBackgroundSection plugin={plugin} />
         <WhereSection plugin={plugin} />
+        <PluginNeedsSection plugin={plugin} />
         <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
         <PluginItemsSection rows={nonCommandRoleRows} resolveOpen={resolveOpenItem} />
         <PluginItemsSection

@@ -206,6 +206,66 @@
       }
     },
     {
+      "permission": "system.notify",
+      "risk": "normal",
+      "title": {
+        "en": "Send notifications",
+        "zh-CN": "发送通知"
+      },
+      "description": {
+        "en": "Show system notifications under its name.",
+        "zh-CN": "以它的名字显示系统通知。"
+      }
+    },
+    {
+      "permission": "system.open",
+      "risk": "normal",
+      "title": {
+        "en": "Open links and files",
+        "zh-CN": "打开链接和文件"
+      },
+      "description": {
+        "en": "After you click something of it, open web pages in your browser and files in the apps you use for them.",
+        "zh-CN": "你点了它的内容之后，在浏览器里打开网页，或用常用的应用打开文件。"
+      }
+    },
+    {
+      "permission": "system.clipboard",
+      "risk": "caution",
+      "title": {
+        "en": "Use the clipboard",
+        "zh-CN": "使用剪贴板"
+      },
+      "description": {
+        "en": "Read what you copied and put things on the clipboard.",
+        "zh-CN": "读取你复制的内容，也能往剪贴板里放东西。"
+      }
+    },
+    {
+      "permission": "system.shortcuts",
+      "risk": "caution",
+      "title": {
+        "en": "Global shortcuts",
+        "zh-CN": "全局快捷键"
+      },
+      "description": {
+        "en": "Answer keyboard shortcuts while another app is in front.",
+        "zh-CN": "别的应用在前面时，也能响应快捷键。"
+      }
+    },
+    {
+      "permission": "background",
+      "risk": "caution",
+      "title": {
+        "en": "Run in the background",
+        "zh-CN": "在后台运行"
+      },
+      "description": {
+        "en": "Start with Kettu, or wake up on a schedule.",
+        "zh-CN": "随 Kettu 启动，或定时醒来。"
+      }
+    },
+    {
       "permission": "network:*",
       "risk": "high",
       "title": {
@@ -311,6 +371,18 @@
       "description": {
         "en": "Add skills, commands and MCP servers, which can run programs, and install or switch others. What it adds leaves with it.",
         "zh-CN": "添加技能、斜杠命令和 MCP 服务器（可以运行程序），安装或开关其他扩展。它添加的随它一起移除。"
+      }
+    },
+    {
+      "permission": "plugins.call",
+      "risk": "caution",
+      "title": {
+        "en": "Use other plugins",
+        "zh-CN": "调用其他插件"
+      },
+      "description": {
+        "en": "Call the functions other plugins offer.",
+        "zh-CN": "调用其他插件公开的功能。"
       }
     },
     {
@@ -572,6 +644,9 @@
     "api.version": null,
     "app.colorMode": null,
     "app.locale": null,
+    "background.cancel": "background",
+    "background.list": "background",
+    "background.schedule": "background",
     "bots.channelStatus": "bots.bridge",
     "bots.credentials": "bots.bridge",
     "bots.inbound": "bots.bridge",
@@ -627,6 +702,7 @@
     "network.ws.close": "network",
     "network.ws.open": "network",
     "network.ws.send": "network",
+    "plugins.call": "plugins.call",
     "process.kill": "process.run",
     "process.list": "process.run",
     "process.run": "process.run",
@@ -681,6 +757,13 @@
     "storage.get": null,
     "storage.keys": null,
     "storage.set": null,
+    "system.available": null,
+    "system.clipboard.read": "system.clipboard",
+    "system.clipboard.write": "system.clipboard",
+    "system.notify": "system.notify",
+    "system.open": "system.open",
+    "system.shortcuts.register": "system.shortcuts",
+    "system.shortcuts.unregister": "system.shortcuts",
     "tools.call": null,
     "tools.list": null,
     "tools.read": null,
@@ -747,6 +830,9 @@
     "memory.update": null,
     "memory.delete": null,
     "quota.read": null,
+    "background.wake": "background",
+    "system.notificationClicked": "system.notify",
+    "system.shortcut": "system.shortcuts",
     "session.created": "sessions.summary",
     "session.started": "sessions.summary",
     "session.renamed": "sessions.summary",

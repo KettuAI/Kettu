@@ -12,34 +12,14 @@ import {
   type HostSyncPluginItem,
 } from '@shared/config-sync-bridge'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
-import {
-  checkSetting,
-  effectiveSetting,
-  type InstalledKettuPlugin,
-  type PluginSource,
-} from '@shared/plugins'
+import { settingTravels } from '@shared/plugin-settings'
+import { checkSetting, type InstalledKettuPlugin, type PluginSource } from '@shared/plugins'
 import { logText } from '../localized-error'
+import { isNativeBinaryPackagePath } from './access'
 import type { PluginPackage } from './package'
 import type { PluginsDeps } from './service'
+import { keepValue } from './setting-targets'
 import type { PluginRecord, PluginsFile } from './store'
-
-/** 触发 S6 安全门禁识别的原生二进制文件扩展名集合。 */
-const NATIVE_BINARY_EXTENSIONS = new Set([
-  '.exe',
-  '.dll',
-  '.so',
-  '.dylib',
-  '.bin',
-  '.wasm',
-  '.node',
-])
-
-/** 判定包内相对路径是否指向原生二进制文件。 */
-export function isNativeBinaryPackagePath(relPath: string): boolean {
-  const lower = relPath.toLowerCase()
-  const dot = lower.lastIndexOf('.')
-  return dot >= 0 && NATIVE_BINARY_EXTENSIONS.has(lower.slice(dot))
-}
 
 /** 递归检测插件解包目录是否包含原生二进制文件（跳过符号链接）。 */
 async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolean> {
@@ -252,15 +232,10 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
     for (const [key, rawValue] of Object.entries(item.values ?? {})) {
       const setting = record.contents.settings.find((decl) => decl.key === key)
       // 严禁写入或清空任何 secret 声明项
-      if (!setting || setting.type === 'secret') continue
+      if (!setting || !settingTravels(setting.type)) continue
       const checked = checkSetting(setting, rawValue)
       if ('error' in checked) continue
-      const needsExplicitUrlSave =
-        setting.type === 'url' && record.values[key] === undefined && checked.value !== ''
-      if (needsExplicitUrlSave || effectiveSetting(setting, record.values[key]) !== checked.value) {
-        record.values[key] = checked.value
-        settingKeys.push(key)
-      }
+      if (keepValue(record, setting, checked.value)) settingKeys.push(key)
     }
 
     if (item.toolAgents !== undefined) {

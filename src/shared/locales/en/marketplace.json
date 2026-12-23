@@ -610,7 +610,7 @@
       },
       "systemOpen": {
         "name": "Open links and files",
-        "description": "Open web pages in your browser and files in the apps you use for them."
+        "description": "After you click something of it, open web pages in your browser and files in the apps you use for them."
       },
       "systemClipboard": {
         "name": "Use the clipboard",
@@ -1170,6 +1170,68 @@
       "openMemory": "Settings › Memory",
       "switch": "Show {{title}}",
       "macOnly": "Mac app only"
+    },
+    "field": {
+      "notSet": "Not set",
+      "choose": "Choose…",
+      "change": "Change…",
+      "clear": "Clear {{name}}",
+      "nonePicked": "None picked",
+      "notNumber": "Enter a number.",
+      "range": "From {{min}} to {{max}}.",
+      "atLeast": "At least {{min}}.",
+      "atMost": "At most {{max}}.",
+      "step": "In steps of {{step}} from {{from}}.",
+      "hex": "{{name}}, as hex",
+      "providers": "Model providers",
+      "agents": "Agents"
+    },
+    "opens": {
+      "folder": {
+        "both": "The plugin can read and change what is in this folder.",
+        "read": "The plugin can read what is in this folder.",
+        "write": "The plugin can change what is in this folder.",
+        "nothing": "The plugin cannot open your home folder, a whole disk or a network path. Choose another folder.",
+        "unchosen": "The plugin can open this folder once you choose it yourself."
+      },
+      "file": {
+        "both": "The plugin can read and change this file.",
+        "read": "The plugin can read this file.",
+        "write": "The plugin can change this file.",
+        "nothing": "The plugin cannot open a file on a network path. Choose another file.",
+        "unchosen": "The plugin can open this file once you choose it yourself."
+      }
+    },
+    "background": {
+      "heading": "In the background",
+      "start": "Runs with Kettu",
+      "startNote": "Its script loads when Kettu starts and stays loaded.",
+      "everyMinutes_one": "Wakes every minute",
+      "everyMinutes_other": "Wakes every {{count}} minutes",
+      "everyHours_one": "Wakes every hour",
+      "everyHours_other": "Wakes every {{count}} hours",
+      "once": "Wakes once",
+      "next": "Next {{when}}",
+      "waits": "Starts again when you turn the plugin on.",
+      "notYet": "Has not woken yet",
+      "lastWoke": "Last woke {{when}}",
+      "shortcut": "Shortcut",
+      "shortcutNote": "Works in every app while the plugin is on."
+    },
+    "needs": {
+      "heading": "Needs",
+      "installed": "Installed",
+      "off": "Installed, but turned off. Turn it on for this plugin to work.",
+      "missing": "Not installed. This plugin may not work without it.",
+      "unavailable": "Could not be found to install. Add it yourself for this plugin to work.",
+      "alsoInstalls": "Also installs {{name}}",
+      "install_one": "Install {{count}} plugin",
+      "install_other": "Install {{count}} plugins"
+    },
+    "offers": {
+      "heading": "For other plugins",
+      "address": "Other plugins call it by the name",
+      "copy": "Copy the name"
     },
     "secret": {
       "set": "Set",
@@ -5017,12 +5079,18 @@
       "removes": "Also removed",
       "nothingElse": "Only the item itself. Nothing else changes.",
       "secrets": "{{names}}",
+      "neededBy_one": "{{names}} needs this plugin. It stays installed, but what it uses this one for will fail.",
+      "neededBy_other": "{{names}} need this plugin. They stay installed, but what they use this one for will fail.",
       "secretsNote": "The copy kept in the keychain.",
       "settings": "Its settings",
-      "settingsNote": "The {{count}} settings you filled in.",
-      "skills": "Its {{count}} skills",
-      "servers": "Its {{count}} MCP servers",
-      "workflows": "Its {{count}} workflows",
+      "settingsNote_one": "The setting you filled in.",
+      "settingsNote_other": "The {{count}} settings you filled in.",
+      "skills_one": "Its {{count}} skill",
+      "skills_other": "Its {{count}} skills",
+      "servers_one": "Its {{count}} MCP server",
+      "servers_other": "Its {{count}} MCP servers",
+      "workflows_one": "Its {{count}} workflow",
+      "workflows_other": "Its {{count}} workflows",
       "channels": "The channels it added for Bots",
       "channelsNote": "Bots that use them stop getting messages from there.",
       "memory": "The memory it keeps",
@@ -5489,6 +5557,8 @@
       "setting_other": "Changed {{n}} settings",
       "plugin_one": "Used {{n}} other plugin",
       "plugin_other": "Used {{n}} other plugins",
+      "called_one": "Called by {{n}} other plugin",
+      "called_other": "Called by {{n}} other plugins",
       "system_one": "Used {{n}} system feature",
       "system_other": "Used {{n}} system features"
     }

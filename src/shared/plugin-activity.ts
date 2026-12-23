@@ -15,6 +15,7 @@ export const PLUGIN_ACTIVITY_KINDS = [
   'model', // a model it asked
   'setting', // a setting or an extension it changed
   'plugin', // another plugin it called
+  'called', // another plugin that called it
   'system', // a notification, the clipboard, a link it opened
 ] as const
 export type PluginActivityKind = (typeof PLUGIN_ACTIVITY_KINDS)[number]
@@ -55,9 +56,12 @@ export const PLUGIN_ACTIVITY_OTHERS = '*'
 export const PLUGIN_REPORT_ENTRIES = 200
 const REPORT_TARGET_CHARS = 200
 
+/** What other plugins did to a plugin says nothing of what it did, so a report leaves it out. */
+type PluginReportKind = Exclude<PluginActivityKind, 'called'>
+
 /** One line of the activity in a report: a shortened target, and no title of a session. */
 export interface PluginReportEntry {
-  kind: PluginActivityKind
+  kind: PluginReportKind
   /** Absent where the target is private: a session, a request. */
   target?: string
   count: number
@@ -122,9 +126,9 @@ function reportTarget(kind: PluginActivityKind, target: string): string | null {
       return /^(?:browser_navigate|device_open_url): /.test(target)
         ? target
         : target.split(':', 1)[0]!
-    // A link it opened is named by its host; the rest are Kettu's own names.
+    // A link it opened is named by its host, a file by its path; the rest are Kettu's own names.
     case 'system':
-      return /^[a-z][a-z0-9+.-]*:/i.test(target) ? hostOf(target) : target
+      return /^[a-z][a-z0-9+.-]*:/i.test(target) ? hostOf(target) : shortPath(target)
     default:
       return target
   }
@@ -137,8 +141,9 @@ function reportTarget(kind: PluginActivityKind, target: string): string | null {
  * host they went to.
  */
 export function reportActivity(entries: readonly PluginActivityEntry[]): PluginReportEntry[] {
-  const kinds = new Map<PluginActivityKind, Map<string, PluginReportEntry>>()
+  const kinds = new Map<PluginReportKind, Map<string, PluginReportEntry>>()
   for (const entry of entries) {
+    if (entry.kind === 'called') continue
     const target = reportTarget(entry.kind, entry.target)?.slice(0, REPORT_TARGET_CHARS) ?? ''
     const merged = kinds.get(entry.kind) ?? new Map<string, PluginReportEntry>()
     kinds.set(entry.kind, merged)
@@ -165,7 +170,7 @@ export function reportActivity(entries: readonly PluginActivityEntry[]): PluginR
     kept.lastAt = Math.max(kept.lastAt, entry.lastAt)
   }
   return PLUGIN_ACTIVITY_KINDS.flatMap((kind) =>
-    [...(kinds.get(kind)?.values() ?? [])]
+    [...((kind === 'called' ? undefined : kinds.get(kind))?.values() ?? [])]
       .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
       .map((entry, rank) => ({ entry, rank })),
   )
@@ -188,9 +193,8 @@ export function reportEntriesOf(value: unknown): PluginReportEntry[] | null {
       string,
       unknown
     >
-    if (!isPluginActivityKind(kind) || !total(count) || !total(firstAt) || !total(lastAt)) {
-      return null
-    }
+    if (!isPluginActivityKind(kind) || kind === 'called') return null
+    if (!total(count) || !total(firstAt) || !total(lastAt)) return null
     if (
       target !== undefined &&
       (typeof target !== 'string' || target.length > REPORT_TARGET_CHARS)

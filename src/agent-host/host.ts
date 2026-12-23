@@ -68,10 +68,9 @@ import {
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
-import { pluginText, type InstalledKettuPlugin } from '@shared/plugins'
+import type { InstalledKettuPlugin } from '@shared/plugins'
 import { authorOfCaller, pluginOfCaller } from '@shared/plugin-caller'
 import { createRedactor, type Redactor } from '@shared/log/redact'
-import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
 import { parseReportRequest } from '@shared/report'
 import {
@@ -420,6 +419,7 @@ import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import { PluginActivityStore } from './plugin-runtime/activity'
+import { pluginCatalog } from './host/plugin-catalog'
 import { pluginChoiceHandlers } from './host/plugin-choices'
 import { createPluginControl } from './host/plugin-control'
 import { PluginEventSender } from './host/plugin-events'
@@ -428,6 +428,8 @@ import { createPluginDomains, optionParts, type PluginHostParts } from './host/p
 import { PluginInterface } from './host/plugin-interface'
 import { createPluginViews } from './host/plugin-views'
 import { createBinaryHttpsTransport } from './plugin-runtime/network'
+import { PluginSystemBridge } from './plugin-runtime/system-bridge'
+import { findListing } from './plugins/requirements'
 import { PluginStorage } from './plugin-runtime/storage'
 import { PluginMemoryBackendDispatcher } from './plugin-runtime/memory-backend'
 import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
@@ -1100,6 +1102,8 @@ export class AgentHost {
   }))
   /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
   private readonly pluginDomains = createPluginDomains(() => this.pluginParts())
+  /** What plugins ask of the system, which main does and answers. */
+  readonly pluginSystem = new PluginSystemBridge((message) => this.options.send(message))
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
   private readonly pluginHost: PluginHostClient = new PluginHostClient({
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
@@ -1504,7 +1508,7 @@ export class AgentHost {
       apply: (patch) => this.settingsCall({ kind: 'change', patch }),
       pluginCeiling: (id, agentId) => this.sessions.steering.ceiling(id, agentId, null),
       setPluginSetting: async (pluginId, key, value) => {
-        await this.plugins.setSetting(pluginId, key, value)
+        await this.plugins.setSettingScalar(pluginId, key, value)
       },
       setMemorySetting: async (id, value) => {
         const patch = memoryRowPatch(id, value)
@@ -2435,6 +2439,14 @@ export class AgentHost {
       },
       kettu: (id) => this.marketCommunity.download(id, 'agent-plugin'),
       listing: (id) => this.marketCommunity.listing(id),
+      listingNamed: (publisher, name) =>
+        findListing((query) => this.marketCommunity.directory(query), publisher, name),
+      settingTargets: {
+        homeDir: options.homeDir ?? os.homedir(),
+        platform,
+        hasAgent: (id) => this.agents.has(id as AgentId),
+        hasProvider: (id) => this.providerLibrary.get(id) !== null,
+      },
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
       page: (pluginId) => this.pluginDomains.page(pluginId),
       scriptState: (pluginId) =>
@@ -5119,7 +5131,8 @@ export class AgentHost {
     host.sessionsLoaded = true
     host.agentProvidersData = loadedAgentProviders
     // Before anything starts a session, so the agents plugins added are there.
-    await host.pluginDomains.start()
+    const startedUp = Promise.withResolvers<void>()
+    await host.pluginDomains.start(startedUp.promise)
     // Push initial archived bot_work exclusions before the deferred search indexer starts.
     void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
       writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
@@ -5261,6 +5274,7 @@ export class AgentHost {
       host.providerModelWatch.start()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
+      startedUp.resolve()
     })
     if (pendingUpdateResume && interruptedIds.length > 0) {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
@@ -6871,37 +6885,7 @@ export class AgentHost {
     } catch {
       // As above.
     }
-    const plugins: CatalogPlugin[] = []
-    for (const plugin of await this.plugins.list()) {
-      const { contents } = plugin
-      if (contents.settings.length === 0) continue
-      plugins.push({
-        id: plugin.id,
-        title: pluginText(contents.titles, contents.title, this.settings.locale),
-        settings: contents.settings.map((setting) => ({
-          key: setting.key,
-          type: setting.type,
-          title: setting.title,
-          ...(setting.description ? { description: setting.description } : {}),
-          ...(setting.options ? { options: setting.options } : {}),
-        })),
-      })
-      for (const setting of contents.settings) {
-        const row = `${plugin.id}:${setting.key}`
-        // A secret only as whether it is set.
-        if (setting.type === 'secret') {
-          facts[toolId('plugins.secret', row)] = (plugin.secretsSet ?? []).includes(setting.key)
-        } else {
-          const id =
-            setting.type === 'boolean'
-              ? 'plugins.switch'
-              : setting.type === 'select'
-                ? 'plugins.choice'
-                : 'plugins.text'
-          facts[toolId(id, row)] = plugin.values?.[setting.key] ?? null
-        }
-      }
-    }
+    const plugins = pluginCatalog(await this.plugins.list(), this.settings.locale, facts)
     const memoryBackends = this.plugins
       .memoryBackends(this.settings.locale)
       .map(({ id, name, layers }) => ({ id, name, layers }))
@@ -8188,6 +8172,8 @@ export class AgentHost {
         await this.agents.removePluginAgent(agentId)
         await this.sessions.agentsRemoved([agentId])
       },
+      system: this.pluginSystem,
+      wake: (pluginId, trigger) => this.readyPluginHost.activate(pluginId, trigger),
       trash: (paths) => this.trash(paths),
       tell: (pluginId, event, payload) => this.pluginEvents.to(pluginId, event, payload),
       env: this.env,
@@ -8224,6 +8210,7 @@ export class AgentHost {
     this.externalQuotas?.reconcileSources()
     void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
+      void this.pluginDomains.listed()
       this.pushPluginState()
       this.hub.broadcast({ type: 'plugins.changed' })
       this.sessions.toolPluginsChanged(this.pluginHooks.wants('session.beforeTool'))
@@ -10291,6 +10278,7 @@ export class AgentHost {
     this.revealCalls.clear()
     for (const resolve of this.openBrowserCalls.values()) resolve(false)
     this.openBrowserCalls.clear()
+    this.pluginSystem.dispose()
     for (const resolve of this.decisionRenderCalls.values()) resolve(null)
     this.decisionRenderCalls.clear()
     for (const resolve of this.fileAccessProbeCalls.values()) resolve('unknown')
@@ -12154,8 +12142,8 @@ export class AgentHost {
         ),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source }) => this.plugins.inspect(source),
-      'plugins.install': async ({ token, acceptRecall }) => {
-        const plugin = await this.plugins.install(token, acceptRecall)
+      'plugins.install': async ({ token, acceptRecall, required }) => {
+        const plugin = await this.plugins.install(token, acceptRecall, required)
         await this.pluginScripts.whenReady()
         return plugin
       },
@@ -12187,7 +12175,7 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         if (enabled) {
           await this.pluginHost.enable(pluginId)
-          await this.pluginDomains.changed(pluginId, 'on')
+          await this.pluginDomains.listed()
           return this.plugins.view(pluginId)
         }
         return plugin

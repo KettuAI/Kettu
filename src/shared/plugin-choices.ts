@@ -3,13 +3,13 @@
 
 import type { PluginNoticeKind } from './plugin-channels'
 import type { PluginControls } from './plugin-controls'
-import type { InstalledKettuPlugin } from './plugins'
+import type { InstalledKettuPlugin, PluginSettingValue } from './plugins'
 import type { AgentId } from './thread'
 
 export interface PluginChoicesContract {
   // Sets a setting the plugin declares, other than a secret, to a value its declaration takes.
   'plugins.setSetting': {
-    params: { pluginId: string; key: string; value: string | boolean }
+    params: { pluginId: string; key: string; value: PluginSettingValue }
     result: InstalledKettuPlugin
   }
   // Sets a secret the plugin declares, or with null clears it. The host keeps it in the system's

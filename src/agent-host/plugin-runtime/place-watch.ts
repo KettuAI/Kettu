@@ -6,8 +6,8 @@ import { stat } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 import type { FilesService } from '../files'
 import { FilesWatches, type FilesWatchesOptions } from '../files-watch'
-import { FileError, shownPath, type PlacePaths } from './place-paths'
-import type { PlaceName, Spot } from './places'
+import { FileError, ownRoot, shownPath, type PlacePaths } from './place-paths'
+import type { Place, PlaceName, Spot } from './places'
 
 /** The most paths one event names; `more` says that others changed too. */
 export const CHANGED_PATHS_MAX = 200
@@ -18,6 +18,7 @@ export interface FilesChanged {
   watch: string
   project?: string
   session?: string
+  setting?: string
   paths: string[]
   more: boolean
 }
@@ -30,6 +31,8 @@ interface Watch {
   only: string | null
   own: string | null
   name: PlaceName | null
+  /** The real path of what the user chose, for a watch in one of the plugin's settings. */
+  chosen: string | null
   /** A path below `root` as the plugin names it. */
   shown(relative: string): string
 }
@@ -76,8 +79,9 @@ export class PlaceWatches {
       pluginId,
       root,
       only: file ? this.paths.p.basename(real) : null,
-      own: spot.place?.root ?? null,
+      own: ownRoot(spot),
       name: spot.place?.name ?? null,
+      chosen: spot.place && 'setting' in spot.place.name ? spot.folders[0]! : null,
       shown: (relative) => (file ? spot.shown : this.paths.below(spot, relative)),
     })
     this.folders.add(root, id, id)
@@ -92,6 +96,15 @@ export class PlaceWatches {
     this.watches.delete(id)
     this.folders.remove(watch.root, id)
     return true
+  }
+
+  /** Ends the watches of the plugin in a setting that no longer holds what they are in. */
+  async recheck(pluginId: string, now: (key: string) => Promise<Place>): Promise<void> {
+    for (const [id, { name, chosen, ...watch }] of [...this.watches]) {
+      if (watch.pluginId !== pluginId || !name || !('setting' in name)) continue
+      const place = await now(name.setting).catch(() => null)
+      if (place?.folders[0] !== chosen) this.remove(pluginId, id)
+    }
   }
 
   stopped(pluginId: string): void {

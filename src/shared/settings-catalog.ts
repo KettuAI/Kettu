@@ -17,7 +17,8 @@ import {
   type NotificationSoundScenario,
 } from './notification-sounds'
 import type { Platform } from './platform'
-import { PLUGIN_SETTING_CHARS } from './plugins'
+import type { PluginSetting } from './plugin-settings'
+import { pluginSettingEntries } from './settings-catalog-plugins'
 import {
   hasCredentials,
   normalizeBrowserProxyCatalogValue,
@@ -213,13 +214,7 @@ export interface SettingOption {
 }
 
 /** A setting a plugin declares, as the catalog lists it: its words are the plugin's own. */
-export interface CatalogPluginSetting {
-  key: string
-  type: 'boolean' | 'string' | 'select' | 'secret' | 'url'
-  title: string
-  description?: string
-  options?: readonly { value: string; title: string }[]
-}
+export type CatalogPluginSetting = PluginSetting
 
 export interface CatalogPlugin {
   id: string
@@ -307,6 +302,11 @@ export interface CatalogEntry {
   check?(value: string): boolean
   /** 可选：将文本或特殊值映射为本地化文案键（如内置浏览器代理的 `follow` / `direct`）。 */
   valueLabel?(value: SettingScalar): TextKey | null
+  /** For a row whose item says what it takes: that in words, and a given value as it takes it. */
+  own?(
+    ctx: CatalogContext,
+    item: string | null,
+  ): { takes: string; coerce(value: unknown): { value: SettingScalar } | { error: string } } | null
   /** The value in the settings file; absent for what the host reads elsewhere, as a fact. */
   get?(file: SettingsFile, item: string | null): SettingScalar
   /** The patch that sets the value, for the kinds agents may change. */
@@ -323,48 +323,6 @@ function choices(
   key: (value: string) => TextKey,
 ): SettingOption[] {
   return values.map((value) => ({ value, label: { key: key(String(value)) } }))
-}
-
-/** The plugin and the setting a plugin row's item names, `pluginId:key`; null when none does. */
-export function pluginSettingOf(
-  ctx: CatalogContext,
-  item: string | null,
-): { plugin: CatalogPlugin; setting: CatalogPluginSetting } | null {
-  const at = item?.indexOf(':') ?? -1
-  if (item === null || at < 0) return null
-  const plugin = ctx.plugins.find((each) => each.id === item.slice(0, at))
-  const setting = plugin?.settings.find((each) => each.key === item.slice(at + 1))
-  return plugin && setting ? { plugin, setting } : null
-}
-
-/** A row of the plugin settings: one entry per kind of setting, for the settings that are of it. */
-function pluginSetting(
-  type: CatalogPluginSetting['type'],
-  rest: Pick<CatalogEntry, 'kind'> & Partial<CatalogEntry>,
-): CatalogEntry {
-  return {
-    section: 'marketplace',
-    row: 'setting',
-    // Never read: `literal` gives the plugin's own words.
-    name: 'sections.marketplace',
-    part: 'host',
-    plugins: 'closed',
-    item: 'plugin',
-    store: 'plugin',
-    on: (ctx, item) => pluginSettingOf(ctx, item)?.setting.type === type,
-    literal: (ctx, item) => {
-      const found = pluginSettingOf(ctx, item)
-      return {
-        name: found?.setting.title ?? '',
-        ...(found?.setting.description ? { description: found.setting.description } : {}),
-      }
-    },
-    target: (item) => ({
-      item: item?.slice(0, item.indexOf(':')) ?? null,
-      row: `setting-${item?.slice(item.indexOf(':') + 1) ?? ''}`,
-    }),
-    ...rest,
-  }
 }
 
 const isAgent = (ctx: CatalogContext, item: string | null): boolean =>
@@ -1665,6 +1623,18 @@ const ENTRIES = {
     access: 'change',
     on: (ctx) => ctx.desktop,
     ...flag('notifications', 'planLimits', (file) => file.notifications.planLimits),
+  },
+  'notifications.plugins': {
+    section: 'notifications',
+    row: 'plugins',
+    group: 'notifications.groups.when',
+    name: 'notifications.plugins.name',
+    description: 'notifications.plugins.description',
+    keywords: 'notifications.plugins.keywords',
+    part: 'desktop',
+    access: 'change',
+    on: (ctx) => ctx.desktop,
+    ...flag('notifications', 'plugins', (file) => file.notifications.plugins),
   },
   'notifications.sound': {
     section: 'notifications',
@@ -3914,26 +3884,7 @@ const ENTRIES = {
   },
 
   // ---- Plugins
-  'plugins.switch': pluginSetting('boolean', {
-    access: 'change',
-    kind: 'switch',
-    options: ON_OFF,
-  }),
-  'plugins.choice': pluginSetting('select', {
-    access: 'change',
-    kind: 'choice',
-    options: (ctx, item) =>
-      (pluginSettingOf(ctx, item)?.setting.options ?? []).map((option) => ({
-        value: option.value,
-        label: { text: option.title },
-      })),
-  }),
-  'plugins.text': pluginSetting('string', {
-    access: 'change',
-    kind: 'text',
-    chars: PLUGIN_SETTING_CHARS,
-  }),
-  'plugins.secret': pluginSetting('secret', { kind: 'secret' }),
+  ...pluginSettingEntries(ON_OFF),
 
   // ---- Advanced
   'advanced.proxy': {
@@ -4441,6 +4392,8 @@ export function coerce(
   item: string | null,
   value: unknown,
 ): { value: SettingScalar } | { error: string } {
+  const own = entry.own?.(ctx, item)
+  if (own) return own.coerce(value)
   switch (entry.kind) {
     case 'switch': {
       if (value === true || value === 'on' || value === 'true') return { value: true }

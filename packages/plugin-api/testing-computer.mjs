@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 const READ_DEFAULT_BYTES = 256 * 1024
 const READ_MAX_BYTES = 512 * 1024
 const WATCH_MS = 200
+const PLACE = ['project', 'session', 'setting', 'path']
 const FIRST_COMMIT = '1'.repeat(40)
 const NEXT_COMMIT = '2'.repeat(40)
 
@@ -18,6 +19,8 @@ const NEXT_COMMIT = '2'.repeat(40)
  * @property {() => number} now
  * @property {(ms: number, callback: () => void) => void} later Runs on the test's clock.
  * @property {(event: string, payload: unknown) => Promise<unknown>} emit
+ * @property {(key: string) => { type: string, value: unknown } | null} chosen What the user chose in
+ *   a setting; null for one the manifest does not declare, and a value of undefined for a default.
  * @property {import('./testing.d.ts').PluginHarnessOptions} options
  *
  * @typedef {(...args: any[]) => any} Call
@@ -78,8 +81,16 @@ function oneOf(o, key, values, fallback) {
   return value
 }
 
+const HOME = '/home/you'
+
 /** @param {Record<string, any>} o */
 function placeOf(o) {
+  if (o.setting !== undefined) {
+    if (o.project !== undefined || o.session !== undefined) {
+      throw new Error('Name a project, a session or a setting, only one of them')
+    }
+    return 'setting'
+  }
   if (o.project !== undefined && o.session !== undefined) {
     throw new Error('Name a project or a session, not both')
   }
@@ -114,11 +125,15 @@ function pageAfter(all, limit, cursor) {
  * @property {Map<string, { bytes: Buffer, at: number }>} files
  * @property {Set<string>} made The folders made without a file in them.
  *
- * @typedef {{ folder: Folder, path: string, shown: string }} Spot
+ * @typedef {object} Spot
+ * @property {Folder} folder
+ * @property {string} path
+ * @property {string} shown
+ * @property {{ key: string, root: string }} [chosen] The setting it is in, and where its folder is.
  */
 
 /** @param {Harness} harness */
-function computerFiles({ permissions, need, now, later, emit, options }) {
+function computerFiles({ permissions, need, now, later, emit, options, chosen }) {
   /** @type {Map<string, Folder>} */
   const folders = new Map()
   /** @type {string[]} */
@@ -136,7 +151,7 @@ function computerFiles({ permissions, need, now, later, emit, options }) {
     const files = Object.entries(given).map(
       ([at, content]) =>
         /** @type {const} */ ([
-          namesOf(at.replace(/^~\//, '/home/you/')).join('/'),
+          namesOf(at.replace(/^~(?=\/)/, HOME)).join('/'),
           { bytes: Buffer.from(content), at: now() },
         ]),
     )
@@ -151,12 +166,63 @@ function computerFiles({ permissions, need, now, later, emit, options }) {
   add('anywhere', {}, options.files?.anywhere)
 
   /**
+   * A path in what the user chose in a setting, which is one of those anywhere else.
+   * @param {Record<string, any>} o
+   * @param {boolean} root
+   * @returns {Spot}
+   */
+  const chosenSpot = (o, root) => {
+    const key = text(o, 'setting')
+    const setting = chosen(key)
+    if (setting?.type !== 'folder' && setting?.type !== 'file') {
+      throw new Error(`The plugin declares no folder or file setting "${key}"`)
+    }
+    const { type, value } = setting
+    if (value === undefined) {
+      throw new Error(`The setting "${key}" holds a ${type} the user did not choose`)
+    }
+    if (value === null || value === '') {
+      throw new Error(`The user has chosen no ${type} in the setting "${key}"`)
+    }
+    const at = namesOf(String(value).replace(/^~(?=\/|$)/, HOME)).join('/')
+    if (type === 'folder' && `${HOME}/`.startsWith(at === '' ? '/' : `/${at}/`)) {
+      throw new Error(
+        `The setting "${key}" holds the home folder or a whole disk: it opens nothing`,
+      )
+    }
+    if (
+      o.path !== undefined &&
+      (typeof o.path !== 'string' || /^(?:[\\/~]|[A-Za-z]:)/.test(o.path))
+    ) {
+      throw new Error('path must be relative to the folder in the setting')
+    }
+    const below = namesOf(o.path ?? '').join('/')
+    const cut = at.lastIndexOf('/') + 1
+    const base = type === 'file' ? at.slice(0, Math.max(0, cut - 1)) : at
+    const path = type === 'file' ? at.slice(cut) : below
+    if (type === 'file' && below !== '' && below !== path) {
+      throw new Error('The user chose a file in this setting: leave path out')
+    }
+    if (path === '' && !root) throw new Error('path must name a file or folder')
+    if (path.split('/').some((name) => name.toLowerCase() === '.git')) {
+      throw new Error(`${path} is in a .git folder, which only the git calls reach`)
+    }
+    return {
+      folder: /** @type {Folder} */ (folders.get('anywhere')),
+      path: [base, path].filter(Boolean).join('/'),
+      shown: path || '.',
+      chosen: { key, root: base },
+    }
+  }
+
+  /**
    * @param {Record<string, any>} o
    * @param {{ root?: boolean, held?: string[] }} [settings]
    * @returns {Spot}
    */
   const spotOf = (o, { root = false, held = permissions } = {}) => {
     const place = placeOf(o)
+    if (place === 'setting') return chosenSpot(o, root)
     const given = o.path ?? ''
     if (typeof given !== 'string') throw new Error('path must be text')
     if (place === null) {
@@ -171,7 +237,7 @@ function computerFiles({ permissions, need, now, later, emit, options }) {
     }
     const folder = folders.get(place === null ? 'anywhere' : `${place} ${o[place]}`)
     if (!folder) throw new Error(`There is no such ${place}`)
-    const names = namesOf(given.replace(/^~\//, '/home/you/'))
+    const names = namesOf(given.replace(/^~(?=\/)/, HOME))
     if (names.some((name) => name.toLowerCase() === '.git')) {
       throw new Error(`${given} is in a .git folder, which only the git calls reach`)
     }
@@ -184,14 +250,17 @@ function computerFiles({ permissions, need, now, later, emit, options }) {
    * @param {Spot} spot
    * @param {string} path
    */
-  const shownBelow = ({ folder, path: base, shown }, path) =>
-    folder.name.project === undefined && folder.name.session === undefined
-      ? shown.replace(/\/+$/, '') + path.slice(base.length)
-      : path
+  const shownBelow = ({ folder, path: base, shown, chosen: within }, path) =>
+    within
+      ? path.slice(within.root === '' ? 0 : within.root.length + 1)
+      : folder.name.project === undefined && folder.name.session === undefined
+        ? shown.replace(/\/+$/, '') + path.slice(base.length)
+        : path
 
   /** @param {Spot} spot */
-  const isFolder = ({ folder, path }) =>
+  const isFolder = ({ folder, path, chosen: within }) =>
     path === '' ||
+    path === within?.root ||
     folder.made.has(path) ||
     [...folder.files.keys(), ...folder.made].some((at) => at.startsWith(`${path}/`))
 
@@ -245,7 +314,7 @@ function computerFiles({ permissions, need, now, later, emit, options }) {
     watch.changed.clear()
     await emit('files.changed', {
       watch: id,
-      ...watch.spot.folder.name,
+      ...(watch.spot.chosen ? { setting: watch.spot.chosen.key } : watch.spot.folder.name),
       paths: paths.slice(0, 200),
       more: paths.length > 200,
     })
@@ -278,10 +347,12 @@ function computerFiles({ permissions, need, now, later, emit, options }) {
   const pairOf = (input) => {
     const o = optionsOf(input, ['from', 'to', 'replace'])
     for (const key of ['from', 'to']) {
-      if (o[key] === undefined) throw new Error(`${key} must say where: { project, path }`)
+      if (o[key] === undefined) {
+        throw new Error(`${key} must say where: { project, path } or { setting, path }`)
+      }
     }
     const [from, to] = [o.from, o.to].map((at, index) =>
-      spotOf(optionsOf(at, ['project', 'session', 'path'], index === 0 ? 'from' : 'to')),
+      spotOf(optionsOf(at, PLACE, index === 0 ? 'from' : 'to')),
     )
     return { from: /** @type {Spot} */ (from), to: /** @type {Spot} */ (to), replace: o.replace }
   }
@@ -317,7 +388,6 @@ function computerFiles({ permissions, need, now, later, emit, options }) {
     return { path: to.shown }
   }
 
-  const PLACE = ['project', 'session', 'path']
   /** @type {Record<string, Call>} */
   const calls = {
     'files.stat': (input) => {
@@ -494,7 +564,11 @@ function computerFiles({ permissions, need, now, later, emit, options }) {
     },
     trashed,
   }
-  return { calls, files }
+  /** The user chose something else in a setting: what was watched there is not any more. */
+  const settingChanged = (/** @type {string} */ key) => {
+    for (const [id, { spot }] of watches) if (spot.chosen?.key === key) watches.delete(id)
+  }
+  return { calls, files, settingChanged }
 }
 
 /** @param {Harness} harness */
@@ -790,12 +864,13 @@ function computerGit({ need, now, options }) {
  * @param {Harness} harness
  */
 export function testComputer(harness) {
-  const { calls: fileCalls, files } = computerFiles(harness)
+  const { calls: fileCalls, files, settingChanged } = computerFiles(harness)
   const { calls: programCalls, commands, programs } = computerPrograms(harness)
   const { calls: repositoryCalls, gitCalls } = computerGit(harness)
   return {
     calls: { ...fileCalls, ...programCalls, ...repositoryCalls },
     files,
+    settingChanged,
     commands,
     programs,
     gitCalls,

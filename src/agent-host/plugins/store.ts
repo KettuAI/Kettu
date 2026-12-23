@@ -16,7 +16,6 @@ import {
   PLUGIN_ITEM_NAME,
   PLUGIN_NAME,
   PLUGIN_TOOL_NAME,
-  PLUGIN_SETTING_CHARS,
   isPluginHookEvent,
   isPluginPermission,
   pluginItem,
@@ -32,6 +31,16 @@ import {
   type PluginSource,
   type PluginTool,
 } from '@shared/plugins'
+import {
+  modelChoice,
+  PLUGIN_TEXT_SETTING_CHARS,
+  type PluginSettingSection,
+} from '@shared/plugin-settings'
+import {
+  MIN_WAKE_MS,
+  PLUGIN_SCHEDULE_NAME,
+  type PluginBackgroundDecl,
+} from '@shared/plugin-background'
 import { isAgentId, type AgentId } from '@shared/agents'
 import { SKILL_NAME } from '@shared/marketplace'
 import { isAbsolutePath } from '../paths'
@@ -52,6 +61,8 @@ import {
 import { addedOf, type AddedExtensions } from './added'
 import { parseSlots, type SlotContext } from './slots'
 import { safePackagePath } from './package'
+import { parseRequires } from './manifest-background'
+import { parseProvides } from './manifest-tools'
 import { acceptedRecallsOf, heldRecallOf, type HeldRecall } from './recall-match'
 
 export const PLUGINS_VERSION = 1
@@ -117,6 +128,11 @@ export interface PluginRecord {
   updateError: string | null
   /** What the user set for the plugin's settings but a secret, by key. */
   values: Record<string, PluginSettingValue>
+  /**
+   * Where each folder and file the user chose in a setting really is, by the setting's key; null
+   * for one that opens nothing to the plugin.
+   */
+  chosen?: Record<string, string | null>
   /** The notice kinds the user sends to each declared channel, by its id; none by default. */
   channelKinds: Record<string, PluginNoticeKind[]>
   /** The line its script last set about itself, kept so it shows before the script wakes again. */
@@ -404,6 +420,48 @@ function localesOf(value: unknown): PluginContents['locales'] {
   }
 }
 
+function backgroundOf(value: unknown): PluginBackgroundDecl | null {
+  if (!isRecord(value) || !Array.isArray(value.schedules)) return null
+  const schedules = value.schedules.filter(
+    (item): item is PluginBackgroundDecl['schedules'][number] =>
+      isRecord(item) &&
+      typeof item.name === 'string' &&
+      PLUGIN_SCHEDULE_NAME.test(item.name) &&
+      typeof item.every === 'number' &&
+      item.every >= MIN_WAKE_MS,
+  )
+  return { start: value.start === true, schedules }
+}
+
+/** What a stored package runs by itself, offers and needs; a part that no longer reads is left out. */
+function relationsOf(
+  value: Record<string, unknown>,
+  permissions: readonly string[],
+): Pick<PluginContents, 'background' | 'provides' | 'requires' | 'settingSections'> {
+  const read = <T>(parse: () => T): T | undefined => {
+    try {
+      return parse()
+    } catch {
+      return undefined
+    }
+  }
+  const background = permissions.includes('background') ? backgroundOf(value.background) : null
+  const provides = read(() => parseProvides(value.provides, 'provides')) ?? []
+  const requires = read(() => parseRequires(value.requires, 'requires')) ?? []
+  const sections = Array.isArray(value.settingSections)
+    ? value.settingSections.filter(
+        (item): item is PluginSettingSection =>
+          isRecord(item) && text(item.before, 64) && text(item.title),
+      )
+    : []
+  return {
+    ...(background ? { background } : {}),
+    ...(provides.length > 0 ? { provides } : {}),
+    ...(requires.length > 0 ? { requires } : {}),
+    ...(sections.length > 0 ? { settingSections: sections } : {}),
+  }
+}
+
 function contentsOf(value: unknown): PluginContents | null {
   if (!isRecord(value) || typeof value.name !== 'string' || !PLUGIN_NAME.test(value.name)) {
     return null
@@ -480,6 +538,7 @@ function contentsOf(value: unknown): PluginContents | null {
     actions: actionsOf(value.actions),
     slots: slotsOf(value.slots, { views, tools: tools.map((tool) => tool.name), permissions }),
     ...refsOf(value, permissions),
+    ...relationsOf(value, permissions),
     channels: channelsOf(value.channels),
     botChannels: botChannelsOf(value.botChannels, permissions),
     syncBackend: syncBackendOf(value.syncBackend),
@@ -495,10 +554,20 @@ function contentsOf(value: unknown): PluginContents | null {
 function valuesOf(value: unknown): Record<string, PluginSettingValue> {
   if (!isRecord(value)) return {}
   return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, PluginSettingValue] => {
+      const held = entry[1]
+      if (typeof held === 'string') return held.length <= PLUGIN_TEXT_SETTING_CHARS
+      if (Array.isArray(held)) return held.every((item) => typeof item === 'string')
+      return typeof held === 'boolean' || Number.isFinite(held) || modelChoice(held) !== null
+    }),
+  )
+}
+
+function chosenIn(value: Record<string, unknown>): Record<string, string | null> {
+  return Object.fromEntries(
     Object.entries(value).filter(
-      (entry): entry is [string, PluginSettingValue] =>
-        typeof entry[1] === 'boolean' ||
-        (typeof entry[1] === 'string' && entry[1].length <= PLUGIN_SETTING_CHARS),
+      (entry): entry is [string, string | null] =>
+        entry[1] === null || typeof entry[1] === 'string',
     ),
   )
 }
@@ -715,6 +784,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       skippedUpdate: skippedUpdateOf(raw.skippedUpdate),
       updateError: nullableText(raw.updateError),
       values: valuesOf(raw.values),
+      ...(isRecord(raw.chosen) ? { chosen: chosenIn(raw.chosen) } : {}),
       channelKinds: channelKindsOf(raw.channelKinds, contents),
       status: statusOf(raw.status),
       toolAgents: toolAgentsOf(raw.toolAgents),

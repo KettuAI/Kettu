@@ -21,55 +21,43 @@ import {
   pluginStatusText,
   pluginText,
   pluginToolName,
-  toolTrigger,
   type InstalledKettuPlugin,
-  type PluginContents,
   type PluginHeldServer,
   type PluginPlan,
   type PluginResource,
+  type PluginSetting,
   type PluginSettingValue,
   type PluginSkippedSkill,
   type PluginSource,
   type PluginTool,
 } from '@shared/plugins'
 import type { MemoryLayer } from '@shared/memory'
+import { EXTERNAL_QUOTA_LIMITS, type ExternalQuotaSourceState } from '@shared/external-quotas'
 import {
-  EXTERNAL_QUOTA_LIMITS,
-  quotaSourceTrigger,
-  type ExternalQuotaSourceState,
-} from '@shared/external-quotas'
-import {
-  memoryBackendTrigger,
   pluginMemoryBackendId,
   type PluginMemoryBackendDecl,
   type PluginMemoryBackendInfo,
   type PluginMemoryBackendState,
 } from '@shared/plugin-memory'
 import type { PluginPageParts } from '../plugin-runtime/call'
+import type { ChosenTarget } from '../plugin-runtime/chosen-place'
 import type { InstalledQuotaSource } from '../plugin-runtime/quota-source'
-import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
+import { emptyRequired, settingFromScalar, settingsForClients } from '@shared/plugin-settings'
 import {
   pluginSyncBackendId,
-  syncBackendTrigger,
   type PluginSyncBackendDecl,
   type PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
 import type { PluginControls } from '@shared/plugin-controls'
-import { linkTrigger, mentionTrigger, type PluginRefSource } from '@shared/plugin-refs'
-import { channelTrigger, type PluginNoticeKind } from '@shared/plugin-channels'
+import type { PluginRefSource } from '@shared/plugin-refs'
+import type { PluginNoticeKind } from '@shared/plugin-channels'
 import {
   botChannelKey,
-  botChannelTrigger,
   customUrlOrigin,
   type PluginBotChannelDecl,
 } from '@shared/plugin-bot-channels'
-import {
-  actionTrigger,
-  viewTrigger,
-  type PluginActionDecl,
-  type PluginViewDecl,
-} from '@shared/plugin-views'
-import { slotTrigger, type PluginSlotDecl } from '@shared/plugin-slots'
+import type { PluginSlotDecl } from '@shared/plugin-slots'
+import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import type { Platform } from '@shared/platform'
 import type { ListEdit } from '@shared/settings'
 import { HostError, notFound } from '../errors'
@@ -88,6 +76,8 @@ import {
 } from '../marketplace/tarball'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
+import { addedAccess, computePackageAccessDigests } from './access'
+import { activationOf } from './activation'
 import { PluginExtensions } from './added'
 import {
   changeChannelKinds,
@@ -97,8 +87,18 @@ import {
   PluginChoices,
   recheckApproval,
 } from './controls'
-import { packagePath, refusal } from './manifest'
-import { serverSpec, type PortableServer } from './mcp'
+import { refusal } from './manifest'
+import { serverSpec } from './mcp'
+import { addressOf, requiredPlans, requirementsOf } from './requirements'
+import {
+  chosenOf,
+  keepChosen,
+  keepValue,
+  reachOf,
+  settingTargetError,
+  wholePath,
+  type SettingTargets,
+} from './setting-targets'
 import {
   MANIFEST_FILE,
   PACKAGE_LIMITS,
@@ -117,7 +117,7 @@ import {
   type PluginRecord,
   type PluginsFile,
 } from './store'
-import { isNativeBinaryPackagePath, PluginSync, type PluginSyncResult } from './sync'
+import { PluginSync, type PluginSyncResult } from './sync'
 
 const TAR_LIMITS: TarLimits = {
   downloadBytes: 64 * 1024 * 1024,
@@ -175,6 +175,8 @@ export interface PluginsDeps {
   }
   /** A plugin listing of the Kettu Marketplace, its current version downloaded and checked. */
   kettu(id: string): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
+  /** The id of the plugin listing a publisher has under a name; null when there is none. */
+  listingNamed?(publisher: string, name: string): Promise<string | null>
   listing(id: string): Promise<CommunityListing>
   /** Counts an install or update of a listing's version. */
   count?(id: string, version: string, reason: 'install' | 'update'): void
@@ -194,6 +196,8 @@ export interface PluginsDeps {
   purged?(pluginId: string): unknown
   /** Returns memory layers currently routed to this plugin (for uninstall impact previews). */
   activeMemoryLayers?(pluginId: string): MemoryLayer[]
+  /** What a setting may point to on this computer; without it nothing is looked up. */
+  settingTargets?: SettingTargets
   /** A setting of a plugin was set, which its script is told of when it is loaded. */
   settingChanged?(pluginId: string, key: string): void | Promise<void>
   /** Whether low-risk unchanged-permission updates should auto-install; defaults to true. */
@@ -257,6 +261,8 @@ interface Fetched {
 interface Plan extends Fetched {
   source: PluginSource
   at: number
+  /** The plan of the plugin that needs this one, whose answer this one goes with. */
+  of: string | null
 }
 
 /**
@@ -274,171 +280,6 @@ function taken(
     )
     return other ? [{ name: skill.name, from: other.origin }] : []
   })
-}
-
-function sha256Hex(value: string | Buffer): string {
-  return createHash('sha256').update(value).digest('hex')
-}
-
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, item]) => item !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b))
-  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`
-}
-
-/** Package-relative paths referenced by a stdio server's arguments (`./...` or `${PLUGIN_ROOT}/...`). */
-function serverReferencedPaths(server: Extract<PortableServer, { type: 'stdio' }>): string[] {
-  const paths = new Set<string>()
-  const add = (candidate: string): void => {
-    const resolved = packagePath(candidate)
-    if (resolved !== null) paths.add(resolved)
-  }
-  for (const arg of server.args) {
-    if (arg.startsWith('./')) {
-      add(arg)
-    } else if (arg.startsWith('${PLUGIN_ROOT}/')) {
-      add(`./${arg.slice('${PLUGIN_ROOT}/'.length)}`)
-    }
-  }
-  return [...paths].sort()
-}
-
-/**
- * Computes canonical SHA-256 digests of every MCP server definition (including `env`, `headers`,
- * `command`, `args`, `cwd`, `url`, and bundled executable/script file contents) and any Tier 3
- * `native` declaration or native binary files in the package.
- */
-export function computePackageAccessDigests(pkg: PluginPackage): PluginAccessDigests {
-  const fileHashes = new Map<string, string>()
-  const hashFile = (relPath: string): string | null => {
-    const cached = fileHashes.get(relPath)
-    if (cached !== undefined) return cached
-    const file = pkg.files.find((entry) => entry.path === relPath)
-    if (!file) return null
-    const digest = sha256Hex(file.data)
-    fileHashes.set(relPath, digest)
-    return digest
-  }
-
-  const servers: Record<string, string> = {}
-  for (const srv of pkg.servers) {
-    const payload =
-      srv.type === 'stdio'
-        ? {
-            type: srv.type,
-            command: srv.command,
-            bundled: srv.bundled,
-            bundledHash: srv.bundled ? hashFile(srv.command) : null,
-            args: srv.args,
-            argFiles: serverReferencedPaths(srv)
-              .map((relPath) => [relPath, hashFile(relPath)] as const)
-              .filter(([, digest]) => digest !== null),
-            env: [...srv.env].sort(([a], [b]) => a.localeCompare(b)),
-            cwd: srv.cwd,
-          }
-        : {
-            type: srv.type,
-            url: srv.url,
-            headers: [...srv.headers].sort(([a], [b]) =>
-              a.toLowerCase().localeCompare(b.toLowerCase()),
-            ),
-          }
-    servers[srv.name] = sha256Hex(stableJson(payload))
-  }
-
-  const nativeJsonFiles = ['native.json', 'sh.kettu/native.json']
-    .map((relPath) => [relPath, hashFile(relPath)] as const)
-    .filter(([, digest]) => digest !== null)
-  const nativeBinaries = pkg.files
-    .filter((entry) => isNativeBinaryPackagePath(entry.path))
-    .map((entry) => [entry.path, hashFile(entry.path)] as const)
-    .sort(([a], [b]) => a.localeCompare(b))
-  const manifestNative = pkg.manifest.kettu?.native ?? null
-  const hasNative = pkg.contents.native === true || nativeBinaries.length > 0
-  const native = hasNative
-    ? sha256Hex(
-        stableJson({
-          manifestNative,
-          nativeJsonFiles,
-          nativeBinaries,
-        }),
-      )
-    : null
-
-  return { servers, native }
-}
-
-export interface AddedAccess {
-  script: boolean
-  permissions: string[]
-  servers: PluginHeldServer[]
-  native: boolean
-  nativeDigest?: string
-}
-
-/** What a newer version asks for or changes in privileged capabilities compared to the installed one. */
-export function addedAccess(
-  before: Pick<PluginContents, 'script' | 'permissions'> &
-    Partial<Pick<PluginContents, 'servers' | 'native'>>,
-  after: Pick<PluginContents, 'script' | 'permissions'> &
-    Partial<Pick<PluginContents, 'servers' | 'native'>>,
-  digests?: {
-    before?: PluginAccessDigests | null
-    after?: PluginAccessDigests | null
-  },
-): AddedAccess {
-  const beforeServers = new Map((before.servers ?? []).map((srv) => [srv.name, srv]))
-  const beforeServerDigests = digests?.before?.servers
-  const afterServerDigests = digests?.after?.servers
-  const servers: PluginHeldServer[] = []
-  for (const srv of after.servers ?? []) {
-    const prev = beforeServers.get(srv.name)
-    const afterDigest = afterServerDigests?.[srv.name]
-    const beforeDigest = beforeServerDigests?.[srv.name]
-    if (!prev) {
-      servers.push({
-        name: srv.name,
-        type: srv.type,
-        runs: srv.runs,
-        change: 'added',
-        ...(afterDigest ? { digest: afterDigest } : {}),
-      })
-      continue
-    }
-    const changed =
-      prev.type !== srv.type ||
-      prev.runs !== srv.runs ||
-      (afterDigest !== undefined && beforeDigest !== afterDigest)
-    if (changed) {
-      servers.push({
-        name: srv.name,
-        type: srv.type,
-        runs: srv.runs,
-        change: 'changed',
-        ...(afterDigest ? { digest: afterDigest } : {}),
-      })
-    }
-  }
-
-  const afterNativeDigest = digests?.after?.native ?? undefined
-  const beforeNativeDigest = digests?.before?.native ?? undefined
-  const beforeHasNative = before.native === true || beforeNativeDigest !== undefined
-  const afterHasNative = after.native === true || afterNativeDigest !== undefined
-  const native =
-    afterHasNative &&
-    (!beforeHasNative ||
-      (afterNativeDigest !== undefined && beforeNativeDigest !== afterNativeDigest))
-
-  return {
-    script: before.script === null && after.script !== null,
-    permissions: after.permissions.filter((item) => !before.permissions.includes(item)),
-    servers,
-    native,
-    ...(native && afterNativeDigest ? { nativeDigest: afterNativeDigest } : {}),
-  }
 }
 
 function sourceKey(source: PluginSource, platform: Platform): string {
@@ -694,35 +535,7 @@ export class PluginsService {
                 this.packageDir(record),
                 ...record.contents.script.entry.split('/'),
               ),
-              activation: [
-                ...record.contents.events,
-                ...record.contents.views.map((view) => viewTrigger(view.id)),
-                ...record.contents.mentions.map((source) => mentionTrigger(source.id)),
-                ...record.contents.links.map((link) => linkTrigger(link.id)),
-                ...(record.contents.permissions.includes('tools')
-                  ? record.contents.tools.map((tool) => toolTrigger(tool.name))
-                  : []),
-                ...(record.contents.actions ?? []).map((action) => actionTrigger(action.id)),
-                ...(record.contents.slots ?? []).map((entry) => slotTrigger(entry.id)),
-                ...(record.contents.channels ?? []).map((channel) => channelTrigger(channel.id)),
-                ...(record.contents.permissions.includes('bots.bridge')
-                  ? (record.contents.botChannels ?? []).map((channel) =>
-                      botChannelTrigger(channel.id),
-                    )
-                  : []),
-                ...(record.contents.syncBackend
-                  ? [syncBackendTrigger(record.contents.syncBackend.id)]
-                  : []),
-                ...(record.contents.memoryBackend
-                  ? [memoryBackendTrigger(record.contents.memoryBackend.id)]
-                  : []),
-                ...(record.contents.quotaSource
-                  ? [quotaSourceTrigger(record.contents.quotaSource.id)]
-                  : []),
-                ...(record.contents.permissions.includes('remote.stream')
-                  ? [PLUGIN_REMOTE_MESSAGE_EVENT]
-                  : []),
-              ],
+              activation: activationOf(record.contents),
               // Track only the installed package copy so setting changes deliver
               // `settings.changed` without unloading and restarting a running script.
               revision: `${record.dir}:${record.contents.script.entry}`,
@@ -814,16 +627,7 @@ export class PluginsService {
       )
       .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
       .flatMap((record) => {
-        const secrets = new Set(this.deps.secretsSet?.(record.id) ?? [])
-        const missingRequiredSettings = record.contents.settings
-          .filter((setting) => {
-            if (!setting.required) return false
-            if (setting.type === 'secret') return !secrets.has(setting.key)
-            if (setting.type !== 'string' && setting.type !== 'url') return false
-            const value = effectiveSetting(setting, record.values[setting.key])
-            return typeof value !== 'string' || value.trim() === ''
-          })
-          .map((setting) => setting.key)
+        const missingRequiredSettings = this.missing(record).map((setting) => setting.key)
         return (record.contents.botChannels ?? []).map((channel) => ({
           channelKey: botChannelKey(record.id, channel.id),
           pluginId: record.id,
@@ -873,15 +677,18 @@ export class PluginsService {
   private memoryBackendState(record: PluginRecord): PluginMemoryBackendState {
     if (!record.enabled) return 'disabled'
     if ((this.deps.scriptState?.(record.id) ?? 'idle') === 'disabled') return 'error'
-    const secrets = new Set(this.deps.secretsSet?.(record.id) ?? [])
-    const missingRequired = record.contents.settings.some((setting) => {
-      if (!setting.required) return false
-      if (setting.type === 'secret') return !secrets.has(setting.key)
-      if (setting.type !== 'string' && setting.type !== 'url') return false
-      const value = effectiveSetting(setting, record.values[setting.key])
-      return typeof value !== 'string' || value.trim() === ''
-    })
-    return missingRequired ? 'needs_setup' : 'ready'
+    return this.missing(record).length > 0 ? 'needs_setup' : 'ready'
+  }
+
+  /** The required settings of a plugin that show and are empty. */
+  private missing(record: PluginRecord): PluginSetting[] {
+    const secrets = this.deps.secretsSet?.(record.id) ?? []
+    return emptyRequired(record.contents.settings, record.values, secrets)
+  }
+
+  /** Every installed plugin as it is kept, for the parts of the plugin API. */
+  records(): readonly Readonly<PluginRecord>[] {
+    return Object.values(this.data?.plugins ?? {})
   }
 
   /** Lists all installed script plugins declaring `memoryBackend` with live health state (ordered stably). */
@@ -1048,7 +855,16 @@ export class PluginsService {
     if (!record || !setting || setting.type === 'secret') {
       throw new Error(`The plugin declares no setting "${key.slice(0, 100)}" besides its secrets`)
     }
-    return effectiveSetting(setting, record.values[key])!
+    const value = effectiveSetting(setting, record.values[key])
+    const path = setting.type === 'folder' || setting.type === 'file'
+    return path && this.deps.settingTargets
+      ? wholePath(value as string, this.deps.settingTargets.homeDir)
+      : value
+  }
+
+  /** What a `folder` or `file` setting of the plugin holds, for its file calls. */
+  chosen(id: string, key: string): ChosenTarget {
+    return chosenOf(this.data?.plugins[id], key, this.deps.settingTargets?.homeDir ?? '')
   }
 
   /** What a plugin keeps in its settings record, declared now or not, its secrets aside. */
@@ -1073,16 +889,24 @@ export class PluginsService {
       if (!setting) throw new HostError('invalid_params', t('plugins.noSetting', { key }))
       const checked = checkSetting(setting, value)
       if ('error' in checked) throw new HostError('invalid_params', checked.error)
-      const needsExplicitUrlSave =
-        setting.type === 'url' && record.values[key] === undefined && checked.value !== ''
-      if (needsExplicitUrlSave || effectiveSetting(setting, record.values[key]) !== checked.value) {
-        record.values[key] = checked.value
+      const targets = this.deps.settingTargets
+      const wrong = targets && (await settingTargetError(setting, checked.value, targets))
+      if (wrong) throw new HostError('invalid_params', wrong)
+      const moved = targets ? await keepChosen(record, setting, checked.value, targets) : false
+      if (keepValue(record, setting, checked.value) || moved) {
         this.touch(record)
         await this.deps.settingChanged?.(id, key)
         this.save()
       }
       return this.installed(record)
     })
+  }
+
+  /** The same for a value from the settings tools agents have, which carry only plain ones. */
+  async setSettingScalar(id: string, key: string, value: unknown): Promise<void> {
+    const setting = (await this.record(id)).contents.settings.find((item) => item.key === key)
+    const read = setting && settingFromScalar(setting, value)
+    await this.setSetting(id, key, read && 'value' in read ? read.value : value)
   }
 
   /** Records that a plugin's secret changed so views and link cards refresh. */
@@ -1125,6 +949,32 @@ export class PluginsService {
    * happens: nothing is written into the host's data and nothing of it runs.
    */
   async inspect(source: PluginSource): Promise<PluginPlan> {
+    const plan = await this.plan(source, null)
+    const { contents } = this.plans.get(plan.token)!.pkg
+    const requires = await requiredPlans(
+      addressOf({ source, origin: this.plans.get(plan.token)!.origin, contents }),
+      contents.requires ?? [],
+      {
+        records: Object.values((await this.load()).plugins),
+        listing: async (publisher, name) =>
+          (await this.deps.listingNamed?.(publisher, name)) ?? null,
+        read: async (needed) => {
+          const read = await this.plan(needed, plan.token)
+          if (read.recall) throw new Error('it was recalled')
+          return read
+        },
+        failed: (name, error) =>
+          this.deps.log(
+            'warn',
+            `Could not read ${name}, which ${contents.name} needs: ${logText(error)}`,
+          ),
+      },
+    )
+    return requires.length > 0 ? { ...plan, requires } : plan
+  }
+
+  /** Fetches a package and holds it for the user's answer, or for that of the plan it goes with. */
+  private async plan(source: PluginSource, of: string | null): Promise<PluginPlan> {
     const [fetched] = await Promise.all([this.fetch(source), this.deps.recalls?.fresh()])
     const file = await this.load()
     const id = pluginId(source, this.platform)
@@ -1132,13 +982,16 @@ export class PluginsService {
     for (const [key, plan] of this.plans) {
       if (this.now() - plan.at >= PLAN_MS) this.plans.delete(key)
     }
-    while (this.plans.size >= MAX_PLANS) this.plans.delete(this.plans.keys().next().value!)
-    this.plans.set(token, { ...fetched, source, at: this.now() })
+    const asked = [...this.plans].filter(([, plan]) => plan.of === null).map(([key]) => key)
+    if (of === null) {
+      for (const key of asked.slice(0, asked.length - MAX_PLANS + 1)) this.discard(key)
+    }
+    this.plans.set(token, { ...fetched, source, at: this.now(), of })
     const { skills } = await this.deps.settings()
     return {
       token,
       source,
-      contents: fetched.pkg.contents,
+      contents: settingsForClients(fetched.pkg.contents),
       replaces: file.plugins[id] ? id : null,
       // Older clients keep Install off for any reason given here.
       blocked: null,
@@ -1147,42 +1000,62 @@ export class PluginsService {
     }
   }
 
-  /** Forgets an inspected package the user did not install. */
+  /** Forgets an inspected package the user did not install, with those it needs. */
   discard(token: string): void {
     this.plans.delete(token)
+    for (const [key, plan] of this.plans) if (plan.of === token) this.plans.delete(key)
   }
 
   /**
    * Installs the package an inspection showed, in place of the plugin from the same source. One a
    * recall names is refused unless the user said yes to that recall, which `acceptRecall` names.
+   * `required` names the plans of the plugins it needs that the user saw and agreed to, which go
+   * first; without them it is installed alone, and its page says what is missing.
    */
-  install(token: string, acceptRecall?: string): Promise<InstalledKettuPlugin> {
+  install(
+    token: string,
+    acceptRecall?: string,
+    required: readonly string[] = [],
+  ): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
-      const plan = this.plans.get(token)
-      if (!plan || this.now() - plan.at >= PLAN_MS) {
-        this.plans.delete(token)
-        throw notFound(t('plugins.noPlan'))
-      }
-      const id = pluginId(plan.source, this.platform)
-      const file = await this.load()
-      // Installed again while its Undo waits: the kept folder is its folder again.
-      if (this.trash.has(id)) {
-        this.dropTrash(id)
-        if (file.pendingRemovals?.includes(id)) {
-          this.setPendingRemovals(
-            file,
-            file.pendingRemovals.filter((item) => item !== id),
-          )
-        }
-      }
-      const before = file.plugins[id]
-      const record = await this.put(id, plan.source, plan, before, false, false, acceptRecall)
-      this.plans.delete(token)
-      if (plan.source.kind === 'kettu' && record.revision) {
-        this.deps.count?.(plan.source.id, record.revision, before ? 'update' : 'install')
-      }
-      return this.installed(record)
+      this.held(token)
+      for (const each of required)
+        if (this.held(each).of !== token) throw notFound(t('plugins.noPlan'))
+      for (const each of [...required].reverse()) await this.installHeld(each)
+      const plugin = await this.installHeld(token, acceptRecall)
+      this.discard(token)
+      return plugin
     })
+  }
+
+  private held(token: string): Plan {
+    const plan = this.plans.get(token)
+    if (plan && this.now() - plan.at < PLAN_MS) return plan
+    this.discard(token)
+    throw notFound(t('plugins.noPlan'))
+  }
+
+  private async installHeld(token: string, acceptRecall?: string): Promise<InstalledKettuPlugin> {
+    const plan = this.held(token)
+    const id = pluginId(plan.source, this.platform)
+    const file = await this.load()
+    // Installed again while its Undo waits: the kept folder is its folder again.
+    if (this.trash.has(id)) {
+      this.dropTrash(id)
+      if (file.pendingRemovals?.includes(id)) {
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => item !== id),
+        )
+      }
+    }
+    const before = file.plugins[id]
+    const record = await this.put(id, plan.source, plan, before, false, false, acceptRecall)
+    this.plans.delete(token)
+    if (plan.source.kind === 'kettu' && record.revision) {
+      this.deps.count?.(plan.source.id, record.revision, before ? 'update' : 'install')
+    }
+    return this.installed(record)
   }
 
   /**
@@ -2094,7 +1967,7 @@ export class PluginsService {
       updatedAt: record.updatedAt,
       revision: record.revision,
       origin: record.origin,
-      contents: record.contents,
+      contents: settingsForClients(record.contents),
       kept: {
         skills: [...record.kept.skills],
         servers: [...record.kept.servers],
@@ -2119,6 +1992,7 @@ export class PluginsService {
           return value === null ? [] : [[setting.key, value] as const]
         }),
       ),
+      reach: reachOf(record),
       channelKinds: Object.fromEntries(
         Object.entries(record.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),
       ),
@@ -2127,6 +2001,10 @@ export class PluginsService {
           ? (this.deps.scriptState?.(record.id) ?? 'idle')
           : null,
       status: record.status,
+      address: addressOf(record),
+      ...(record.contents.requires
+        ? { requires: requirementsOf(record, Object.values(this.data?.plugins ?? {})) }
+        : {}),
       toolAgents: record.toolAgents === 'all' ? 'all' : [...record.toolAgents],
       controls: { ...controlsOf(record) },
       listenLan: record.listenLan === true,

@@ -48,6 +48,7 @@ import {
   uninstallPlugin,
 } from './plugin-actions'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { PluginNeededBy } from './plugin-needs'
 import { RemovesList } from './uninstall-parts'
 import { usePluginRemovedRows } from './uninstall-rows'
 import { openPluginPage } from './plugin-landing'
@@ -390,7 +391,12 @@ export function PluginUninstallDialog({
         kind: t('kind.plugin'),
         host: resolveHostLabel(scope.hostId),
       })}
-      note={<RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />}
+      note={
+        <>
+          <PluginNeededBy plugin={plugin} />
+          <RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />
+        </>
+      }
       confirm={t('get.uninstall.confirm')}
       action={async () => {
         await uninstallPlugin(scope, plugin, { undoable: true })

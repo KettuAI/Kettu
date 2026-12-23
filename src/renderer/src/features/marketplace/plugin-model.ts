@@ -16,7 +16,9 @@ import {
 import type { ArtifactTypeName } from '@shared/artifact-types'
 import type { PublishAdds } from '@shared/market-publish'
 import {
+  declaredSettings,
   describePermission,
+  effectiveSetting,
   pluginItem,
   pluginText,
   settingTitle,
@@ -29,6 +31,7 @@ import {
   type PluginSetting,
   type PluginTemplateSummary,
 } from '@shared/plugins'
+import { sameSettingValue } from '@shared/plugin-settings'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { currentLocale } from '@renderer/lib/i18n'
 
@@ -342,6 +345,21 @@ export function isGithubAddress(text: string): boolean {
 /** The row id a search result or an agent's open_settings names a plugin's setting by. */
 export function settingRow(key: string): string {
   return `setting-${key}`
+}
+
+/** The settings the user filled in: a secret that is set, and what is not as the plugin has it. */
+export function filledSettings(plugin: InstalledKettuPlugin): {
+  secrets: PluginSetting[]
+  others: PluginSetting[]
+} {
+  const settings = declaredSettings(plugin.contents)
+  return {
+    secrets: settings.filter((setting) => plugin.secretsSet?.includes(setting.key)),
+    others: settings.filter((setting) => {
+      const value = plugin.values?.[setting.key]
+      return value !== undefined && !sameSettingValue(value, effectiveSetting(setting, undefined))
+    }),
+  }
 }
 
 /** The row of the switch that lets a plugin's rules approve for the user. */
