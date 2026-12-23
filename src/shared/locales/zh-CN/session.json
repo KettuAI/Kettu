@@ -297,6 +297,11 @@
     "swarm_wait": "等待 Swarm 动态"
   },
   "permission": {
+    "untrusted": {
+      "why": "这里没有“始终允许”，因为 {{agent}} 还没有信任这个文件夹。",
+      "show": "查看文件夹请求",
+      "trust": "信任文件夹"
+    },
     "outsideScope": "超出此定时任务的权限：{{level}}。",
     "autoReview": {
       "escalated": "自动审查 · 已升级确认",
@@ -501,12 +506,23 @@
         "timeout": "未回答，项目指令没有加载；会话下次启动时会再问"
       }
     },
+    "folderTrust": {
+      "title": "让 <b>{{agent}}</b> 信任这个文件夹？",
+      "where": "信任后，{{agent}} 在这里按你自己的权限设置执行，并加载这个文件夹的设置、Hook 和服务器。在那之前，它每条命令都会询问，也不加载这些内容。这个文件夹的 {{agent}} 配置变化时会再次询问。",
+      "loads": "这个文件夹会加载或运行的",
+      "answer": {
+        "use": "已信任文件夹",
+        "skip": "未信任文件夹",
+        "timeout": "未回答，文件夹未受信任"
+      }
+    },
     "skippedBanner": {
       "messageSettings": "此项目的自定义配置曾被跳过，项目级 Skill 与规则未加载",
       "messageMcp": "此项目的 MCP 配置曾被跳过，项目级 MCP 服务器未加载",
       "messageBoth": "此项目的自定义配置曾被跳过，项目级 Skill 与 MCP 未加载",
       "messageInstructions": "项目指令没有加载，因为这个文件夹未被信任",
       "messageInstructionsMcp": "项目指令和 MCP 服务器没有加载，因为此前在这个文件夹选择了跳过",
+      "messageFolderTrust": "这个文件夹未受信任，智能体每条命令都会询问，也不加载它的设置、Hook 和服务器",
       "filesTooltip": "{{message}}（{{files}}）",
       "allowReload": "允许并重新加载",
       "reloading": "正在加载…",
