@@ -6564,7 +6564,16 @@ describe('Bot topics and grouped retries (#3696)', () => {
     const bot = await makeBot()
     await manager.sendMain({ botId: bot.id, text: 'Review #12' })
     const r1 = await manager.dispatch({ botId: bot.id, ...work('Review #12') })
+    const fail = (request: BotRequest) =>
+      manager.onLocalSessionUpdate({
+        sessionId: request.sessionId!,
+        status: 'failed',
+        permissionCount: 0,
+        error: 'Network timeout',
+      })
+    await fail(r1)
     const r2 = await manager.dispatch({ botId: bot.id, ...work('Review #12 again', r1.id) })
+    await fail(r2)
     const r3 = await manager.dispatch({ botId: bot.id, ...work('Review #12 once more', r2.id) })
 
     const all = await manager.workOf(bot.id)
@@ -6578,16 +6587,6 @@ describe('Bot topics and grouped retries (#3696)', () => {
     const { rows, earlier } = groupBotAttempts(all)
     expect(rows.map((r) => r.id)).toEqual([r3.id])
     expect(earlier.get(r3.id)?.map((r) => r.id)).toEqual([r2.id, r1.id])
-
-    // A late result of a superseded attempt is reported as not the result.
-    await manager.onLocalSessionUpdate({
-      sessionId: r1.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-    })
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    const report = sessions.sent.find((s) => s.kettu && s.text.includes(r1.id))
-    expect(report?.text).toContain(`superseded by ${r2.id}; not the result`)
 
     // The task survives a restart.
     await manager.dispose()

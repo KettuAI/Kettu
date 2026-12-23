@@ -920,6 +920,113 @@ describe('BotManager.update agent switching model/effort preservation', () => {
   })
 })
 
+describe('BotManager retry_of on work that has not ended (#9777)', () => {
+  let tmpDir = ''
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-replaced-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const app = { targetHostId: null, projectPath: '/Users/dev/app' }
+
+  async function writerAndQueued() {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Retry Bot',
+      handle: 'retry',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
+      ],
+    })
+    const writer = await manager.dispatch({ botId: bot.id, title: 'A', prompt: 'A', ...app })
+    expect(writer.status).toBe('running')
+    const queued = await manager.dispatch({ botId: bot.id, title: 'B', prompt: 'B', ...app })
+    expect(queued.status).toBe('queued')
+    const find = async (id: string, from = manager): Promise<BotRequest> =>
+      (await from.workOf(bot.id)).find((request) => request.id === id)!
+    return { manager, bot, writer, queued, find }
+  }
+
+  function finish(manager: BotManager, request: BotRequest) {
+    return manager.onLocalSessionUpdate({
+      sessionId: request.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
+    })
+  }
+
+  it('cancels queued work in the step that replaces it, so the write lock never starts it', async () => {
+    const { manager, bot, writer, queued, find } = await writerAndQueued()
+
+    const next = await manager.dispatch({
+      botId: bot.id,
+      title: 'C',
+      prompt: 'C',
+      retryOf: queued.id,
+      ...app,
+    })
+    expect(next.status).toBe('queued')
+    expect(await find(queued.id)).toMatchObject({ status: 'cancelled', supersededBy: next.id })
+
+    await finish(manager, writer)
+    await vi.waitFor(async () => expect((await find(next.id)).status).toBe('running'))
+    const replaced = await find(queued.id)
+    expect(replaced.status).toBe('cancelled')
+    expect(replaced.sessionId).toBeNull()
+  })
+
+  it('refuses to replace running work and names its session, until that has ended', async () => {
+    const { manager, bot, writer, queued, find } = await writerAndQueued()
+    await finish(manager, writer)
+    await vi.waitFor(async () => expect((await find(queued.id)).status).toBe('running'))
+    const running = await find(queued.id)
+    const retry = { botId: bot.id, title: 'C', prompt: 'C', retryOf: queued.id, ...app }
+
+    const before = (await manager.workOf(bot.id)).length
+    await expect(manager.dispatch(retry)).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringContaining(running.sessionId!),
+    })
+    expect(await manager.workOf(bot.id)).toHaveLength(before)
+    expect((await find(queued.id)).supersededBy).toBeUndefined()
+
+    await finish(manager, running)
+    const next = await manager.dispatch(retry)
+    expect(next.status).toBe('running')
+    expect((await find(queued.id)).supersededBy).toBe(next.id)
+  })
+
+  it('never starts replaced work an earlier version stored as queued', async () => {
+    const { manager, bot, writer, queued } = await writerAndQueued()
+    const next = await manager.dispatch({ botId: bot.id, title: 'C', prompt: 'C', ...app })
+    type Internal = { requests: Map<string, BotRequest> }
+    const stored = (manager as unknown as Internal).requests.get(queued.id)!
+    stored.supersededBy = next.id
+    await finish(manager, writer)
+    await manager.dispose()
+
+    const reloaded = h.makeManager()
+    await reloaded.load()
+    await vi.waitFor(async () => {
+      const work = await reloaded.workOf(bot.id)
+      expect(work.find((request) => request.id === queued.id)).toMatchObject({
+        status: 'cancelled',
+        sessionId: null,
+      })
+    })
+  })
+})
+
 describe('BotManager circular dependency protection for retry_of + after (#6335)', () => {
   let tmpDir = ''
   let h: ReturnType<typeof createHarness>
@@ -992,6 +1099,13 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       expect(afterDirect).toHaveLength(countBeforeDirect)
       expect(afterDirect.find((r) => r.id === a0.id)?.supersededBy).toBeUndefined()
 
+      await manager.onLocalSessionUpdate({
+        sessionId: a0.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: 'end_turn',
+      })
       // 2. Older superseded attempts of the same logical task (A0 -> A1).
       const a1 = await manager.dispatch({
         botId: bot.id,
@@ -1083,10 +1197,19 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
     const manager = h.makeManager()
     const bot = await createBot(manager)
 
+    const holder = await manager.dispatch({
+      botId: bot.id,
+      title: 'Holder',
+      prompt: 'keeps A and B in line',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
     const a = await manager.dispatch({
       botId: bot.id,
       title: 'Concurrent A',
       prompt: 'run A',
+      after: holder.id,
       targetHostId: null,
       projectPath: '',
       workspace: true,
@@ -1095,6 +1218,7 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       botId: bot.id,
       title: 'Concurrent B',
       prompt: 'run B',
+      after: holder.id,
       targetHostId: null,
       projectPath: '',
       workspace: true,
@@ -1253,6 +1377,13 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       targetHostId: null,
       projectPath: '',
       workspace: true,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: writerA.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
     })
     const waiterRec = internal.requests.get(writerWaiter.id)!
     waiterRec.status = 'queued'
