@@ -2487,7 +2487,7 @@
       "unread": "Shows once {{name}} has started.",
       "hint": "{{name}} signs in to each provider itself: Add provider opens {{name}} in a terminal, where /login signs in to a subscription or an API key is set. Kettu never sees the credentials.",
       "title": "Model providers",
-      "sectionSubtitle": "All on by default. Turn off what you do not want in {{agent}}",
+      "sectionSubtitle": "Turn on the ones to use in {{agent}}",
       "pickButton": "Choose providers",
       "emptyTitle": "No model providers selected",
       "emptyCatalogLead": "No model providers added yet. Pick one to add and enable it right here:",
@@ -2843,8 +2843,8 @@
     "browser": "The built-in browser, the desktop browser connection, sign-ins, how links open and site data.",
     "browserWeb": "Links in agents’ replies open in a new tab.",
     "harnesses": "The programs agents run on: Claude Code, Codex and the rest. Kettu uses what is already on your computer, and installs a copy only when there is none.",
-    "providers": "Ready once added: the models of every provider that is on show up in each agent’s model menu.",
-    "providers_web": "Ready once added: the models of every provider that is on show up in each agent’s model menu on {{host}}. API keys stay encrypted on {{host}}.",
+    "providers": "Third-party APIs and local proxies. Turn one on for an agent to show its models in the menu.",
+    "providers_web": "Third-party APIs and local proxies on {{host}}. Turn one on for an agent there to show its models in the model menu. API keys stay encrypted on {{host}}.",
     "memory": "What agents learn about you and about each project, kept on this computer and handed to every agent.",
     "memory_web": "What agents learn about you and about each project, kept on {{host}} and handed to every agent there.",
     "hosts": "Other computers running Kettu that this one connects to. Their sessions show up in your sidebar.",
@@ -5643,9 +5643,6 @@
       "notConnected": "No agent uses it yet",
       "localStopped": "Not running",
       "noBalance": "—",
-      "turnedOn_one": "No agent used {{names}} before. It is in the model menu now.",
-      "turnedOn_other": "No agent used {{names}} before. They are in the model menu now.",
-      "turnedOnRead": "Got it",
       "switchedOff": "Off",
       "noneInMenu": "No models in the menu",
       "modelsNamed_one": "{{model}}",
@@ -5655,7 +5652,7 @@
       "newCount_one": "{{count}} new",
       "newCount_other": "{{count}} new",
       "colInMenu": "Models in the menu",
-      "emptySubtitle": "Use your own API keys or a local proxy. Once added, the models show up in every agent’s model menu."
+      "emptySubtitle": "Use your own API keys or a local proxy. Once added, turn it on for an agent to show its models in the model menu."
     },
     "catalog": {
       "searchPlaceholder": "Search {{count}} providers or model names (e.g. deepseek, claude, gemini)…",
@@ -6048,7 +6045,9 @@
       "startersHint_other": "The {{count}} most used ones are in. ",
       "restHint": "No need to pick the rest now: search for one in the model menu to use it.",
       "whereLead": "Ready in the model menus of",
-      "whereTail": ""
+      "whereTail": "",
+      "canTurnOnLead": "Can be turned on for",
+      "canTurnOnTail": ""
     },
     "dialogs": {
       "updateKeyTitle": "Change the key for {{name}}",
@@ -6092,7 +6091,9 @@
       "providerRemoved": "{{name}} removed",
       "providerAdded_one": "{{name}} added. {{count}} model is in the menu.",
       "providerAdded_other": "{{name}} added. {{count}} models are in the menu.",
-      "chooseModel": "Choose a model"
+      "chooseModel": "Choose a model",
+      "addedOff": "{{name}} added. Turn it on for an agent to use its models.",
+      "chooseAgent": "Choose an agent"
     },
     "newModels": {
       "title": "When new models come out",

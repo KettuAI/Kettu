@@ -158,7 +158,6 @@ interface StoredProvider {
   modelsPicked?: boolean
   disabled?: boolean
   newModels?: ProviderNewModels
-  turnedOn?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -684,7 +683,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...(PROVIDER_NEW_MODELS.includes(raw.newModels as ProviderNewModels)
         ? { newModels: raw.newModels as ProviderNewModels }
         : {}),
-      ...(raw.turnedOn === true ? { turnedOn: true } : {}),
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : this.now(),
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : this.now(),
     }
@@ -864,7 +862,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...(stored.disabled ? { disabled: true } : {}),
       ...(stored.newModels ? { newModels: stored.newModels } : {}),
       modelsCheckedAt: this.modelsCheckedAt.get(stored.id) ?? null,
-      ...(stored.turnedOn ? { turnedOn: true } : {}),
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
@@ -878,21 +875,6 @@ export class ProviderLibrary implements ProviderLibraryService {
   /** Call when nothing refers to a provider that is not in the list. */
   trustList(): void {
     this.wholeList = true
-  }
-
-  /** Whether the saved keys have arrived, so that a provider without one really has none. */
-  get keysLoaded(): boolean {
-    return this.secretKeysHydrated
-  }
-
-  /** Notes that an update turned the providers on for the agents, until the user has read so. */
-  async markTurnedOn(providerIds: readonly string[]): Promise<void> {
-    for (const id of providerIds) {
-      const entry = this.entries.get(id)
-      if (entry) entry.turnedOn = true
-    }
-    await this.persist()
-    this.notify()
   }
 
   list(): ModelProvider[] {
@@ -1326,7 +1308,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       if (patch.disabled !== undefined) nextEntry.disabled = patch.disabled
       if (patch.newModels !== undefined) nextEntry.newModels = patch.newModels ?? undefined
-      if (patch.turnedOn === false) delete nextEntry.turnedOn
 
       await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
       this.entries.set(providerId, nextEntry)
