@@ -137,7 +137,7 @@ import {
 } from '@shared/permission-modes'
 import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
-import { readHoldOf, readStartValues } from '@shared/bot-read-agents'
+import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
@@ -231,7 +231,6 @@ import {
 } from '@shared/bots'
 import {
   BOT_WORKSPACE_LEVEL,
-  botTurnLevel,
   botWorktreeForLevel,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
@@ -1032,6 +1031,7 @@ import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessi
 import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
+import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { assertHeldToRead, assertReadHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
 import { DecisionCards } from './sessions/decision-cards'
@@ -42888,7 +42888,7 @@ export class SessionManager {
         this.isBotWorkReadOnly(live.id)
       )
     const plan = needsBotClamp
-      ? this.botTurnPlan(live, bot, batch[0]!.from?.outside === true)
+      ? this.botTurnPlan(live, bot.level, batch[0]!.from?.outside === true)
       : null
     if (needsBotClamp ? plan === null : this.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
@@ -42900,16 +42900,8 @@ export class SessionManager {
         `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
       )
       for (const item of batch) this.noteDroppedCall(live, item)
-      if (batch.some((item) => !item.from?.webhookCall)) {
-        void this.addBotNotice(live.id, {
-          severity: 'warning',
-          title: t('session.messageDropped.title'),
-          description: t('session.messageDropped.description', {
-            from: batch[0]!.from?.title ?? '',
-            agent: this.deps.agents.name(live.record.agentId),
-          }),
-        })
-      }
+      const notice = droppedNotice(batch, this.deps.agents.name(live.record.agentId))
+      if (notice) void this.addBotNotice(live.id, notice)
       const started = this.drainInterSessionSync(live)
       if (!started) this.touch(live.id)
       return started
@@ -43418,7 +43410,7 @@ export class SessionManager {
     if (!canSend(status) && !working) {
       throw busyError(status, this.sessionErrorForTool(live.record, live))
     }
-    const plan = this.botTurnPlan(live, bot, this.isFromOutside(from))
+    const plan = this.botTurnPlan(live, bot.level, this.isFromOutside(from))
     if (plan === null) {
       throw new HostError(
         'restricted',
@@ -43480,39 +43472,9 @@ export class SessionManager {
     return { delivered: 'queued' }
   }
 
-  /**
-   * How a Bot's turn at `level` runs in the session now: as it is, or in `mode` with Kettu
-   * answering inside `scope`; null when the agent has no mode narrow enough.
-   */
-  private botTurnPlan(
-    live: Live,
-    { level }: Pick<NonNullable<FromSession['bot']>, 'level'>,
-    outside: boolean,
-  ): { optionId: string; mode: string; scope: PermissionScope | null } | { mode: null } | null {
-    const config = live.thread.session.config
-    const restore = live.record.botTurnRestore
-    // While a Bot's lowered mode is still set, the user's own mode is the one to compare with.
-    const userConfig = restore
-      ? config.map((option) =>
-          option.id === restore.optionId ? { ...option, value: restore.value } : option,
-        )
-      : config
-    const agentId = live.record.agentId
-    if (outside && level === 'read' && readHoldOf(agentId) === 'none') return null
-    const turn = botTurnLevel(level, this.starterRankFromConfig(agentId, userConfig))
-    if (!turn.lowers || turn.level === 'full') return { mode: null }
-    const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
-    const option = config.find(
-      (candidate) => candidate.category === 'mode' && candidate.type === 'select',
-    )
-    if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
-      return null
-    }
-    return {
-      optionId: option.id,
-      mode: asking,
-      scope: BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(turn.level) : null,
-    }
+  /** How a Bot's turn runs in the session now; null when the agent has no mode narrow enough. */
+  private botTurnPlan(live: Live, level: BotGrantLevel, outside: boolean): BotTurnPlan | null {
+    return planBotTurn(live, level, outside, (id, config) => this.starterRankFromConfig(id, config))
   }
 
   /** Starts a Bot's queued message once its narrower mode is set; puts it back on a failure. */
