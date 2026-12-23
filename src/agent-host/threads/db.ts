@@ -845,11 +845,21 @@ function listing(row: Row): ArtifactListing {
   }
 }
 
-/** A version's type row, or null for a plain artifact's version. */
-function typeOf(row: Row | undefined): ArtifactTypeInfo | null {
+/**
+ * A version's type row, or null for a plain artifact's version. A type a newer Kettu wrote is
+ * refused: taken for a plain page, the artifact would lose it with the next version.
+ */
+function typeOf(id: string, row: Row | undefined): ArtifactTypeInfo | null {
   if (!row) return null
   const name = String(row.type)
-  if (!isArtifactTypeName(name)) throw new Error(`Unknown artifact type ${name}`)
+  if (!isArtifactTypeName(name)) {
+    throw new ThreadDbError(
+      `${id} is a ${name}, which this version of Kettu does not know`,
+      'invalid',
+      undefined,
+      { key: 'artifacts.newerType', params: { id } },
+    )
+  }
   return { name, format: Number(row.format) }
 }
 
@@ -2895,11 +2905,15 @@ export class ThreadDb {
           : params.deleted
             ? sql.listedDeleted.all(accountId)
             : sql.listed.all(accountId)
-      const types = new Map(sql.headTypes.all().map((row) => [String(row.artifact_id), row]))
-      return rows.map((row) => ({
-        ...listing(row),
-        type: typeOf(types.get(String(row.id)))?.name ?? null,
-      }))
+      const types = new Map(
+        sql.headTypes.all().map((row) => [String(row.artifact_id), String(row.type)]),
+      )
+      return rows.flatMap((row) => {
+        const type = types.get(String(row.id)) ?? null
+        // One a newer Kettu made has no viewer here; it is left out and the rest are listed.
+        if (type !== null && !isArtifactTypeName(type)) return []
+        return [{ ...listing(row), type }]
+      })
     })
   }
 
@@ -2923,7 +2937,7 @@ export class ThreadDb {
         artifact,
         version: versionRecord(row),
         files: sql.files.all(id, n).map(storedFile),
-        type: typeOf(sql.versionType.get(id, n)),
+        type: typeOf(id, sql.versionType.get(id, n)),
       }
     })
   }
@@ -3001,7 +3015,7 @@ export class ThreadDb {
           else if (!files.delete(path)) throw new Error(`${artifact.id} has no file ${path}`)
         }
         // A type is the artifact's for good: every version of a typed one names it, of a plain none.
-        const was = typeOf(sql.versionType.get(artifact.id, artifact.head))
+        const was = typeOf(artifact.id, sql.versionType.get(artifact.id, artifact.head))
         const type = params.type ?? null
         if (was?.name !== type?.name) {
           const kind = (of: ArtifactTypeInfo | null) => (of ? `a ${of.name}` : 'plain')
