@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
+import { pluginsApprove } from '@shared/permission-effects'
 import { slotOffered, type PluginSlotDecl, type PluginSlotId } from '@shared/plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
@@ -61,6 +62,8 @@ export interface HostSurfaces {
   names: Record<string, { title: string; titles: PluginTexts }>
   /** What the plugins put into each slot, in the order they were installed. */
   slots: Partial<Record<PluginSlotId, PluginSlotSource[]>>
+  /** Whether the rules of one of them approve requests for the user. */
+  approve: boolean
   /** Whether the host has answered once; false for a host not read yet, or one that failed. */
   loaded: boolean
 }
@@ -76,6 +79,7 @@ const NOT_READ: HostSurfaces = {
   installed: [],
   names: {},
   slots: {},
+  approve: false,
   loaded: false,
 }
 
@@ -167,6 +171,7 @@ export function loadPluginSurfaces(hostId: string | null): Promise<void> {
               names: Object.fromEntries(
                 plugins.map(({ id, contents: { title, titles } }) => [id, { title, titles }]),
               ),
+              approve: pluginsApprove(plugins),
               loaded: true,
             },
           },
@@ -212,6 +217,12 @@ export function useSlotSources(
 ): readonly PluginSlotSource[] {
   useEffect(() => ensurePluginSurfaces(hostId), [hostId])
   return usePluginSurfacesStore((s) => s.byHost[keyOf(hostId)]?.slots[slot]) ?? NONE
+}
+
+/** Whether a plugin's rules approve requests for the user in their own sessions on the host. */
+export function usePluginsApprove(hostId: string | null): boolean {
+  useEffect(() => ensurePluginSurfaces(hostId), [hostId])
+  return usePluginSurfacesStore((s) => s.byHost[keyOf(hostId)]?.approve ?? false)
 }
 
 /**

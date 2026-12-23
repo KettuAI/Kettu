@@ -1937,6 +1937,13 @@ export interface ChannelNotice {
    */
   text?: string
   /**
+   * For a Routine's run that ended, from Kettu 0.1.99: its whole answer, or the whole error of one
+   * that failed, as Markdown of up to 64 KB with secrets masked. `text` is its first line, so send
+   * `notice.fullText ?? notice.text`. Kettu says at its end when it was cut there; when the service
+   * takes less, cut it and say so. Like `text`, it comes only with `sessions.content`.
+   */
+  fullText?: string
+  /**
    * For a plain permission request, with `requests.answer`: what it asks for, as
    * `session.permissionRequested` gives it, and the `id` `requests.answer` names it by. A request
    * that is a question, a plan or a command of several steps has none, and cannot be answered.

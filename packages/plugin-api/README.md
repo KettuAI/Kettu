@@ -364,6 +364,9 @@ A plugin with a script may declare channels under `extensions["sh.kettu"].channe
 of Kettu's notices go to each channel, none by default. A notice reaches the script as the
 `channel.notice` event, with its channel, kind and title. What a notice says, and the session it
 names, come only with `sessions.content`; without it the title is a plain one for the kind.
+From Kettu 0.1.99 a Routine's run that ended also has `fullText`: its whole answer, or the whole
+error of one that failed, up to 64 KB, where `text` is its first line. A channel that sends less
+cuts it and says so.
 Delivery waits in the plugin's queue and is held to the time limit of a call, so a slow channel
 never delays Kettu's own notice.
 

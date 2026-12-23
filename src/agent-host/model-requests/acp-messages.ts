@@ -23,16 +23,33 @@ export const SESSION_MESSAGES = 2_000
 /** 单会话内存预算收敛至 2 MiB（最多保留 20 会话，总计不超过 40 MiB，避免原 400 MiB 常驻压力）。 */
 export const SESSION_BYTES = 2 << 20
 export const SESSIONS = 20
+/** How many more sessions are kept in mind without their messages. */
+const PARKED = 200
 /** A message longer than this is kept with its long strings folded. */
 const MESSAGE_CHARS = 256 * 1024
 
 type Rec = Record<string, unknown>
+
+/** What stays known of a turn after the messages it began with were dropped. */
+interface TurnStart {
+  /** The message that started it. */
+  seq: number
+  at: number
+  prompt: string
+  rpcId: string | null
+  /** How many of its messages were dropped. */
+  dropped: number
+}
 
 export interface StoredMessage {
   seq: number
   at: number
   direction: 'in' | 'out'
   method: string | null
+  /** The turn it belongs to; null between turns. */
+  turn: TurnStart | null
+  /** Whether it ends that turn. */
+  ends: boolean
   /** 原始 JSON 文本，按需惰性序列化。 */
   readonly text: string
 }
@@ -70,6 +87,8 @@ class LazyStoredMessage implements StoredMessage {
   at: number
   direction: 'in' | 'out'
   method: string | null
+  turn: TurnStart | null
+  ends: boolean
   raw: Rec | null
   serialized: string | null
   estimatedBytes: number
@@ -80,6 +99,8 @@ class LazyStoredMessage implements StoredMessage {
     at: number,
     direction: 'in' | 'out',
     method: string | null,
+    turn: TurnStart | null,
+    ends: boolean,
     raw: Rec | null,
     serialized: string | null,
     estimatedBytes: number,
@@ -89,6 +110,8 @@ class LazyStoredMessage implements StoredMessage {
     this.at = at
     this.direction = direction
     this.method = method
+    this.turn = turn
+    this.ends = ends
     this.raw = raw
     this.serialized = serialized
     this.estimatedBytes = estimatedBytes
@@ -124,12 +147,33 @@ interface SessionLog {
   /** 环形/头指针，避免超过上限时每次 Array.shift() 触发 O(N) 搬移。 */
   head: number
   bytes: number
+  /** The turn going on. */
+  turn: TurnStart | null
+  /** Whether a whole turn was dropped. */
+  lostTurn: boolean
+}
+
+/** Whether a message ends the turn whose prompt had the id `rpcId`. */
+function endsTurn(m: Rec, direction: 'in' | 'out', rpcId: string | null): boolean {
+  if (direction !== 'in') return false
+  if (m.method === undefined) {
+    if (rpcId === null || String(m.id) !== rpcId) return false
+    // ACP v2 acknowledges insertion with `{ messageId }` and no `stopReason`; the turn ends
+    // later on the idle `state_update`. Pre-insertion errors and v1 responses end immediately.
+    const res = obj(m.result)
+    return !(!m.error && res && str(res.messageId) !== null && str(res.stopReason) === null)
+  }
+  if (m.method !== 'session/update') return false
+  const update = obj(obj(m.params)?.update)
+  return str(update?.sessionUpdate) === 'state_update' && str(update?.state) === 'idle'
 }
 
 export class AcpMessages {
   private readonly sessions = new Map<string, SessionLog>()
   // A request's session by its id, until its response arrives from the other side.
   private readonly pending = new Map<string, string>()
+  // What stays known of the sessions whose messages were dropped to keep to `SESSIONS`.
+  private readonly parked = new Map<string, Pick<SessionLog, 'turn' | 'lostTurn'>>()
   private seq = 0
 
   constructor(private readonly now: () => number = Date.now) {}
@@ -163,14 +207,25 @@ export class AcpMessages {
       byteLen = text.length
     }
     const key = `${agentId}\n${sessionId}`
-    const log = this.sessions.get(key) ?? { messages: [], head: 0, bytes: 0 }
+    const log = this.sessions.get(key) ?? this.opened(key)
     this.sessions.delete(key)
     this.sessions.set(key, log)
+    const seq = ++this.seq
+    const at = this.now()
+    if (direction === 'out' && method === 'session/prompt') {
+      const prompt = preview(withoutKettu(textOf(obj(m.params)?.prompt)))
+      log.turn = { seq, at, prompt, rpcId: id, dropped: 0 }
+    }
+    const { turn } = log
+    const ends = turn !== null && turn.seq !== seq && endsTurn(m, direction, turn.rpcId)
+    if (ends) log.turn = null
     const entry = new LazyStoredMessage(
-      ++this.seq,
-      this.now(),
+      seq,
+      at,
       direction,
       method,
+      turn,
+      ends,
       raw,
       serialized,
       byteLen,
@@ -184,6 +239,10 @@ export class AcpMessages {
     ) {
       const dropped = log.messages[log.head]!
       log.messages[log.head++] = undefined
+      if (dropped.turn) {
+        dropped.turn.dropped++
+        if (log.messages[log.head]?.turn !== dropped.turn) log.lostTurn = true
+      }
       dropped.owner = null
       log.bytes -= dropped.estimatedBytes
     }
@@ -196,6 +255,15 @@ export class AcpMessages {
       const oldestLog = this.sessions.get(oldestKey)
       this.sessions.delete(oldestKey)
       if (oldestLog) {
+        const { turn } = oldestLog
+        let { lostTurn } = oldestLog
+        for (const message of oldestLog.messages) {
+          if (!message?.turn) continue
+          if (message.turn === turn) turn.dropped++
+          else lostTurn = true
+        }
+        this.parked.set(oldestKey, { turn, lostTurn })
+        if (this.parked.size > PARKED) this.parked.delete(this.parked.keys().next().value!)
         for (let i = oldestLog.head; i < oldestLog.messages.length; i++) {
           const msg = oldestLog.messages[i]
           if (msg) msg.owner = null
@@ -205,6 +273,17 @@ export class AcpMessages {
         oldestLog.bytes = 0
       }
     }
+  }
+
+  private opened(key: string): SessionLog {
+    const known = this.parked.get(key) ?? { turn: null, lostTurn: false }
+    this.parked.delete(key)
+    return { messages: [], head: 0, bytes: 0, ...known }
+  }
+
+  /** Whether whole turns of the session were dropped, so `of` holds only its latest. */
+  lostTurn(agentId: AgentId, sessionId: string): boolean {
+    return this.sessions.get(`${agentId}\n${sessionId}`)?.lostTurn ?? false
   }
 
   of(agentId: AgentId, sessionId: string): readonly StoredMessage[] {
@@ -326,18 +405,24 @@ function grouped(messages: StoredMessage[]): RequestPart[] {
   return [...groups.values()].map((g) => g.part)
 }
 
-/** A session's turns: each `session/prompt` Kettu sent, up to the v1 answer or v2 idle `state_update`. */
+/**
+ * A session's turns: each `session/prompt` Kettu sent, up to the v1 answer or v2 idle
+ * `state_update`. One whose first messages were dropped is still given, with how many they were.
+ */
 export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
   const turns: RequestTurn[] = []
-  let current: {
-    turn: RequestTurn
-    rpcId: string | null
-    v2: boolean
-    messages: StoredMessage[]
-  } | null = null
+  type Open = { start: TurnStart; messages: StoredMessage[] }
+  let current = null as Open | null
   const finish = (end: StoredMessage | null) => {
     if (!current) return
-    const { turn, messages: own } = current
+    const { start, messages: own } = current
+    const turn: RequestTurn = {
+      id: `turn-${start.seq}`,
+      index: null,
+      prompt: start.prompt,
+      startedAt: start.at,
+      requests: [],
+    }
     const sent = own.filter((m) => m.direction === 'out')
     const received = own.filter((m) => m.direction === 'in')
     const seen: { kind: RequestActionKind; label: string; tool?: string }[] = []
@@ -417,7 +502,11 @@ export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
       params: [],
       requestId: null,
       stop,
-      tokens: called ?? (finalUsage ? acpTokens(finalUsage) : (chunked ?? emptyTokens())),
+      // Calls added up fall short once the messages of some were dropped.
+      tokens:
+        start.dropped > 0
+          ? acpTokens(called ? null : finalUsage)
+          : (called ?? (finalUsage ? acpTokens(finalUsage) : (chunked ?? emptyTokens()))),
       actions,
       sent: grouped(sent),
       received: grouped(received),
@@ -427,64 +516,19 @@ export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
       error: failed,
       records: own.length,
       raw: `${first.seq}-${last.seq + 1}`,
+      ...(start.dropped > 0 ? { dropped: start.dropped } : {}),
     }
     turn.requests.push(request)
     turns.push(turn)
     current = null
   }
   for (const message of messages) {
-    if (message.direction === 'out' && message.method === 'session/prompt') {
-      finish(null)
-      let m: Rec = {}
-      try {
-        m = JSON.parse(message.text) as Rec
-      } catch {
-        // Kept as it was written.
-      }
-      current = {
-        turn: {
-          id: `turn-${message.seq}`,
-          index: null,
-          prompt: preview(withoutKettu(textOf(obj(m.params)?.prompt))),
-          startedAt: message.at,
-          requests: [],
-        },
-        rpcId: m.id === undefined || m.id === null ? null : String(m.id),
-        v2: false,
-        messages: [message],
-      }
-      continue
-    }
-    if (!current) continue
+    const { turn: start } = message
+    if (start !== current?.start) finish(null)
+    if (!start) continue
+    current ??= { start, messages: [] }
     current.messages.push(message)
-    if (message.direction === 'in' && !message.method) {
-      try {
-        const m = JSON.parse(message.text) as Rec
-        if (current.rpcId !== null && String(m.id) === current.rpcId) {
-          const res = obj(m.result)
-          // ACP v2 acknowledges insertion with `{ messageId }` and no `stopReason`; the turn ends
-          // later on the idle `state_update`. Pre-insertion errors and v1 responses end immediately.
-          if (!m.error && res && str(res.messageId) !== null && str(res.stopReason) === null) {
-            current.v2 = true
-          } else {
-            finish(message)
-          }
-        }
-      } catch {
-        // Not the answer.
-      }
-    } else if (message.direction === 'in' && message.method === 'session/update') {
-      try {
-        const m = JSON.parse(message.text) as Rec
-        const update = obj(obj(m.params)?.update)
-        if (str(update?.sessionUpdate) === 'state_update') {
-          current.v2 = true
-          if (str(update?.state) === 'idle') finish(message)
-        }
-      } catch {
-        // Ignore malformed update JSON.
-      }
-    }
+    if (message.ends) finish(message)
   }
   finish(null)
   return turns
@@ -498,8 +542,9 @@ export function acpModelRequests(store: AcpMessages): ModelRequestsReader {
         source: 'acp',
         turns: acpTurns(store.of(target.agentId, target.acpSessionId)),
         before: null,
-        // Messages dropped to stay within the bounds take their turns with them.
+        // Messages dropped to stay within the bounds take the turns they end with them.
         whole: true,
+        ...(store.lostTurn(target.agentId, target.acpSessionId) ? { latest: true } : {}),
       }
     },
     async summary(target) {

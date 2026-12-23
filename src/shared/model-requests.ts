@@ -3,7 +3,7 @@
 
 /** Where a session's requests are read from. */
 export type RequestsSource =
-  'claude' | 'codex' | 'opencode' | 'cline' | 'antigravity' | 'pi' | 'acp'
+  'claude' | 'codex' | 'opencode' | 'cline' | 'antigravity' | 'pi' | 'omp' | 'acp'
 
 /** How many requests a page holds, counted back from where it starts. */
 export const REQUESTS_PAGE = 50
@@ -79,6 +79,11 @@ export interface ModelRequest {
   records: number
   /** Reads those records with `sessions.modelRequestRaw`. */
   raw: string
+  /**
+   * How many of its first messages are no longer kept. What it sent, received and did is then only
+   * what came after them; its times are whole, and tokens it would be short of are null.
+   */
+  dropped?: number
 }
 
 export interface RequestTurn {
@@ -130,6 +135,8 @@ export interface ModelRequestsPage {
    * Without it, as from an older host, a page is one part and is merged into the others.
    */
   whole?: true
+  /** Set by such a source once it let go of whole turns, so these are only the latest. */
+  latest?: true
 }
 
 /** What the whole session file holds beyond its pages. */
