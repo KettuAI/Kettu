@@ -1649,6 +1649,8 @@ class DeviceSession {
   private shown = new Set<string>()
   /** The last explicit focus flag reported with `sessions.show`, if any. */
   private shownFocused: boolean | undefined = undefined
+  /** Whether the device said that it shows reminders itself. */
+  private shownReminders: boolean | undefined = undefined
   /** Whether a non-empty `sessions.show` list is currently active on the agent host port. */
   private hostShown = false
   /** The Bot workbench view the device last reported in front. */
@@ -2494,6 +2496,7 @@ class DeviceSession {
         void this.ask('sessions.show', {
           sessionIds: [...this.shown],
           ...(this.shownFocused !== undefined ? { focused: this.shownFocused } : {}),
+          ...(this.shownReminders !== undefined ? { reminders: this.shownReminders } : {}),
           // Back in the foreground is no opening, but what it asked for while away is one.
           opened: this.openedAway,
         }).catch(() => {})
@@ -2523,6 +2526,7 @@ class DeviceSession {
     if (method === 'sessions.show') {
       const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
       const focused = (params as { focused?: unknown } | null)?.focused
+      const reminders = (params as { reminders?: unknown } | null)?.reminders
       const list = Array.isArray(ids)
         ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
         : []
@@ -2536,6 +2540,7 @@ class DeviceSession {
       // The agent host refuses a list that is not one, and the device then shows nothing.
       this.shown = new Set(list)
       this.shownFocused = typeof focused === 'boolean' ? focused : undefined
+      this.shownReminders = typeof reminders === 'boolean' ? reminders : undefined
       this.server.setFocusedSessions(this.device.id, list)
       if (!this.foreground) {
         this.hostShown = false

@@ -1425,6 +1425,14 @@
     "note": "Note (optional)",
     "notePlaceholder": "What to look at then",
     "hint": "It only reminds you. It wakes no agent and uses no tokens.",
-    "confirm": "Set reminder"
+    "confirm": "Set reminder",
+    "changed": {
+      "title": "Changed on another device",
+      "now": "Now set for {{time}}. Pick again to replace it.",
+      "below": "The new time and note are below. Set the reminder again to save.",
+      "replaces": "It is now set for {{time}}. Setting the reminder replaces that.",
+      "mine": "You entered: {{time}}",
+      "useMine": "Use mine"
+    }
   }
 }

@@ -819,6 +819,39 @@ describe("a device's notifications", () => {
     expect(t.server.focusedSessions(t.phone.id)).toEqual([])
   })
 
+  it('leave a due reminder of what they opened while away to a device that shows reminders', async () => {
+    const t = await setup({ push: true, withAgent: true })
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    await device.first
+    const open = async (reminders?: true) => {
+      const { id } = await device.port.request('sessions.create', {
+        agentId: 'fake-agent',
+        projectPath: t.agent.project,
+      })
+      await device.port.request('reminders.set', { sessionId: id, at: Date.now() + 100 })
+      await device.port.until(() =>
+        device.port.events.some(
+          (event) =>
+            event.type === 'reminder.changed' &&
+            event.reminder?.sessionId === id &&
+            event.reminder.status === 'due',
+        ),
+      )
+      await device.send({ type: 'pace', ms: 1000 })
+      await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+      const shown = { sessionIds: [id], opened: [id], ...(reminders ? { reminders } : {}) }
+      await device.port.request('sessions.show', shown)
+      await device.send({ type: 'pace', ms: 0 })
+      await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+      return id
+    }
+    const handled = await open()
+    const kept = await open(true)
+    const { reminders } = await device.port.request('reminders.list', {})
+    const status = Object.fromEntries(reminders.map((item) => [item.sessionId, item.status]))
+    expect(status).toEqual({ [handled]: 'done', [kept]: 'due' })
+  })
+
   it('notifies notifications when a foreground device enters the background or disconnects', async () => {
     const t = await setup({ push: true })
     const spy = vi.spyOn(t.notifications!, 'deviceChanged')

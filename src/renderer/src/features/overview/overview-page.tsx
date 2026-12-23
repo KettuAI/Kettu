@@ -80,7 +80,12 @@ import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { answeredBy, respondToPermission } from '@renderer/features/session/entries/helpers'
-import { openReminded, openTimeMenu, sessionTimeAsk } from '@renderer/features/reminders/model'
+import {
+  openReminded,
+  openTimeMenu,
+  sessionTimeAsk,
+  type TimeAsk,
+} from '@renderer/features/reminders/model'
 import { reminderTimeShort } from '@renderer/features/reminders/times'
 import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
@@ -1091,17 +1096,16 @@ export default function OverviewPage() {
     const anchor = detailRef.current?.querySelector('[aria-keyshortcuts="L"]') ?? null
     if (selectedReview.kind === 'reminder') {
       const { reminder, title } = selectedReview.item
-      const ask = sessionTimeAsk(reminder.sessionId, title)
-      openTimeMenu(
-        {
-          ...ask,
-          pick: (choice) => {
-            ask.pick(choice)
-            goOn()
-          },
+      const thenGoOn = (ask: TimeAsk): TimeAsk => ({
+        ...ask,
+        pick: async (choice) => {
+          const next = await ask.pick(choice)
+          if (next) return thenGoOn(next)
+          goOn()
+          return null
         },
-        anchor,
-      )
+      })
+      openTimeMenu(thenGoOn(sessionTimeAsk(reminder.sessionId, title)), anchor)
       return
     }
     const message = selectedReview.kind === 'message' ? selectedReview.item : null
