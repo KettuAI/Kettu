@@ -29,6 +29,7 @@ import {
 } from '@shared/avatar-packs'
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import type { AvatarRig } from '@shared/avatar-rig'
+import { settledWithin } from '../agent-manager/timings'
 import { AvatarPackStore } from './avatar-packs'
 import {
   withLocalAgentChoice,
@@ -373,6 +374,7 @@ import {
   WEBHOOK_CALLBACK_RETRY_MS,
   CUT_GRACE_MS,
   WAIT_HOST_MS,
+  HANDOVER_END_MS,
   WAITING_HOST_RECONCILE_MS,
   REPORT_DEBOUNCE_MS,
 } from './manager-timings'
@@ -568,6 +570,8 @@ export class BotManager {
   private runtimeWrite: Promise<void> = Promise.resolve()
   private runtimeTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
+  /** The runtime state when the app began to end, before what is only in memory was cleared. */
+  private lastRuntime: BotRuntimeState | null = null
   private disposePromise: Promise<void> | null = null
   private readonly retryCancels = new Set<() => void>()
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
@@ -1327,6 +1331,17 @@ export class BotManager {
     this.runtimeTimer.unref?.()
   }
 
+  /** Saves the messages in line; while the app ends, into the state as it was when that began. */
+  private saveWaitingMessages(): Promise<void> {
+    if (!this.disposed) return this.saveRuntimeNow()
+    const { lastRuntime } = this
+    if (!lastRuntime) return this.runtimeWrite
+    return this.writeRuntime({
+      ...lastRuntime,
+      channelWaiting: this.channelInbound.waiting.snapshot(),
+    })
+  }
+
   private saveRuntimeNow(options?: {
     force?: boolean
     webhookDeliveries?: BotRuntimeState['webhookDeliveries']
@@ -1334,6 +1349,10 @@ export class BotManager {
     if (this.disposed && !options?.force) return this.runtimeWrite
     const snapshot = this.runtimeSnapshot()
     if (options?.webhookDeliveries) snapshot.webhookDeliveries = options.webhookDeliveries
+    return this.writeRuntime(snapshot)
+  }
+
+  private writeRuntime(snapshot: BotRuntimeState): Promise<void> {
     const run = () => this.storage.saveRuntime(snapshot)
     this.runtimeWrite = this.runtimeWrite.then(run, run).catch((error: unknown) => {
       this.deps.log('warn', `Could not save bot runtime state: ${String(error)}`)
@@ -1362,6 +1381,10 @@ export class BotManager {
   private async doDispose(): Promise<void> {
     this.disposed = true
     const olderCalls = this.webhookCalls.forOlder()
+    if (this.loaded) {
+      this.lastRuntime = { ...this.runtimeSnapshot(), webhookDeliveries: olderCalls }
+    }
+    this.channelInbound.waiting.stop()
     const flushRuntime =
       this.loaded && (this.runtimeTimer !== null || Object.keys(olderCalls).length > 0)
     if (this.runtimeTimer) {
@@ -1439,7 +1462,14 @@ export class BotManager {
     this.chatTitleTokens.clear()
     this.startupSettling = false
     this.drainQueuedResumesAgain = false
-    await Promise.all([this.drainWrites(), this.channels.dispose(), this.webhookCalls.settled()])
+    // A message handed over just now leaves the line on disk too, or the next start repeats it.
+    const handedOver = settledWithin(this.channelInbound.waiting.settled(), HANDOVER_END_MS)
+    await Promise.all([
+      this.drainWrites(),
+      handedOver.then(() => this.drainWrites()),
+      this.channels.dispose(),
+      this.webhookCalls.settled(),
+    ])
     if (this.loaded) {
       const requests = [...this.requests.values()]
       await this.storage.leaveForOlder([...this.bots.values()], requests, this.pinnedRequests())
@@ -14344,6 +14374,9 @@ export class BotManager {
         (this.reportTimers.has(request.botId) || this.flushingReports.has(request.botId)) &&
         this.deliveryActions.hasPendingMainReport(request),
       probe: (request) => this.readWorkStateProbe(request),
+      gone: async (request) => {
+        if (!this.hasOpenChildWork(request)) await this.failMissingWork(request)
+      },
       over: (request) => {
         if (request.worktree && !request.delivery && BOT_TERMINAL_STATUSES.has(request.status)) {
           void this.deliveryActions.cleanUpUndelivered(request)
@@ -14354,7 +14387,7 @@ export class BotManager {
         this.saveRuntimeSoon()
         if (this.loaded) this.armWaitExpiry()
       },
-      save: () => this.saveRuntimeNow(),
+      save: () => this.saveWaitingMessages(),
     }
   }
 
@@ -14416,9 +14449,13 @@ export class BotManager {
           .catch(() => null)
           .then(tell)
       },
-      tell: async ({ botId, channelKey, chatId, threadId, messageId, deliveryId }, body) => {
+      tell: async (
+        { botId, channelKey, chatId, threadId, messageId, deliveryId },
+        body,
+        status = 'failed',
+      ) => {
         const target = { botId, channelKey, chatId, threadId, messageId, deliveryId }
-        await this.channels.sendReply(target, { body, status: 'failed' })
+        await this.channels.sendReply(target, { body, status })
       },
       noteNotSent: (bot, request, error) => this.noteChannelMessageNotSent(bot, request, error),
     }

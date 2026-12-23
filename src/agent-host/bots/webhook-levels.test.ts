@@ -3,7 +3,7 @@
 // of that session, and work of a webhook or a channel that waited, was cut off or goes on runs at
 // the level its entry has then.
 
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1366,6 +1366,61 @@ describe('messages that come one after another in a thread', { timeout: 30_000 }
     expect(h.modesFor('second')).toEqual(['read-only'])
     expect((await h.work(botId))[0]!.source.messageId).toBe('m2')
     expect(await h.work(botId)).toHaveLength(1)
+  })
+
+  it.each([
+    ['handed over as the app ends is not sent again', true],
+    ['the end of the app kept back is sent after the next start', false],
+  ])('%s', async (_what, taken) => {
+    const before = await startHost()
+    const botId = await botOnChannel(before, 'full')
+    await before.say(botId, 'first', 'thread', 'member', 'm1')
+    await before.reached('first')
+    await before.say(botId, 'second', 'thread', 'member', 'm2')
+    const { host: line } = (
+      before.bots as unknown as {
+        channelInbound: { waiting: { host: { hand(item: unknown): Promise<string> } } }
+      }
+    ).channelInbound.waiting
+    const hand = line.hand
+    let ending: Promise<void> | undefined
+    line.hand = async (item) => {
+      if (!taken) ending = before.stop()
+      const result = await hand(item)
+      if (taken) ending = before.stop()
+      return result
+    }
+    before.endTurn('first')
+    await vi.waitFor(() => expect(ending).toBeDefined(), { timeout: 10_000 })
+    await ending
+    const { channelWaiting } = JSON.parse(
+      await readFile(path.join(dir, 'state', 'bots-runtime.json'), 'utf8'),
+    ) as { channelWaiting: Record<string, unknown[]> }
+    expect(channelWaiting[botId] ?? []).toHaveLength(taken ? 0 : 1)
+    if (taken) return
+    const h = await startHost()
+    await h.reached('second')
+  })
+
+  it('start new work when the session of the one that waits for the user is gone', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread', 'member', 'm1')
+    await h.reached('first')
+    const [request] = [...(h.bots as unknown as Resumes).requests.values()]
+    await h.say(botId, 'second', 'thread', 'member', 'm2')
+    const { sessions } = (h.bots as unknown as { deps: { sessions: BotSessionBridge } }).deps
+    const { workState } = sessions
+    const lost = request!.sessionId
+    sessions.workState = (id) => (id === lost ? null : workState!(id))
+    request!.status = 'waiting_user'
+    await h.say(botId, 'third', 'thread', 'member', 'm3')
+    await h.reached('second')
+    expect(request).toMatchObject({ status: 'failed', sessionId: null })
+    expect(h.modesFor('third')).toEqual([])
+    h.endTurn('second')
+    await h.reached('third')
+    expect(await h.work(botId)).toHaveLength(2)
   })
 
   it.each([

@@ -2942,6 +2942,10 @@
         "hostOffline": "对方电脑不在线",
         "grantGone": "这项工作不能再在原来的地方继续了",
         "notHandled": "这次没能处理。",
+        "late": {
+          "offline": "对方电脑不在线，你的消息还在等。等它回来就继续。",
+          "unchecked": "你的消息还在等：暂时查不到它接着的那项工作，会继续再试。"
+        },
         "waitingOwner": "在等主人在 Kettu 里决定",
         "more": "放不下的部分在 Kettu 里看全文。",
         "failed": "没做完，到 Kettu 里看看。",
