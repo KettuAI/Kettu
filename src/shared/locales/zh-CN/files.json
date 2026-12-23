@@ -491,7 +491,7 @@
       "reading": "正在读取文件…",
       "leftOut": "{{item}}不导入",
       "xlsxHidden_other": "{{count}} 个隐藏的工作表会显示出来",
-      "xlsxLooks": "主题颜色、打印设置和保护不导入"
+      "xlsxLooks": "主题颜色和打印设置不导入"
     },
     "whenSaving": "存回时",
     "ask": "写入前先问",

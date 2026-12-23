@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ICellData, IWorkbookData } from '@univerjs/presets'
-import { resolveCells, type Workbook } from '@shared/artifact-sheet'
-import { univerData, workbookOf } from './univer-data'
+import { compareWorkbooks, resolveCells, type Workbook } from '@shared/artifact-sheet'
+import { keptOfSheet, sheetId, univerData, workbookOf } from './univer-data'
 
 const FACE = 'Inter'
 
@@ -13,7 +13,7 @@ function saved(...cells: ICellData[]): Workbook {
     styles: {},
     sheets: { s: { id: 's', name: 'Sheet1', cellData: { 0: { ...cells } } } },
   } as unknown as IWorkbookData
-  return workbookOf(data, undefined, FACE, new Map())
+  return workbookOf(data, {}, FACE, new Map())
 }
 
 const values = (book: Workbook) => resolveCells(book, book.sheets[0]!).map((cell) => cell.value)
@@ -52,5 +52,61 @@ describe('a cell the grid keeps as rich text', () => {
   it('keeps the formula of a cell that has one', () => {
     const [cell] = resolveCells(...((b) => [b, b.sheets[0]!] as const)(saved({ f: '=A2', v: 3 })))
     expect(cell).toMatchObject({ formula: '=A2', value: 3 })
+  })
+})
+
+describe('what the grid does not show', () => {
+  const book: Workbook = {
+    protection: { lockStructure: '1' },
+    sheets: [
+      {
+        name: 'Data',
+        cells: {
+          A1: { v: 1.1, text: '1.10' },
+          A2: { v: 1.5, text: '1.50' },
+          A3: { f: '=A1', v: 1.1 },
+          B1: { s: { unlocked: true } },
+          B2: { v: 1, s: { bold: true, hideFormula: true } },
+        },
+        rows: { '2': 40 },
+        hiddenRows: ['2', '5:8', '400', '900:1048576'],
+        hiddenColumns: ['C', 'AA:XFD'],
+        protection: { sheet: '1', password: 'CC1A' },
+        filter: { range: 'A1:B4', columns: { A: { values: ['1.1'] } } },
+      },
+      { name: 'Notes', cells: { A1: 'x' }, hidden: true },
+      { name: 'Rates', cells: { A1: 2 }, hidden: 'very' },
+    ],
+  }
+  const kept = new Map(book.sheets.map((sheet, i) => [sheetId(i), keptOfSheet(sheet)]))
+  const through = (change: (data: IWorkbookData) => void = () => {}) => {
+    const data = univerData(book, FACE) as IWorkbookData
+    change(data)
+    return workbookOf(data, book, FACE, kept)
+  }
+
+  it('comes back as it was', () => {
+    const again = through()
+    expect(again.sheets.map((s) => s.name)).toEqual(['Data', 'Notes', 'Rates'])
+    expect(compareWorkbooks(book, again)).toEqual([])
+    const first = again.sheets[0]!
+    expect(resolveCells(again, first)).toEqual(resolveCells(book, book.sheets[0]!))
+    expect(first).toMatchObject({
+      hiddenRows: book.sheets[0]!.hiddenRows,
+      hiddenColumns: book.sheets[0]!.hiddenColumns,
+      protection: book.sheets[0]!.protection,
+    })
+    expect(again.sheets.map((s) => s.hidden)).toEqual([undefined, true, 'very'])
+    expect(again.protection).toEqual(book.protection)
+  })
+
+  it('follows a row shown again and a number typed over', () => {
+    const again = through((data) => {
+      const sheet = data.sheets['sheet-0']!
+      sheet.rowData![1]!.hd = 0
+      sheet.cellData![0]![0]!.v = 1.2
+    })
+    expect(again.sheets[0]!.hiddenRows).toEqual(['5:8', '400', '900:1048576'])
+    expect(again.sheets[0]!.cells).toMatchObject({ A1: 1.2, A2: { v: 1.5, text: '1.50' } })
   })
 })

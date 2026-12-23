@@ -1,5 +1,5 @@
-// The parts of an .xlsx file ExcelJS does not write: a sheet's filter criteria and its charts,
-// added to the file ExcelJS wrote. Reading them back is in the shared xlsx reader.
+// The parts of an .xlsx file ExcelJS does not write: a sheet's filter criteria, its charts and its
+// protection, added to the file ExcelJS wrote. Reading them back is in the shared xlsx reader.
 
 import JSZip from 'jszip'
 import { readText, relsPath } from '@shared/office-xml'
@@ -23,6 +23,7 @@ import {
   type WorkbookSheet,
 } from '@shared/artifact-sheet'
 import { columnPx, EMU_PER_PX, rowPx, sheetParts } from '@shared/xlsx-read'
+import { hasXlsxSettings, withBookSettings, withSheetSettings } from './xlsx-settings'
 
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const PKG_REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
@@ -230,13 +231,18 @@ const AFTER_DRAWING =
   /<(?:legacyDrawing|legacyDrawingHF|drawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)[\s/>]|<\/worksheet>/
 
 /**
- * Adds the filters' criteria and the charts of `book` to the .xlsx ExcelJS wrote for it, whose
+ * Adds the filters' criteria, the charts and the protection of `book` to the .xlsx ExcelJS wrote for it, whose
  * sheets are in the workbook's order.
  */
 export async function addXlsxParts(bytes: Uint8Array, book: Workbook): Promise<Uint8Array> {
-  if (!book.sheets.some((s) => s.filter || (s.charts?.length ?? 0) > 0)) return bytes
+  const drawn = book.sheets.some((s) => s.filter || (s.charts?.length ?? 0) > 0)
+  if (!drawn && !hasXlsxSettings(book)) return bytes
   const zip = await JSZip.loadAsync(bytes)
   const parts = await sheetParts(zip)
+  zip.file(
+    'xl/workbook.xml',
+    withBookSettings((await readText(zip, 'xl/workbook.xml')) ?? '', book),
+  )
   let types = (await readText(zip, '[Content_Types].xml')) ?? ''
   let drawings = 0
   let charts = 0
@@ -245,6 +251,7 @@ export async function addXlsxParts(bytes: Uint8Array, book: Workbook): Promise<U
     if (!part) continue
     let xml = await readText(zip, part)
     if (!xml) continue
+    xml = withSheetSettings(xml, sheet)
     if (sheet.filter) {
       const filter = filterXml(sheet.filter)
       if (filter)
