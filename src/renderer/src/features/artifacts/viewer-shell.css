@@ -245,6 +245,8 @@
 }
 .avs-dock__pct,
 .avs-dock__count {
+  flex: none;
+  width: calc-size(max-content, round(up, size, 2px));
   min-width: round(up, 40px * var(--ui-scale), 2px);
   font-variant-numeric: tabular-nums;
   text-align: center;
