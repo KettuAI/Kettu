@@ -184,3 +184,24 @@ it('reads the theme again once its files changed, and checks what it reads', asy
   await waitFor(() => expect(sound.querySelector('[data-kc]')).toBeNull())
   expect(sound.textContent).toContain('Sound')
 })
+
+it("follows a plugin's theme that goes off and comes back with other files", async () => {
+  const panel = await show([{ html: '<b>one</b>' }])
+  const sound = part(panel, 'sound')
+  const on = useTrayStore.getState().themes!
+  const follow = async (next: ThemesState): Promise<void> => {
+    await act(async () => {
+      useTrayStore.setState({ themes: next })
+      followThemeParts(useTrayStore.getState())
+    })
+  }
+  await follow({
+    ...on,
+    installed: [],
+    failed: { id: 'demo', failure: { code: 'missing' } },
+  })
+  await waitFor(() => expect(sound.querySelector('[data-kc]')).toBeNull())
+  readComponents.mockResolvedValue([{ id: 'tray.widget', html: '<b>two</b>', css: '' }])
+  await follow({ ...on, installed: [{ ...on.installed[0]!, edits: ++edits }] })
+  await waitFor(() => expect(sound.textContent).toBe('two'))
+})

@@ -1,5 +1,6 @@
 // Reads a Pi session's per-request model breakdowns from its JSONL session file, newest page
-// first, reusing the backward page reader so long sessions cost no more than short ones.
+// first, reusing the backward page reader so long sessions cost no more than short ones. OMP writes
+// the same kind of file, whose differences `PiLogFormat` names.
 
 import { realpath, stat } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
@@ -13,6 +14,7 @@ import {
   type RequestPart,
   type RequestTokens,
   type RequestTurn,
+  type RequestsSource,
   type RequestsSystem,
   type RequestsSystemBlock,
   type RequestsToolChange,
@@ -33,13 +35,14 @@ import {
   piProviderName,
 } from '../pi/usage'
 import { withoutAhead } from '../session-updates'
+import { LineCursor } from '../usage/line-cursor'
 import { eachLine, fileSource, openLog } from '../usage/lines'
 import {
   arr,
   emptyTokens,
   encodeRanges,
   obj,
-  preview,
+  preview as previewOf,
   str,
   summarizeActions,
   type TranscriptLine,
@@ -53,8 +56,35 @@ const REMEMBERED = 200
 const SUMMARY_CACHE = 20
 const SYSTEM_RAW = 'system'
 
-const ASSISTANT_MARKER = Buffer.from('"assistant"')
-const USER_MARKER = Buffer.from('"user"')
+/** How much of a text is masked for its preview, which shows less. */
+const MASKED_CHARS = 4096
+
+/** Where the agents that write Pi's kind of session file differ. */
+export interface PiLogFormat {
+  source: Extract<RequestsSource, 'pi' | 'omp'>
+  tokens(usage: unknown): RequestTokens
+  times(entry: Rec, message: Rec): { sentAt: number | null; endedAt: number | null }
+  /** Masks secrets in a text that is shown. */
+  mask?(text: string): string
+}
+
+const PI_FORMAT: PiLogFormat = {
+  source: 'pi',
+  tokens: piRequestTokens,
+  times: (entry, message) => parsePiTimes(entry.timestamp, message.timestamp, message.durationMs),
+}
+
+type Preview = (text: string) => string
+
+const previewFor =
+  ({ mask }: PiLogFormat): Preview =>
+  (text) =>
+    previewOf(mask ? mask(text.slice(0, MASKED_CHARS)) : text)
+
+/** The lines that count: a prompt, a request, and a call beside the conversation, as OMP logs it. */
+const TURN_MARKER = '"user"'
+const REQUEST_MARKERS = ['"assistant"', '"model_usage"'] as const
+const SYSTEM_MARKER = '"system"'
 
 const basename = (file: string): string => file.split(/[\\/]/).filter(Boolean).pop() ?? file
 
@@ -90,6 +120,7 @@ function formatArgs(args: unknown): string {
 function piToolAction(
   name: string,
   args: Rec | null,
+  preview: Preview,
 ): { kind: RequestActionKind; label: string; tool: string } {
   const file = nonEmpty(args?.path) ?? nonEmpty(args?.file_path)
   switch (name) {
@@ -116,7 +147,7 @@ function piToolAction(
       const pattern = nonEmpty(args?.pattern) ?? nonEmpty(args?.query) ?? file
       return {
         kind: 'search',
-        label: pattern ? `${name} ${pattern.slice(0, 60)}` : name,
+        label: pattern ? `${name} ${preview(pattern).slice(0, 60)}` : name,
         tool: name,
       }
     }
@@ -162,7 +193,7 @@ function addTokens(sum: RequestTokens | null, next: RequestTokens): RequestToken
   }
 }
 
-function userPromptText(content: unknown): string {
+function userPromptText(content: unknown, preview: Preview): string {
   if (typeof content === 'string') return preview(typedText(withoutAhead(content)))
   const texts: string[] = []
   let hasImage = false
@@ -180,7 +211,7 @@ function userPromptText(content: unknown): string {
   return hasImage ? '[image]' : ''
 }
 
-function sentPartsOf(record: Rec): RequestPart[] {
+function sentPartsOf(record: Rec, preview: Preview): RequestPart[] {
   if (record.type === 'compaction' || record.type === 'branch_summary') {
     const summary = str(record.summary) ?? ''
     if (!summary) return []
@@ -280,6 +311,8 @@ function sentPartsOf(record: Rec): RequestPart[] {
       ]
     }
     case 'custom':
+    case 'hookMessage':
+    case 'developer':
     case 'branchSummary':
     case 'compactionSummary': {
       const text = str(message.summary) ?? textOfContent(message.content)
@@ -298,7 +331,10 @@ function sentPartsOf(record: Rec): RequestPart[] {
   }
 }
 
-function receivedPartsOf(message: Rec): {
+function receivedPartsOf(
+  message: Rec,
+  preview: Preview,
+): {
   actions: ModelRequest['actions']
   received: RequestPart[]
 } {
@@ -344,7 +380,7 @@ function receivedPartsOf(message: Rec): {
     } else if (block.type === 'toolCall') {
       const name = nonEmpty(block.name) ?? 'tool'
       const args = obj(block.arguments)
-      const action = piToolAction(name, args)
+      const action = piToolAction(name, args, preview)
       const json = formatArgs(block.arguments)
       const mcp = /^mcp__(.+?)__(.+)$/.exec(name)
       seen.push(action)
@@ -359,11 +395,41 @@ function receivedPartsOf(message: Rec): {
   return { actions: summarizeActions(seen), received }
 }
 
+/** Whether a user's entry is their own prompt, not one OMP wrote itself, as to go on by itself. */
+function startsTurn(record: Rec): boolean {
+  const message = record.type === 'message' ? obj(record.message) : null
+  return message?.role === 'user' && message.synthetic !== true
+}
+
+/** A call OMP makes beside the conversation, such as for a title: what it was for, sent and got. */
+function sidePartsOf(
+  record: Rec,
+  preview: Preview,
+): Pick<ModelRequest, 'actions' | 'sent' | 'received'> {
+  const purpose = nonEmpty(record.purpose) ?? 'model_usage'
+  const completion = obj(record.completion)
+  const part = (kind: 'other' | 'text', value: unknown): RequestPart[] => {
+    const text = nonEmpty(value)
+    return text === null
+      ? []
+      : [{ kind, label: purpose, preview: preview(text), bytes: utf8Length(text) }]
+  }
+  return {
+    actions: [{ kind: 'tool', label: purpose, count: 1 }],
+    sent: part('other', completion?.prompt),
+    received: part('text', completion?.reply),
+  }
+}
+
 /**
  * Parses a slice of Pi JSONL session lines (in file order) into grouped turns and per-call model
  * requests. Each assistant message entry corresponds to one model request.
  */
-export function parsePiTranscript(lines: readonly TranscriptLine[]): RequestTurn[] {
+export function parsePiTranscript(
+  lines: readonly TranscriptLine[],
+  format: PiLogFormat = PI_FORMAT,
+): RequestTurn[] {
+  const preview = previewFor(format)
   const turns: RequestTurn[] = []
   let turn: RequestTurn | null = null
   let pendingSent: TranscriptLine[] = []
@@ -383,21 +449,28 @@ export function parsePiTranscript(lines: readonly TranscriptLine[]): RequestTurn
     }
 
     if (type === 'compaction' || type === 'branch_summary' || type === 'custom_message') {
-      if (sentPartsOf(record).length > 0) pendingSent.push(line)
+      if (sentPartsOf(record, preview).length > 0) pendingSent.push(line)
       continue
     }
 
-    if (type !== 'message') continue
-    const message = obj(record.message)
+    // Such a call stands on its own: what waits to be sent goes with the next request.
+    const beside = type === 'model_usage'
+    if (type !== 'message' && !beside) continue
+    const message = beside ? record : obj(record.message)
     if (!message) continue
-    const role = str(message.role)
+    const role = beside ? 'assistant' : str(message.role)
+
+    if (role === 'user' && !startsTurn(record)) {
+      pendingSent.push(line)
+      continue
+    }
 
     if (role === 'user') {
       const id = nonEmpty(record.id) ?? `turn-${line.end}`
       turn = {
         id,
         index: null,
-        prompt: userPromptText(message.content),
+        prompt: userPromptText(message.content, preview),
         startedAt: parseEpochMs(message.timestamp) ?? parseIsoMs(record.timestamp),
         requests: [],
       }
@@ -410,6 +483,8 @@ export function parsePiTranscript(lines: readonly TranscriptLine[]): RequestTurn
       role === 'toolResult' ||
       role === 'bashExecution' ||
       role === 'custom' ||
+      role === 'hookMessage' ||
+      role === 'developer' ||
       role === 'branchSummary' ||
       role === 'compactionSummary'
     ) {
@@ -420,7 +495,7 @@ export function parsePiTranscript(lines: readonly TranscriptLine[]): RequestTurn
     if (role !== 'assistant') continue
 
     const id = nonEmpty(record.id) ?? `req-${line.start}`
-    const times = parsePiTimes(record.timestamp, message.timestamp, message.durationMs)
+    const times = format.times(record, message)
     if (!turn) {
       turn = {
         id: `before:${id}`,
@@ -437,7 +512,8 @@ export function parsePiTranscript(lines: readonly TranscriptLine[]): RequestTurn
     const thinkingLevel = nonEmpty(message.thinkingLevel)
     const cost = confirmedPiCost(message.usage)
     const stop = nonEmpty(message.stopReason)
-    const errorMessage = nonEmpty(message.errorMessage)
+    const written = nonEmpty(message.errorMessage)
+    const errorMessage = written && format.mask ? format.mask(written) : written
     const failed = stop === 'error' || stop === 'aborted' || errorMessage !== null
     const status = failed ? 'failed' : stop === 'pending' ? 'running' : 'done'
     const error =
@@ -449,9 +525,14 @@ export function parsePiTranscript(lines: readonly TranscriptLine[]): RequestTurn
       ...(cost !== null && cost > 0 ? [{ name: 'cost', value: `$${cost.toFixed(4)}` }] : []),
     ]
 
-    const { actions, received } = receivedPartsOf(message)
+    const parts = beside
+      ? sidePartsOf(record, preview)
+      : {
+          ...receivedPartsOf(message, preview),
+          sent: pendingSent.flatMap((item) => sentPartsOf(item.record, preview)),
+        }
     const ranges: [number, number][] = [
-      ...pendingSent.map((item): [number, number] => [item.start, item.end]),
+      ...(beside ? [] : pendingSent).map((item): [number, number] => [item.start, item.end]),
       [line.start, line.end],
     ]
 
@@ -464,10 +545,8 @@ export function parsePiTranscript(lines: readonly TranscriptLine[]): RequestTurn
       params,
       requestId: nonEmpty(message.responseId),
       stop,
-      tokens: piRequestTokens(message.usage),
-      actions,
-      sent: pendingSent.flatMap((item) => sentPartsOf(item.record)),
-      received,
+      tokens: format.tokens(message.usage),
+      ...parts,
       kept: null,
       added: null,
       status,
@@ -477,37 +556,44 @@ export function parsePiTranscript(lines: readonly TranscriptLine[]): RequestTurn
     }
 
     turn.requests.push(request)
-    pendingSent = []
+    if (!beside) pendingSent = []
   }
 
   return turns
 }
 
-function isMessageRole(line: Buffer, role: 'assistant' | 'user'): boolean {
-  const marker = role === 'assistant' ? ASSISTANT_MARKER : USER_MARKER
-  if (line.indexOf(marker) < 0) return false
+/** What a line of the file counts as when paging. */
+function lineKind(line: Buffer): 'turn' | 'request' | null {
+  if (![TURN_MARKER, ...REQUEST_MARKERS].some((marker) => line.includes(marker))) return null
   try {
     const record = obj(JSON.parse(line.toString('utf8')))
-    return record?.type === 'message' && obj(record.message)?.role === role
+    return record && (startsTurn(record) ? 'turn' : isRequest(record) ? 'request' : null)
   } catch {
-    return false
+    return null
   }
 }
 
-/** Backward pagination rules: collect a page of assistant responses back to the opening user turn. */
+function isRequest(record: Rec): boolean {
+  return (
+    record.type === 'model_usage' ||
+    (record.type === 'message' && obj(record.message)?.role === 'assistant')
+  )
+}
+
+/** Backward pagination rules: collect a page of requests back to the opening user turn. */
 function piPageRules(): PageRules {
   let requests = 0
   return {
     add(line) {
-      if (isMessageRole(line, 'assistant')) requests++
+      if (lineKind(line) === 'request') requests++
     },
     enough: () => requests >= REQUESTS_PAGE,
-    turnStart: (line) => isMessageRole(line, 'user'),
-    requestEnd: (line) => isMessageRole(line, 'assistant'),
+    turnStart: (line) => lineKind(line) === 'turn',
+    requestEnd: (line) => lineKind(line) === 'request',
   }
 }
 
-function extractSystemBlocks(message: Rec): RequestsSystemBlock[] {
+function extractSystemBlocks(message: Rec, preview: Preview): RequestsSystemBlock[] {
   const blocks: RequestsSystemBlock[] = []
   const sections = obj(message.sections)
   if (sections) {
@@ -536,6 +622,7 @@ function extractToolNames(message: Rec): string[] {
 
 function summarizeSystem(
   entries: readonly { at: number | null; message: Rec }[],
+  preview: Preview,
 ): RequestsSystem | null {
   if (entries.length === 0) return null
   let blocks: RequestsSystemBlock[] = []
@@ -543,7 +630,7 @@ function summarizeSystem(
   const changes: RequestsToolChange[] = []
 
   entries.forEach((entry, index) => {
-    const nextBlocks = extractSystemBlocks(entry.message)
+    const nextBlocks = extractSystemBlocks(entry.message, preview)
     if (nextBlocks.length > 0) blocks = nextBlocks
     const names = extractToolNames(entry.message)
     const added: string[] = []
@@ -586,54 +673,81 @@ function summarizeSystem(
   }
 }
 
-/** Summarizes the entire Pi session file: request count, tokens, confirmed cost, turns and system. */
-export async function summarizePiFile(file: string): Promise<ModelRequestsOverview> {
-  const log = await openLog(file)
-  let requests = 0
-  let tokens: RequestTokens | null = null
-  let costUsd: number | null = null
-  const turns: Record<string, number> = {}
-  let turnNumber = 0
-  const systems: { at: number | null; message: Rec }[] = []
+/** Request count, tokens, confirmed cost, turns and system of a whole session file. */
+class PiSummary {
+  private readonly lines: LineCursor
+  private requests = 0
+  private tokens: RequestTokens | null = null
+  private costUsd: number | null = null
+  private turns: Record<string, number> = {}
+  private turnNumber = 0
+  private systems: { at: number | null; message: Rec }[] = []
+  /** The latest read, which the next waits for, since each goes on from where the last ended. */
+  private reading: Promise<unknown> = Promise.resolve()
 
-  await eachLine(log.source, 0, (text, end) => {
-    const maybeMessage =
-      text.includes('"assistant"') || text.includes('"user"') || text.includes('"system"')
-    if (!maybeMessage) return
+  constructor(
+    file: string,
+    private readonly format: PiLogFormat,
+  ) {
+    this.lines = new LineCursor(file)
+  }
+
+  /** The summary with the lines written since it was last asked for. */
+  read(): Promise<ModelRequestsOverview> {
+    const read = this.reading.then(async () => {
+      await this.lines.read((text, end) => this.add(text, end), {
+        contains: [TURN_MARKER, ...REQUEST_MARKERS, SYSTEM_MARKER],
+        restart: () => this.clear(),
+      })
+      return this.overview()
+    })
+    this.reading = read.catch(() => {})
+    return read
+  }
+
+  private clear(): void {
+    this.requests = 0
+    this.tokens = null
+    this.costUsd = null
+    this.turns = {}
+    this.turnNumber = 0
+    this.systems = []
+  }
+
+  private add(text: string, end: number): void {
     let record: Rec | null
     try {
       record = obj(JSON.parse(text))
     } catch {
       return
     }
-    if (!record || record.type !== 'message') return
-    const message = obj(record.message)
-    if (!message) return
-
-    if (message.role === 'user') {
-      const id = nonEmpty(record.id) ?? `turn-${end - 1}`
-      turnNumber++
-      turns[id] = turnNumber
-    } else if (message.role === 'assistant') {
-      requests++
-      tokens = addTokens(tokens, piRequestTokens(message.usage))
-      const spent = confirmedPiCost(message.usage)
-      if (spent !== null) costUsd = (costUsd ?? 0) + spent
-    } else if (message.role === 'system') {
-      systems.push({
+    if (!record) return
+    const message = record.type === 'message' ? obj(record.message) : null
+    if (startsTurn(record)) {
+      this.turns[nonEmpty(record.id) ?? `turn-${end - 1}`] = ++this.turnNumber
+    } else if (isRequest(record)) {
+      const { usage } = message ?? record
+      this.requests++
+      this.tokens = addTokens(this.tokens, this.format.tokens(usage))
+      const spent = confirmedPiCost(usage)
+      if (spent !== null) this.costUsd = (this.costUsd ?? 0) + spent
+    } else if (message?.role === 'system') {
+      this.systems.push({
         at: parseIsoMs(record.timestamp) ?? parseEpochMs(message.timestamp),
         message,
       })
     }
-  })
+  }
 
-  return {
-    source: 'pi',
-    requests,
-    costUsd,
-    tokens,
-    system: summarizeSystem(systems),
-    turns: turnNumber > 0 ? turns : null,
+  private overview(): ModelRequestsOverview {
+    return {
+      source: this.format.source,
+      requests: this.requests,
+      costUsd: this.costUsd,
+      tokens: this.tokens,
+      system: summarizeSystem(this.systems, previewFor(this.format)),
+      turns: this.turnNumber > 0 ? { ...this.turns } : null,
+    }
   }
 }
 
@@ -659,18 +773,52 @@ async function systemRecords(file: string): Promise<unknown[]> {
   return records
 }
 
+/** The Requests pane's reading of a session file of Pi's kind, which `fileOf` finds. */
+export function piLogRequests(
+  format: PiLogFormat,
+  fileOf: (target: RequestsTarget) => Promise<string | null>,
+): ModelRequestsReader {
+  const summaries = new Map<string, PiSummary>()
+  return {
+    async page(target, before) {
+      const file = await fileOf(target)
+      if (!file) return null
+      const { size } = await stat(file)
+      const end = before === null ? size : Math.min(size, Number(before))
+      if (!Number.isSafeInteger(end) || end < 0) throw new Error('Not a page of this session')
+      const { lines, from } = await readPageFrom(fileSource(file, size), end, piPageRules())
+      const turns = parsePiTranscript(parseLines(lines), format)
+      return { source: format.source, turns, before: from > 0 ? String(from) : null }
+    },
+
+    async summary(target) {
+      const file = await fileOf(target)
+      if (!file) return null
+      const summary = summaries.get(file) ?? new PiSummary(file, format)
+      summaries.delete(file)
+      summaries.set(file, summary)
+      if (summaries.size > SUMMARY_CACHE) summaries.delete(summaries.keys().next().value!)
+      return summary.read()
+    },
+
+    async raw(target, raw, full) {
+      const file = await fileOf(target)
+      if (!file) throw new Error(t('modelRequest.noSessionFile'))
+      if (raw === SYSTEM_RAW) return foldAll(await systemRecords(file), full)
+      const { size } = await stat(file)
+      return readRanges(fileSource(file, size), raw, full)
+    },
+  }
+}
+
 export function piModelRequests(deps: {
   platform: Platform
   home: string
   env(agentId: AgentId): Promise<Env>
 }): ModelRequestsReader {
   const found = new Map<string, string>()
-  const summaries = new Map<
-    string,
-    { size: number; mtimeMs: number; summary: ModelRequestsOverview }
-  >()
 
-  const fileOf = async (target: RequestsTarget): Promise<string | null> => {
+  return piLogRequests(PI_FORMAT, async (target) => {
     if (harnessOf(target.agentId) !== 'pi') return null
     const cacheKey = `${target.agentId}\0${target.configDir ?? ''}\0${target.acpSessionId}`
     const known = found.get(cacheKey)
@@ -684,39 +832,5 @@ export function piModelRequests(deps: {
     found.set(cacheKey, file)
     if (found.size > REMEMBERED) found.delete(found.keys().next().value!)
     return file
-  }
-
-  return {
-    async page(target, before) {
-      const file = await fileOf(target)
-      if (!file) return null
-      const { size } = await stat(file)
-      const end = before === null ? size : Math.min(size, Number(before))
-      if (!Number.isSafeInteger(end) || end < 0) throw new Error('Not a page of this session')
-      const { lines, from } = await readPageFrom(fileSource(file, size), end, piPageRules())
-      const turns = parsePiTranscript(parseLines(lines))
-      return { source: 'pi', turns, before: from > 0 ? String(from) : null }
-    },
-
-    async summary(target) {
-      const file = await fileOf(target)
-      if (!file) return null
-      const info = await stat(file)
-      const known = summaries.get(file)
-      if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) return known.summary
-      const summary = await summarizePiFile(file)
-      summaries.delete(file)
-      summaries.set(file, { size: info.size, mtimeMs: info.mtimeMs, summary })
-      if (summaries.size > SUMMARY_CACHE) summaries.delete(summaries.keys().next().value!)
-      return summary
-    },
-
-    async raw(target, raw, full) {
-      const file = await fileOf(target)
-      if (!file) throw new Error(t('modelRequest.noSessionFile'))
-      if (raw === SYSTEM_RAW) return foldAll(await systemRecords(file), full)
-      const { size } = await stat(file)
-      return readRanges(fileSource(file, size), raw, full)
-    },
-  }
+  })
 }

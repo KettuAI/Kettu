@@ -112,6 +112,7 @@ import {
   type BoundProvider,
 } from '@renderer/features/agents/provider-menu-rows'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
+import { railKeyDown, usePickerFocus } from '@renderer/features/agents/picker-keys'
 import { ThemedModelButton } from '@renderer/features/agents/themed-model-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import {
@@ -364,6 +365,10 @@ export interface AgentModelPickerProps {
   closeOnSelect?: boolean
   /** Optional back-to-`@` button rendered at the top of the left agent rail. */
   onBackToMenu?: () => void
+  /** Where the focus goes as a parent opens the picker; without it the focus stays where it is. */
+  focusOnOpen?: 'rail' | 'list'
+  /** Enter on an agent of the rail, in place of going to its models. */
+  onRailEnter?: () => void
   /** Notified whenever the viewed agent slot in the rail changes. */
   onViewedAgentChange?: (agentId: AgentId) => void
   /** Additional setting rows rendered directly beneath Thinking Level (e.g. Permission mode row). */
@@ -475,6 +480,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   anchorRef,
   closeOnSelect = true,
   onBackToMenu,
+  focusOnOpen,
+  onRailEnter,
   onViewedAgentChange,
   extraSettings,
   footerAction,
@@ -528,7 +535,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   const [viewed, setViewed] = useState<RailSlot>(defaultViewedSlot)
   const [cardEnter, setCardEnter] = useState<'up' | 'down' | null>(null)
-  const [focusListToken, setFocusListToken] = useState(0)
   // Uncommitted option edits while previewing another agent before picking a model on it.
   const [viewOverrides, setViewOverrides] = useState<
     Partial<Record<AgentId, Record<string, string | boolean>>>
@@ -539,7 +545,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const openedAt = useClock((time) => Math.floor(time / HOUR_MS)) * HOUR_MS
   const railRef = useRef<HTMLDivElement>(null)
-
   const changeOpen = useCallback(
     (next: boolean) => {
       if (next) {
@@ -584,6 +589,14 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     () => [...(hasRoles ? [ROLES_SLOT as RailSlot] : []), ...agents.map((a): RailSlot => a.id)],
     [hasRoles, agents],
   )
+
+  const { focusListToken, focusRail, focusList } = usePickerFocus({
+    rail: railRef,
+    viewed,
+    slots: slotOrder,
+    open: isOpen,
+    focusOnOpen,
+  })
 
   const handleViewSlot = useCallback(
     (next: RailSlot) => {
@@ -2459,12 +2472,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         )
       : undefined
 
-  const focusRail = useCallback(() => {
-    railRef.current
-      ?.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(viewed)}"]`)
-      ?.focus({ preventScroll: true })
-  }, [viewed])
-
   return (
     <AgentMarkHost.Provider value={hostId}>
       <div data-composer-own className={cn('contents', className)}>
@@ -2617,7 +2624,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               hostProviderConfigs={hostProviderConfigs}
               onBackToMenu={onBackToMenu}
               onView={handleViewSlot}
-              onFocusList={() => setFocusListToken((n) => n + 1)}
+              onFocusList={focusList}
+              onEnter={onRailEnter}
               onManage={() => {
                 changeOpen(false)
                 if (isRolesView) openHostSettingsItem(hostId, 'roles', null)
@@ -2822,6 +2830,7 @@ function UnifiedRail({
   onBackToMenu,
   onView,
   onFocusList,
+  onEnter,
   onManage,
 }: {
   railRef: React.RefObject<HTMLDivElement | null>
@@ -2839,7 +2848,8 @@ function UnifiedRail({
   hostProviderConfigs: Partial<Record<AgentId, AgentProvidersConfig>>
   onBackToMenu?: () => void
   onView: (slot: RailSlot) => void
-  onFocusList: () => void
+  onFocusList: () => boolean
+  onEnter?: () => void
   onManage: () => void
 }) {
   const { t } = useTranslation('composer')
@@ -3035,24 +3045,15 @@ function UnifiedRail({
     return list
   }, [hasRoles, agents, switchLocked, lockedAgentId])
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'ArrowRight' || event.key === 'Enter') {
-      event.preventDefault()
-      onFocusList()
-      return
-    }
-    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
-    if (!step || enabledSlots.length === 0) return
-    event.preventDefault()
-    const at = enabledSlots.indexOf(viewed)
-    const start = at < 0 ? 0 : at
-    const next = enabledSlots[(start + step + enabledSlots.length) % enabledSlots.length]
-    if (!next) return
-    onView(next)
-    listRef.current
-      ?.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(next)}"]`)
-      ?.focus({ preventScroll: true })
-  }
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) =>
+    railKeyDown(event, {
+      slots: enabledSlots,
+      viewed,
+      onView: (id) => onView(id as RailSlot),
+      onFocusList,
+      onEnter,
+      onBack: onBackToMenu,
+    })
 
   const tooltipForAgent = (status: AgentStatus, disabled: boolean): RailTooltipData => {
     if (disabled) {

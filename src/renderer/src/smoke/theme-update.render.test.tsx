@@ -90,6 +90,36 @@ it.each([
   await waitFor(() => expect(drawn()).toBe('null'))
 })
 
+it("reads a plugin's theme again when it is back on with other files", async () => {
+  const id = 'p0123456789ab--part-pack'
+  const plugin = { id: 'p0123456789ab', title: 'Part Kit' }
+  const receivePlugin = async (edits: number | null): Promise<void> => {
+    const item: InstalledTheme = { ...pack(edits ?? 0, 1), id, plugin }
+    delete item.marketplace
+    delete item.github
+    const failed = { id, failure: { code: 'missing' } } as const
+    const state: ThemesState =
+      edits === null
+        ? { installed: [], chosen: id, failed }
+        : { installed: [item], chosen: id, failed: null }
+    await act(async () => receiveThemes(state))
+  }
+  await receivePlugin(0)
+  await waitFor(() => expect(drawn()).toContain('one'))
+  const { container } = render(<ComponentPreview id="composer.foot" by={id} />)
+  await waitFor(() => expect(container.textContent).toContain('one'))
+  html = '<b>two</b>'
+  await receivePlugin(1)
+  await waitFor(() => expect(drawn()).toContain('two'))
+  await waitFor(() => expect(container.textContent).toContain('two'))
+  await receivePlugin(null)
+  await waitFor(() => expect(drawn()).toBe('null'))
+  html = '<b>three</b>'
+  await receivePlugin(2)
+  await waitFor(() => expect(drawn()).toContain('three'))
+  await waitFor(() => expect(container.textContent).toContain('three'))
+})
+
 it('gives what a mix borrows a new address', async () => {
   setAppearance({ themeMix: { backgrounds: 'part-pack' } })
   const first = await receive(BUILTIN_THEME_ID, 0, 1)

@@ -228,21 +228,19 @@ async function scanDirForSession(
   platform: Platform,
 ): Promise<LocatedOmpSession | null> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-  const prioritized: string[] = []
+  const named = targetIds.map((): string[] => [])
   const rest: string[] = []
   for (const entry of entries) {
     if (!entry.isFile() && !entry.isSymbolicLink()) continue
     if (!entry.name.endsWith('.jsonl') || entry.name.startsWith('.')) continue
     const full = path.join(dir, entry.name)
-    if (
-      targetIds.some((id) => entry.name.endsWith(`_${id}.jsonl`) || entry.name === `${id}.jsonl`)
-    ) {
-      prioritized.push(full)
-    } else {
-      rest.push(full)
-    }
+    const target = targetIds.findIndex(
+      (id) => entry.name.endsWith(`_${id}.jsonl`) || entry.name === `${id}.jsonl`,
+    )
+    ;(named[target] ?? rest).push(full)
   }
-  for (const candidate of [...prioritized, ...rest]) {
+  // The file a session moved to goes before the one it left.
+  for (const candidate of [...named.flat(), ...rest]) {
     const hit = await validateCandidateFile(candidate, realRoot, targetIds, platform)
     if (hit) return hit
   }

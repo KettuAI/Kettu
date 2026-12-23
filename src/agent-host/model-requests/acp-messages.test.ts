@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentId } from '@shared/thread'
-import { AcpMessages, SESSION_BYTES, SESSION_MESSAGES, SESSIONS } from './acp-messages'
+import {
+  acpModelRequests,
+  AcpMessages,
+  SESSION_BYTES,
+  SESSION_MESSAGES,
+  SESSIONS,
+} from './acp-messages'
 
 const AGENT: AgentId = 'fake-agent'
 
@@ -297,5 +303,111 @@ describe('AcpMessages byte budget synchronization', () => {
     }
     expect(lruStore.of(AGENT, 'old-session')).toEqual([])
     expect(evictedSessionMsg!.text.length).toBeGreaterThan(100_000)
+  })
+})
+
+describe('a turn longer than what is kept (#9946)', () => {
+  function talk() {
+    let now = 1_000
+    const store = new AcpMessages(() => now++)
+    const reader = acpModelRequests(store)
+    const target = {
+      agentId: AGENT,
+      cwd: '/p',
+      acpSessionId: 's',
+      configDir: null,
+      parentAcpSessionId: null,
+    }
+    const update = (update: Record<string, unknown>, sessionId = 's') =>
+      store.add(AGENT, 'in', { method: 'session/update', params: { sessionId, update } })
+    return {
+      page: async () => (await reader.page(target, null))!,
+      prompt: (id: number, text: string) =>
+        store.add(AGENT, 'out', {
+          id,
+          method: 'session/prompt',
+          params: { sessionId: 's', prompt: [{ type: 'text', text }] },
+        }),
+      answer: (id: number, result: Record<string, unknown>) =>
+        store.add(AGENT, 'in', { id, result }),
+      update,
+      chunks: (count: number, more: Record<string, unknown> = {}) => {
+        for (let i = 0; i < count; i++) {
+          update({
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'a' },
+            ...more,
+          })
+        }
+      },
+    }
+  }
+
+  it('still shows, with its own start and prompt and how much of it is gone', async () => {
+    const run = talk()
+    run.prompt(1, 'Fix the build')
+    run.chunks(SESSION_MESSAGES + 499)
+    const page = await run.page()
+    expect(page.turns).toMatchObject([
+      {
+        id: 'turn-1',
+        prompt: 'Fix the build',
+        startedAt: 1_000,
+        requests: [{ status: 'running', endedAt: null, records: SESSION_MESSAGES, dropped: 500 }],
+      },
+    ])
+    expect(page.latest).toBeUndefined()
+
+    run.answer(1, { stopReason: 'end_turn', usage: { inputTokens: 70, outputTokens: 9 } })
+    run.prompt(2, 'Thanks')
+    const [long, next] = (await run.page()).turns
+    expect(long).toMatchObject({
+      id: 'turn-1',
+      requests: [{ status: 'done', sentAt: 1_000, endedAt: 3_500, stop: 'end_turn' }],
+    })
+    expect(long!.requests[0]!.tokens).toMatchObject({ input: 70, output: 9 })
+    expect(next).toMatchObject({ prompt: 'Thanks', requests: [{ status: 'running' }] })
+    expect(next!.requests[0]!.dropped).toBeUndefined()
+  })
+
+  it('gives no tokens it would have to add up from messages that are gone', async () => {
+    const run = talk()
+    const counted = { _meta: { usage: { inputTokens: 5, outputTokens: 1 } } }
+    run.prompt(1, 'Count')
+    run.chunks(10, counted)
+    expect((await run.page()).turns[0]!.requests[0]!.tokens.output).toBe(10)
+    run.chunks(SESSION_MESSAGES, counted)
+    expect((await run.page()).turns[0]!.requests[0]!.tokens).toMatchObject({
+      input: null,
+      output: null,
+    })
+  })
+
+  it('ends one on the idle update of ACP v2, and says when whole turns are gone', async () => {
+    const run = talk()
+    run.prompt(1, 'First')
+    run.answer(1, { stopReason: 'end_turn' })
+    run.prompt(2, 'Second')
+    run.answer(2, { messageId: 'm' })
+    run.chunks(SESSION_MESSAGES)
+    run.update({ sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' })
+    // Belongs to no turn, so it is in none.
+    run.update({ sessionUpdate: 'available_commands_update', availableCommands: [] })
+    const page = await run.page()
+    expect(page.latest).toBe(true)
+    expect(page.turns).toMatchObject([
+      { prompt: 'Second', requests: [{ status: 'done', stop: 'end_turn', dropped: 4 }] },
+    ])
+  })
+
+  it('goes on after other sessions pushed out all of its messages', async () => {
+    const run = talk()
+    run.prompt(1, 'Wait for it')
+    for (let i = 0; i < SESSIONS; i++) run.update({ sessionUpdate: 'plan' }, `other-${i}`)
+    expect((await run.page()).turns).toEqual([])
+    run.chunks(1)
+    expect((await run.page()).turns).toMatchObject([
+      { prompt: 'Wait for it', startedAt: 1_000, requests: [{ records: 1, dropped: 1 }] },
+    ])
   })
 })

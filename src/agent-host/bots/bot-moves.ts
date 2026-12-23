@@ -16,6 +16,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { HostError, invalidParams, notFound } from '../errors'
+import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t } from '../i18n'
 import type { BotChannelManager } from './channels/manager'
 import { botExportName, botExportZip } from './export'
@@ -32,6 +33,7 @@ import {
 import type { BotManagerDeps } from './manager-deps'
 import { mebibytes } from './chat-text'
 import { blankMainChat, withReturnedChats } from './moved-chats'
+import type { RequestLedger } from './request-ledger'
 import type { BotTargets } from './bot-targets'
 
 /** What it needs of the Bot manager. */
@@ -41,7 +43,7 @@ export interface BotMovesHost {
   readonly channels: BotChannelManager
   readonly bots: Map<string, Bot>
   readonly roles: Map<string, BotRoleSnapshot>
-  readonly requests: Map<string, BotRequest>
+  readonly requests: RequestLedger
   readonly targets: BotTargets
   now(): number
   load(): Promise<void>
@@ -218,11 +220,52 @@ export class BotMoves {
   }
 
   /**
-   * Gives Bots that live here the chats kept from before they moved away: one Bot that just came
-   * in, or all of them at start, after a stop in between. The Bot lists them before their sessions
-   * open, so a stop here is made up for at the next start.
+   * Gives Bots that live here what is kept from before they moved away: one Bot that just came
+   * in, or all of them at start, after a stop in between.
    */
-  async bringChatsBack(botId?: string): Promise<void> {
+  async bringBack(botId?: string): Promise<void> {
+    await this.bringChatsBack(botId)
+    await this.bringWorkBack(botId)
+  }
+
+  /**
+   * Makes the work sessions here the Bot's own again. Its work record came along, so it tells
+   * them from those that a copy of the Bot on another computer, with the same id, sent here.
+   * Which computer they name does not: the Bot may come back from another one than it left for.
+   */
+  private async bringWorkBack(botId?: string): Promise<void> {
+    const moved = this.host.deps.sessions.movedChats?.()
+    const away = new Map<string, AwayBotWork[]>()
+    for (const item of moved?.workAway() ?? []) {
+      const bot = this.host.bots.get(item.botId)
+      if (!bot || bot.relocatedTo || (botId !== undefined && item.botId !== botId)) continue
+      away.set(item.botId, [...(away.get(item.botId) ?? []), item])
+    }
+    for (const [id, items] of away) {
+      try {
+        await this.host.requests.recall(items.map((item) => item.requestId))
+        const own = items.filter((item) => this.host.requests.get(item.requestId)?.botId === id)
+        if (own.length === 0) continue
+        let corrected = false
+        for (const { requestId, sessionId } of own) {
+          const request = this.host.requests.get(requestId)!
+          // Another computer may have known this one by an id that says nothing here.
+          if (request.sessionId !== sessionId || request.targetHostId === null) continue
+          request.targetHostId = null
+          corrected = true
+        }
+        if (corrected) await this.host.persistRequests()
+        moved!.takeWorkBack(own.map((item) => item.sessionId))
+        const { name, handle } = this.host.bots.get(id)!
+        this.host.deps.sessions.syncBotIdentity?.(id, { botName: name, botHandle: handle })
+      } catch (error) {
+        this.host.deps.log('warn', `Could not bring back the work of Bot ${id}: ${String(error)}`)
+      }
+    }
+  }
+
+  /** The Bot lists its chats before their sessions open, so the next start makes up for a stop. */
+  private async bringChatsBack(botId?: string): Promise<void> {
     const moved = this.host.deps.sessions.movedChats?.()
     const kept = moved?.list() ?? []
     for (const id of new Set(kept.map((item) => item.botId))) {
@@ -303,7 +346,7 @@ export class BotMoves {
     if (movedRole.snapshot) this.host.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.host.requests.set(request.id, request)
     await this.host.persistRequests()
-    await this.bringChatsBack(bot.id)
+    await this.bringBack(bot.id)
     await this.host.channels.syncAll()
     this.host.deps.log('info', `Bot ${bot.id} moved in from ${fromHostId}`)
     return this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
