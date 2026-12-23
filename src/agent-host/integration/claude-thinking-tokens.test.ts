@@ -164,9 +164,11 @@ it('shows the estimate in every window and keeps it out of lists, usage and stor
   expect(view(window, id).thinkingTokens).toBeNull()
   expect(window.summary(id)?.status).toBe('ready')
 
-  const stored = await readdir(host.dir, { recursive: true, withFileTypes: true })
-  for (const file of stored.filter((item) => item.isFile())) {
-    const bytes = await readFile(path.join(file.parentPath, file.name))
+  const files = await readdir(host.dir, { recursive: true, withFileTypes: true })
+  for (const file of files.filter((item) => item.isFile())) {
+    const stored = path.join(file.parentPath, file.name)
+    // The host may finish an atomic write meanwhile, which moves its `.tmp` file into place.
+    const bytes = await readFile(stored).catch(() => readFile(stored.replace(/\.tmp$/, '')))
     expect(bytes.includes('thinkingTokens'), file.name).toBe(false)
   }
 })
