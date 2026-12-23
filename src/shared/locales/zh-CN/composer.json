@@ -116,6 +116,8 @@
     "stripRoleWithAgent": "从下一条消息起由 {{agent}} 以角色「{{role}}」接手。",
     "stripRoleExit": "从下一条消息起退出角色「{{role}}」，恢复纯模型对话。",
     "stripRoleExitWithAgent": "从下一条消息起退出角色「{{role}}」，由 {{agent}} 接手。",
+    "cannotUseProvider": "{{agent}} 不能使用 {{provider}}，会改用为它设置的服务商或登录。",
+    "leavesProvider": "{{agent}} 会使用它自己的服务商或登录，不再使用 {{provider}}。",
     "carryoverNote": "对话内容会带过去",
     "cacheRebuildNote": "prompt cache 将重新建立",
     "summarize": "先总结再接着做",

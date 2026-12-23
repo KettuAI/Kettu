@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { encodeAs } from '../testing/encode'
-import { decodePatch, decodeSides, decodeText, type EncodingChoice } from './decode'
+import { decodePatch, decodeSides, decodeText, passedOverIn, type EncodingChoice } from './decode'
 
 const AUTO: EncodingChoice = { file: null, project: null }
 const own = (file: EncodingChoice['file']): EncodingChoice => ({ file, project: null })
@@ -59,6 +59,39 @@ describe('decodeText', () => {
       expect(decodeText(encodeAs(text, encoding), AUTO)).toBeNull()
       expect(decodeText(encodeAs(text, encoding), own(encoding))).toMatchObject({ text, encoding })
     }
+  })
+
+  it('takes a UTF-8 mark over the choice kept for the file (#9818)', () => {
+    const text = '\ufeffHello\r\n'
+    for (const encoding of ['utf-16le', 'utf-16be', 'gb18030', 'windows-1252'] as const) {
+      for (const insisted of [false, true]) {
+        expect(decodeText(Buffer.from(text), { ...own(encoding), insisted })).toEqual({
+          text,
+          encoding: 'utf-8',
+          chosen: null,
+          exact: true,
+        })
+      }
+    }
+  })
+
+  it('leaves a choice the text reads badly in aside, unless it was insisted on (#9818)', () => {
+    const big5 = encodeAs(SAMPLES.big5, 'big5')
+    expect(decodeText(big5, own('utf-8'))).toMatchObject({
+      text: SAMPLES.big5,
+      encoding: 'big5',
+      chosen: null,
+      passedOver: 'utf-8',
+    })
+    expect(decodeText(big5, { ...own('utf-8'), insisted: true })).toMatchObject({
+      encoding: 'utf-8',
+      chosen: 'utf-8',
+    })
+    // A few damaged characters are not a wrong encoding, and Automatic must do better.
+    const damaged = Buffer.concat([Buffer.from([0xd6, 0x0a]), Buffer.from('读取配置文件\n')])
+    expect(decodeText(damaged, own('utf-8'))).toMatchObject({ chosen: 'utf-8' })
+    const controls = Buffer.from('\x01\x02\x03\x04\x05\x06 ok')
+    expect(decodeText(controls, own('gb18030'))).toMatchObject({ chosen: 'gb18030' })
   })
 
   it('never takes binary data for text', () => {
@@ -144,7 +177,7 @@ describe('decodeText', () => {
       encoding: 'gb18030',
       chosen: 'gb18030',
     })
-    expect(decodeText(big5, own('utf-8'))).toMatchObject({
+    expect(decodeText(big5, { ...own('utf-8'), insisted: true })).toMatchObject({
       text: big5.toString('utf8'),
       encoding: 'utf-8',
       chosen: 'utf-8',
@@ -192,6 +225,12 @@ describe('decodeSides', () => {
     }
   })
 
+  it('says when one side left the choice aside, though the other was read by it (#9818)', () => {
+    const sides = decodeSides(utf8, legacy, own('utf-8'))
+    expect(sides).toMatchObject({ before: { chosen: 'utf-8' }, after: { text, chosen: null } })
+    expect(passedOverIn(sides)).toEqual({ passedOver: 'utf-8' })
+  })
+
   it('reads a side with too little to tell as the other one', () => {
     expect(decodeSides(encodeAs('中', 'gb18030'), legacy, AUTO)).toMatchObject({
       before: { text: '中', encoding: 'gb18030' },
@@ -202,6 +241,17 @@ describe('decodeSides', () => {
 
 describe('decodePatch', () => {
   const head = 'diff --git a/a.cs b/a.cs\n--- a/a.cs\n+++ b/a.cs\n'
+
+  it('knows a side by its mark although the patch does not have its first line', async () => {
+    const plain = `${head}@@ -9 +9 @@\n-old\n+连接\n`
+    const sample = async () => Buffer.from('\ufeffclass A\n')
+    expect(await decodePatch(Buffer.from(plain), own('gb18030'), sample)).toMatchObject({
+      patch: plain,
+      before: 'utf-8',
+      after: 'utf-8',
+      chosen: null,
+    })
+  })
 
   it('decodes removed and added lines by the side each is of', async () => {
     const bytes = Buffer.concat([
