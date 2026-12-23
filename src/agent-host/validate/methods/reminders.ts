@@ -1,4 +1,4 @@
-import { REMINDER_LIMITS, wallTime } from '@shared/session-reminders'
+import { REMINDER_LIMITS, wallTime, type ExpectedReminder } from '@shared/session-reminders'
 import { invalidParams } from '../../errors'
 import { fields, none, string, type Fields } from '../fields'
 import type { ValidatorsOf } from './types'
@@ -13,6 +13,23 @@ function time(o: Fields, key: string): number {
   return value
 }
 
+/** A clock time and a note, as a reminder has them. */
+function details({ wall, note }: Fields): { wall?: string; note?: string } {
+  if (wall !== undefined && (typeof wall !== 'string' || wallTime(wall) === null)) {
+    throw invalidParams('wall must be a local time, YYYY-MM-DDTHH:mm')
+  }
+  if (note !== undefined && (typeof note !== 'string' || note.length > 1000)) {
+    throw invalidParams('note must be a short text')
+  }
+  return { ...(wall !== undefined ? { wall } : {}), ...(note !== undefined ? { note } : {}) }
+}
+
+function expected(value: unknown): ExpectedReminder | null {
+  if (value === null) return null
+  const o = fields(value)
+  return { at: time(o, 'at'), ...details(o) }
+}
+
 export const remindersValidators: ValidatorsOf<'reminders'> = {
   'reminders.list': (params) => {
     none(params)
@@ -20,19 +37,12 @@ export const remindersValidators: ValidatorsOf<'reminders'> = {
   },
   'reminders.set': (params) => {
     const o = fields(params)
-    const { wall, note } = o
-    if (wall !== undefined && (typeof wall !== 'string' || wallTime(wall) === null)) {
-      throw invalidParams('wall must be a local time, YYYY-MM-DDTHH:mm')
-    }
-    if (note !== undefined && (typeof note !== 'string' || note.length > 1000)) {
-      throw invalidParams('note must be a short text')
-    }
     return {
       sessionId: id(o, 'sessionId'),
       at: time(o, 'at'),
-      ...(wall !== undefined ? { wall } : {}),
-      ...(note !== undefined ? { note } : {}),
+      ...details(o),
       ...(o.id !== undefined ? { id: id(o, 'id') } : {}),
+      ...(o.expected !== undefined ? { expected: expected(o.expected) } : {}),
     }
   },
   'reminders.cancel': (params) => ({ sessionId: id(fields(params), 'sessionId') }),
