@@ -233,6 +233,7 @@ export function DrivenDeck({
       state: next,
       version: saved,
       undo: run.current.before !== null,
+      held: run.current.pending.size > 0,
       ...(kept !== undefined && { kept }),
     })
   }, [])
