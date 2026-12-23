@@ -48,6 +48,7 @@ import {
   type PluginLocaleEntry,
   type PluginLocales,
 } from '@shared/plugins'
+import type { ThemeComponentNote } from '@shared/theme-components/files'
 import { validateThemePackage } from '@shared/theme-package'
 import {
   contrastIssues,
@@ -687,6 +688,12 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
   check.icon = iconNote(check.files)
 }
 
+const NOTE_KEYS = {
+  'each-attribute': 'marketPublish.check.themeEach',
+  'css-url': 'marketPublish.check.themeFilter',
+  'keyframes-keyword': 'marketPublish.check.themeKeyframes',
+} as const satisfies Record<ThemeComponentNote['code'], string>
+
 /** A Kettu theme package: checked by the theme validator, so it publishes as it installs. */
 function readTheme(check: FolderCheck): void {
   const checked = validateThemePackage(
@@ -719,10 +726,15 @@ function readTheme(check: FolderCheck): void {
     check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
     return
   }
-  const { theme, format, cssText, assets, componentProblems } = checked.pkg
+  const { theme, format, cssText, assets, componentProblems, componentNotes } = checked.pkg
   for (const { file, line, code, detail } of componentProblems) {
     const reason = `${[code, detail].filter(Boolean).join(' ')}, line ${line}`
     check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
+  }
+  const hints: MarketProblem[] = []
+  for (const { file, line, code, detail, hint } of componentNotes) {
+    const found = problem(file, NOTE_KEYS[code], { line, name: detail })
+    ;(hint ? hints : check.problems).push(found)
   }
   check.slug = toHandle(theme.name)
   check.name = theme.name
@@ -766,6 +778,7 @@ function readTheme(check: FolderCheck): void {
     imageCount,
     hasCss: cssText !== null,
     contrastIssues: issues.length,
+    ...(hints.length > 0 ? { hints } : {}),
     modes,
     ...(bg || fg ? { swatch: { ...(bg ? { bg } : {}), ...(fg ? { fg } : {}) } } : {}),
   }

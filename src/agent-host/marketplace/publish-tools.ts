@@ -1102,6 +1102,12 @@ export class MarketTools {
       if (check.kind === 'workflow') lines.push(...workflowLines(check.adds))
       if (check.plugin) lines.push(...pluginLines(check.plugin))
       if (check.icon) lines.push(iconLine(check.icon))
+      if (check.theme?.hints) {
+        lines.push(
+          'Advice, which does not stop the publish:',
+          ...check.theme.hints.map(problemLine),
+        )
+      }
       if (!listing && check.listing && check.listing.missingLanguages.length > 0) {
         lines.push(
           `Its name and one line are written in ${check.language ?? 'an unknown language'}` +
@@ -1154,6 +1160,7 @@ export class MarketTools {
             }
           : {}),
         ...(check.icon ? { icon: check.icon } : {}),
+        ...(check.theme?.hints ? { hints: forAgent(check.theme.hints) } : {}),
         ...(check.listing
           ? {
               language: check.language,

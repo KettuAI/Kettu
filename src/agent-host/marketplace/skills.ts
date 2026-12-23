@@ -96,6 +96,7 @@ import {
   treeFolder,
   treeSkills,
   type CatalogEntry,
+  type NamesBefore,
   type ImportedSkillFields,
   type RepositorySkills,
   type SkillRepositorySpec,
@@ -213,6 +214,8 @@ function cleanSyncedSkillDescription(raw: string, fallback: string): string {
   return (cleaned || fallback).slice(0, 1024)
 }
 
+const NAMING = 2
+
 /** A repository's copy as last unpacked: its skills at one commit. */
 export interface RepositoryCopy {
   /** When the copy was last known to be its branch's: read, or the branch found where it was. */
@@ -227,6 +230,11 @@ export interface RepositoryCopy {
   /** The folder under the repository's catalog folder that holds the copy. */
   dir: string | null
   skills: CatalogEntry[]
+  /**
+   * How its skills were named. A copy without it left out the names that are not valid as they
+   * stand, so the next check reads the repository whole though nothing in it changed.
+   */
+  naming?: typeof NAMING
 }
 
 /** The catalog as last read: each repository's copy, by `<owner>/<repo>`. */
@@ -265,7 +273,7 @@ export const SKILLS_CATALOG_MIGRATIONS = {
 
 function parseCopy(raw: unknown): RepositoryCopy | string {
   if (!isRecord(raw)) return 'is not an object'
-  const { fetchedAt, commit, etag, dir, skills } = raw
+  const { fetchedAt, commit, etag, dir, skills, naming } = raw
   if (fetchedAt !== null && typeof fetchedAt !== 'number') return 'fetchedAt is not a time'
   if (commit !== null && typeof commit !== 'string') return 'commit is not a string'
   if (etag !== null && !isText(etag, MAX_PATH)) return 'etag is not a string'
@@ -284,7 +292,14 @@ function parseCopy(raw: unknown): RepositoryCopy | string {
     if (!allowedTools.every((tool) => isText(tool, MAX_TOOL))) return []
     return [{ name, description, path: folder, license, allowedTools: allowedTools as string[] }]
   })
-  return { fetchedAt, commit, etag, dir, skills: kept }
+  return {
+    fetchedAt,
+    commit,
+    etag,
+    dir,
+    skills: kept,
+    ...(naming === NAMING && { naming: NAMING }),
+  }
 }
 
 export function parseSkillsCatalogFile(data: Record<string, unknown>): SkillsCatalogFile | string {
@@ -2231,11 +2246,12 @@ export class MarketSkillsService {
     const files =
       (await this.within(() => this.otherFiles(spec, copy, listed.name))) ??
       (await readFolder(path.join(this.catalogDir(spec, copy.dir), listed.name)))
-    const info = skillInfo(skillText(files), listed.name)
+    // Refuses a copy that lost its SKILL.md.
+    skillText(files)
     const skill: MarketSkill = {
       id,
-      name: info.name,
-      description: info.description,
+      name: listed.name,
+      description: listed.description,
       source: 'catalog',
       origin: repositoryUrl(spec),
       version: copy.commit,
@@ -2565,13 +2581,14 @@ export class MarketSkillsService {
   private async readArchive(
     spec: SkillRepositorySpec,
     copy: RepositoryCopy | null,
+    before: NamesBefore,
   ): Promise<RepositoryRead | null> {
     const url = tarballUrl({ owner: spec.owner, repo: spec.repo, ref: spec.branch, path: '' })
     const fetched = await fetchTarball(url, TAR_LIMITS, copy?.etag ?? null, this.deps.fetch)
     if (!fetched) return null
     const tarball = await readTarball(fetched.gz, TAR_LIMITS)
     return {
-      ...repositorySkills(tarball, spec, SKILL_LIMITS),
+      ...repositorySkills(tarball, spec, SKILL_LIMITS, before),
       commit: tarball.commit,
       etag: fetched.etag,
     }
@@ -2581,12 +2598,17 @@ export class MarketSkillsService {
   private async readTree(
     spec: SkillRepositorySpec,
     copy: RepositoryCopy | null,
+    before: NamesBefore,
   ): Promise<RepositoryRead | null> {
     const commit = await commitAt(spec, spec.branch, this.deps.fetch)
     if (copy?.commit === commit) return null
     const tree = await treeAt(spec, commit, this.deps.fetch)
-    const read = await treeSkills(tree, spec, SKILL_LIMITS, (files) =>
-      filesAt(spec, commit, files, this.deps.fetch),
+    const read = await treeSkills(
+      tree,
+      spec,
+      SKILL_LIMITS,
+      (files) => filesAt(spec, commit, files, this.deps.fetch),
+      before,
     )
     return { ...read, commit, etag: null }
   }
@@ -2601,10 +2623,11 @@ export class MarketSkillsService {
     const copy = (await this.load()).repositories[id]
     const partial = this.catalogDir(spec, `${PARTIAL.slice(1)}${randomUUID()}`)
     try {
-      const known = copy && (await this.hasCopy(spec, copy)) ? copy : null
+      const known = copy?.naming === NAMING && (await this.hasCopy(spec, copy)) ? copy : null
+      const before = new Map(copy?.skills.map((skill) => [skill.path, skill.name]))
       const answer = await (spec.byFolder
-        ? this.readTree(spec, known)
-        : this.readArchive(spec, known))
+        ? this.readTree(spec, known, before)
+        : this.readArchive(spec, known, before))
       if (!answer) {
         this.saveCopy(id, { ...copy!, fetchedAt: this.now() })
         this.failures.delete(id)
@@ -2632,6 +2655,7 @@ export class MarketSkillsService {
         etag: answer.etag,
         dir,
         skills: skills.map((skill) => skill.entry),
+        naming: NAMING,
       })
       this.failures.delete(id)
       this.retries.delete(id)

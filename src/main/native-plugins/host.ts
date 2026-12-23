@@ -62,6 +62,7 @@ import {
 import {
   nativeRecallFields,
   NativeRecalls,
+  stopInTime,
   type NativeRecallFields,
   type NativeRecallPatch,
 } from './recalls'
@@ -1073,6 +1074,8 @@ export interface ClientNativePluginHostDeps {
   hostProtocolVersion?: (id: NativePluginId) => number | null
   /** The latest recalls of malicious plugins, or the last ones after a moment. */
   recalls?: () => Promise<PluginRecallList | null>
+  /** The list this computer kept, which is read before the first component starts. */
+  keptRecalls?: () => Promise<PluginRecallList | null>
   /** 仅用于无自定义 driver 的通用原生插件子进程启动器（默认使用 child_process.spawn）。 */
   spawnProcess?: NativeProcessSpawner
   log?: NativePluginLogger | Logger
@@ -1436,11 +1439,14 @@ export class ClientNativePluginHost {
 
   /** 初始化：加载持久化注册表、探测受管磁盘二进制，执行老用户灵动岛迁移与随包受管插件自动同步。 */
   async init(): Promise<void> {
+    const kept = await this.deps.keptRecalls?.()
+    if (kept) this.recalls.take(kept)
     await this.loadRegistry()
     if (!this.headlessOnly) {
       await this.migrateLegacyDynamicIsland()
     }
     await this.syncBundledInstalledPlugins()
+    await this.settleRecalls()
     // 初始化时按已安装且启用的状态同步驱动或通用进程守护。
     for (const entry of this.catalog.values()) {
       if (!this.isEntryCompatible(entry)) continue
@@ -1448,13 +1454,10 @@ export class ClientNativePluginHost {
       if (!state) continue
       const binaryPath = this.getInstalledBinaryPath(entry.id)
       const driver = this.drivers.get(entry.id)
+      const enabled = this.isEnabled(entry.id)
       if (driver) {
-        await driver.sync({
-          installed: state.installed && binaryPath !== null,
-          enabled: state.installed && state.enabled && binaryPath !== null,
-          binaryPath,
-        })
-      } else if (state.installed && state.enabled && binaryPath) {
+        await driver.sync({ installed: binaryPath !== null, enabled, binaryPath })
+      } else if (enabled && binaryPath) {
         await this.ensureGuard(entry.id).start(binaryPath)
       }
     }
@@ -1536,6 +1539,10 @@ export class ClientNativePluginHost {
   /** Stops every component the recalls name, and turns on again those they no longer name. */
   async applyRecalls(list: PluginRecallList): Promise<void> {
     this.recalls.take(list)
+    await this.settleRecalls()
+  }
+
+  private async settleRecalls(): Promise<void> {
     // Side by side, so that one that fails or takes long holds up no other.
     await Promise.all([...this.stored.keys()].map((id) => this.settleRecall(id)))
   }
@@ -1558,15 +1565,15 @@ export class ClientNativePluginHost {
 
   private async stopRecalled(id: NativePluginId): Promise<void> {
     const driver = this.drivers.get(id)
-    if (!driver) return this.guards.get(id)?.stop()
+    if (!driver) return stopInTime(() => this.guards.get(id)?.stop())
     try {
       const binaryPath = this.getInstalledBinaryPath(id)
-      await driver.sync({ installed: true, enabled: false, binaryPath })
+      await stopInTime(() => driver.sync({ installed: true, enabled: false, binaryPath }))
     } catch (error) {
       this.log.warn(`Could not turn off the recalled native plugin ${id}, ending it`, error)
-      await driver.stop()
+      await stopInTime(() => driver.stop())
     } finally {
-      await driver.recalled?.()
+      await stopInTime(() => driver.recalled?.())
     }
   }
 
@@ -1611,12 +1618,10 @@ export class ClientNativePluginHost {
 
     // 先停止驱动或通用子进程，确保卸载时不会残留孤儿进程或文件句柄。
     const driver = this.drivers.get(id)
-    if (driver) {
-      await driver.stop()
-    }
+    if (driver) await stopInTime(() => driver.stop())
     const guard = this.guards.get(id)
     if (guard) {
-      await guard.stop()
+      await stopInTime(() => guard.stop())
       if (this.guards.get(id) === guard) {
         this.guards.delete(id)
       }

@@ -37,6 +37,8 @@ export interface PlacedDeps {
   /** The entries, or what one shows, changed. */
   changed(entries: PlacedEntry[]): void
   warn(error: unknown): void
+  /** The read of which entries there are ended, unless a newer one or a stop came before. */
+  answered?(ok: boolean): void
 }
 
 export class PlacedEntries {
@@ -59,12 +61,15 @@ export class PlacedEntries {
       const { entries } = await this.deps.request('plugins.placed', { slot: this.deps.slot })
       if (round !== this.round) return
       this.entries = entries
+      this.deps.answered?.(true)
       const there = this.pinned.filter((key) => this.entry(key))
       for (const key of [...this.shows.keys()]) if (!there.includes(key)) this.shows.delete(key)
       this.tell()
       for (const key of there) void this.read(key, false)
     } catch (error) {
-      if (round === this.round) this.deps.warn(error)
+      if (round !== this.round) return
+      this.deps.warn(error)
+      this.deps.answered?.(false)
     }
   }
 
