@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest'
+import { parseCsv, readCsvWorkbook, type CellInput, type Workbook } from './artifact-sheet'
+import { csvCells, csvOver, sheetCsv } from './sheet-csv'
+
+const read = (csv: string): Workbook => readCsvWorkbook(csv, 'Data').book
+
+/** The CSV file `csv` with its cells changed, saved over it. */
+function saved(csv: string, edits: Record<string, CellInput> = {}): string {
+  const book = read(csv)
+  const sheet = { ...book.sheets[0]!, cells: { ...book.sheets[0]!.cells, ...edits } }
+  return csvOver(csv, csvCells({ sheets: [sheet] }, sheet))
+}
+
+/** `csv` with its rows put in another order, each cell moved as the grid moves it. */
+function reordered(csv: string, order: number[]): string {
+  const { cells } = read(csv).sheets[0]!
+  const moved = Object.entries(cells).map(([address, cell]) => {
+    const [, column, row] = /^([A-Z]+)(\d+)$/.exec(address)!
+    return [`${column}${order.indexOf(Number(row)) + 1}`, cell]
+  })
+  const sheet = { name: 'Data', cells: Object.fromEntries(moved) }
+  return csvOver(csv, csvCells({ sheets: [sheet] }, sheet))
+}
+
+describe('a CSV file saved over', () => {
+  const numbers = 'id,price\n1.10,1.50\n1e10,12e4\n1.0,.5\n5., 7 \n'
+
+  it('keeps how numbers nobody changed are written', () => {
+    const rows = parseCsv(saved(numbers, { A6: 'new', B6: 2.5 }))
+    expect(rows).toEqual([...parseCsv(numbers), ['new', '2.5']])
+    expect(read(numbers).sheets[0]!.cells).toMatchObject({ A2: { v: 1.1 }, B3: { v: 120000 } })
+  })
+
+  it('writes a changed number anew, and the old text once it is that number again', () => {
+    expect(saved(numbers, { A2: { v: 1.2, text: '1.10' } })).toBe(numbers.replace('1.10', '1.2'))
+    expect(saved(numbers, { A2: { v: 1.1, text: '1.10' } })).toBe(numbers)
+  })
+
+  it('moves the texts with their numbers', () => {
+    expect(reordered('1.1\n1.10\n2.00\n', [3, 2, 1])).toBe('2.00\n1.10\n1.1\n')
+  })
+
+  it('is the same byte for byte when nothing changed', () => {
+    for (const csv of [
+      '\uFEFFa,b\r\n1.10,2\r\n',
+      '"a","b"\n"1.10","x ""y"""\n',
+      'a;b\n1,5;2\n',
+      'a,b\r\n1,2\n3,4\r5,6',
+      'a,b,,\n1,,,\n\n\n',
+      'a\n\n"two\nlines",TRUE\n=A1+1,\' x\n',
+      '',
+      '\n',
+      '-0,007,+5,9007199254740993\n',
+    ]) {
+      expect(saved(csv)).toBe(csv)
+    }
+  })
+
+  it('changes only the field that was edited', () => {
+    const csv = '\uFEFF"id","note"\r\n"1.10","a, b"\r\n2,plain,\n"3",=1+1'
+    expect(saved(csv, { B2: 'c "d"' })).toBe(csv.replace('"a, b"', '"c ""d"""'))
+    expect(saved(csv, { A2: 5 })).toBe(csv.replace('"1.10"', '"5"'))
+    expect(saved(csv, { B4: { f: '=1+1', v: 2 } })).toBe(csv)
+  })
+
+  it('keeps the rows around one added or taken out', () => {
+    const csv = '"a",1.0\n"b",2.0\n"c",3.0\n'
+    const book = read(csv)
+    const rows = csvCells(book, book.sheets[0]!)
+    const added = [{ text: 'new', formula: null }]
+    expect(csvOver(csv, rows.toSpliced(1, 0, added))).toBe('"a",1.0\nnew,\n"b",2.0\n"c",3.0\n')
+    expect(csvOver(csv, rows.toSpliced(1, 1))).toBe('"a",1.0\n"c",3.0\n')
+    const narrow = rows.map((row) => row.slice(0, 1))
+    expect(csvOver(csv, narrow)).toBe('"a"\n"b"\n"c"\n')
+    expect(csvOver('a,b\n1,2', [...rows, ...rows].slice(0, 1))).toBe('a,1.0')
+  })
+
+  it('ends a last line like the file did when rows follow it', () => {
+    expect(saved('a,b\r\n1,2', { A3: 'x' })).toBe('a,b\r\n1,2\r\nx,')
+  })
+})
+
+describe('a sheet exported as CSV', () => {
+  it('leaves out hidden rows and columns, which saving back keeps', () => {
+    const cells = { A1: 'n', B1: 'secret', C1: 'v', A2: 'x', B2: 1, C2: 2, A3: 'y', C3: 3 }
+    const sheet = { name: 'S', cells, hiddenRows: ['2'], hiddenColumns: ['B'] }
+    expect(sheetCsv({ sheets: [sheet] }, sheet)).toBe('n,v\r\ny,3\r\n')
+    expect(csvCells({ sheets: [sheet] }, sheet)).toHaveLength(3)
+    const filter = { range: 'A1:C3', columns: { A: { values: ['x'] } } }
+    expect(sheetCsv({ sheets: [] }, { name: 'S', cells, filter })).toBe('n,secret,v\r\nx,1,2\r\n')
+  })
+})

@@ -27,6 +27,7 @@ import {
   type AvatarPackState,
   type PackAvatarBundle,
 } from '@shared/avatar-packs'
+import type { RoutineWaitReason } from '@shared/routine-wait'
 import type { AvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
 import {
@@ -421,6 +422,7 @@ import {
 } from './webhook-fields'
 import { BotTargets } from './bot-targets'
 import { handoffCard } from './handoff-card'
+import type { RemoteStops } from '../sessions/remote-cascade'
 import { ChannelInbound } from './channel-inbound'
 import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
@@ -12103,11 +12105,12 @@ export class BotManager {
     targetHostId: string | null
     sessionIds: readonly string[]
     cascade: boolean
-  }): Promise<void> {
+  }): Promise<RemoteStops> {
+    const elsewhere: RemoteStops = { stopped: [], failed: [] }
     this.releaseStopGuard(params.stopId)
-    if (this.disposed) return
+    if (this.disposed) return elsewhere
     await this.load()
-    if (this.disposed) return
+    if (this.disposed) return elsewhere
 
     const idSet = new Set(params.sessionIds)
     const matched = this.collectStoppedRequests(params.targetHostId, idSet, params.cascade)
@@ -12159,6 +12162,7 @@ export class BotManager {
       if (!shouldCancel) continue
 
       const now = this.now()
+      const wasOpen = !BOT_TERMINAL_STATUSES.has(request.status)
       request.status = 'cancelled'
       request.waitingTitle = null
       request.escalatedEntryId = null
@@ -12203,15 +12207,23 @@ export class BotManager {
               await this.deps.sessions.archiveSession(request.sessionId).catch(() => {})
             }
           } else {
-            await this.callRemote({
+            const answer = await this.callRemote({
               kind: 'stop_session',
               hostId: request.targetHostId,
               sessionId: request.sessionId,
-            }).catch(() => {})
+            })
+            const ref = {
+              id: request.sessionId,
+              title: request.title,
+              hostId: request.targetHostId,
+              hostName: request.targetHostName,
+            }
+            if (!answer.ok) elsewhere.failed.push({ ...ref, reason: answer.message })
+            else if (wasOpen) elsewhere.stopped.push(ref)
           }
         }
       }
-      if (this.disposed) return
+      if (this.disposed) return elsewhere
 
       cancelledRequests.push(request)
       touchedBots.add(request.botId)
@@ -12241,7 +12253,7 @@ export class BotManager {
     if (cancelledRequests.length > 0) {
       await this.persistRequests()
       if (clearedChildOutcomes) await this.persistHandoffs()
-      if (this.disposed) return
+      if (this.disposed) return elsewhere
       for (const botId of touchedBots) {
         const bot = this.bots.get(botId)
         if (bot) {
@@ -12262,6 +12274,7 @@ export class BotManager {
       }
       this.scheduleDrainForBots(drainBotIds)
     }
+    return elsewhere
   }
 
   /** 将任务原地重新武装为运行中状态，并返回用于发送失败时恢复的完整快照。 */
@@ -13230,6 +13243,11 @@ export class BotManager {
     return this.routineRuns.routineGrantLevel(botId, projectPath)
   }
 
+  /** Which of its limits on work keeps the Bot from another Routine run now; null when none does. */
+  routineLimit(botId: string): Promise<RoutineWaitReason | null> {
+    return this.routineRuns.routineLimit(botId)
+  }
+
   /** Prepares a Routine run assigned to a Bot: enforces pause, guardrails, inheritance & grants. */
   prepareRoutineRun(
     botId: string,
@@ -13253,7 +13271,12 @@ export class BotManager {
         botTimeLimitMinutes: number | null
         bot: BotSessionRef
       }
-    | { ok: false; reason: string; skipReason?: RoutineRun['reason'] }
+    | {
+        ok: false
+        reason: string
+        skipReason?: RoutineRun['reason']
+        wait?: RoutineWaitReason
+      }
   > {
     return this.routineRuns.prepareRoutineRun(botId, routine)
   }
