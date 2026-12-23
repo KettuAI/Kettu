@@ -5450,6 +5450,8 @@
       "selectNone": "全不选",
       "added": "已添加",
       "gitOnly": "只能用于 Git",
+      "nonAscii_other": "有 {{count}} 台没有列出：{{names}}。它们在 ~/.ssh/config 里的 Host 名含有中文等非英文字符。在 Host 那一行最前面加一个英文名，或者手动添加。",
+      "nameSeparator": "、",
       "group": "放进分组",
       "production": "标记为生产环境",
       "foot": "照终端里 ssh 的方式登录，不用填密码。加好后每台检测一次。",

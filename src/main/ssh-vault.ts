@@ -31,6 +31,7 @@ import {
   type SshCredentialMeta,
   type SshCredentialUpsertInput,
   type SshHostKey,
+  type SshConfigDiscoveryResult,
   type SshImportCandidate,
   type SshServerCheckState,
   type SshServerCheckStatus,
@@ -169,7 +170,7 @@ function parseVaultFile(raw: unknown): VaultFile | null {
     version: 1,
     enabled: raw.enabled,
     ...(raw.configSignInMigrated === true ? { configSignInMigrated: true } : {}),
-    servers: raw.servers.filter(isValidStoredServer),
+    servers: raw.servers.filter(isValidStoredServer).map(withCleanName),
     credentials: raw.credentials.filter(isValidStoredCredential),
   }
 }
@@ -189,6 +190,13 @@ function isValidStoredServer(raw: unknown): raw is ManagedSshServer {
     (raw.configFile === undefined || typeof raw.configFile === 'string') &&
     typeof raw.updatedAt === 'number'
   )
+}
+
+/** The server with its name in the form new names are saved in, and all else as stored. */
+function withCleanName(server: ManagedSshServer): ManagedSshServer {
+  const { name: stored, ...rest } = server
+  const name = normalizeSshServerName(stored)
+  return name ? { ...rest, name } : rest
 }
 
 function isValidStoredCredential(raw: unknown): raw is SshCredentialMeta {
@@ -572,13 +580,18 @@ export class SshVault {
         : input.name !== undefined
           ? normalizeSshServerName(input.name)
           : (existing?.name ?? '')
-    const nameTaken = name ? findSshServerNameConflict(this.servers, name, existing?.id) : undefined
+    // Names stored before they had one form can be equal now. Both stay until the user renames one,
+    // so a change to anything else of such a server still saves.
+    const nameKept = existing !== undefined && name === (existing.name ?? '')
+    const nameTaken =
+      name && !nameKept ? findSshServerNameConflict(this.servers, name, existing?.id) : undefined
     if (nameTaken) throw new Error(`A server named "${name}" already exists.`)
     const aliasTakenByName = this.servers.find(
       (s) =>
         !s.deletedAt &&
         s.id !== existing?.id &&
-        (s.name ?? '').trim().toLowerCase() === alias.toLowerCase(),
+        alias !== existing?.alias &&
+        (s.name ?? '').toLowerCase() === alias.toLowerCase(),
     )
     if (aliasTakenByName) throw new Error(`A server named "${alias}" already exists.`)
 
@@ -1384,9 +1397,7 @@ export class SshVault {
     file?: string
     platform?: NodeJS.Platform
     resolve?: Resolve
-  }): Promise<
-    { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
-  > {
+  }): Promise<SshConfigDiscoveryResult> {
     const mergedOptions =
       this.sshConfigOptions || options ? { ...this.sshConfigOptions, ...options } : undefined
     const result = await listSshConfigEntries(mergedOptions)
@@ -1413,7 +1424,11 @@ export class SshVault {
         ...(h.gitOnly ? { gitOnly: true } : {}),
         alreadyAdded: existingAliases.has(h.alias.toLowerCase()),
       }))
-    return { state: 'ok', candidates }
+    return {
+      state: 'ok',
+      candidates,
+      ...(result.nonAscii ? { nonAsciiHosts: result.nonAscii } : {}),
+    }
   }
 
   /** Bulk imports candidates, defaulting config imports to system SSH and wiring jump hosts. */
