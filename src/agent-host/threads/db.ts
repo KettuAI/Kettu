@@ -1213,6 +1213,7 @@ function prepareAll(db: DatabaseSync) {
       SELECT t.artifact_id, t.type FROM artifact_types t
       JOIN artifacts a ON a.id = t.artifact_id AND t.n = a.head`),
     runSeq: sql('SELECT seq FROM routine_runs WHERE run_id = ?'),
+    runJson: sql('SELECT json FROM routine_runs WHERE run_id = ?'),
     lastSeq: sql('SELECT MAX(seq) AS seq FROM routine_runs WHERE routine_id = ?'),
     insertRun: sql(
       'INSERT INTO routine_runs (routine_id, seq, run_id, session_id, status, json) VALUES (?, ?, ?, ?, ?, ?)',
@@ -3637,6 +3638,22 @@ export class ThreadDb {
     return null
   }
 
+  routineDeliver({
+    runId,
+    delivery,
+  }: RoutineCalls['deliver']['params']): RoutineCalls['deliver']['result'] {
+    return this.must((sql, db) =>
+      this.transaction(db, () => {
+        const row = sql.runJson.get(runId) as { json: string } | undefined
+        const run = row ? this.runOf(row.json) : null
+        if (!run) return null
+        const next: RoutineRun = { ...run, delivery }
+        sql.updateRun.run(next.sessionId, next.status, JSON.stringify(next), next.id)
+        return next
+      }),
+    )
+  }
+
   routineRemove({ routineId }: RoutineCalls['remove']['params']): null {
     this.guard((sql, db) => {
       this.transaction(db, () => sql.deleteRoutineRuns.run(routineId))
@@ -3663,6 +3680,8 @@ export class ThreadDb {
         return this.routineClearSession(call.params)
       case 'markSeen':
         return this.routineMarkSeen(call.params)
+      case 'deliver':
+        return this.routineDeliver(call.params)
       case 'remove':
         return this.routineRemove(call.params)
     }

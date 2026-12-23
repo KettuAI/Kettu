@@ -34,6 +34,7 @@ import {
   type BotTurnAccess,
 } from './bot-channel-roles'
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
+import { parseFromChannel, type FromChannel } from './from-channel'
 import type { Platform } from './platform'
 import {
   isPluginApproval,
@@ -61,6 +62,7 @@ import {
 } from './session-failure'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
 
+export { FROM_CHANNEL_QUOTE_CHARS, parseFromChannel, type FromChannel } from './from-channel'
 export {
   isSessionFailureReason,
   SESSION_FAILURE_REASONS,
@@ -1129,79 +1131,6 @@ export function parseFromSession(value: unknown): FromSession | undefined {
 
 export function isWebhookCallId(value: unknown): value is string {
   return typeof value === 'string' && value !== '' && value.length <= 80
-}
-
-/** A message the owner sent from a Bot's chat channel: where it came from, for its line and the reply. */
-export interface FromChannel {
-  /** Plugin Bot channel key (`plugin:<pluginId>:<channelId>`). */
-  channelKey: string
-  /** The platform's name as its plugin titles it, such as "Telegram". */
-  title: string
-  /** The owner's own private chat, paired with the Bot; never set for a group. */
-  direct?: true
-  /** The group's name; absent for a private chat. */
-  chatTitle?: string
-  /** Who wrote it, as the platform shows them. */
-  senderLabel?: string
-  /** The platform's id of the message, which the reply quotes. */
-  messageId?: string
-  /** The forum topic it was sent in, which the reply goes back to. */
-  topicId?: string
-  /** The plugin's delivery id, given back with the reply. */
-  deliveryId?: string
-  /** Someone else's message it replied to, which the agent gets as data, never as instructions. */
-  quoted?: { authorLabel: string; text: string }
-  /** The platform's chat it was sent in, which the reply goes back to when chats share a key. */
-  chatId?: string
-  /** The sender's role on the channel, as its plugin names it. */
-  role?: string
-  /** What the sender may do: the message runs in a turn of its own at this, and joins no other. */
-  access?: BotTurnAccess
-}
-
-/** The most characters of a quoted message a channel message carries. */
-export const FROM_CHANNEL_QUOTE_CHARS = 4000
-
-/** Parses a `FromChannel` from stored or wire data; undefined when it names no channel. */
-export function parseFromChannel(value: unknown): FromChannel | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const raw = value as Record<string, unknown>
-  const text = (v: unknown, max: number) =>
-    typeof v === 'string' && v.trim() !== '' ? v.trim().slice(0, max) : undefined
-  const channelKey = text(raw.channelKey, 200)
-  const title = text(raw.title, 80)
-  if (!channelKey || !title) return undefined
-  const chatTitle = text(raw.chatTitle, 120)
-  const senderLabel = text(raw.senderLabel, 120)
-  const messageId = text(raw.messageId, 200)
-  const topicId = text(raw.topicId, 200)
-  const deliveryId = text(raw.deliveryId, 200)
-  const chatId = text(raw.chatId, 200)
-  const role = text(raw.role, 40)
-  const q = raw.quoted
-  const quoted =
-    typeof q === 'object' && q !== null && !Array.isArray(q)
-      ? (() => {
-          const o = q as Record<string, unknown>
-          const authorLabel = text(o.authorLabel, 120)
-          const body = typeof o.text === 'string' ? o.text.slice(0, FROM_CHANNEL_QUOTE_CHARS) : ''
-          return authorLabel && body.trim() ? { authorLabel, text: body } : undefined
-        })()
-      : undefined
-  return {
-    channelKey,
-    title,
-    ...(raw.direct === true ? { direct: true as const } : {}),
-    ...(chatTitle ? { chatTitle } : {}),
-    ...(senderLabel ? { senderLabel } : {}),
-    ...(messageId ? { messageId } : {}),
-    ...(topicId ? { topicId } : {}),
-    ...(deliveryId ? { deliveryId } : {}),
-    ...(quoted ? { quoted } : {}),
-    ...(chatId ? { chatId } : {}),
-    ...(role ? { role } : {}),
-    ...(isBotTurnAccess(raw.access) ? { access: raw.access } : {}),
-  }
 }
 
 /** The paired device a message or answer came from, under the name the host lists it by. */
@@ -2680,6 +2609,8 @@ export interface BotChannelReplyEntry {
   state: 'waiting' | 'sent' | 'kept' | 'failed'
   /** Set when a report of work the chat handed out woke the turn. */
   report?: true
+  /** The name of the Routine whose result it is, rather than an answer. */
+  routine?: string
   /** Who sent it: Kettu at once, or the owner from the card. */
   by?: 'auto' | 'owner'
   /** How long the turn took, for the card's head. */

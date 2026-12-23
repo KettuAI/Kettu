@@ -428,6 +428,7 @@ import {
   setWorkError,
   workErrorCause,
 } from './outside-reasons'
+import { RoutineResults } from './routine-results'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { WorkStall } from './work-stall'
@@ -446,6 +447,8 @@ export class BotManager {
   private readonly storage: BotStorage
   readonly channels: BotChannelManager
   private readonly channelInbound: ChannelInbound
+  /** Sends the results of Routines to the chats their owner picked. */
+  readonly routineResults: RoutineResults
   private readonly channelReplies: ChannelReplies
   private readonly bots = new WatchedMap<string, Bot>(() => this.sshAccessChanged())
   /** Bots whose sessions are being taken down or let go; they may use no server any more. */
@@ -782,6 +785,7 @@ export class BotManager {
         this.recheckProjectDeliveries(projectPath, targetHostId, excludeRequestId),
       syncRemoteDelivery: (request) => this.syncRemoteDelivery(request),
       hasOpenChildWork: (request) => this.hasOpenChildWork(request),
+      saveRuntimeSoon: () => this.saveRuntimeSoon(),
     })
     this.storage = new BotStorage(deps.userDataPath, deps.log, {
       ...(deps.records ? { records: deps.records } : {}),
@@ -852,7 +856,15 @@ export class BotManager {
         this.capRequestLevel(bot, request, target, temporary),
     })
     this.channelReplies = new ChannelReplies(this.channelRepliesHost())
-    this.channelInbound = new ChannelInbound(this.channelInboundHost())
+    const inboundHost = this.channelInboundHost()
+    this.channelInbound = new ChannelInbound(inboundHost)
+    this.routineResults = new RoutineResults({
+      ...inboundHost,
+      channels: this.channels,
+      inbound: this.channelInbound,
+      load: () => this.load(),
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref()),
+    })
     this.pages = new BotPages({
       load: () => this.load(),
       bots: this.bots,
@@ -968,7 +980,7 @@ export class BotManager {
     }
     this.restoreRuntime(runtime, webhookCalls)
     this.loaded = true
-    await this.moves.bringChatsBack()
+    await this.moves.bringBack()
     if (this.disposed) return
     await this.reconcileMainSessions()
     if (this.disposed) return
@@ -1235,6 +1247,7 @@ export class BotManager {
     for (const sessionId of runtime.siblingOpeningTurns) {
       this.siblingOpeningTurns.add(sessionId)
     }
+    this.deliveryActions.heldCleanups.restore(runtime.heldCleanups)
   }
 
   private runtimeSnapshot(): BotRuntimeState {
@@ -1255,6 +1268,7 @@ export class BotManager {
       temporarySshGrants: byBot(this.temporarySshGrants, (items) => [...items]),
       siblingBriefs: byBot(this.siblingBriefs, (value) => ({ ...value })),
       siblingOpeningTurns: [...this.siblingOpeningTurns],
+      heldCleanups: this.deliveryActions.heldCleanups.snapshot(),
     }
   }
 
@@ -1335,6 +1349,7 @@ export class BotManager {
     this.tempSweepTimer = null
     if (this.deliverySweepTimer) clearInterval(this.deliverySweepTimer)
     this.deliverySweepTimer = null
+    this.deliveryActions.heldCleanups.stop()
     this.targets.remoteTargetsInFlight = null
     this.deliveryCleanupFailures.clear()
     this.finishingRequests.clear()
@@ -5168,7 +5183,7 @@ export class BotManager {
     })
     this.bots.set(created.id, created)
     if (syncedRole.snapshot) this.roles.set(created.id, syncedRole.snapshot)
-    await this.moves.bringChatsBack(created.id)
+    await this.moves.bringBack(created.id)
     await this.emitBotChanged(this.bots.get(created.id) ?? created)
     return { status: 'created' }
   }

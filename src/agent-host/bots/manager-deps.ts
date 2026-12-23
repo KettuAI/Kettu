@@ -28,6 +28,7 @@ import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import type { RoutineReportPolicy } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
+import type { ChannelRoutineResult } from '@shared/from-channel'
 import type {
   BotDeliveryEntry,
   BotHandoffDispatchRef,
@@ -213,6 +214,8 @@ export interface BotSessionBridge {
     sessionId: string,
     draft: Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>,
   ): Promise<string | null>
+  /** What Routines sent to the session's chat since the last message that came from it. */
+  routineResults?(sessionId: string): Promise<ChannelRoutineResult[]>
   /** The Bot chat a session was opened for, known before the chat names the session. */
   botChatIdOf?(sessionId: string): string | null
   /** The folder a session works in; null once it is gone. */
@@ -315,8 +318,8 @@ export interface BotSessionBridge {
     hostId: string,
     leaving: LeavingBotChats,
   ): Promise<string[] | void>
-  /** The chats kept here for Bots that moved away, given back when one returns. */
-  movedChats?(): Pick<MovedBotChats, 'list' | 'giveBack'>
+  /** The chats and work kept here for Bots that moved away, given back when one returns. */
+  movedChats?(): Pick<MovedBotChats, 'list' | 'giveBack' | 'workAway' | 'takeWorkBack'>
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
   /** Whether the session came through a channel, itself or through the sessions that started it. */

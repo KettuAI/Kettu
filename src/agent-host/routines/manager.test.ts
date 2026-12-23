@@ -165,6 +165,12 @@ class FakeRuns {
       }
       case 'markSeen':
         return null
+      case 'deliver': {
+        const { runId, delivery } = params as RoutineCalls['deliver']['params']
+        const run = this.runs.get(runId)
+        if (run) this.runs.set(runId, { ...run, delivery })
+        return run ? { ...run, delivery } : null
+      }
     }
   }
 }

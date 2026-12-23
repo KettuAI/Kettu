@@ -17,6 +17,7 @@ import { Notice } from './kit'
 import {
   isFailedWithoutSession,
   runDay,
+  runDelivery,
   runDuration,
   runEntries,
   runStatus,
@@ -194,6 +195,7 @@ function RunRow({
   const detailsId = useId()
   const time = runTime(run, now)
   const took = runDuration(run, now)
+  const delivery = runDelivery(run)
   const trigger = skipped > 1 ? t('run.skippedTimes', { count: skipped }) : runTrigger(run)
 
   const body = (
@@ -211,6 +213,11 @@ function RunRow({
         </span>
         {time !== null && !(expands && expanded) && (
           <span className="k-run__line">{runSummary(run)}</span>
+        )}
+        {delivery && (
+          <span className="k-run__line" data-delivery={run.delivery?.state}>
+            {delivery}
+          </span>
         )}
       </span>
       {expands && (

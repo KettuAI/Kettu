@@ -6,6 +6,7 @@
 import { create } from 'zustand'
 import type { RoutineList } from '@shared/agent-host'
 import type { OverviewLoadResult } from '@shared/home-inbox'
+import type { RoutineChat } from '@shared/routine-delivery'
 import {
   isActiveRun,
   isOutdatedRoutine,
@@ -98,6 +99,8 @@ interface RoutinesStore {
   /** Creates the routine on the host named, null being this computer. */
   create(draft: RoutineDraft, hostId?: string | null): Promise<RoutineView>
   update(routineId: string, changes: RoutineChanges): Promise<RoutineView>
+  /** Sets the chat the results go to, null for none. */
+  setDelivery(routineId: string, to: RoutineChat | null): Promise<RoutineView>
   remove(routineId: string): Promise<void>
   markSeen(routineId: string): Promise<void>
   markAllSeen(routineIds: readonly string[]): Promise<void>
@@ -379,6 +382,13 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
       if (enabled !== undefined && was !== undefined) flip(was)
       throw error
     }
+  },
+
+  async setDelivery(routineId, to) {
+    const chat = to && { botId: to.botId, channelKey: to.channelKey, chatId: to.chatId }
+    const routine = await host('routines.setDelivery', { routineId, to: chat })
+    get().receive(routine, routineHost(routineId))
+    return routine
   },
 
   async remove(routineId) {

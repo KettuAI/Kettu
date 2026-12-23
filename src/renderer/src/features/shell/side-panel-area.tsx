@@ -82,8 +82,9 @@ import {
   initialPaneGlideState,
   nextPaneGlideState,
   preparePaneGlideDom,
-  readTranslateX,
+  readPaneGlidePosition,
   SIDE_PANEL_GLIDE_MS,
+  type PaneGlidePosition,
 } from './side-panel-glide'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
 import { SURFACE_ICON } from './surface-rows'
@@ -421,33 +422,36 @@ export function SidePanelArea({
     [floatingChatActive, renderPanel, floatingChatSessionId],
   )
   const overlayGlide = maximized || compactPane || folded || (glide === 'close' && wasMaximized)
-  const interruptedTx = useRef<number | null>(null)
+  const interruptedGlide = useRef<PaneGlidePosition | null>(null)
   useLayoutEffect(() => {
     const area = areaRef.current
     if (!area || !glide) {
-      interruptedTx.current = null
+      interruptedGlide.current = null
       clearPaneGlideDom(area)
       return
     }
     const sideEl = sidePanelBox.current
-    const gapPx = Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8
-    const previousTx = interruptedTx.current
-    interruptedTx.current = null
-    preparePaneGlideDom({
-      area,
-      content: contentBox.current,
-      sidePanel: sideEl,
-      glide,
-      overlay: overlayGlide,
-      gapPx,
-      previousTx,
+    const paneEl = paneShellRef.current
+    const interrupted = interruptedGlide.current
+    interruptedGlide.current = null
+    // The group gives a panel that has just mounted its size in a render of its own, which follows
+    // this effect and comes before the paint: measured here, the panel is a few pixels wide.
+    let live = true
+    queueMicrotask(() => {
+      if (!live) return
+      preparePaneGlideDom({
+        area,
+        content: contentBox.current,
+        sidePanel: sideEl,
+        glide,
+        overlay: overlayGlide,
+        gapPx: Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8,
+        interrupted,
+      })
     })
     return () => {
-      if (area.dataset.glideReady === 'split' && sideEl) {
-        interruptedTx.current = readTranslateX(getComputedStyle(sideEl).transform)
-      } else {
-        interruptedTx.current = null
-      }
+      live = false
+      interruptedGlide.current = readPaneGlidePosition(area, sideEl, paneEl, glide)
       clearPaneGlideDom(area)
     }
   }, [glide, overlayGlide])

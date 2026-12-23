@@ -1537,6 +1537,23 @@ describe('the host files', () => {
       routines: [routine],
     })
 
+    // The chat its results go to is kept whole, and one that names no chat sends nowhere.
+    const deliverTo = {
+      botId: 'bot-1',
+      channelKey: 'plugin:chat:main',
+      chatId: 'dm-1',
+      direct: true,
+      channelTitle: 'Chat',
+      chatTitle: null,
+    }
+    const delivering = { ...withBot, deliverTo }
+    expect(parseRoutinesFile({ routines: [delivering] })).toEqual({
+      version: 1,
+      routines: [delivering],
+    })
+    const broken = { ...withBot, deliverTo: { ...deliverTo, chatId: '' } }
+    expect(parseRoutinesFile({ routines: [broken] })).toEqual({ version: 1, routines: [withBot] })
+
     // Optional inheritBotAgent persists only when true; false is omitted and non-booleans fail.
     const inheriting = { ...routine, botId: 'bot-1', inheritBotAgent: true }
     store.save({ version: 1, routines: [inheriting] })

@@ -411,7 +411,7 @@ import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import {
   chatTurnOrigin,
-  quotedDataBlock,
+  channelDataBlocks,
   senderBlock,
   type ChatTurnOrigin,
 } from './bots/channel-chats'
@@ -1517,6 +1517,7 @@ export class SessionManager {
       restoreBotChat: (sessionId) => this.restoreBotChat(sessionId),
       saveIndex: (dirtyIds) => this.saveIndex(dirtyIds),
       touch: (sessionId) => this.touch(sessionId),
+      update: (live, changes) => this.update(live, changes),
     })
     this.worktrees = new SessionWorktrees({
       deps: this.deps,
@@ -7257,7 +7258,11 @@ export class SessionManager {
       )
       return 'removed'
     } catch (error) {
-      if (error instanceof WorktreeWentOnError) return keep('turn')
+      if (error instanceof WorktreeWentOnError) {
+        // Without a newer turn it was only held for the moment, such as while its context is read.
+        const wentOn = this.turnMark(sessionId) !== mark || options.stillWanted?.() === false
+        return wentOn ? keep('turn') : 'merged_kept'
+      }
       if (why !== 'discarded') {
         if (!isHostError(error) || error.code !== 'conflict') throw error
         // Something in it changed after it was looked at.
@@ -7673,17 +7678,7 @@ export class SessionManager {
     leaving: LeavingBotChats,
   ): Promise<string[]> {
     await this.dropPreparedForBot(botId)
-    let workUpdated = false
-    for (const record of this.botRecords(botId)) {
-      if (record.origin !== 'bot_work' || !record.bot) continue
-      const nextBot: BotSessionRef = { ...record.bot, homeHostId: hostId }
-      record.bot = nextBot
-      workUpdated = true
-      const live = this.live.get(record.id)
-      if (live) this.update(live, { bot: nextBot })
-      this.touch(record.id)
-    }
-    if (workUpdated) this.saveIndex()
+    this.movedChats.sendWorkAway(botId, hostId)
     return this.movedChats.keep(botId, leaving)
   }
 
@@ -27992,7 +27987,7 @@ export class SessionManager {
         ? []
         : [{ type: 'text' as const, text: senderBlock(channel) }]),
       ...wire,
-      ...(channel.quoted ? [{ type: 'text' as const, text: quotedDataBlock(channel.quoted) }] : []),
+      ...channelDataBlocks(channel).map((text) => ({ type: 'text' as const, text })),
     ]
   }
 
