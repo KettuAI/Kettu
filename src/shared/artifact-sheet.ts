@@ -2,6 +2,8 @@
 // formulas and styles, merges, column widths, row heights and frozen panes. Read alike by the
 // host, which checks, compares, imports and exports it, and by the viewer and the window.
 
+import { officeLosses, type OfficeLoss } from './artifact-office-file'
+
 /** A cell's value as written: text, a number, true or false, or empty. */
 export type CellValue = string | number | boolean | null
 
@@ -910,7 +912,8 @@ const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
 /** A CSV field as a cell: a number where it reads as one, a formula where it starts with `=`. */
 function csvCell(field: string): CellInput | undefined {
   if (field === '') return undefined
-  if (NUMBER.test(field.trim())) {
+  // A leading zero or plus is part of an id or a phone number, which a number would drop.
+  if (NUMBER.test(field.trim()) && !/^\s*(?:\+|-?0\d)/.test(field)) {
     const n = Number(field.trim())
     // Past the safe integers a double no longer tells neighbors apart, so an id stays text.
     const exact = /e/i.test(field) || Math.abs(n) <= Number.MAX_SAFE_INTEGER
@@ -921,30 +924,63 @@ function csvCell(field: string): CellInput | undefined {
 
 /**
  * A workbook of one sheet from a CSV text. Past the limits a sheet holds, the rest is left out,
- * and `cut` says that some of it was not empty.
+ * and `lost` counts what of it was not empty.
  */
-export function readCsvWorkbook(text: string, name: string): { book: Workbook; cut: boolean } {
+export function readCsvWorkbook(
+  text: string,
+  name: string,
+): { book: Workbook; lost: OfficeLoss[] } {
   const cells: Record<string, CellInput> = {}
   let count = 0
-  let cut = false
+  const past = new PastLimits()
+  let texts = 0
   parseCsv(text).forEach((fields, row) => {
     fields.forEach((field, col) => {
       const cell = csvCell(field)
       if (cell === undefined) return
-      if (row >= SHEET_LIMITS.rows || col >= SHEET_LIMITS.columns || count >= SHEET_LIMITS.cells) {
-        cut = true
+      if (past.leaves(row, col)) return
+      if (count >= SHEET_LIMITS.cells) {
+        past.cells++
         return
       }
+      if (field.length > SHEET_LIMITS.text) texts++
       cells[cellName({ row, col })] = cell
       count++
     })
   })
-  return { book: { sheets: [{ name: sheetNameFrom(name), cells }] }, cut }
+  return {
+    book: { sheets: [{ name: sheetNameFrom(name), cells }] },
+    lost: officeLosses({ ...past.counts(), texts }),
+  }
 }
 
-/** The workbook `readCsvWorkbook` makes, whether or not it holds all of the text. */
-export function csvWorkbook(text: string, name: string): Workbook {
-  return readCsvWorkbook(text, name).book
+/** Counts what a file holds past the rows, columns and cells a sheet does. */
+export class PastLimits {
+  cells = 0
+  private rows = 0
+  private lastRow = -1
+  private readonly columns = new Set<number>()
+
+  /** Whether the filled cell lies outside, counting it when it does; rows come in order. */
+  leaves(row: number, col: number): boolean {
+    if (row >= SHEET_LIMITS.rows) {
+      if (row !== this.lastRow) this.rows++
+      this.lastRow = row
+      return true
+    }
+    if (col < SHEET_LIMITS.columns) return false
+    this.columns.add(col)
+    return true
+  }
+
+  /** Forgets the last row, for the next sheet. */
+  nextSheet(): void {
+    this.lastRow = -1
+  }
+
+  counts(): { rows: number; columns: number; cells: number } {
+    return { rows: this.rows, columns: this.columns.size, cells: this.cells }
+  }
 }
 
 /** The start of `text` in at most `max` UTF-16 units, as Excel counts, with no character split. */

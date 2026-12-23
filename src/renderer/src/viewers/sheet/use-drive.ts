@@ -7,6 +7,7 @@ import {
   BOOK_FORMATS,
   BOOK_INPUT_CHARS,
   BOOK_REPORT_EVENT,
+  bookRange,
   type BookDrive,
   type BookFormat,
   type BookReport,
@@ -15,7 +16,7 @@ import {
 
 export type BookAsk =
   | { do: 'undo' | 'retry' | 'add-sheet' }
-  | { do: 'input'; text: string }
+  | { do: 'input'; text: string; cell: string | null }
   | { do: 'format'; format: BookFormat; color: string | null }
 
 const COLOR = /^#[0-9a-fA-F]{6}$/
@@ -53,7 +54,8 @@ window.addEventListener('message', (event) => {
       return
     case 'select-book-input':
       if (typeof drive.text === 'string' && drive.text.length <= BOOK_INPUT_CHARS) {
-        asked?.({ do: 'input', text: drive.text })
+        // An older window names no cell and means the active one.
+        asked?.({ do: 'input', text: drive.text, cell: bookRange(drive.cell) })
       }
       return
     case 'select-book-format':

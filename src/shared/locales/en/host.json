@@ -1900,6 +1900,7 @@
     "importedDropped_one": "{{count}} element left out",
     "importedDropped_other": "{{count}} elements left out",
     "officeUnreadable": "{{path}} could not be read; it may be damaged or protected",
+    "officeIncomplete": "Not all of {{path}} was read in, so it can’t be saved back; export it as a new file",
     "noQuestion": "No such question is open for this port"
   },
   "workflow": {
