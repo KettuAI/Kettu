@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -223,7 +224,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       expect(listLocalBranches(webRepo)).toEqual(['main'])
       expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      await cleanupAutoFixWorkspace(worktrees, prepared)
       expect(await readdir(wtRoot)).toEqual([])
       expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
       expect(listLocalBranches(webRepo)).toEqual(['main'])
@@ -342,7 +343,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       expect(prepared.workPath).toBe(prepared.worktreeRecord?.path)
       expect(await resolveCommonGitDir(prepared.workPath)).toBe(path.join(targetRepo, '.git'))
       expect(prepared.baseSha).toBe(featureSha)
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      await cleanupAutoFixWorkspace(worktrees, prepared)
       expect(await readdir(wtRoot)).toEqual([])
 
       // End-to-end AutoFixService push and cleanup in the 9-repo project.
@@ -445,7 +446,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       expect(prepared.baseSha).toBe(featureSha)
       expect(listLocalBranches(webRepo)).toEqual(['main'])
       expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      await cleanupAutoFixWorkspace(worktrees, prepared)
       expect(await readdir(wtRoot)).toEqual([])
 
       const pr = makePr(featureSha, { number: 7, url: 'https://github.com/acme/api/pull/7' })
@@ -488,7 +489,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     }
   }, 20_000)
 
-  it('cleans up dirty temporary worktree and ephemeral branch after a failed fix turn in a multi-repo project', async () => {
+  it('keeps what a failed fix turn left and says where, in a multi-repo project', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-dirty-cleanup-'))
     try {
       const groupDir = path.join(tmp, 'group')
@@ -543,10 +544,10 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
 
       expect(projectReposLookups).toBe(0)
       expect(service.get(pr.url)?.failCount).toBe(1)
-      expect(await readdir(wtRoot)).toEqual([])
-      expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
+      const [, left] = await listWorktreePaths(apiRepo)
+      expect(existsSync(path.join(left!, 'uncommitted-temp.txt'))).toBe(true)
+      expect(service.get(pr.url)?.summary).toContain(path.basename(left!))
       expect(listLocalBranches(webRepo)).toEqual(['main'])
-      expect(await listWorktreePaths(apiRepo)).toEqual([apiRepo])
       expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
 
       // Also keep fallback cleanup coverage when a custom worktree manager returns a multi-repo container.
@@ -562,23 +563,16 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
         platform: PLATFORM,
       })
       await writeFile(path.join(resolvedApi, 'uncommitted-container.txt'), 'dirty container\n')
-      await cleanupAutoFixWorkspace(
-        worktrees,
-        {
-          workPath: resolvedApi,
-          projectPath: apiRepo,
-          isolated: true,
-          worktreeRecord: containerRecord,
-          headBranch: 'feature',
-          baseBranch: 'main',
-          baseSha: featureSha,
-        },
-        exec,
-        PLATFORM,
-      )
-      expect(await readdir(wtRoot)).toEqual([])
-      expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
-      expect(listLocalBranches(webRepo)).toEqual(['main'])
+      await cleanupAutoFixWorkspace(worktrees, {
+        workPath: resolvedApi,
+        projectPath: apiRepo,
+        isolated: true,
+        worktreeRecord: containerRecord,
+        headBranch: 'feature',
+        baseBranch: 'main',
+        baseSha: featureSha,
+      })
+      expect(existsSync(path.join(resolvedApi, 'uncommitted-container.txt'))).toBe(true)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }

@@ -12,6 +12,16 @@ export const CANVAS_SPLIT_NOTE = 'kettu:canvas-split'
  */
 export type CanvasUnsaved = 'retrying' | 'too_large' | 'refused'
 
+/** `artifacts.canvasSave`: what a save of the user's changes came to. */
+export interface CanvasSaved {
+  /** Whether every change sent before it is in a version. */
+  saved: boolean
+  /** The latest version, which holds those changes when they are saved. */
+  version: number
+  /** Why they are not saved; null when they are. */
+  unsaved: CanvasUnsaved | null
+}
+
 /** `artifacts.canvas`: the live document a client starts from. */
 export interface CanvasState {
   /** The latest version. */

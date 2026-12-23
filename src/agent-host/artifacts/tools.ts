@@ -1654,6 +1654,11 @@ export class ArtifactTools {
     const offset = optionalNumber(o, 'offset', 0) ?? 0
     const limit = optionalNumber(o, 'limit', 1, MAX_READ_CHARS) ?? READ_CHARS
     const reader = this.turn(caller)
+    if (version === undefined) {
+      await this.deps.store.canvases.beforeRead(artifactId, () =>
+        this.deps.store.get(artifactId, this.projectReach(caller)),
+      )
+    }
     const found = await this.deps.store.read(artifactId, {
       ...this.projectReach(caller),
       ...(version === undefined ? {} : { version }),

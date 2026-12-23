@@ -635,6 +635,14 @@ export function applyProviderModelsBatchInvert(
   )
 }
 
+/** Adds one model entry, unless the latest model list has its id already. */
+export function applyProviderModelAdd(
+  models: readonly ProviderModel[],
+  added: ProviderModel,
+): ProviderModel[] {
+  return models.some((model) => model.id === added.id) ? [...models] : [...models, added]
+}
+
 /** Upserts one model entry onto the latest model list. */
 export function applyProviderModelUpsert(
   models: readonly ProviderModel[],

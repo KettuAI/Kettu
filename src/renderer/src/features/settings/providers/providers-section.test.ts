@@ -379,6 +379,7 @@ function createHostHarness(hostId: string | null, providers: ModelProvider[] = [
     ),
     updateProvider: vi.fn(() => Promise.resolve(makeProvider('updated'))),
     updateProviderModels: vi.fn(() => Promise.resolve(makeProvider('updated'))),
+    addProviderModel: vi.fn(() => Promise.resolve(makeProvider('updated'))),
     setKey: vi.fn((id: string) => Promise.resolve(makeProvider(id))),
     confirmKey: vi.fn((provider: ModelProvider) => Promise.resolve(provider)),
     clearKey: vi.fn((id: string) => Promise.resolve(makeProvider(id))),

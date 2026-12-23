@@ -36,13 +36,14 @@ import {
   type Workbook,
 } from '@shared/artifact-sheet'
 import { typedNumber } from '@shared/cell-edit'
-import type {
-  BookBox,
-  BookFormat,
-  BookSelection,
-  BookStats,
+import {
+  sameBookCell,
+  type BookBox,
+  type BookFormat,
+  type BookSelection,
+  type BookStats,
 } from '@shared/artifact-runtime/workbook-sheet'
-import { sheetId, univerData, workbookOf } from './univer-data'
+import { richText, sheetId, univerData, workbookOf } from './univer-data'
 
 /** The most cells a selection's sum, average and count read. */
 const STATS_CELLS = 20_000
@@ -277,10 +278,11 @@ export class Grid {
     if (!sheet) return []
     const charts = this.charts.get(sheet.getSheetId()) ?? []
     if (charts.length === 0) return []
-    const filter = (
-      sheet as unknown as { getFilter(): { getFilteredOutRows(): number[] } | null }
-    ).getFilter()
-    const hidden = new Set(filter?.getFilteredOutRows() ?? [])
+    const lines = sheet.getSheet()
+    const hidden = {
+      row: (row: number) => !lines.getRowVisible(row),
+      column: (col: number) => !lines.getColVisible(col),
+    }
     return charts.flatMap((chart, index) => {
       const at = parseCell(chart.at)
       if (!at) return []
@@ -385,7 +387,8 @@ export class Grid {
   }
 
   private valueAt(sheet: FWorksheet, at: CellAt): string | number | boolean | null {
-    const value = sheet.getRange(at.row, at.col).getValue()
+    const cell = sheet.getRange(at.row, at.col)
+    const value = richText(cell.getCellData()) ?? cell.getValue()
     if (value === null || value === undefined) return null
     return typeof value === 'number' || typeof value === 'boolean' ? value : String(value)
   }
@@ -605,17 +608,28 @@ export class Grid {
 
   /** What a cell holds as typed: its formula, else its value. */
   private held(cell: FRange): string {
-    const raw = cell.getValue()
+    const raw = richText(cell.getCellData()) ?? cell.getValue()
     return cell.getFormula() || (raw === null || raw === undefined ? '' : String(raw))
   }
 
   /**
    * Types what the formula bar holds into the cell at `address`, or the active one: a formula when
-   * it starts with `=`, and nothing when the cell holds it already.
+   * it starts with `=`, and nothing when the cell holds it already. False when that cell is no
+   * longer the one the bar showed, which is left as it is.
    */
-  input(text: string, address: string | null): void {
+  input(
+    text: string,
+    address: string | null,
+    shown: { sheet: string | null; was: string | null },
+  ): boolean {
     const cell = address ? this.sheet()?.getRange(address) : this.book?.getActiveCell()
-    if (!cell || this.held(cell) === text) return
+    if (!cell) return false
+    const held = this.held(cell)
+    // One typed in place shows its lines without wrapping, which plain text does not.
+    const settled = held.includes('\n') && richText(cell.getCellData()) === null
+    const sheet = this.sheetNames()[this.sheetIndex()] ?? ''
+    if (!sameBookCell(shown, { sheet, held })) return false
+    if (held === text) return true
     const number = typedNumber(text)
     if (text.startsWith('=') && text.length > 1) {
       cell.setValue({ f: text, v: null, p: null, si: null })
@@ -623,7 +637,10 @@ export class Grid {
     // The grid would read these as numbers or dates and drop the spaces, breaks and zeros.
     else if (text !== text.trim() || text.includes('\n') || Number.isFinite(Number(text || NaN))) {
       cell.setValue({ v: text, t: CellValueType.STRING, f: null, p: null, si: null })
+      // A cell's first line break has it wrap, or it would show one line; later ones leave it be.
+      if (text.includes('\n') && !settled) cell.setWrap(true)
     } else cell.setValue(text)
+    return true
   }
 
   format(format: BookFormat, color: string | null): void {
@@ -769,7 +786,7 @@ export class Grid {
       const fsheet = this.book?.getSheetBySheetId(sheetId(index)) ?? null
       const charts = fsheet
         ? (sheet.charts ?? []).flatMap((chart) => {
-            const data = chartData(chart, (cell) => this.valueAt(fsheet, cell), new Set())
+            const data = chartData(chart, (cell) => this.valueAt(fsheet, cell))
             return data ? [{ chart, data }] : []
           })
         : []

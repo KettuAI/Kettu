@@ -476,6 +476,7 @@ export class ChannelInbound {
       threadId: threadOf(message),
       ...(message.key ? { key: message.key } : {}),
       messageId: message.messageId,
+      inboundId: message.dedupId,
       senderLabel: message.senderLabel,
       role: message.role,
       access: message.access,
@@ -499,6 +500,10 @@ export class ChannelInbound {
       }
     }
     const existing = this.workOf(bot.id, message)
+    // Sent again by its app, as after a lost connection.
+    if (!waitedFor && existing && this.waiting.has(existing, message.dedupId)) {
+      return { accepted: true }
+    }
     const levelNow = () => {
       if (!existing?.sessionId) return null
       return this.levelIn(bot, existing, source, this.waiting.lineOf(existing))
@@ -586,8 +591,15 @@ export class ChannelInbound {
     await host.persistRequests()
     try {
       const { role, access } = message
-      const from = { ...host.workFrom(bot, request, turn.level), role, access }
+      const from = {
+        ...host.workFrom(bot, request, turn.level),
+        role,
+        access,
+        channelMessage: message.dedupId,
+      }
       await host.sendToWork(request.id, `${turn.sender}\n\n${message.text}`, from)
+      // It leaves the line only once its session has it for good.
+      if (request.targetHostId === null) await host.sessions.messagesKept?.()
       request.updatedAt = host.now()
       await host.persistRequests()
       return { accepted: true }

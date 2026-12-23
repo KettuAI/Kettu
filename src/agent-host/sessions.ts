@@ -172,7 +172,7 @@ import {
   inferredAntigravityQuotaLimit,
   isNonLimitTurnError,
   limitLevel,
-  limitsForModel,
+  limitsHoldingModel,
   modelOptionForValue,
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
@@ -538,6 +538,7 @@ import {
   type SessionWorktree,
   type WorktreeFailure,
   type WorktreeKeptRepository,
+  type WorktreeSavedCommits,
 } from '@shared/git'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
@@ -646,12 +647,8 @@ import {
   withinResolvedScope,
 } from './routines/scope'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
-import {
-  worktreeUnsettled,
-  type WorktreeBranchRemoval,
-  type WorktreeInspection,
-  type WorktreeUnsettled,
-} from './worktrees/api'
+import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
+import { worktreeHeld, worktreeUnsettled, type WorktreeUnsettled } from './worktrees/held-work'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
 import {
   carriedContext,
@@ -674,13 +671,13 @@ import {
   type PromptPrefixSnapshot,
   type ReturnedFile,
   type RewoundRecord,
-  type RunningSessionSnapshot,
   type JsonFileSaveOptions,
-  type RunningSessionsFile,
   type SessionRecord,
   type SessionsFile,
   type WorktreeRecord,
 } from './storage'
+import type { RunningSessionSnapshot, RunningSessionsFile } from './sessions/running-file'
+import { RunningTurns } from './sessions/running-turns'
 import { SUMMARY_RETRY_MS } from './outline-titles'
 import {
   inspectLightAgent,
@@ -797,7 +794,6 @@ import {
   type OriginRequest,
   type BotTargetWait,
   type AppRequest,
-  type ProjectCard,
   type HeldUnqueuedPrompt,
   type PreparedSlot,
   type BotPreparedSlot,
@@ -904,6 +900,7 @@ import {
   isFrozenPromptPrefixCompatible,
   isFolder,
   isExternalWorktreeRecord,
+  worktreeRepositories,
 } from './sessions/worktree-records'
 import {
   formatSessionError,
@@ -1001,6 +998,7 @@ import {
   suggestCacheHitRatio,
 } from './sessions/usage-values'
 import { patchFlushPolicy } from './sessions/patch-flush'
+import { endThinking, thinkingChange, thinks } from './sessions/thinking-estimate'
 import {
   asWritten,
   PluginMessages,
@@ -1034,6 +1032,7 @@ import {
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
+import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
@@ -1046,6 +1045,7 @@ import { SessionImports } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
 import { SessionTitles } from './sessions/session-titles'
+import { FolderQuestions, folderQuestionsFile } from './sessions/folder-questions'
 import { ProjectGate } from './sessions/project-gate'
 import { BotTargetCards } from './sessions/bot-target-cards'
 import { SessionWorktrees } from './sessions/session-worktrees'
@@ -1218,8 +1218,8 @@ export class SessionManager {
   }>()
   /** Each first use of an app that waits, by the computer use service's request id. */
   private readonly appRequests = new Map<number, AppRequest>()
-  /** Each session's card holding its folder's own servers and settings while it waits. */
-  private readonly projectCards = new Map<string, ProjectCard>()
+  /** The cards holding a session's folder's own servers and settings, while they wait. */
+  private readonly folderQuestions: FolderQuestions
   /** Memory proposals and writes being answered or taken back, by session and entry, with who. */
   private readonly memoryAnswers = new Map<string, FromDevice | null>()
   /** Each setup that waits, by the computer use service's request id, with who said Not now. */
@@ -1246,6 +1246,7 @@ export class SessionManager {
   private readonly worktreeRemovals = new Map<string, Promise<void>>()
   /** Worktrees an automatic removal passed the check of and could not delete whole. */
   private readonly partlyRemovedWorktrees = new Set<string>()
+  private readonly savedCommits = new Map<string, WorktreeSavedCommits[]>()
   /** What each session was already told about a worktree kept, by path and reason. */
   private readonly keptWorktreesTold = new Map<string, Set<string>>()
   /** Repositories kept behind after a partial task-folder removal, by container path key. */
@@ -1337,20 +1338,7 @@ export class SessionManager {
   private readonly configQueues = new Map<string, Promise<void>>()
   /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
   private previousRunning: RunningSessionsFile | null = null
-  /** Last running-session snapshot state to avoid redundant disk writes without JSON stringify. */
-  private lastRunningSnapshot: {
-    gracefulShutdown: boolean
-    entries: readonly {
-      sessionId: string
-      waitingForUser: boolean
-      waitingBackground: boolean
-      scheduled: boolean
-      origin: SessionRecord['origin'] | undefined
-      parentId: string | undefined
-    }[]
-  } | null = null
-  /** Heartbeat timer refreshing `running-sessions.json` while any session is actively running. */
-  private runningHeartbeatTimer: ReturnType<typeof setInterval> | null = null
+  readonly runningTurns: RunningTurns
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
   /** Update-interrupted sessions waiting for a startup auto-resume concurrency slot, newest first. */
@@ -1497,6 +1485,12 @@ export class SessionManager {
   private readonly commandLists: CommandLists
 
   constructor(private readonly deps: SessionManagerDeps) {
+    this.folderQuestions = new FolderQuestions(
+      { live: this.live, records: this.records, touch: (sessionId) => this.touch(sessionId) },
+      folderQuestionsFile(path.dirname(deps.file.file), (level, message) =>
+        deps.diagnostics.log(level, message),
+      ),
+    )
     this.archivedList = new ArchivedList({
       deps: this.deps,
       records: this.records,
@@ -1535,6 +1529,8 @@ export class SessionManager {
       worktreeRemovals: this.worktreeRemovals,
       partlyRemovedWorktrees: this.partlyRemovedWorktrees,
       keptWorktrees: this.keptWorktrees,
+      savedCommits: this.savedCommits,
+      notice: (sessionId, notice) => this.addBotNotice(sessionId, notice),
       recordOf: (sessionId) => this.recordOf(sessionId),
       has: (sessionId) => this.has(sessionId),
       effectiveRecordTitle: (record, rawTitle) => this.effectiveRecordTitle(record, rawTitle),
@@ -1562,9 +1558,13 @@ export class SessionManager {
       closeAll: (records, kept, options) => this.closeAll(records, kept, options),
     })
     this.projectGate = new ProjectGate({
+      records: this.records,
+      folderQuestions: this.folderQuestions,
+      revive: (sessionId) => this.revive(sessionId),
+      readThread: (record, window) => this.readThread(record, window),
+      ensureWhole: (live) => this.ensureWhole(live),
       deps: this.deps,
       live: this.live,
-      projectCards: this.projectCards,
       releasing: this.releasing,
       recordOf: (sessionId) => this.recordOf(sessionId),
       has: (sessionId) => this.has(sessionId),
@@ -1700,6 +1700,7 @@ export class SessionManager {
       historyEntries: (sessionId) => this.historyEntries(sessionId),
     })
     this.threadPages = new ThreadPages({
+      folderQuestions: this.folderQuestions,
       deps: this.deps,
       records: this.records,
       live: this.live,
@@ -1813,6 +1814,24 @@ export class SessionManager {
       removeThreads: (sessionIds) => this.removeThreads(sessionIds),
       refuseHeld: (agentId, acpSessionId, configDir) =>
         this.refuseHeld(agentId, acpSessionId, configDir),
+    })
+    this.runningTurns = new RunningTurns({
+      live: this.live,
+      records: this.records,
+      file: this.deps.file,
+      running: this.deps.runningSessions,
+      heartbeatMs: this.timings.runningHeartbeatMs,
+      now: () => this.now(),
+      stopped: () => this.stopped,
+      unread: () => (this.previousRunning?.sessions.length ?? 0) > 0,
+      active: () => this.activeRunningSnapshots(),
+      cutThread: (live, id) => this.cutThread(live, id),
+      unlist: (live, item) => this.unlist(live, item),
+      saveAttachments: async () => this.deps.attachments?.flush(),
+      add: (record) => {
+        this.records.set(record.id, record)
+        this.indexRecordLinks(record)
+      },
     })
     this.outsideTurns = new OutsideTurns({
       levelPlan: (agentId, level) => this.botChatLevelPlan(agentId, level),
@@ -2105,6 +2124,7 @@ export class SessionManager {
     this.returned = (await this.deps.returned.load()).messages
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
+    await this.projectGate.loadQuestions()
     // A limit that reset while Kettu was closed still carries its sessions on, once.
     if (this.deps.settings().continueAfterLimit) {
       for (const record of this.records.values()) {
@@ -2130,6 +2150,7 @@ export class SessionManager {
       this.deps.returned.flush(),
       this.deps.projectMcp?.flush(),
       this.deps.projectHooks?.flush(),
+      this.folderQuestions.flush(),
       this.deps.options?.flush(),
       this.deps.prepared?.flush(),
     ])
@@ -2635,6 +2656,10 @@ export class SessionManager {
     if (permissionCount > 0) attention = 'permission'
     else if (this.failureShown(record, live)) attention = 'error'
     else if (this.isUnread(record, live)) attention = 'unread'
+    const folderAsk =
+      record.archivedAt === undefined && !live?.prepared && this.folderQuestions.asks(record.id)
+    // Nothing waits on it, so a failure or an unread reply is named first.
+    if (folderAsk && attention === 'none') attention = 'permission'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
     const rawPr =
@@ -2658,6 +2683,7 @@ export class SessionManager {
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
+      ...(folderAsk ? { folderAsk: true as const } : {}),
       ...(this.markedUnread(record) ? { manualUnread: true as const } : {}),
       permissionCount,
       ...(directPermissionCount > 0 ? { directPermissionCount } : {}),
@@ -3850,7 +3876,7 @@ export class SessionManager {
     let activity = false
     let becameNonEmpty = false
     for (const rawPatch of patches) {
-      let patch = rawPatch
+      let patch = endThinking(live.thread.session, rawPatch)
       if (patch.op === 'entry.add') {
         if (!patch.entry || typeof patch.entry !== 'object') {
           this.deps.diagnostics.log('warn', `Session ${live.id}: skipped malformed entry.add patch`)
@@ -7043,6 +7069,7 @@ export class SessionManager {
     const outcome = await this.removeBotWorktree(sessionId, op.why, {
       ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
       ...(op.explain ? { explain: true } : {}),
+      ...(op.expected ? { expected: op.expected } : {}),
     })
     return outcome === 'merged_kept' ? { result: 'kept', merged: true } : { result: outcome }
   }
@@ -7196,6 +7223,8 @@ export class SessionManager {
       workEndedAt?: number
       /** Says in the session why its worktree stays, also when the change is just not merged yet. */
       explain?: boolean
+      /** What the user was shown before discarding; without it only what holds nothing goes. */
+      expected?: WorktreeInspection
     } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
@@ -7229,6 +7258,7 @@ export class SessionManager {
       }
       throw error
     }
+    if (state.unreachable) return keep('unknown')
     if (!state.exists && !state.branchExists && !(why === 'merged' && state.unlisted)) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
@@ -7251,13 +7281,16 @@ export class SessionManager {
       if (state.others.length > 0) return 'merged_kept'
     } else if (state.others.length > 0) {
       return 'kept'
+    } else if (!options.expected) {
+      const held = worktreeHeld(state)
+      if (held !== null) return keep(held)
     }
     // Discarded work takes the branch Kettu made for it too, merged or not.
     try {
-      await this.worktrees.removeWorktree(
+      const { worktree: left } = await this.worktrees.removeWorktree(
         sessionId,
         why === 'discarded' ? 'discard' : 'delete',
-        state,
+        options.expected ?? state,
         `bot-${why}`,
         why === 'discarded'
           ? undefined
@@ -7266,7 +7299,7 @@ export class SessionManager {
               options.stillWanted?.() !== false &&
               this.worktreeActiveHold(worktree.path, sessionId) === null,
       )
-      return 'removed'
+      return left?.kept?.length ? 'kept' : 'removed'
     } catch (error) {
       if (error instanceof WorktreeWentOnError) {
         // Without a newer turn it was only held for the moment, such as while its context is read.
@@ -7304,6 +7337,9 @@ export class SessionManager {
           return 'gone'
         }
         if (refreshed.others.length > 0) return 'kept'
+        if (options.expected) throw error
+        const held = worktreeHeld(refreshed)
+        if (held !== null) return keep(held)
         try {
           await this.worktrees.removeWorktree(sessionId, 'discard', refreshed, 'bot-discarded')
           return 'removed'
@@ -11882,8 +11918,8 @@ export class SessionManager {
     entryId: string,
     decision: ProjectMcpDecision,
     device?: FromDevice,
-  ): void {
-    this.projectGate.answerProjectMcp(sessionId, entryId, decision, device)
+  ): Promise<void> {
+    return this.projectGate.answerProjectMcp(sessionId, entryId, decision, device)
   }
 
   /** Lists all folders with recorded project config authorization decisions for Settings. */
@@ -12323,13 +12359,7 @@ export class SessionManager {
         resolve({ kind: 'ended' })
       }
     }
-    // A card still waiting goes unanswered; the session's next start asks again.
-    const card = this.projectCards.get(live.id)
-    const waiting = card ? live.thread.byId[card.entryId] : undefined
-    if (card && waiting?.kind === 'project_mcp' && waiting.decision === null) {
-      this.emit(live, [{ op: 'entry.update', id: card.entryId, changes: { decision: 'timeout' } }])
-    }
-    this.projectCards.delete(live.id)
+    this.projectGate.leave(live)
     this.flushPatches(live)
     if (live.checkpointTimer) clearTimeout(live.checkpointTimer)
     if (live.releaseTimer) clearTimeout(live.releaseTimer)
@@ -12440,6 +12470,7 @@ export class SessionManager {
   private persist(live: Live): void {
     if (!live.saved || live.removing || !this.records.has(live.id)) return
     const session = live.thread.session
+    const before = settingsKey(live.record)
     live.record.title = session.title
     live.record.updatedAt = session.updatedAt
     if (session.queue.length > 0) live.record.queue = session.queue
@@ -12463,7 +12494,7 @@ export class SessionManager {
       session.config.length > 0 &&
       !isSyntheticOnlyConfig(session.config)
     ) {
-      live.record.config = agentValues(session.config)
+      live.record.config = valuesToKeep(live)
       const effort = effectiveEffortOf(session.config)
       if (effort !== null) live.record.effort = effort
       else delete live.record.effort
@@ -12471,6 +12502,7 @@ export class SessionManager {
     this.records.set(live.id, live.record)
     this.indexRecordLinks(live.record)
     this.saveIndex(live.id)
+    if (!live.replaying) this.runningTurns.keepSettings(live, before)
   }
 
   private save(live: Live): void {
@@ -12674,7 +12706,7 @@ export class SessionManager {
       const cleared = this.noteModelActivity(live, live.turn, {
         deferTouch: true,
         skipBotWorkNotify: true,
-        step: latestResponseStep(live.thread, patches),
+        step: thinks(output.effects) ? 'output' : latestResponseStep(live.thread, patches),
       })
       if (cleared) {
         summaryRelevant = true
@@ -12988,6 +13020,11 @@ export class SessionManager {
       case 'modelRetry':
         this.recordModelRetry(live, effect)
         break
+      case 'thinking': {
+        const change = thinkingChange(live.thread.session, effect, !!live.turn?.cancelRequested)
+        if (change && !live.replaying) this.update(live, change)
+        break
+      }
       case 'interruptibleWait':
         if (effect.active) {
           live.interruptibleWaits.add(effect.id)
@@ -14778,6 +14815,7 @@ export class SessionManager {
         if (inheritedModes.size > 0) live.inheritedModeKeys = inheritedModes
         if (skipRemember.size > 0) live.skipRememberKeys = skipRemember
       }
+      this.syncRunningSnapshot()
       await this.startNew(live)
     } catch (error) {
       if (!(error instanceof HostError && error.code === 'auth_required')) {
@@ -17484,6 +17522,7 @@ export class SessionManager {
           at: this.now(),
           ...(from ? { from } : {}),
           ...(kettu ? { kettu } : {}),
+          unsentEntry: first.entryId,
         },
         ...queue,
       ],
@@ -19315,7 +19354,8 @@ export class SessionManager {
         const stored = await this.readThread(live.record, true).catch(() => null)
         if (stored && stored.entries.length > 0) {
           const now = this.now()
-          restored = stored.entries.map(({ entry }) => settled(entry, now))
+          const asks = this.folderQuestions.entryOf(live.id)
+          restored = stored.entries.map(({ entry }) => settled(entry, now, asks))
         }
       }
       if (live.closing || this.live.get(live.id) !== live) return
@@ -22631,7 +22671,9 @@ export class SessionManager {
     tree.forEach((item, i) => {
       const stored = threads[i]
       if (stored && !this.live.has(item.id) && this.records.has(item.id)) {
-        this.fill(this.makeLive(item, true, 'closed'), stored)
+        const filled = this.makeLive(item, true, 'closed')
+        this.fill(filled, stored)
+        this.runningTurns.takeBack(filled)
       }
     })
     const live = this.live.get(sessionId)!
@@ -22853,7 +22895,7 @@ export class SessionManager {
     const now = this.now()
     let settledBotTarget = false
     for (const { pos, entry } of entries) {
-      const shown = settled(entry, now)
+      const shown = settled(entry, now, this.folderQuestions.entryOf(live.id))
       if (shown !== entry) {
         live.dirty.add(entry.id)
         if (entry.kind === 'bot_target_access') settledBotTarget = true
@@ -22893,9 +22935,13 @@ export class SessionManager {
     live.thread = {
       session: {
         ...live.thread.session,
-        config: this.mergeDetachedCatalogModels(
+        config: withKeptValues(
+          this.mergeDetachedCatalogModels(
+            live.record,
+            this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+          ),
           live.record,
-          this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+          this.deps.options?.get(live.record.agentId)?.config ?? [],
         ),
         commands,
         usage,
@@ -25604,6 +25650,8 @@ export class SessionManager {
     ) {
       throw busyError(live.thread.session.status)
     }
+    if (this.sendUnsent(live, from, portId)) return
+    content = this.runningTurns.resumeWith(live, content, from)
     live.used = true
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession === undefined
@@ -25635,6 +25683,40 @@ export class SessionManager {
     this.startTurn(live, content, now, entryId, portId, interSession ?? false, recoverGoneWorktree)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
+  }
+
+  /** Sends the message the end of the app kept from the agent, in place of asking it to go on. */
+  private sendUnsent(live: Live, from?: FromSession, portId?: string): boolean {
+    if (from?.event?.kind !== 'resumed') return false
+    if (live.pendingInterSession[0]?.unsentEntry && this.drainInterSessionSync(live)) return true
+    const item = this.runningTurns.unsentOf(live, from)
+    if (!item) return false
+    this.unlist(live, item)
+    this.sendQueued(live, item, portId)
+    return true
+  }
+
+  private unlist(live: Live, item: QueuedPrompt): void {
+    const queue = live.thread.session.queue.filter((other) => other !== item)
+    this.update(live, { queue, ...(queue.length === 0 ? { queuePaused: false } : {}) })
+  }
+
+  private sendQueued(live: Live, item: QueuedPrompt, portId?: string, language?: string): void {
+    const { content, from, device, approval, kettu, interSessionKind, channel } = item
+    this.sendPrompt(
+      live,
+      content,
+      from,
+      portId,
+      device,
+      approval,
+      kettu,
+      interSessionKind,
+      language,
+      channel,
+    )
+    if (live.turn) live.turn.took = [item.id]
+    this.syncRunningSnapshot()
   }
 
   /**
@@ -27407,6 +27489,7 @@ export class SessionManager {
       ...(channel ? { channel } : {}),
     }
     this.emit(live, [{ op: 'entry.add', entry }], options)
+    if (from?.channelMessage) live.record.channelMessage = from.channelMessage
     this.keepOrigin(live, entry)
     if (
       live.record.titleSource === undefined &&
@@ -28966,18 +29049,7 @@ export class SessionManager {
       this.drainQueue(live)
       return
     }
-    this.sendPrompt(
-      live,
-      next.content,
-      next.from,
-      queuedBy,
-      next.device,
-      next.approval,
-      next.kettu,
-      undefined,
-      queuedLanguage,
-      next.channel,
-    )
+    this.sendQueued(live, next, queuedBy, queuedLanguage)
     if (meta?.beforeDelivery && live.turn) {
       const ready = meta.beforeDelivery()
       // A turn stopped before its prompt goes never waits for it.
@@ -30452,6 +30524,7 @@ export class SessionManager {
     },
   ): boolean {
     if (!turn || turn.ended || live.turn !== turn) return false
+    this.runningTurns.given(turn)
     turn.lastActivityAt = this.now()
     if (options?.step === 'output') turn.lastOutputAt = turn.lastActivityAt
     else if (options?.step !== null) turn.lastOutputAt = null
@@ -30912,6 +30985,10 @@ export class SessionManager {
           await turn.ready
           if (cancelledBeforePrompt()) return
         }
+        if (turn.handover === undefined && !turn.byAgent) {
+          await this.runningTurns.give(live, turn)
+          if (cancelledBeforePrompt()) return
+        }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
         if (
           live.connection !== connection ||
@@ -31330,12 +31407,16 @@ export class SessionManager {
     this.giveBack(live, turn)
     this.endTurn(live, turn, 'cancelled', null)
     if (live.turn === null && entryId !== null && entryId in live.thread.byId) {
-      const cutPos = live.positions.get(entryId)
-      this.emit(live, [{ op: 'thread.truncate', id: entryId }])
-      if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
+      this.cutThread(live, entryId)
       delete live.record.lastTurn
     }
     this.noteHeld(live, held)
+  }
+
+  private cutThread(live: Live, entryId: string): void {
+    const cutPos = live.positions.get(entryId)
+    this.emit(live, [{ op: 'thread.truncate', id: entryId }])
+    if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
   }
 
   private noteHeld(live: Live, held: HeldMessage['held']): void {
@@ -36629,6 +36710,7 @@ export class SessionManager {
     this.disarmSilentStall(turn)
     this.disarmModelWait(turn)
     if (live.thread.session.modelWait) this.setModelWait(live, null)
+    if (live.thread.session.thinkingTokens != null) this.update(live, { thinkingTokens: null })
     // Exclude user-cancelled turns from the persisted running snapshot immediately.
     this.syncRunningSnapshot()
     if (!live.connection || turn.promptDispatched === false) {
@@ -37026,7 +37108,7 @@ export class SessionManager {
     if (!this.deps.agents.has(agentId)) return false
     const now = this.now()
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
-    return limitsForModel(this.deps.agents.status(agentId).limits, model).some(
+    return limitsHoldingModel(this.deps.agents.status(agentId).limits, model).some(
       (limit) =>
         !limit.extraUsage &&
         limitLevel(limit) === 'bad' &&
@@ -40628,6 +40710,7 @@ export class SessionManager {
       })
       for (const item of all) {
         await this.decisions.withdrawSessionDecisions(item.id)
+        this.projectGate.withdraw(item.id)
       }
       await this.closeAll(all, true)
       await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
@@ -42941,6 +43024,8 @@ export class SessionManager {
     const interSessionKind = this.interSessionKindOfBatch(batch)
     this.persist(live)
     this.startTurn(live, wireContent, now, lastEntryId, null, interSessionKind)
+    if (live.turn) live.turn.took = [...batchIds]
+    this.syncRunningSnapshot()
     return true
   }
 
@@ -43543,6 +43628,8 @@ export class SessionManager {
     )
     this.persist(live)
     this.startTurn(live, item.content, now, entryId, null, this.interSessionKindOfItem(item))
+    if (live.turn) live.turn.took = [item.id]
+    this.syncRunningSnapshot()
   }
 
   /** Ends a Bot's turn: its scope goes at once, and the user's mode comes back. */
@@ -45009,6 +45096,7 @@ export class SessionManager {
           ? { stage: 'setup', exitCode: null, message: t('session.worktreeInterrupted') }
           : undefined
     const kept = this.keptWorktrees.get(key)
+    const saved = this.savedCommits.get(key)
     return {
       path,
       ...(cwd !== undefined ? { cwd } : {}),
@@ -45019,6 +45107,7 @@ export class SessionManager {
         ? { repositories: repositories.map((entry) => ({ ...entry })) }
         : {}),
       ...(kept && kept.length > 0 ? { kept: kept.map((entry) => ({ ...entry })) } : {}),
+      ...(saved ? { saved } : {}),
       state,
       ...(failure ? { failure } : {}),
       ...(worktree.externalWorktree ? { externalWorktree: true as const } : {}),
@@ -45206,6 +45295,7 @@ export class SessionManager {
   /** Marks worktrees whose folders are gone, so their sessions say so; run at load. */
   async checkWorktrees(): Promise<void> {
     const seen = new Set<string>()
+    void this.deps.worktrees?.sweepSaved?.(worktreeRepositories(this.allRecords()))
     for (const record of this.allRecords()) {
       const { worktree } = record
       if (!worktree || worktree.path === '' || worktree.removed !== undefined) continue
@@ -46003,6 +46093,7 @@ export class SessionManager {
   }
 
   private forget(sessionId: string, portIds?: readonly string[]): void {
+    this.folderQuestions.delete(sessionId)
     this.sideQuestions.endSide([sessionId], true)
     void this.discardHeldUnqueued(sessionId)
     this.discardHeldEdit(sessionId)
@@ -46713,80 +46804,8 @@ export class SessionManager {
     return out
   }
 
-  private stopRunningHeartbeat(): void {
-    if (this.runningHeartbeatTimer !== null) {
-      clearInterval(this.runningHeartbeatTimer)
-      this.runningHeartbeatTimer = null
-    }
-  }
-
-  /**
-   * Persists the current set of all actively running sessions to `running-sessions.json` so a
-   * graceful restart or unexpected crash can be detected on the next launch.
-   */
-  private syncRunningSnapshot(options: { gracefulShutdown?: boolean; force?: boolean } = {}): void {
-    const store = this.deps.runningSessions
-    if (!store) return
-    const gracefulShutdown = options.gracefulShutdown === true
-    if (this.stopped && !gracefulShutdown) return
-    // Never overwrite an unconsumed crash/restart snapshot before startup reconciliation reads it.
-    if (
-      !gracefulShutdown &&
-      this.previousRunning !== null &&
-      this.previousRunning.sessions.length > 0
-    ) {
-      return
-    }
-
-    const sessions = this.activeRunningSnapshots()
-    if (gracefulShutdown || sessions.length === 0) {
-      this.stopRunningHeartbeat()
-    } else if (this.runningHeartbeatTimer === null && this.timings.runningHeartbeatMs > 0) {
-      this.runningHeartbeatTimer = setInterval(() => {
-        this.syncRunningSnapshot({ force: true })
-      }, this.timings.runningHeartbeatMs)
-      this.runningHeartbeatTimer.unref?.()
-    }
-
-    const sameSnapshot =
-      this.lastRunningSnapshot !== null &&
-      this.lastRunningSnapshot.gracefulShutdown === gracefulShutdown &&
-      this.lastRunningSnapshot.entries.length === sessions.length &&
-      this.lastRunningSnapshot.entries.every((prev, i) => {
-        const cur = sessions[i]!
-        return (
-          prev.sessionId === cur.sessionId &&
-          prev.waitingForUser === cur.waitingForUser &&
-          prev.waitingBackground === Boolean(cur.waitingBackground) &&
-          prev.scheduled === Boolean(cur.scheduled) &&
-          prev.origin === cur.origin &&
-          prev.parentId === cur.parentId
-        )
-      })
-    if (!options.force && !gracefulShutdown) {
-      if (sameSnapshot) return
-      if (this.lastRunningSnapshot === null && sessions.length === 0) {
-        this.lastRunningSnapshot = { gracefulShutdown, entries: [] }
-        return
-      }
-    }
-    this.lastRunningSnapshot = {
-      gracefulShutdown,
-      entries: sessions.map((item) => ({
-        sessionId: item.sessionId,
-        waitingForUser: item.waitingForUser,
-        waitingBackground: Boolean(item.waitingBackground),
-        scheduled: Boolean(item.scheduled),
-        origin: item.origin,
-        parentId: item.parentId,
-      })),
-    }
-    store.save({
-      version: 1,
-      updatedAt: this.now(),
-      gracefulShutdown,
-      sessions,
-    })
+  private syncRunningSnapshot(options?: { gracefulShutdown?: boolean; force?: boolean }): void {
+    this.runningTurns.sync(options)
   }
 
   /**
@@ -46798,6 +46817,7 @@ export class SessionManager {
     if (this.stopped) return []
     const previous = this.previousRunning
     this.previousRunning = null
+    this.runningTurns.restore(previous)
     const now = this.now()
 
     const candidates = new Map<string, SessionInterrupted>()
@@ -46865,6 +46885,15 @@ export class SessionManager {
       marked.push(sessionId)
     }
 
+    // Before the snapshot goes: what it held is only in the index from here on.
+    if (marked.length > 0) {
+      this.saveIndex()
+      await this.deps.file.flush()
+      for (const sessionId of marked) {
+        this.touch(sessionId)
+      }
+    }
+
     if (this.deps.runningSessions) {
       const active = this.activeRunningSnapshots()
       const hadPrevious = Boolean(
@@ -46875,15 +46904,7 @@ export class SessionManager {
         this.syncRunningSnapshot({ force: true })
         await this.deps.runningSessions.flush()
       } else {
-        this.lastRunningSnapshot = { gracefulShutdown: false, entries: [] }
-      }
-    }
-
-    if (marked.length > 0) {
-      this.saveIndex()
-      await this.deps.file.flush()
-      for (const sessionId of marked) {
-        this.touch(sessionId)
+        this.runningTurns.noneYet()
       }
     }
 
@@ -46898,6 +46919,7 @@ export class SessionManager {
     this.dropFromUpdateAutoResumeQueue(sessionId)
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
+    delete record?.unsureMessage
     if (!record || record.interrupted === undefined) return false
     delete record.interrupted
     this.dirtySerializedIds.add(sessionId)
@@ -47360,7 +47382,7 @@ export class SessionManager {
    */
   shutdown(): void {
     this.syncRunningSnapshot({ gracefulShutdown: true })
-    this.stopRunningHeartbeat()
+    this.runningTurns.stopHeartbeat()
     this.updateAutoResumeQueue.length = 0
     this.updateAutoResuming.clear()
     this.updateAutoResumeLaunching.clear()

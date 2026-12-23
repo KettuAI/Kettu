@@ -33,8 +33,14 @@ export const BOT_WEBHOOK_CAUSES = [
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
 
-/** The causes of failed work whose text names a computer or an agent. */
-const REQUEST_CAUSES = ['host_outdated', 'host_offline', 'grant_gone', 'no_mode'] as const
+/** The causes of failed work whose text names a computer or an agent, or tells what to do. */
+const REQUEST_CAUSES = [
+  'host_outdated',
+  'host_offline',
+  'grant_gone',
+  'no_mode',
+  'interrupted',
+] as const
 export type BotRequestCause = (typeof REQUEST_CAUSES)[number]
 
 export function isRequestCause(value: unknown): value is BotRequestCause {

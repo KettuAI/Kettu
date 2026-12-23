@@ -788,6 +788,8 @@
   },
   "subagent": {
     "fallbackTitle": "Sub-agent",
+    "thinking_one": "thinking, about {{tokens}} token (estimate)",
+    "thinking_other": "thinking, about {{tokens}} tokens (estimate)",
     "tools_one": "{{count}} tool",
     "tools_other": "{{count}} tools"
   },
@@ -1902,6 +1904,8 @@
     "useAnotherProvider": "Use another provider"
   },
   "limitReached": {
+    "otherModels": "Other models' limit is used up; this model still works",
+    "mute": "Don't remind me this period",
     "title": "{{limit}} limit reached",
     "resets": "Resets {{time}}",
     "note": "Another agent can carry on in this session.",
@@ -1922,6 +1926,8 @@
     "gapFailed": "Couldn't load more messages",
     "tokens_one": "{{tokens}} token",
     "tokens_other": "{{tokens}} tokens",
+    "thinkingTokens_one": "about {{tokens}} token (estimate)",
+    "thinkingTokens_other": "about {{tokens}} tokens (estimate)",
     "phase": {
       "thinking": "Thinking",
       "execute_one": "Running a command",

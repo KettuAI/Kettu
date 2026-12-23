@@ -6,7 +6,7 @@
 import { create } from 'zustand'
 import type { CanvasUnsaved } from '@shared/artifact-canvas'
 import { toast } from '@renderer/components/ui/toast'
-import { artifactHost, hostAt } from '@renderer/lib/host'
+import { artifactHost, errorCode, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { onArtifactEvent } from '@renderer/stores/artifacts'
 import { unsavedGuardController } from '@renderer/stores/unsaved-guard'
@@ -72,6 +72,61 @@ export async function saveCanvas(hostId: string | null, id: string): Promise<boo
   })
   if (saved) setCanvasUnsaved(hostId, id, null)
   return saved
+}
+
+/** The user's changes to a canvas could not be saved, so its latest version is without them. */
+export class CanvasNotSavedError extends Error {}
+
+/** A version about to leave the viewer: exported, published or opened elsewhere. */
+export interface VersionTaken {
+  id: string
+  version: number
+  /** Only a canvas keeps changes for a while before they become a version. */
+  canvas: boolean
+  /** The latest is meant, not an earlier version picked in the history. */
+  latest: boolean
+}
+
+/**
+ * The version to take: for the latest of a canvas, the one its host makes of the changes that are
+ * in none yet, by any client. Throws `CanvasNotSavedError` when they cannot be saved.
+ */
+export async function savedVersion({ id, version, canvas, latest }: VersionTaken): Promise<number> {
+  if (!canvas || !latest) return version
+  const hostId = artifactHost(id)
+  try {
+    const saved = await hostAt(hostId, 'artifacts.canvasSave', { id })
+    setCanvasUnsaved(hostId, id, saved.unsaved)
+    if (saved.saved) return saved.version
+    throw new CanvasNotSavedError(i18n.t(`artifacts:canvas.unsaved.kept.${saved.unsaved!}`))
+  } catch (error) {
+    // A host from before 0.1.100 cannot be asked to save.
+    if (errorCode(error) === 'unknown_method') return version
+    if (error instanceof CanvasNotSavedError) throw error
+    console.error('The canvas could not be saved', error)
+    throw new CanvasNotSavedError(i18n.t('artifacts:canvas.unsaved.kept.retrying'))
+  }
+}
+
+/** Runs `take` with the version to take; a save that failed is said with Retry. */
+export function takeVersion(
+  taken: VersionTaken,
+  take: (version: number) => Promise<unknown>,
+  failed: (error: unknown) => void,
+): void {
+  savedVersion(taken)
+    .then(take)
+    .catch((error: unknown) => {
+      if (!(error instanceof CanvasNotSavedError)) return failed(error)
+      toast(
+        error.message,
+        {
+          label: i18n.t('common:actions.retry'),
+          onClick: () => takeVersion(taken, take, failed),
+        },
+        { tone: 'warning' },
+      )
+    })
 }
 
 export function watchUnsavedCanvases(): void {

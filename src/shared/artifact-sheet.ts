@@ -112,6 +112,8 @@ export interface SheetChart {
   height?: number
   /** Whether the series' names show; on when it has more than one series, and for a pie. */
   legend?: boolean
+  /** Whether rows and columns that are hidden or filtered out are drawn too; off when left out. */
+  hiddenCells?: boolean
 }
 
 /** A chart's size in pixels when the workbook gives none. */
@@ -612,7 +614,17 @@ function checkFilter(check: Check, filter: unknown, at: string): void {
 
 function checkChart(check: Check, chart: unknown, at: string): void {
   if (!isObject(chart)) return void check.add(`${at} must be {type, data, at}.`)
-  check.fields(chart, at, ['type', 'data', 'by', 'title', 'at', 'width', 'height', 'legend'])
+  check.fields(chart, at, [
+    'type',
+    'data',
+    'by',
+    'title',
+    'at',
+    'width',
+    'height',
+    'legend',
+    'hiddenCells',
+  ])
   if (!CHART_TYPES.includes(chart.type as ChartType)) {
     check.add(`${at}.type must be one of ${CHART_TYPES.join(', ')}.`)
   }
@@ -651,6 +663,9 @@ function checkChart(check: Check, chart: unknown, at: string): void {
   }
   if (chart.legend !== undefined && typeof chart.legend !== 'boolean') {
     check.add(`${at}.legend must be true or false.`)
+  }
+  if (chart.hiddenCells !== undefined && typeof chart.hiddenCells !== 'boolean') {
+    check.add(`${at}.hiddenCells must be true or false.`)
   }
 }
 
@@ -1372,17 +1387,28 @@ export interface ChartData {
   series: { name: string; values: (number | null)[] }[]
 }
 
+/** Which rows and columns, from 0, a sheet does not show, hidden by hand or by its filter. */
+export interface HiddenLines {
+  row(row: number): boolean
+  column(col: number): boolean
+}
+
 /**
- * What a chart draws, from the values its cells hold now; text that is no number is a gap. Rows in
- * `hidden`, as a filter hides them, are left out, as a spreadsheet leaves out what it does not show.
+ * What a chart draws, from the values its cells hold now; text that is no number is a gap. What is
+ * `hidden` is left out, a category together with its values, unless the chart draws hidden cells.
  */
 export function chartData(
   chart: SheetChart,
   valueAt: (at: CellAt) => CellValue | undefined,
-  hidden: ReadonlySet<number> = new Set(),
+  hidden?: HiddenLines,
 ): ChartData | null {
   const parts = chartParts(chart)
   if (!parts) return null
+  const byRows = chart.by === 'rows'
+  const skipped = chart.hiddenCells ? undefined : hidden
+  // A category runs across the series, so the line it lies on is the other way than theirs.
+  const pointShown = (at: CellAt) => !(byRows ? skipped?.column(at.col) : skipped?.row(at.row))
+  const seriesShown = (at: CellAt) => !(byRows ? skipped?.row(at.row) : skipped?.column(at.col))
   const text = (value: CellValue | undefined) =>
     value === null || value === undefined ? '' : String(value)
   const number = (value: CellValue | undefined): number | null => {
@@ -1392,20 +1418,20 @@ export function chartData(
     }
     return null
   }
-  const shown = (at: CellAt) => !hidden.has(at.row)
   return {
+    // Names in a hidden row or column give way to numbers, as in Excel.
     categories: parts.categories
       ? cellsOf(parts.categories)
-          .filter(shown)
-          .map((at) => text(valueAt(at)))
+          .filter(pointShown)
+          .map((at, i) => (seriesShown(at) ? text(valueAt(at)) : String(i + 1)))
       : [],
     series: parts.series
       .map((series, i) => ({ series, i }))
-      .filter(({ series }) => shown(series.name))
+      .filter(({ series }) => seriesShown(series.name))
       .map(({ series, i }) => ({
         name: text(valueAt(series.name)) || `Series ${i + 1}`,
         values: cellsOf(series.values)
-          .filter(shown)
+          .filter(pointShown)
           .map((at) => number(valueAt(at))),
       })),
   }

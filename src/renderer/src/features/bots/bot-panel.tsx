@@ -169,6 +169,7 @@ import {
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { DeliveryMergeButton } from './delivery-merge-button'
+import { answerDelivery } from './discard-work'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
@@ -908,7 +909,6 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
   const moveRequest = useBotsStore((s) => s.moveRequest)
   const archiveRequests = useBotsStore((s) => s.archiveRequests)
   const unarchiveRequests = useBotsStore((s) => s.unarchiveRequests)
-  const deliveryAction = useBotsStore((s) => s.deliveryAction)
   const showChat = useBotsStore((s) => s.showChat)
   const targets = useBotsStore((s) => s.targets)
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
@@ -971,7 +971,7 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
         }
       })
     },
-    deliver: (request, action) => act(request.id, () => deliveryAction(request.id, action)),
+    deliver: (request, action) => act(request.id, () => answerDelivery(request, action)),
     open: (request) => {
       if (request.sessionId) {
         openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))

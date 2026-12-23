@@ -26,6 +26,7 @@ import {
 } from './bot-webhook-answers'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
+import type { WorktreeInspection } from './git'
 import type { HostTargetProject } from './host-dispatch'
 import type { MediaFile, MediaGrant } from './media'
 import {
@@ -2078,6 +2079,8 @@ export interface BotRequestSource extends RoutineRequestSource {
   key?: string
   /** External message or comment ID used for reply threading. */
   messageId?: string | null
+  /** The ID the channel gave the shared app's message it works on, so none is taken twice. */
+  inboundId?: string
   /** Human-readable sender or thread label (display only; never used for auth). */
   senderLabel?: string | null
   /** The webhook entry a call came to when kind === 'webhook'. */
@@ -2245,7 +2248,7 @@ export interface BotRequest {
   cutAt?: number
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
-  /** How many times its computer cut it off; it resumes on its own only after the first. */
+  /** How many times in a row its computer cut it off before it got any further. */
   interruptions?: number
   /** The first attempt's request id when this redoes earlier work (a retry or another review round). */
   taskId?: string
@@ -2855,6 +2858,8 @@ export type BotWorkDeliveryOp =
       turnEndedAt?: number
       /** Says in the session why the worktree stays. */
       explain?: true
+      /** With `discarded`: what the user was shown; without it, work that would be lost stays. */
+      expected?: WorktreeInspection
     }
 
 /** What a work session on another computer answers about its delivery. */

@@ -8,6 +8,7 @@ import {
   type ModelReasoningLevel,
   type ProviderModel,
 } from '@shared/providers'
+import { isFieldEdited } from '@shared/model-edits'
 import { withEditedPrice } from '@shared/provider-price'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { errorMessage } from '@renderer/lib/host'
@@ -41,9 +42,13 @@ export interface ModelDialogTarget {
 export interface ModelDialogProps {
   target: ModelDialogTarget
   open: boolean
+  /** The provider's models now, whose ids cannot be added again. */
+  models: readonly ProviderModel[]
   defaultCurrency: string
   onOpenChange: (open: boolean) => void
   onSave: (model: ProviderModel) => Promise<void>
+  /** Opens the model that has the id the user wants to add. */
+  onEditTaken: (model: ProviderModel) => void
   onDelete: (modelId: string) => Promise<void>
   /** Drops the user's edits of a model the provider describes. */
   onRestore: (model: ProviderModel) => Promise<void>
@@ -52,7 +57,11 @@ export interface ModelDialogProps {
 /** The context length the user chose, or null while it follows the provider or public data. */
 function chosenContext(model: ProviderModel | null): number | null {
   if (!model || model.contextWindow === null || model.contextFilled) return null
-  return model.userModified || model.source === 'custom' ? model.contextWindow : null
+  if (isFieldEdited(model, 'contextWindow')) return model.contextWindow
+  // Nothing tells where the length of a model nobody marked comes from.
+  return model.source === 'custom' && !model.userModified && !model.edits
+    ? model.contextWindow
+    : null
 }
 
 /** A price field's number; an empty one counts as 0, anything else as invalid. */
@@ -63,9 +72,11 @@ function parsePrice(text: string): number | null {
 
 function ModelForm({
   target,
+  models,
   defaultCurrency,
   onOpenChange,
   onSave,
+  onEditTaken,
   onDelete,
   onRestore,
 }: Omit<ModelDialogProps, 'open'>) {
@@ -86,6 +97,7 @@ function ModelForm({
   const [output, setOutput] = useState(model?.price ? String(model.price.output) : '')
   const [currency, setCurrency] = useState(model?.price?.currency ?? defaultCurrency)
   const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const contextWindow =
@@ -97,14 +109,23 @@ function ModelForm({
   const priced = input.trim() !== '' || output.trim() !== ''
   const inputPrice = parsePrice(input)
   const outputPrice = parsePrice(output)
+  // The model being saved is in the list itself from the moment it is sent.
+  const taken =
+    model || busy || done ? undefined : models.find((item) => item.id === modelId.trim())
   const canSubmit =
-    !busy && modelId.trim() !== '' && contextValid && inputPrice !== null && outputPrice !== null
+    !busy &&
+    !taken &&
+    modelId.trim() !== '' &&
+    contextValid &&
+    inputPrice !== null &&
+    outputPrice !== null
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true)
     setError(null)
     try {
       await action()
+      setDone(true)
       onOpenChange(false)
     } catch (e) {
       setError(errorMessage(e))
@@ -129,6 +150,10 @@ function ModelForm({
       next.contextWindow = model.contextWindow
     } else {
       delete next.contextFilled
+      // The host sees no change where the length is fixed at what the provider says now.
+      if (contextWindow !== context) {
+        next.edits = { ...model?.edits, contextWindow: contextWindow !== null }
+      }
     }
     if (reasoning && levels.length > 0) next.reasoningLevels = levels
     else delete next.reasoningLevels
@@ -185,12 +210,26 @@ function ModelForm({
   return (
     <form onSubmit={submit}>
       <SettingsDialogBody>
-        <SettingsField label={t('providers.dialogs.modelIdLabel')} htmlFor={ids.id}>
+        <SettingsField
+          label={t('providers.dialogs.modelIdLabel')}
+          htmlFor={ids.id}
+          hint={
+            taken && (
+              <span className="kmp-taken" role="status">
+                {t('providers.dialogs.modelIdTaken', { name: taken.name || taken.id })}
+                <button type="button" className="kmp-link" onClick={() => onEditTaken(taken)}>
+                  {t('providers.dialogs.editTakenModel')}
+                </button>
+              </span>
+            )
+          }
+        >
           <input
             id={ids.id}
             className={DIALOG_MONO_FIELD}
             value={modelId}
             readOnly={model !== null}
+            aria-invalid={taken !== undefined}
             autoFocus={model === null}
             spellCheck={false}
             placeholder={t('providers.dialogs.modelIdPlaceholder')}
@@ -294,7 +333,7 @@ function ModelForm({
             </div>
           </SettingsField>
         )}
-        <ControlError error={error} wrap />
+        <ControlError error={taken ? null : error} wrap />
       </SettingsDialogBody>
       <SettingsDialogFooter
         start={
@@ -336,7 +375,12 @@ export function ModelDialog({ open, target, onOpenChange, ...form }: ModelDialog
         <SettingsDialogHeader
           title={t(target.model ? 'providers.dialogs.editModel' : 'providers.dialogs.addModel')}
         />
-        <ModelForm target={target} onOpenChange={onOpenChange} {...form} />
+        <ModelForm
+          key={target.model?.id ?? ''}
+          target={target}
+          onOpenChange={onOpenChange}
+          {...form}
+        />
       </SettingsDialogContent>
     </Dialog>
   )

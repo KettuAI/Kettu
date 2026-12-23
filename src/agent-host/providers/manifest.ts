@@ -11,6 +11,7 @@ import {
   isProviderProtocol,
   parseBalanceJsonPath,
   sanitizePresetIconSvg,
+  type ModelEdits,
   type ModelPrice,
   type ModelProvider,
   type ProviderBalanceSpec,
@@ -23,6 +24,14 @@ import {
   type ProviderPresetModel,
   type ProviderPresetRoute,
 } from '@shared/providers'
+import {
+  MODEL_EDIT_FIELDS,
+  fieldValues,
+  modelEdits,
+  sameField,
+  withField,
+  withModelEdits,
+} from '@shared/model-edits'
 import { ticksNewModel } from '@shared/provider-new-models'
 import { verifySignature } from '../../main/update-sources'
 import KEYS from '../../main/update-keys.json'
@@ -650,6 +659,20 @@ export function inferPresetRoute(
   return null
 }
 
+/** An edited model with what the preset says now about the fields the user did not edit. */
+function withPreset(current: ProviderModel, preset: ProviderPresetModel): ProviderModel {
+  const edits: ModelEdits = { ...modelEdits(current) }
+  let next = { ...current }
+  for (const field of MODEL_EDIT_FIELDS) {
+    if (edits[field] === 'maybe' && sameField(current, preset, field)) edits[field] = false
+    if (!edits[field]) next = withField(next, field, structuredClone(preset))
+    else next.reported = { ...next.reported, ...structuredClone(fieldValues(preset, field)) }
+  }
+  if (preset.maxOutputTokens !== undefined) next.maxOutputTokens = preset.maxOutputTokens
+  if (preset.protocols !== undefined) next.protocols = [...preset.protocols]
+  return withPublicContext(withModelEdits(next, edits))
+}
+
 /**
  * Merges updated preset definitions into a provider that opted into `followPresetUpdates`.
  * Preserves user-selected preset routes, custom endpoint overrides, user-modified models, and toggles.
@@ -702,7 +725,7 @@ export function mergePresetIntoProvider(
         }),
       )
     } else if (current.userModified) {
-      merged.push(current)
+      merged.push(withPreset(current, presetModel))
     } else {
       const { isNew, newSince, missingUpstream, missingSince } = current
       merged.push(

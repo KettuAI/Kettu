@@ -221,6 +221,7 @@ import {
 import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
+import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_ROUTINE_REPORT_POLICY,
@@ -395,7 +396,10 @@ import {
   resumeFromOutside,
   RESUME_PROMPT,
   DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY,
+  CUT_TOO_OFTEN,
+  isLeftToUser,
   isQueuedResume,
+  isResumedOut,
   updateTurnFailureError,
   compareAutoResumeCandidates,
   continuesOnlyByUser,
@@ -1182,7 +1186,20 @@ export class BotManager {
    */
   private markCutAtStart(): void {
     const now = this.now()
+    const taken = this.channelInbound.waiting.settleLast((request, id) =>
+      request.targetHostId === null
+        ? (this.deps.sessions.messageState?.(request.sessionId!, id) ?? null)
+        : 'unknown',
+    )
+    for (const request of taken) {
+      if (request.status === 'cancelled') continue
+      Object.assign(request, { status: 'running', endedAt: null, summary: null, error: null })
+    }
     for (const request of this.requests.values()) {
+      const { sessionId, targetHostId } = request
+      if (sessionId && targetHostId === null && this.deps.sessions.gotFurther?.(sessionId)) {
+        delete request.interruptions
+      }
       if (
         request.status !== 'running' ||
         request.archivedAt !== null ||
@@ -11237,7 +11254,11 @@ export class BotManager {
       botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff'
         ? (request.requestedMode ?? null)
         : null
-    const workFrom = this.buildWorkFrom(bot, request, level)
+    const { inboundId } = request.source
+    const workFrom: FromSession = {
+      ...this.buildWorkFrom(bot, request, level),
+      ...(inboundId ? { channelMessage: inboundId } : {}),
+    }
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     this.launching.add(request.id)
@@ -12301,6 +12322,7 @@ export class BotManager {
     // 在发送前同步切换为 running，避免随后迅速到达的 session_update 被 #3681 终态保护忽略。
     request.status = 'running'
     request.endedAt = null
+    delete request.interruptions
     if (!wasRunningUnarchived) request.summary = null
     request.error = null
     if (options.clearArchived) request.archivedAt = null
@@ -15231,7 +15253,7 @@ export class BotManager {
       requireUser ||
       bot.paused ||
       !request.sessionId ||
-      (interruptedReason !== 'update' && (request.interruptions ?? 0) >= 1)
+      (interruptedReason !== 'update' && isResumedOut(request))
     if (waitForUser) {
       return { kind: 'wait_user', requireUser, waitingBackground, interruptedReason }
     }
@@ -15445,7 +15467,7 @@ export class BotManager {
           state.interrupted == null &&
           (state.lastTurnReason === 'cancelled' ||
             (state.lastTurnEndedAt !== null &&
-              ((request.interruptions ?? 0) <= 1 || state.lastTurnEndedAt > request.updatedAt)))
+              (!isLeftToUser(request) || state.lastTurnEndedAt > request.updatedAt)))
         if (
           state.status === 'running' ||
           state.status === 'starting' ||
@@ -15731,8 +15753,9 @@ export class BotManager {
   }
 
   /**
-   * Work its computer cut off resumes on its own once unless the Bot is paused or the turn was
-   * waiting for user approval; cut off again, it waits for the user.
+   * Work its computer cut off resumes on its own unless the Bot is paused or the turn was waiting
+   * for user approval; cut off again and again without getting any further, it stops and says so
+   * where a shared app asked for it, and waits for the user anywhere else.
    */
   private async interrupt(
     request: BotRequest,
@@ -15751,7 +15774,12 @@ export class BotManager {
       options.requireUser === true ||
       bot.paused ||
       !request.sessionId ||
-      (interruptedReason !== 'update' && (request.interruptions ?? 0) >= 1)
+      (interruptedReason !== 'update' && isResumedOut(request))
+    const goesOnByUser = options.requireUser === true || bot.paused
+    if (waitForUser && !goesOnByUser && request.sessionId && request.source.kind === 'channel') {
+      await this.stopCutWork(bot, request)
+      return
+    }
     if (waitForUser) {
       const releasedStartupSlot = this.releaseStartupAutoResumeSlot(request.id)
       delete request.cutAt
@@ -15836,6 +15864,22 @@ export class BotManager {
     }
   }
 
+  /** Ends work that was cut off too often, which its thread hears; a new message goes on in it. */
+  private async stopCutWork(bot: Bot, request: BotRequest): Promise<void> {
+    const { status } = request
+    const now = this.now()
+    delete request.cutAt
+    delete request.reconnectedAt
+    delete request.queuedSince
+    delete request.queueAt
+    delete request.interruptions
+    Object.assign(request, { status: 'failed', summary: null, endedAt: now, updatedAt: now })
+    setWorkError(request, CUT_TOO_OFTEN, 'interrupted')
+    this.deps.log('info', `Bot work ${request.id} was cut off too often in a row; it stopped`)
+    await this.finishRequest(bot, request, status)
+    if (this.hasQueuedResumeWork()) void this.drainQueuedResumes()
+  }
+
   /** 真正向已中断的工作会话发送续跑指令：仅在真正拉起时递增 interruptions 并按需登记本机启动恢复槽位。 */
   private async resumeCutRequest(
     bot: Bot,
@@ -15888,6 +15932,8 @@ export class BotManager {
       await this.workLevels.capResumed(bot, request)
       const reason = options.waitingBackground ? 'background' : 'cut'
       const from = await this.resumeOrigin(bot, request, reason)
+      // Counted before it goes, or the app's next end could lose that it resumed.
+      await this.persistRequests()
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,
@@ -16714,13 +16760,13 @@ export class BotManager {
         update.status !== 'starting' &&
         update.status !== 'awaiting_permission' &&
         (turnFailure !== null || (update.workPending !== true && !this.hasOpenChildWork(request)))
-      // Cut off twice, still carrying an unresolved restart interruption, or idle without a
+      // Cut off too often, still carrying an unresolved restart interruption, or idle without a
       // finished turn: keep waiting for the user instead of falsely delivering unfinished work.
       const interruptedIdle =
         request.status === 'waiting_user' &&
         idle &&
         turnFailure === null &&
-        (((request.interruptions ?? 0) > 1 &&
+        ((isLeftToUser(request) &&
           !(
             update.interrupted == null &&
             typeof update.lastTurnEndedAt === 'number' &&
@@ -17354,8 +17400,11 @@ export class BotManager {
   private async removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-    /** `explain`: the work is over, so its session says why a worktree stays. */
-    options: { explain?: boolean } = {},
+    /**
+     * `explain`: the work is over, so its session says why a worktree stays. `expected`: what the
+     * user was shown of the work they discard.
+     */
+    options: { explain?: boolean; expected?: WorktreeInspection } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     if (!request.sessionId) return 'gone'
     const { status, endedAt } = request
@@ -17367,6 +17416,7 @@ export class BotManager {
           stillWanted: () => this.requests.get(request.id) === request && request.status === status,
           ...(stoppedShort && endedAt !== null ? { workEndedAt: endedAt } : {}),
           ...(options.explain ? { explain: true } : {}),
+          ...(options.expected ? { expected: options.expected } : {}),
         })) ?? 'kept'
       )
     }
@@ -17379,6 +17429,7 @@ export class BotManager {
       why,
       ...(why === 'merged' && turnEndedAt !== undefined ? { turnEndedAt } : {}),
       ...(options.explain ? { explain: true as const } : {}),
+      ...(options.expected ? { expected: options.expected } : {}),
     })
     if (!answer.ok) {
       if (
@@ -17463,10 +17514,14 @@ export class BotManager {
    * The user's answer on a delivery card: hold the merge or let it go on, or, for a change its role
    * file says nothing about, discard it, push it with a pull request or merge it.
    */
-  async deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
+  async deliveryAction(
+    requestId: string,
+    action: BotDeliveryAction,
+    expected?: WorktreeInspection,
+  ): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([requestId])
-    return this.deliveryActions.deliveryAction(requestId, action)
+    return this.deliveryActions.deliveryAction(requestId, action, expected)
   }
 
   /**

@@ -61,7 +61,7 @@
   padding-top: 7px;
   padding-bottom: 8px;
 }
-.awb-fbar[data-tall] :is(.awb-fx, .awb-formula) {
+.awb-fbar[data-tall] :is(.awb-fx, .awb-formula, .awb-cut) {
   margin-top: 2px;
 }
 .awb-fbar[data-tall] :is(.awb-tall, .awb-fbar__end) {
@@ -78,6 +78,17 @@
 }
 .awb-tall {
   flex: none;
+}
+/* Why a cell too long for the bar cannot be edited in it. */
+.awb-cut {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 24px;
+  color: var(--text-secondary);
 }
 .awb-tall svg {
   transition: transform var(--duration-card-in) var(--ease-out-quint);
@@ -237,7 +248,7 @@
 }
 .avs[data-tier='middle']
   .awb-fbar:has(.awb-fbar__pill:not(:empty))
-  :is(.awb-fx, .awb-formula, .awb-tall) {
+  :is(.awb-fx, .awb-formula, .awb-cut, .awb-tall) {
   display: none;
 }
 .avs[data-tier='narrow'] .awb-fbar__pill {
