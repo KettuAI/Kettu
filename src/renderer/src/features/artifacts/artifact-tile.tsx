@@ -1,6 +1,7 @@
 // What the Artifacts page's card shows beyond the thread's: what a canvas or a deck holds, the
 // changes since the user last opened it, and a flip through its pages or slides under the pointer.
 
+import { PagePicture } from '@renderer/viewers/diagram/page-drawing'
 import {
   useLayoutEffect,
   useRef,
@@ -15,6 +16,7 @@ import type { ThumbnailPart } from '@shared/artifacts'
 import { useDark } from '@renderer/hooks/use-dark'
 import type { Outline, OutlineFrame } from './card-contents'
 import type { ArtifactKind } from './model'
+import { drawingOf, pageIndexOf, useDiagram } from './use-diagram'
 import { usePartThumbnail } from './thumbnails'
 
 /** Where a click on the card opens it: a canvas page, by the id of its first frame, or a slide. */
@@ -173,6 +175,30 @@ export function DarkDocument({
   )
 }
 
+/** A diagram's page drawn here, in the theme's colors, by its id or the first. */
+export function DiagramThumb({
+  id,
+  version,
+  page,
+  inView,
+  fallback,
+}: {
+  id: string
+  version: number
+  page: string | null
+  inView: boolean
+  fallback: ReactNode
+}) {
+  const read = useDiagram(id, inView ? version : null)
+  const shown = read?.diagram.pages[pageIndexOf(read.diagram, page)]
+  if (!shown) return fallback
+  return (
+    <span className="k-th k-th--diagram">
+      <PagePicture drawing={drawingOf(shown)} title={shown.name} margin={2} most={1} />
+    </span>
+  )
+}
+
 function framesOf(outline: Outline | null | undefined, ids: readonly string[]): OutlineFrame[] {
   if (outline?.kind !== 'canvas') return []
   const all = new Map(outline.pages.flatMap((p) => p.frames).map((f) => [f.id, f]))
@@ -186,7 +212,9 @@ function flipCount(outline: Outline | null | undefined): number {
       ? outline.pages.length
       : outline?.kind === 'slides'
         ? outline.slides
-        : 0
+        : outline?.kind === 'diagram'
+          ? outline.pages.length
+          : 0
   return count > 1 ? count : 0
 }
 
@@ -230,7 +258,7 @@ export function TileThumb({
   const label =
     at === null
       ? ''
-      : outline?.kind === 'canvas'
+      : outline?.kind === 'canvas' || outline?.kind === 'diagram'
         ? outline.pages[at]!.name
         : t('card.slideOf', { number: at + 1, count: steps })
   const changedFrames =
@@ -242,7 +270,11 @@ export function TileThumb({
       : []
 
   let shown: ReactNode = whole
-  if (at !== null) {
+  if (outline?.kind === 'diagram') {
+    const first = changes?.kind === 'nodes' ? changes.nodes[0]?.page : undefined
+    const page = at === null ? (first ?? null) : outline.pages[at]!.id
+    shown = <DiagramThumb id={id} version={version} page={page} inView={inView} fallback={whole} />
+  } else if (at !== null) {
     if (outline?.kind === 'canvas') {
       shown = (
         <FramesThumb
@@ -324,7 +356,9 @@ export function TileThumb({
                 ? { page: outline.pages[next]!.frames[0]!.id }
                 : outline?.kind === 'slides'
                   ? { slide: next + 1 }
-                  : null
+                  : outline?.kind === 'diagram'
+                    ? { page: outline.pages[next]!.id }
+                    : null
           },
           onPointerLeave: () => {
             setAt(null)

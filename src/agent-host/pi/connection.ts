@@ -810,15 +810,13 @@ export class PiConnection implements AgentConnection {
           false,
         )
         if (runs.length === 0) return
-        const diffs = this.subagentRegistry(session.id).applyToolRuns(runs, false)
+        const diffs = this.subagentRegistry(session.id).applyToolRuns(runs, false, toolCallId)
         this.deliverSubagentDiffs(session, diffs, false)
       },
-      onSubagentToolEnd: ({ toolCallId, args, result, isError, replaying }) => {
+      onSubagentToolEnd: (call) => {
         if (!session.id || session.hidden) return
-        const runs = parseSubagentToolDetails(args, result?.details, isError, toolCallId, true)
-        if (runs.length === 0) return
-        const diffs = this.subagentRegistry(session.id).applyToolRuns(runs, replaying)
-        this.deliverSubagentDiffs(session, diffs, replaying)
+        const diffs = this.subagentRegistry(session.id).applyToolEnd(call)
+        this.deliverSubagentDiffs(session, diffs, call.replaying)
       },
     }
     return new SessionMapper(session.cwd, hooks)
@@ -2936,6 +2934,9 @@ export class PiConnection implements AgentConnection {
 
   private async settled(session: Session, proc: Proc, aborted: boolean): Promise<void> {
     this.endDialogs(session, proc)
+    const registry = this.subagentRegistries.get(session.id)
+    if (registry) this.deliverSubagentDiffs(session, registry.applyTurnEnd(), false)
+    if (registry && !registry.hasActiveSnapshot()) this.updateSubagentBackground(session, false)
     const turn = session.turn
     if (!turn || turn.proc !== proc) return
     await this.readStats(session, proc)

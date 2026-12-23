@@ -10,9 +10,9 @@ export interface UsagePlace {
   agentId: AgentId
 }
 
-/** Each computer's answers behind a page, before they are added up. */
+/** Each computer's answers behind a page, before they are added up: the same ones in each part. */
 export interface HostSummaries {
-  /** By host; a host that did not answer is absent. */
+  /** By host; a host that did not answer all that was asked is absent. */
   summaries: ReadonlyMap<string | null, UsageSummary>
   /** The sums the trend is drawn from when they are not the days'. */
   hours: ReadonlyMap<string | null, UsageSummary>
@@ -123,8 +123,11 @@ function mergePlaces(
  */
 export function pageOfPlaces(page: UsagePage, places: readonly UsagePlace[]): UsagePage {
   const { summaries, hours, sameTime } = page.byHost
+  const missing = page.missing.filter((hostId) => places.some((place) => place.hostId === hostId))
   return {
     ...page,
+    missing,
+    unread: missing.length > 0 && !places.some((place) => summaries.has(place.hostId)),
     summary: mergePlaces(summaries, places),
     hours: page.hours && { ...page.hours, summary: mergePlaces(hours, places) },
     sameTime: page.sameTime && mergePlaces(sameTime, places),

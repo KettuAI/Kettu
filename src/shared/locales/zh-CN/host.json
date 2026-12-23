@@ -455,6 +455,7 @@
       "title": "已批准工作流「{{name}}」{{version}}",
       "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
     },
+    "backgroundEnded": "后台任务结束",
     "restarted": {
       "title": "会话已重启",
       "fewer_other": "少了 {{count}} 个工具",
@@ -1895,6 +1896,7 @@
     "fileTooLarge": "文件太大",
     "noArtifact": "没有产物 {{id}}",
     "noVersion": "{{id}} 没有版本 {{version}}",
+    "newerType": "{{id}} 由更新版本的 Kettu 制作，更新 Kettu 后才能打开。",
     "notDeleted": "{{id}} 不在最近删除中",
     "noThread": "{{id}} 里没有评论 {{thread}}",
     "noComment": "评论 {{thread}} 里没有第 {{comment}} 条消息",

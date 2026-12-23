@@ -8469,7 +8469,12 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
     })
     const requests: string[] = []
     const ran: { program: string; args: string[]; bunInstall: string | undefined }[] = []
-    const state = { version: '2.5.1', latest: '2.6.3', settings: makeSettings() }
+    const state = {
+      version: '2.5.1',
+      latest: '2.6.3',
+      settings: makeSettings(),
+      broken: false,
+    }
     const agents = new AgentManager({
       catalog: [OPENCODE],
       platform: 'linux',
@@ -8488,7 +8493,14 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       adaptersDir: path.join(root, 'adapters'),
       detect: async () => ({
         ...availableBinaryDetection(program),
-        cli: { path: program, version: state.version, variable: null, problem: null },
+        cli: state.broken
+          ? {
+              path: program,
+              version: null,
+              variable: null,
+              problem: { kind: 'failed', reason: 'Error: Missing optional dependency' },
+            }
+          : { path: program, version: state.version, variable: null, problem: null },
       }),
       fetchLatest: async ({ package: name }) => {
         requests.push(name)
@@ -8504,7 +8516,10 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       },
       runProgram: async (run) => {
         ran.push({ program: run.program, args: [...run.args], bunInstall: run.env.BUN_INSTALL })
-        state.version = '2.6.3'
+        if (run.args[0] !== 'prefix') {
+          state.version = '2.6.3'
+          state.broken = false
+        }
         return {
           code: 0,
           signal: null,
@@ -8526,7 +8541,10 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
     const release = (version: string): void => {
       state.latest = version
     }
-    return { agents, requests, ran, tools, change, release }
+    const breakProgram = (): void => {
+      state.broken = true
+    }
+    return { agents, requests, ran, tools, change, release, breakProgram }
   }
 
   it('updates the copy in use with the package manager that installed it', async () => {
@@ -8614,29 +8632,80 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
         folder: 'mise/installs/npm-opencode-cli/2.5.1/lib',
         manual: { reason: 'manager', manager: 'mise' },
       },
-      { folder: 'project', manual: { reason: 'not-global', manager: 'npm' } },
-      { folder: 'app/lib', project: true, manual: { reason: 'not-global', manager: 'npm' } },
+      { folder: 'project', manual: { reason: 'not-global', manager: 'npm' }, named: true },
+      {
+        folder: 'app/lib',
+        project: true,
+        manual: { reason: 'not-global', manager: 'npm' },
+        named: true,
+      },
       {
         folder: 'pnpm/store/v11/links/@opencode/cli/2.5.1/abc',
         manual: { reason: 'not-global', manager: 'pnpm' },
       },
     ]
-    for (const { folder, project, manual } of cases) {
+    for (const { folder, project, manual, named } of cases) {
       const root = await realpath(await tempFolder('kettu-update-unplaced-'))
       const program = await executable(path.join(root, folder, PACKAGE))
-      if (project) await writeFile(path.join(root, folder, 'package.json'), '{}')
+      if (project) {
+        await writeFile(
+          path.join(root, folder, 'package.json'),
+          '{"dependencies":{"@opencode/cli":"^2.5.1"}}',
+        )
+      }
       const { agents, ran } = await fixture(root, program)
       try {
         await agents.checkUpdates()
         const { cli } = agents.status('opencode')
         expect(cli?.newerVersion).toBe('2.6.3')
         expect(cli?.update).toBeNull()
-        expect(cli?.manual).toEqual(manual)
+        expect(cli?.manual).toEqual({
+          ...manual,
+          ...(named ? { folder: path.join(root, folder) } : {}),
+        })
         await expect(agents.updateCli('opencode')).rejects.toThrow()
-        expect(ran).toEqual([])
+        // All that ran is the question which folder is npm's own.
+        expect(ran.filter((run) => run.args.join(' ') !== 'prefix -g')).toEqual([])
       } finally {
         await agents.stopAll()
       }
+    }
+  })
+
+  it('updates a global copy beside a package.json that is not about it (#9985)', async () => {
+    const root = await realpath(await tempFolder('kettu-update-stray-'))
+    const program = await executable(path.join(root, 'prefix/lib', PACKAGE))
+    await writeFile(
+      path.join(root, 'prefix/lib/package.json'),
+      '{"dependencies":{"@deepseek-ai/dsh":"0.1.0-rc.6"}}',
+    )
+    const { agents, ran } = await fixture(root, program)
+    try {
+      await agents.checkUpdates()
+      await vi.waitFor(() => expect(agents.status('opencode').cli?.update).toBeTruthy())
+      expect(agents.status('opencode').cli?.manual).toBeUndefined()
+      expect(ran).toEqual([])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('installs a program that cannot run again the way it was installed (#9836)', async () => {
+    const root = await realpath(await tempFolder('kettu-update-broken-'))
+    const program = await executable(path.join(root, 'prefix/lib', PACKAGE))
+    const { agents, ran, breakProgram } = await fixture(root, program)
+    try {
+      breakProgram()
+      await agents.list()
+      const args = ['install', '-g', '--prefix', path.join(root, 'prefix'), '@opencode/cli@latest']
+      await vi.waitFor(() =>
+        expect(agents.status('opencode').cli?.reinstall).toBe(['npm', ...args].join(' ')),
+      )
+      await agents.updateCli('opencode')
+      expect(ran[0]?.args.slice(0, args.length)).toEqual(args)
+      expect(agents.status('opencode').cli?.reinstall).toBeUndefined()
+    } finally {
+      await agents.stopAll()
     }
   })
 

@@ -1475,3 +1475,51 @@ describe('pi-subagents tool semantics and subagent-notify custom messages (#5556
     expect(clearedOut?.effects).toEqual([{ kind: 'title', title: null }])
   })
 })
+
+describe('reports of background work (#10219)', () => {
+  const report =
+    '<background-task-notification><status>killed</status></background-task-notification>'
+  const reply = (id: string, stopReason: string) => ({
+    role: 'assistant',
+    timestamp: Number(id),
+    content: [{ type: 'text', text: `Reply ${id}` }],
+    stopReason,
+  })
+  const resumed = (effects: readonly MapperEffect[]) =>
+    effects.filter((effect) => effect.kind === 'roundResumed')
+
+  it('opens a round, live and in history, without showing its own text', () => {
+    const messages = [
+      reply('1', 'stop'),
+      { role: 'custom', customType: 'bg', content: report, display: true },
+      { role: 'user', content: [{ type: 'text', text: report }] },
+      reply('2', 'stop'),
+    ]
+    const live = run(messages.map((message) => ({ type: 'message_end', message })))
+    const history = run(
+      messages.map((message, i) => ({ type: 'message', id: `p${i}`, parentId: null, message })),
+      { replaying: true },
+    )
+    for (const { entries, effects } of [live, history]) {
+      expect(rows(entries)).toEqual([
+        ['agent', 'Reply 1'],
+        ['agent', 'Reply 2'],
+      ])
+      expect(resumed(effects)).toEqual([
+        { kind: 'roundResumed', background: true },
+        { kind: 'roundResumed', background: true },
+      ])
+    }
+  })
+
+  it('takes another message as a new round only after a reply', () => {
+    const note = { role: 'custom', customType: 'note', content: 'Go on', display: false }
+    const of = (stopReason: string) =>
+      resumed(
+        run([reply('1', stopReason), note].map((message) => ({ type: 'message_end', message })))
+          .effects,
+      )
+    expect(of('stop')).toEqual([{ kind: 'roundResumed', background: false }])
+    expect(of('toolUse')).toEqual([])
+  })
+})

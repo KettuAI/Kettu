@@ -20,12 +20,13 @@ export type ArtifactStatus = 'updated' | 'reply' | 'published'
 export const ARTIFACT_STATUSES: readonly ArtifactStatus[] = ['updated', 'reply', 'published']
 
 /** The kinds Kettu makes: the types first, then pages. */
-export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'web' | 'canvas'
+export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'diagram' | 'web' | 'canvas'
 
 export const ARTIFACT_KINDS: readonly ArtifactKind[] = [
   'document',
   'slides',
   'sheet',
+  'diagram',
   'web',
   'canvas',
 ]

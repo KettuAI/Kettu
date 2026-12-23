@@ -12,8 +12,9 @@ interface Used {
   tokens: number
 }
 
-const { used, hostAt } = vi.hoisted(() => ({
+const { used, away, hostAt } = vi.hoisted(() => ({
   used: new Map<string | null, Used[]>(),
+  away: { remote: false },
   hostAt: vi.fn(),
 }))
 
@@ -32,7 +33,7 @@ vi.mock('./settings', () => ({ useSettingsStore: vi.fn() }))
 vi.mock('./view', () => ({ THIS_COMPUTER: 'this', useViewStore: vi.fn() }))
 vi.mock('./hosts', () => ({
   isAway: () => false,
-  otherHosts: () => [{ id: 'remote', connection: { state: 'online' } }],
+  otherHosts: () => [{ id: 'remote', connection: { state: away.remote ? 'offline' : 'online' } }],
   shownHosts: () => [null, 'remote'],
   useHostsStore: { getState: () => ({}) },
 }))
@@ -40,7 +41,13 @@ vi.mock('./hosts', () => ({
 import { formatUsageCsv, formatUsageJson } from '@renderer/features/usage/export'
 import { pageOfPlaces, type UsagePlace } from '@renderer/features/usage/merge'
 import { dayTotals, figures, modelRows, type WindowChoice } from '@renderer/features/usage/model'
-import { moveUsageAccount, openUsageAccount, useUsageStore } from './usage'
+import {
+  loadUsagePage,
+  moveUsageAccount,
+  openUsageAccount,
+  setUsageFilters,
+  useUsageStore,
+} from './usage'
 
 const HOUR = 3_600_000
 const MODEL = 'gpt-test'
@@ -101,15 +108,18 @@ function shown() {
     page: own,
     filters,
     hostLabel: 'Computers',
-    labels: { unknownModel: '', noProject: '', agentName: String },
+    labels: { unknownModel: '', noProject: '', agentName: String, hostName: String },
   }
   const json = JSON.parse(formatUsageJson(input)) as {
+    missingComputers: string[]
     totals: { tokens: number; days: number; activeDays: number }
     breakdowns: { models: { tokens: number }[]; projects: { tokens: number }[] }
     series: { unit: string; points: { tokens: number }[] }
     timeOfDay: { tokens: number }[]
   }
   return {
+    missing: own.missing,
+    unread: own.unread,
     tokens: figures(dayTotals(hours!.summary, hours!.starts, filters.agent), range).tokens,
     models: modelRows(summary, filters.agent).map((row) => row.total),
     json,
@@ -135,6 +145,7 @@ function clockAt(timeZone: string, now: string): void {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   used.clear()
+  away.remote = false
   useUsageStore.setState(useUsageStore.getInitialState(), true)
   hostAt.mockImplementation(
     (hostId: string | null, _method: string, params: HostParams<'usage.summary'>) =>
@@ -184,6 +195,100 @@ describe("an account's usage (#9585)", () => {
     // Both ids are used on both computers; only the pairs tell the accounts apart.
     moveUsageAccount([here, { hostId: 'remote', agentId: 'codex~work' as AgentId }])
     expect([shown().tokens, shown().json.totals.tokens]).toEqual([107, 107])
+  })
+})
+
+describe('a computer that answers in part (#9792)', () => {
+  const start = Date.parse('2026-12-21T09:00:00Z')
+  const here: UsagePlace = { hostId: null, agentId: 'codex' }
+  const there: UsagePlace = { hostId: 'remote', agentId: 'codex' }
+
+  /** Fails the remote computer's reads that `fails` picks, by the boundaries they ask for. */
+  const failing = (fails: (params: HostParams<'usage.summary'>) => boolean) => {
+    const answering = hostAt.getMockImplementation()!
+    hostAt.mockImplementation(
+      (hostId: string | null, method: string, params: HostParams<'usage.summary'>) =>
+        hostId === 'remote' && fails(params)
+          ? Promise.reject(new Error('timed out'))
+          : (answering(hostId, method, params) as Promise<UsageSummary>),
+    )
+    return () => hostAt.mockImplementation(answering)
+  }
+
+  beforeEach(() => {
+    clockAt('UTC', '2026-12-21T12:00:00Z')
+    used.set(null, [{ at: start + HOUR, agentId: 'codex', tokens: 100 }])
+    used.set('remote', [{ at: start + HOUR, agentId: 'codex', tokens: 900 }])
+  })
+
+  // The hours are asked for without the hours of the day, which only the main read has.
+  for (const [name, fails] of [
+    ['hours', (params: HostParams<'usage.summary'>) => !params.clock],
+    ['main summary', (params: HostParams<'usage.summary'>) => !!params.clock],
+  ] as const) {
+    it(`leaves it out of every figure when its ${name} fail`, async () => {
+      const recover = failing(fails)
+      const remote = await open([there], windowFrom(start))
+      expect([remote.missing, remote.unread]).toEqual([['remote'], true])
+      expect(remote.json).toMatchObject({
+        missingComputers: ['remote'],
+        totals: null,
+        breakdowns: null,
+        series: null,
+        timeOfDay: null,
+      })
+      expect(remote.csv.trim().split('\r\n').slice(1)).toEqual([
+        expect.stringMatching(/^missing_computer,remote,[^,]+,+$/),
+      ])
+
+      const both = await open([here, there], windowFrom(start))
+      expect([both.missing, both.unread, both.tokens, both.models]).toEqual([
+        ['remote'],
+        false,
+        100,
+        [100],
+      ])
+      expect(both.json.missingComputers).toEqual(['remote'])
+      expect(both.json.totals.tokens).toBe(100)
+      expect(both.json.breakdowns.models.map((row) => row.tokens)).toEqual([100])
+      expect(both.csv).toContain('missing_computer,remote')
+
+      // An account that is not on it lacks nothing.
+      const local = await open([here], windowFrom(start))
+      expect([local.missing, local.unread, local.tokens]).toEqual([[], false, 100])
+
+      recover()
+      await open([there], windowFrom(start))
+      await loadUsagePage()
+      const again = shown()
+      expect([again.missing, again.unread, again.tokens, again.models]).toEqual([
+        [],
+        false,
+        900,
+        [900],
+      ])
+      expect(again.json.missingComputers).toEqual([])
+      expect(again.json.totals.tokens).toBe(900)
+    })
+  }
+
+  it('does not give nothing for an account whose computer is away', async () => {
+    away.remote = true
+    const remote = await open([there], windowFrom(start))
+    expect([remote.missing, remote.unread, remote.json.totals]).toEqual([['remote'], true, null])
+  })
+
+  it('sets the time before against the same computers', async () => {
+    const yesterday = start - 24 * HOUR
+    used.get(null)!.push({ at: yesterday, agentId: 'codex', tokens: 10 })
+    used.get('remote')!.push({ at: yesterday, agentId: 'codex', tokens: 90 })
+    failing((params) => params.to <= Date.parse('2026-12-21T00:00:00Z'))
+    setUsageFilters({ range: { kind: '1' }, scope: 'kettu' })
+    await vi.waitFor(() => expect(useUsageStore.getState().page?.filters.scope).toBe('kettu'))
+    const { missing, summary, sameTime } = useUsageStore.getState().page!
+    expect(missing).toEqual(['remote'])
+    expect(summary.models.map((row) => row.input)).toEqual([100])
+    expect(sameTime!.models.map((row) => row.input)).toEqual([10])
   })
 })
 

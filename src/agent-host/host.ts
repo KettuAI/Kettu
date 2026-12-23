@@ -23,6 +23,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
+import { changesFor, forCaller } from './artifacts/known-types'
 import { officeFileLost, officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import type nodeNet from 'node:net'
@@ -4171,6 +4172,7 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onSessionSeen(sessionId)
         },
+        viewed: (sessionId) => void this.bots.onSessionViewed(sessionId),
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
@@ -12810,21 +12812,21 @@ export class AgentHost {
       'usage.clearRecord': () => this.usage.clearRecord(),
       'usage.externalQuotas': () => this.externalQuotas.snapshot(),
       'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
-      'artifacts.list': async ({ deleted }) => {
+      'artifacts.list': async ({ deleted, types }, { device }) => {
         const [list, synced, office] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
           this.artifactProjectFiles.all(),
           this.artifactProjectFiles.allOffice(),
         ])
         return list.map((artifact) => ({
-          ...artifact,
+          ...forCaller(artifact, device, types),
           scratch: this.scratch.contains(artifact.project),
           projectFile: synced.get(artifact.id) ?? null,
           officeFile: office.get(artifact.id) ?? null,
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
-      'artifacts.read': async ({ id, version }) => {
+      'artifacts.read': async ({ id, version, types }, { device }) => {
         const [read, strict] = await Promise.all([
           artifacts.read(id, version === undefined ? {} : { version }),
           artifacts.isStrict(id),
@@ -12838,7 +12840,7 @@ export class AgentHost {
             read.type || !read.files.some((f) => f.path === ARTIFACT_ENTRY)
               ? ''
               : await artifacts.entryText(read),
-          type: read.type,
+          type: forCaller(read, device, types).type,
           strict,
           seen: read.artifact.seen,
           files: read.files.map((file) => ({
@@ -12866,8 +12868,8 @@ export class AgentHost {
         return artifacts.content(id, version)
       },
       'artifacts.versions': async ({ id }) => (await artifacts.versions(id)).map(versionSummary),
-      'artifacts.changes': async ({ id, from, to }) => ({
-        changes: await artifacts.changes(id, from, to),
+      'artifacts.changes': async ({ id, from, to, types }, { device }) => ({
+        changes: changesFor(await artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
       'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({

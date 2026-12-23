@@ -1038,7 +1038,8 @@
       "templateType": {
         "document": "Document",
         "slides": "Slides",
-        "sheet": "Sheet"
+        "sheet": "Sheet",
+        "diagram": "Diagram"
       },
       "templateFiles_one": "{{count}} starter file",
       "templateFiles_other": "{{count}} starter files",

@@ -161,6 +161,7 @@ const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
   web: 648,
   document: null,
   sheet: 648,
+  diagram: 648,
 }
 // The Swarm lanes + board view opens at 640px by default when room allows.
 const SWARM_PANEL_WIDTH = 640

@@ -995,6 +995,8 @@ function cliProblem(
         reason: {
           kind: 'cannot-run',
           why: t('detect.why.versionUnread', { command: cli.command, reason: problem.reason }),
+          ...(problem.output ? { output: problem.output } : {}),
+          ...(problem.cause ? { cause: problem.cause } : {}),
         },
       }
     case 'too-old':

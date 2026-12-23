@@ -54,7 +54,9 @@ const Row = memo(function Row({
   const onClick = (event: MouseEvent<HTMLElement>) => {
     // A click on the row's own button or menu is theirs, and one that ends a selection is none.
     if ((event.target as Element).closest('button, a, [role="menu"]')) return
-    if (window.getSelection()?.isCollapsed === false) return
+    const selection = window.getSelection()
+    if (selection?.isCollapsed === false && selection.containsNode(event.currentTarget, true))
+      return
     run()
   }
   const title = String(cellOf(row, columns[0]!)?.value ?? row.id)
@@ -74,6 +76,8 @@ const Row = memo(function Row({
             key={column.key}
             data-end={column.end || undefined}
             data-mono={column.mono || undefined}
+            // The first cell of a row that does something is its button.
+            data-selectable={i === 0 && first ? undefined : ''}
           >
             {cell && (
               <span className="kpv-cell">
@@ -88,7 +92,11 @@ const Row = memo(function Row({
                       {text}
                     </span>
                   )}
-                  {cell.note && <small title={cell.note}>{cell.note}</small>}
+                  {cell.note && (
+                    <small title={cell.note} data-selectable="">
+                      {cell.note}
+                    </small>
+                  )}
                 </span>
               </span>
             )}
@@ -165,7 +173,7 @@ function Heading({
           <Glyph icon={order === 'ascending' ? ArrowUp01Icon : ArrowDown01Icon} size={13} />
         </button>
       ) : (
-        <span>{column.label}</span>
+        <span data-selectable="">{column.label}</span>
       )}
     </th>
   )
@@ -259,15 +267,15 @@ export const PageTable = memo(function PageTable({
     <section className="kpv-panel" aria-label={title} aria-busy={waiting || undefined}>
       {title && (
         <header className="kpv-panel__head">
-          <h3>{title}</h3>
+          <h3 data-selectable="">{title}</h3>
         </header>
       )}
       {rows.length === 0 ? (
         <Empty className="kpv-panel__empty">
           <EmptyHeader>
-            <EmptyTitle>{block.empty?.title ?? t('empty')}</EmptyTitle>
+            <EmptyTitle data-selectable="">{block.empty?.title ?? t('empty')}</EmptyTitle>
             {block.empty?.description && (
-              <EmptyDescription>{block.empty.description}</EmptyDescription>
+              <EmptyDescription data-selectable="">{block.empty.description}</EmptyDescription>
             )}
           </EmptyHeader>
         </Empty>

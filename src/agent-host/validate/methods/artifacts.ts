@@ -1,4 +1,5 @@
 import {
+  type Fields,
   fields,
   optionalFlag,
   none,
@@ -40,6 +41,20 @@ import type { ValidatorsOf } from './types'
 import { requestShapes } from './shapes'
 import type { Platform } from '@shared/platform'
 
+/** The artifact types the caller has a viewer for, by name; a later client's may be new here. */
+function knownTypes(o: Fields): { types?: string[] } {
+  const { types } = o
+  if (types === undefined) return {}
+  if (
+    !Array.isArray(types) ||
+    types.length > 32 ||
+    !types.every((type) => typeof type === 'string' && type.length <= 32)
+  ) {
+    throw invalidParams('types must be a list of artifact types')
+  }
+  return { types: types as string[] }
+}
+
 /** Checks the parameters of the `artifacts.*` methods. */
 export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts'> {
   const { artifact } = requestShapes(platform)
@@ -47,7 +62,7 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
     'artifacts.list': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
       const deleted = optionalFlag(o, 'deleted')
-      return deleted === undefined ? {} : { deleted }
+      return { ...(deleted === undefined ? {} : { deleted }), ...knownTypes(o) }
     },
     'artifacts.hidden': none,
     'artifacts.read': (params) => {
@@ -55,6 +70,7 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
       return {
         id: artifactId(o),
         ...(o.version === undefined ? {} : { version: version(o, 'version') }),
+        ...knownTypes(o),
       }
     },
     'artifacts.file': (params) => {
@@ -78,7 +94,7 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
       const from = version(o, 'from')
       const to = version(o, 'to')
       if (from === to) throw invalidParams('from and to must be two different versions')
-      return { id: artifactId(o), from, to }
+      return { id: artifactId(o), from, to, ...knownTypes(o) }
     },
     'artifacts.rename': (params) => {
       const o = fields(params)

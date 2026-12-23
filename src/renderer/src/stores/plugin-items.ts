@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import type { PluginSlotItems, PluginSlotItemsResult } from '@shared/plugin-slot-content'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 
 export interface ItemsPlace {
   /** The host the plugin is on, null being this computer. */
@@ -36,8 +37,11 @@ function keep(key: string, result: PluginSlotItemsResult): void {
 const reads = new Map<string, number>()
 let count = 0
 
-/** Reads what an entry shows; `fresh` asks its script again. It never rejects. */
-export async function loadPluginItems(place: ItemsPlace, fresh = false): Promise<void> {
+/**
+ * Reads what an entry shows; `fresh` asks its script again. It never rejects, and tells whether an
+ * answer came. Without one, what the entry showed before stays.
+ */
+export async function loadPluginItems(place: ItemsPlace, fresh = false): Promise<boolean> {
   const key = itemsKey(place)
   const mine = ++count
   reads.set(key, mine)
@@ -51,7 +55,50 @@ export async function loadPluginItems(place: ItemsPlace, fresh = false): Promise
     ok: false,
     error: { code: 'request_failed', detail: errorMessage(error) },
   }))
-  if (reads.get(key) === mine) keep(key, result)
+  const { [key]: before } = usePluginItemsStore.getState().byPlace
+  if (reads.get(key) === mine && (result.ok || !before?.ok)) keep(key, result)
+  return result.ok
+}
+
+/** The longest wait repeated failures lead to, unless the entry itself asks for a longer one. */
+const MAX_WAIT_MS = 600_000
+
+/**
+ * Asks an entry's script again every `seconds` until the returned function is called. After the
+ * first failure in a row the wait doubles with each one. Nothing is asked while the page is hidden:
+ * what came due then, or failed last, is asked for once the page is back.
+ */
+export function refreshPluginItems(place: ItemsPlace, seconds: number): () => void {
+  const usual = seconds * 1000
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let failures = 0
+  let due = false
+  let asking = false
+  let stopped = false
+  const wait = () => {
+    const longer = Math.min(usual * 2 ** Math.max(0, failures - 1), MAX_WAIT_MS)
+    timer = setTimeout(refresh, Math.max(usual, longer))
+  }
+  const refresh = () => {
+    clearTimeout(timer)
+    due = isPageHidden()
+    if (due) return
+    asking = true
+    void loadPluginItems(place, true).then((ok) => {
+      asking = false
+      failures = ok ? 0 : failures + 1
+      if (!stopped) wait()
+    })
+  }
+  wait()
+  const unsubscribe = subscribePageVisibility((hidden) => {
+    if (!hidden && !asking && (due || failures > 0)) refresh()
+  })
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    unsubscribe()
+  }
 }
 
 /** The places on screen now, which hear of a change; one that is not reads again once it is. */

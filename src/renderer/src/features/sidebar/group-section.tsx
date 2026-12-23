@@ -286,9 +286,11 @@ export function GroupSection<T extends GroupItem>({
       <span className="kettu-pg-head__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={12} />
       </span>
-      <span className="kettu-pg-head__name">{group.name}</span>
-      {hostName}
-      <span className="kettu-pg-head__count tabular-nums">{items.length}</span>
+      <span className="kettu-pg-head__label">
+        <span className="kettu-pg-head__name">{group.name}</span>
+        {hostName}
+        <span className="kettu-pg-head__count tabular-nums">{items.length}</span>
+      </span>
       {!open && !away && items.length > 0 && (
         <span className="kettu-pg-head__status">{status}</span>
       )}

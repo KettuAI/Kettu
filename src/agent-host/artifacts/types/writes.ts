@@ -6,6 +6,7 @@ import { INLINE_FILE_BYTES, VERSION_BYTES } from '@shared/artifact-files'
 import { compareDecks, compareDocuments } from '@shared/artifact-changes'
 import type { ArtifactPiece } from '@shared/artifacts'
 import { parseDeck } from '@shared/artifact-slides'
+import { compareDiagrams } from '@shared/diagram/changes'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from '@shared/artifact-types'
 import type { LogFn } from '../../storage'
 import { t } from '../../i18n'
@@ -113,7 +114,7 @@ export async function writeContent(
   })
 }
 
-/** Whether an edit from `before` to `after` changes a held section, slide or workbook. */
+/** Whether an edit from `before` to `after` changes a held section, slide, node or workbook. */
 function touches(
   type: ArtifactTypeName,
   before: string,
@@ -125,6 +126,12 @@ function touches(
   }
   // An agent's write holds a workbook whole.
   if (type === 'sheet') return () => true
+  if (type === 'diagram') {
+    const nodes = compareDiagrams(before, after)
+    return (piece) =>
+      piece.kind === 'node' &&
+      (!nodes || nodes.some((node) => node.page === piece.page && node.id === piece.id))
+  }
   const changed = compareDecks(before, after)
   if (!changed) return (piece) => piece.kind === 'slide'
   const numbers = new Set(changed.map((s) => s.number))

@@ -57,6 +57,8 @@ import { FrameFanout } from './stream'
 /** A device nobody watches keeps capturing this long, for a pane that comes straight back. */
 const IDLE_CAPTURE_MS = 30_000
 const LIST_EVERY_MS = 5_000
+/** How long a held simulator or emulator may be missing from the list after a restart. */
+const UNLISTED_GRACE_MS = 4_000
 const PROVIDER_BACKOFF_INITIAL_MS = 10_000
 const PROVIDER_BACKOFF_MAX_MS = 5 * 60_000
 const RUNNER_PROBE_RETRY_MS = 8_000
@@ -152,6 +154,11 @@ export class DeviceManager {
   private toolsLoading: Promise<Tools> | null = null
   private found = new Map<DeviceId, FoundDevice>()
   private readonly leases = new Map<DeviceId, string>()
+  /**
+   * Leases read back from disk, each with when a listing first missed its device. The first
+   * listings of this run let go of those whose device is not running.
+   */
+  private readonly unchecked = new Map<DeviceId, number | null>()
   /** Monotonic per-device lease/lifecycle generation to invalidate stale close/shutdown paths. */
   private readonly leaseGenerations = new Map<DeviceId, number>()
   /** In-flight OS shutdown commands so a concurrent open waits for power-off before rebooting. */
@@ -226,7 +233,9 @@ export class DeviceManager {
         booted?: Record<string, unknown>
       }
       for (const [id, sessionId] of Object.entries(parsed.leases ?? {})) {
-        if (typeof sessionId === 'string' && sessionId.length <= 256) this.leases.set(id, sessionId)
+        if (typeof sessionId !== 'string' || sessionId.length > 256) continue
+        this.leases.set(id, sessionId)
+        this.unchecked.set(id, null)
       }
       for (const [id, down] of Object.entries(parsed.booted ?? {})) {
         if (id.length <= 256 && typeof down === 'string' && down.length <= 256) {
@@ -295,13 +304,15 @@ export class DeviceManager {
 
   /**
    * Which session holds which device, so a pane shows its devices again after a restart, and
-   * which devices this host booted.
+   * which devices this host booted. A device still booting is not held yet.
    */
   private saveLeases(): void {
     const file = this.leasesFile()
     if (!file) return
     const body = JSON.stringify({
-      leases: Object.fromEntries(this.leases),
+      leases: Object.fromEntries(
+        [...this.leases].filter(([id]) => !this.boots.has(id) || this.booted.has(id)),
+      ),
       booted: Object.fromEntries(this.booted),
     })
     // One write at a time, so an older one never lands last; dispose waits for the last.
@@ -444,7 +455,7 @@ export class DeviceManager {
       this.dropWatchers(id)
       this.leases.set(id, sessionId)
       this.bumpGeneration(id)
-      this.saveLeases()
+      if (!this.needsBoot(found)) this.saveLeases()
       this.broadcastList()
       void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
       reclaimedFrom = holder
@@ -453,16 +464,18 @@ export class DeviceManager {
       this.checkRoom(id, sessionId)
       this.leases.set(id, sessionId)
       this.bumpGeneration(id)
-      this.saveLeases()
+      if (!this.needsBoot(found)) this.saveLeases()
     }
-    const tools = await this.loadTools()
-    const env = await this.deps.env()
+    this.unchecked.delete(id)
+    const { tools, env } = await this.toolsToOpen(found).catch((error: unknown) => {
+      this.release(id)
+      throw error
+    })
     if (found.kind === 'simulator' && found.state !== 'booted' && tools.xcrun) {
       this.setState(id, 'booting')
       try {
         await this.bootSimulatorOnce(id, tools.xcrun, found.target, env)
       } catch (error) {
-        this.setState(id, 'shutdown')
         throw new DeviceError(
           'unavailable',
           t('devices.simulatorBoot', { reason: reasonOf(error) }),
@@ -473,14 +486,10 @@ export class DeviceManager {
           reason: 'closed',
         })
       }
-    } else if (found.kind === 'emulator' && (found.state === 'shutdown' || this.boots.has(id))) {
-      if (!tools.emulator || !tools.adb)
-        throw new DeviceError('unavailable', t('devices.emulatorMissing'))
+    } else if (found.kind === 'emulator' && this.needsBoot(found)) {
       this.setState(id, 'booting')
-      const avd = id
-      id = await this.bootEmulatorOnce(avd, tools.emulator, tools.adb, found.target, env).catch(
+      id = await this.bootEmulatorOnce(id, tools.emulator!, tools.adb!, found.target, env).catch(
         (error: unknown) => {
-          this.setState(avd, 'shutdown')
           throw new DeviceError(
             'unavailable',
             t('devices.emulatorStart', { reason: reasonOf(error) }),
@@ -498,28 +507,77 @@ export class DeviceManager {
       if (current) this.maybeProbePhysicalIos(current)
     }
     const info = this.info(id)
-    if (!info) throw new DeviceError('not_found', t('devices.wentAway'))
+    if (!info) {
+      if (this.leases.get(id) === sessionId) this.release(id)
+      throw new DeviceError('not_found', t('devices.wentAway'))
+    }
     return { device: info, reclaimedFrom, reclaimReason }
   }
 
-  /** Runs a device's boot once however many open it meanwhile. */
+  /** Whether opening the device boots it, or joins a boot under way. */
+  private needsBoot(found: FoundDevice): boolean {
+    if (found.kind === 'simulator') return found.state !== 'booted'
+    return found.kind === 'emulator' && (found.state === 'shutdown' || this.boots.has(found.id))
+  }
+
+  /** The tools and their environment, or a refusal when an emulator cannot start without one. */
+  private async toolsToOpen(found: FoundDevice): Promise<{ tools: Tools; env: Env }> {
+    const tools = await this.loadTools()
+    if (found.kind === 'emulator' && this.needsBoot(found) && !(tools.emulator && tools.adb)) {
+      // Looked for again next time, once the user has installed what is missing.
+      this.tools = null
+      throw new DeviceError('unavailable', t('devices.emulatorMissing'))
+    }
+    return { tools, env: await this.deps.env() }
+  }
+
+  /** Lets go of a device that did not open, whichever session holds it by now. */
+  private release(id: DeviceId): void {
+    const holder = this.leases.get(id)
+    if (holder === undefined) return
+    this.leases.delete(id)
+    this.bumpGeneration(id)
+    this.controls.forget(id)
+    this.dropWatchers(id)
+    this.saveLeases()
+    this.broadcastList()
+    void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
+  }
+
+  /**
+   * Runs a device's boot once however many open it meanwhile. The device is held for the session
+   * only while the boot runs; one that fails leaves it to nobody, so it can be opened again.
+   */
   private bootOnce(id: DeviceId, boot: () => Promise<DeviceId>): Promise<DeviceId> {
     let running = this.boots.get(id)
     if (!running) {
       this.booting.add(id)
-      running = boot().finally(() => {
+      const settled = (): void => {
         this.booting.delete(id)
         this.boots.delete(id)
-      })
+      }
+      running = boot().then(
+        (up) => {
+          settled()
+          this.saveLeases()
+          return up
+        },
+        (error: unknown) => {
+          settled()
+          this.setState(id, 'shutdown')
+          this.release(id)
+          throw error
+        },
+      )
       this.boots.set(id, running)
     }
     return running
   }
 
   /**
-   * Boots a simulator. It is this host's once `simctl boot` started it, even if the wait for it
-   * fails; if no session holds it when the boot ends, its tab closed or its session ended
-   * meanwhile, it shuts down again.
+   * Boots a simulator, which is this host's when `simctl boot` started it. It shuts down again
+   * when the wait for it fails, or when no session holds it once the boot ends, its tab closed or
+   * its session ended meanwhile.
    */
   private bootSimulatorOnce(
     id: DeviceId,
@@ -533,14 +591,17 @@ export class DeviceManager {
       try {
         ours = await bootSimulator(xcrun, udid, env)
         await waitUntilBooted(xcrun, udid, env)
+      } catch (error) {
+        if (ours) await shutdownSimulator(xcrun, udid, env)
+        throw error
       } finally {
         this.unbooted.delete(id)
-        if (ours && this.leases.has(id)) {
-          this.booted.set(id, id)
-          this.saveLeases()
-        } else if (ours) {
-          await shutdownSimulator(xcrun, udid, env)
-        }
+      }
+      if (ours && this.leases.has(id)) {
+        this.booted.set(id, id)
+        this.saveLeases()
+      } else if (ours) {
+        await shutdownSimulator(xcrun, udid, env)
       }
       // Waits for a listing that began before the boot, too, while it cannot forget the boot.
       await this.list()
@@ -577,6 +638,12 @@ export class DeviceManager {
         await this.list()
       } finally {
         this.booting.delete(id)
+      }
+      if (holder && !this.found.has(id)) {
+        this.booted.delete(id)
+        this.release(id)
+        await run(adb, ['-s', serial, 'emu', 'kill'], env).catch(() => undefined)
+        throw new Error(t('devices.wentAway'))
       }
       return id
     })
@@ -1161,12 +1228,47 @@ export class DeviceManager {
         forgot = true
       }
     }
-    if (forgot) this.saveLeases()
+    if (this.releaseStopped(next, results) || forgot) this.saveLeases()
     for (const id of [...this.live.keys()]) if (!next.has(id)) void this.stopLive(id)
     if (physicalIos !== null) {
       for (const device of physicalIos) this.maybeProbePhysicalIos(device)
     }
     return this.broadcastList()
+  }
+
+  /**
+   * Lets go of the simulators and emulators an earlier run left held that are not running now,
+   * such as one whose start failed. A phone stays held, since it may only be unplugged.
+   */
+  private releaseStopped(
+    next: ReadonlyMap<DeviceId, FoundDevice>,
+    results: Readonly<Record<DiscoveryProvider, FoundDevice[] | null>>,
+  ): boolean {
+    let released = false
+    for (const [id, missedAt] of [...this.unchecked]) {
+      const virtual = /^(ios-sim:|avd:|android:emulator-)/.test(id)
+      const holder = this.leases.get(id)
+      if (!virtual || !holder || this.boots.has(id)) {
+        this.unchecked.delete(id)
+        continue
+      }
+      if (results[id.startsWith('ios-sim:') ? 'simulators' : 'android'] === null) continue
+      const found = next.get(id)
+      // adb may not list a running emulator right after its server started.
+      if (!found && (missedAt === null || this.now() - missedAt < UNLISTED_GRACE_MS)) {
+        this.unchecked.set(id, missedAt ?? this.now())
+        continue
+      }
+      this.unchecked.delete(id)
+      if (found && found.state !== 'shutdown') continue
+      this.leases.delete(id)
+      this.bumpGeneration(id)
+      this.controls.forget(id)
+      this.dropWatchers(id)
+      void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
+      released = true
+    }
+    return released
   }
 
   private reconcilePhysicalIosRunners(next: Map<DeviceId, FoundDevice>): void {
