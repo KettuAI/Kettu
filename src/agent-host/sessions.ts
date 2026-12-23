@@ -12978,8 +12978,7 @@ export class SessionManager {
             }
             if (effect.byUser && this.titles.sessionTitleConstraints() !== '') {
               // The user's own title is never rewritten, nor replaced by a rewrite under way.
-              this.titles.bumpTitleMutation(live.id)
-              live.record.titleConstrained = true
+              this.titles.keepUserTitle(live)
             } else {
               this.titles.maybeLocalizeUpstreamTitle(live, effect.title, live.titleLanguage)
             }
@@ -24472,6 +24471,7 @@ export class SessionManager {
     if (live.record.provider === undefined) {
       this.deps.options?.opened(agentId, config, modelLevels, modelSpeeds)
     }
+    void this.titles.recheckTitleOrigin(live)
   }
 
   /** Attaches a closed session for something only its agent can do, such as a setting or a fork. */

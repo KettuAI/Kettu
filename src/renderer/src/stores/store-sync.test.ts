@@ -4327,10 +4327,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           },
           { workflowMode: true },
         ),
-      ).toEqual({ left: [secondaryProvider], right: [] })
+      ).toEqual({ left: [secondaryProvider], right: [], all: [secondaryProvider] })
       expect(composerOptionsMod.composerExtraSelectOptions(null, {})).toEqual({
         left: [],
         right: [],
+        all: [],
       })
 
       const setOptionCalls: Array<{ sessionId: string; optionId: string; value: unknown }> = []

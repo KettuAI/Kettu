@@ -5648,7 +5648,10 @@ export class AgentManager {
    * key, or a cloud provider) without requiring the SDK package to be installed or launching a
    * Claude Code subprocess.
    */
-  private async syncClaudeConfiguredAccount(slot: Slot): Promise<AgentAccount | null> {
+  private async syncClaudeConfiguredAccount(
+    slot: Slot,
+    options?: { liftExpired?: boolean },
+  ): Promise<AgentAccount | null> {
     if (slot.def.id !== 'claude-code' || slot.h.detection?.state !== 'available') return null
     const env = this.startEnv(slot)
     const settings = await this.readClaudeUserSettings(slot, env)
@@ -5678,6 +5681,7 @@ export class AgentManager {
       current.email === configured.email &&
       slot.signIn === 'signed-in' &&
       (!withoutPlan || (slot.limits.size === 0 && slot.limitsError === null))
+    if (options?.liftExpired) slot.credentialExpired = false
     if (!unchanged) this.setAccount(slot, configured)
     return configured
   }
@@ -5828,6 +5832,11 @@ export class AgentManager {
       hasClaudeOAuthToken(env, settings, this.deps.platform) || isOAuthTokenAuthStatus(run.stdout)
     slot.claudeAuthStatusOAuthToken = status.kind === 'account' && usesOAuthToken
     const account = slot.account
+    // An asked-for read that finds a sign-in takes the refused one's mark off; the next request the
+    // service refuses puts it back.
+    if (status.kind !== 'none' && slot.claudeAuthStatusReportSignedOut) {
+      slot.credentialExpired = false
+    }
     if (status.kind === 'none') {
       if (isTransientOrProxyNetworkError(run.output.toString())) {
         slot.proxySuppressedAuth = true
@@ -7296,7 +7305,7 @@ export class AgentManager {
       }
     }
     if (slot.def.id === 'claude-code') {
-      const configured = await this.syncClaudeConfiguredAccount(slot)
+      const configured = await this.syncClaudeConfiguredAccount(slot, { liftExpired: true })
       if (configured) {
         this.usageLimits.limitsReadEnded(slot, null)
         return
