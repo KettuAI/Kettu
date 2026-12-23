@@ -664,6 +664,8 @@ export interface SessionRecord {
   titleSource?: 'agent' | 'written' | 'given' // absent: the cut first line (or none); 'given': set explicitly by an agent, plugin or workflow
   /** The naming constraints had their one try at the agent's own title, or the user gave it. */
   titleConstrained?: true
+  /** `titleConstrained` was set by a version that tells the user's title from the agent's own. */
+  titleOriginKnown?: true
   createdAt: number
   updatedAt: number
   lastViewedAt: number | null
@@ -2134,6 +2136,7 @@ export function parseSessionsFile(
         ? { titleSource: item.titleSource }
         : {}),
       ...(item.titleConstrained === true ? { titleConstrained: true as const } : {}),
+      ...(item.titleOriginKnown === true ? { titleOriginKnown: true as const } : {}),
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       lastViewedAt: item.lastViewedAt,
