@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AttachmentRemovalKey } from '@shared/composer-attachments'
 import { formatShortcut } from '@renderer/lib/platform'
 import type { DraftAttachment } from '@renderer/stores/attachments'
 import { commitRemovals, removeAttachmentForUndo, undoRemoval } from './attachments'
@@ -14,8 +15,9 @@ interface Removal {
 }
 
 /**
- * Removing attachments with Backspace from an empty box: the first press selects one, the second
- * removes it, and Mod+Z brings it back with its record until the message goes or the box does.
+ * Removing attachments, from their row or with Backspace from an empty box, where the first press
+ * selects one and the second removes it. Mod+Z brings it back with its record until the message
+ * goes or the box does.
  */
 export function useAttachmentRemoval(
   draft: string,
@@ -33,6 +35,7 @@ export function useAttachmentRemoval(
   /** What a screen reader is told of the last press. */
   const [notice, setNotice] = useState('')
   const removals = useRef<Removal[]>([])
+  const [removalKey] = useState(() => new AttachmentRemovalKey())
 
   const clear = useStableCallback(() => {
     if (picked.current === null) return
@@ -52,22 +55,29 @@ export function useAttachmentRemoval(
       t('attachments.announceRemovedUndo', { name: item.name, keys: formatShortcut('Mod+Z') }),
     )
   })
-  const undo = useStableCallback((depth: number): boolean => {
+  /** The key of what came back, `full` when there is no room for it, or null with none to undo. */
+  const takeBack = (depth: number): { key: string } | 'full' | null => {
     for (;;) {
       const last = removals.current.at(-1)
-      if (!last || last.depth < depth) return false
+      if (!last || last.depth < depth) return null
       const result = undoRemoval(draft, last.key, last.index)
       if (result === 'full') {
         onError(t('attachments.limit'))
-        return true
+        return 'full'
       }
       removals.current.pop()
       // The tray says what came back, as it says what is added.
       if (result === 'restored') {
         setNotice('')
-        return true
+        return { key: last.key }
       }
     }
+  }
+  const undo = useStableCallback((depth: number): boolean => takeBack(depth) !== null)
+  /** Undoes the newest removal whatever was typed since, for Mod+Z in the row of attachments. */
+  const undoLast = useStableCallback((): string | null => {
+    const back = takeBack(0)
+    return back === null || back === 'full' ? null : back.key
   })
 
   useEffect(
@@ -91,5 +101,5 @@ export function useAttachmentRemoval(
 
   const selectedNow = useStableCallback(() => picked.current)
 
-  return { selected, selectedNow, notice, clear, select, remove, undo }
+  return { selected, selectedNow, notice, removalKey, clear, select, remove, undo, undoLast }
 }

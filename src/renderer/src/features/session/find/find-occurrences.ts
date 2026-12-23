@@ -154,3 +154,21 @@ export function pruneDomCounts(
   }
   return next
 }
+
+/** Whether a refresh found the same messages with the same counts, so nothing needs drawing. */
+export function sameMatches(
+  a: readonly SessionFindMatch[],
+  b: readonly SessionFindMatch[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((match, i) => {
+      const other = b[i]!
+      return (
+        match.entryId === other.entryId &&
+        match.pos === other.pos &&
+        match.occurrences === other.occurrences
+      )
+    })
+  )
+}
