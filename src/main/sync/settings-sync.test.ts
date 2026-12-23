@@ -1,3 +1,4 @@
+import { closeBehavior, closeBehaviorPatch, type CloseBehavior } from '@shared/close-behavior'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -720,6 +721,65 @@ describe('settings newer than 0.1.96 (#9593)', () => {
       expect((await cloud('usage'))['usage.indicators']?.value).toEqual(['context'])
     },
   )
+})
+
+describe('what closing the window does, with a device on 0.1.96 (#8675)', () => {
+  const startWith = (choice: CloseBehavior): Settings => ({
+    general: { ...closeBehaviorPatch(choice).general, trayIcon: true },
+    remote: { enabled: false },
+  })
+  const choiceOf = (settings: Record<string, unknown>) => closeBehavior(settings as never)
+
+  it('reaches it as running in the background, beside a key it skips', async () => {
+    const { vault, device, cloud } = setup()
+    const a = await device('dev_a', startWith('quit'))
+    const b = await device('dev_b', startWith('quit'))
+    for (const [choice, background] of [
+      ['minimize', true],
+      ['quit', false],
+      ['hide', true],
+    ] as const) {
+      const { general } = closeBehaviorPatch(choice)
+      for (const [name, value] of Object.entries(general!)) a.set(`general.${name}`, value)
+      await a.sync()
+      await settle(vault, [a, b])
+      expect(choiceOf(b.adapter.settings)).toBe(choice)
+      const fields = await cloud('general')
+      expect(fields['general.background']?.value).toBe(background)
+      expect(fields['general.minimizeOnClose']?.value).toBe(choice === 'minimize')
+    }
+  })
+
+  it('takes what 0.1.96 writes, which knows only running in the background', async () => {
+    const { vault, device, cloud } = setup()
+    const a = await device('dev_a', startWith('minimize'))
+    await a.sync()
+    let lamport = 90
+    const oldWrites = (background: boolean) =>
+      cloud('general', (fields) => ({
+        ...fields,
+        'general.background': {
+          value: background,
+          lamport: ++lamport,
+          updatedAt: 1_730_000_000_000 + lamport,
+          deviceId: 'dev_old',
+        },
+      }))
+    await oldWrites(false)
+    await settle(vault, [a])
+    expect(choiceOf(a.adapter.settings)).toBe('quit')
+    await oldWrites(true)
+    await settle(vault, [a])
+    expect(choiceOf(a.adapter.settings)).toBe('minimize')
+
+    // Settings that never held the new key, as a vault only 0.1.96 wrote, hide the window.
+    const c = setup()
+    const old = await c.device('dev_old', { general: { background: true, trayIcon: true } })
+    await old.sync()
+    const d = await c.device('dev_d', startWith('quit'))
+    await d.sync()
+    expect(choiceOf(d.adapter.settings)).toBe('hide')
+  })
 })
 
 describe('the days 0.1.96 deletes archived Bot work after (#9615)', () => {

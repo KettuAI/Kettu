@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { useHostContext } from '@renderer/lib/host-features'
-import { isWeb } from '@renderer/lib/platform'
+import { isMac, isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -312,15 +312,15 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           take(general, ['open-at-login', 'restore', 'auto-resume-after-update']),
         ),
         ...under(
-          // Keeps the note that remote access holds Kettu on in the background.
+          // Keeps the note on what remote access and the tray icon rule out.
           {
-            ...general.rows.find((r) => r.id === 'background')?.group,
+            ...general.rows.find((r) => r.id === (isMac ? 'background' : 'close-window'))?.group,
             id: 'window',
             label: t('general.groups.window'),
           },
           [
             ...take(appearance, ['always-on-top']),
-            ...take(general, ['background', 'confirm-quit']),
+            ...take(general, ['background', 'close-window', 'confirm-quit']),
           ],
         ),
       ],

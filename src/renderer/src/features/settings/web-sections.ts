@@ -17,7 +17,7 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
     'marketplace-catalog',
     'other-connections',
   ],
-  general: ['always-on-top', 'confirm-quit', 'background', 'open-at-login'],
+  general: ['always-on-top', 'confirm-quit', 'background', 'close-window', 'open-at-login'],
   appearance: ['app-icon', 'tray-icon', 'tray-icon-style', 'tray-icon-color', 'zoom'],
   layout: ['toolbar-pin'],
   notifications: ['badge'],
