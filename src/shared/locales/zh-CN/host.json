@@ -455,6 +455,7 @@
       "title": "已批准工作流「{{name}}」{{version}}",
       "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
     },
+    "backgroundEnded": "后台任务结束",
     "restarted": {
       "title": "会话已重启",
       "fewer_other": "少了 {{count}} 个工具",

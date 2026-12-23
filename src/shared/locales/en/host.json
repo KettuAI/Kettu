@@ -457,6 +457,7 @@
       "title": "Approved workflow “{{name}}” {{version}}",
       "description": "This session is in Full access, so the version this agent brought in was approved without asking."
     },
+    "backgroundEnded": "Background task ended",
     "restarted": {
       "title": "Session restarted",
       "fewer_one": "{{count}} tool fewer",
