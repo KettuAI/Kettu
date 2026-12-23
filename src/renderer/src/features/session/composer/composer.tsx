@@ -80,9 +80,11 @@ import { SelectionChip } from '@renderer/features/artifacts/selection-chip'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useAccountStore } from '@renderer/stores/account'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { reloadHostProvidersList, useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import { reloadHostProvidersList, useHostModelProviders } from '@renderer/stores/agent-providers'
 import {
+  dropStagedSwitch,
   setPendingSwitch,
+  setProviderSwitch as setProviderSwitchOf,
   updatePendingSwitch,
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
@@ -166,6 +168,7 @@ import {
   crossHostMenuState,
   pairedHostTargets,
 } from './cross-host-delegation'
+import { carriedProvider, useLastProviderChoice } from './carried-provider'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
 import { deletedSessionMentionIds } from './session-mentions'
@@ -650,6 +653,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
   pending,
   pendingProvider,
   pendingProviders,
+  leftProvider,
+  leftUsable,
   pendingEffort,
   currentAgentId,
   currentRoleTitle,
@@ -678,6 +683,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
   pending: PendingSwitch | null
   pendingProvider: SessionProviderView | null
   pendingProviders: readonly ModelProvider[]
+  leftProvider: string | null
+  leftUsable: boolean
   pendingEffort: SelectOption | null | undefined
   currentAgentId: AgentId
   currentRoleTitle: string | null
@@ -731,6 +738,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             pending={pending}
             provider={pendingProvider}
             providers={pendingProviders}
+            leftProvider={leftProvider}
+            leftUsable={leftUsable}
             effortOption={pendingEffort}
             currentRoleTitle={currentRoleTitle}
             onSummarize={(on) => updatePendingSwitch(sessionId, { summarize: on })}
@@ -1108,10 +1117,14 @@ function ComposerInner({
     value: string | boolean
   } | null>(null)
   const [trustingGeminiFolder, setTrustingGeminiFolder] = useState(false)
-  const { providers: hostProviders } = useAgentProviderConfig(hostId, session.agentId)
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const hasTurns = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) > 0)
   const [providerSessionKey, setProviderSessionKey] = useState(sessionId)
-  const [providerSwitch, setProviderSwitch] = useState<PendingProviderSwitch | null>(null)
+  // In the store, so a provider picked outside the composer drops a switch staged here.
+  const providerSwitch = useAgentSwitchStore((s) => s.providers[sessionId] ?? null)
+  const setProviderSwitch = (next: PendingProviderSwitch | null) =>
+    setProviderSwitchOf(sessionId, next)
+  useEffect(() => () => setProviderSwitchOf(sessionId, null), [sessionId])
   const [optimisticProvider, setOptimisticProvider] = useState<
     SessionProviderView | null | undefined
   >(undefined)
@@ -1126,7 +1139,6 @@ function ComposerInner({
   }, [sessionId])
   if (providerSessionKey !== sessionId) {
     setProviderSessionKey(sessionId)
-    setProviderSwitch(null)
     setOptimisticProvider(undefined)
     setDismissedPendingNoticeKey(null)
     setProviderDown(null)
@@ -1902,6 +1914,7 @@ function ComposerInner({
     count: 0,
   })
   const submittingSend = sendingFor.sessionId === sessionId && sendingFor.count > 0
+  useLastProviderChoice(sessionId, session, optimisticProvider !== undefined || submittingSend)
   const trackSendStart = (): (() => void) => {
     const sid = sessionId
     setSendingFor((prev) =>
@@ -2349,6 +2362,13 @@ function ComposerInner({
     })
   }
 
+  /** The provider chosen for the session, when another agent can go on with it. */
+  const chosenProvider = pending?.provider !== undefined ? pending.provider : effectiveProvider
+  const carriedTo = (agentId: AgentId): SessionProviderView | undefined =>
+    agentId === session.agentId
+      ? undefined
+      : (carriedProvider(agentId, chosenProvider, hostProviders, hostProviderConfigs) ?? undefined)
+
   const handleChooseRole = (picked: KettuRole, suggested: AgentId | null) => {
     if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
     if (picked.ref === effectiveRoleRef) {
@@ -2383,11 +2403,13 @@ function ComposerInner({
           ? startConfig(entry, undefined, { startMode: true })
           : []
     const values = suggestedRoleValues(picked, baseConfig, entry?.levels)
+    const namesModel = baseConfig.some((o) => o.category === 'model' && o.id in values)
+    const nextProvider = targetProvider ?? (namesModel ? undefined : carriedTo(targetAgentId))
     setPendingSwitch(sessionId, {
       agentId: targetAgentId,
       values,
       summarize: pending?.summarize ?? false,
-      ...(targetProvider !== undefined ? { provider: targetProvider } : {}),
+      ...(nextProvider !== undefined ? { provider: nextProvider } : {}),
       role: { ref: picked.ref, title: picked.title },
       ...(currentRole ? { prevRoleTitle: currentRole.title } : {}),
     })
@@ -2418,7 +2440,7 @@ function ComposerInner({
         })
         return
       }
-      setPendingSwitch(sessionId, null)
+      dropStagedSwitch(sessionId)
       for (const [optId, optVal] of Object.entries(pendingOptions)) {
         const cur = session.config.find((o) => o.id === optId)
         if (!cur || cur.value !== optVal) void setLiveOption(optId, optVal)
@@ -2436,9 +2458,11 @@ function ComposerInner({
       ...pendingOptions,
       ...(modelId && modelValue !== null ? { [modelId]: modelValue } : {}),
     }
+    const carried = modelValue === null ? carriedTo(targetAgentId) : undefined
     setPendingSwitch(sessionId, {
       agentId: targetAgentId,
       values,
+      ...(carried ? { provider: carried } : {}),
       summarize: pending?.summarize ?? false,
       ...(pending?.role !== undefined ? { role: pending.role } : {}),
       ...(pending?.prevRoleTitle ? { prevRoleTitle: pending.prevRoleTitle } : {}),
@@ -3154,6 +3178,17 @@ function ComposerInner({
     status,
     sending: session.hasOptimisticSending || submittingSend,
   })
+  // The session's provider when the staged agent does not go on with it, and whether it could.
+  const leftId =
+    pending && pending.agentId !== session.agentId ? effectiveProvider?.providerId : undefined
+  const leftName =
+    leftId !== undefined && leftId !== pendingActiveProvider?.providerId
+      ? providerNameOf(leftId)
+      : null
+  const leftUsable =
+    leftName !== null &&
+    pending !== null &&
+    carriedProvider(pending.agentId, effectiveProvider, hostProviders, hostProviderConfigs) !== null
   const promptBoxTop = useMemo(
     () => (
       <PromptBoxTop
@@ -3172,6 +3207,8 @@ function ComposerInner({
         pending={pending}
         pendingProvider={pendingActiveProvider}
         pendingProviders={pending ? hostProviders : NO_PROVIDERS}
+        leftProvider={leftName}
+        leftUsable={leftUsable}
         pendingEffort={pending ? (effort ?? null) : undefined}
         currentAgentId={session.agentId}
         currentRoleTitle={currentRole?.title ?? null}
@@ -3199,6 +3236,8 @@ function ComposerInner({
       pending,
       pendingActiveProvider,
       hostProviders,
+      leftName,
+      leftUsable,
       effort,
       session.agentId,
       currentRole?.title,

@@ -116,6 +116,8 @@
     "stripRoleWithAgent": "From your next message, {{agent}} takes over as role “{{role}}”.",
     "stripRoleExit": "From your next message, exit role “{{role}}” and return to plain model.",
     "stripRoleExitWithAgent": "From your next message, exit role “{{role}}” and hand over to {{agent}}.",
+    "cannotUseProvider": "{{agent}} can’t use {{provider}}. It goes on with the provider or sign-in set for it.",
+    "leavesProvider": "{{agent}} goes on with its own provider or sign-in, not {{provider}}.",
     "carryoverNote": "Conversation will be carried over",
     "cacheRebuildNote": "prompt cache will rebuild",
     "summarize": "Summarize first",

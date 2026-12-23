@@ -409,6 +409,7 @@ import { completePath, createDirectory, listDrives } from './path-completion'
 import { listPlaces } from './host-places'
 import { folderName, pathKey, samePath } from './paths'
 import { NO_CHOICE, type EncodingChoice } from './text-encoding/decode'
+import { isInsisted, readRemembered } from './text-encoding/remembered'
 import { FileEncodingStore } from './text-encoding/store'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
@@ -10704,7 +10705,10 @@ export class AgentHost {
         : root
       if (top === null) throw new HostError('git_error', t('git.notRepository'))
       const place = await this.encodingPlace(root, path.join(top, named))
-      await this.fileEncodings.set(...place, encoding)
+      const insisted = await isInsisted(encoding, (choiceOf) =>
+        this.files.read(top, named, true, false, choiceOf),
+      )
+      await this.fileEncodings.set(...place, encoding, insisted)
       // Nothing changed on disk, but every window that shows the folder reads its files again.
       this.fileWatches.notify(root)
     })
@@ -12726,8 +12730,10 @@ export class AgentHost {
       'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
         this.filesReadCall(projectPath, sessionId, async (root) => {
           // A device's media is read through its remote host, never main's media scheme.
-          const content = await this.files.read(root, path, asText, device !== null, (file) =>
-            this.encodingChoice(root, file),
+          const content = await readRemembered(
+            this.fileEncodings,
+            (file) => this.encodingPlace(root, file),
+            (choiceOf) => this.files.read(root, path, asText, device !== null, choiceOf),
           )
           this.fileWatches.opened(root, path)
           return content

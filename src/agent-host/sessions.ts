@@ -1075,6 +1075,14 @@ import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
 import { StreamedText } from './sessions/streamed-text'
 import { tellOwnPlan } from './sessions/own-plan'
+import { UserActions } from './sessions/user-actions'
+import { keepChoice, refusedChoices, waitsForMessage } from './sessions/kept-choices'
+import {
+  carriedProvider,
+  providerLine,
+  providerName,
+  type SwitchTarget,
+} from './sessions/provider-line'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1345,6 +1353,11 @@ export class SessionManager {
   private readonly closing = new Map<string, Promise<void>>()
   /** Per-session serialization tail for config mutations so state and remembered values stay ordered. */
   private readonly configQueues = new Map<string, Promise<void>>()
+  /** Sessions a request of the user is at work on, which idleness does not end. */
+  private readonly userActions = new UserActions((id) => {
+    const live = this.live.get(id)
+    if (live) this.refreshRelease(live)
+  })
   /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
   private previousRunning: RunningSessionsFile | null = null
   readonly runningTurns: RunningTurns
@@ -17621,6 +17634,7 @@ export class SessionManager {
       from,
       stop,
       resend,
+      refused,
     }: {
       restore?: boolean
       /** Whether the values count as the user's choice; not those an agent picked for a session. */
@@ -17631,6 +17645,8 @@ export class SessionManager {
       stop?: () => boolean
       /** Options sent even when they look unchanged, since the agent may not have kept them. */
       resend?: ReadonlySet<string>
+      /** Takes why the agent refused a value, by the id it was asked under. */
+      refused?: Map<string, string>
     } = {},
   ): Promise<ConfigOption[]> {
     const { agentId } = live.record
@@ -17783,6 +17799,7 @@ export class SessionManager {
           this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, next))
         } else if (!restore && !live.record.provider) this.deps.options?.seen(agentId, next)
       } catch (error) {
+        refused?.set(id, agentError(error).message)
         this.deps.diagnostics.log(
           'warn',
           `${agentId} session ${live.id} refused ${targetId} = ${String(value)}: ${agentError(error).message}`,
@@ -21835,7 +21852,7 @@ export class SessionManager {
   }
 
   private holdsAgent(live: Live): boolean {
-    return this.holdReason(live) !== null
+    return this.holdReason(live) !== null || this.userActions.has(live.id)
   }
 
   /**
@@ -22318,7 +22335,7 @@ export class SessionManager {
       live.releaseTimer = null
     }
     if (this.stopped || live.closing || !live.saved || live.record.origin === 'subagent') return
-    const held = this.holdReason(live)
+    const held = this.holdReason(live) ?? (this.userActions.has(live.id) ? 'user action' : null)
     if (held !== null) {
       this.idleCompacts.hold(live.id)
       live.idleSince = null
@@ -22450,7 +22467,7 @@ export class SessionManager {
       !this.releasing.has(live.id) &&
       live.connection !== null &&
       live.thread.session.status === 'ready' &&
-      this.holdReason(live) === null
+      !this.holdsAgent(live)
     )
   }
 
@@ -24416,14 +24433,22 @@ export class SessionManager {
     if (!takeover && !useRecordFallback) {
       resolveRestoredModelValues(baseWanted, config, values)
     }
+    const refused = new Map<string, string>()
     if (Object.keys(values).length > 0) {
       config = await this.applyStartOptions(live, connection, values, {
+        refused,
         restore: !takeover,
         ...(skipRemember && skipRemember.size > 0 ? { skipRemember } : {}),
         from: config,
         stop: () => gone() || connection.isClosed,
         resend: resumed || !takeover ? resentOnResume(record.agentId, values) : undefined,
       })
+    }
+    if (record.keptChoices && !gone() && !connection.isClosed) {
+      for (const notice of refusedChoices(record, values, config, refused)) {
+        const entry = { ...notice, id: this.nextId(live), after: agentEntryBefore(live.thread) }
+        this.emit(live, [{ op: 'entry.add', entry }])
+      }
     }
     if (!record.provider && harnessOf(record.agentId) === 'antigravity') {
       const modelOption = agyModelOptionOf(config)
@@ -25998,6 +26023,12 @@ export class SessionManager {
         ? { context: { key: '', breakdown: null, loading: false, error: null } }
         : {}),
     })
+    if (hasTurns && prevPid !== nextPid) {
+      const name = providerName(this.deps.agentProviders, provider)
+      const agent = this.deps.agents.name(live.record.agentId)
+      const id = this.nextId(live)
+      this.emit(live, [providerLine(live.thread, id, provider, name ?? agent)])
+    }
     this.save(live)
     this.touch(live.id)
 
@@ -26123,7 +26154,13 @@ export class SessionManager {
    * - 会话运行中：支持同服务商换模型与同协议服务商预约，在当前回合结束后、出队执行排队消息前自动生效；
    * - 跨协议或跨官方订阅边界的切换必须走 `switchAgent({ provider })` 交接新建原生会话，运行中明确报错拦截。
    */
-  async setProvider(
+  setProvider(
+    ...args: Parameters<SessionManager['setProviderNow']>
+  ): Promise<SessionProviderSwitchResult> {
+    return this.userActions.during(args[0], () => this.setProviderNow(...args))
+  }
+
+  async setProviderNow(
     sessionId: string,
     provider: SessionProviderView | null,
     sameProtocol = false,
@@ -26262,51 +26299,13 @@ export class SessionManager {
             }
           } else {
             // Connection detached (e.g. provider switch or process exit): update local config for next attach.
-            const previousConfig = this.restoreBaseThoughtLevel(
-              live.thread.session.config,
-              pendingModel.baseThoughtLevel,
-            )
-            const updatedConfig = previousConfig.map((item): ConfigOption => {
-              if (item.id !== pendingModel.optionId) return item
-              const rest = { ...item, value: pendingModel.value }
-              delete rest.pending
-              return rest
+            this.setOptionLocally(live, option, pendingModel.value, pendingModel.remember, {
+              previousConfig: this.restoreBaseThoughtLevel(
+                live.thread.session.config,
+                pendingModel.baseThoughtLevel,
+              ),
+              pickedEffort: pendingModel.effort?.value ?? null,
             })
-            const nextConfig = this.reconcileConfigForModel(
-              live.record.agentId,
-              updatedConfig,
-              pendingModel.value,
-              {
-                previousConfig,
-                preferKnown: true,
-                pickedEffort: pendingModel.effort?.value ?? null,
-              },
-            ).config
-            const modelBefore = modelOf(previousConfig)
-            const modelAfter = modelOf(nextConfig)
-            const modelChanged =
-              modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
-            if (modelChanged) {
-              live.contextRevision++
-              live.contextOverflowCompactTried = false
-              live.contextOverflowNoticeShown = false
-              live.agyAutoCompact = createAgyAutoCompactState()
-            }
-            const syncedProvider =
-              option.category === 'model'
-                ? this.syncProviderModelFromConfig(live, nextConfig)
-                : null
-            this.update(live, {
-              config: nextConfig,
-              ...(syncedProvider ? { provider: syncedProvider } : {}),
-              ...(modelChanged
-                ? { context: { key: '', breakdown: null, loading: false, error: null } }
-                : {}),
-            })
-            if (live.saved) this.persist(live)
-            this.touch(live.id)
-            if (pendingModel.remember)
-              this.rememberOption(live, option, pendingModel.value, nextConfig)
           }
         }
       } catch (error) {
@@ -26522,17 +26521,12 @@ export class SessionManager {
    * current agent lets its own session go, and the new one starts a session of its own, or resumes
    * the one it had, given the conversation it has not seen.
    */
-  async switchAgent(
-    params: {
-      sessionId: string
-      agentId: AgentId
-      content: UserContent[]
-      options?: Record<string, string | boolean>
-      provider?: SessionProviderView | null
-      role?: string | null
-      summarize?: boolean
-      language?: string
-    },
+  switchAgent(...args: Parameters<SessionManager['switchAgentNow']>): Promise<void> {
+    return this.userActions.during(args[0].sessionId, () => this.switchAgentNow(...args))
+  }
+
+  async switchAgentNow(
+    params: RetrySwitchAgentParams & { sessionId: string; content: UserContent[] },
     portId?: string,
     device?: FromDevice,
   ): Promise<void> {
@@ -26559,10 +26553,11 @@ export class SessionManager {
     }
     const roleTransition = await this.resolveRoleTransition(live.record, params.role)
     const { status } = live.thread.session
+    const provider = this.providerFor(live.record, params)
     const providerChanged =
-      params.provider !== undefined &&
-      ((live.record.provider?.providerId ?? null) !== (params.provider?.providerId ?? null) ||
-        (live.record.provider?.model ?? null) !== (params.provider?.model ?? null))
+      provider !== undefined &&
+      ((live.record.provider?.providerId ?? null) !== (provider?.providerId ?? null) ||
+        (live.record.provider?.model ?? null) !== (provider?.model ?? null))
     const switching =
       live.record.agentId !== agentId ||
       Boolean(live.record.carry) ||
@@ -26601,7 +26596,7 @@ export class SessionManager {
           agentId,
           params.options ?? {},
           params.summarize === true,
-          params.provider,
+          provider,
           activeHandoff,
           roleTransition,
         )
@@ -26824,6 +26819,10 @@ export class SessionManager {
           if (keptTools) record.commandTools = keptTools
         }
       }
+      const runsOn =
+        record.provider || nextProvider
+          ? { provider: providerName(this.deps.agentProviders, nextProvider) }
+          : {}
       if (nextProvider) {
         record.provider = nextProvider
         delete record.explicitOfficial
@@ -26867,6 +26866,7 @@ export class SessionManager {
                 summarize,
                 roleTitle,
                 clearedRoleTitle,
+                ...runsOn,
               },
             }
           : {
@@ -26881,6 +26881,7 @@ export class SessionManager {
                 ...(summarize ? { summarize: true } : {}),
                 ...(roleTitle !== undefined ? { roleTitle } : {}),
                 ...(clearedRoleTitle !== undefined ? { clearedRoleTitle } : {}),
+                ...runsOn,
                 after: agentEntryBefore(live.thread),
               },
             },
@@ -26948,6 +26949,12 @@ export class SessionManager {
         }
       }
     }
+  }
+
+  /** The provider a switch names, or else the session's own when the other agent can use it. */
+  private providerFor(record: SessionRecord, to: Pick<RetrySwitchAgentParams, SwitchTarget>) {
+    const modelIds = this.modelOptionIdsOf(to.agentId)
+    return carriedProvider(this.deps.agentProviders, record, to, modelIds)
   }
 
   /** Binds a per-process bridge token lease to a live session, releasing any prior lease first. */
@@ -39292,10 +39299,9 @@ export class SessionManager {
         this.noteOwnerWidened(live)
       }
     }
-    await this.setConfigOptionInternal(sessionId, optionId, value, {
-      remember: true,
-      byOwner: true,
-    })
+    await this.userActions.during(sessionId, () =>
+      this.setConfigOptionInternal(sessionId, optionId, value, { remember: true, byOwner: true }),
+    )
     this.noteModeChosen(sessionId, optionId)
   }
 
@@ -39425,7 +39431,10 @@ export class SessionManager {
         !opts.fromPendingSwitch &&
         harnessOf(live.record.agentId) === 'omp' &&
         parseOmpModelRestoreError(live.thread.session.error?.message) !== null
-      const canRecoverModel = canRecoverCodexModel || canRecoverOmpModel
+      // OMP names a model to go on with only as it opens.
+      const waits = (): boolean =>
+        opts.byOwner === true && !canRecoverOmpModel && waitsForMessage(live, option)
+      const canRecoverModel = canRecoverCodexModel || canRecoverOmpModel || waits()
       if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverModel) {
         throw busyError(status)
       }
@@ -39489,47 +39498,7 @@ export class SessionManager {
         live.record.worktree?.removed === 'branch' &&
         !isWorktreeUnreadable(live.record.worktree)
       ) {
-        const previousConfig = live.thread.session.config
-        const rawNext = previousConfig.map((item): ConfigOption =>
-          item.id === optionId ? { ...item, value } : item,
-        )
-        const modelBefore = modelOf(previousConfig)
-        const modelAfter = modelOf(rawNext)
-        const modelChanged =
-          modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
-        const next =
-          option.category === 'model' && modelAfter !== null
-            ? this.reconcileConfigForModel(live.record.agentId, rawNext, modelAfter, {
-                previousConfig,
-                preferKnown: true,
-              }).config
-            : rawNext
-        if (modelChanged) {
-          live.contextRevision++
-          live.contextOverflowCompactTried = false
-          live.contextOverflowNoticeShown = false
-          live.agyAutoCompact = createAgyAutoCompactState()
-        }
-        const syncedProvider =
-          option.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
-        this.update(live, {
-          config: this.withPendingModel(live, next),
-          ...(syncedProvider ? { provider: syncedProvider } : {}),
-          ...(modelChanged
-            ? { context: { key: '', breakdown: null, loading: false, error: null } }
-            : {}),
-        })
-        if (
-          live.record.origin === 'task' &&
-          option.category === 'mode' &&
-          typeof value === 'string'
-        ) {
-          this.syncTaskModeOverride(live, value)
-        }
-        if (live.saved) this.persist(live)
-        this.touch(live.id)
-        if (opts.remember) this.rememberOption(live, option, value, next)
-        return
+        return this.setOptionLocally(live, option, value, opts.remember)
       }
       // 未附着的 OMP 历史会话使用 Kettu 托管权限模式时，发消息前切换模式仅在本地更新并落盘，不提前触发 attachClosed。
       if (
@@ -39628,6 +39597,10 @@ export class SessionManager {
           live.failure = null
           this.update(live, { status: 'closed', error: null })
           this.save(live)
+        }
+        if (waits()) {
+          keepChoice(live.record, option.id, value)
+          return this.setOptionLocally(live, option, value, opts.remember)
         }
         const attachFallbackModel =
           harnessOf(live.record.agentId) === 'omp' &&
@@ -39910,6 +39883,55 @@ export class SessionManager {
         throw agentError(error)
       }
     })
+  }
+
+  /** Sets an option of a session its agent does not have open, which it gets as it attaches. */
+  private setOptionLocally(
+    live: Live,
+    option: ConfigOption,
+    value: string | boolean,
+    remember: boolean,
+    from: { previousConfig?: ConfigOption[]; pickedEffort?: string | null } = {},
+  ): void {
+    const { previousConfig = live.thread.session.config, ...picked } = from
+    const rawNext = previousConfig.map((item): ConfigOption => {
+      if (item.id !== option.id) return item
+      const rest = { ...item, value } as ConfigOption
+      delete rest.pending
+      return rest
+    })
+    const modelBefore = modelOf(previousConfig)
+    const modelAfter = modelOf(rawNext)
+    const modelChanged = modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+    const next =
+      option.category === 'model' && modelAfter !== null
+        ? this.reconcileConfigForModel(live.record.agentId, rawNext, modelAfter, {
+            previousConfig,
+            preferKnown: true,
+            ...picked,
+          }).config
+        : rawNext
+    if (modelChanged) {
+      live.contextRevision++
+      live.contextOverflowCompactTried = false
+      live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
+    }
+    const syncedProvider =
+      option.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
+    this.update(live, {
+      config: this.withPendingModel(live, next),
+      ...(syncedProvider ? { provider: syncedProvider } : {}),
+      ...(modelChanged
+        ? { context: { key: '', breakdown: null, loading: false, error: null } }
+        : {}),
+    })
+    if (live.record.origin === 'task' && option.category === 'mode' && typeof value === 'string') {
+      this.syncTaskModeOverride(live, value)
+    }
+    if (live.saved) this.persist(live)
+    this.touch(live.id)
+    if (remember) this.rememberOption(live, option, value, next)
   }
 
   /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */
@@ -42795,6 +42817,8 @@ export class SessionManager {
       live.thread.session.status === 'running' &&
       live.turn !== null &&
       !live.turn.ended &&
+      // A message that stops the turn starts the next one; it must not join the one it stops.
+      !(live.turn.cancelRequested && live.sendNextInterSession) &&
       live.turn.promptDispatched === true &&
       !live.turn.autoCompact &&
       live.connection !== null &&
@@ -43803,6 +43827,11 @@ export class SessionManager {
       }
       break
     }
+    explicitProvider ??= this.providerFor(live.record, {
+      agentId: params.agentId,
+      options: validatedOptions,
+      provider: explicitProvider,
+    })
     const providerChanged =
       explicitProvider !== undefined &&
       ((live.record.provider?.providerId ?? null) !== (explicitProvider?.providerId ?? null) ||

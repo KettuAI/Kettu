@@ -37,7 +37,7 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
   )
   const [open, setOpen] = useState(false)
   if (!entry) return null
-  const text = entry.roleTitle
+  const took = entry.roleTitle
     ? entry.turns > 0
       ? t('takeover.roleCarried', { agent: name, role: entry.roleTitle, count: entry.turns })
       : t('takeover.roleTitle', { agent: name, role: entry.roleTitle })
@@ -52,6 +52,10 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
       : entry.turns > 0
         ? t('takeover.carried', { agent: name, count: entry.turns })
         : t('takeover.title', { agent: name })
+  const text =
+    entry.provider === undefined
+      ? took
+      : `${took} \u00b7 ${entry.provider ?? t('takeover.ownSignIn')}`
   const icon = (
     <HugeiconsIcon
       icon={ArrowDataTransferHorizontalIcon}

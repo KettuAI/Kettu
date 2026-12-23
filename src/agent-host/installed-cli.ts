@@ -5,9 +5,10 @@
 import { open, readFile, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { InstalledCli, InstalledCliProblem } from '@shared/agent-host'
+import type { InstalledCli, InstalledCliProblem, ProgramFailureCause } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
+import { failureDetails } from './failure-output'
 import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
@@ -725,7 +726,7 @@ export type CliVersion =
        */
       customLauncher?: true
     }
-  | { error: string }
+  | { error: string; output?: string; cause?: ProgramFailureCause }
 /** Asks `<program> <words> --version`; `words` name the script a runner such as Node.js runs. */
 export type CliProbe = (
   program: string,
@@ -838,7 +839,9 @@ export class CliVersions {
     })
     const failure = programFailure(name, result, timeoutMs)
     const transient = transientOf(result)
-    if (failure) return { answer: { error: failure }, transient }
+    if (failure) {
+      return { answer: { error: failure, ...failureDetails(result.output.toString()) }, transient }
+    }
     const version = parseCliVersion(result.stdout)
     const answer = version ? { version } : { error: t('agent.program.noVersion', { name }) }
     return { answer, transient: null }
@@ -897,7 +900,8 @@ export class CliVersions {
     }
 
     const reason = init.error ?? flagFailure ?? t('agent.program.noVersion', { name })
-    return { answer: { error: reason }, transient: init.transient }
+    const details = !init.error && flagFailure ? failureDetails(flagResult.output.toString()) : {}
+    return { answer: { error: reason, ...details }, transient: init.transient }
   }
 
   /**
@@ -1016,7 +1020,8 @@ function answered(
   answer: CliVersion | null,
 ): InstalledCli {
   if (answer && 'error' in answer) {
-    return { ...found, version: null, problem: { kind: 'failed', reason: answer.error } }
+    const { error: reason, ...details } = answer
+    return { ...found, version: null, problem: { kind: 'failed', reason, ...details } }
   }
   return { ...found, version: answer?.version ?? null, problem: null }
 }

@@ -73,6 +73,24 @@ export interface BinaryInstalls {
    * placed in `~/.local/bin` or `~/.gemini/bin`).
    */
   scriptExtraHomes?: string[][]
+  /**
+   * The variables that move the folder the script installs into, whose `bin` holds the program; an
+   * update names the program's own folder in the first.
+   */
+  scriptFolderVariables?: string[]
+  /**
+   * The script's addresses by region, for a vendor with more than one, which only update a copy
+   * the script installed. The script notes its region in `file` of the program's data folder:
+   * `home` from the home folder, or the one `variable` names.
+   */
+  scriptRegions?: {
+    variable: string
+    home: string[]
+    file: string
+    scripts: Record<string, { script: string; scriptWin: string }>
+  }
+  /** What the script takes from its environment, shown with the command. */
+  scriptEnv?: Record<string, string>
   /** The program's own update command, for a script install that has one, such as `claude update`. */
   selfUpdate?: string[]
   /**
@@ -195,11 +213,12 @@ function scriptPlan(
   curl: string | null,
   platform: Platform,
   args: string[] = [],
+  env?: Record<string, string>,
 ): InstallPlan {
   const curlWords = { command: 'curl', args: ['-fsSL', url] }
   const download = formatCommand(curlWords, platform)
   const invocation = formatCommand(
-    { command: shellName, args: args.length ? ['-s', '--', ...args] : [] },
+    { command: shellName, args: args.length ? ['-s', '--', ...args] : [], ...(env ? { env } : {}) },
     platform,
   )
   const pipeline = `${download} | ${invocation}`
@@ -526,7 +545,13 @@ export function brewCaskOf(
 export function installMethodOf(
   installs: BinaryInstalls,
   realPath: string,
-  ctx: { platform: Platform; home: string; xdgDataHome?: string },
+  ctx: {
+    platform: Platform
+    home: string
+    xdgDataHome?: string
+    /** The folders the environment has the install script use instead. */
+    scriptFolders?: readonly string[]
+  },
 ): ProgramMethod | null {
   const p = platformPath(ctx.platform)
   const file = ctx.platform === 'win32' ? realPath.toLowerCase().replaceAll('\\', '/') : realPath
@@ -555,6 +580,7 @@ export function installMethodOf(
   const scriptHome =
     ctx.platform === 'win32' ? (installs.scriptHomeWin ?? installs.scriptHome) : installs.scriptHome
   if (scriptHome && under(p.join(ctx.home, ...scriptHome))) return 'script'
+  if (ctx.scriptFolders?.some(under)) return 'script'
   // Official Unix installers using ~/.local/share/<app> follow XDG_DATA_HOME when set.
   if (
     ctx.platform !== 'win32' &&
@@ -587,6 +613,8 @@ export interface GlobalInstall {
    * a copy installed outside a global folder Kettu recognizes, as into a project.
    */
   dir: string | null
+  /** The project a copy npm installed outside its global folder is in. */
+  project?: string
 }
 
 /**
@@ -921,18 +949,29 @@ export async function updatePlan(
     brewCask?: string | null
     /** The version a package manager installs; its newest when not given. */
     version?: string
+    /** Installs again a program that cannot run, whatever version it has. */
+    reinstall?: boolean
   },
 ): Promise<UpdatePlan | null> {
   const { platform } = ctx
   switch (method) {
     case 'script': {
-      const selfPlan = selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
+      // A program that cannot run cannot update itself either.
+      const selfPlan = ctx.reinstall
+        ? null
+        : selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
       if (selfPlan) return selfPlan
       if (platform === 'win32') {
         if (!installs.scriptWin) return null
         const powershell = await findPowerShell(ctx)
         const plan = powerShellScriptPlan(installs.scriptWin, powershell)
-        return { command: plan.command, run: plan.run }
+        const env = installs.scriptEnv
+        if (!env) return { command: plan.command, run: plan.run }
+        const set = Object.entries(env).map(([k, v]) => `$env:${k}='${v.replace(/'/g, "''")}'`)
+        return {
+          command: [...set, plan.command].join('; '),
+          run: plan.run ? { ...plan.run, env } : null,
+        }
       }
       if (!installs.script) return null
       const shellName = installs.scriptShell ?? 'bash'
@@ -946,6 +985,7 @@ export async function updatePlan(
         curl,
         platform,
         installs.scriptArgs,
+        installs.scriptEnv,
       )
       return { command: plan.command, run: plan.run }
     }
@@ -954,7 +994,7 @@ export async function updatePlan(
       const name = caskName ?? installs.brew
       if (!name) return null
       const brew = await findCommand('brew', ctx)
-      const args = ['upgrade', ...(caskName ? ['--cask'] : []), name]
+      const args = [ctx.reinstall ? 'reinstall' : 'upgrade', ...(caskName ? ['--cask'] : []), name]
       return {
         command: formatCommand({ command: 'brew', args }, platform),
         run: brew ? { program: brew, args } : null,
@@ -963,7 +1003,13 @@ export async function updatePlan(
     case 'winget': {
       if (!installs.winget) return null
       const winget = await findCommand('winget', ctx)
-      const args = ['upgrade', '--id', installs.winget, '-e']
+      const args = [
+        ctx.reinstall ? 'install' : 'upgrade',
+        '--id',
+        installs.winget,
+        '-e',
+        ...(ctx.reinstall ? ['--force'] : []),
+      ]
       return {
         command: formatCommand({ command: 'winget', args }, platform),
         run: winget ? { program: winget, args: [...args, '--disable-interactivity'] } : null,

@@ -113,7 +113,12 @@ export function splitEditorText(text: string): ParsedEditorText {
   return { lines, breaks, defaultBreak: dominantLineBreak(breaks) }
 }
 
-/** Reconstructs disk text from logical lines and their per-line breaks. */
+/**
+ * Reconstructs disk text from logical lines and their per-line breaks. A CR and an LF with nothing
+ * between them would read as one break, so one of the two is written as CRLF, which joins with no
+ * neighbor. That is the `fallback` one: inserted breaks are always of that kind, so a break the
+ * file came with stays as it is next to an inserted one.
+ */
 export function joinEditorLines(
   lines: readonly string[],
   breaks: readonly LineBreak[],
@@ -121,9 +126,19 @@ export function joinEditorLines(
 ): string {
   if (lines.length === 0) return ''
   if (lines.length === 1) return lines[0]!
+  const breakAt = (index: number): LineBreak => breaks[index] ?? fallback
+  const joins = (index: number): boolean =>
+    index >= 0 &&
+    lines[index + 1] === '' &&
+    index + 2 < lines.length &&
+    breakAt(index) === '\r' &&
+    breakAt(index + 1) === '\n'
   const parts: string[] = [lines[0]!]
   for (let i = 1; i < lines.length; i++) {
-    parts.push(breaks[i - 1] ?? fallback, lines[i]!)
+    const own = breakAt(i - 1)
+    const widened =
+      own === '\r' ? fallback === '\r' && joins(i - 1) : fallback !== '\r' && joins(i - 2)
+    parts.push(widened ? '\r\n' : own, lines[i]!)
   }
   return parts.join('')
 }
