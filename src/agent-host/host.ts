@@ -13053,7 +13053,7 @@ export class AgentHost {
         }
       },
       'sessions.answerProjectMcp': ({ sessionId, entryId, decision }, { device }) => {
-        sessions.answerProjectMcp(sessionId, entryId, decision, fromDevice(device))
+        return sessions.answerProjectMcp(sessionId, entryId, decision, fromDevice(device))
       },
       'sessions.answerProjectHooks': ({ sessionId, entryId }) => {
         sessions.answerProjectHooks(sessionId, entryId)

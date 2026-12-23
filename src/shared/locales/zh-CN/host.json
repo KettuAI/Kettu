@@ -84,6 +84,8 @@
     "worktreeInterrupted": "工作树的准备被中断了。可以重新运行，或者跳过直接继续。",
     "externalWorktreeProtected": "这个会话使用的是外部 Git 工作树，并非由 Kettu 创建，因此不会被自动清理、移除或修改。",
     "importCwdMissing": "原工作目录 {{path}} 在磁盘上已不存在。请指定替代目录，或以对话副本方式导入。",
+    "importTooLarge": "这个会话太大，无法导入：压缩的历史解开后超过 1 GB。",
+    "importUnreadable": "这个会话的压缩历史已损坏，无法读取。",
     "unregisteredConfigDir": "该会话来自尚未在 Kettu 中注册的独立 {{agent}} 配置目录（{{path}}）。可先将其注册为独立智能体，或切换其他智能体继续。",
     "importedResumableTitle": "已导入 {{agent}} 可续接会话",
     "importedResumableDescription": "更早的对话正文保存在 {{agent}} 内部。发送下一条消息即可原地续接该会话。",

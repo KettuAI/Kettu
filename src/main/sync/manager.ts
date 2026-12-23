@@ -54,6 +54,7 @@ import {
   computeSyncChecksum,
   createActiveRecord,
   createTombstoneRecord,
+  earlierForms,
   mergeCollectionItem,
   pruneExpiredTombstones,
   SyncBackupStore,
@@ -131,7 +132,13 @@ const PREFERENCE_ITEM_IDS: ReadonlySet<string> = new Set([
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
-  upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
+  upserts: Array<{
+    domain: Exclude<ConfigSyncDomain, 'settings'>
+    itemId: string
+    value: unknown
+    /** The user chose this version, so nothing of the one here is kept beside it. */
+    replaces?: boolean
+  }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
 
@@ -1770,6 +1777,7 @@ export class ConfigSyncManager {
               domain: conflict.domain,
               itemId: conflict.itemId,
               value: structuredClone(effectiveValue),
+              replaces: true,
             })
             nextItemState = {
               etag: prev?.etag ?? null,
@@ -3661,10 +3669,11 @@ export class ConfigSyncManager {
         ) {
           // Another computer's earlier version sent it without these: sending them back would only
           // have it answer again.
-          const reduced = withoutLaterFields(value)
-          if (computeSyncChecksum(reduced) === existing.record.checksum) {
+          const sent = existing.record.checksum
+          const reduced = earlierForms(value).find((form) => computeSyncChecksum(form) === sent)
+          if (reduced && sent !== null) {
             value = reduced
-            checksum = existing.record.checksum
+            checksum = sent
           }
         }
 

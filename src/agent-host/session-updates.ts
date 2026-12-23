@@ -158,6 +158,9 @@ export type MapperEffect =
       /** Epoch ms when the retry was logged/observed, used to drop stale async reads. */
       observedAt?: number
     }
+  // The estimated tokens of the thought the agent is in, null once it ended or when the estimate
+  // belongs to none. `heard`: the agent itself just sent one, so its turn is alive.
+  | { kind: 'thinking'; tokens: number | null; heard: boolean }
   // The active turn entered or left an interruptible wait (such as clock.sleep or Sleep).
   | { kind: 'interruptibleWait'; id: string; active: boolean }
   // The agent's guess at the user's next message, after a turn ended.

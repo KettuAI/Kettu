@@ -2395,6 +2395,8 @@ export class ClaudeConnection implements AgentConnection {
           this.takeModel(session, fallback)
       } else if (system.subtype === 'elicitation_complete') {
         this.pageDone(message as ElicitationCompleteMessage)
+      } else if (system.subtype === 'thinking_tokens') {
+        if (!system.agent_id && !system.parent_tool_use_id) turn?.onActivity?.()
       } else if (system.subtype === 'session_title_changed') {
         if (session.options.hidden) return
       }

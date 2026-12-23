@@ -1,0 +1,219 @@
+import path from 'node:path'
+import type { HarnessId } from '@shared/agents'
+import type { AnsweredServer } from '../project-mcp'
+import { JsonFile, type LogFn, type SessionRecord } from '../storage'
+import type { Live, ProjectAsk } from './live'
+import { workDir } from './worktree-records'
+
+/** What a session's card asks about its folder, until the user answers it. */
+export interface FolderQuestion {
+  entryId: string
+  /** The key the answer is kept by. */
+  folder: string
+  /** Where the session worked when it asked; elsewhere the question is about another folder. */
+  cwd: string
+  servers: AnsweredServer[]
+  settings: { harness: HarnessId; digest: string } | null
+}
+
+export interface FolderQuestionsFile {
+  version: 1
+  sessions: Record<string, FolderQuestion>
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const isText = (value: unknown): value is string => typeof value === 'string' && value !== ''
+
+function questionOf(value: unknown): FolderQuestion | null {
+  if (!isRecord(value) || !isText(value.entryId) || !isText(value.folder) || !isText(value.cwd)) {
+    return null
+  }
+  const { settings } = value
+  if (!Array.isArray(value.servers)) return null
+  const servers: AnsweredServer[] = []
+  for (const server of value.servers) {
+    if (!isRecord(server) || !isText(server.name) || !isText(server.digest)) return null
+    servers.push({ name: server.name, digest: server.digest })
+  }
+  let asked: FolderQuestion['settings'] = null
+  if (settings !== null) {
+    if (!isRecord(settings) || !isText(settings.harness) || !isText(settings.digest)) return null
+    asked = { harness: settings.harness as HarnessId, digest: settings.digest }
+  }
+  if (servers.length === 0 && !asked) return null
+  return {
+    entryId: value.entryId,
+    folder: value.folder,
+    cwd: value.cwd,
+    servers,
+    settings: asked,
+  }
+}
+
+export function parseFolderQuestionsFile(
+  data: Record<string, unknown>,
+): FolderQuestionsFile | string {
+  if (!isRecord(data.sessions)) return 'sessions is not an object'
+  const sessions: FolderQuestionsFile['sessions'] = {}
+  for (const [id, value] of Object.entries(data.sessions)) {
+    // One that does not read is dropped: the session's next start asks again.
+    const question = questionOf(value)
+    if (question) sessions[id] = question
+  }
+  return { version: 1, sessions }
+}
+
+export function folderQuestionsFile(stateDir: string, log: LogFn): JsonFile<FolderQuestionsFile> {
+  return new JsonFile<FolderQuestionsFile>({
+    file: path.join(stateDir, 'folder-questions.json'),
+    version: 1,
+    migrations: {},
+    parse: parseFolderQuestionsFile,
+    empty: () => ({ version: 1, sessions: {} }),
+    log,
+    debounceMs: 0,
+  })
+}
+
+/** What it needs of the session manager. */
+export interface FolderQuestionsHost {
+  readonly live: Map<string, Live>
+  readonly records: Map<string, SessionRecord>
+  touch(sessionId: string): void
+}
+
+/** The user's own sessions and Bots' chats; any other one was started for them. */
+const openedByUser = (record: SessionRecord): boolean =>
+  (record.origin === 'user' || record.origin === 'bot_main') &&
+  record.startedBy === undefined &&
+  record.remoteStartedBy === undefined
+
+/**
+ * The questions about folders that wait for the user, by the session whose thread holds the card.
+ * They outlive the session's time in memory and the app, and allow nothing by themselves.
+ */
+export class FolderQuestions {
+  private readonly open = new Map<string, FolderQuestion>()
+
+  constructor(
+    private readonly host: FolderQuestionsHost,
+    private readonly file: JsonFile<FolderQuestionsFile>,
+  ) {}
+
+  /** Takes up what still waits; `answered` tells one the folder has an answer for by now. */
+  async load(answered: (question: FolderQuestion) => boolean): Promise<void> {
+    const { sessions } = await this.file.load()
+    for (const [id, question] of Object.entries(sessions)) {
+      const record = this.host.records.get(id)
+      if (!record || record.archivedAt !== undefined) continue
+      if (workDir(record) !== question.cwd || answered(question)) continue
+      this.open.set(id, question)
+    }
+    if (this.open.size !== Object.keys(sessions).length) this.save()
+  }
+
+  flush(): Promise<void> {
+    return this.file.flush()
+  }
+
+  get(sessionId: string): FolderQuestion | undefined {
+    return this.open.get(sessionId)
+  }
+
+  /** The entry of the card that waits in the session's thread. */
+  entryOf(sessionId: string): string | undefined {
+    return this.open.get(sessionId)?.entryId
+  }
+
+  ofFolder(folder: string): [string, FolderQuestion][] {
+    return [...this.open].filter(([, question]) => question.folder === folder)
+  }
+
+  set(sessionId: string, question: FolderQuestion): void {
+    this.open.set(sessionId, question)
+    this.save()
+    this.touchFrom(sessionId)
+  }
+
+  delete(sessionId: string): boolean {
+    if (!this.open.delete(sessionId)) return false
+    this.save()
+    this.touchFrom(sessionId)
+    return true
+  }
+
+  /** Whether the session, or one started from it at any depth, holds a card that waits. */
+  asks(sessionId: string): boolean {
+    for (const id of this.open.keys()) {
+      if (this.shown(id) && (id === sessionId || this.starters(id).includes(sessionId))) return true
+    }
+    return false
+  }
+
+  /**
+   * Whether a session started for the user leaves `ask` to a card that waits elsewhere, so that
+   * several of them ask once. One the user opened always has the card in front of them.
+   */
+  covered(sessionId: string, folder: string, ask: ProjectAsk): boolean {
+    const record = this.recordOf(sessionId)
+    if (!record || openedByUser(record)) return false
+    return this.ofFolder(folder).some(([id, question]) => {
+      const holder = this.recordOf(id)
+      if (id === sessionId || !holder || !this.shown(id)) return false
+      // A routine's or a workflow's session is listed apart, so only its like leaves it to that.
+      if (
+        holder.origin !== 'user' &&
+        holder.origin !== 'bot_main' &&
+        holder.origin !== record.origin
+      ) {
+        return false
+      }
+      return (
+        ask.servers.every(({ digest }) => question.servers.some((s) => s.digest === digest)) &&
+        (!ask.settings ||
+          (ask.settings.digest === question.settings?.digest &&
+            ask.settings.harness === question.settings.harness))
+      )
+    })
+  }
+
+  /** Whether the user can come to the card: its session is listed, and its thread still has it. */
+  private shown(sessionId: string): boolean {
+    const question = this.open.get(sessionId)
+    const record = this.recordOf(sessionId)
+    if (!question || !record || record.archivedAt !== undefined) return false
+    const live = this.host.live.get(sessionId)
+    if (!live) return true
+    return (
+      !live.prepared &&
+      (question.entryId in live.thread.byId || live.positions.has(question.entryId))
+    )
+  }
+
+  private recordOf(sessionId: string): SessionRecord | undefined {
+    return this.host.live.get(sessionId)?.record ?? this.host.records.get(sessionId)
+  }
+
+  /** The sessions above one, from the one that started it up. */
+  private starters(sessionId: string): string[] {
+    const above: string[] = []
+    let record = this.recordOf(sessionId)
+    while (record) {
+      const id: string | null = record.startedBy ?? record.parentId
+      if (id === null || id === sessionId || above.includes(id)) break
+      above.push(id)
+      record = this.recordOf(id)
+    }
+    return above
+  }
+
+  private touchFrom(sessionId: string): void {
+    for (const id of [sessionId, ...this.starters(sessionId)]) this.host.touch(id)
+  }
+
+  private save(): void {
+    this.file.save({ version: 1, sessions: Object.fromEntries(this.open) })
+  }
+}

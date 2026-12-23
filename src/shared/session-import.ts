@@ -200,6 +200,8 @@ export interface DiscoveredImportSession {
   cache?: PromptCache | null
   /** True when an external process (such as a terminal) still holds this session open. */
   held?: boolean
+  /** Its compressed history inflates to more than Kettu reads: it is listed, but not imported. */
+  tooLarge?: true
   /** True when already imported into Kettu (native, resumable, or replica). */
   imported: boolean
   importedSessionId?: string | null
@@ -293,11 +295,19 @@ export interface DiscoverImportableParams {
   cursor?: string
 }
 
+/** Histories of one harness that could not be read, and so are not listed. */
+export interface UnreadableHistories {
+  harnessId: HarnessId
+  count: number
+}
+
 export interface DiscoverImportableResult {
   sessions: DiscoveredImportSession[]
   projects: DiscoveredImportProject[]
   unregisteredConfigDirs: UnregisteredConfigDir[]
   warnings: DiscoveryWarning[]
+  /** Counted in every folder scanned, since an unreadable history does not tell its own. */
+  unreadable?: UnreadableHistories[]
   total: number
   nextCursor: string | null
 }
