@@ -14,11 +14,14 @@ import {
   clampSheetZoom,
   isDefaultSheetZoom,
   matchSheetZoomShortcut,
+  placeAt,
   resetSheetZoom,
   rowCells,
   scaleSheetSize,
   sheetZoomMetrics,
   sheetZoomPercent,
+  sizeOf,
+  startOf,
   stepSheetZoom,
   wheelSheetZoom,
 } from './sheet-zoom'
@@ -209,53 +212,84 @@ describe('sheet-zoom', () => {
       expect(rowCells(cols, cellCol, 1, 5, 1, 2)).toEqual([{ col: 2, cell: 2 }])
     })
 
-    it('keeps top-left pinned on button zoom and focal cell anchored on pointer wheel zoom', () => {
-      const atOrigin = anchoredSheetScroll({
-        scrollLeft: 0,
-        scrollTop: 0,
-        prevHeadWidth: 40,
-        prevHeadHeight: 22,
-        nextHeadWidth: 48,
-        nextHeadHeight: 26,
-        prevColsTotal: 1000,
-        nextColsTotal: 1200,
-        prevRowsTotal: 2000,
-        nextRowsTotal: 2400,
-        anchor: null,
+    describe('anchoredSheetScroll', () => {
+      const layoutAt = (zoom: number, rows: number[], cols: number[]) => ({
+        rows: buildScaledAxis(rows.length, new Float32Array(rows), SHEET_DEFAULT_ROW, zoom),
+        cols: buildScaledAxis(cols.length, new Float32Array(cols), SHEET_DEFAULT_COL, zoom),
+        metrics: sheetZoomMetrics(zoom, rows.length),
       })
-      expect(atOrigin).toEqual({ left: 0, top: 0 })
+      /** The orders of #10144: rows of 25 px, then of 24 px; columns alike, some of them hidden. */
+      const orders = (zoom: number) =>
+        layoutAt(
+          zoom,
+          Array.from({ length: 4000 }, (_, i) => (i < 2000 ? 25 : 24)),
+          Array.from({ length: 300 }, (_, i) => (i % 7 === 3 ? 0 : i < 100 ? 45 : 64)),
+        )
 
-      const scrolled = anchoredSheetScroll({
-        scrollLeft: 250,
-        scrollTop: 500,
-        prevHeadWidth: 40,
-        prevHeadHeight: 22,
-        nextHeadWidth: 48,
-        nextHeadHeight: 26,
-        prevColsTotal: 1000,
-        nextColsTotal: 1200,
-        prevRowsTotal: 2000,
-        nextRowsTotal: 2400,
-        anchor: null,
+      it('keeps the top left cell and the place in it, whatever the other rows measure', () => {
+        const prev = orders(1)
+        const next = orders(1.1)
+        expect(prev.rows.total).not.toBe(4000 * 25)
+        const at = { left: startOf(prev.cols, 151), top: 2000 * 25 }
+        expect(anchoredSheetScroll(prev, next, at, null)).toEqual({
+          left: startOf(next.cols, 151),
+          top: startOf(next.rows, 2000),
+        })
+        const half = { left: startOf(prev.cols, 151) + 32, top: 2000 * 25 + 6 }
+        const moved = anchoredSheetScroll(prev, next, half, null)
+        expect(moved.top).toBeCloseTo(startOf(next.rows, 2000) + sizeOf(next.rows, 2000) / 4)
+        expect(moved.left).toBeCloseTo(startOf(next.cols, 151) + sizeOf(next.cols, 151) / 2)
+        expect(anchoredSheetScroll(prev, next, { left: 0, top: 0 }, null)).toEqual({
+          left: 0,
+          top: 0,
+        })
       })
-      expect(scrolled).toEqual({ left: 300, top: 600 })
 
-      const wheelAnchored = anchoredSheetScroll({
-        scrollLeft: 100,
-        scrollTop: 200,
-        prevHeadWidth: 40,
-        prevHeadHeight: 22,
-        nextHeadWidth: 48,
-        nextHeadHeight: 26,
-        prevColsTotal: 1000,
-        nextColsTotal: 1200,
-        prevRowsTotal: 2000,
-        nextRowsTotal: 2400,
-        anchor: { x: 240, y: 122 },
+      it('keeps the cell under the pointer', () => {
+        for (const [from, to] of [
+          [1, 1.1],
+          [1.6, 0.7],
+          [0.93, 1.27],
+        ] as const) {
+          const prev = orders(from)
+          const next = orders(to)
+          const anchor = { x: 340, y: 210 }
+          const under = (layout: typeof prev, scroll: { left: number; top: number }) => ({
+            row: placeAt(layout.rows, scroll.top + anchor.y - layout.metrics.headHeight),
+            col: placeAt(layout.cols, scroll.left + anchor.x - layout.metrics.headWidth),
+          })
+          const at = { left: startOf(prev.cols, 180) + 11, top: startOf(prev.rows, 2600) + 7 }
+          const before = under(prev, at)
+          const after = under(next, anchoredSheetScroll(prev, next, at, anchor))
+          expect(after.row.index).toBe(before.row.index)
+          expect(after.row.part).toBeCloseTo(before.row.part)
+          expect(after.col.index).toBe(before.col.index)
+          expect(after.col.part).toBeCloseTo(before.col.part)
+        }
       })
-      // contentX = 100 + (240 - 40) = 300 -> 360; nextOffsetX = 240 - 48 = 192 -> scrollLeft = 168
-      // contentY = 200 + (122 - 22) = 300 -> 360; nextOffsetY = 122 - 26 = 96 -> scrollTop = 264
-      expect(wheelAnchored).toEqual({ left: 168, top: 264 })
+
+      it('goes there and back over every zoom step', () => {
+        const start = { left: startOf(orders(1).cols, 120), top: startOf(orders(1).rows, 3100) + 5 }
+        let zoom = 1
+        let scroll = start
+        for (const step of [1.1, 1.2, 1.3, 1.6, 1.3, 0.9, 0.7, 0.8, 1]) {
+          scroll = anchoredSheetScroll(orders(zoom), orders(step), scroll, null)
+          zoom = step
+        }
+        expect(scroll.left).toBeCloseTo(start.left)
+        expect(scroll.top).toBeCloseTo(start.top)
+      })
+
+      it('holds past the last row and in a sheet of one size', () => {
+        const small = (zoom: number) => ({
+          rows: buildScaledAxis(3, null, SHEET_DEFAULT_ROW, zoom),
+          cols: buildScaledAxis(3, null, SHEET_DEFAULT_COL, zoom),
+          metrics: sheetZoomMetrics(zoom, 3),
+        })
+        expect(
+          anchoredSheetScroll(small(1), small(1.5), { left: 0, top: 0 }, { x: 9, y: 400 }),
+        ).toEqual({ left: 0, top: expect.closeTo((400 - 22) * 1.5 - (400 - 33)) })
+      })
     })
   })
 })

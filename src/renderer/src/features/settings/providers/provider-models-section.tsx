@@ -4,6 +4,7 @@
 import { useState } from 'react'
 import { Add01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { MODEL_EDIT_FIELDS } from '@shared/model-edits'
 import {
   applyProviderModelDelete,
   applyProviderModelToggle,
@@ -36,9 +37,10 @@ const JUST_NOW_MS = 60_000
 function unedited(model: ProviderModel, preset: ProviderPreset | null): ProviderModel {
   const known = preset?.models.find((item) => item.id === model.id)
   const { id, enabled, source } = model
+  const edits = Object.fromEntries(MODEL_EDIT_FIELDS.map((field) => [field, false]))
   return known
-    ? { ...known, enabled, source: 'preset' }
-    : { id, enabled, source, contextWindow: null, price: null }
+    ? { ...known, enabled, source: 'preset', edits }
+    : { id, enabled, source, contextWindow: null, price: null, edits }
 }
 
 function GoneRow({

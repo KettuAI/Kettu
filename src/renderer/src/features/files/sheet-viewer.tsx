@@ -46,8 +46,11 @@ import {
   type Axis,
   firstCellFrom,
   indexAt,
+  type AxisPlace,
   makeAxis,
   mergesIn,
+  placeAt,
+  positionOf,
   rowCells,
   cellText,
   scaleSheetSize,
@@ -68,8 +71,8 @@ const OVERSCAN = 4
 const ROW_CHUNK = 24
 const COL_CHUNK = 4
 
-/** Where each sheet was left, at 100% scale, so another tab and back finds the place it was at. */
-const positions = new BoundedMap<string, { top: number; left: number }>(100)
+/** The row and column each sheet was left at, so another tab and back finds them at any zoom. */
+const positions = new BoundedMap<string, { row: AxisPlace; col: AxisPlace }>(100)
 /** Each workbook's zoom factor, so another tab and back keeps the chosen density. */
 const zooms = new BoundedMap<string, number>(100)
 
@@ -326,14 +329,9 @@ function SheetGrid({
   const box = useRef<HTMLDivElement>(null)
   const [drawn, setDrawn] = useState<Drawn | null>(null)
   const pendingAnchor = useRef<{ x: number; y: number } | null>(null)
-  const prevLayout = useRef<{
-    placeKey: string
-    headWidth: number
-    headHeight: number
-    rowsTotal: number
-    colsTotal: number
-    zoom: number
-  } | null>(null)
+  const prevLayout = useRef<{ placeKey: string; layout: typeof layout } | null>(null)
+  // Where the grid was scrolled to: once a zoom makes it smaller, the page itself cuts it short.
+  const scrolled = useRef({ left: 0, top: 0 })
   const latestWheel = useRef(onWheelZoom)
   useEffect(() => {
     latestWheel.current = onWheelZoom
@@ -349,11 +347,6 @@ function SheetGrid({
       metrics,
     }
   }, [sheet, zoom])
-
-  const layoutZoomRef = useRef(layout.metrics.zoom)
-  useLayoutEffect(() => {
-    layoutZoomRef.current = layout.metrics.zoom
-  }, [layout.metrics.zoom])
 
   const measure = useCallback(() => {
     const el = box.current
@@ -391,40 +384,18 @@ function SheetGrid({
     if (!prev || prev.placeKey !== placeKey) {
       const saved = positions.get(placeKey)
       if (saved) {
-        el.scrollTop = saved.top * metrics.zoom
-        el.scrollLeft = saved.left * metrics.zoom
+        el.scrollTop = positionOf(rows, saved.row)
+        el.scrollLeft = positionOf(cols, saved.col)
       }
-    } else if (prev.zoom !== metrics.zoom) {
+    } else if (prev.layout.metrics.zoom !== metrics.zoom) {
       const anchor = pendingAnchor.current
       pendingAnchor.current = null
-      const nextScroll = anchoredSheetScroll({
-        scrollLeft: el.scrollLeft,
-        scrollTop: el.scrollTop,
-        prevHeadWidth: prev.headWidth,
-        prevHeadHeight: prev.headHeight,
-        nextHeadWidth: metrics.headWidth,
-        nextHeadHeight: metrics.headHeight,
-        prevColsTotal: prev.colsTotal,
-        nextColsTotal: cols.total,
-        prevRowsTotal: prev.rowsTotal,
-        nextRowsTotal: rows.total,
-        anchor,
-      })
-      el.scrollLeft = nextScroll.left
-      el.scrollTop = nextScroll.top
-      positions.set(placeKey, {
-        top: el.scrollTop / metrics.zoom,
-        left: el.scrollLeft / metrics.zoom,
-      })
+      const next = anchoredSheetScroll(prev.layout, layout, scrolled.current, anchor)
+      el.scrollLeft = next.left
+      el.scrollTop = next.top
     }
-    prevLayout.current = {
-      placeKey,
-      headWidth: metrics.headWidth,
-      headHeight: metrics.headHeight,
-      rowsTotal: rows.total,
-      colsTotal: cols.total,
-      zoom: metrics.zoom,
-    }
+    prevLayout.current = { placeKey, layout }
+    scrolled.current = { left: el.scrollLeft, top: el.scrollTop }
     measure()
   }, [placeKey, layout, measure])
 
@@ -554,9 +525,9 @@ function SheetGrid({
       className="kp-sheet__scroll"
       style={scrollVars}
       onScroll={(event) => {
-        const { scrollTop, scrollLeft } = event.currentTarget
-        const currentZoom = layoutZoomRef.current
-        positions.set(placeKey, { top: scrollTop / currentZoom, left: scrollLeft / currentZoom })
+        const { scrollTop: top, scrollLeft: left } = event.currentTarget
+        scrolled.current = { left, top }
+        positions.set(placeKey, { row: placeAt(rows, top), col: placeAt(cols, left) })
         measure()
       }}
     >

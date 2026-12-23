@@ -8,6 +8,7 @@ import {
   type ModelReasoningLevel,
   type ProviderModel,
 } from '@shared/providers'
+import { isFieldEdited } from '@shared/model-edits'
 import { withEditedPrice } from '@shared/provider-price'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { errorMessage } from '@renderer/lib/host'
@@ -52,7 +53,11 @@ export interface ModelDialogProps {
 /** The context length the user chose, or null while it follows the provider or public data. */
 function chosenContext(model: ProviderModel | null): number | null {
   if (!model || model.contextWindow === null || model.contextFilled) return null
-  return model.userModified || model.source === 'custom' ? model.contextWindow : null
+  if (isFieldEdited(model, 'contextWindow')) return model.contextWindow
+  // Nothing tells where the length of a model nobody marked comes from.
+  return model.source === 'custom' && !model.userModified && !model.edits
+    ? model.contextWindow
+    : null
 }
 
 /** A price field's number; an empty one counts as 0, anything else as invalid. */
@@ -129,6 +134,10 @@ function ModelForm({
       next.contextWindow = model.contextWindow
     } else {
       delete next.contextFilled
+      // The host sees no change where the length is fixed at what the provider says now.
+      if (contextWindow !== context) {
+        next.edits = { ...model?.edits, contextWindow: contextWindow !== null }
+      }
     }
     if (reasoning && levels.length > 0) next.reasoningLevels = levels
     else delete next.reasoningLevels

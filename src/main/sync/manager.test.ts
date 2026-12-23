@@ -29,15 +29,17 @@ import type {
   HostSyncMemoryEntry,
   HostSyncProjectMetaItem,
   SyncUnavailableScope,
+  HostSyncModelProviderItem,
 } from '@shared/config-sync-bridge'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import { receiveKeptRuns } from '@shared/kept-runs'
-import type { ModelProvider } from '@shared/providers'
+import type { ModelProvider, ProviderModel } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
 import type { CustomModelTier } from '@shared/workflow'
+import { syncedModels } from '../../agent-host/providers/model-edits'
 import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
 import { KettuCloudSyncBackend, SyncBackendError } from './cloud-backend'
@@ -483,7 +485,13 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
           this.routines.set(u.itemId, receiveKeptRuns({ ...next, ...kept }, next))
         } else if (val.kind === 'model_provider') {
           const provider = val as unknown as ModelProvider & { providerKind: ModelProvider['kind'] }
-          this.modelProviders.set(provider.id, { ...provider, kind: provider.providerKind })
+          const item = val as unknown as HostSyncModelProviderItem
+          const before = this.modelProviders.get(provider.id)?.models ?? []
+          this.modelProviders.set(provider.id, {
+            ...provider,
+            kind: provider.providerKind,
+            models: syncedModels(provider.models, { ...item, replaces: u.replaces }, before),
+          })
         } else if (val.kind === 'bot_persona') {
           const persona = val as PortableBotPersonaItem
           const existing = this.botPersonas.get(u.itemId)
@@ -6684,6 +6692,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     domain: ConfigSyncDomain,
     logicalId: string,
     unknown: readonly string[],
+    change?: (value: Record<string, unknown>) => void,
   ): Promise<void> {
     const { masterKey } = (await from.keyStore.loadKey('acc-9136'))!
     const stored = vault.stored(domain, logicalId)!
@@ -6697,6 +6706,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       expect(payload.value).toHaveProperty(field)
       delete payload.value[field]
     }
+    change?.(payload.value)
     const { vaultGeneration } = vault
     const { ciphertext } = encryptSyncJson({
       ...at,
@@ -6961,7 +6971,8 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     expect(b.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
 
     // 0.1.94 and earlier send both items back without the fields they do not know.
-    await sendBackWithout(a, vault, 'optional', PROVIDER, ['endpointsModified', 'routeId'])
+    const later = ['modelEdits', 'endpointsModified', 'routeId']
+    await sendBackWithout(a, vault, 'optional', PROVIDER, later)
     await sendBackWithout(a, vault, 'secrets', PROVIDER_KEY, ['addresses'])
     for (const each of [a, b, a, b]) {
       expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
@@ -6974,6 +6985,65 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     c.adapter.secretsVault!.providerKeyAddresses = { openai: [url] }
     expect((await c.sync()).conflicts).toEqual([])
     expect([...c.adapter.modelProviders.keys()]).toEqual(['openai'])
+  })
+
+  it('settles with earlier versions about edited models, and keeps every edit (#10158)', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const edited: ProviderModel = {
+      id: 'sample',
+      name: 'Mine',
+      contextWindow: 128_000,
+      price: null,
+      priceCleared: true,
+      enabled: true,
+      source: 'synced',
+      userModified: true,
+      edits: { name: true, price: true },
+      reported: { name: 'Sample' },
+    }
+    const url = 'https://proxy.example.com/v1'
+    a.adapter.modelProviders.set('openai', {
+      ...makeProvider(url),
+      endpointsModified: true,
+      routeId: 'cn',
+      models: [edited],
+    })
+    await a.sync()
+    await b.sync()
+    const kept = { name: 'Mine', price: null, priceCleared: true, edits: edited.edits }
+    const model = (on: typeof a) => on.adapter.modelProviders.get('openai')?.models[0]
+    expect(model(b)).toMatchObject(kept)
+
+    // What 0.1.99, 0.1.97 and 0.1.94 send back.
+    const dropped = [['modelEdits'], ['models'], ['endpointsModified', 'routeId']]
+    for (const [index, fields] of dropped.entries()) {
+      await sendBackWithout(
+        a,
+        vault,
+        'optional',
+        PROVIDER,
+        index === 1 ? [] : fields,
+        index === 1
+          ? (value) => delete (value.models as ProviderModel[])[0]!.priceCleared
+          : undefined,
+      )
+      for (const each of [a, b, a, b]) {
+        expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+        expect(model(each)).toMatchObject(kept)
+      }
+    }
+
+    // One whose own listing put the provider's name over the edit gets the edit again, once.
+    await sendBackWithout(a, vault, 'optional', PROVIDER, [], (value) => {
+      ;(value.models as ProviderModel[])[0]!.name = 'Sample'
+    })
+    for (const each of [a, b, a, b]) expect((await each.sync()).conflicts).toEqual([])
+    for (const each of [a, b]) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      expect(model(each)).toMatchObject(kept)
+    }
   })
 
   it('settles when an earlier version sends a routine that keeps all back (#9640)', async () => {
