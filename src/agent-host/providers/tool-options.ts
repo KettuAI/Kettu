@@ -82,6 +82,12 @@ export function mergeProviderToolOptions(
   const providerLevels: Record<string, ConfigOption> = {}
   const providerNoLevels: string[] = []
   const seenEncoded = new Set<string>()
+  const isProviderChoice = (value: string): boolean => decodeProviderModelChoice(value) !== null
+  const knownLevels = excludeOfficial
+    ? Object.fromEntries(
+        Object.entries(cached?.levels ?? {}).filter(([model]) => isProviderChoice(model)),
+      )
+    : cached?.levels
 
   if (config?.bindings.length) {
     for (const binding of config.bindings) {
@@ -120,7 +126,7 @@ export function mergeProviderToolOptions(
           harnessId,
           providerView: { providerId: provider.id, model: entry.id },
           providerRecord: provider,
-          knownLevels: excludeOfficial ? undefined : cached?.levels,
+          knownLevels,
           fallbackOption: undefined,
           pickedValue: undefined,
         })
@@ -216,12 +222,12 @@ export function mergeProviderToolOptions(
   const cleanCachedLevels: Record<string, ConfigOption> = {}
   if (!excludeOfficial && cached?.levels) {
     for (const [key, value] of Object.entries(cached.levels)) {
-      if (!isLeakedModel(key)) cleanCachedLevels[key] = value
+      if (!isLeakedModel(key) && !isProviderChoice(key)) cleanCachedLevels[key] = value
     }
   }
   const cleanCachedNoLevels = excludeOfficial
     ? []
-    : (cached?.noLevels ?? []).filter((key) => !isLeakedModel(key))
+    : (cached?.noLevels ?? []).filter((key) => !isLeakedModel(key) && !isProviderChoice(key))
   const mergedLevels: Record<string, ConfigOption> = excludeOfficial
     ? { ...providerLevels }
     : { ...cleanCachedLevels, ...providerLevels }

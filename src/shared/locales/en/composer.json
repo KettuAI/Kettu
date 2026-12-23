@@ -93,6 +93,8 @@
     "effortHint": "Higher thinks longer, uses more of your plan · {{shortcut}}",
     "effortUnsupported": "Not supported by this model",
     "effortUnsupportedHint": "This model does not support adjustable effort levels.",
+    "effortUnknown": "Known after its first session",
+    "effortUnknownHint": "OpenCode sets the levels of this model itself. They show here once a session has used the model.",
     "customizeEffortAppearance": "Appearance settings…",
     "modelSettings": "Model settings",
     "speed": "Speed",
@@ -193,6 +195,10 @@
       "text": "{{agent}} {{version}} may bring new models",
       "updating": "Updating {{agent}}…",
       "update": "Update"
+    },
+    "needSession": {
+      "text": "New models appear once you open a {{agent}} session",
+      "open": "Open session"
     }
   },
   "heldOutside": {

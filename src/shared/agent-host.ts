@@ -1297,6 +1297,10 @@ export interface AgentOptions {
   pinned?: string[]
   // The models its sessions last started on or switched to, by value, the latest first.
   recent?: string[]
+  // Models the agent's program names that `config` lacks, by their ids there: Cursor lists them only
+  // once a session is opened. `passedModels` are those a session was opened without.
+  newModels?: string[]
+  passedModels?: string[]
   // The permission mode its new sessions start in, from the host's settings: sent with the
   // options, never stored with them.
   startMode?: string

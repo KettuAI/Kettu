@@ -2071,6 +2071,7 @@ export class SessionManager {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
       optionsProgramSeen: (agentId, program) => deps.options?.setProgram(agentId, program),
+      modelsNamed: (agentId, ids) => deps.options?.modelsNamed(agentId, ids),
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.isDegradedAgyConfig(agentId, config, { requireModelOption: true })) return
         if (
@@ -9663,6 +9664,7 @@ export class SessionManager {
       }
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
+    if (next.config) this.providerEfforts.reported(live, next.config)
     if (
       prevStatus === 'awaiting_permission' &&
       next.status === 'running' &&
