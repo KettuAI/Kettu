@@ -2,7 +2,6 @@ import { act, cleanup, render } from '@testing-library/react'
 import { useContext } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiscoveredImportSession, SessionImportPreview } from '@shared/session-import'
-import { SIDEBAR_PAGES } from '@shared/settings'
 import { SIDEBAR_STYLES } from '@shared/sidebar-style'
 import type { InstalledTheme } from '@shared/themes'
 import { computerNodeId, deviceNodeId, relayNodeId } from '@shared/remote/topology'
@@ -13,7 +12,7 @@ import { ThemeRegionBackground } from '@renderer/components/theme-region-backgro
 import { RowEndContext } from '@renderer/features/shell/corner'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { ImportSessionsDialog } from '@renderer/features/sidebar/import-sessions'
-import { OPEN_PAGE } from '@renderer/features/sidebar/sidebar-pages'
+import { OWN_SLOTS } from '@renderer/features/slots/own-slots'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { closeSessionImportDialog, openSessionImportDialog } from '@renderer/stores/session-import'
 import { useRemoteStore } from '@renderer/stores/remote'
@@ -50,10 +49,10 @@ describe.each(RUNS)('App shell mounts every page (%s, %s sidebar)', (locale, sty
       render(<Root />, guard.rootOptions)
       await settle()
       guard.expectNoCrash('App › New session')
-      for (const page of SIDEBAR_PAGES) {
-        act(() => OPEN_PAGE[page]())
+      for (const { key, open } of OWN_SLOTS['sidebar.page']) {
+        act(open)
         await settle()
-        guard.expectNoCrash(`App › ${page}`)
+        guard.expectNoCrash(`App › ${key}`)
       }
       act(() => openSessionImportDialog({ scope: 'all' }))
       await settle()

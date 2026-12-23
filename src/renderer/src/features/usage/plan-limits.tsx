@@ -78,6 +78,8 @@ import {
 } from '@renderer/features/settings/host-sections'
 import { openMarketplace, openProviderSettings, openSettings } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
+import type { LimitFacts } from './limits-data'
+import { LimitsPart } from './limits-part'
 import type { WindowChoice } from './model'
 import type { UsageCard } from './plan-cards'
 import { quotaRange } from './quota-windows'
@@ -125,6 +127,10 @@ function sameLocalDay(a: number, b: number): boolean {
   )
 }
 
+/** A moment as its time today, else with its day. */
+const momentText = (at: number, now: number): string =>
+  sameLocalDay(at, now) ? clockTime(at) : monthDayTime(at)
+
 /** Exact reset timestamp with weekday in the active locale. */
 function resetWithWeekday(at: number, locale: string): string {
   if (locale.startsWith('zh')) {
@@ -145,6 +151,10 @@ function formatUnit(unit: string, t: TFunction<'usage'>): string {
   if (unit === 'requests') return t('limits.units.premiumRequests')
   return unit
 }
+
+/** Whether a saved reset can be spent now. */
+const canSpendReset = (resets: UsageCard['resets']): boolean =>
+  Boolean(resets?.each?.length) && (resets!.error === null || resets!.error === 'failed')
 
 interface CardFailureSummary {
   kind: QuotaReadErrorKind | null
@@ -1198,6 +1208,32 @@ function QuotaAccountCard({
     reading || card.state === 'notYet' || windows.length > 0 || unmeasured.length > 0
   const hasFooter = resets !== null || balances.length > 0 || failed
 
+  const shortcuts = sortable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : undefined
+  const tags = [
+    card.externalSource?.pooledCount &&
+      t('quota.external.pooled', { count: card.externalSource.pooledCount }),
+    card.externalSource?.activeRoute && t('quota.external.activeRoute'),
+  ].filter((tag) => typeof tag === 'string')
+  const factsOf = (limit: PlanLimit): LimitFacts => {
+    const item = windows.find((one) => one.ring.limit === limit)
+    if (!item) return {}
+    const { pace, passed, idle, isOverage, reached } = item.analysis
+    return {
+      label: isOverage ? t('quota.thisMonth') : null,
+      status: formatRowStatus(item, now, t).text,
+      passed: passed === null ? null : Math.round(passed * 100),
+      forecast:
+        pace && pace.outAt !== null && !idle && !reached
+          ? t('quota.tip.runsOutAt', { time: momentText(pace.outAt, now) })
+          : null,
+    }
+  }
+  const openWindow = (window: string) => {
+    const item = windows.find((one) => one.ring.limit.window === window)
+    const range = item && canJumpUsage ? quotaRange(card.key, item.ring.limit, now) : null
+    return range ? () => openUsage(range.choice) : null
+  }
+
   const cardLabel = [card.name, card.plan ?? card.tier, named ? where.join(' · ') : null]
     .filter(Boolean)
     .join(', ')
@@ -1213,149 +1249,191 @@ function QuotaAccountCard({
           onClose={() => setSpending(false)}
         />
       )}
-      <article
-        ref={sortable ? sortableRef : undefined}
-        data-kettu-slot="card"
-        tabIndex={0}
-        aria-label={cardLabel}
-        aria-describedby={sortHintId}
-        aria-keyshortcuts={
-          sortable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : undefined
+      <LimitsPart
+        place="usage"
+        name={card.name}
+        agent={card.agentId}
+        plan={card.tier}
+        host={named ? where.join(' · ') : null}
+        state={reading || failed || card.state === 'notYet' ? card.state : 'ready'}
+        status={
+          failed
+            ? t('limits.failed')
+            : reading
+              ? t('limits.reading')
+              : card.state === 'notYet'
+                ? t('quota.notYetLong')
+                : null
         }
-        className="k-u-qcard"
-        data-sortable={sortable || undefined}
-        data-dragging={isDragging || undefined}
-        data-failed={failed || undefined}
-        onKeyDown={handleCardKeyDown}
-      >
-        <header className="k-u-qcard__head">
-          <span className="k-u-qcard__mk">
-            {card.externalSource ? (
-              <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={16} />
-            ) : (
-              <AgentMark agent={card.agentId} hostId={card.hostId} size={16} mono={!installed} />
-            )}
-          </span>
-          <b className="k-u-qcard__name" title={nameTooltip}>
-            {card.name}
-          </b>
-          {reading ? (
-            <span className="k-u-qreading">
-              <Spinner className="k-u-qreading__spin" />
-              <span>{t('limits.readingShort')}</span>
-            </span>
-          ) : failed ? (
-            <span className="k-u-qtier" data-tone="bad" title={failure?.title ?? undefined}>
-              {t('limits.failed')}
-            </span>
-          ) : (
-            card.tier && <span className="k-u-qtier">{card.tier}</span>
-          )}
-          {card.externalSource?.pooledCount ? (
-            <span className="k-u-qtier">
-              {t('quota.external.pooled', { count: card.externalSource.pooledCount })}
-            </span>
-          ) : null}
-          {card.externalSource?.activeRoute ? (
-            <span className="k-u-qtier" data-tone="accent">
-              {t('quota.external.activeRoute')}
-            </span>
-          ) : null}
-          {card.provenance && card.provenance.length > 1 ? (
-            <MergedProvenanceBadge provenance={card.provenance} now={now} />
-          ) : null}
-          <span className="k-u-qcard__end">
-            {(named || staleAge) && (
-              <span className="k-u-qcard__meta">
-                {named && (
-                  <span className="k-u-qcard__where" title={placesTooltip}>
-                    <Icon icon={ComputerIcon} size={12} />
-                    <span>{where.join(' · ')}</span>
-                  </span>
-                )}
-                {staleAge && (
-                  <span
-                    className="k-u-qcard__age"
-                    title={t('limits.read', { ago: longAgo(card.readAt!, now) })}
-                  >
-                    <Icon icon={Clock01Icon} size={11} />
-                    <span>{staleAge}</span>
-                  </span>
-                )}
-              </span>
-            )}
-            {canJumpUsage && (
-              <button type="button" className="k-u-qcard__go" onClick={() => openUsage()}>
-                <span>{t('quota.viewAccountUsage')}</span>
-                <Icon icon={ArrowRight01Icon} size={13} />
-              </button>
-            )}
-          </span>
-        </header>
-
-        {reading && windows.length === 0 ? (
-          <div aria-busy className="k-u-qtbl k-u-qsk">
-            <span className="sr-only">{t('limits.reading')}</span>
-            {[0, 1, 2].map((i) => (
-              <div key={i} aria-hidden className="contents">
-                <i className="k-u-qsk__n" />
-                <i className="k-u-qsk__b" />
-                <i className="k-u-qsk__p" />
-                <i className="k-u-qsk__t" />
-              </div>
-            ))}
-          </div>
-        ) : card.state === 'notYet' &&
-          windows.length === 0 &&
-          unmeasured.length === 0 &&
-          balances.length === 0 ? (
-          <p className="k-u-qnotyet">{t('quota.notYetLong')}</p>
-        ) : windows.length > 0 || unmeasured.length > 0 ? (
-          <GlideList
-            rows=".k-u-qrow[role='button']"
-            className="k-u-qtbl"
-            data-faded={failed || undefined}
-          >
-            {groups.map((group) => (
-              <div key={group.key} className="contents">
-                {model.showGroupHeadings && (
-                  <span className="k-u-qgh">{groupHeadingText(group, t)}</span>
-                )}
-                {group.items.map((item) => (
-                  <QuotaBarRow
-                    key={item.ring.limit.window}
-                    card={card}
-                    item={item}
-                    groupName={model.showGroupHeadings ? groupHeadingText(group, t) : null}
-                    now={now}
-                    dragging={dragging}
-                    onOpen={canJumpUsage ? openUsage : undefined}
-                  />
-                ))}
-              </div>
-            ))}
-            {unmeasured.map((limit) => (
-              <RemainingOnlyRow key={limit.window} limit={limit} />
-            ))}
-          </GlideList>
-        ) : null}
-
-        {hasFooter && (
-          <QuotaCardFooter
-            card={card}
-            resets={resets}
-            balances={balances}
-            failed={failed}
-            failure={failure}
-            hasBodyAbove={hasWindowBody}
-            hasUncoveredReached={hasUncoveredReached}
-            now={now}
-            away={away}
-            onSpendReset={() => setSpending(true)}
-            onRetry={onRetry}
+        error={failure?.summary}
+        age={staleAge}
+        tags={tags}
+        limits={[...windows.map((item) => item.ring.limit), ...unmeasured]}
+        factsOf={factsOf}
+        balances={balances}
+        resets={resets}
+        mark={<AccountMark card={card} size={16} />}
+        help={failed && failureHelp(card, failure, away, t)}
+        onOpen={canJumpUsage ? () => openUsage() : undefined}
+        openWindow={openWindow}
+        onRetry={away ? undefined : onRetry}
+        onReset={!away && canSpendReset(resets) ? () => setSpending(true) : undefined}
+        root={
+          <article
+            ref={sortable ? sortableRef : undefined}
+            data-kettu-slot="card"
+            tabIndex={0}
+            aria-label={cardLabel}
+            aria-describedby={sortHintId}
+            aria-keyshortcuts={shortcuts}
+            data-sortable={sortable || undefined}
+            data-dragging={isDragging || undefined}
+            onKeyDown={handleCardKeyDown}
           />
-        )}
-      </article>
+        }
+      >
+        <article
+          ref={sortable ? sortableRef : undefined}
+          data-kettu-slot="card"
+          tabIndex={0}
+          aria-label={cardLabel}
+          aria-describedby={sortHintId}
+          aria-keyshortcuts={shortcuts}
+          className="k-u-qcard"
+          data-sortable={sortable || undefined}
+          data-dragging={isDragging || undefined}
+          data-failed={failed || undefined}
+          onKeyDown={handleCardKeyDown}
+        >
+          <header className="k-u-qcard__head">
+            <span className="k-u-qcard__mk">
+              {card.externalSource ? (
+                <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={16} />
+              ) : (
+                <AgentMark agent={card.agentId} hostId={card.hostId} size={16} mono={!installed} />
+              )}
+            </span>
+            <b className="k-u-qcard__name" title={nameTooltip}>
+              {card.name}
+            </b>
+            {reading ? (
+              <span className="k-u-qreading">
+                <Spinner className="k-u-qreading__spin" />
+                <span>{t('limits.readingShort')}</span>
+              </span>
+            ) : failed ? (
+              <span className="k-u-qtier" data-tone="bad" title={failure?.title ?? undefined}>
+                {t('limits.failed')}
+              </span>
+            ) : (
+              card.tier && <span className="k-u-qtier">{card.tier}</span>
+            )}
+            {card.externalSource?.pooledCount ? (
+              <span className="k-u-qtier">
+                {t('quota.external.pooled', { count: card.externalSource.pooledCount })}
+              </span>
+            ) : null}
+            {card.externalSource?.activeRoute ? (
+              <span className="k-u-qtier" data-tone="accent">
+                {t('quota.external.activeRoute')}
+              </span>
+            ) : null}
+            {card.provenance && card.provenance.length > 1 ? (
+              <MergedProvenanceBadge provenance={card.provenance} now={now} />
+            ) : null}
+            <span className="k-u-qcard__end">
+              {(named || staleAge) && (
+                <span className="k-u-qcard__meta">
+                  {named && (
+                    <span className="k-u-qcard__where" title={placesTooltip}>
+                      <Icon icon={ComputerIcon} size={12} />
+                      <span>{where.join(' · ')}</span>
+                    </span>
+                  )}
+                  {staleAge && (
+                    <span
+                      className="k-u-qcard__age"
+                      title={t('limits.read', { ago: longAgo(card.readAt!, now) })}
+                    >
+                      <Icon icon={Clock01Icon} size={11} />
+                      <span>{staleAge}</span>
+                    </span>
+                  )}
+                </span>
+              )}
+              {canJumpUsage && (
+                <button type="button" className="k-u-qcard__go" onClick={() => openUsage()}>
+                  <span>{t('quota.viewAccountUsage')}</span>
+                  <Icon icon={ArrowRight01Icon} size={13} />
+                </button>
+              )}
+            </span>
+          </header>
+
+          {reading && windows.length === 0 ? (
+            <div aria-busy className="k-u-qtbl k-u-qsk">
+              <span className="sr-only">{t('limits.reading')}</span>
+              {[0, 1, 2].map((i) => (
+                <div key={i} aria-hidden className="contents">
+                  <i className="k-u-qsk__n" />
+                  <i className="k-u-qsk__b" />
+                  <i className="k-u-qsk__p" />
+                  <i className="k-u-qsk__t" />
+                </div>
+              ))}
+            </div>
+          ) : card.state === 'notYet' &&
+            windows.length === 0 &&
+            unmeasured.length === 0 &&
+            balances.length === 0 ? (
+            <p className="k-u-qnotyet">{t('quota.notYetLong')}</p>
+          ) : windows.length > 0 || unmeasured.length > 0 ? (
+            <GlideList
+              rows=".k-u-qrow[role='button']"
+              className="k-u-qtbl"
+              data-faded={failed || undefined}
+            >
+              {groups.map((group) => (
+                <div key={group.key} className="contents">
+                  {model.showGroupHeadings && (
+                    <span className="k-u-qgh">{groupHeadingText(group, t)}</span>
+                  )}
+                  {group.items.map((item) => (
+                    <QuotaBarRow
+                      key={item.ring.limit.window}
+                      card={card}
+                      item={item}
+                      groupName={model.showGroupHeadings ? groupHeadingText(group, t) : null}
+                      now={now}
+                      dragging={dragging}
+                      onOpen={canJumpUsage ? openUsage : undefined}
+                    />
+                  ))}
+                </div>
+              ))}
+              {unmeasured.map((limit) => (
+                <RemainingOnlyRow key={limit.window} limit={limit} />
+              ))}
+            </GlideList>
+          ) : null}
+
+          {hasFooter && (
+            <QuotaCardFooter
+              card={card}
+              resets={resets}
+              balances={balances}
+              failed={failed}
+              failure={failure}
+              hasBodyAbove={hasWindowBody}
+              hasUncoveredReached={hasUncoveredReached}
+              now={now}
+              away={away}
+              onSpendReset={() => setSpending(true)}
+              onRetry={onRetry}
+            />
+          )}
+        </article>
+      </LimitsPart>
     </>
   )
 }
@@ -1414,8 +1492,7 @@ function QuotaBarRow({
   let paceTone: '' | 'warn' | 'bad' = ''
   if (pace && !analysis.idle && !analysis.reached) {
     if (pace.outAt !== null) {
-      const when = sameLocalDay(pace.outAt, now) ? clockTime(pace.outAt) : monthDayTime(pace.outAt)
-      paceValue = t('quota.tip.runsOutAt', { time: when })
+      paceValue = t('quota.tip.runsOutAt', { time: momentText(pace.outAt, now) })
       paceTone = analysis.tone === 'bad' ? 'bad' : 'warn'
     } else if (pace.projected !== null) {
       const projected = projectedAtResetDisplay(pace.projected, view)
@@ -1557,6 +1634,75 @@ function RemainingOnlyRow({ limit }: { limit: PlanLimit }) {
 }
 
 /** Card footer below a hairline: reset cards, balances, and failed-read retry. */
+/** What to do about a failed reading, with where to do it; null when there is nothing. */
+function failureHelp(
+  card: UsageCard,
+  failure: CardFailureSummary | null,
+  away: boolean,
+  t: TFunction<'usage'>,
+): ReactNode {
+  if (!failure) return null
+  const isNativeAgent = !card.externalSource
+  if (failure.kind === 'network' && isNativeAgent) {
+    return (
+      <Trans
+        t={t}
+        i18nKey="quota.failure.proxyHint"
+        components={{
+          link: !away ? (
+            <button
+              type="button"
+              className="k-u-qfoot__link"
+              onClick={() => openHostSettingsRow(card.hostId, 'agents', card.agentId, 'proxy')}
+            />
+          ) : (
+            <span />
+          ),
+        }}
+      />
+    )
+  }
+  if (failure.kind === 'verify-account') {
+    if (failure.verifyUrl) {
+      return (
+        <a href={failure.verifyUrl} target="_blank" rel="noreferrer" className="k-u-qfoot__link">
+          {t('quota.failure.verifyAction')}
+        </a>
+      )
+    }
+    if (failure.learnMoreUrl) {
+      return (
+        <a href={failure.learnMoreUrl} target="_blank" rel="noreferrer" className="k-u-qfoot__link">
+          {t('quota.failure.learnMore')}
+        </a>
+      )
+    }
+    if (isNativeAgent && !away) {
+      return (
+        <button
+          type="button"
+          className="k-u-qfoot__link"
+          onClick={() => openHostSettingsItem(card.hostId, 'agents', card.agentId)}
+        >
+          {t('quota.failure.openAgentSettings')}
+        </button>
+      )
+    }
+  }
+  if (failure.kind === 'auth' && isNativeAgent && !away) {
+    return (
+      <button
+        type="button"
+        className="k-u-qfoot__link"
+        onClick={() => openHostSettingsItem(card.hostId, 'agents', card.agentId)}
+      >
+        {t('quota.failure.openAgentSettings')}
+      </button>
+    )
+  }
+  return null
+}
+
 function QuotaCardFooter({
   card,
   resets,
@@ -1589,73 +1735,7 @@ function QuotaCardFooter({
     [locale],
   )
 
-  const failureGuidance = useMemo((): ReactNode => {
-    if (!failed || !failure) return null
-    const isNativeAgent = !card.externalSource
-    if (failure.kind === 'network' && isNativeAgent) {
-      return (
-        <Trans
-          t={t}
-          i18nKey="quota.failure.proxyHint"
-          components={{
-            link: !away ? (
-              <button
-                type="button"
-                className="k-u-qfoot__link"
-                onClick={() => openHostSettingsRow(card.hostId, 'agents', card.agentId, 'proxy')}
-              />
-            ) : (
-              <span />
-            ),
-          }}
-        />
-      )
-    }
-    if (failure.kind === 'verify-account') {
-      if (failure.verifyUrl) {
-        return (
-          <a href={failure.verifyUrl} target="_blank" rel="noreferrer" className="k-u-qfoot__link">
-            {t('quota.failure.verifyAction')}
-          </a>
-        )
-      }
-      if (failure.learnMoreUrl) {
-        return (
-          <a
-            href={failure.learnMoreUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="k-u-qfoot__link"
-          >
-            {t('quota.failure.learnMore')}
-          </a>
-        )
-      }
-      if (isNativeAgent && !away) {
-        return (
-          <button
-            type="button"
-            className="k-u-qfoot__link"
-            onClick={() => openHostSettingsItem(card.hostId, 'agents', card.agentId)}
-          >
-            {t('quota.failure.openAgentSettings')}
-          </button>
-        )
-      }
-    }
-    if (failure.kind === 'auth' && isNativeAgent && !away) {
-      return (
-        <button
-          type="button"
-          className="k-u-qfoot__link"
-          onClick={() => openHostSettingsItem(card.hostId, 'agents', card.agentId)}
-        >
-          {t('quota.failure.openAgentSettings')}
-        </button>
-      )
-    }
-    return null
-  }, [away, card.agentId, card.externalSource, card.hostId, failed, failure, t])
+  const failureGuidance = failureHelp(card, failure, away, t)
 
   const lastReadNote =
     failed && card.readAt !== null

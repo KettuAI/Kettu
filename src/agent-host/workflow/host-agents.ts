@@ -148,6 +148,9 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
 
       const providerModels: WorkflowModel[] = []
       const seenProviderChoices = new Set<string>()
+      // Signed in to its own account, the agent has models to pick from without paying by the token.
+      const hasOwnModels =
+        listedModels.length > 0 && status.signIn !== 'required' && status.account?.kind !== 'none'
       if (providerCapable && providerCfg?.bindings.length) {
         for (const binding of providerCfg.bindings) {
           const provider = providersById.get(binding.providerId)
@@ -184,6 +187,7 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
               note: null,
               efforts: levels,
               ...(tier ? { tier } : {}),
+              ...(binding.auto && hasOwnModels ? { byDefault: true } : {}),
             })
           }
         }

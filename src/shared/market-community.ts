@@ -6,6 +6,7 @@
 import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
 import { listingField, pickLocalized } from './listing-locale'
 import type { CatalogServer } from './marketplace'
+import type { ListedNative } from './plugin-native'
 import type { Workflow } from './workflow'
 import {
   LISTING_ID,
@@ -281,6 +282,8 @@ export interface CommunityItem {
   waits?: string[]
   /** What a plugin's version holds, as its publisher's check listed it; only for a plugin. */
   adds?: PublishAdds[]
+  /** The programs of its own a plugin brings, with the build each came from. */
+  native?: ListedNative
   /** A plugin's icon as a data URL, the host's checked copy of the one its version stores. */
   icon?: string | null
   /** Summary for theme listings so cards draw without downloading the package. */

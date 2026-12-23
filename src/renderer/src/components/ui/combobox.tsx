@@ -12,6 +12,9 @@ import { useOverlayRoot } from '@renderer/stores/overlays'
 import { followOption } from '@renderer/lib/follow-option'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
+import { ThemedMenuItem } from '@renderer/components/ui/themed-menu-item'
+import { THEMED_GLIDE, ThemedPopup } from '@renderer/components/ui/themed-popup'
+import { useThemedSurface } from '@renderer/components/ui/themed-surface'
 
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -117,6 +120,9 @@ function ComboboxInput({
   )
 }
 
+const COMBOBOX_FIELD =
+  '*:data-[slot=input-group]:h-(--control-height-lg) *:data-[slot=input-group]:rounded-none *:data-[slot=input-group]:border-0 *:data-[slot=input-group]:bg-transparent *:data-[slot=input-group]:px-1.5 *:data-[slot=input-group]:shadow-[inset_0_calc(var(--hairline)*-1)_0_var(--border-soft)]! *:data-[slot=input-group]:outline-none *:data-[slot=input-group]:**:data-[slot=input-group-control]:px-2 *:data-[slot=input-group]:**:data-[slot=input-group-control]:text-ui'
+
 // Shares the menus' surface. A search field inside it is unboxed, with a hairline under it and no
 // focus ring: the hairline is important, since the input group's focus ring outweighs a plain reset
 // here and the popup would clip it to a line. The popup fits its content, not the trigger.
@@ -134,6 +140,21 @@ function ComboboxContent({
     'side' | 'align' | 'sideOffset' | 'alignOffset' | 'anchor'
   >) {
   const protectedContainer = useProtectedContainer()
+  const themed = useThemedSurface('menu.frame')
+  const own = (
+    <ComboboxPrimitive.Popup
+      data-slot="combobox-content"
+      data-kettu-slot="popover"
+      data-overlay-layer=""
+      data-chips={!!anchor}
+      className={cn(
+        COMBOBOX_FIELD,
+        'group/combobox-content relative max-h-(--available-height) max-w-(--available-width) min-w-40 origin-(--transform-origin) overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard outline-none data-[chips=true]:min-w-(--anchor-width) data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+        className,
+      )}
+      {...props}
+    />
+  )
   return (
     <ComboboxPrimitive.Portal container={protectedContainer ?? undefined}>
       <HostPopoverTopLayer>
@@ -146,17 +167,32 @@ function ComboboxContent({
           collisionPadding={menuCollisionPadding}
           className="isolate z-(--layer-menu) outline-none app-region-no-drag"
         >
-          <ComboboxPrimitive.Popup
-            data-slot="combobox-content"
-            data-kettu-slot="popover"
-            data-overlay-layer=""
-            data-chips={!!anchor}
-            className={cn(
-              'group/combobox-content relative max-h-(--available-height) max-w-(--available-width) min-w-40 origin-(--transform-origin) overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard outline-none data-[chips=true]:min-w-(--anchor-width) *:data-[slot=input-group]:h-(--control-height-lg) *:data-[slot=input-group]:rounded-none *:data-[slot=input-group]:border-0 *:data-[slot=input-group]:bg-transparent *:data-[slot=input-group]:px-1.5 *:data-[slot=input-group]:shadow-[inset_0_calc(var(--hairline)*-1)_0_var(--border-soft)]! *:data-[slot=input-group]:outline-none *:data-[slot=input-group]:**:data-[slot=input-group-control]:px-2 *:data-[slot=input-group]:**:data-[slot=input-group-control]:text-ui data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-              className,
-            )}
-            {...props}
-          />
+          {themed ? (
+            <ThemedPopup
+              of={themed}
+              kind="search"
+              popup={
+                <ComboboxPrimitive.Popup
+                  data-slot="combobox-content"
+                  data-kettu-slot="popover"
+                  data-overlay-layer=""
+                  data-chips={!!anchor}
+                  {...props}
+                />
+              }
+              motion="group/combobox-content relative"
+              className={cn(
+                COMBOBOX_FIELD,
+                'max-h-[calc(var(--available-height)-24px)] min-w-40 overflow-hidden group-data-[chips=true]/combobox-content:min-w-(--anchor-width)',
+                className,
+              )}
+              fallback={own}
+            >
+              {props.children}
+            </ThemedPopup>
+          ) : (
+            own
+          )}
         </ComboboxPrimitive.Positioner>
       </HostPopoverTopLayer>
     </ComboboxPrimitive.Portal>
@@ -173,6 +209,7 @@ function ComboboxList({
   /** Classes for the highlight that glides between the rows. */
   highlight?: string
 }) {
+  const themedFrame = useThemedSurface('menu.frame') !== null
   const list = React.useRef<HTMLDivElement>(null)
   React.useImperativeHandle(ref, () => list.current!, [])
   React.useEffect(() => followOption(list.current!), [])
@@ -184,7 +221,7 @@ function ComboboxList({
         render ??
         ((listProps) => (
           <div {...listProps}>
-            <GlideHighlight className={highlight} />
+            <GlideHighlight className={themedFrame ? cn(THEMED_GLIDE, highlight) : highlight} />
             {listProps.children}
           </div>
         ))
@@ -199,7 +236,8 @@ function ComboboxList({
 }
 
 function ComboboxItem({ className, children, ...props }: ComboboxPrimitive.Item.Props) {
-  return (
+  const themed = useThemedSurface('menu.item')
+  const own = (
     <ComboboxPrimitive.Item
       data-slot="combobox-item"
       data-kettu-slot="menu-item"
@@ -223,6 +261,26 @@ function ComboboxItem({ className, children, ...props }: ComboboxPrimitive.Item.
         />
       </ComboboxPrimitive.ItemIndicator>
     </ComboboxPrimitive.Item>
+  )
+  if (!themed) return own
+  return (
+    <ThemedMenuItem
+      of={themed}
+      kind="option"
+      item={
+        <ComboboxPrimitive.Item data-slot="combobox-item" data-kettu-slot="menu-item" {...props} />
+      }
+      className={className}
+      disabled={props.disabled}
+      check={
+        <ComboboxPrimitive.ItemIndicator render={<span className="flex" />}>
+          <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={1.9} aria-hidden />
+        </ComboboxPrimitive.ItemIndicator>
+      }
+      fallback={own}
+    >
+      {children}
+    </ThemedMenuItem>
   )
 }
 

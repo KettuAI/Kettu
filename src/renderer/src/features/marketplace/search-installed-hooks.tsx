@@ -86,13 +86,15 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
       if (!matchesText([title, desc, plugin.contents.name, pluginPublisher(plugin)], q)) continue
       const state = pluginState(plugin)
       const warnText =
-        state === 'needsSetup'
-          ? t('redesign.installed.needsSetup')
-          : state === 'error'
-            ? t('redesign.installed.stopped')
-            : plugin.held
-              ? t('redesign.installed.updateNeedsReview')
-              : null
+        state === 'recalled'
+          ? t('recall.mark')
+          : state === 'needsSetup'
+            ? t('redesign.installed.needsSetup')
+            : state === 'error'
+              ? t('redesign.installed.stopped')
+              : plugin.held
+                ? t('redesign.installed.updateNeedsReview')
+                : null
       items.push({
         key: `plugin:${plugin.id}`,
         kind: 'plugins',
@@ -149,7 +151,8 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
         ) {
           continue
         }
-        const failed = native.runState.state === 'failed'
+        const recalled = native.recall?.stopped === true
+        const failed = recalled || native.runState.state === 'failed'
         items.push({
           key: `native:${native.id}`,
           kind: 'plugins',
@@ -160,7 +163,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             <>
               <span className="mk4-r__warn">
                 <Icon icon={Alert02Icon} size={13} />
-                <span>{t('nativePlugins.state.failed')}</span>
+                <span>{t(recalled ? 'recall.mark' : 'nativePlugins.state.failed')}</span>
               </span>
               <span>· {t('kind.plugin')}</span>
             </>

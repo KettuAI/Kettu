@@ -10,6 +10,9 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
+import { ThemedMenuItem } from '@renderer/components/ui/themed-menu-item'
+import { THEMED_GLIDE, ThemedPopup } from '@renderer/components/ui/themed-popup'
+import { useThemedSurface } from '@renderer/components/ui/themed-surface'
 
 function Select<Value, Multiple extends boolean | undefined = false>({
   open,
@@ -94,6 +97,25 @@ function SelectContent({
     'align' | 'alignOffset' | 'side' | 'sideOffset' | 'alignItemWithTrigger'
   >) {
   const protectedContainer = useProtectedContainer()
+  const themed = useThemedSurface('menu.frame')
+  const own = (
+    <SelectPrimitive.Popup
+      data-slot="select-content"
+      data-kettu-slot="popover"
+      data-overlay-layer=""
+      data-align-trigger={alignItemWithTrigger}
+      className={cn(
+        'relative isolate z-50 max-h-(--available-height) max-w-(--available-width) min-w-(--anchor-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+        className,
+      )}
+      {...props}
+    >
+      <GlideHighlight />
+      <SelectScrollUpButton />
+      <SelectPrimitive.List>{children}</SelectPrimitive.List>
+      <SelectScrollDownButton />
+    </SelectPrimitive.Popup>
+  )
   return (
     <SelectPrimitive.Portal container={protectedContainer ?? undefined}>
       <HostPopoverTopLayer>
@@ -105,22 +127,31 @@ function SelectContent({
           alignItemWithTrigger={alignItemWithTrigger}
           className="isolate z-(--layer-menu) app-region-no-drag"
         >
-          <SelectPrimitive.Popup
-            data-slot="select-content"
-            data-kettu-slot="popover"
-            data-overlay-layer=""
-            data-align-trigger={alignItemWithTrigger}
-            className={cn(
-              'relative isolate z-50 max-h-(--available-height) max-w-(--available-width) min-w-(--anchor-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-              className,
-            )}
-            {...props}
-          >
-            <GlideHighlight />
-            <SelectScrollUpButton />
-            <SelectPrimitive.List>{children}</SelectPrimitive.List>
-            <SelectScrollDownButton />
-          </SelectPrimitive.Popup>
+          {themed ? (
+            <ThemedPopup
+              of={themed}
+              kind="select"
+              popup={
+                <SelectPrimitive.Popup
+                  data-slot="select-content"
+                  data-kettu-slot="popover"
+                  data-overlay-layer=""
+                  data-align-trigger={alignItemWithTrigger}
+                  {...props}
+                />
+              }
+              motion="relative isolate max-h-(--available-height) overflow-x-hidden overflow-y-auto data-[align-trigger=true]:animate-none"
+              className={cn('relative min-w-(--anchor-width)', className)}
+              fallback={own}
+            >
+              <GlideHighlight className={THEMED_GLIDE} />
+              <SelectScrollUpButton />
+              <SelectPrimitive.List>{children}</SelectPrimitive.List>
+              <SelectScrollDownButton />
+            </ThemedPopup>
+          ) : (
+            own
+          )}
         </SelectPrimitive.Positioner>
       </HostPopoverTopLayer>
     </SelectPrimitive.Portal>
@@ -143,7 +174,8 @@ function SelectLabel({ className, ...props }: SelectPrimitive.GroupLabel.Props) 
 /** A plain text label ends in an ellipsis before the check mark; its title has it in full. */
 function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Props) {
   const text = typeof children === 'string' ? children : undefined
-  return (
+  const themed = useThemedSurface('menu.item')
+  const own = (
     <SelectPrimitive.Item
       data-slot="select-item"
       title={text}
@@ -170,6 +202,33 @@ function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Prop
         />
       </SelectPrimitive.ItemIndicator>
     </SelectPrimitive.Item>
+  )
+  if (!themed) return own
+  return (
+    <ThemedMenuItem
+      of={themed}
+      kind="option"
+      item={
+        <SelectPrimitive.Item
+          data-slot="select-item"
+          data-kettu-slot="menu-item"
+          title={text}
+          {...props}
+        />
+      }
+      className={className}
+      disabled={props.disabled}
+      check={
+        <SelectPrimitive.ItemIndicator render={<span className="flex" />}>
+          <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={1.9} aria-hidden />
+        </SelectPrimitive.ItemIndicator>
+      }
+      fallback={own}
+    >
+      <SelectPrimitive.ItemText className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap">
+        {text === undefined ? children : <span className="truncate">{text}</span>}
+      </SelectPrimitive.ItemText>
+    </ThemedMenuItem>
   )
 }
 

@@ -415,6 +415,7 @@ describe('mayUse', () => {
       'remote:discovery-answer',
       'hosts:pair-discovered',
       'genui:open-frame',
+      'genui:open-plugin-frame',
       'genui:close-frame',
       'island:retry',
     ]) {

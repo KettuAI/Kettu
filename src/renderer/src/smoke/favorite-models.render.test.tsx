@@ -3,8 +3,10 @@
 
 import { act, cleanup, render, screen, fireEvent } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { reorderPinnedModels, type HostParams } from '@shared/agent-host'
+import { create } from 'zustand'
+import { reorderPinnedModels, type AgentOptions, type HostParams } from '@shared/agent-host'
 import type { HostRequest } from '@renderer/lib/host'
+import type { HostInfo } from '@shared/remote/host-admin'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { FavoriteModelsGroup } from '@renderer/features/settings/favorite-models'
@@ -16,6 +18,7 @@ import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { seedStores, settle } from './fixtures'
 
 const AGENT: AgentId = 'opencode'
+const OTHER = 'other-host'
 
 const models = (...ids: string[]): ConfigOption[] => [
   {
@@ -30,30 +33,33 @@ const models = (...ids: string[]): ConfigOption[] => [
 
 type Move = Parameters<typeof sortable.SortableList>[0]['onMove']
 
-/** The table over a host that keeps `pinned` and reports only `shown`. */
-async function mount(pinned: string[], shown: string[]) {
+/**
+ * The table over a host that keeps `pinned` and reports only `shown`: this computer, or with `info`
+ * another one that says so of itself.
+ */
+async function mount(pinned: string[], shown: string[], info?: Partial<HostInfo>) {
   applyLanguage('en')
   seedStores()
   const host = { pinned, shown }
   const publish = () =>
-    act(() =>
-      useAgentOptionsStore.setState({
-        loaded: true,
-        byId: {
-          [AGENT]: {
-            agentId: AGENT,
-            config: models(...host.shown),
-            remembered: {},
-            levels: {},
-            pinned: [...host.pinned],
-            observedAt: 1,
-          },
+    act(() => {
+      const byId: Partial<Record<AgentId, AgentOptions>> = {
+        [AGENT]: {
+          agentId: AGENT,
+          config: models(...host.shown),
+          remembered: {},
+          levels: {},
+          pinned: [...host.pinned],
+          observedAt: 1,
         },
-      }),
-    )
+      }
+      useAgentOptionsStore.setState(info ? { hosts: { [OTHER]: byId } } : { loaded: true, byId })
+    })
   publish()
   useAgentProvidersStore.setState({
-    byHost: { __local__: { providers: [], configs: {}, loaded: true, loading: false } },
+    byHost: {
+      [info ? OTHER : '__local__']: { providers: [], configs: {}, loaded: true, loading: false },
+    },
   })
 
   // As the host answers these two; its own tests hold it to the same.
@@ -75,8 +81,12 @@ async function mount(pinned: string[], shown: string[]) {
     drop = onMove
     return <>{children}</>
   })
+  const other = info && {
+    hostId: OTHER,
+    useInfoStore: create(() => ({ info: info as HostInfo })),
+  }
   render(
-    <HostScopeContext value={{ ...LOCAL_SCOPE, request }}>
+    <HostScopeContext value={{ ...LOCAL_SCOPE, request, ...other }}>
       <FavoriteModelsGroup status={useAgentsStore.getState().byId[AGENT]!} />
     </HostScopeContext>,
   )
@@ -118,10 +128,11 @@ describe('the favorite models a table cannot show', () => {
   })
 
   it('count toward the most an agent may have', async () => {
-    const table = await mount(['hidden-1', 'hidden-2', 'hidden-3', 'a'], ['a', 'b'])
+    const hidden = Array.from({ length: 7 }, (_, i) => `hidden-${i + 1}`)
+    const table = await mount([...hidden, 'a'], ['a', 'b'])
     expect(screen.getByRole<HTMLButtonElement>('switch', { name: 'b' }).disabled).toBe(true)
     await table.toggle('a')
-    expect(table.host.pinned).toEqual(['hidden-1', 'hidden-2', 'hidden-3'])
+    expect(table.host.pinned).toEqual(hidden)
   })
 
   it('stay when another window changed the favorites before the save arrived', async () => {
@@ -139,5 +150,26 @@ describe('the favorite models a table cannot show', () => {
     table.publish()
     await table.drop(0, 1, 'a')
     expect(table.host.pinned).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('an older host that takes four favorite models', () => {
+  it('is held to four', async () => {
+    const older = await mount(['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd', 'e'], {
+      pinnedModels: true,
+    })
+    const e = () => screen.getByRole<HTMLButtonElement>('switch', { name: 'e' })
+    expect(e().disabled).toBe(true)
+    await older.toggle('a')
+    expect(e().disabled).toBe(false)
+  })
+
+  it('leaves a host that says eight free to take more', async () => {
+    const newer = await mount(['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd', 'e'], {
+      pinnedModels: true,
+      maxPinnedModels: 8,
+    })
+    await newer.toggle('e')
+    expect(newer.host.pinned).toEqual(['a', 'b', 'c', 'd', 'e'])
   })
 })

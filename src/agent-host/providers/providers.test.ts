@@ -268,7 +268,8 @@ describe('provider preset manifest signing and merging', () => {
     expect(chat.enabled).toBe(false)
 
     const added = merged.models.find((m) => m.id === 'deepseek-v4')!
-    expect(added.enabled).toBe(false)
+    // A small catalog goes into the menu as a whole.
+    expect(added).toMatchObject({ enabled: true, isNew: true })
     expect(added.contextWindow).toBe(262144)
   })
 })
@@ -807,7 +808,13 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       if (url.endsWith('/models')) {
         return new Response(
           JSON.stringify({
-            data: [{ id: 'deepseek-chat', context_length: 131072 }, { id: 'deepseek-v4-preview' }],
+            data: [
+              { id: 'deepseek-chat', context_length: 131072 },
+              {
+                id: 'deepseek-v4-preview',
+                pricing: { prompt: '0.0000003', completion: '0.0000012', request: '0' },
+              },
+            ],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
@@ -864,6 +871,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     const sync = await library.syncModels(ds.id)
     expect(sync.upstreamCount).toBe(2)
     expect(sync.added.map((m) => m.id)).toEqual(['deepseek-v4-preview'])
+    expect(sync.added[0]?.price).toEqual({ currency: 'USD', input: 0.3, output: 1.2 })
     expect(sync.missing).toEqual(['deepseek-coder'])
     expect(sync.unchanged).toEqual(['deepseek-chat'])
     expect(library.get(ds.id)?.models.find((m) => m.id === 'deepseek-coder')?.missingUpstream).toBe(
@@ -1597,11 +1605,8 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     })
     expect(partialRes.outcome).toBe('ok')
     expect(partialRes.errorKind).toBeNull()
-    expect(partialRes.models.map((m) => m.id)).toEqual([
-      'text-embedding-3-small',
-      'claude-sonnet-4-6',
-      'gpt-5.4',
-    ])
+    // No agent runs on the embedding model, so it is left out.
+    expect(partialRes.models.map((m) => m.id)).toEqual(['claude-sonnet-4-6', 'gpt-5.4'])
     expect(seenBodies['https://relay.example.com/v1/messages']).toEqual({
       model: 'claude-sonnet-4-6',
     })
@@ -2094,14 +2099,14 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       ],
     })
 
-    // Curated preset (only 1 of 2 enabled): newly discovered model is added as `isNew` without flooding enabled list.
+    // A model the provider adds to a small catalog goes into the menu, marked as new.
     const first = await library.refreshModels({ providerIds: [presetProvider.id] })
     expect(first.updatedIds).toEqual([presetProvider.id])
     expect(fetches).toBe(1)
     expect(
       library.get(presetProvider.id)?.models.find((m) => m.id === 'deepseek-v4'),
     ).toMatchObject({
-      enabled: false,
+      enabled: true,
       isNew: true,
       source: 'synced',
     })
@@ -2401,6 +2406,12 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
         },
       }),
     ).toThrow(/scale/)
+
+    const switches = { disabled: true, newModels: 'series', turnedOn: false }
+    expect(validateProviderUpdate({ providerId: 'relay', patch: switches }).patch).toEqual(switches)
+    for (const patch of [{ disabled: 'yes' }, { newModels: 'some' }, { turnedOn: true }]) {
+      expect(() => validateProviderUpdate({ providerId: 'relay', patch })).toThrow()
+    }
 
     const validPatch = validateProviderUpdate({
       providerId: 'relay',
@@ -2967,7 +2978,7 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     ).toBeUndefined()
 
     // 5. Recovery: when both endpoints succeed and model-b is genuinely absent upstream, the
-    //    complete catalog prunes model-b and flags manual-only as missingUpstream.
+    //    complete catalog flags model-b, which was in the menu, and manual-only.
     anthropicResponse = async () =>
       new Response(JSON.stringify({ data: [{ id: 'model-e', context_window: 200_000 }] }), {
         status: 200,
@@ -2977,7 +2988,7 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     const recovered = await library.refreshModels({ providerIds: [custom.id], force: true })
     expect(recovered.updatedIds).toEqual([custom.id])
     const afterRecovery = library.get(custom.id)!
-    expect(afterRecovery.models.some((m) => m.id === 'model-b')).toBe(false)
+    expect(afterRecovery.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(true)
     expect(afterRecovery.models.find((m) => m.id === 'model-e')?.source).toBe('synced')
     expect(afterRecovery.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
   })
@@ -3098,14 +3109,19 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     ])
 
     // Second check: gemini returns 404 (noModelsEndpoint) and anthropic returns non-JSON
-    // (noModelsEndpoint) while chat returns 200 -> complete, so deepseek-obsolete is pruned!
+    // (noModelsEndpoint) while chat returns 200 -> complete, so deepseek-obsolete is flagged!
     geminiReturns404 = true
     const completeWithAdjacent = await adjacentLib.refreshModels({
       providerIds: [adjacent.id],
       force: true,
     })
     expect(completeWithAdjacent.updatedIds).toEqual([adjacent.id])
-    expect(adjacentLib.get(adjacent.id)?.models.map((m) => m.id)).toEqual(['deepseek-chat'])
+    expect(
+      adjacentLib
+        .get(adjacent.id)
+        ?.models.filter((m) => m.missingUpstream)
+        .map((m) => m.id),
+    ).toEqual(['deepseek-obsolete'])
 
     // Case 4: Local gateway with no /v1/models endpoint succeeds on inference probe ->
     //         modelsComplete is false so existing local models are not marked missingUpstream.
@@ -3827,8 +3843,12 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     anthropicBody = { data: [] }
     await library.refreshModels({ providerIds: [custom.id], force: true })
     const afterCompleteEmpty = library.get(custom.id)!
-    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b')).toBe(false)
-    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b-disabled')).toBe(false)
+    expect(afterCompleteEmpty.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(true)
+    // The user took it out of the menu, which holds when the provider lists it again.
+    expect(afterCompleteEmpty.models.find((m) => m.id === 'model-b-disabled')).toMatchObject({
+      enabled: false,
+      missingUpstream: true,
+    })
     expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
       true,
     )

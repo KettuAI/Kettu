@@ -24,6 +24,7 @@ import {
 } from '@shared/plugin-host'
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
+import type { PluginActivitySink } from './activity'
 import { missingPermission, type PluginApiCall } from './call'
 
 export interface PluginHostClientTimings {
@@ -40,6 +41,8 @@ export interface PluginHostClientOptions {
    * answered only to a plugin that has the permission the entry names.
    */
   functions: Readonly<Record<string, PluginApiCall>>
+  /** Where what a plugin's calls reached is kept. */
+  activity?: PluginActivitySink
   log(level: 'info' | 'warn', message: string): void
   /**
    * Called with every plugin's status whenever one changes, plus plugin ids that just dropped out
@@ -101,6 +104,8 @@ export class PluginHostClient {
   private readonly inFlightActivations = new Map<string, number>()
   private readonly deactivatedGeneration = new Map<string, number>()
   private statuses = new Map<string, PluginStatus>()
+  /** Who hears of each event, kept because some are asked about for every word an agent writes. */
+  private readonly heard = new Map<string, { id: string; permissions: readonly string[] }[]>()
   private readonly logBuffers = new Map<string, PluginLogEntry[]>()
   private nextLogId = 1
   private readonly defaultRedact = createRedactor()
@@ -122,6 +127,7 @@ export class PluginHostClient {
     this.bumpGeneration(plugin.id)
     this.plugins.set(plugin.id, { ...plugin, activation: [...plugin.activation] })
     this.grants.set(plugin.id, [...permissions])
+    this.heard.clear()
   }
 
   /** Forgets a plugin, as when it is removed or turned off, and unloads its script. */
@@ -129,6 +135,7 @@ export class PluginHostClient {
     const generation = this.bumpGeneration(pluginId)
     const hadPlugin = this.plugins.delete(pluginId)
     this.grants.delete(pluginId)
+    this.heard.clear()
     const needsDeactivate =
       this.statuses.get(pluginId)?.state === 'active' ||
       (this.inFlightActivations.get(pluginId) ?? 0) > 0
@@ -312,17 +319,25 @@ export class PluginHostClient {
   }
 
   /**
-   * The plugins an event may be sent to: those whose manifests name it and that hold the
-   * permission it needs, but for one that crashed too often.
+   * The plugins an event may be sent to: those whose manifests name it and that hold one of the
+   * permissions it needs, but for one that crashed too often.
    */
-  subscribers(event: string, permission: string): { id: string; permissions: readonly string[] }[] {
+  subscribers(
+    event: string,
+    needed: readonly string[],
+  ): readonly { id: string; permissions: readonly string[] }[] {
+    const key = `${event} ${needed.join(' ')}`
+    const known = this.heard.get(key)
+    if (known) return known
     const out: { id: string; permissions: readonly string[] }[] = []
     for (const [id, plugin] of this.plugins) {
       const permissions = this.grants.get(id) ?? []
-      if (!plugin.activation.includes(event) || !permissions.includes(permission)) continue
+      if (!plugin.activation.includes(event)) continue
+      if (!needed.some((permission) => permissions.includes(permission))) continue
       if (this.statuses.get(id)?.state === 'disabled') continue
       out.push({ id, permissions })
     }
+    this.heard.set(key, out)
     return out
   }
 
@@ -393,6 +408,23 @@ export class PluginHostClient {
   /** Every plugin that was woken since the agent host started, with why one is disabled. */
   status(): PluginStatus[] {
     return [...this.statuses.values()]
+  }
+
+  /** Whether the plugin's script is loaded. */
+  loaded(pluginId: string): boolean {
+    return this.statuses.get(pluginId)?.state === 'active'
+  }
+
+  /** Whether the plugin's script is being loaded, and already makes calls. */
+  loading(pluginId: string): boolean {
+    return (this.inFlightActivations.get(pluginId) ?? 0) > 0
+  }
+
+  /** The plugins whose script is loaded and that hold the permission. */
+  holders(permission: string): string[] {
+    return [...this.statuses.values()]
+      .filter(({ id, state }) => state === 'active' && this.grants.get(id)?.includes(permission))
+      .map(({ id }) => id)
   }
 
   /** The plugin host's port, when the process is ready; it replaces the one before it. */
@@ -586,7 +618,15 @@ export class PluginHostClient {
     const waitMs = pluginCallWaitMs(name, args)
     Promise.race([
       Promise.resolve().then(() =>
-        call.run({ pluginId, permissions, ...(syncBackend ? { syncBackend: true } : {}) }, args),
+        call.run(
+          {
+            pluginId,
+            permissions,
+            ...(syncBackend ? { syncBackend: true } : {}),
+            record: (fact) => this.options.activity?.record(pluginId, fact),
+          },
+          args,
+        ),
       ),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`timed out after ${waitMs}ms`)), waitMs)
@@ -648,6 +688,7 @@ export class PluginHostClient {
   }
 
   private changed(dropped: readonly string[] = []): void {
+    this.heard.clear()
     this.options.onStatus?.(this.status(), dropped)
   }
 }

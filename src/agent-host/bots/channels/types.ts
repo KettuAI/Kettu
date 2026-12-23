@@ -1,6 +1,8 @@
 // Shared types for plugin-provided bidirectional Bot channels.
 
+import type { BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotChannelReplyMode, PluginBotChannelCapabilities } from '@shared/plugin-bot-channels'
+import type { AuditedFiles } from './outbound'
 
 /** A message the sender replied to, carried as data marked with its author, never as instructions. */
 export interface ChannelQuotedMessage {
@@ -37,7 +39,7 @@ export interface ChannelInboundMessage {
   dedupId: string
   /** Chat room, direct conversation, or repository identifier. */
   chatId: string
-  /** Isolated thread key (topic, root_id, issue/PR number); null for direct owner DM. */
+  /** The platform's thread the reply goes back to (topic, root_id, issue/PR number), if any. */
   threadId: string | null
   /** Original message or comment ID used for threaded replies. */
   messageId: string | null
@@ -47,7 +49,15 @@ export interface ChannelInboundMessage {
   senderId: string
   /** Human-readable display label (UI only; never used for authorization). */
   senderLabel: string
-  /** True for private owner DM; false for group mentions or webhook events. */
+  /** The sender's role there: `owner`, or what the plugin names it. */
+  role: string
+  /** What the owner lets that role do; a message of a role without an answer never gets here. */
+  access: BotTurnAccess
+  /** The session the message belongs in, when the plugin names one; also one for several chats. */
+  key?: string
+  /** What to call that session when it opens. */
+  keyTitle?: string
+  /** True in a private chat, the owner's or someone else's; false for group mentions. */
   isDirect: boolean
   /** The user's text; on a shared app, with the leading `@handle` / `/handle` stripped. */
   text: string
@@ -111,6 +121,8 @@ export interface ChannelPairedTarget {
    * opts out, `null` leaves support unspecified until probed on send.
    */
   proactiveSend: boolean | null
+  /** Whether the channel's plugin sends the files of a message. */
+  outboundFiles?: boolean
 }
 
 /** Proactive outbound message payload sent to a channel plugin via `botChannel.send`. */
@@ -167,6 +179,8 @@ export interface ChannelOutboundAuditEntry {
   titlePreview?: string
   bodyPreview: string
   bodyChars: number
+  /** How many files were to go with it, and those that could. */
+  files?: AuditedFiles
   ok: boolean
   messageId: string | null
   code?: ChannelSendErrorCode

@@ -2,6 +2,7 @@
 // installable/publishable Kettu assets (plugins, themes, skills, workflows, MCP servers) while
 // enforcing tarball/zip size bounds, safe paths, and symlink rejection.
 
+import { COMPONENTS_DIR } from '@shared/theme-components/files'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
@@ -41,7 +42,8 @@ import { frontmatter } from './frontmatter'
 import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
 import { commitAt, filesAt, treeAt } from './github-tree'
 import type { KeepArchive } from './skill-copies'
-import { isIgnoredSkillEntry, skillDirs } from './skills'
+import { isIgnoredSkillEntry } from './ignored-entries'
+import { skillDirs } from './skills'
 import {
   DEFAULT_GITHUB_REF,
   archiveTooLarge,
@@ -261,6 +263,7 @@ function filterThemePackageFiles<T extends { path: string }>(files: readonly T[]
       file.path === 'theme.json' ||
       file.path === 'theme.css' ||
       file.path.startsWith('assets/') ||
+      file.path.startsWith(COMPONENTS_DIR) ||
       file.path === LISTING_FILE ||
       isReadmeFile(file.path),
   )

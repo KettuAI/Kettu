@@ -127,6 +127,10 @@
   gap: var(--space-2);
   margin-top: 8px;
 }
+/* Rows a theme draws show which one is picked themselves. */
+.kettu-search .ui-cmc__list:has([data-kc]) .ui-cmc__pill {
+  display: none;
+}
 /* A row with a second line, the passage a match was found in, grows to hold it. */
 .kettu-search .ui-cmc__item[data-detail] {
   height: auto;

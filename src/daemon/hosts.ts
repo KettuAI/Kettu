@@ -10,6 +10,7 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { PluginRecallList } from '@shared/plugin-recalls'
 // The daemon's side of the hosts, as main's AgentHost, TerminalHost and RemoteHost are the app's:
 // their init, what they ask of main, and what is left after a crash. The daemon has no windows,
 // notifications, tray or browser, so what serves those is not answered; remote access is always on,
@@ -26,6 +27,7 @@ import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
+import { withoutDesktop } from '@shared/plugin-system'
 import {
   TERMINAL_CALL_TIMEOUT_MS,
   type TerminalCall,
@@ -127,6 +129,7 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-re
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
+import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
 import type { MarketKeysPush } from '../main/market-keys'
@@ -249,6 +252,8 @@ export interface HostsOptions {
   onSshAudit?(record: SshAuditRecord): void
   /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
   onSshProbeResults?(results: SshTestResult[]): void
+  /** Something cloud sync covers may have changed in the agent host's stores. */
+  onSyncedDataChanged?(): void
   /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
   marketOAuth?(serverId: unknown, state: unknown): void
   /** 可选：宿主外部浏览器打开回调；无头 daemon 默认不提供并返回 false。 */
@@ -278,6 +283,8 @@ export interface HostsOptions {
   agentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
   pluginThemes?(): void
+  /** The recalls of malicious plugins, for the native ones the daemon runs. */
+  pluginRecalls?(list: PluginRecallList): void
   /** The host's X25519 private key, in base64, for the remote host alone. */
   privateKey: string
   /** daemon 出向连接其他主机使用的独立设备 X25519 私钥（base64）；缺失时不启用出向客户端。 */
@@ -1680,6 +1687,11 @@ export class Hosts {
     this.agent.post({ type: 'host:market-keys', ...contents })
   }
 
+  /** Ends the protocol bridge the host runs, whose component was recalled. */
+  stopProtocolBridge(): void {
+    this.agent.post({ type: 'protocol-bridge-stop' })
+  }
+
   /** Pushes updated Managed SSH topology snapshot to agent-host. */
   sshVaultChanged(vault: SshVaultSnapshot): void {
     this.agent.post({ type: 'host:ssh-vault', vault })
@@ -2668,6 +2680,9 @@ export class Hosts {
           )
         }
         break
+      case 'host:sync-local-changed':
+        this.options.onSyncedDataChanged?.()
+        break
       case 'host:projects':
         if (isStringList(message.paths)) {
           this.projects = message.paths
@@ -2724,6 +2739,11 @@ export class Hosts {
       case 'host:plugin-themes':
         this.options.pluginThemes?.()
         break
+      case 'host:plugin-recalls': {
+        const list = readRecallList(message.list)
+        if (list) this.options.pluginRecalls?.(list)
+        break
+      }
       case 'host:plugin-state':
         this.pluginSyncBackends = Array.isArray(message.syncBackends)
           ? message.syncBackends.filter(
@@ -3002,6 +3022,12 @@ export class Hosts {
               ok: ok === true,
             }),
           )
+        }
+        break
+      case 'host:plugin-system':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId, call } = message
+          this.agent.post({ type: 'plugin-system-result', callId, answer: withoutDesktop(call) })
         }
         break
       case 'host:focus-window':

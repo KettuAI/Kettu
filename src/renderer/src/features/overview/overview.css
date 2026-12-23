@@ -2171,39 +2171,21 @@
 }
 
 .k-ov-mini-bar {
+  --bar-fill: var(--info);
   flex: 1;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--bg-subtle);
 }
 
-.k-ov-mini-bar__fill {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--info);
+.k-ov-quota-ring {
+  --ring-fill: var(--limit-ok);
+  --ring-track: var(--border-default);
 }
 
-.k-ov-quota-ring__track {
-  fill: none;
-  stroke: var(--border-default);
-  stroke-width: 2;
+.k-ov-quota-ring[data-tone='warn'] {
+  --ring-fill: var(--limit-warn);
 }
 
-.k-ov-quota-ring__arc {
-  fill: none;
-  stroke: var(--limit-ok);
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-
-.k-ov-quota-ring[data-tone='warn'] .k-ov-quota-ring__arc {
-  stroke: var(--limit-warn);
-}
-
-.k-ov-quota-ring[data-tone='bad'] .k-ov-quota-ring__arc {
-  stroke: var(--limit-bad);
+.k-ov-quota-ring[data-tone='bad'] {
+  --ring-fill: var(--limit-bad);
 }
 
 .k-ov-quota-val[data-tone='ok'] {

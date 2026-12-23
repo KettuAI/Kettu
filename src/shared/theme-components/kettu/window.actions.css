@@ -1,0 +1,45 @@
+:scope {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--muted);
+  transition:
+    background-color var(--duration-sm),
+    color var(--duration-sm);
+}
+:scope:hover,
+:scope[data-popup-open] {
+  background: var(--hover);
+  color: var(--ink);
+}
+:scope[aria-pressed='true'] {
+  background: var(--select);
+  color: var(--ink);
+}
+:scope:disabled {
+  opacity: 0.4;
+}
+:scope[data-history] {
+  width: 24px;
+}
+:scope:focus-visible {
+  outline: var(--border-width-focus) solid var(--ring);
+  outline-offset: -2px;
+}
+.mark {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shell-accent);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+.mark[data-mark='needs'] {
+  background: var(--attention-dot);
+}

@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { HostAwayAction } from '@renderer/features/shell/host-away-action'
 import { mediumAgo } from '@renderer/lib/format'
@@ -122,11 +123,11 @@ export function ListingFrame({
 }
 
 /** A link shown by its address without the scheme, which opens as links elsewhere do. */
-export function ExternalLink({ href }: { href: string }) {
+export function ExternalLink({ href, label }: { href: string; label?: string }) {
   const shown = href.replace(/^https?:\/\//, '').replace(/\/$/, '')
   return (
     <a className="k-mkt-link" {...sessionLinkProps(href, null)} title={href}>
-      <span>{shown}</span>
+      <span>{label ?? shown}</span>
       <Icon icon={LinkSquare02Icon} size={12} />
     </a>
   )
@@ -135,13 +136,11 @@ export function ExternalLink({ href }: { href: string }) {
 export function Missing({ back }: { back: () => void }) {
   const { t } = useTranslation('marketplace')
   return (
-    <div className="ui-as-empty">
-      <b className="ui-as-empty__title">{t('listing.missingTitle')}</b>
-      <p className="ui-as-empty__text">{t('listing.missingText')}</p>
+    <EmptyNote title={t('listing.missingTitle')} text={t('listing.missingText')}>
       <Button size="md" variant="secondary" onClick={back}>
         {t('listing.backToDirectory')}
       </Button>
-    </div>
+    </EmptyNote>
   )
 }
 

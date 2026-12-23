@@ -158,7 +158,8 @@
     "view": "查看",
     "left": "剩 {{percent}}%",
     "usedUp": "用完了",
-    "resets": "{{time}} 重置"
+    "resets": "{{time}} 重置",
+    "pluginFailed": "没有响应"
   },
   "pop": {
     "appReady": "Kettu {{version}} 已就绪",

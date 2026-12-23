@@ -10,7 +10,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { botChatOfSession, type BotAvatar as BotAvatarSpec } from '@shared/bots'
+import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
 import type { BotHandoffEntry, FromHandoff, FromHandoffFile } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -20,6 +20,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { openBotSpaceFile } from '@renderer/stores/bot-panel'
+import { useBotOfChatSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot } from '@renderer/stores/view'
 import { Markdown } from '../markdown'
@@ -102,9 +103,7 @@ export function HandoffResultCard({
 }) {
   const { t } = useTranslation('bots')
   const bot = useBotsStore((s) => s.byId[handoff.botId])
-  const sender = useBotsStore(
-    (s) => Object.values(s.byId).find((item) => botChatOfSession(item, sessionId) !== null)?.name,
-  )
+  const sender = useBotOfChatSession(sessionId)?.name
   const home = useBotsStore((s) => s.homes?.[handoff.botId] ?? null)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const canReveal = !isWeb && home === null

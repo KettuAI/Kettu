@@ -32,7 +32,8 @@ import {
   TEXT_SIZE_PRESETS,
   TOKEN_UNITS,
 } from '@shared/settings'
-import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
+import { lockedNow } from '@shared/proxy-text'
+import { asksAlways, CATALOG, coerce, mergePatches } from '@shared/settings-catalog'
 import { readThemeMix } from '@shared/theme-mix'
 import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
@@ -1829,6 +1830,54 @@ describe('the pages the sidebar lists', () => {
     const { appearance } = (await SettingsStore.load(dir)).get()
     expect(appearance.sidebarOrder).toEqual(order)
     expect(appearance.sidebarHidden).toEqual(['usage'])
+  })
+
+  it('keeps the pages plugins add where the user put them, on load and in a change', async () => {
+    const page = 'p0123456789ab/board'
+    const order = ['usage', page, 'marketplace', 'overview', 'routines', 'artifacts']
+    await save({ version: 1, appearance: { sidebarOrder: order, sidebarHidden: [page] } })
+    const { appearance } = (await SettingsStore.load(dir)).get()
+    const all = ['usage', 'remoteDesktop', ...order.slice(1)]
+    expect(appearance.sidebarOrder).toEqual(all)
+    expect(appearance.sidebarHidden).toEqual([page])
+    const change = { appearance: { sidebarOrder: all, sidebarHidden: [page] } }
+    expect(validateSettingsPatch(change)).toEqual(change)
+  })
+
+  it('keeps which entries of plugins the user turned on, and none of a file without them', async () => {
+    const old = { version: 1, appearance: { sidebarHidden: ['usage'] } }
+    await save(old)
+    expect((await SettingsStore.load(dir)).get().appearance.pluginSlots).toEqual({})
+    const pluginSlots = { 'p0123456789ab/line': false, 'p0123456789ab/tile': true }
+    await save({
+      ...old,
+      appearance: { pluginSlots: { ...pluginSlots, tile: true, 'p0123456789ab/a': 'yes' } },
+    })
+    expect((await SettingsStore.load(dir)).get().appearance.pluginSlots).toEqual(pluginSlots)
+    const change = { appearance: { pluginSlots } }
+    expect(validateSettingsPatch(change)).toEqual(change)
+    for (const bad of [[], null, { line: true }, { 'p0123456789ab/line': 1 }]) {
+      expect(() => validateSettingsPatch({ appearance: { pluginSlots: bad } })).toThrow()
+    }
+  })
+
+  it('keeps a plugin’s button and tile where the user put them, also while it is gone', async () => {
+    const own = 'p0123456789ab/open'
+    const toolbarLeft = ['pin', own]
+    const trayWidgets = [{ kind: own, size: '4x1' }]
+    const toolbarRight = (await SettingsStore.load(dir)).get().appearance.toolbarRight
+    await save({ version: 1, appearance: { toolbarLeft, toolbarRight, trayWidgets } })
+    const { appearance } = (await SettingsStore.load(dir)).get()
+    expect(appearance).toMatchObject({ toolbarLeft, toolbarRight, trayWidgets })
+    const change = { appearance: { toolbarLeft, toolbarRight, trayWidgets } }
+    expect(validateSettingsPatch(change)).toEqual(change)
+    for (const bad of [
+      [...toolbarLeft, own],
+      ['pin', 'p0123456789ab/'],
+    ]) {
+      const patch = { appearance: { toolbarLeft: bad, toolbarRight } }
+      expect(() => validateSettingsPatch(patch)).toThrow()
+    }
   })
 
   it('drops unknown and repeated pages and puts a missing one at its default place', async () => {
@@ -5609,6 +5658,7 @@ describe('model menu count removed (#5311)', () => {
       code: 'theme',
       appIcon: true,
       trayIcon: false,
+      components: {},
     })
 
     // Updating themeMix replaces the whole map so clearing a part removes its key.

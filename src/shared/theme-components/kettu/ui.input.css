@@ -1,0 +1,30 @@
+:scope {
+  box-sizing: border-box;
+  padding: 0 11px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--field-shadow);
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+:scope:hover {
+  border-color: var(--border-strong);
+}
+:scope:focus-within {
+  border-color: var(--focus);
+  box-shadow: var(--field-focus-shadow);
+}
+:scope[data-invalid] {
+  border-color: var(--danger);
+}
+:scope[data-disabled] {
+  opacity: 0.4;
+}
+.field {
+  flex: 1 1 0;
+}
+.field[data-lines='true'] {
+  padding: 8px 0;
+}

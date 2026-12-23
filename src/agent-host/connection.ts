@@ -42,6 +42,13 @@ export interface PermissionRequest {
   options: PendingPermission['options']
   /** An ask's questions, answered together; `options` then serves a client that lacks them. */
   questions?: PendingQuestion[]
+  /** The card shows all of `questions` at once, instead of one at a time. */
+  questionsTogether?: true
+  /**
+   * The user's own rules want this request asked, so no saved allow answers it and the card
+   * offers none.
+   */
+  mustAsk?: true
   /** A plan to approve, as Markdown; the host numbers it among the session's plans. */
   plan?: string
   /** An MCP server's request: a form, answered with its values, or a page to open. */
@@ -67,7 +74,15 @@ export interface PermissionRequest {
   nonBlocking?: true
   /** True when the adapter already passed this request through `checkPermissionPlugin`. */
   pluginChecked?: true
+  /** A plugin wants the user asked before the tool runs, so no permission mode answers it. */
+  askedByPlugin?: true
 }
+
+/**
+ * What became of a tool shown to plugins before it ran: the user approved it when one had them
+ * asked, or it does not run and the agent reads `stop` instead.
+ */
+export type ToolStop = { stop: string } | { approved: true }
 
 /** `note` is set only for an option that takes one, and only when the user wrote something. */
 export type PermissionAnswer =
@@ -110,13 +125,20 @@ export interface SessionTarget {
   /** 当前会话是否存在订阅 `session.permissionRequested` 预检钩子的插件（用于 0 开销跳过未装插件会话）。 */
   hasPermissionPlugins?(): boolean
   /**
-   * 在自动放行前执行已安装插件的权限预检钩子（PLUG-7）：插件可拒绝但不能批准。
+   * 在自动放行前执行已安装插件的权限预检钩子（PLUG-7）：此处只返回拒绝；批准仅在请求将展示给用户时生效。
    * 未被插件拒绝时返回 null，被拒绝时记录插件拒绝条目并返回拒绝答复。
    */
   checkPermissionPlugin?(
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer | null>
+  /** Whether a plugin looks at every tool before it runs, so nothing is worked out when none does. */
+  hasToolPlugins?(): boolean
+  /**
+   * Shows a tool about to run to those plugins, whether or not it needs a permission; null lets it
+   * go on as it would. Only the agents in `TOOL_STOP_AGENTS` can wait for it.
+   */
+  beforeTool?(request: PermissionRequest, signal: AbortSignal): Promise<ToolStop | null>
   /**
    * Sends `text` as the user's own message, such as the note that sends a plan back: at once when
    * the session can start a turn, else behind its queue. With `approval`, the message is the

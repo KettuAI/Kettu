@@ -17,6 +17,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession, UserContent } from '@shared/thread'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import { BotStorage } from './storage'
 
 function makeHostSettings(): HostSettings {
   return {
@@ -1519,12 +1520,10 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     expect(req3.archivedAt).toBe(clock + 90)
     expect(dispatchCounts.get(req3.id)).toBe(1)
 
-    // Verify bots-requests.json persisted the adopted sessionId, startedAt, and statuses cleanly.
-    const rawLedger = JSON.parse(
-      await readFile(path.join(tmpDir, 'state', 'bots-requests.json'), 'utf8'),
-    ) as { requests: BotRequest[] }
-    const saved1 = rawLedger.requests.find((r) => r.id === req1.id)!
-    const saved2 = rawLedger.requests.find((r) => r.id === req2.id)!
+    // Verify the adopted sessionId, startedAt, and statuses were saved cleanly.
+    const savedRequests = await new BotStorage(tmpDir, () => {}).loadRequests()
+    const saved1 = savedRequests.find((r) => r.id === req1.id)!
+    const saved2 = savedRequests.find((r) => r.id === req2.id)!
     expect(saved1).toMatchObject({
       status: 'running',
       sessionId: 'win-sess-running-1',
@@ -2458,8 +2457,6 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       return m
     }
 
-    const ledgerPath = path.join(tmpDir, 'state', 'bots-requests.json')
-
     // 1. Initial dispatch creates remote-attempt-1, which then fails remotely.
     const manager1 = createManager()
     await manager1.load()
@@ -2509,12 +2506,10 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     expect(retried1.sessionId).toBeNull()
     expect(retried1.ignoredRemoteSessionIds).toEqual(['remote-attempt-1'])
 
-    const savedAfterRetry1 = JSON.parse(await readFile(ledgerPath, 'utf8')) as {
-      requests: BotRequest[]
-    }
-    expect(savedAfterRetry1.requests.find((r) => r.id === req.id)?.ignoredRemoteSessionIds).toEqual(
-      ['remote-attempt-1'],
-    )
+    const savedAfterRetry1 = await new BotStorage(tmpDir, () => {}).loadRequests()
+    expect(savedAfterRetry1.find((r) => r.id === req.id)?.ignoredRemoteSessionIds).toEqual([
+      'remote-attempt-1',
+    ])
 
     // 3. Restart Kettu (dispose and recreate BotManager from persisted storage).
     await manager1.dispose()

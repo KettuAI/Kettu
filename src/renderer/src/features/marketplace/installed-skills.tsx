@@ -150,6 +150,12 @@ function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) 
 
   return (
     <InstalledRow
+      item={{
+        kind: 'skill',
+        name: item.title,
+        publisher: item.publisherName,
+        verified: item.publisherVerified,
+      }}
       onOpen={open}
       off={!item.skill.on}
       tile={<ItemTile subject={item.tileSubject} />}
@@ -270,6 +276,7 @@ function FoundElsewhere({
           return (
             <InstalledRow
               key={item.path}
+              item={{ kind: 'skill', name: item.name, publisher: item.folderShort }}
               onOpen={() => void scope.api.showItem(item.path)}
               tile={<ItemTile subject={skillSubject(item.name)} />}
               name={item.name}

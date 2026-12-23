@@ -345,7 +345,7 @@ describe('authorizations an update raised', () => {
     expect(botChannelCeiling(bot, CHANNEL)).toBe('full')
   })
 
-  it('runs a held webhook read-only, apart from work it opened before', async () => {
+  it('has a held webhook ask first, apart from work it opened before', async () => {
     await write({ webhooks: [{ ...hookAt('full') }] })
     await open()
     await manager.confirmGrant(BOT_ID, { kind: 'webhook', webhookId: HOOK })
@@ -361,7 +361,7 @@ describe('authorizations an update raised', () => {
     await open()
     await manager.handleWebhookCall(signedCall(HOOK, SECRET, { run: 2 }, key))
     expect(sessions.created.map((item) => item.level)).toEqual(['full', 'read'])
-    expect(sessions.created[1]?.prompt).toContain('level="read-only"')
+    expect(sessions.created[1]?.prompt).toContain('level="asks first')
   })
 
   /** Moves the Bot out of this computer and returns what goes along, with a new computer open. */

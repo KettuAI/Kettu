@@ -9,6 +9,7 @@ import {
   BOT_ROLE_CHARS,
   BOT_MAX_PRIVATE_EXCEPTIONS,
   BOT_WEBHOOK_AUTH_HEADER_CHARS,
+  BOT_WEBHOOK_CALLS_PER_MINUTE_MAX,
   BOT_WEBHOOK_ID_RE,
   BOT_WEBHOOK_IDLE_MINUTES,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
@@ -18,6 +19,7 @@ import {
   isBotGrant,
   isBotGrantLevel,
   isBotWebhookAuthMode,
+  isBotWebhookCallsPerMinute,
   isBotWebhookIdleMinutes,
   normalizeBotAvatar,
   isBotHandle,
@@ -26,6 +28,7 @@ import {
   isBotTargetRef,
   isBotUnassignedTargetPolicy,
   parseBotChannelProject,
+  parseBotChatStart,
   normalizeBotCreatedBy,
   normalizeBotLimits,
   type BotChanges,
@@ -37,10 +40,41 @@ import {
   type BotMoveFile,
   type BotWebhookInput,
 } from '@shared/bots'
+import { BOT_PAGE_MAX, type BotPageCursor } from '@shared/bot-paging'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { isPermissionScope } from '@shared/routines'
 import { invalidParams } from '../errors'
 import { type Fields, string, fields, boundedText, flag, agentId, ID_CHARS } from './fields'
+
+/** Which Bot's list a page is of, where it starts and how long it is. */
+export function botPage(o: Fields): {
+  botId: string
+  before?: BotPageCursor | null
+  limit?: number
+} {
+  const botId = string(o, 'botId', ID_CHARS)
+  const { limit } = o
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > BOT_PAGE_MAX)
+  ) {
+    throw invalidParams(`limit must be a whole number from 1 to ${BOT_PAGE_MAX}`)
+  }
+  let before: BotPageCursor | null | undefined
+  if (o.before === null) before = null
+  else if (o.before !== undefined) {
+    const cursor = fields(o.before)
+    if (typeof cursor.at !== 'number' || !Number.isFinite(cursor.at)) {
+      throw invalidParams('before.at must be a time')
+    }
+    before = { at: cursor.at, id: string(cursor, 'id', ID_CHARS) }
+  }
+  return {
+    botId,
+    ...(before !== undefined ? { before } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  }
+}
 
 export function webhookId(o: Fields): string {
   const value = string(o, 'webhookId', 64)
@@ -88,6 +122,19 @@ export function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebh
       if (!project) throw invalidParams('project must name a project with its path')
       out.project = project
     }
+  }
+  if (o.start !== undefined) {
+    const start = o.start === null ? null : parseBotChatStart(o.start)
+    if (o.start !== null && !start) throw invalidParams('start must be null or name an agent')
+    out.start = start
+  }
+  if (o.callsPerMinute !== undefined) {
+    if (o.callsPerMinute !== null && !isBotWebhookCallsPerMinute(o.callsPerMinute)) {
+      throw invalidParams(
+        `callsPerMinute must be null or a whole number from 1 to ${BOT_WEBHOOK_CALLS_PER_MINUTE_MAX}`,
+      )
+    }
+    out.callsPerMinute = o.callsPerMinute
   }
   if (o.sessionIdleMinutes !== undefined) {
     if (o.sessionIdleMinutes !== null && !isBotWebhookIdleMinutes(o.sessionIdleMinutes)) {
@@ -417,7 +464,7 @@ export function botMoveBundle(params: unknown): BotMoveBundle {
   if (typeof bot !== 'object' || bot === null || Array.isArray(bot)) {
     throw invalidParams('bot must be an object')
   }
-  if (!Array.isArray(o.requests) || o.requests.length > 10_000) {
+  if (!Array.isArray(o.requests)) {
     throw invalidParams('requests must be a list')
   }
   let avatar: BotMoveBundle['avatar'] = null

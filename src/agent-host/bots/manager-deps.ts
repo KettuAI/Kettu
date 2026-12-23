@@ -55,6 +55,7 @@ import type {
 } from './channels/manager'
 import type { ChatTurnOrigin } from './channel-chats'
 import type { BotWorkChange } from './delivery'
+import type { BotRecordStore } from './records/calls'
 
 /** Narrow interface over local SessionManager for clean unit testing. */
 export interface BotSessionBridge {
@@ -195,17 +196,28 @@ export interface BotSessionBridge {
   readLatestReply(sessionId: string): Promise<string | null>
   /** What started a chat session's latest turn and its reply, read before the next turn starts. */
   chatTurn?(sessionId: string): { origin: ChatTurnOrigin; reply: string | null } | null
+  /**
+   * The level a message from outside runs at in a session now; `own` in a turn of the owner's in a
+   * chat other people write in, and null where nothing tells.
+   */
+  turnLevel?(sessionId: string): BotGrantLevel | 'own' | null
+  /** The role of whoever that turn answers, also where its thread no longer tells. */
+  turnRole?(sessionId: string): string | undefined
   /** Adds a channel chat's reply line or waiting card to its thread. */
   addChannelReplyEntry?(
     sessionId: string,
     draft: Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>,
   ): Promise<string | null>
+  /** The Bot chat a session was opened for, known before the chat names the session. */
+  botChatIdOf?(sessionId: string): string | null
+  /** The folder a session works in; null once it is gone. */
+  folderOf?(sessionId: string): string | null
   /** Settles a channel chat's reply card. */
   updateChannelReplyEntry?(
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
     >,
   ): Promise<void>
   /** Archives a local session. */
@@ -243,6 +255,8 @@ export interface BotSessionBridge {
   markBotContextDirty?(sessionId: string): void
   /** How far a session goes without asking, for the ceiling of work it hands to a Bot. */
   starterRank?(sessionId: string): ModeRank | null
+  /** How far the user lets a plugin's sessions with the agent go, for a job it hands to a Bot. */
+  pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Bot ownership metadata for a local session, if it belongs to a Bot. */
   botRefOf?(sessionId: string): BotSessionRef | null
   /** Applies updated Bot `model` / `effort` settings to an already-live idle main session. */
@@ -346,6 +360,8 @@ export interface BotSessionBridge {
   hasActiveMainSession?(sessionId: string, botId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
+  /** Whether the user marked a local session unread and has not opened it since. */
+  isMarkedUnread?(sessionId: string): boolean
   /** Inspects live turn activity for a local `bot_work` session for stall/inactivity guardrails. */
   workActivity?(sessionId: string): BotWorkActivitySnapshot | null
   /** 返回本地会话当前阻止释放或工作树自动清理的持有原因（如 background/scheduled）；无持有时返回 null。 */
@@ -443,6 +459,8 @@ export interface BotWebhookDeps {
 
 export interface BotManagerDeps {
   userDataPath: string
+  /** The Bots' database in the thread worker; one in this process when absent. */
+  records?: BotRecordStore
   platform: Platform
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
   homeDir?: string
@@ -571,6 +589,8 @@ export interface BotHandoffParams {
   mode?: string
   /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
   byUser?: boolean
+  /** The owner said yes to the card of an agent's hand-off of work that may only read. */
+  allowedByOwner?: true
 }
 
 export interface BotHandoffStarted {
@@ -608,4 +628,5 @@ export type BotTargetAccessCardDraft = Pick<
   | 'existingProjects'
   | 'reason'
   | 'level'
+  | 'handoff'
 >

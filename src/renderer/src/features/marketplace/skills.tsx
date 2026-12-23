@@ -615,6 +615,7 @@ function ManagedSkillListing({
   return (
     <ListingFrame back={back} label={backLabel} crumb={title} rise>
       <ItemHero
+        kind="skill"
         tile={<ItemTile subject={skillSubject(name)} size="big" />}
         name={title}
         publisher={publisher ?? (kept?.source === 'local' ? t('listing.addedByYou') : null)}

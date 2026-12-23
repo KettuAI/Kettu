@@ -48,6 +48,7 @@ import {
   type MarketMine,
   type MarketProblem,
   type MarketPublisher,
+  type MarketRecalls,
   type MarketRuntimeTier,
   type MarketStandingRecord,
   type MarketThemePart,
@@ -68,6 +69,14 @@ import {
   type VersionHoldReason,
   type VersionStatus,
 } from '@shared/market-publish'
+import { reportEntriesOf, type PluginReportEntry } from '@shared/plugin-activity'
+import {
+  FINGERPRINT,
+  isPluginReportCategory,
+  repositoryAddress,
+  type PluginReportBody,
+  type PluginReportCategory,
+} from '@shared/plugin-recalls'
 import {
   isThemeBackgroundToken,
   parseColor,
@@ -78,9 +87,12 @@ import {
 } from '@shared/themes'
 import { languageTag } from '@shared/listing-locale'
 import { locale, t } from './i18n'
+import { parseListedNative } from './market-native'
 import { readBody } from './read-body'
 
 const TIMEOUT_MS = 120_000
+/** The programs a plugin's new version names are read and checked before the answer comes. */
+const PUBLISH_TIMEOUT_MS = 20 * 60_000
 const ICON_TIMEOUT_MS = 20_000
 const API = '/api/v1/marketplace'
 const SHA256 = /^[0-9a-f]{64}$/
@@ -818,6 +830,7 @@ function parseListing(value: unknown): MarketListing {
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
     ...parseAdds(fields.adds),
+    ...(base.kind === 'agent-plugin' ? parseListedNative(fields.native) : {}),
     ...parseServer(fields.server),
     installs: isCount(fields.installs) ? fields.installs : 0,
     updatedAt: text(fields.updatedAt) ?? '',
@@ -1090,6 +1103,7 @@ export class MarketApi {
         body: bodyBytes,
       },
       { version: manifest.version },
+      PUBLISH_TIMEOUT_MS,
     )
     return publishedOf(status, body)
   }
@@ -1100,6 +1114,7 @@ export class MarketApi {
       '/versions/github',
       { method: 'POST', json: { manifest, source } },
       { version: manifest.version },
+      PUBLISH_TIMEOUT_MS,
     )
     return publishedOf(status, body)
   }
@@ -1143,6 +1158,7 @@ export class MarketApi {
       `/listings/${listing(id)}/drafts/${draft(of)}/publish`,
       { method: 'POST', json: { manifest } },
       { version: manifest.version },
+      PUBLISH_TIMEOUT_MS,
     )
     return publishedOf(status, body)
   }
@@ -1364,8 +1380,56 @@ export class MarketApi {
     })
   }
 
-  async report(id: string, message: string): Promise<void> {
-    await this.json(`/listings/${listing(id)}/reports`, { method: 'POST', json: { message } })
+  /** A service older than the reasons and the activity reads only the message. */
+  async report(
+    id: string,
+    report: { message: string; category?: PluginReportCategory; activity?: PluginReportEntry[] },
+  ): Promise<void> {
+    await this.json(`/listings/${listing(id)}/reports`, { method: 'POST', json: report })
+  }
+
+  /** A report of a plugin that no listing names. */
+  async reportPlugin(report: PluginReportBody): Promise<void> {
+    try {
+      await this.json('/plugin-reports', { method: 'POST', json: report })
+    } catch (error) {
+      const status = error instanceof MarketApiError ? error.failure.status : null
+      if (status !== 404 && status !== 405) throw error
+      throw new MarketApiError({
+        code: 'not_found',
+        status,
+        message: t('market.failure.noPluginReports'),
+      })
+    }
+  }
+
+  /** The recalls of malicious plugins, unless they are still the ones `etag` names. */
+  async recalls(etag: string | null): Promise<MarketRecalls> {
+    const response = await this.send(
+      '/plugin-recalls',
+      {
+        method: 'GET',
+        credentials: 'omit',
+        headers: { accept: 'application/json', ...(etag ? { 'if-none-match': etag } : {}) },
+      },
+      RECALLS_TIMEOUT_MS,
+    )
+    if (response.status === 304) return { changed: false }
+    if (!response.ok) await this.refused(response)
+    const bytes = await readBody(response, RECALLS_MAX_BYTES)
+    if (bytes === null) {
+      throw new MarketApiError({
+        code: 'too_large',
+        status: null,
+        message: 'The list of recalls is too large.',
+      })
+    }
+    try {
+      const list: unknown = JSON.parse(new TextDecoder().decode(bytes))
+      return { changed: true, list, etag: response.headers.get('etag')?.slice(0, 256) ?? null }
+    } catch {
+      throw unexpected('request')
+    }
   }
 
   private async send(path: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> {
@@ -1419,17 +1483,15 @@ export class MarketApi {
     path: string,
     { json, ...init }: RequestInit & { json?: unknown },
     sent: Sent = {},
+    timeout = TIMEOUT_MS,
   ): Promise<{ status: number; body: Fields | null }> {
     const headers: Record<string, string> = {
       ...Object.fromEntries(new Headers(init.headers)),
       accept: 'application/json',
     }
     if (json !== undefined) headers['content-type'] = 'application/json'
-    const response = await this.send(path, {
-      ...init,
-      headers,
-      ...(json !== undefined ? { body: JSON.stringify(json) } : {}),
-    })
+    const content = json !== undefined ? { body: JSON.stringify(json) } : {}
+    const response = await this.send(path, { ...init, headers, ...content }, timeout)
     if (!response.ok) return this.refused(response, sent)
     const raw = await response.text().catch(() => '')
     if (!raw) return { status: response.status, body: null }
@@ -1458,6 +1520,9 @@ export interface MarketCallsDeps {
   /** Whether anonymous read-only directory requests are allowed while signed out. */
   allowAnonymous?: () => boolean
 }
+
+const RECALLS_TIMEOUT_MS = 15_000
+const RECALLS_MAX_BYTES = 8 * 1024 * 1024
 
 const PUBLIC_MARKET_CALLS = new Set<MarketCall['kind']>([
   'directory',
@@ -1488,6 +1553,24 @@ function isGithubSource(value: unknown): boolean {
     optional(source.folder, 512) &&
     optional(source.branch, 255) &&
     (source.follow === undefined || source.follow === 'release' || source.follow === 'branch')
+  )
+}
+
+function isPluginReport(value: unknown): boolean {
+  const report = record(value)
+  return (
+    report !== null &&
+    (report.source === 'github' || report.source === 'local') &&
+    (report.repository === undefined ||
+      (typeof report.repository === 'string' &&
+        repositoryAddress(report.repository) === report.repository)) &&
+    typeof report.fingerprint === 'string' &&
+    FINGERPRINT.test(report.fingerprint) &&
+    isText(report.name, 200) &&
+    (report.version === null || isText(report.version, 200)) &&
+    isPluginReportCategory(report.category) &&
+    isText(report.reason, 4000) &&
+    (report.activity === undefined || reportEntriesOf(report.activity) !== null)
   )
 }
 
@@ -1581,7 +1664,16 @@ export function marketCallOf(value: unknown): MarketCall | null {
         ? (call as MarketCall)
         : null
     case 'report':
-      return id() && isText(call.message, 4000) ? (call as MarketCall) : null
+      return id() &&
+        isText(call.message, 4000) &&
+        (call.category === undefined || isPluginReportCategory(call.category)) &&
+        (call.activity === undefined || reportEntriesOf(call.activity) !== null)
+        ? (call as MarketCall)
+        : null
+    case 'plugin-report':
+      return isPluginReport(call.report) ? (call as MarketCall) : null
+    case 'recalls':
+      return call.etag === null || isText(call.etag, 256) ? (call as MarketCall) : null
     default:
       return null
   }
@@ -1600,6 +1692,7 @@ export async function runMarketCall(
   call: MarketCall,
   deps: MarketCallsDeps,
 ): Promise<MarketCallAnswer> {
+  if (call.kind === 'recalls') return readRecalls(call.etag, deps)
   try {
     const result = await deps.withToken((token) =>
       perform(new MarketApi({ base: deps.base, token, fetch: deps.fetch }), call),
@@ -1644,6 +1737,18 @@ export async function runMarketCall(
         },
       }
     }
+    return { error: { code: 'failed', status: null, message: (error as Error).message } }
+  }
+}
+
+/** The recalls are the same for everyone, so they are asked for without the account, always. */
+async function readRecalls(etag: string | null, deps: MarketCallsDeps): Promise<MarketCallAnswer> {
+  try {
+    if (!(deps.allowAnonymous?.() ?? true)) throw new Error('The Marketplace catalog is off')
+    const fetch = deps.anonymousFetch ?? deps.fetch
+    return { result: await new MarketApi({ base: deps.base, token: null, fetch }).recalls(etag) }
+  } catch (error) {
+    if (error instanceof MarketApiError) return { error: error.failure }
     return { error: { code: 'failed', status: null, message: (error as Error).message } }
   }
 }
@@ -1724,7 +1829,14 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
       await api.countInstall(call.id, call.version, call.reason)
       return null
     case 'report':
-      await api.report(call.id, call.message)
+      await api.report(call.id, {
+        message: call.message,
+        ...(call.category ? { category: call.category } : {}),
+        ...(call.activity ? { activity: call.activity } : {}),
+      })
+      return null
+    case 'plugin-report':
+      await api.reportPlugin(call.report)
       return null
     default:
       throw new MarketApiError({ code: 'invalid', status: null, message: 'Unknown call.' })

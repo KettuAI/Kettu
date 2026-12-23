@@ -12,6 +12,8 @@ import {
   type ReactNode,
 } from "react";
 import { activeElementInRoot } from "../../lib/affect-popover";
+import { ThemedSegments } from "../ui/themed-segments";
+import { useUiPart } from "../ui/ui-part";
 
 /*
  * Segmented Control (Clean) – switch between two to six options, in a single self-contained file.
@@ -59,7 +61,39 @@ export type SegmentedControlProps<T extends string = string> = {
   className?: string;
 };
 
-export function SegmentedControl<T extends string = string>({
+/** Drawn by the theme in use when it has a segmented control of its own */
+export function SegmentedControl<T extends string = string>(props: SegmentedControlProps<T>) {
+  const of = useUiPart("ui.segmented");
+  // One without a value keeps its own, so it stays as it is
+  if (!of || props.value === undefined) return <KettuSegmentedControl {...props} />;
+  return (
+    <ThemedSegments
+      of={of}
+      segments={props.options.map((o) => ({
+        id: o.value,
+        label: o.label ?? (o.icon ? null : String(o.value)),
+        icon: o.icon,
+        count: countText(o.count) ?? o.badge,
+        disabled: o.disabled,
+        name: o.ariaLabel,
+        controls: o.controls,
+      }))}
+      chosen={props.value}
+      onChoose={(id) => props.onChange?.(id as T)}
+      look={props.variant}
+      size={props.size}
+      full={props.fullWidth}
+      pages={props.kind === "tabs"}
+      disabled={props.disabled}
+      className={props.className}
+      aria-label={props["aria-label"]}
+      aria-labelledby={props["aria-labelledby"]}
+      fallback={<KettuSegmentedControl {...props} />}
+    />
+  );
+}
+
+function KettuSegmentedControl<T extends string = string>({
   options: rawOptions,
   value,
   defaultValue,

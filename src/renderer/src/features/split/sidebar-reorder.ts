@@ -43,6 +43,8 @@ export interface SidebarLiftedRowSnapshot {
   height: number
   /** Preserved left indent (`padding-left`) of the source row (top-level or nested sub-session). */
   paddingLeft: string
+  /** Whether a theme draws the row, whose own height and style the copy keeps. */
+  drawn: boolean
   /** Pointer grab offset from the top of the source row header. */
   grabOffsetY: number
   /** Vertical displacement step for sibling rows (`liHeight + gap`, 32 px for standard rows). */
@@ -193,6 +195,7 @@ export function captureSidebarLiftedRow(params: {
     width: rect.width,
     height: rect.height,
     paddingLeft,
+    drawn: sourceElement.hasAttribute('data-kc'),
     grabOffsetY,
     shiftStepPx: shiftStepPx > 0 ? shiftStepPx : SIDEBAR_ROW_SHIFT_PX,
   }

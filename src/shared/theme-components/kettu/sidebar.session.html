@@ -1,0 +1,40 @@
+<button class="fold lead" k-if="children && gutter" k-action="toggle" aria-label="{labels.toggle}">
+  <k-icon k-if="expanded" name="ArrowDown01" size="12" />
+  <k-icon k-if="!expanded" name="ArrowRight01" size="12" />
+</button>
+<k-part name="agent" class="agent" />
+<span class="text">
+  <span class="first">
+    <k-part name="title" class="title" />
+    <k-part name="worktree" class="badge" />
+    <k-part name="pulls" class="badge" />
+    <button class="fold" k-if="children && !gutter" k-action="toggle" aria-label="{labels.toggle}">
+      {children}
+      <k-icon k-if="expanded" name="ArrowDown01" size="11" />
+      <k-icon k-if="!expanded" name="ArrowRight01" size="11" />
+    </button>
+    <span class="count" k-if="children && gutter && !expanded">{children}</span>
+    <k-part name="subagents" class="badge" />
+  </span>
+  <small k-if="context">{context}</small>
+</span>
+<span class="end">
+  <em k-if="folder">{folder}</em>
+  <em class="draft" k-if="draft" k-action="draft">{labels.draft}</em>
+  <em k-if="host">{host}</em>
+  <k-part name="status" />
+  <k-part k-if="showsTime" name="time" class="time" />
+</span>
+<span class="tools" k-if="!selecting">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button
+    k-if="canArchive"
+    k-action="archive"
+    title="{labels.archive}"
+    aria-label="{labels.archive}"
+  >
+    <k-icon name="Archive01" size="14" />
+  </button>
+</span>

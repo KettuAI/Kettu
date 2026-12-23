@@ -288,10 +288,11 @@
   flex: none;
   white-space: pre;
 }
-/* Message Actions is a size container, so it takes no width from its one button on its own. */
+/* Message Actions is a size container, for a panel this row never opens: as wide as its buttons. */
 .ks-user__meta .ui-mac {
   flex: none;
-  width: 28px;
+  width: auto;
+  container-type: normal;
 }
 .ks-user:hover .ks-user__meta,
 .ks-user__meta:focus-within {
@@ -317,10 +318,6 @@
   right: 0;
   left: auto;
   translate: 50% 0;
-}
-/* Edit from here before Copy: two buttons and the gap between them. */
-.ks-user__meta .ui-mac.ks-user__actions--edit {
-  width: calc(58px * var(--ui-scale));
 }
 /* Why a steered message has no edit: a sentence, so it wraps to stay inside a narrow thread. */
 .ks-user__meta .ui-mac__btn--steered + .ui-mac__tip {

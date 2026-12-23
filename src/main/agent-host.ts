@@ -74,6 +74,7 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { PluginRecallList } from '@shared/plugin-recalls'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
@@ -103,8 +104,11 @@ import { marketCallOf } from './market-api'
 import { t } from './i18n'
 import { IslandHostPort } from './island/host-port'
 import type { AgentStatus } from '@shared/agent-host'
+import { withoutDesktop, type PluginSystemEvent } from '@shared/plugin-system'
 import { createLogger } from './log'
+import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
+import type { PluginSystem } from './plugin-system'
 import { updaterUserAgent } from './update-sources'
 import {
   queryUtilityHostBusy,
@@ -184,6 +188,8 @@ export interface AgentHostDeps {
   onSshAudit?(record: SshAuditRecord): void
   /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
   onSshProbeResults?(results: SshTestResult[]): void
+  /** Something cloud sync covers may have changed in the agent host's stores. */
+  onSyncedDataChanged?(): void
   /** The host asks to keep or clear a server's OAuth sign-in; main checks it against the settings. */
   onMarketOAuth?(serverId: unknown, state: unknown): void
   /** The Kettu account the Marketplace tools publish with, which follows init at each start. */
@@ -208,6 +214,8 @@ export interface AgentHostDeps {
   openBrowser?: (url: string) => Promise<void>
   /** Brings the main desktop window back to the foreground after a browser OAuth callback settles. */
   focusWindow?: () => void
+  /** Makes what does the things plugins ask of the system; `tell` says what the user did then. */
+  pluginSystem?: (tell: (event: PluginSystemEvent) => void) => PluginSystem
   /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
   renderDecisionPreview?: (
     target:
@@ -236,6 +244,8 @@ export interface AgentHostDeps {
   onAgentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
+  /** The recalls of malicious plugins, for the native ones this process runs. */
+  onPluginRecalls?(list: PluginRecallList): void
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
   onPluginStateChanged?(): void
   /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
@@ -582,8 +592,13 @@ export class AgentHost {
   private readonly windowPaces = new Map<number, number>()
   private liveActivityEnabled: boolean
 
+  private readonly pluginSystem: PluginSystem | undefined
+
   constructor(private readonly deps: AgentHostDeps) {
     this.liveActivityEnabled = deps.liveActivityEnabled?.() ?? true
+    this.pluginSystem = deps.pluginSystem?.((event) =>
+      this.host.post({ type: 'plugin-system-event', event }),
+    )
     this.host = new UtilityHost<MainToHost, HostToMain>({
       label: 'agent-host',
       channel: 'agent-host',
@@ -1031,6 +1046,11 @@ export class AgentHost {
     })
   }
 
+  /** Ends the protocol bridge the host runs, whose component was recalled. */
+  stopProtocolBridge(): void {
+    this.host.post({ type: 'protocol-bridge-stop' })
+  }
+
   /** The floating label's buttons and the stop shortcut, for the session holding the computer. */
   computerControl(sessionId: string, action: ComputerControlAction): void {
     this.host.post({ type: 'host:computer-control', sessionId, action })
@@ -1334,6 +1354,11 @@ export class AgentHost {
         this.deps.onPluginThemes?.()
         break
       }
+      case 'host:plugin-recalls': {
+        const list = readRecallList(message.list)
+        if (list) this.deps.onPluginRecalls?.(list)
+        break
+      }
       case 'host:plugin-state': {
         this.pluginSyncBackends = Array.isArray(message.syncBackends)
           ? message.syncBackends.filter(
@@ -1505,6 +1530,14 @@ export class AgentHost {
         if (!Number.isSafeInteger(callId)) break
         void openExternalHttpUrl(url, this.deps.openBrowser).then((ok) =>
           this.host.post({ type: 'open-browser-result', callId, ok }),
+        )
+        break
+      }
+      case 'host:plugin-system': {
+        const { callId, call } = message
+        if (!Number.isSafeInteger(callId)) break
+        void (this.pluginSystem?.run(call) ?? Promise.resolve(withoutDesktop(call))).then(
+          (answer) => this.host.post({ type: 'plugin-system-result', callId, answer }),
         )
         break
       }
@@ -1759,6 +1792,9 @@ export class AgentHost {
               : [],
           )
         }
+        break
+      case 'host:sync-local-changed':
+        this.deps.onSyncedDataChanged?.()
         break
       case 'host:projects':
         if (isStringList(message.paths)) this.deps.onProjects(message.paths)
@@ -2133,6 +2169,7 @@ export class AgentHost {
     for (const resolve of this.frameRequests.values()) resolve(null)
     this.frameRequests.clear()
     this.deps.onComputerHold?.(null)
+    this.pluginSystem?.hostStopped()
     this.deps.onDown?.()
     const roots = this.agentProcesses
     this.agentProcesses = []

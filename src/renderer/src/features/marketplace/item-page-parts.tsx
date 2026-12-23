@@ -27,7 +27,8 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useChoosableAgents } from './hooks'
 import type { NeedItem } from './item-page-model'
-import { VerifiedBadge } from './market-card'
+import { InstalledItemPart, type MarketCardKind } from './item-parts'
+import { VerifiedBadge } from './verified-badge'
 import { flowGroups, waitsForYou } from './workflow-model'
 import { FlowChart } from './workflow-flow'
 
@@ -84,6 +85,7 @@ export function WorksWithValue({ label }: { label?: string }) {
 
 /** Unified item hero: 64px tile, title, publisher · kind (+ installs), cleaned summary, actions. */
 export function ItemHero({
+  kind,
   tile,
   name,
   publisher,
@@ -94,6 +96,7 @@ export function ItemHero({
   actions,
   onPublisher,
 }: {
+  kind: MarketCardKind
   tile: ReactNode
   name: string
   publisher: string | null
@@ -107,34 +110,47 @@ export function ItemHero({
 }) {
   const cleanDesc = cleanItemCopy(description)
   return (
-    <header className="mx-hero">
-      {tile}
-      <div className="mx-hero__text">
-        <h1>{name}</h1>
-        <div className="mx-hero__by">
-          {publisher &&
-            (onPublisher ? (
-              <button
-                type="button"
-                className="mx-hero__pub mx-hero__pub--btn"
-                onClick={onPublisher}
-              >
-                {publisher}
-                {verified && <VerifiedBadge />}
-              </button>
-            ) : (
-              <span className="mx-hero__pub">
-                {publisher}
-                {verified && <VerifiedBadge />}
-              </span>
-            ))}
-          <span>{kindLabel}</span>
-          {installs && <span>{installs}</span>}
+    <InstalledItemPart
+      place="page"
+      kind={kind}
+      kindName={kindLabel}
+      name={name}
+      publisher={publisher}
+      verified={verified}
+      description={cleanDesc}
+      installs={installs}
+      parts={{ icon: tile, actions }}
+      onPublisher={onPublisher}
+    >
+      <header className="mx-hero">
+        {tile}
+        <div className="mx-hero__text">
+          <h1>{name}</h1>
+          <div className="mx-hero__by">
+            {publisher &&
+              (onPublisher ? (
+                <button
+                  type="button"
+                  className="mx-hero__pub mx-hero__pub--btn"
+                  onClick={onPublisher}
+                >
+                  {publisher}
+                  {verified && <VerifiedBadge />}
+                </button>
+              ) : (
+                <span className="mx-hero__pub">
+                  {publisher}
+                  {verified && <VerifiedBadge />}
+                </span>
+              ))}
+            <span>{kindLabel}</span>
+            {installs && <span>{installs}</span>}
+          </div>
+          {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
         </div>
-        {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
-      </div>
-      <div className="mx-hero__act">{actions}</div>
-    </header>
+        <div className="mx-hero__act">{actions}</div>
+      </header>
+    </InstalledItemPart>
   )
 }
 

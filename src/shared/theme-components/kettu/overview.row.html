@@ -1,0 +1,40 @@
+<span class="mark" data-size="{place == 'bots' ? 'large' : 'small'}">
+  <k-part name="mark" />
+  <span
+    class="check"
+    k-if="choice"
+    k-action="check"
+    role="checkbox"
+    aria-checked="{chosen}"
+    aria-label="{title}"
+  >
+    <k-icon k-if="chosen" name="Tick02" size="11" width="2.6" />
+  </span>
+</span>
+<div class="text">
+  <div class="line">
+    <span class="title" dir="auto" title="{title}" data-code="{code}">{title}</span>
+    <span class="badge" k-if="badge">{badge}</span>
+  </div>
+  <div class="facts">
+    <span class="status" k-if="status" data-tone="{tone}"><i class="dot"></i>{status}</span>
+    <span k-if="place == 'live'"><k-part name="activity" /></span>
+    <span k-if="detail">{detail}</span>
+    <span k-if="who">{who}</span>
+    <span k-if="project">{project}</span>
+    <span k-if="host">{host}</span>
+  </div>
+</div>
+<span class="time" k-if="time" data-place="{place}">{time}</span>
+<div class="buttons" k-if="buttons.length > 0">
+  <k-each of="buttons" as="button">
+    <button
+      k-action="{button.id}"
+      data-danger="{button.danger}"
+      data-main="{button.main}"
+      aria-disabled="{button.off}"
+    >
+      {button.label}
+    </button>
+  </k-each>
+</div>

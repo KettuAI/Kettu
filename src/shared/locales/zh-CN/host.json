@@ -73,6 +73,7 @@
     "archived": "这个会话已归档",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
+    "levelNotHeld": "这个智能体没能切到「先问你」，所以这条消息没有运行。可以给 Bot 换一个智能体，或让这类人的消息直接做。",
     "worktreeInterrupted": "工作树的准备被中断了。可以重新运行，或者跳过直接继续。",
     "externalWorktreeProtected": "这个会话使用的是外部 Git 工作树，并非由 Kettu 创建，因此不会被自动清理、移除或修改。",
     "importCwdMissing": "原工作目录 {{path}} 在磁盘上已不存在。请指定替代目录，或以对话副本方式导入。",
@@ -248,6 +249,8 @@
     }
   },
   "notice": {
+    "pluginRouted": "{{plugin}} 把这一轮交给了 {{to}}",
+    "pluginHeld": "{{plugin}} 拦下了这条消息",
     "worktreeKept": {
       "title": "工作树已保留",
       "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
@@ -494,6 +497,7 @@
     "botDelete": "想删除 Bot「{{name}}」",
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
     "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
+    "botHandoffAsk": "「{{bot}}」想把一件事交给「{{to}}」",
     "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」"
   },
   "routines": {
@@ -666,6 +670,7 @@
     "reportTimeout": "{{command}} 没有在 {{seconds}} 秒内完成",
     "unreadableReport": "{{agent}} 的 {{command}} 没有返回 Kettu 能读取的报告",
     "removed": "这个智能体已删除，这个会话无法继续。",
+    "pluginGone": "添加这个智能体的插件已关闭或移除。重新开启插件即可继续，也可以把这个会话切换到其他智能体。",
     "providerBusy": "有一个厂商账号正在更改",
     "noProviders": "这个智能体没有厂商账号",
     "disabled": "{{agent}} 已停用。到设置 › 智能体里启用后才能使用。",
@@ -746,6 +751,7 @@
     "crowMacosMcpNoteTitle": "macOS 已知问题：默认 crow-mcp 服务器启动失败",
     "crowMacosMcpNoteBody": "crow-cli 的 macOS 构建版自带的 `crow-cli mcp` 子命令缺少 `crow_cli.mcp.execute` 模块，会导致使用默认 `crow-mcp` 配置时无法启动会话。在官方发布修复版本前，可在 `~/.agents/crow/config.yaml` 中设置 `mcpServers: {}` 以正常启动会话（暂不含内置工具）。",
     "hint": {
+      "pluginAgent": "这个智能体由插件添加，用这个命令启动，安装方法见插件页面。",
       "node": "请从 nodejs.org 安装 Node.js，然后在设置中点击「重新加载环境」。",
       "uv": "请从 docs.astral.sh/uv 安装 uv，然后在设置中点击「重新加载环境」。",
       "opencode": "请安装 OpenCode，或在「设置 › Harness」中选择它的程序。",
@@ -965,6 +971,7 @@
     }
   },
   "permission": {
+    "pluginAsks": "{{plugin}} 要求先由你确认：{{reason}}",
     "allowOnce": "允许一次",
     "allowAlways": "始终允许{{changes}}",
     "addRules": "{{place}}中的 {{rules}}",
@@ -2044,6 +2051,7 @@
       "pluginServer": "MCP 服务器 {{name}} 读不出来，安装时会被略过。请写明 type（stdio、streamable-http 或 sse）：stdio 要给一个程序或包里的文件，远程的要给 https 地址。",
       "scriptNotAllowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
       "pluginRead": "这个包按现在的样子装不了：{{reason}}",
+      "nativePath": "它的程序用 path 指向你文件夹里的文件。要发布，请写 GitHub Release 里的文件：url、sha256 和 size。",
       "themeAssetMissing": "theme.json 写了 {{file}}，但包里没有这个文件。补上文件或改对路径。",
       "themeAssetTooLarge": "{{file}} 超出了主题包允许的大小，请换一张小一点的。",
       "closedPlugin": "{{listing}} 是你发布过的 Harness 插件，不再接收新版本。请给这个插件换个名字，作为新条目发布。",
@@ -2078,6 +2086,7 @@
   },
   "marketCommunity": {
     "signedOut": "登录 Kettu 账号并开着 Kettu 的服务，才能从 Kettu 市场安装。",
+    "reportSignedOut": "登录 Kettu 账号并开着 Kettu 的服务，才能发送报告。",
     "takenDown": "它已从 Kettu 市场下架。",
     "gone": "Kettu 市场里已经没有它了。",
     "withdrawn": "发布者撤回了这个版本。再试一次会拿到当前版本。",
@@ -2102,23 +2111,58 @@
     "noScript": "它的脚本 {{path}} 不在包里。",
     "viewKind": "它的视图 {{id}} 是 {{kind}}，这个 Kettu 画不了。它能画：{{kinds}}。",
     "viewsNeedScript": "它的视图 {{view}} 没有脚本给它数据，包里需要一个脚本。",
+    "viewEntry": "它的视图 {{view}} 要用 entry 写明页面的 HTML 文件，文件要在 ./{{folder}} 里。",
+    "viewFallback": "它的视图 {{view}} 要用 fallback 写明插件另一个由 Kettu 绘制的视图，给显示不了插件自制页面的应用用。",
+    "viewNoFile": "包里没有视图 {{view}} 的页面 {{path}}。",
+    "viewFiles": "{{folder}} 里的文件加起来超过了 {{mb}} MB。",
     "actionsNeedScript": "它的操作 {{action}} 没有脚本来执行，包里需要一个脚本。",
+    "slotsNeedScript": "它的入口 {{entry}} 没有脚本来响应，包里需要一个脚本。",
+    "slotView": "它放在 {{slot}} 的入口 {{entry}} 需要写明用插件的哪个视图。",
+    "slotPageView": "它的入口 {{entry}} 用的视图 {{view}} 只在插件自己的页上显示。",
+    "slotNeeds": "它放在 {{slot}} 的入口 {{entry}} 需要在 {{names}} 里写明用在什么上。",
+    "slotTool": "它的入口 {{entry}} 写了工具 {{tool}}，插件里没有这个工具。",
+    "slotPermission": "它的入口 {{entry}} 放在会话上，包里需要申请权限 {{permission}}。",
+    "slotOf": "它的入口 {{entry}} 说自己是 {{other}} 的另一个入口，但插件没有这个入口。",
     "linkHost": "它的链接格式 {{pattern}} 在 {{host}} 上，而插件没有这个域名的联网权限。",
     "channelsNeedScript": "它的渠道 {{channel}} 没有脚本来接收通知，包里需要一个脚本。",
     "syncBackendNeedsScript": "它的云同步存储后端 {{id}} 没有脚本来读写加密数据，包里需要一个脚本。",
     "memoryBackendNeedsScript": "它的记忆后端 {{id}} 没有脚本来读写记忆数据，包里需要一个脚本。",
     "quotaSourceNeedsScript": "它的额度数据源 {{id}} 没有脚本来读取额度，包里需要一个脚本。",
+    "nativePathAndUrl": "它的 plugin.json 在 {{field}} 里同时写了文件夹里的文件和要下载的文件。只写 path，或者写 url、sha256 和 size。",
+    "nativeUrl": "它的 {{field}} 只能是源码仓库里某个 Release 的文件：{{source}}/releases/download/<标签>/<文件>，不带查询参数。",
+    "nativeSize": "{{field}} 的程序超过了 {{mb}} MB。",
+    "nativeRunMissing": "{{field}} 是压缩包，要用 run 写明启动里面的哪一个。",
+    "nativeRunExtra": "{{field}} 不是 .zip 或 .tar.gz，启动的就是这个文件，不能写 run。",
+    "nativeApp": "{{field}} 是给 macOS 的，启动的必须是应用，而且不能在另一个应用里面：把 .app 放进压缩包，用 run 写明。",
+    "nativeSource": "它的 {{field}} 要写程序的源码仓库，一个公开的 GitHub 仓库：https://github.com/<所有者>/<仓库>。",
+    "nativeTwice": "它给 {{pair}} 带了两个程序。",
+    "nativePermission": "它带了自己的程序，却没有申请 native 权限。",
+    "nativeMissing": "它申请了 native 权限，却没有在 native.programs 里写任何程序。",
+    "nativePathPublished": "它的程序用 path 指向作者文件夹里的文件。发布的插件只能用 Release 里的文件。",
     "unsafePath": "它写了一个包外面的路径：{{path}}。",
     "link": "{{path}} 是一个链接，插件里不能有链接。",
     "tooLarge": "它超过了 {{files}} 个文件或 {{mb}} MB。",
     "noPlugin": "{{url}} 里没有 plugin.json",
     "noPlan": "这次检查的结果已经不在了，请重新检查这个插件。",
+    "plainPage": "更新这台设备上的 Kettu，就能看到和电脑上一样的页面。",
     "notFound": "没有安装这个插件。",
     "notDevelopment": "只有从文件夹添加的插件能重新加载。",
     "noUpdate": "这个插件没有等着的更新。",
     "noPrevious": "这个插件没有可以退回的上一个版本。",
+    "recalled": "Kettu 召回了这个插件：{{reason}}",
     "noRestore": "这个插件没有能恢复的东西。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
+    "setting": {
+      "noFolder": "{{path}} 不是一个文件夹。",
+      "noFile": "{{path}} 不是一个文件。",
+      "noAgent": "这里没有 {{id}} 这个智能体。",
+      "noProvider": "这里没有 {{id}} 这个模型服务商。"
+    },
+    "activity": {
+      "notification": "显示了一条通知",
+      "clipboardRead": "读取了剪贴板",
+      "clipboardWrite": "往剪贴板放了文字"
+    },
     "channelTitle": {
       "permission": "有请求等你回复",
       "turnEnded": "一轮对话结束了",
@@ -2136,7 +2180,32 @@
       "unreachable": "无法连接 {{host}}（{{detail}}），请检查网络连接或在「设置 › 高级」中配置代理。"
     },
     "updateChanged": "这个更新要的比上次显示的更多了，请重新看一下它多要了什么。",
+    "program": {
+      "notFetched": "没能装好这个插件的程序：{{reason}}",
+      "stalled": "下载停住了。检查网络后再试一次。",
+      "unreachable": "下载失败（{{reason}}）。检查网络，或在「设置 › 高级」里检查代理。",
+      "missing": "{{url}} 已经没有这个文件了。请告诉插件的作者。",
+      "status": "GitHub 返回了 {{status}}，请稍后再试。",
+      "moved": "它的 GitHub 仓库改了名或搬了家，插件里写的地址不再算数。要由作者用新地址发布一个版本。",
+      "elsewhere": "GitHub 把下载转到了 {{host}}，Kettu 不从那里下载程序。",
+      "mismatch": "文件和插件里写的不一样：大小或 SHA-256 对不上，没有留下。",
+      "notArchive": "压缩包读不出来。",
+      "unsafePath": "压缩包里的 {{path}} 会落到插件的文件夹外面，或者不是普通文件。",
+      "tooLarge": "解压后超过 {{mb}} MB，或者文件太多。",
+      "noFile": "插件的文件夹里没有 {{path}}。",
+      "noRun": "下载的内容里没有要启动的 {{path}}。",
+      "notWritten": "磁盘上的文件和检查过的不一样，可能有别的程序在改它们。",
+      "changed": "你同意之后，这个程序又变了。重新加载插件，就用现在的这一份。",
+      "endedAtOnce": "它一启动就退出了。",
+      "notOpened": "macOS 没有打开它：{{reason}}",
+      "macRefused": "macOS 拦下了它，因为它没有经过 Apple 检查。要允许它，打开「系统设置 › 隐私与安全性」，点它旁边的「仍要打开」，再回来重新启动。",
+      "macAsked": "macOS 问过要不要打开它，但没有得到同意。重新启动一次，选「打开」。",
+      "down": "它一分钟内自己退出了三次，Kettu 不再启动它。",
+      "scriptFailed": "它跟着插件的脚本启动，而脚本没有加载成功：{{reason}}"
+    },
     "fromPlugin": "它是插件 {{plugin}} 带来的，跟着插件一起移除。",
+    "providerOfPlugin": "这个模型服务商由插件 {{plugin}} 添加，名称、地址和密钥在插件里设置，也随它一起移除。",
+    "removed": "已移除的插件",
     "warn": {
       "unknownField": "plugin.json 里有插件格式没有定义的字段 {{field}}，已忽略。",
       "extensions": "plugin.json 的 extensions 不是对象，已忽略。",
@@ -2146,9 +2215,15 @@
       "settingField": "设置 {{setting}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "viewField": "视图 {{view}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "viewIcon": "视图 {{view}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "backgroundPermission": "没有带上后台运行：它需要权限 background，而插件没有申请。",
       "toolsPermission": "没有带上工具：它们需要权限 tools，而插件没有申请。",
       "actionField": "操作 {{action}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "actionIcon": "操作 {{action}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "slot": "没有带上 {{entry}}：这个 Kettu 没有叫 {{slot}} 的位置。",
+      "slotField": "{{entry}} 有一个在它的位置上没有作用的字段：{{field}}。已忽略。",
+      "slotWhen": "{{entry}} 有一个这个 Kettu 不认识的条件：{{name}}。已忽略。",
+      "slotIcon": "{{entry}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "slotIconFile": "没有带上图标 {{path}}：{{reason}}",
       "mentionsPermission": "没有带上 @ 引用来源：它们需要权限 prompt.attach，而插件没有申请。",
       "refField": "{{id}} 有一个这个 Kettu 不认识的字段 {{field}}。已忽略。",
       "refIcon": "{{id}} 用了一个这个 Kettu 没有的图标。已略去。",
@@ -2156,6 +2231,8 @@
       "syncBackendField": "云同步存储后端 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "memoryBackendField": "记忆后端 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "quotaSourceField": "额度数据源 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
+      "nativeField": "native 里有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
+      "nativeNeverStarts": "程序永远不会启动：native.start 是 demand，而插件没有脚本来启动它。改成 auto，或者加一个脚本。",
       "item": "没有带上 {{path}}：{{reason}}",
       "server": "没有带上 MCP 服务器 {{name}}：{{reason}}",
       "cwd": "MCP 服务器 {{name}} 要在 {{cwd}} 里启动，智能体会在会话的文件夹里启动它。",
@@ -2171,7 +2248,16 @@
       "tooLarge": "它太大了",
       "command": "它的命令只能是一个程序的名字，或包里以 ./ 开头的路径",
       "url": "它的网址只能是 https 地址，或这台电脑上的 http 地址",
-      "unknownFolder": "Kettu 不认识这个文件夹"
+      "unknownFolder": "Kettu 不认识这个文件夹",
+      "icon": {
+        "missing": "包里没有这个文件",
+        "tooLarge": "它超过 {{kb}} KB",
+        "notSvg": "它不是 Kettu 能读的 SVG 文件",
+        "notShapes": "它里面有 {{what}}，图标只能用基本图形",
+        "noSize": "它没有写明宽高的 viewBox",
+        "colours": "它用了不止一种颜色",
+        "empty": "它什么都没画"
+      }
     },
     "convert": {
       "refused": "这个插件转换不了：{{reason}}",
@@ -2751,10 +2837,22 @@
       "expiredTitle": "{{bot}} 的活过期了",
       "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。",
       "approvalExpiredBody": "「{{title}}」24 小时没人回答，已过期。",
-      "queueFull": "{{name}} 排满了（{{max}} 件在排队），这件没收下，稍后再来。",
       "queueExpiredBody": "「{{title}}」排了 24 小时还没轮到，已过期。",
       "queueExpiredError": "排了 24 小时还没轮到",
       "startAsk": "开始「{{title}}」"
+    },
+    "webhook": {
+      "failedTitle": "「{{name}}」没做成",
+      "waitingTitle": "「{{name}}」等你决定",
+      "changeWaits": "「{{title}}」改好了，要不要合并等你决定。",
+      "lost": {
+        "agent_unusable": "给它选的智能体现在用不了。",
+        "start_failed": "没能开始。",
+        "grant_gone": "{{bot}} 已经不能用 {{project}} 了。",
+        "host_outdated": "会话所在电脑上的 Kettu 太旧，要先更新。",
+        "expired": "有一次等了 24 小时还没轮到，没有做。",
+        "no_mode": "会话现在的智能体没法先问你，这次没有做。"
+      }
     },
     "channel": {
       "notInstalled": "这个渠道插件没装，或者关着。",
@@ -2785,15 +2883,21 @@
         "paused": "{{name}} 停着",
         "privateOnly": "{{name}} 只接私聊",
         "unreachable": "现在叫不到 {{name}}，到 Kettu 里看看。",
+        "unavailable": "{{name}} 暂时用不了，已经告诉主人了。",
+        "unansweredTitle": "{{channel}} 上的消息没人回",
         "hostOutdated": "对方电脑上的 Kettu 版本太旧，消息没有送达",
         "hostOffline": "对方电脑不在线",
         "grantGone": "这项工作不能再在原来的地方继续了",
         "waitingOwner": "在等主人在 Kettu 里决定",
         "more": "放不下的部分在 Kettu 里看全文。",
         "failed": "没做完，到 Kettu 里看看。",
+        "failedOutside": "这次没做完，已经告诉主人了。",
+        "failedTitle": "{{chat}} 里有一条没做完",
         "done": "做完了。",
         "notSent": "没发出去。",
         "answered": "这条回帖已经处理过了。",
+        "filesUnsent_other": "有 {{count}} 个文件没能发出去。",
+        "filesChanged": "{{names}} 找不到了或改过了。再点一次「发出」，就不带它发。",
         "waitingTitle": "回帖等你发出 · {{chat}}",
         "statusTitle": "{{name}} 的状态",
         "stopped": "{{name}} 停下了这段对话正在做的事",
@@ -2812,7 +2916,6 @@
       },
       "groupGone": "这个群已经不在名单上了。",
       "levelAboveCeiling": "群的对话不能高过入口给的级别上限。",
-      "noHandoffFromGroup": "群里来的活不能交给别的 Bot。",
       "chat": {
         "direct": "{{channel}} 私聊",
         "group": "{{channel}} 群聊"
@@ -2820,6 +2923,7 @@
     }
   },
   "modelProviders": {
+    "pluginGone": "添加这个模型服务商的插件已关闭或移除。重新开启插件，或选择其他模型。",
     "addressChanged": "这个服务商的地址刚刚又变了，请核对后重试。",
     "keyUnconfirmed": "{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」确认或重新填写 key。"
   }

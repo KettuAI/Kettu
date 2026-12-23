@@ -89,24 +89,8 @@
   outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
-.k-u__sync[data-turning] svg {
-  animation: k-u-spin calc(0.9s * var(--motion-scale)) linear infinite;
-}
 .k-u__sync[data-failed] svg {
   color: var(--plan-bad-text);
-}
-@keyframes k-u-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .k-u__sync[data-turning] svg {
-    animation: none;
-  }
-}
-:root[data-reduce-motion='always'] .k-u__sync[data-turning] svg {
-  animation: none;
 }
 
 /* Two summary tiles under the title acting as the tab switch between Usage and Quota */
@@ -948,43 +932,6 @@
 .k-u-swatch[data-band] {
   background: var(--usage-band);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--heat-hue) 30%, transparent);
-}
-/* A chart's tooltip: never takes the pointer from the chart under it */
-[data-slot='tooltip-positioner']:has(> .k-u-tip) {
-  pointer-events: none;
-}
-.k-u-tip {
-  flex-direction: column;
-  align-items: stretch;
-  gap: calc(3px * var(--spacing-scale));
-  min-width: calc(120px * var(--ui-scale));
-  pointer-events: none;
-}
-.k-u-tip__title {
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-}
-.k-u-tip__row {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  white-space: nowrap;
-}
-.k-u-tip__row > span {
-  flex: 1;
-  opacity: 0.72;
-}
-.k-u-tip__row[data-strong] > span {
-  opacity: 1;
-}
-.k-u-tip__row > i {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-xs);
-}
-.k-u-tip__row > b {
-  font-weight: var(--weight-medium);
 }
 .k-u-plot__empty {
   display: flex;
@@ -2733,18 +2680,8 @@ button.k-u-legend__item:hover {
   color: var(--muted);
 }
 .k-u-import__bar {
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
-  background: var(--chip);
-}
-.k-u-import__bar i {
-  display: block;
-  height: 100%;
-  border-radius: var(--radius-xs);
-  background: var(--accent);
-  transform-origin: left;
-  transition: transform var(--duration-morph) var(--ease);
+  --bar-track: var(--chip);
+  --bar-fill: var(--accent);
 }
 
 /* Smaller rings, then the two tiles stacked, before the lines beside the rings are cut */
@@ -2881,7 +2818,6 @@ button.k-u-legend__item:hover {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .k-u-import__bar i,
   .k-u__body,
   .k-u__fresh,
   .k-u-tile,

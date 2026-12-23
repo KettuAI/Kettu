@@ -69,18 +69,22 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
   return recorded
 }
 
-/** The rows of a small request Kettu made for itself, such as a title, which is no turn of a session. */
+/**
+ * The rows of a small request Kettu made for itself, such as a title, which is no turn of a
+ * session, or made for a plugin, whose `pluginProject` it then counts under.
+ */
 export function recordHidden(
   agentId: AgentId,
   turn: CollectedTurn,
   sessionId: string,
   at: number,
+  project: string | null = null,
 ): UsageRow[] {
   return recordRows({
     sessionId: 'kettu',
     acpSessionId: sessionId,
     agentId,
-    project: null,
+    project,
     turnEntryId: `task-${randomUUID()}`,
     at,
     tokens: turn.tokens,

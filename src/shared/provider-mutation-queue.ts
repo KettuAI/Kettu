@@ -675,5 +675,8 @@ export function applyProviderPatchOptimistic(
     ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
     ...(patch.balanceSpec !== undefined ? { balanceSpec: patch.balanceSpec } : {}),
     ...(patch.budget !== undefined ? { budget: patch.budget } : {}),
+    ...(patch.disabled !== undefined ? { disabled: patch.disabled } : {}),
+    ...(patch.newModels !== undefined ? { newModels: patch.newModels ?? undefined } : {}),
+    ...(patch.turnedOn !== undefined ? { turnedOn: patch.turnedOn } : {}),
   }
 }

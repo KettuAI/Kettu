@@ -26,6 +26,7 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
+import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
 import {
   isBotGrantLevel,
   isBotRequestSourceKind,
@@ -665,6 +666,10 @@ export interface SessionRecord {
   stepPathBase?: PathBase[]
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
+  /** The level its last turn ran at, once someone outside wrote in it; `own` for the owner's. */
+  turnLevel?: BotGrantLevel | 'own'
+  /** The role of whom that turn answered, by which what carries it on is measured again. */
+  turnRole?: string
   /**
    * It began in an `outside` turn or came through a channel, kept once nothing else tells: its later
    * turns do not, and neither do links to its starter that are dropped or were never kept.
@@ -2133,6 +2138,12 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         : {}),
       ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
+      ...(item.turnLevel === 'own' || isBotGrantLevel(item.turnLevel)
+        ? { turnLevel: item.turnLevel }
+        : {}),
+      ...(typeof item.turnRole === 'string' && BOT_ROLE_ID.test(item.turnRole)
+        ? { turnRole: item.turnRole }
+        : {}),
       ...(item.startedOutside === true ? { startedOutside: true as const } : {}),
       ...(item.continued === true ? { continued: true as const } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
@@ -2896,6 +2907,8 @@ export interface AgentProvidersFile {
   version: 1
   legacyMigrated: boolean
   agents: Partial<Record<AgentId, AgentProvidersConfig>>
+  /** The providers each agent was given by default; absent in a file from an earlier version. */
+  decided?: Partial<Record<AgentId, readonly string[]>>
 }
 
 const AGENT_PROVIDERS_VERSION = 1
@@ -2933,6 +2946,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
         : {}),
       ...(terminal ? { terminal } : {}),
       ...(typeof item.convert === 'boolean' ? { convert: item.convert } : {}),
+      ...(item.auto === true ? { auto: true } : {}),
     })
   }
   let defaultSelection: AgentDefaultProviderChoice | null | undefined
@@ -2975,10 +2989,18 @@ function parseAgentProvidersFile(data: Record<string, unknown>): AgentProvidersF
     const parsed = parseAgentProvidersConfig(raw)
     if (parsed) agents[id] = parsed
   }
+  let decided: AgentProvidersFile['decided']
+  if (isRecord(data.decided)) {
+    decided = {}
+    for (const [id, ids] of Object.entries(data.decided)) {
+      if (isAgentId(id) && Array.isArray(ids)) decided[id] = ids.filter(isString)
+    }
+  }
   return {
     version: 1,
     legacyMigrated: data.legacyMigrated === true,
     agents,
+    ...(decided ? { decided } : {}),
   }
 }
 

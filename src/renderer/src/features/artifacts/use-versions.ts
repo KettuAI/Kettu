@@ -4,6 +4,7 @@ import type { TFunction } from 'i18next'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import type { VersionSummary } from '@shared/artifacts'
 import { artifactHost, errorMessage, host } from '@renderer/lib/host'
+import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
 
 /** Every version, newest first, read again whenever the latest changes. */
@@ -32,14 +33,15 @@ export function useVersions(
   return read
 }
 
-/** Who wrote a version: a session's title, "You", or a session no longer in the index. */
-export function useAuthor(): (author: string | null) => string {
+/** Who wrote a version: a session's title, "You", a plugin, or a session no longer in the index. */
+export function useAuthor(id: string): (author: string | null) => string {
   const { t } = useTranslation(['artifacts', 'common'])
   const byId = useSessionsStore((s) => s.byId)
+  const pluginName = usePluginNames(artifactHost(id))
   return (author) => {
     if (author === null) return t('history.you')
     const session = byId[author]
-    if (!session) return t('page.deletedSession')
+    if (!session) return pluginName(author) ?? t('page.deletedSession')
     return session.title ?? t('common:untitledSession')
   }
 }

@@ -12,7 +12,6 @@ import {
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import {
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
   type RemoteDesktopHostStatus,
@@ -48,7 +47,6 @@ import {
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace, openRemoteDesktop } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { useLocalRemoteDesktopPluginInstalled } from './remote-desktop-availability'
 import {
   refreshRemoteDesktopHostStatus,
   requestRemoteDesktop,
@@ -57,6 +55,7 @@ import {
   useRemoteDesktopHostStatus,
   useUnknownRemoteDesktopHosts,
 } from './remote-desktop-client'
+import { useScreenPlugin } from './screen-plugin'
 import './remote-desktop-hub.css'
 
 const glideRows = pageGlide('.k-rd-hub__row--clickable')
@@ -87,7 +86,8 @@ export function RemoteDesktopHub() {
   const unknownHosts = useUnknownRemoteDesktopHosts()
   const sessionsByKey = useRemoteDesktopSessionsStore((s) => s.byKey)
   const recentActivity = useRemoteDesktopSessionsStore((s) => s.recentActivity)
-  const localInstalled = useLocalRemoteDesktopPluginInstalled()
+  const { plugin: screen } = useScreenPlugin()
+  const localInstalled = screen?.installState === 'installed'
   const rdEnabled = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
   const allowRemoteAgentAutomation = useSettingsStore(
     (s) => s.settings.computerUse.allowRemoteAgentAutomation,
@@ -206,7 +206,7 @@ export function RemoteDesktopHub() {
 
   const openLocalPluginHome = (): void => {
     openMarketplace({
-      item: nativePluginItemKey(REMOTE_DESKTOP_PLUGIN_ID),
+      item: screen ? nativePluginItemKey(screen.id) : undefined,
       tab: localInstalled ? 'installed' : 'plugins',
       hostId: null,
     })

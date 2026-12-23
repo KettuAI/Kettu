@@ -68,6 +68,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { openBotTask, setBotRecord } from '@renderer/stores/bot-panel'
+import { loadOlderBotRequests } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -84,6 +85,7 @@ import {
 } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelView } from './channel-view'
+import { LoadOlder } from './load-older'
 import { useBotRequestSource } from './use-bot-request-source'
 
 type T = TFunction<'bots'>
@@ -118,6 +120,8 @@ export function BotWorkRecord({
 }) {
   const { t } = useTranslation('bots')
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const hasOlder = useBotsStore((s) => Boolean(s.olderRequests[bot.id]))
+  const loadOlder = useCallback(() => loadOlderBotRequests(bot.id), [bot.id])
   const deleteRequests = useBotsStore((s) => s.deleteRequests)
   const hasHandoff = useMemo(
     () => requests.some((req) => req.source.kind === 'handoff'),
@@ -495,6 +499,7 @@ export function BotWorkRecord({
               })}
             </div>
           )}
+          {hasOlder && !offline && <LoadOlder load={loadOlder} scroller=".kbs-scroll" />}
 
           {activeSelected.size > 0 && (
             <div className="k-ar-selbar" role="region" aria-label={t('record.selectionBar')}>

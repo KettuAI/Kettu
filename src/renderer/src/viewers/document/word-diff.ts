@@ -19,9 +19,14 @@ function push(parts: DiffPart[], op: DiffPart['op'], text: string): void {
   else parts.push({ op, text })
 }
 
-export function wordDiff(before: string, after: string): DiffPart[] {
-  const a = words(before)
-  const b = words(after)
+/** `split` cuts a text into the pieces that are compared, which joined give the text again. */
+export function wordDiff(
+  before: string,
+  after: string,
+  split: (text: string) => string[] = words,
+): DiffPart[] {
+  const a = split(before)
+  const b = split(after)
   const parts: DiffPart[] = []
   if (a.length * b.length > MAX_PAIRS) {
     if (before) parts.push({ op: 'removed', text: before })

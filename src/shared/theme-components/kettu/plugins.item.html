@@ -1,0 +1,20 @@
+<div class="{place}" data-on="{on}">
+  <k-part class="icon" name="icon" />
+  <div class="who">
+    <b>{name}<small k-if="tag">{tag}</small></b>
+    <span class="by">
+      <button k-if="place == 'page' && publisher" k-action="publisher">{publisher}</button>
+      <span k-if="place == 'list' && publisher">{publisher}</span>
+      <k-part name="verified" />
+      <span k-if="place == 'page'">{kindName}</span>
+      <span k-if="place == 'page' && version">{version}</span>
+      <span k-if="installs">{installs}</span>
+      <span k-if="host">{host}</span>
+    </span>
+    <p k-if="place == 'page' && description">{description}</p>
+    <span class="by" k-if="note">{note}</span>
+  </div>
+  <div class="about" k-if="place == 'list'"><k-part name="about" /></div>
+  <div class="status" k-if="place == 'list'"><k-part name="status" /><k-part name="step" /></div>
+  <div class="end"><k-part name="switch" /><k-part class="actions" name="actions" /></div>
+</div>

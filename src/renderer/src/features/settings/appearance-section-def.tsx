@@ -2,11 +2,17 @@
 
 import { PaintBoardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
+import {
+  DEFAULT_SETTINGS,
+  isKettuToolbarItem,
+  isOwnSidebarPage,
+  USER_FONT_ROLES,
+} from '@shared/settings'
+import { fullSidebarOrder } from '@shared/sidebar-pages'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { formatShortcut, isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/toolbar-model'
+import { toolbarItemThere, toolbarRow } from '@renderer/features/shell/toolbar-model'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import { AppIconTiles } from './app-icon-section'
 import { EffortStyleSection } from './effort-style-section'
@@ -16,6 +22,7 @@ import type { RowDef, SectionDef } from './model'
 import {
   AlwaysOnTop,
   BackgroundMotion,
+  TrustInKettuLook,
   CloseSidePanelWithLastTab,
   ColorMode,
   ReduceMotion,
@@ -24,7 +31,8 @@ import {
   SidebarHover,
 } from './appearance-controls'
 import { CodeBlockExpand, CodeBlockWrap, ConversationWidth } from './conversation-controls'
-import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
+import { useSidebarPages } from '@renderer/features/slots/sidebar-slot'
+import { useToolbarEntries, withOffered } from '@renderer/features/slots/toolbar-slot'
 import { SidebarCard } from './sidebar-pages'
 import { ToolbarCard } from './toolbar-settings'
 import { ThemeRow } from './theme-section'
@@ -51,12 +59,14 @@ export function useAppearanceSection(): SectionDef {
   const sidebarStyle = useHostScope().useSettingsStore(
     (s) => s.settings.appearance.sidebarStyle ?? DEFAULT_SETTINGS.appearance.sidebarStyle,
   )
-  const remoteDesktopAvailable = useRemoteDesktopAvailability().available
-  const visibleSidebarOrder = remoteDesktopAvailable
-    ? sidebarOrder
-    : sidebarOrder.filter((page) => page !== 'remoteDesktop')
-  const toolbarLeft = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarLeft)
-  const toolbarRight = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarRight)
+  const pages = useSidebarPages()
+  const shownPages = fullSidebarOrder(
+    sidebarOrder,
+    pages.map((page) => page.key),
+  ).flatMap((key) => pages.find((page) => page.key === key) ?? [])
+  const appearance = useHostScope().useSettingsStore((s) => s.settings.appearance)
+  const buttons = useToolbarEntries()
+  const { toolbarLeft, toolbarRight } = withOffered(appearance, buttons)
   const appIconDescription = t(
     isMac
       ? 'appearance.appIcon.description'
@@ -118,6 +128,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.background-motion',
         group: themeGroup,
         render: () => <BackgroundMotion label={t('appearance.backgroundMotion.name')} />,
+      },
+      {
+        id: 'trust-in-kettu-look',
+        setting: 'appearance.trust-in-kettu-look',
+        group: themeGroup,
+        render: () => <TrustInKettuLook label={t('appearance.trustInKettuLook.name')} />,
       },
       {
         id: 'zoom',
@@ -263,10 +279,18 @@ export function useAppearanceSection(): SectionDef {
         render: () => null,
       },
       ...[...toolbarLeft, ...toolbarRight]
-        .filter((item) => canCustomizeToolbarPin || item !== 'pin')
-        .map((item) => ({
+        .filter((item) => toolbarItemThere(item, buttons))
+        .map((item): RowDef => ({
           id: toolbarRow(item),
-          setting: `appearance.toolbar-${item}` as const,
+          ...(isKettuToolbarItem(item)
+            ? { setting: `appearance.toolbar-${item}` as const }
+            : {
+                setting: 'appearance.toolbar-plugin-buttons',
+                item: {
+                  name: buttons.get(item)?.label ?? '',
+                  description: buttons.get(item)?.plugin.title,
+                },
+              }),
           group: toolbar,
           render: () => null,
         })),
@@ -313,9 +337,14 @@ export function useAppearanceSection(): SectionDef {
         ),
       },
       // Drawn by the group's card, which puts them in the sidebar's order.
-      ...visibleSidebarOrder.map((page) => ({
-        id: pageRow(page),
-        setting: `appearance.sidebar-${page}` as const,
+      ...shownPages.map(({ key, label, plugin }): RowDef => ({
+        id: pageRow(key),
+        ...(isOwnSidebarPage(key)
+          ? { setting: `appearance.sidebar-${key}` as const }
+          : {
+              setting: 'appearance.sidebar-plugin-pages',
+              item: { name: label, description: plugin?.title },
+            }),
         group: sidebar,
         render: () => null,
       })),

@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -234,6 +235,8 @@ describe('main host-bridge', () => {
         lastReply: 'All green!',
         mode: { id: 'bypassPermissions', name: 'Full access' },
       })
+      // A snapshot does not say whether the session is pinned, so neither does this.
+      expect((inspected.data as RemoteSessionInspect).summary).not.toHaveProperty('pinnedAt')
     }
 
     // 3. read_history 降级到 sessions.snapshot

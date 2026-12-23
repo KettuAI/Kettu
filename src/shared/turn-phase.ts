@@ -50,6 +50,7 @@ const QUIET = new Set([
   'control_note',
   'task_delivery',
   'plugin_denial',
+  'plugin_approval',
   'remote_delegation',
   'ssh_alert',
 ])

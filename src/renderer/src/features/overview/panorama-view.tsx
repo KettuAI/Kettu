@@ -4,7 +4,7 @@
 // 3. Recent Delivery Wall (last 24h read-only: PRs & completed deliveries + recent Artifact paper thumbnails)
 // 4. Bots & Upcoming Routines (2-column footer; auto-hides empty column or whole section)
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import {
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
@@ -22,17 +22,26 @@ import { isLimitExhausted } from '@shared/plan-limits'
 import { isActiveRun } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
+import { Ring } from '@renderer/components/ui/ring'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { artifactData } from '@renderer/features/artifacts/artifact-data'
+import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind, type ArtifactKind } from '@renderer/features/artifacts/model'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
+import type { PartButton } from '@renderer/features/theme-components/data'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { CardSlot } from '@renderer/features/slots/card-slot'
+import { opensOnPress } from '@renderer/features/theme-components/opens-on-press'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { basename, clockTime, limitShort, longAgo, shortDuration } from '@renderer/lib/format'
 import { artifactHost, botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -65,6 +74,7 @@ import {
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { liveActivityOf } from './inbox-model'
+import { OverviewCard, OverviewRow } from './overview-parts'
 import { matchesOverviewHostFilter, type LiveJobKind, type PanoramaLiveJob } from './use-overview'
 
 const glideLive = pageGlide('.k-ov-live-row')
@@ -72,6 +82,7 @@ const glideDeliveries = pageGlide('.k-ov-pr-row')
 const glideBots = pageGlide('.k-ov-bot-row')
 const glideRoutines = pageGlide('.k-ov-routine-row')
 
+const NO_METERS: readonly [] = []
 const DAY_MS = 24 * 60 * 60_000
 
 type LiveJobFilter = 'all' | LiveJobKind
@@ -576,11 +587,32 @@ export function PanoramaView({
     )
   }
 
-  const ringCircumference = 2 * Math.PI * 7
-  const ringDash = quota ? (quota.percent / 100) * ringCircumference : 0
   const hasAnyDelivery = recentDeliveries.length > 0 || recentArtifacts.length > 0
   const showBots = enabledBots.length > 0
   const showRoutines = upcomingRoutines.length > 0
+  const showLive = () => liveSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
+  const reviewText =
+    reviewCounts.total === 0
+      ? t('workbench.panorama.pulse.reviewClear')
+      : t('workbench.panorama.pulse.reviewBreakdown', {
+          blocking: reviewCounts.blocking,
+          delivery: reviewCounts.delivery,
+          failure: reviewCounts.failure,
+        })
+  const hostsTitle = hostMetrics.multiHost
+    ? t('workbench.panorama.pulse.hostsMulti')
+    : t('workbench.panorama.pulse.hostsSingle')
+  const hostsText =
+    hostMetrics.offlineCount > 0
+      ? t('workbench.panorama.pulse.hostsOffline', { count: hostMetrics.offlineCount })
+      : t('workbench.panorama.pulse.loadReading')
+  const quotaText = quota
+    ? quota.reached
+      ? `${t('workbench.panorama.pulse.quotaReached')}${t('separator')}${t('workbench.panorama.pulse.quotaGoUsage')}`
+      : quota.resetShort
+        ? `${t('workbench.panorama.pulse.quotaResets', { time: quota.resetShort })}${t('separator')}${t('workbench.panorama.pulse.quotaGoUsage')}`
+        : t('workbench.panorama.pulse.quotaGoUsage')
+    : `${t('workbench.panorama.pulse.quotaClear')}${t('separator')}${t('workbench.panorama.pulse.quotaGoUsage')}`
 
   return (
     <div className="k-ov-pano-scroll">
@@ -588,172 +620,221 @@ export function PanoramaView({
         {/* 1. Top 4-Tile Pulse Strip */}
         <div className="k-ov-pulse-grid">
           {/* Card 1: Needs review */}
-          <button
-            type="button"
-            data-kettu-slot="overview-card"
-            className="k-ov-pulse-card"
-            onClick={onGoToReview}
+          <OverviewCard
+            id="review"
+            title={t('workbench.panorama.pulse.review')}
+            value={String(reviewCounts.total)}
+            unit={t('workbench.panorama.pulse.reviewUnit')}
+            detail={reviewText}
+            tone={reviewCounts.blocking > 0 ? 'waiting' : 'ok'}
+            meters={NO_METERS}
+            element={
+              <button type="button" data-kettu-slot="overview-card" onClick={onGoToReview} />
+            }
           >
-            <div className="k-ov-pulse-card__top">
-              <span>{t('workbench.panorama.pulse.review')}</span>
-              <span
-                className="k-ov-dot"
-                data-tone={reviewCounts.blocking > 0 ? 'waiting' : 'ok'}
-                aria-hidden="true"
-              />
-            </div>
-            <div className="k-ov-pulse-card__val k-ov-num">
-              <span>{reviewCounts.total}</span>
-              <span className="k-ov-pulse-card__unit">
-                {t('workbench.panorama.pulse.reviewUnit')}
-              </span>
-            </div>
-            <div className="k-ov-pulse-card__sub">
-              {reviewCounts.total === 0
-                ? t('workbench.panorama.pulse.reviewClear')
-                : t('workbench.panorama.pulse.reviewBreakdown', {
-                    blocking: reviewCounts.blocking,
-                    delivery: reviewCounts.delivery,
-                    failure: reviewCounts.failure,
-                  })}
-            </div>
-          </button>
+            <button
+              type="button"
+              data-kettu-slot="overview-card"
+              className="k-ov-pulse-card"
+              onClick={onGoToReview}
+            >
+              <div className="k-ov-pulse-card__top">
+                <span>{t('workbench.panorama.pulse.review')}</span>
+                <span
+                  className="k-ov-dot"
+                  data-tone={reviewCounts.blocking > 0 ? 'waiting' : 'ok'}
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="k-ov-pulse-card__val k-ov-num">
+                <span>{reviewCounts.total}</span>
+                <span className="k-ov-pulse-card__unit">
+                  {t('workbench.panorama.pulse.reviewUnit')}
+                </span>
+              </div>
+              <div className="k-ov-pulse-card__sub">{reviewText}</div>
+            </button>
+          </OverviewCard>
 
           {/* Card 2: Running in parallel */}
-          <button
-            type="button"
-            data-kettu-slot="overview-card"
-            className="k-ov-pulse-card"
-            onClick={() => liveSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
+          <OverviewCard
+            id="live"
+            title={t('workbench.panorama.pulse.live')}
+            value={String(liveJobs.length)}
+            unit={t('workbench.panorama.pulse.liveUnit')}
+            detail={liveBreakdownText}
+            tone={liveJobs.length > 0 ? 'running' : 'muted'}
+            meters={NO_METERS}
+            element={<button type="button" data-kettu-slot="overview-card" onClick={showLive} />}
           >
-            <div className="k-ov-pulse-card__top">
-              <span>{t('workbench.panorama.pulse.live')}</span>
-              {liveJobs.length > 0 && (
-                <span className="k-ov-dot" data-tone="running" aria-hidden="true" />
-              )}
-            </div>
-            <div className="k-ov-pulse-card__val k-ov-num">
-              <span>{liveJobs.length}</span>
-              <span className="k-ov-pulse-card__unit">
-                {t('workbench.panorama.pulse.liveUnit')}
-              </span>
-            </div>
-            <div className="k-ov-pulse-card__sub">{liveBreakdownText}</div>
-          </button>
+            <button
+              type="button"
+              data-kettu-slot="overview-card"
+              className="k-ov-pulse-card"
+              onClick={showLive}
+            >
+              <div className="k-ov-pulse-card__top">
+                <span>{t('workbench.panorama.pulse.live')}</span>
+                {liveJobs.length > 0 && (
+                  <span className="k-ov-dot" data-tone="running" aria-hidden="true" />
+                )}
+              </div>
+              <div className="k-ov-pulse-card__val k-ov-num">
+                <span>{liveJobs.length}</span>
+                <span className="k-ov-pulse-card__unit">
+                  {t('workbench.panorama.pulse.liveUnit')}
+                </span>
+              </div>
+              <div className="k-ov-pulse-card__sub">{liveBreakdownText}</div>
+            </button>
+          </OverviewCard>
 
           {/* Card 3: Computers / Local Load (live via watchLoad) */}
-          <div data-kettu-slot="overview-card" className="k-ov-pulse-card k-ov-pulse-card--static">
-            <div className="k-ov-pulse-card__top">
-              <span>
-                {hostMetrics.multiHost
-                  ? t('workbench.panorama.pulse.hostsMulti')
-                  : t('workbench.panorama.pulse.hostsSingle')}
-              </span>
-              <span
-                className="k-ov-dot"
-                data-tone={hostMetrics.offlineCount > 0 ? 'waiting' : 'ok'}
-                aria-hidden="true"
-              />
-            </div>
-            <div className="k-ov-pulse-card__val k-ov-num">
-              {hostMetrics.multiHost ? (
-                <>
-                  <span>
-                    {hostMetrics.onlineCount}/{hostMetrics.totalVisibleHosts}
-                  </span>
-                  <span className="k-ov-pulse-card__unit">
-                    {t('workbench.panorama.pulse.hostsOnline')}
-                  </span>
-                </>
-              ) : hostMetrics.peakCpu !== null ? (
-                <>
-                  <span>{hostMetrics.peakCpu}%</span>
-                  <span className="k-ov-pulse-card__unit">CPU</span>
-                </>
+          <OverviewCard
+            id="computers"
+            title={hostsTitle}
+            value={
+              hostMetrics.multiHost
+                ? `${hostMetrics.onlineCount}/${hostMetrics.totalVisibleHosts}`
+                : hostMetrics.peakCpu === null
+                  ? '—'
+                  : `${hostMetrics.peakCpu}%`
+            }
+            unit={
+              hostMetrics.multiHost
+                ? t('workbench.panorama.pulse.hostsOnline')
+                : hostMetrics.peakCpu === null
+                  ? null
+                  : 'CPU'
+            }
+            percent={hostMetrics.multiHost ? null : hostMetrics.peakCpu}
+            detail={hostsText}
+            tone={hostMetrics.offlineCount > 0 ? 'waiting' : 'ok'}
+            meters={
+              hostMetrics.peakCpu === null || hostMetrics.peakMem === null
+                ? NO_METERS
+                : [
+                    {
+                      id: 'cpu',
+                      label: t('workbench.panorama.pulse.cpuLabel', {
+                        percent: hostMetrics.peakCpu,
+                      }),
+                      percent: hostMetrics.peakCpu,
+                    },
+                    {
+                      id: 'memory',
+                      label: t('workbench.panorama.pulse.memLabel', {
+                        percent: hostMetrics.peakMem,
+                      }),
+                      percent: hostMetrics.peakMem,
+                    },
+                  ]
+            }
+            element={<div data-kettu-slot="overview-card" />}
+          >
+            <div
+              data-kettu-slot="overview-card"
+              className="k-ov-pulse-card k-ov-pulse-card--static"
+            >
+              <div className="k-ov-pulse-card__top">
+                <span>{hostsTitle}</span>
+                <span
+                  className="k-ov-dot"
+                  data-tone={hostMetrics.offlineCount > 0 ? 'waiting' : 'ok'}
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="k-ov-pulse-card__val k-ov-num">
+                {hostMetrics.multiHost ? (
+                  <>
+                    <span>
+                      {hostMetrics.onlineCount}/{hostMetrics.totalVisibleHosts}
+                    </span>
+                    <span className="k-ov-pulse-card__unit">
+                      {t('workbench.panorama.pulse.hostsOnline')}
+                    </span>
+                  </>
+                ) : hostMetrics.peakCpu !== null ? (
+                  <>
+                    <span>{hostMetrics.peakCpu}%</span>
+                    <span className="k-ov-pulse-card__unit">CPU</span>
+                  </>
+                ) : (
+                  <span className="k-ov-pulse-card__unit">—</span>
+                )}
+              </div>
+              {hostMetrics.peakCpu !== null && hostMetrics.peakMem !== null ? (
+                <div className="k-ov-load-bars">
+                  <div className="k-ov-load-bar-row">
+                    <span className="k-ov-num">
+                      {t('workbench.panorama.pulse.cpuLabel', { percent: hostMetrics.peakCpu })}
+                    </span>
+                    <Bar className="k-ov-mini-bar" value={hostMetrics.peakCpu} />
+                    <span className="k-ov-num">
+                      {t('workbench.panorama.pulse.memLabel', { percent: hostMetrics.peakMem })}
+                    </span>
+                  </div>
+                </div>
               ) : (
-                <span className="k-ov-pulse-card__unit">—</span>
+                <div className="k-ov-pulse-card__sub">{hostsText}</div>
               )}
             </div>
-            {hostMetrics.peakCpu !== null && hostMetrics.peakMem !== null ? (
-              <div className="k-ov-load-bars">
-                <div className="k-ov-load-bar-row">
-                  <span className="k-ov-num">
-                    {t('workbench.panorama.pulse.cpuLabel', { percent: hostMetrics.peakCpu })}
-                  </span>
-                  <span className="k-ov-mini-bar" aria-hidden="true">
-                    <span
-                      className="k-ov-mini-bar__fill"
-                      style={{ width: `${Math.min(100, hostMetrics.peakCpu)}%` }}
-                    />
-                  </span>
-                  <span className="k-ov-num">
-                    {t('workbench.panorama.pulse.memLabel', { percent: hostMetrics.peakMem })}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="k-ov-pulse-card__sub">
-                {hostMetrics.offlineCount > 0
-                  ? t('workbench.panorama.pulse.hostsOffline', { count: hostMetrics.offlineCount })
-                  : t('workbench.panorama.pulse.loadReading')}
-              </div>
-            )}
-          </div>
+          </OverviewCard>
 
           {/* Card 4: Plan Quota */}
-          <button
-            type="button"
-            data-kettu-slot="overview-card"
-            className="k-ov-pulse-card"
-            onClick={openUsage}
+          <OverviewCard
+            id="limits"
+            title={t('workbench.panorama.pulse.quota')}
+            value={quota ? `${quota.percent}%` : '—'}
+            unit={quota && `${quota.accountName} ${quota.windowLabel}`}
+            percent={quota?.percent}
+            detail={quotaText}
+            tone={
+              !quota
+                ? 'muted'
+                : quota.tone === 'ok'
+                  ? 'ok'
+                  : quota.tone === 'bad'
+                    ? 'danger'
+                    : 'waiting'
+            }
+            meters={NO_METERS}
+            element={<button type="button" data-kettu-slot="overview-card" onClick={openUsage} />}
           >
-            <div className="k-ov-pulse-card__top">
-              <span>{t('workbench.panorama.pulse.quota')}</span>
-              {quota && (
-                <svg
-                  className="k-ov-quota-ring"
-                  data-tone={quota.tone}
-                  viewBox="0 0 18 18"
-                  width="16"
-                  height="16"
-                  aria-hidden="true"
-                >
-                  <circle className="k-ov-quota-ring__track" cx="9" cy="9" r="7" />
-                  <circle
-                    className="k-ov-quota-ring__arc"
-                    cx="9"
-                    cy="9"
-                    r="7"
-                    strokeDasharray={`${ringDash.toFixed(1)} ${ringCircumference.toFixed(1)}`}
-                    transform="rotate(-90 9 9)"
+            <button
+              type="button"
+              data-kettu-slot="overview-card"
+              className="k-ov-pulse-card"
+              onClick={openUsage}
+            >
+              <div className="k-ov-pulse-card__top">
+                <span>{t('workbench.panorama.pulse.quota')}</span>
+                {quota && (
+                  <Ring
+                    className="k-ov-quota-ring"
+                    data-tone={quota.tone}
+                    value={quota.percent / 100}
+                    width={1.8}
                   />
-                </svg>
-              )}
-            </div>
-            <div className="k-ov-pulse-card__val k-ov-num">
-              {quota ? (
-                <>
-                  <span className="k-ov-quota-val" data-tone={quota.tone}>
-                    {quota.percent}%
-                  </span>
-                  <span className="k-ov-pulse-card__unit truncate">
-                    {quota.accountName} {quota.windowLabel}
-                  </span>
-                </>
-              ) : (
-                <span className="k-ov-pulse-card__unit">—</span>
-              )}
-            </div>
-            <div className="k-ov-pulse-card__sub">
-              {quota
-                ? quota.reached
-                  ? `${t('workbench.panorama.pulse.quotaReached')}${t('separator')}${t('workbench.panorama.pulse.quotaGoUsage')}`
-                  : quota.resetShort
-                    ? `${t('workbench.panorama.pulse.quotaResets', { time: quota.resetShort })}${t('separator')}${t('workbench.panorama.pulse.quotaGoUsage')}`
-                    : t('workbench.panorama.pulse.quotaGoUsage')
-                : `${t('workbench.panorama.pulse.quotaClear')}${t('separator')}${t('workbench.panorama.pulse.quotaGoUsage')}`}
-            </div>
-          </button>
+                )}
+              </div>
+              <div className="k-ov-pulse-card__val k-ov-num">
+                {quota ? (
+                  <>
+                    <span className="k-ov-quota-val" data-tone={quota.tone}>
+                      {quota.percent}%
+                    </span>
+                    <span className="k-ov-pulse-card__unit truncate">
+                      {quota.accountName} {quota.windowLabel}
+                    </span>
+                  </>
+                ) : (
+                  <span className="k-ov-pulse-card__unit">—</span>
+                )}
+              </div>
+              <div className="k-ov-pulse-card__sub">{quotaText}</div>
+            </button>
+          </OverviewCard>
         </div>
 
         {/* 2. Live Work (direct flat list, collapses to 46px single line when empty) */}
@@ -813,100 +894,165 @@ export function PanoramaView({
                   task.archivedAt === null &&
                   task.status === 'running'
 
+                const mark =
+                  job.kind === 'workflow' && task ? (
+                    <TaskRing task={task} size={20} />
+                  ) : bot ? (
+                    <BotAvatar
+                      avatar={bot.avatar}
+                      name={bot.name}
+                      botId={bot.id}
+                      size={20}
+                      surface="sidebar"
+                    />
+                  ) : job.agentId ? (
+                    <AgentMark agent={job.agentId} size={16} hostId={job.agentHostId} />
+                  ) : (
+                    <Icon icon={Clock01Icon} size={16} />
+                  )
+                const buttons: PartButton[] = [
+                  ...(job.canResume
+                    ? [
+                        {
+                          id: 'resume',
+                          label: t('workbench.panorama.live.resume'),
+                          run: () => void handleResumeJob(job),
+                          main: true,
+                          off: rowBusy,
+                        },
+                      ]
+                    : job.kind === 'bot'
+                      ? [
+                          {
+                            id: 'takeover',
+                            label: t('workbench.panorama.live.takeover'),
+                            run: () => handleOpenJob(job),
+                            main: true,
+                          },
+                        ]
+                      : canCancelWorkflow
+                        ? [
+                            {
+                              id: 'cancel',
+                              label: t('workbench.panorama.live.cancel'),
+                              run: () => handleRequestCancelWorkflow(job),
+                              danger: true,
+                              off: rowBusy,
+                            },
+                          ]
+                        : job.canStop
+                          ? [
+                              {
+                                id: 'stop',
+                                label: t('workbench.panorama.live.stop'),
+                                run: () => void handleStopJob(job),
+                                danger: true,
+                                off: rowBusy,
+                              },
+                            ]
+                          : []),
+                  {
+                    id: 'open',
+                    label: t('workbench.panorama.live.open'),
+                    run: () => handleOpenJob(job),
+                  },
+                ]
+
                 return (
-                  <div key={job.id} className="k-ov-live-row">
-                    <div className="k-ov-live-row__icon">
-                      {job.kind === 'workflow' && task ? (
-                        <TaskRing task={task} size={20} />
-                      ) : bot ? (
-                        <BotAvatar
-                          avatar={bot.avatar}
-                          name={bot.name}
-                          botId={bot.id}
-                          size={20}
-                          surface="sidebar"
-                        />
-                      ) : job.agentId ? (
-                        <AgentMark agent={job.agentId} size={16} hostId={job.agentHostId} />
-                      ) : (
-                        <Icon icon={Clock01Icon} size={16} />
-                      )}
-                    </div>
+                  <OverviewRow
+                    key={job.id}
+                    place="live"
+                    kind={job.kind}
+                    title={job.title}
+                    tone={job.state === 'needs-you' ? 'waiting' : 'running'}
+                    project={job.projectLabel}
+                    host={remoteLabel}
+                    time={shortDuration(elapsedMs)}
+                    badge={job.stepBadge}
+                    busy={rowBusy}
+                    buttons={buttons}
+                    onOpen={() => handleOpenJob(job)}
+                    mark={mark}
+                    activity={<JobActivity job={job} />}
+                  >
+                    <div className="k-ov-live-row">
+                      <div className="k-ov-live-row__icon">{mark}</div>
 
-                    <div className="k-ov-live-row__body">
-                      <div className="k-ov-live-row__top">
-                        <span className="k-ov-live-row__name" title={job.title} dir="auto">
-                          {job.title}
-                        </span>
-                        {job.stepBadge && (
-                          <span className="k-ov-live-row__tag">{job.stepBadge}</span>
-                        )}
+                      <div className="k-ov-live-row__body">
+                        <div className="k-ov-live-row__top">
+                          <span className="k-ov-live-row__name" title={job.title} dir="auto">
+                            {job.title}
+                          </span>
+                          {job.stepBadge && (
+                            <span className="k-ov-live-row__tag">{job.stepBadge}</span>
+                          )}
+                        </div>
+                        <div className="k-ov-live-row__sub">
+                          <span
+                            className={
+                              job.state === 'running' ? 'k-ov-shimmer' : 'k-ov-live-row__state'
+                            }
+                          >
+                            <JobActivity job={job} />
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{job.projectLabel}</span>
+                          {remoteLabel && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{remoteLabel}</span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <div className="k-ov-live-row__sub">
-                        <span
-                          className={
-                            job.state === 'running' ? 'k-ov-shimmer' : 'k-ov-live-row__state'
-                          }
-                        >
-                          <JobActivity job={job} />
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate">{job.projectLabel}</span>
-                        {remoteLabel && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{remoteLabel}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
 
-                    <div className="k-ov-live-row__right">
-                      <span className="k-ov-live-row__elapsed k-ov-mono k-ov-num">
-                        {shortDuration(elapsedMs)}
-                      </span>
-                      <div className="k-ov-live-row__ops">
-                        {job.canResume ? (
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            disabled={rowBusy}
-                            onClick={() => void handleResumeJob(job)}
-                          >
-                            {t('workbench.panorama.live.resume')}
+                      <div className="k-ov-live-row__right">
+                        <span className="k-ov-live-row__elapsed k-ov-mono k-ov-num">
+                          {shortDuration(elapsedMs)}
+                        </span>
+                        <div className="k-ov-live-row__ops">
+                          {job.canResume ? (
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              disabled={rowBusy}
+                              onClick={() => void handleResumeJob(job)}
+                            >
+                              {t('workbench.panorama.live.resume')}
+                            </Button>
+                          ) : job.kind === 'bot' ? (
+                            <Button variant="outline" size="xs" onClick={() => handleOpenJob(job)}>
+                              {t('workbench.panorama.live.takeover')}
+                            </Button>
+                          ) : canCancelWorkflow ? (
+                            <Button
+                              variant="destructive-tint"
+                              size="xs"
+                              disabled={rowBusy}
+                              aria-label={t('workbench.panorama.live.cancelWorkflowAria', {
+                                name: job.title,
+                              })}
+                              onClick={() => handleRequestCancelWorkflow(job)}
+                            >
+                              {t('workbench.panorama.live.cancel')}
+                            </Button>
+                          ) : job.canStop ? (
+                            <Button
+                              variant="destructive-tint"
+                              size="xs"
+                              disabled={rowBusy}
+                              onClick={() => void handleStopJob(job)}
+                            >
+                              {t('workbench.panorama.live.stop')}
+                            </Button>
+                          ) : null}
+                          <Button variant="ghost" size="xs" onClick={() => handleOpenJob(job)}>
+                            {t('workbench.panorama.live.open')}
                           </Button>
-                        ) : job.kind === 'bot' ? (
-                          <Button variant="outline" size="xs" onClick={() => handleOpenJob(job)}>
-                            {t('workbench.panorama.live.takeover')}
-                          </Button>
-                        ) : canCancelWorkflow ? (
-                          <Button
-                            variant="destructive-tint"
-                            size="xs"
-                            disabled={rowBusy}
-                            aria-label={t('workbench.panorama.live.cancelWorkflowAria', {
-                              name: job.title,
-                            })}
-                            onClick={() => handleRequestCancelWorkflow(job)}
-                          >
-                            {t('workbench.panorama.live.cancel')}
-                          </Button>
-                        ) : job.canStop ? (
-                          <Button
-                            variant="destructive-tint"
-                            size="xs"
-                            disabled={rowBusy}
-                            onClick={() => void handleStopJob(job)}
-                          >
-                            {t('workbench.panorama.live.stop')}
-                          </Button>
-                        ) : null}
-                        <Button variant="ghost" size="xs" onClick={() => handleOpenJob(job)}>
-                          {t('workbench.panorama.live.open')}
-                        </Button>
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  </OverviewRow>
                 )
               })
             )}
@@ -963,6 +1109,16 @@ export function PanoramaView({
                         <Icon icon={CheckmarkCircle02Icon} size={15} />
                       )
 
+                    const ciText =
+                      row.ciState &&
+                      (row.ciState === 'fail'
+                        ? t('workbench.panorama.delivery.ciFailing')
+                        : row.state === 'merged'
+                          ? t('workbench.panorama.delivery.prMerged')
+                          : row.state === 'draft'
+                            ? t('workbench.panorama.delivery.prDraft')
+                            : t('workbench.panorama.delivery.ciPassing'))
+
                     const inner = (
                       <>
                         <span className={iconClass} aria-hidden="true">
@@ -1003,50 +1159,60 @@ export function PanoramaView({
                               }
                               aria-hidden="true"
                             />
-                            <span>
-                              {row.ciState === 'fail'
-                                ? t('workbench.panorama.delivery.ciFailing')
-                                : row.state === 'merged'
-                                  ? t('workbench.panorama.delivery.prMerged')
-                                  : row.state === 'draft'
-                                    ? t('workbench.panorama.delivery.prDraft')
-                                    : t('workbench.panorama.delivery.ciPassing')}
-                            </span>
+                            <span>{ciText}</span>
                           </span>
                         )}
                       </>
                     )
 
+                    const openRow = () => {
+                      if (row.taskId) openTask(row.taskId)
+                      else if (row.botId) {
+                        openBotChat(
+                          row.botId,
+                          botsById[row.botId]?.mainSessionId ?? row.sessionId ?? null,
+                          null,
+                        )
+                      }
+                    }
+                    const deliveryRow = (kettu: ReactElement, element: ReactElement) => (
+                      <OverviewRow
+                        key={row.key}
+                        place="delivery"
+                        kind={row.kind === 'task' ? 'workflow' : row.kind}
+                        title={row.title}
+                        status={ciText}
+                        tone={
+                          row.ciState === 'fail' ? 'danger' : row.state === 'draft' ? 'muted' : 'ok'
+                        }
+                        project={row.repoLabel}
+                        badge={row.numberLabel}
+                        detail={row.statsLabel}
+                        time={longAgo(row.at, now)}
+                        mark={iconEl}
+                        element={element}
+                      >
+                        {kettu}
+                      </OverviewRow>
+                    )
+
                     if (row.url) {
-                      return (
+                      return deliveryRow(
                         <a
-                          key={row.key}
                           className="k-ov-pr-row"
                           {...sessionLinkProps(row.url, row.sessionId ?? null)}
                         >
                           {inner}
-                        </a>
+                        </a>,
+                        <a {...sessionLinkProps(row.url, row.sessionId ?? null)} />,
                       )
                     }
 
-                    return (
-                      <button
-                        key={row.key}
-                        type="button"
-                        className="k-ov-pr-row"
-                        onClick={() => {
-                          if (row.taskId) openTask(row.taskId)
-                          else if (row.botId) {
-                            openBotChat(
-                              row.botId,
-                              botsById[row.botId]?.mainSessionId ?? row.sessionId ?? null,
-                              null,
-                            )
-                          }
-                        }}
-                      >
+                    return deliveryRow(
+                      <button type="button" className="k-ov-pr-row" onClick={openRow}>
                         {inner}
-                      </button>
+                      </button>,
+                      <button type="button" onClick={openRow} />,
                     )
                   })
                 )}
@@ -1066,33 +1232,67 @@ export function PanoramaView({
                         ? ts('project.noProject')
                         : basename(hostPath(art.project))
                       return (
-                        <button
+                        <ThemePart
                           key={art.id}
-                          type="button"
-                          className="k-ov-art-card"
-                          title={art.title}
-                          onClick={() => openArtifact(art.id)}
+                          id="artifacts.card"
+                          draw={() => {
+                            const kindName = t(`workbench.panorama.delivery.kind.${kind}`)
+                            return {
+                              data: artifactData({
+                                place: 'overview',
+                                title: art.title,
+                                kind,
+                                kindName,
+                                version: art.version,
+                                versionText: `v${art.version}`,
+                                facts: [kindName, `v${art.version}`],
+                                time: longAgo(art.updatedAt, now),
+                                project: projectLabel,
+                              }),
+                              parts: {
+                                check: null,
+                                picture: null,
+                                icon: (size) => <Glyph icon={KIND_ICON[kind]} size={size ?? 12} />,
+                                agent: null,
+                                changes: null,
+                                dots: null,
+                                menu: null,
+                              },
+                              root: {
+                                render: <div {...opensOnPress(() => openArtifact(art.id))} />,
+                              },
+                            }
+                          }}
                         >
-                          <div className="k-ov-art-thumb">
-                            <div className="k-ov-art-thumb__top">
-                              <span className="k-ov-kind-tag" data-kind={kind}>
-                                {t(`workbench.panorama.delivery.kind.${kind}`)}
-                              </span>
-                              <span className="k-ov-mono k-ov-art-thumb__ver">v{art.version}</span>
+                          <button
+                            type="button"
+                            className="k-ov-art-card"
+                            title={art.title}
+                            onClick={() => openArtifact(art.id)}
+                          >
+                            <div className="k-ov-art-thumb">
+                              <div className="k-ov-art-thumb__top">
+                                <span className="k-ov-kind-tag" data-kind={kind}>
+                                  {t(`workbench.panorama.delivery.kind.${kind}`)}
+                                </span>
+                                <span className="k-ov-mono k-ov-art-thumb__ver">
+                                  v{art.version}
+                                </span>
+                              </div>
+                              <div className="k-ov-art-thumb__lines" aria-hidden="true">
+                                <span className="k-ov-art-thumb__line k-ov-art-thumb__line--lg" />
+                                <span className="k-ov-art-thumb__line k-ov-art-thumb__line--sm" />
+                              </div>
                             </div>
-                            <div className="k-ov-art-thumb__lines" aria-hidden="true">
-                              <span className="k-ov-art-thumb__line k-ov-art-thumb__line--lg" />
-                              <span className="k-ov-art-thumb__line k-ov-art-thumb__line--sm" />
+                            <div className="k-ov-art-card__title" dir="auto">
+                              {art.title}
                             </div>
-                          </div>
-                          <div className="k-ov-art-card__title" dir="auto">
-                            {art.title}
-                          </div>
-                          <div className="k-ov-art-card__foot">
-                            <span className="truncate">{projectLabel}</span>
-                            <span>{longAgo(art.updatedAt, now)}</span>
-                          </div>
-                        </button>
+                            <div className="k-ov-art-card__foot">
+                              <span className="truncate">{projectLabel}</span>
+                              <span>{longAgo(art.updatedAt, now)}</span>
+                            </div>
+                          </button>
+                        </ThemePart>
                       )
                     })}
                   </div>
@@ -1117,6 +1317,7 @@ export function PanoramaView({
                 </div>
                 <div ref={glideBots} data-kettu-slot="overview-card" className="k-ov-surface-card">
                   {enabledBots.map((bot) => {
+                    const open = () => openBotChat(bot.id, bot.mainSessionId, null)
                     const isBusy = bot.status === 'running' || bot.activeCount > 0
                     const isNeedsYou = bot.status === 'needs_you' || bot.needsYouCount > 0
                     const statusTone = isNeedsYou ? 'waiting' : isBusy ? 'running' : 'ok'
@@ -1130,13 +1331,15 @@ export function PanoramaView({
                       : `${t('workbench.panorama.bots.standby')}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: bot.todayCount })}`
 
                     return (
-                      <button
+                      <OverviewRow
                         key={bot.id}
-                        type="button"
-                        className="k-ov-bot-row"
-                        onClick={() => openBotChat(bot.id, bot.mainSessionId, null)}
-                      >
-                        <div className="k-ov-bot-row__left">
+                        place="bots"
+                        kind="bot"
+                        title={bot.name}
+                        status={statusLabel}
+                        tone={statusTone}
+                        detail={detailLine}
+                        mark={
                           <BotAvatar
                             avatar={bot.avatar}
                             name={bot.name}
@@ -1144,18 +1347,31 @@ export function PanoramaView({
                             size={28}
                             surface="sidebar"
                           />
-                          <div className="min-w-0">
-                            <div className="k-ov-bot-row__name truncate" dir="auto">
-                              {bot.name}
+                        }
+                        element={<button type="button" onClick={open} />}
+                      >
+                        <button type="button" className="k-ov-bot-row" onClick={open}>
+                          <div className="k-ov-bot-row__left">
+                            <BotAvatar
+                              avatar={bot.avatar}
+                              name={bot.name}
+                              botId={bot.id}
+                              size={28}
+                              surface="sidebar"
+                            />
+                            <div className="min-w-0">
+                              <div className="k-ov-bot-row__name truncate" dir="auto">
+                                {bot.name}
+                              </div>
+                              <div className="k-ov-bot-row__sub truncate">{detailLine}</div>
                             </div>
-                            <div className="k-ov-bot-row__sub truncate">{detailLine}</div>
                           </div>
-                        </div>
-                        <span className="k-ov-bot-row__status">
-                          <span className="k-ov-dot" data-tone={statusTone} aria-hidden="true" />
-                          <span>{statusLabel}</span>
-                        </span>
-                      </button>
+                          <span className="k-ov-bot-row__status">
+                            <span className="k-ov-dot" data-tone={statusTone} aria-hidden="true" />
+                            <span>{statusLabel}</span>
+                          </span>
+                        </button>
+                      </OverviewRow>
                     )
                   })}
                 </div>
@@ -1196,45 +1412,74 @@ export function PanoramaView({
                       Boolean(rt.activeRun && isActiveRun(rt.activeRun.status))
 
                     return (
-                      <div key={rt.id} className="k-ov-routine-row">
-                        <button
-                          type="button"
-                          className="k-ov-routine-row__main"
-                          onClick={() => openRoutine(rt.id)}
-                        >
-                          <div className="k-ov-routine-row__name truncate" dir="auto">
-                            {rt.name}
-                          </div>
-                          <div className="k-ov-routine-row__meta truncate">
-                            <span className="k-ov-mono">{clockTime(nextAt)}</span>
-                            {countdownText && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>
-                                  {t('workbench.panorama.routines.inTime', { time: countdownText })}
-                                </span>
-                              </>
-                            )}
-                            <span aria-hidden="true">·</span>
-                            <span className="truncate">{projectLabel}</span>
-                            {remoteLabel && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>{remoteLabel}</span>
-                              </>
-                            )}
-                          </div>
-                        </button>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          className="k-ov-routine-row__run"
-                          disabled={runningNow}
-                          onClick={() => void handleRunRoutineNow(rt.id, rt.name)}
-                        >
-                          {t('workbench.panorama.routines.runNow')}
-                        </Button>
-                      </div>
+                      <OverviewRow
+                        key={rt.id}
+                        place="routines"
+                        kind="routine"
+                        title={rt.name}
+                        tone={runningNow ? 'running' : 'muted'}
+                        time={clockTime(nextAt)}
+                        detail={
+                          countdownText &&
+                          t('workbench.panorama.routines.inTime', { time: countdownText })
+                        }
+                        project={projectLabel}
+                        host={remoteLabel}
+                        busy={runningNow}
+                        buttons={[
+                          {
+                            id: 'run',
+                            label: t('workbench.panorama.routines.runNow'),
+                            run: () => void handleRunRoutineNow(rt.id, rt.name),
+                            main: true,
+                            off: runningNow,
+                          },
+                        ]}
+                        onOpen={() => openRoutine(rt.id)}
+                        mark={<Icon icon={Clock01Icon} size={16} />}
+                      >
+                        <div className="k-ov-routine-row">
+                          <button
+                            type="button"
+                            className="k-ov-routine-row__main"
+                            onClick={() => openRoutine(rt.id)}
+                          >
+                            <div className="k-ov-routine-row__name truncate" dir="auto">
+                              {rt.name}
+                            </div>
+                            <div className="k-ov-routine-row__meta truncate">
+                              <span className="k-ov-mono">{clockTime(nextAt)}</span>
+                              {countdownText && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {t('workbench.panorama.routines.inTime', {
+                                      time: countdownText,
+                                    })}
+                                  </span>
+                                </>
+                              )}
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate">{projectLabel}</span>
+                              {remoteLabel && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{remoteLabel}</span>
+                                </>
+                              )}
+                            </div>
+                          </button>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="k-ov-routine-row__run"
+                            disabled={runningNow}
+                            onClick={() => void handleRunRoutineNow(rt.id, rt.name)}
+                          >
+                            {t('workbench.panorama.routines.runNow')}
+                          </Button>
+                        </div>
+                      </OverviewRow>
                     )
                   })}
                 </div>
@@ -1242,6 +1487,8 @@ export function PanoramaView({
             )}
           </div>
         )}
+
+        <CardSlot slot="overview.card" card="k-ov-surface-card" />
       </div>
       {cancelTargetTask && (
         <CancelTaskDialog

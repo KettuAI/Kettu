@@ -1,0 +1,68 @@
+:scope {
+  border-radius: var(--radius-dialog);
+  background: var(--bg-app);
+  box-shadow: var(--shell-dialog-shadow);
+  color: var(--shell-text);
+  font-size: var(--ui-size);
+  line-height: 20px;
+}
+.head {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding: 18px 18px 0 24px;
+}
+.text {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.title {
+  color: var(--shell-strong);
+  font-size: calc(16px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 24px;
+  letter-spacing: -0.1px;
+}
+.description {
+  display: block;
+}
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 14px 24px 20px;
+  overflow-y: auto;
+}
+.body:first-child {
+  padding-top: 20px;
+}
+/* Room for the ring of a focused field, which the scrolling would cut off. */
+.body[data-actions='true'] {
+  padding-bottom: 8px;
+}
+.body[data-own='true'] {
+  padding: 0;
+}
+.body[data-empty='true'] {
+  display: none;
+}
+.content {
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.foot {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 24px 20px;
+}
+.body[data-empty='true'] + .foot {
+  padding-top: 16px;
+}

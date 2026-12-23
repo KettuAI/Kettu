@@ -14,6 +14,8 @@ import { Trans } from '@renderer/components/trans'
 import type { TokenParts, UsageScope } from '@shared/usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { known, plain } from '@renderer/features/theme-components/data'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { clockTime, exactTurnCost, percent, tokens, usd } from '@renderer/lib/format'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
@@ -130,20 +132,24 @@ export function FigureCards({
   /** The line that sets a figure against the period before, or says since when it counts. */
   const versus = (current: number, previous: number | null): Versus | null => {
     if (compare.kind === 'since') {
-      return { line: t('figures.since', { date: dayText(compare.from) }), when: null }
+      const text = t('figures.since', { date: dayText(compare.from) })
+      return { line: text, text, when: null }
     }
     if (previous === null || compare.kind === 'none') return null
     const shift = change(current, previous)
     const sameTime = compare.kind === 'sameTime'
     const days = Math.round((compare.range.to - compare.range.from) / 86_400_000)
+    const none = t(sameTime ? 'figures.noneYesterday' : 'figures.noneBefore', { count: days })
+    const key = sameTime ? 'figures.vsYesterday' : 'figures.vsBefore'
     return {
+      text: shift === null ? none : plain(t(key, { change: changePercent(shift), count: days })),
       line:
         shift === null ? (
-          t(sameTime ? 'figures.noneYesterday' : 'figures.noneBefore', { count: days })
+          none
         ) : (
           <Trans
             t={t}
-            i18nKey={sameTime ? 'figures.vsYesterday' : 'figures.vsBefore'}
+            i18nKey={key}
             values={{ change: changePercent(shift), count: days }}
             components={{ b: <b /> }}
           />
@@ -163,165 +169,297 @@ export function FigureCards({
 
   const average = perPeriod(facts.tokens)
   const requestAverage = perPeriod(requests)
-  return (
-    <section
-      data-kettu-slot="usage-chart"
-      className="k-u-figs k-u-span-12"
-      aria-label={t('figures.label')}
-    >
-      <BarFigure
-        icon={Activity01Icon}
-        label={t('figures.tokens')}
-        selected={metric === 'tokens'}
-        onSelect={() => onMetricChange('tokens')}
-        value={used ? <Count value={facts.tokens} /> : null}
-        values={periods.tokens.map((p) => p.total)}
-        labels={labels}
-        format={formatCount}
-        versus={tokenChange}
-        detail={
-          average === null ? (
-            t('figures.none')
-          ) : (
-            <Trans
-              t={t}
-              i18nKey={`figures.tokensPer.${per}`}
-              values={{
-                value: formatCount(average),
-                active: span.activePeriods,
-                count: span.periods,
-              }}
-              components={{ b: <b /> }}
-            />
-          )
-        }
-      />
-      <BarFigure
-        icon={ArrowUpRight01Icon}
-        label={t(`metrics.${requestKind}`)}
-        selected={metric === 'requests'}
-        onSelect={() => onMetricChange('requests')}
-        value={used ? <Count value={requests} /> : null}
-        values={periods.requests.map((p) => p.total)}
-        labels={labels}
-        format={formatCount}
-        versus={requestChange}
-        detail={
-          requestAverage === null || requests <= 0 ? (
-            t('figures.none')
-          ) : (
-            <Trans
-              t={t}
-              i18nKey={`figures.requestsPer.${requestKind}.${per}`}
-              values={{
-                value: formatCount(
-                  requestAverage < 10 ? requestAverage : Math.round(requestAverage),
+
+  // What came from the cache, as the words under its name say it.
+  const cacheText =
+    cache.share === null
+      ? null
+      : facts.parts.cacheSaved > 0
+        ? t('figures.saved', { cost: usd(facts.parts.cacheSaved) })
+        : t(cache.read > 0 ? 'figures.savedNone' : 'figures.cacheNone')
+
+  /** The figures as fields, for a theme that draws them itself. */
+  const draw = () => {
+    const none = t('figures.none')
+    const figure = (
+      id: Metric,
+      label: string,
+      value: string | null,
+      versus: Versus | null,
+      detail: string,
+    ) => ({
+      id,
+      label,
+      ...known({ value, change: versus?.short, against: versus?.text }),
+      detail,
+      selected: metric === id,
+      choice: true,
+      series: periods[id].map((period) => period.total),
+      bars: shares(periods[id].map((period) => period.total)),
+    })
+    const all = COMPOSITION.reduce((sum, part) => sum + facts.parts[part], 0)
+    return {
+      data: {
+        metric,
+        figures: [
+          figure(
+            'tokens',
+            t('figures.tokens'),
+            used ? formatCount(facts.tokens) : null,
+            tokenChange,
+            average === null
+              ? none
+              : plain(
+                  t(`figures.tokensPer.${per}`, {
+                    value: formatCount(average),
+                    active: span.activePeriods,
+                    count: span.periods,
+                  }),
                 ),
-                tokens: formatCount(facts.tokens / requests),
-              }}
-              components={{ b: <b /> }}
-            />
-          )
-        }
-      />
-      <BarFigure
-        icon={Coins01Icon}
-        label={t('figures.cost')}
-        selected={metric === 'cost'}
-        onSelect={() => onMetricChange('cost')}
-        value={
-          cost === null ? null : (
-            <Tooltip>
-              <TooltipTrigger render={<span className="tabular-nums" />}>
-                {usd(cost)}
-              </TooltipTrigger>
-              <TooltipContent>{exactTurnCost(cost)}</TooltipContent>
-            </Tooltip>
-          )
-        }
-        values={periods.cost.map((p) => p.total)}
-        labels={labels}
-        format={usd}
-        versus={costChange}
-        detail={
-          cost === null ? (
-            used ? (
-              t('figures.noPrice')
-            ) : (
-              t('figures.none')
-            )
-          ) : (
-            <>
-              {requests > 0 && (
-                <Trans
-                  t={t}
-                  i18nKey={`figures.costPer.${requestKind}`}
-                  values={{ value: usd(cost / requests) }}
-                  components={{ b: <b /> }}
-                />
-              )}
-              {unpriced > 0 && (
-                <>
-                  {requests > 0 && ' · '}
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="k-u-fig__hint" />}>
-                      {t('figures.unpricedShort', { tokens: formatCount(unpriced) })}
-                    </TooltipTrigger>
-                    <TooltipContent className="max-w-72">
-                      {t('figures.unpriced', { tokens: formatCount(unpriced) })}
-                    </TooltipContent>
-                  </Tooltip>
-                </>
-              )}
-            </>
-          )
-        }
-      />
-      <CompositionFigure
-        icon={DatabaseIcon}
-        label={t('figures.cache')}
-        value={cache.share === null ? null : percent(cache.share)}
-        parts={facts.parts}
-        versus={
-          cache.share === null
-            ? null
-            : facts.parts.cacheSaved > 0
-              ? {
-                  line: (
-                    <span className="k-u-fig__saved">
-                      {t('figures.saved', { cost: usd(facts.parts.cacheSaved) })}
-                    </span>
+          ),
+          figure(
+            'requests',
+            t(`metrics.${requestKind}`),
+            used ? formatCount(requests) : null,
+            requestChange,
+            requestAverage === null || requests <= 0
+              ? none
+              : plain(
+                  t(`figures.requestsPer.${requestKind}.${per}`, {
+                    value: formatCount(
+                      requestAverage < 10 ? requestAverage : Math.round(requestAverage),
+                    ),
+                    tokens: formatCount(facts.tokens / requests),
+                  }),
+                ),
+          ),
+          figure(
+            'cost',
+            t('figures.cost'),
+            cost === null ? null : usd(cost),
+            costChange,
+            cost === null
+              ? used
+                ? t('figures.noPrice')
+                : none
+              : [
+                  requests > 0 &&
+                    plain(t(`figures.costPer.${requestKind}`, { value: usd(cost / requests) })),
+                  unpriced > 0 && t('figures.unpricedShort', { tokens: formatCount(unpriced) }),
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+          ),
+          {
+            id: 'cache',
+            label: t('figures.cache'),
+            ...known({
+              value: cache.share === null ? null : percent(cache.share),
+              against: cacheText,
+            }),
+            detail:
+              cache.share === null
+                ? none
+                : plain(
+                    t('figures.cacheParts', {
+                      read: formatCount(facts.parts.cacheRead),
+                      written: formatCount(facts.parts.cacheWrite),
+                    }),
                   ),
-                  when: t('figures.savedAt'),
-                }
-              : {
-                  line: t(cache.read > 0 ? 'figures.savedNone' : 'figures.cacheNone'),
-                  when: null,
-                }
-        }
-        detail={
-          cache.share === null ? (
-            t('figures.none')
-          ) : (
-            <Trans
-              t={t}
-              i18nKey="figures.cacheParts"
-              values={{
-                read: formatCount(facts.parts.cacheRead),
-                written: formatCount(facts.parts.cacheWrite),
-              }}
-              components={{ b: <b /> }}
-            />
-          )
-        }
-      />
-    </section>
+            selected: false,
+            choice: false,
+            series: [],
+            bars: [],
+          },
+        ],
+        kinds: COMPOSITION.filter((part) => facts.parts[part] > 0).map((part) => ({
+          id: part,
+          label: t(`figures.parts.${part}`),
+          value: formatCount(facts.parts[part]),
+          percent: (facts.parts[part] / all) * 100,
+          color: PART_COLOR[part],
+        })),
+      },
+      actions: {
+        tokens: () => onMetricChange('tokens'),
+        requests: () => onMetricChange('requests'),
+        cost: () => onMetricChange('cost'),
+      },
+      root: {
+        render: (
+          <section
+            data-kettu-slot="usage-chart"
+            className="k-u-span-12"
+            aria-label={t('figures.label')}
+          />
+        ),
+      },
+    }
+  }
+
+  return (
+    <ThemePart id="usage.totals" draw={draw}>
+      <section
+        data-kettu-slot="usage-chart"
+        className="k-u-figs k-u-span-12"
+        aria-label={t('figures.label')}
+      >
+        <BarFigure
+          icon={Activity01Icon}
+          label={t('figures.tokens')}
+          selected={metric === 'tokens'}
+          onSelect={() => onMetricChange('tokens')}
+          value={used ? <Count value={facts.tokens} /> : null}
+          values={periods.tokens.map((p) => p.total)}
+          labels={labels}
+          format={formatCount}
+          versus={tokenChange}
+          detail={
+            average === null ? (
+              t('figures.none')
+            ) : (
+              <Trans
+                t={t}
+                i18nKey={`figures.tokensPer.${per}`}
+                values={{
+                  value: formatCount(average),
+                  active: span.activePeriods,
+                  count: span.periods,
+                }}
+                components={{ b: <b /> }}
+              />
+            )
+          }
+        />
+        <BarFigure
+          icon={ArrowUpRight01Icon}
+          label={t(`metrics.${requestKind}`)}
+          selected={metric === 'requests'}
+          onSelect={() => onMetricChange('requests')}
+          value={used ? <Count value={requests} /> : null}
+          values={periods.requests.map((p) => p.total)}
+          labels={labels}
+          format={formatCount}
+          versus={requestChange}
+          detail={
+            requestAverage === null || requests <= 0 ? (
+              t('figures.none')
+            ) : (
+              <Trans
+                t={t}
+                i18nKey={`figures.requestsPer.${requestKind}.${per}`}
+                values={{
+                  value: formatCount(
+                    requestAverage < 10 ? requestAverage : Math.round(requestAverage),
+                  ),
+                  tokens: formatCount(facts.tokens / requests),
+                }}
+                components={{ b: <b /> }}
+              />
+            )
+          }
+        />
+        <BarFigure
+          icon={Coins01Icon}
+          label={t('figures.cost')}
+          selected={metric === 'cost'}
+          onSelect={() => onMetricChange('cost')}
+          value={
+            cost === null ? null : (
+              <Tooltip>
+                <TooltipTrigger render={<span className="tabular-nums" />}>
+                  {usd(cost)}
+                </TooltipTrigger>
+                <TooltipContent>{exactTurnCost(cost)}</TooltipContent>
+              </Tooltip>
+            )
+          }
+          values={periods.cost.map((p) => p.total)}
+          labels={labels}
+          format={usd}
+          versus={costChange}
+          detail={
+            cost === null ? (
+              used ? (
+                t('figures.noPrice')
+              ) : (
+                t('figures.none')
+              )
+            ) : (
+              <>
+                {requests > 0 && (
+                  <Trans
+                    t={t}
+                    i18nKey={`figures.costPer.${requestKind}`}
+                    values={{ value: usd(cost / requests) }}
+                    components={{ b: <b /> }}
+                  />
+                )}
+                {unpriced > 0 && (
+                  <>
+                    {requests > 0 && ' · '}
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="k-u-fig__hint" />}>
+                        {t('figures.unpricedShort', { tokens: formatCount(unpriced) })}
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-72">
+                        {t('figures.unpriced', { tokens: formatCount(unpriced) })}
+                      </TooltipContent>
+                    </Tooltip>
+                  </>
+                )}
+              </>
+            )
+          }
+        />
+        <CompositionFigure
+          icon={DatabaseIcon}
+          label={t('figures.cache')}
+          value={cache.share === null ? null : percent(cache.share)}
+          parts={facts.parts}
+          versus={
+            cacheText === null
+              ? null
+              : facts.parts.cacheSaved > 0
+                ? {
+                    text: cacheText,
+                    line: <span className="k-u-fig__saved">{cacheText}</span>,
+                    when: t('figures.savedAt'),
+                  }
+                : { text: cacheText, line: cacheText, when: null }
+          }
+          detail={
+            cache.share === null ? (
+              t('figures.none')
+            ) : (
+              <Trans
+                t={t}
+                i18nKey="figures.cacheParts"
+                values={{
+                  read: formatCount(facts.parts.cacheRead),
+                  written: formatCount(facts.parts.cacheWrite),
+                }}
+                components={{ b: <b /> }}
+              />
+            )
+          }
+        />
+      </section>
+    </ThemePart>
   )
+}
+
+/** Each value against the highest of them, 0 to 1. */
+function shares(values: readonly number[]): number[] {
+  const top = Math.max(...values, 0)
+  return values.map((value) => (top > 0 ? value / top : 0))
 }
 
 /** What a figure's top line says against the period before, and what its tooltip adds. */
 interface Versus {
   line: ReactNode
+  /** The same in words alone. */
+  text: string
   /** The change alone, for a card too narrow for the whole line. */
   short?: string
   when: string | null

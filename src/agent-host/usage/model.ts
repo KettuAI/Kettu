@@ -8,6 +8,9 @@ import prices from './prices.json'
 
 export type { UsageSource }
 
+/** Every time zone's offset is a multiple of 15 minutes, so a local day is a range of these. */
+export const QUARTER_MS = 900_000
+
 export interface UsageRow {
   /** Unique across sources; importing the same request again changes nothing. */
   key: string

@@ -202,6 +202,10 @@ function createHarness(
       plugins.push(installed)
       return installed
     },
+    startPlugin: async () => 'started',
+    pluginLogs: () => [],
+    pluginView: async () => ({ ok: false, error: { code: 'not_found' } }),
+    pluginAction: async () => ({ ok: false, error: { code: 'not_found' } }),
     discardPlugin: (token) => {
       discarded.push(token)
       plans.delete(token)
@@ -714,6 +718,58 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.recorded).toHaveLength(0)
   })
 
+  it('adds no skill for a plugin that the user would be asked about', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [SKILL_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: SKILL_ID, kind: 'skill', official: false }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const from of [
+      { source: 'https://github.com/acme/skills/tree/main/my-skill' },
+      { source: '/tmp/my-local-skill' },
+      { id: SKILL_ID },
+    ]) {
+      const input = { kind: 'skill', ...from }
+      const refused = await h.tools.call(plugin, INSTALL_EXTENSION, input)
+      expect(refused.isError, JSON.stringify(from)).toBe(true)
+      expect(JSON.stringify(refused.content)).toContain('Only they add it')
+    }
+    expect(h.recorded).toHaveLength(0)
+    expect(h.asked).toHaveLength(0)
+  })
+
+  it('takes a plugin for no other kind, which would get around its card', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const caller of [CALLER, plugin]) {
+      for (const kind of ['skill', 'theme']) {
+        const refused = await h.tools.call(caller, INSTALL_EXTENSION, { kind, id: PLUGIN_ID })
+        expect(refused.isError, kind).toBe(true)
+        expect(JSON.stringify(refused.content)).toContain(`not a ${kind}`)
+      }
+    }
+    expect(h.recorded).toHaveLength(0)
+  })
+
   it('installs Tier 1 content-only Marketplace plugin directly + Undo', async () => {
     const h = createHarness({
       directAccess: true,
@@ -1072,6 +1128,28 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.discarded).toContain('tok-dup')
     expect(h.asked).toHaveLength(0)
     expect(h.recorded).toHaveLength(0)
+  })
+
+  it('asks before it loads a folder again, with nothing to undo', async () => {
+    const h = createHarness({
+      directAccess: true,
+      decision: 'confirm',
+      inspectPlan: (source) => ({
+        token: 'tok-again',
+        source,
+        contents: makeContents(),
+        replaces: 'p111111111111',
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'plugin',
+      source: '/plugins/demo',
+    })
+    expect(res.isError).toBeFalsy()
+    expect(h.asked).toHaveLength(1)
+    expect(h.asked[0]?.settled?.restore ?? []).toEqual([])
   })
 })
 

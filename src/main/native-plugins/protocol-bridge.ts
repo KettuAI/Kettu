@@ -9,12 +9,14 @@ import {
   type NativePluginPermissionInfo,
 } from '@shared/native-plugins'
 import type { Platform } from '@shared/platform'
+import { recallText } from '@shared/plugin-recalls'
 import {
   protocolBridgeAssetName,
   protocolBridgeFile,
   type ProtocolBridgeFailureCode,
 } from '@shared/protocol-bridge'
 import bridgeVersion from '../../../native/bridge/version.json'
+import { locale, t } from '../i18n'
 import { DOWNLOADS_URL, GITHUB_SOURCE, releaseFileUrl } from '../update-sources'
 import type { ClientNativePluginHost, NativePluginDriver } from './host'
 import { NativePluginError } from './manifest'
@@ -108,12 +110,18 @@ const protocolBridgeDriver: NativePluginDriver = {
 /** Adds the bridge to a component host; call before its `init`, which would start it otherwise. */
 export function registerProtocolBridge(
   host: Pick<ClientNativePluginHost, 'registerEntry' | 'registerDriver'>,
-  options: { appVersion: string; platform?: NodeJS.Platform; arch?: string },
+  options: {
+    appVersion: string
+    platform?: NodeJS.Platform
+    arch?: string
+    /** Has the agent host end the bridge it runs, once the component is recalled. */
+    stop?: () => void
+  },
 ): void {
   host.registerEntry(
     createProtocolBridgeManifestEntry(options.appVersion, options.platform, options.arch),
   )
-  host.registerDriver(protocolBridgeDriver)
+  host.registerDriver({ ...protocolBridgeDriver, recalled: options.stop })
 }
 
 /**
@@ -128,6 +136,10 @@ export async function ensureProtocolBridge(
   const record = host.get(PROTOCOL_BRIDGE_PLUGIN_ID)
   if (!record) {
     throw new NativePluginError('invalid', 'The protocol converter does not run on this system')
+  }
+  if (record.recall?.stopped) {
+    const reason = recallText(record.recall.reason, locale())
+    throw new NativePluginError('untrusted', t('nativePlugins.recalled', { reason }))
   }
   const installed = host.getInstalledBinaryPath(PROTOCOL_BRIDGE_PLUGIN_ID)
   if (installed && record.installedVersion === record.manifest.version) return installed

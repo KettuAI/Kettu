@@ -161,7 +161,7 @@ describe('theme-tweaks validation', () => {
     expect(result.cssAssets).toEqual(['assets/tweaks/bg.png'])
   })
 
-  it('rejects invalid CSS (@import, external URL, content text) with exact file and line', () => {
+  it('rejects invalid CSS (@import, external URL) with exact file and line', () => {
     const assets = new Map<string, 'image'>()
     const badImport = validateThemeTweak(emptyThemeTweak(), {
       availableAssets: assets,
@@ -170,15 +170,6 @@ describe('theme-tweaks validation', () => {
     expect(badImport).toEqual({
       ok: false,
       error: { code: 'css-import', file: 'theme.css', line: 2 },
-    })
-
-    const badContent = validateThemeTweak(emptyThemeTweak(), {
-      availableAssets: assets,
-      cssText: '.btn::after {\n  content: "Allow";\n}\n',
-    })
-    expect(badContent).toEqual({
-      ok: false,
-      error: { code: 'css-content', file: 'theme.css', line: 2 },
     })
 
     const badUrl = validateThemeTweak(emptyThemeTweak(), {

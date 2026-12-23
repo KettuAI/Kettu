@@ -9,12 +9,46 @@ import type { ArtifactTypeName } from './artifact-types'
 import type { McpSpec } from './marketplace'
 import type { PluginLinkDecl, PluginMentionDecl } from './plugin-refs'
 import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
-import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channels'
+import type { PluginControls } from './plugin-controls'
+import type { PluginBotChannelDecl } from './plugin-bot-channels'
 import type { MemoryLayer } from './memory'
 import type { PluginMemoryBackendDecl } from './plugin-memory'
+import type { InstalledProgramStatus, PlannedProgram, PluginNative } from './plugin-native'
 import type { PluginQuotaSourceDecl } from './external-quotas'
+import type { PluginRecallNotice, PluginRecallState } from './plugin-recalls'
 import type { PluginSyncBackendDecl } from './plugin-sync'
+import type { PluginSlotDecl } from './plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
+import type { PluginBackgroundDecl, PluginBackgroundInfo } from './plugin-background'
+import type { PluginProvide, PluginRequirement } from './plugin-names'
+import type { FixedPermission } from './plugin-permissions'
+import {
+  declaredSettings,
+  emptyRequired,
+  type DeclaredSettings,
+  type PluginSetting,
+  type PluginSettingReach,
+  type PluginSettingValue,
+} from './plugin-settings'
+export {
+  PLUGIN_SETTING_CHARS,
+  checkSetting,
+  declaredSettings,
+  effectiveSetting,
+  type PluginSetting,
+  type PluginSettingValue,
+} from './plugin-settings'
+export {
+  PERMISSION_TABLE,
+  PLUGIN_PERMISSIONS,
+  describePermission,
+  domainCovers,
+  isPluginPermission,
+  networkDomain,
+  permissionRisk,
+  type PermissionRisk,
+  type PluginPermissionInfo,
+} from './plugin-permissions'
 export {
   PLUGIN_LOG_BUFFER_LIMIT,
   type PluginLogEntry,
@@ -43,19 +77,17 @@ export const PLUGIN_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 export const PLUGIN_TOOL_NAME = /^[a-z][a-z0-9_]{0,23}$/
 /** A tool as Kettu's MCP service lists it: the plugin's short name, `__`, then the tool's name. */
 const PLUGIN_TOOL_LISTED = /^[a-z0-9_]{1,24}__[a-z][a-z0-9_]{0,23}$/
+/** How long a tool's texts may be. How many tools and arguments there are is up to the plugin. */
 export const PLUGIN_TOOL_LIMITS = {
-  tools: 16,
-  arguments: 16,
-  description: 1_000,
-  enumValues: 64,
+  description: 4_000,
+  enumValues: 256,
   enumChars: 200,
 } as const
-/** What a plugin's own storage may hold: the JSON of its values in all, the keys and each key. */
-export const PLUGIN_STORAGE_LIMITS = { bytes: 256 * 1024, keys: 1_000, keyChars: 128 } as const
+/** The most characters in a key of a plugin's own storage; what it holds has no limit. */
+export const PLUGIN_STORAGE_KEY_CHARS = 128
 /** Bounds for manifest catalog metadata (`tags` and `locales`/`i18n`), matching the Marketplace API. */
 export const PLUGIN_METADATA_LIMITS = LISTING_METADATA_LIMITS
-/** A text setting's length at most, and a secret's size in bytes. */
-export const PLUGIN_SETTING_CHARS = 2_048
+/** A secret's size in bytes at most. */
 export const PLUGIN_SECRET_BYTES = 8_192
 /** The one line of plain text a script may say about itself, such as who it is signed in as. */
 export const PLUGIN_STATUS_CHARS = 120
@@ -127,59 +159,24 @@ export function pluginItem(id: string): { pluginId: string; name: string } | nul
   return PLUGIN_ID.test(pluginId) && PLUGIN_ITEM_NAME.test(name) ? { pluginId, name } : null
 }
 
-/** What a script may ask for besides its own settings and storage. */
-export const PLUGIN_PERMISSIONS = [
-  'sessions.summary',
-  'tools',
-  'prompt.attach',
-  'requests.check',
-  'sessions.content',
-  'requests.answer',
-  'sessions.start',
-  'bots.bridge',
-  'network.custom',
-  'kettu.connector',
-  'remote.hosts',
-  'remote.stream',
-  'remote.forward',
-  'desktop.control',
-  'usage.read',
-  'providers.read',
-  'projects.add',
-] as const
-type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
-const NETWORK_PREFIX = 'network:'
-// A host name, or one with a leading `*.` for its subdomains.
-const NETWORK_DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
-
-/** Whether `text` is a permission a plugin may declare: one of the list, or `network:<domain>`. */
-export function isPluginPermission(text: string): boolean {
-  if ((PLUGIN_PERMISSIONS as readonly string[]).includes(text)) return true
-  return text.startsWith(NETWORK_PREFIX) && NETWORK_DOMAIN.test(text.slice(NETWORK_PREFIX.length))
-}
-
-/** The domain a `network:<domain>` permission names, `*.` included; null for any other. */
-export function networkDomain(permission: string): string | null {
-  if (!permission.startsWith(NETWORK_PREFIX)) return null
-  const domain = permission.slice(NETWORK_PREFIX.length)
-  return NETWORK_DOMAIN.test(domain) ? domain : null
-}
-
-/** Whether a host name is one a granted domain covers: it, or under it for a `*.` domain. */
-export function domainCovers(domain: string, host: string): boolean {
-  if (!domain.startsWith('*.')) return host === domain
-  return host.endsWith(domain.slice(1)) && host.length > domain.length - 1
-}
-
 /**
  * Kettu's own events a manifest may name under `events`, each with the permission a plugin needs
- * to receive it. `session.beforeSend` and `session.permissionRequested` are hooks that may act;
- * every other one is only told.
+ * to receive it, or the ones any of which will do. The `before` events and
+ * `session.permissionRequested` are hooks that may act, each only as far as the permissions the
+ * plugin holds; every other one is only told.
  */
 export const PLUGIN_HOOK_EVENTS = {
+  'session.created': 'sessions.summary',
   'session.started': 'sessions.summary',
-  'session.beforeSend': 'prompt.attach',
-  'session.permissionRequested': 'requests.check',
+  'session.renamed': 'sessions.summary',
+  'session.archived': 'sessions.summary',
+  'session.unarchived': 'sessions.summary',
+  'session.activityChanged': 'sessions.summary',
+  'session.output': 'sessions.content',
+  'session.beforeSend': ['prompt.attach', 'prompt.rewrite'],
+  'session.beforeRoute': 'routing.choose',
+  'session.beforeTool': 'requests.check',
+  'session.permissionRequested': ['requests.check', 'requests.decide'],
   'session.toolFinished': 'sessions.summary',
   'session.turnEnded': 'sessions.summary',
   'session.needsUser': 'sessions.summary',
@@ -187,101 +184,19 @@ export const PLUGIN_HOOK_EVENTS = {
   'task.stepStarted': 'sessions.summary',
   'task.stepEnded': 'sessions.summary',
   'autofix.changed': 'sessions.summary',
-} as const satisfies Record<string, FixedPermission>
+  'workspace.changed': 'workspace.read',
+} as const satisfies Record<string, FixedPermission | readonly FixedPermission[]>
 
 export type PluginHookEvent = keyof typeof PLUGIN_HOOK_EVENTS
 
+/** The permissions any of which lets a plugin receive the event. */
+export function hookPermissions(event: PluginHookEvent): readonly FixedPermission[] {
+  const needed: FixedPermission | readonly FixedPermission[] = PLUGIN_HOOK_EVENTS[event]
+  return typeof needed === 'string' ? [needed] : needed
+}
+
 export function isPluginHookEvent(name: string): name is PluginHookEvent {
   return Object.hasOwn(PLUGIN_HOOK_EVENTS, name)
-}
-
-/** How much a permission lets a script do; the high ones show in red on the consent. */
-export type PermissionRisk = 'normal' | 'caution' | 'high'
-
-const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
-  'sessions.summary': 'normal',
-  tools: 'normal',
-  'prompt.attach': 'caution',
-  'requests.check': 'caution',
-  'sessions.content': 'high',
-  'requests.answer': 'high',
-  'sessions.start': 'high',
-  'bots.bridge': 'high',
-  'network.custom': 'high',
-  'kettu.connector': 'high',
-  'remote.hosts': 'normal',
-  'remote.stream': 'high',
-  'remote.forward': 'high',
-  'desktop.control': 'high',
-  'usage.read': 'normal',
-  'providers.read': 'normal',
-  'projects.add': 'caution',
-}
-
-export function permissionRisk(permission: string): PermissionRisk {
-  return Object.hasOwn(PERMISSION_RISK, permission)
-    ? PERMISSION_RISK[permission as FixedPermission]
-    : 'normal'
-}
-
-// The catalog's names for each permission, under `plugin.permission` in the `marketplace` texts.
-const PERMISSION_TEXT = {
-  'sessions.summary': 'sessionsSummary',
-  tools: 'tools',
-  'prompt.attach': 'promptAttach',
-  'requests.check': 'requestsCheck',
-  'sessions.content': 'sessionsContent',
-  'requests.answer': 'requestsAnswer',
-  'sessions.start': 'sessionsStart',
-  'bots.bridge': 'botsBridge',
-  'network.custom': 'networkCustom',
-  'kettu.connector': 'kettuConnector',
-  'remote.hosts': 'remoteHosts',
-  'remote.stream': 'remoteStream',
-  'remote.forward': 'remoteForward',
-  'desktop.control': 'desktopControl',
-  'usage.read': 'usageRead',
-  'providers.read': 'providersRead',
-  'projects.add': 'projectsAdd',
-} as const satisfies Record<FixedPermission, string>
-
-type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'
-
-/** A permission as the consent card lists it: its risk and the keys of its texts. */
-export interface PluginPermissionInfo {
-  permission: string
-  risk: PermissionRisk
-  /** Keys in the `marketplace` texts, in English and Chinese alike. */
-  nameKey: `plugin.permission.${PermissionText}.name`
-  descriptionKey: `plugin.permission.${PermissionText}.description`
-  /** What the texts fill in: a network permission's domain as declared, a `*.` one with its `*.`. */
-  params: { domain?: string }
-}
-
-/** Describes a permission for the consent card; null for one a plugin may not declare. */
-export function describePermission(permission: string): PluginPermissionInfo | null {
-  if (!isPluginPermission(permission)) return null
-  const risk = permissionRisk(permission)
-  const domain = networkDomain(permission)
-  if (domain === null) {
-    const text = PERMISSION_TEXT[permission as FixedPermission]
-    return {
-      permission,
-      risk,
-      nameKey: `plugin.permission.${text}.name`,
-      descriptionKey: `plugin.permission.${text}.description`,
-      params: {},
-    }
-  }
-  const wildcard = domain.startsWith('*.')
-  const text = wildcard ? 'networkSubdomains' : 'network'
-  return {
-    permission,
-    risk,
-    nameKey: `plugin.permission.${text}.name`,
-    descriptionKey: `plugin.permission.${text}.description`,
-    params: { domain },
-  }
 }
 
 /** Where a plugin comes from. */
@@ -321,95 +236,6 @@ export interface PluginServer {
   type: 'stdio' | 'streamable-http' | 'sse'
   /** The command line or URL it runs, as the package writes it. */
   runs: string
-}
-
-/** A setting the plugin declares: drawn on its page and listed in the settings catalog. */
-export interface PluginSetting {
-  key: string
-  type: 'boolean' | 'string' | 'select' | 'secret' | 'url'
-  /** English, or the one language written; `titles` holds every language when given by language. */
-  title: string
-  titles?: PluginTexts
-  description?: string
-  descriptions?: PluginTexts
-  default?: string | boolean
-  options?: { value: string; title: string; titles?: PluginTexts }[]
-  /** A text, URL or secret the plugin cannot work without: while it is empty it needs setup. */
-  required?: true
-}
-
-export type PluginSettingValue = string | boolean
-
-/**
- * What a setting holds now: the value set when it still fits the declaration, else the default,
- * else the type's own (off, empty, or a select's first option). A secret has none: its value
- * only ever lives in the key store.
- */
-export function effectiveSetting(
-  setting: PluginSetting,
-  stored: unknown,
-): PluginSettingValue | null {
-  switch (setting.type) {
-    case 'secret':
-      return null
-    case 'boolean':
-      return typeof stored === 'boolean'
-        ? stored
-        : typeof setting.default === 'boolean'
-          ? setting.default
-          : false
-    case 'string':
-    case 'url':
-      return typeof stored === 'string'
-        ? stored
-        : typeof setting.default === 'string'
-          ? setting.default
-          : ''
-    case 'select': {
-      const options = setting.options ?? []
-      const has = (value: unknown): value is string =>
-        typeof value === 'string' && options.some((option) => option.value === value)
-      if (has(stored)) return stored
-      if (has(setting.default)) return setting.default
-      return options[0]?.value ?? ''
-    }
-  }
-}
-
-/** A value for a setting as the declaration takes it, or why not. */
-export function checkSetting(
-  setting: PluginSetting,
-  value: unknown,
-): { value: PluginSettingValue } | { error: string } {
-  switch (setting.type) {
-    case 'secret':
-      return { error: 'A secret is set apart from the other settings.' }
-    case 'boolean':
-      return typeof value === 'boolean' ? { value } : { error: 'It takes true or false.' }
-    case 'string':
-      if (typeof value !== 'string') return { error: 'It takes a text.' }
-      return value.length <= PLUGIN_SETTING_CHARS
-        ? { value }
-        : { error: `It takes at most ${PLUGIN_SETTING_CHARS} characters.` }
-    case 'url': {
-      if (typeof value !== 'string') return { error: 'It takes a URL.' }
-      const trimmed = value.trim()
-      if (trimmed.length > PLUGIN_SETTING_CHARS) {
-        return { error: `It takes at most ${PLUGIN_SETTING_CHARS} characters.` }
-      }
-      if (trimmed === '') return { value: '' }
-      if (!customUrlOrigin(trimmed)) {
-        return { error: 'Enter a valid http(s):// or ws(s):// URL without embedded credentials.' }
-      }
-      return { value: trimmed }
-    }
-    case 'select': {
-      const values = (setting.options ?? []).map((option) => option.value)
-      return typeof value === 'string' && values.includes(value)
-        ? { value }
-        : { error: `It takes one of ${values.map((item) => JSON.stringify(item)).join(', ')}.` }
-    }
-  }
 }
 
 /** One argument of a plugin's tool: the part of JSON Schema Kettu checks a call against. */
@@ -519,7 +345,7 @@ export function settingDescription(
 }
 
 /** What a package holds and would run, read without installing or running any of it. */
-export interface PluginContents {
+export interface PluginContents extends DeclaredSettings {
   name: string
   /** The manifest's `displayName`, or its name. */
   title: string
@@ -540,6 +366,8 @@ export interface PluginContents {
   locales?: PluginLocales
   /** Whether the package declares a Tier 3 native plugin (`sh.kettu.native` or `native.json`). */
   native?: boolean
+  /** The programs of its own it brings, one for each system; absent without any. */
+  programs?: PluginNative
   /** The Kettu versions the package says it supports, as a semver range; null when it says none. */
   kettu: string | null
   /** The icon as a data URL; null without one Kettu shows. */
@@ -557,13 +385,20 @@ export interface PluginContents {
   permissions: string[]
   /** The events of `PLUGIN_HOOK_EVENTS` that wake the script, as declared. */
   events: string[]
-  settings: PluginSetting[]
   /** The tools the script gives agents; empty without the `tools` permission. */
   tools: PluginTool[]
+  /** When its script runs by itself; absent when it does not, and from older hosts. */
+  background?: PluginBackgroundDecl
+  /** The functions its script offers other plugins; absent without any, and from older hosts. */
+  provides?: PluginProvide[]
+  /** The names of the plugins it needs; absent without any, and from older hosts. */
+  requires?: string[]
   /** The views the package declares; its script gives their data. */
   views: PluginViewDecl[]
   /** The actions Search lists for it and its script runs; absent from a host older than them. */
   actions?: PluginActionDecl[]
+  /** What the package puts into content slots; absent from a host older than them. */
+  slots?: PluginSlotDecl[]
   /** The sources of the composer's `@` menu; empty without the `prompt.attach` permission. */
   mentions: PluginMentionDecl[]
   /** The kinds of link in replies the plugin draws as references. */
@@ -596,6 +431,18 @@ export interface PluginPlan {
   blocked: string | null
   /** Its skills left out, since another skill has the name; absent from older hosts. */
   skipped?: PluginSkippedSkill[]
+  /** The recall that names the package: Install then takes the user's yes to it, by its id. */
+  recall?: PluginRecallNotice | null
+  /** The program of its own for that computer; absent for a package that brings none. */
+  program?: PlannedProgram
+  /** The plugins it needs, each with its own plan while it is missing; absent from older hosts. */
+  requires?: PluginRequiredPlan[]
+}
+
+/** A plugin a package needs, as its consent shows it. */
+export interface PluginRequiredPlan extends PluginRequirement {
+  /** What would be installed with it; null unless `state` is `missing`. */
+  plan: PluginPlan | null
 }
 
 /**
@@ -612,6 +459,7 @@ function consentSignature(contents: PluginContents): string {
   return JSON.stringify({
     version: contents.version,
     native: contents.native === true,
+    programs: contents.programs ?? null,
     script: contents.script,
     permissions: sorted(contents.permissions),
     events: sorted(contents.events),
@@ -623,6 +471,9 @@ function consentSignature(contents: PluginContents): string {
     memoryBackend: contents.memoryBackend ?? null,
     quotaSource: contents.quotaSource ?? null,
     hooks: contents.hooks,
+    background: contents.background ?? null,
+    provides: contents.provides ?? [],
+    requires: contents.requires ?? [],
   })
 }
 
@@ -681,6 +532,13 @@ export interface PluginSkippedUpdate {
   skippedAt: number
 }
 
+/** What a plugin's script added beside its package, kept by ids of the plugin's own. */
+export interface PluginAdded {
+  servers: PluginServer[]
+  skills: { name: string; description: string }[]
+  commands: { name: string; description: string }[]
+}
+
 /** A plugin installed on the host. */
 export interface InstalledKettuPlugin {
   id: string
@@ -697,6 +555,8 @@ export interface InstalledKettuPlugin {
   contents: PluginContents
   /** The ids its skills and MCP servers are kept by, and its workflows' ids in the library. */
   kept: { skills: string[]; servers: string[]; workflows: string[] }
+  /** What its script added while it ran; absent when it added nothing, and from older hosts. */
+  added?: PluginAdded
   /** The version before the last update, which Roll back returns to; null without one. */
   previous: { version: string | null; revision: string | null; automatic?: boolean } | null
   held: PluginHeldUpdate | null
@@ -710,6 +570,8 @@ export interface InstalledKettuPlugin {
   skipped?: PluginSkippedSkill[]
   /** What each declared setting but a secret holds now; absent from older hosts. */
   values?: Record<string, PluginSettingValue>
+  /** What each `folder` and `file` setting that holds something opens; absent from older hosts. */
+  reach?: Record<string, PluginSettingReach>
   /** The secrets that are set, by key, never their values; absent from older hosts. */
   secretsSet?: string[]
   /** The notice kinds the user sends to each declared channel, by its id; absent from older hosts. */
@@ -724,31 +586,59 @@ export interface InstalledKettuPlugin {
   status?: string | null
   /** The agents its tools go to; absent from older hosts, which give them to every agent. */
   toolAgents?: 'all' | AgentId[]
+  /** What the user decided about it on its page; absent from older hosts. */
+  controls?: PluginControls
+  /** Whether the user lets the local network reach what it listens on; absent from older hosts. */
+  listenLan?: boolean
+  /** What its script listens on now; absent from older hosts. */
+  listeners?: PluginListenerInfo[]
+  /** What other plugins call it by; null when nothing does, absent from older hosts. */
+  address?: string | null
+  /** The plugins it needs, as they stand; absent without any, and from older hosts. */
+  requires?: PluginRequirement[]
+  /** When its script last woke by itself and does next; absent when it does not. */
+  background?: PluginBackgroundInfo
+  /** The key combinations it holds in every app now; absent without any. */
+  shortcuts?: string[]
   /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */
   activeMemoryLayers?: MemoryLayer[]
+  /** The recall that names it, and whether it is off for it; null without one, absent from older hosts. */
+  recall?: PluginRecallState | null
+  /** The program of its own on this host; absent for one that brings none, and from older hosts. */
+  program?: InstalledProgramStatus
+  /** The fingerprint of its package, which names it in a report; absent from older hosts. */
+  fingerprint?: string
+}
+
+/** An address of this computer a plugin's script answers requests at, with `network.listen`. */
+export interface PluginListenerInfo {
+  /** What the plugin calls it. */
+  name: string
+  address: string
+  /** Where the local network reaches it; null while it is kept to this computer. */
+  lanAddress: string | null
 }
 
 /**
- * How an installed plugin stands, as Kettu judges it: `needsSetup` while a required setting is
- * empty, `error` once its script was stopped for crashing too often. A script's own status line
- * never changes it.
+ * How an installed plugin stands, as Kettu judges it: `recalled` while a recall keeps it off,
+ * `needsSetup` while a required setting is empty, `error` once its script was stopped for crashing
+ * too often. A script's own status line never changes it.
  */
-export type PluginState = 'ready' | 'needsSetup' | 'off' | 'error'
+export type PluginState = 'ready' | 'needsSetup' | 'off' | 'error' | 'recalled'
 
-/** The required settings that are empty: a text with nothing but spaces, a secret not set. */
+/** The required settings that show and are empty: nothing but spaces, a secret not set. */
 export function missingSettings(
   plugin: Pick<InstalledKettuPlugin, 'contents' | 'values' | 'secretsSet'>,
 ): PluginSetting[] {
-  return plugin.contents.settings.filter((setting) => {
-    if (!setting.required) return false
-    if (setting.type === 'secret') return !(plugin.secretsSet ?? []).includes(setting.key)
-    if (setting.type !== 'string' && setting.type !== 'url') return false
-    const value = plugin.values?.[setting.key] ?? effectiveSetting(setting, undefined)
-    return typeof value !== 'string' || value.trim() === ''
-  })
+  return emptyRequired(
+    declaredSettings(plugin.contents),
+    plugin.values ?? {},
+    plugin.secretsSet ?? [],
+  )
 }
 
 export function pluginState(plugin: InstalledKettuPlugin): PluginState {
+  if (plugin.recall?.stopped) return 'recalled'
   if (!plugin.enabled) return 'off'
   if (plugin.scriptState === 'disabled') return 'error'
   return missingSettings(plugin).length > 0 ? 'needsSetup' : 'ready'
@@ -858,3 +748,12 @@ export interface PluginProjectAddAsk {
   /** Epoch milliseconds when this confirmation card expires. */
   expiresAt: number
 }
+
+/** What the host tells its clients of plugins. */
+export type PluginEvent =
+  | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
+  | { type: 'plugins.projectAddSettled'; requestId: string }
+  // A plugin removed a memory entry, which no session's thread could offer Undo for: `memory.undo`
+  // with `undo` brings it back, while the entry is as that left it.
+  | { type: 'memory.forgotten'; plugin: string; title: string; undo: string }

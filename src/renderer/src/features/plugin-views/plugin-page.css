@@ -1,0 +1,720 @@
+/* A page a plugin puts together from blocks: one column of cards and words, in the width it is
+   given. Columns and tiles fold by that width, a pane's or the window's. */
+
+.kpv-doc {
+  max-width: calc(1040px * var(--ui-scale));
+  margin: 0 auto;
+  padding: 16px 14px 20px;
+}
+.kpv-doc > .kpv-foot {
+  padding: 16px 0 0;
+}
+.kpv-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: calc(14px * var(--spacing-scale));
+  min-width: 0;
+}
+@container (min-width: 640px) {
+  .kpv-doc {
+    padding: 24px 28px 32px;
+  }
+}
+.kpv-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Headings and words */
+.kpv-heading > :is(h2, h3, h4) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(4px * var(--spacing-scale)) var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+.kpv-heading > :is(h2, h3, h4) > span {
+  min-width: 0;
+}
+.kpv-heading .kpv-icon {
+  margin: 0;
+}
+.kpv-heading > h2 {
+  font-family: var(--font-heading);
+  font-size: calc(19px * var(--type-scale-heading) * var(--ui-scale));
+  line-height: calc(26px * var(--ui-scale));
+}
+.kpv-heading > h3 {
+  font-size: calc(15px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
+}
+.kpv-heading > h4 {
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+}
+.kpv-heading > p {
+  margin: 2px 0 0;
+  font-size: var(--ui-size);
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.kpv-blocks > .kpv-heading:not(:first-child) {
+  margin-top: 8px;
+}
+.kpv-blocks > .kpv-heading[data-level='2']:not(:first-child) {
+  margin-top: 14px;
+}
+.kpv-text[data-muted] .kpv-prose {
+  font-size: var(--ui-size);
+  color: var(--text-tertiary);
+}
+
+/* A card, which most blocks are, with its name above what it holds */
+.kpv-panel {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+.kpv-panel__head {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 12px 14px 8px;
+}
+.kpv-doc .kpv-panel__head > h3,
+.kpv-doc .kpv-section__title {
+  margin: 0;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(20px * var(--ui-scale));
+  overflow-wrap: anywhere;
+}
+.kpv-panel__head > p {
+  margin: 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+.kpv-panel__head[data-line] {
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.kpv-panel__facts {
+  padding: 12px 14px 14px;
+}
+.kpv-panel__head + .kpv-panel__facts {
+  padding-top: 4px;
+}
+.kpv-panel__empty,
+.kpv-panel > .kpv-state {
+  min-height: 0;
+  padding: 26px 20px 28px;
+  border: 0;
+}
+.kpv-panel__note {
+  padding: 10px 14px;
+}
+.kpv-panel .kpv-list .kpv-group:last-child > .kpv-chunk:last-child > .kpv-row:last-child {
+  border-bottom: 0;
+}
+/* On a plugin's own page the view is on a card already, so its cards are only outlined. */
+.k-plug-view .kpv-doc {
+  max-width: none;
+  padding: 14px;
+}
+.k-plug-view .kpv-panel,
+.k-plug-view .kpv-doc .kpv-card {
+  background: none;
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+}
+
+/* Figures: tiles of one size */
+/* As many beside each other as fit, up to `--kpv-most`, which leaves no tile alone in a row. */
+.kpv-stats {
+  --kpv-gap: calc(10px * var(--spacing-scale));
+  --kpv-tile: calc(150px * var(--ui-scale));
+  --kpv-share: calc((100% - (var(--kpv-most) - 1) * var(--kpv-gap)) / var(--kpv-most));
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, max(var(--kpv-tile), var(--kpv-share))), 1fr)
+  );
+  gap: var(--kpv-gap);
+  margin: 0;
+}
+/* Four that do not fit in one row stand two by two. */
+.kpv-stats[data-four] {
+  --kpv-row: calc(4 * var(--kpv-tile) + 3 * var(--kpv-gap));
+  --kpv-half: calc((100% - var(--kpv-gap)) / 2);
+
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(
+      min(
+        100%,
+        max(
+          var(--kpv-tile),
+          var(--kpv-share),
+          min(var(--kpv-half), calc((var(--kpv-row) - 100%) * 1000))
+        )
+      ),
+      1fr
+    )
+  );
+}
+.kpv-stat {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--spacing-scale));
+  padding: 11px 14px 12px;
+}
+.kpv-stat > dt {
+  display: flex;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  min-width: 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kpv-stat > dt .kpv-icon {
+  margin: 0;
+  color: inherit;
+}
+.kpv-stat > dt > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kpv-stat > dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(4px * var(--spacing-scale)) var(--space-2);
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+}
+.kpv-stat > dd > b {
+  min-width: 0;
+  font-size: calc(20px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(28px * var(--ui-scale));
+  overflow-wrap: anywhere;
+}
+.kpv-stat .kpv-bar-fill {
+  flex: 1;
+}
+.kpv-stat small,
+.kpv-progress small {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+/* How far something is */
+.kpv-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 11px 14px 13px;
+}
+.kpv-progress__head {
+  display: flex;
+  gap: var(--space-3);
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+}
+.kpv-progress__head > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kpv-progress__head > b {
+  flex: none;
+  font-weight: var(--weight-medium);
+}
+
+/* A chart */
+.kpv-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(4px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  list-style: none;
+}
+.kpv-key > li {
+  display: flex;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+}
+.kpv-key i,
+.kpv-donut__key i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-xs);
+}
+.kpv-plot {
+  position: relative;
+  height: calc(210px * var(--ui-scale));
+  margin: 6px 10px 10px;
+  border-radius: var(--radius);
+  outline: none;
+}
+.kpv-plot[data-size='small'] {
+  height: calc(130px * var(--ui-scale));
+}
+.kpv-plot[data-size='large'] {
+  height: calc(320px * var(--ui-scale));
+}
+.kpv-panel__head + .kpv-plot {
+  margin-top: 0;
+}
+.kpv-plot:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.kpv-plot > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.kpv-plot text {
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  fill: var(--text-tertiary);
+}
+.kpv-plot__grid {
+  stroke: var(--border-subtle);
+}
+.kpv-plot__base {
+  stroke: var(--border-strong);
+}
+.kpv-plot__cross {
+  stroke: var(--text-tertiary);
+  stroke-dasharray: 2 3;
+}
+.kpv-plot__hover {
+  fill: var(--bg-hover);
+}
+.kpv-plot__line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kpv-plot__area {
+  opacity: 0.14;
+}
+.kpv-plot__dot {
+  stroke: var(--card);
+  stroke-width: 2;
+}
+.kpv-plot__none {
+  display: grid;
+  place-items: center;
+  min-height: calc(120px * var(--ui-scale));
+  margin: 0;
+  padding: 0 14px 12px;
+  font-size: var(--ui-size);
+  color: var(--text-tertiary);
+}
+.kpv-donut {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(14px * var(--spacing-scale)) calc(24px * var(--spacing-scale));
+  align-items: center;
+  padding: 8px 14px 16px;
+}
+.kpv-donut__ring {
+  position: relative;
+  flex: none;
+  width: calc(148px * var(--ui-scale));
+  aspect-ratio: 1;
+  margin: 0 auto;
+}
+.kpv-donut[data-size='small'] .kpv-donut__ring {
+  width: calc(112px * var(--ui-scale));
+}
+.kpv-donut[data-size='large'] .kpv-donut__ring {
+  width: calc(200px * var(--ui-scale));
+}
+.kpv-donut__ring path {
+  stroke: var(--card);
+  stroke-width: 1.5;
+  transition: opacity var(--duration-fast);
+}
+.kpv-donut [data-quiet] {
+  opacity: 0.35;
+}
+.kpv-donut__total {
+  position: absolute;
+  inset: 20%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+}
+.kpv-donut__total > b {
+  font-size: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(24px * var(--ui-scale));
+}
+.kpv-donut__total > b[data-long] {
+  font-size: calc(14px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  white-space: nowrap;
+}
+.kpv-donut__total > small {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kpv-donut__key {
+  display: flex;
+  flex: 1 1 calc(200px * var(--ui-scale));
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font-size: var(--ui-size);
+  line-height: calc(26px * var(--ui-scale));
+  list-style: none;
+}
+.kpv-donut__key > li {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  transition: opacity var(--duration-fast);
+}
+.kpv-donut__key > li > span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kpv-donut__key > li > b {
+  font-weight: var(--weight-medium);
+}
+.kpv-donut__key > li > small {
+  min-width: calc(44px * var(--ui-scale));
+  font-size: inherit;
+  color: var(--text-tertiary);
+  text-align: right;
+}
+
+/* A table: it scrolls sideways where its columns have no room, and never the page */
+.kpv-table__scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.kpv-table__rows {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+  min-width: var(--kpv-table-least);
+}
+.kpv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  table-layout: fixed;
+  transition: opacity var(--duration-fast);
+}
+.kpv-table[data-waiting] {
+  opacity: 0.55;
+}
+.kpv-table :is(th, td) {
+  padding: 8px 12px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  vertical-align: top;
+  white-space: nowrap;
+}
+.kpv-table :is(th, td):first-child {
+  padding-left: 14px;
+}
+.kpv-table :is(th, td)[data-end] {
+  text-align: right;
+}
+.kpv-table th {
+  padding-block: 7px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.kpv-table th > button {
+  display: inline-flex;
+  gap: calc(3px * var(--spacing-scale));
+  align-items: center;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+/* The arrow stands before an amount's heading, so the heading ends where the amounts do. */
+.kpv-table th[data-end] > button {
+  flex-direction: row-reverse;
+}
+.kpv-table th > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpv-table th > button > svg {
+  flex: none;
+  opacity: 0;
+}
+.kpv-table th > button:is(:hover, :focus-visible, [data-on]) {
+  color: var(--text-primary);
+}
+.kpv-table th > button:is(:hover, :focus-visible) > svg {
+  opacity: 0.5;
+}
+.kpv-table th > button[data-on] > svg {
+  opacity: 1;
+}
+.kpv-table tbody > tr {
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kpv-table tr[data-runs] {
+  cursor: pointer;
+}
+.kpv-table tbody > tr:focus-within {
+  background: var(--bg-hover);
+}
+.kpv-table td[data-end] {
+  font-variant-numeric: tabular-nums;
+}
+.kpv-table td[data-mono] {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+}
+.kpv-cell {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+td[data-end] > .kpv-cell {
+  justify-content: flex-end;
+}
+.kpv-cell__text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+td[data-end] .kpv-cell__text {
+  align-items: flex-end;
+}
+.kpv-cell__text > :is(span, button) {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpv-cell__text > button {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: var(--weight-medium);
+  text-align: left;
+  cursor: pointer;
+}
+.kpv-cell__text > button:disabled {
+  cursor: default;
+}
+.kpv-cell__text > small {
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+}
+.kpv-table td.kpv-table__menu {
+  padding: 4px 8px 4px 0;
+}
+.kpv-table__menu .kpv-row__more {
+  margin: 0;
+}
+.kpv-pages {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  padding: 6px 8px 6px 14px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kpv-pages > span:first-child {
+  flex: 1;
+}
+
+/* A picture and code */
+.kpv-figure {
+  margin: 0;
+}
+.kpv-figure > img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: calc(480px * var(--ui-scale));
+  border-radius: var(--radius-card);
+  object-fit: contain;
+}
+.kpv-figure__none {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  align-items: center;
+  justify-content: center;
+  min-height: calc(110px * var(--ui-scale));
+  padding: 16px;
+  border: var(--hairline) dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  font-size: var(--ui-size);
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.kpv-figure__none > small,
+.kpv-figure > figcaption {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kpv-figure > figcaption {
+  margin-top: 6px;
+}
+.kpv-code [data-block-frame] {
+  margin: 0;
+}
+.kpv-code__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Tabs, columns, what opens, and buttons */
+.kpv-tabs {
+  gap: calc(12px * var(--spacing-scale));
+}
+.kpv-tabs__scroll {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.kpv-tabs > .kpv-blocks[hidden] {
+  display: none;
+}
+.kpv-columns {
+  display: grid;
+  gap: calc(14px * var(--spacing-scale));
+  align-items: start;
+}
+.kpv-columns > .kpv-blocks {
+  container-type: inline-size;
+}
+@container (min-width: 560px) {
+  .kpv-columns {
+    grid-template-columns: var(--kpv-shares);
+  }
+  .kpv-columns[data-many] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (min-width: 820px) {
+  .kpv-columns[data-many] {
+    grid-template-columns: var(--kpv-shares);
+  }
+}
+.kpv-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.kpv-doc .kpv-form {
+  padding: 0;
+}
+.kpv-more__head {
+  display: flex;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  width: 100%;
+  min-height: calc(30px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  cursor: pointer;
+}
+.kpv-more__head:hover {
+  color: var(--text-primary);
+}
+.kpv-more__head .kpv-icon {
+  margin: 0;
+}
+.kpv-more__head > svg:first-child {
+  flex: none;
+  transition: transform var(--duration-fast);
+}
+.kpv-more__head[aria-expanded='true'] > svg:first-child {
+  transform: rotate(90deg);
+}
+.kpv-more__head > span:not(.kpv-icon) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kpv-more__head > small {
+  flex: none;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.kpv-more__body {
+  padding: 8px 0 4px;
+}
+.kpv-more__body[hidden] {
+  display: none;
+}
+.kpv-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.kpv-divider {
+  width: 100%;
+  height: 0;
+  margin: 4px 0;
+  border: 0;
+  border-top: var(--hairline) solid var(--border-subtle);
+}

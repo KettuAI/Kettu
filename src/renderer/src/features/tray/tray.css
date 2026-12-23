@@ -341,6 +341,34 @@ html[data-theme='dark'] {
   color: var(--tray-ink);
 }
 
+/* A plugin's tile: its value, and how far something is along the bottom edge */
+.tray-plugin-value {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--tray-ink-2);
+}
+.tray-plugin-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tray-plugin-bar {
+  position: absolute;
+  inset: auto 12px 5px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--tray-divider);
+  overflow: hidden;
+}
+.tray-plugin-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tray-accent);
+}
+
 /* 1x1 compact tile (50px) */
 .tray-tile-1x1 {
   height: 50px;

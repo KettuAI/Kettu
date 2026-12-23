@@ -11,7 +11,6 @@ import {
   ArrowUp02Icon,
   ComputerTerminal01Icon,
   PaintBoardIcon,
-  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
@@ -33,6 +32,7 @@ import { settledVersion } from '@shared/marketplace-updates'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useReason } from '@renderer/features/settings/theme-reason'
@@ -60,6 +60,7 @@ import { publisherAuthor } from './author-tile-model'
 import { InstalledAvatarPacksSection } from './avatar-packs-ui'
 import { BuiltinToolsTab } from './builtin'
 import { CompareComputersView } from './compare-computers'
+import { programAttention, recallAttention } from './computer-attention'
 import { useComputerModelLine, useComputerStateLine } from './computer-text'
 import { kindLabel, openThing, sourceRead, type ThingRead } from './computer-things'
 import { formatPublisherLabel } from './discover-model'
@@ -90,11 +91,19 @@ import {
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
-import { setPluginOn } from './plugin-actions'
 import { useInstalledPlugins, usePluginItemOff, usePluginPublisher } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
 import { openPluginPage } from './plugin-landing'
-import { missingWords, pluginDescription, pluginTitle } from './plugin-model'
+import {
+  heldWords,
+  holdsProgramOnly,
+  missingWords,
+  pluginDescription,
+  pluginTitle,
+  programDown,
+} from './plugin-model'
+import { TurnOnRecalledDialog } from './plugin-recall'
+import { usePluginSwitch } from './plugin-recall-hooks'
 import { SkeletonRows } from './rows'
 import { useInstalledThemesForHost } from './theme-hooks'
 import type { ThingInstaller } from './thing-install'
@@ -590,7 +599,23 @@ function HostInstalledView({
       )
       const searchFields = [title, desc, plugin.contents.name, pluginPublisher(plugin)]
 
-      if (state === 'needsSetup') {
+      if (plugin.recall?.stopped) {
+        candidates.push({
+          itemKey: `plugin:${plugin.id}`,
+          kind: 'plugins',
+          entityId: plugin.id,
+          entitySubkind: 'plugin',
+          priority: 0,
+          meta: {
+            ...recallAttention(t, plugin.recall, openPlugin),
+            tile,
+            title,
+            onOpen: openPlugin,
+            shortKind: 'other',
+            searchFields,
+          },
+        })
+      } else if (state === 'needsSetup') {
         const missing = missingSettings(plugin)
         candidates.push({
           itemKey: `plugin:${plugin.id}`,
@@ -639,6 +664,22 @@ function HostInstalledView({
             searchFields,
           },
         })
+      } else if (programDown(plugin)) {
+        candidates.push({
+          itemKey: `plugin:${plugin.id}`,
+          kind: 'plugins',
+          entityId: plugin.id,
+          entitySubkind: 'plugin',
+          priority: 2,
+          meta: {
+            ...programAttention(t, plugin, scope),
+            tile,
+            title,
+            onOpen: openPlugin,
+            shortKind: 'other',
+            searchFields,
+          },
+        })
       }
 
       if (plugin.held) {
@@ -652,11 +693,13 @@ function HostInstalledView({
             tile,
             title,
             marker: t('marketplace:redesign.installed.updateNeedsReview'),
-            note: plugin.held.version
-              ? t('marketplace:installedView.pluginAsksNewPermissions', {
-                  version: plugin.held.version,
-                })
-              : t('marketplace:plugin.row.asksNote'),
+            note: holdsProgramOnly(plugin)
+              ? heldWords(plugin).title
+              : plugin.held.version
+                ? t('marketplace:installedView.pluginAsksNewPermissions', {
+                    version: plugin.held.version,
+                  })
+                : t('marketplace:plugin.row.asksNote'),
             action: (
               <Button size="sm" variant="primary" onClick={() => setUpdatePluginId(plugin.id)}>
                 {t('marketplace:v5.installed.steps.reviewUpdate')}
@@ -671,10 +714,28 @@ function HostInstalledView({
     }
 
     for (const native of allNativeInstalled) {
-      if (native.runState.state !== 'failed') continue
       const texts = nativePluginLocaleText(native.manifest, locale)
       const openNative = () =>
         openMarketplace({ item: nativePluginItemKey(native.id), tab: 'installed', hostId: null })
+      if (native.recall?.stopped) {
+        candidates.push({
+          itemKey: `native:${native.id}`,
+          kind: 'plugins',
+          entityId: native.id,
+          entitySubkind: 'native',
+          priority: 0,
+          meta: {
+            ...recallAttention(t, native.recall, openNative),
+            tile: <NativePluginIcon id={native.id} size="row" />,
+            title: texts.title,
+            onOpen: openNative,
+            shortKind: 'other',
+            searchFields: [texts.title, texts.description, native.manifest.name],
+          },
+        })
+        continue
+      }
+      if (native.runState.state !== 'failed') continue
       candidates.push({
         itemKey: `native:${native.id}`,
         kind: 'plugins',
@@ -998,9 +1059,7 @@ function HostInstalledView({
           aria-label={t('marketplace:installedView.checkNow')}
           onClick={onCheckAllUpdates}
         >
-          <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
-            <Icon icon={RefreshIcon} size={16} />
-          </span>
+          <RefreshMark phase={checkingUpdates ? 'turning' : 'idle'} className="size-4" />
         </button>
       )}
       {hasMultipleComputers && (
@@ -1165,6 +1224,7 @@ function HostInstalledView({
                 {mcpDriftAttention.map((entry) => (
                   <InstalledRow
                     key={entry.itemKey}
+                    item={{ kind: 'mcp', name: entry.meta.title }}
                     onOpen={entry.meta.onOpen}
                     tile={entry.meta.tile}
                     name={entry.meta.title}
@@ -1469,7 +1529,7 @@ function InstalledPluginRow({
   offline: boolean
 }) {
   const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
+  const { setOn, dialog } = usePluginSwitch(plugin)
   const locale = currentLocale()
   const pluginPublisher = usePluginPublisher()
   const title = pluginTitle(plugin.contents, locale)
@@ -1501,6 +1561,14 @@ function InstalledPluginRow({
 
   return (
     <InstalledRow
+      item={{
+        kind: 'plugin',
+        name: title,
+        publisher,
+        description: desc,
+        version: plugin.contents.version,
+        tag: plugin.development ? t('plugin.install.dev') : null,
+      }}
       onOpen={open}
       off={!plugin.enabled}
       tile={
@@ -1526,12 +1594,15 @@ function InstalledPluginRow({
       status={status}
       step={step}
       end={
-        <SettingSwitch
-          label={t('listing.switch', { name: title })}
-          checked={plugin.enabled}
-          disabled={offline}
-          onChange={(on) => void setPluginOn(scope, plugin, on)}
-        />
+        <>
+          <SettingSwitch
+            label={t('listing.switch', { name: title })}
+            checked={plugin.enabled}
+            disabled={offline}
+            onChange={setOn}
+          />
+          {dialog}
+        </>
       }
     />
   )
@@ -1547,6 +1618,7 @@ function InstalledNativePluginRow({
   const { t } = useTranslation(['marketplace', 'common'])
   const locale = currentLocale()
   const [busy, setBusy] = useState<'toggle' | null>(null)
+  const [asking, setAsking] = useState(false)
   const texts = nativePluginLocaleText(plugin.manifest, locale)
   const open = () =>
     openMarketplace({
@@ -1561,10 +1633,11 @@ function InstalledNativePluginRow({
   const does =
     summarizeListDescription(texts.summary ?? texts.description) || t('marketplace:kind.plugin')
 
-  const toggle = async (next: boolean) => {
+  const recalled = plugin.recall?.stopped ? plugin.recall : null
+  const toggle = async (next: boolean, acceptRecall?: string) => {
     setBusy('toggle')
     try {
-      await window.kettu.nativePlugins.setEnabled(plugin.id, next)
+      await window.kettu.nativePlugins.setEnabled(plugin.id, next, acceptRecall)
     } catch (err) {
       toast(t('marketplace:nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
@@ -1604,6 +1677,14 @@ function InstalledNativePluginRow({
 
   return (
     <InstalledRow
+      item={{
+        kind: 'plugin',
+        name: texts.title,
+        publisher: plugin.manifest.publisher,
+        verified: plugin.manifest.official,
+        description: does,
+        version: plugin.installedVersion ?? plugin.manifest.version,
+      }}
       onOpen={open}
       off={isOff}
       tile={<NativePluginIcon id={plugin.id} size="row" />}
@@ -1614,12 +1695,26 @@ function InstalledNativePluginRow({
       step={step}
       end={
         plugin.id !== PROTOCOL_BRIDGE_PLUGIN_ID ? (
-          <SettingSwitch
-            label={t('marketplace:listing.switch', { name: texts.title })}
-            checked={plugin.enabled}
-            disabled={busy !== null || plugin.installState !== 'installed'}
-            onChange={(next) => void toggle(next)}
-          />
+          <>
+            <SettingSwitch
+              label={t('marketplace:listing.switch', { name: texts.title })}
+              checked={plugin.enabled}
+              disabled={busy !== null || plugin.installState !== 'installed'}
+              onChange={(next) => {
+                if (next && recalled) setAsking(true)
+                else void toggle(next)
+              }}
+            />
+            {recalled && (
+              <TurnOnRecalledDialog
+                name={texts.title}
+                recall={recalled}
+                open={asking}
+                onOpenChange={setAsking}
+                action={() => toggle(true, recalled.id)}
+              />
+            )}
+          </>
         ) : (
           <NoSwitch />
         )
@@ -1703,6 +1798,12 @@ function InstalledMcpRow({
 
   return (
     <InstalledRow
+      item={{
+        kind: 'mcp',
+        name: server.title,
+        publisher: listing.publisher,
+        verified: listing.official,
+      }}
       onOpen={open}
       off={!server.on}
       tile={<ItemTile subject={serverSubject({ ...listing, spec: server.spec })} />}
@@ -1786,22 +1887,29 @@ function InstalledWorkflowRow({
     </Button>
   ) : null
 
+  const does =
+    steps.length > 0
+      ? waits > 0
+        ? t('v5.installed.flowWaits', { count: steps.length, waits })
+        : t('installedView.workflowSteps', { count: steps.length })
+      : t('redesign.installed.workflowMenu')
+
   return (
     <InstalledRow
+      item={{
+        kind: 'workflow',
+        name,
+        publisher,
+        verified: origin?.official === true,
+        description: does,
+        version: origin?.version,
+      }}
       onOpen={open}
       off={isOff}
       tile={<ItemTile subject={workflowSubject(entry)} />}
       name={name}
       author={publisher}
-      middle={
-        <span className="mk5-mid">
-          {steps.length > 0
-            ? waits > 0
-              ? t('v5.installed.flowWaits', { count: steps.length, waits })
-              : t('installedView.workflowSteps', { count: steps.length })
-            : t('redesign.installed.workflowMenu')}
-        </span>
-      }
+      middle={<span className="mk5-mid">{does}</span>}
       status={status}
       step={step}
       end={

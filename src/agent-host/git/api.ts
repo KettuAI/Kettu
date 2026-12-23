@@ -161,8 +161,14 @@ export interface GitServiceApi {
   repositoryRoot(projectPath: string): Promise<string | null>
   /** The local branches and the remotes; rejects outside a repository. */
   branches(projectPath: string): Promise<BranchList>
-  /** Read-only paginated commit history graph across branches, tags, and HEAD. */
-  graph(projectPath: string, options?: { limit?: number; skip?: number }): Promise<BranchGraphPage>
+  /**
+   * Read-only paginated commit history graph across branches, tags, and HEAD; with `head`, only
+   * of what HEAD reaches.
+   */
+  graph(
+    projectPath: string,
+    options?: { limit?: number; skip?: number; head?: boolean },
+  ): Promise<BranchGraphPage>
   /** Details for a pull request chip; `url` matches GITHUB_PULL_REQUEST_URL. */
   pullRequest(url: string, fresh?: boolean): Promise<PullRequest>
   /** Details for an issue reference; `url` matches GITHUB_ISSUE_URL. */

@@ -16,6 +16,7 @@ import { translate, type HostMessage } from '../i18n'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCallName, AutoFixCalls } from '../autofix/calls'
+import type { BotRecordCall, BotRecordCallName, BotRecordCalls } from '../bots/records/calls'
 import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
@@ -37,6 +38,7 @@ import type {
   ThreadWrite,
 } from './model'
 import type { StoredOrigin } from './origins'
+import type { SentRefsPage } from './sent-refs'
 import type {
   EncodedThreadLoad,
   ThreadDbStatus,
@@ -655,11 +657,17 @@ export class ThreadStore {
     return this.sessionWrite({ op: 'write', sessionId, change }, [sessionId])
   }
 
-  remove(sessionIds: readonly string[]): Promise<void> {
+  /** Drops the sessions' threads; answers the sent copies of attachments they referred to. */
+  remove(sessionIds: readonly string[]): Promise<string[] | void> {
     if (this.searchExcluded) {
       for (const sessionId of sessionIds) this.searchExcluded.delete(sessionId)
     }
     return this.sessionWrite({ op: 'remove', sessionIds: [...sessionIds] }, sessionIds)
+  }
+
+  /** The sent copies of attachments the sessions after `after` refer to, a page at a time. */
+  sentRefs(after: string | null): Promise<SentRefsPage> {
+    return this.readAll({ op: 'sentRefs', after })
   }
 
   /** The bytes a session keeps under this hash; null when it keeps none. */
@@ -782,6 +790,14 @@ export class ThreadStore {
     return AUTOFIX_READ_OPS.has(name)
       ? this.readDomain(['autofix'], request)
       : this.domainWrite('autofix', request)
+  }
+
+  /** A call on the Bots' chats, requests and webhook calls, in a database of their own. */
+  bots<K extends BotRecordCallName>(
+    name: K,
+    params: BotRecordCalls[K]['params'],
+  ): Promise<BotRecordCalls[K]['result']> {
+    return this.request({ op: 'bots', call: { name, params } as BotRecordCall })
   }
 
   /** Settles once every request made so far is answered, whatever the answer. */
