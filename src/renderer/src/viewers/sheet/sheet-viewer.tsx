@@ -22,7 +22,13 @@ import {
 } from '@shared/artifact-sheet'
 import { createSheetSaveController, SHEET_SAVE_AFTER_MS } from '@shared/artifact-sheet-saver'
 import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
-import type { BookKept, BookSaveState, BookState } from '@shared/artifact-runtime/workbook-sheet'
+import {
+  fitBookLayout,
+  type BookKept,
+  type BookReport,
+  type BookSaveState,
+  type BookState,
+} from '@shared/artifact-runtime/workbook-sheet'
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -40,8 +46,12 @@ import { report, useDrive, type BookAsk } from './use-drive'
 const SETTLE_MS = 5_000
 /** How long a page in a frame waits for the window to drive it before it shows its own tabs. */
 const DRIVE_WAIT_MS = 800
-/** Maximum UTF-8 bytes for a save report so a kept span never exceeds MESSAGE_BYTES. */
+/** Maximum UTF-8 bytes for a report, so a kept span or a long cell never exceeds MESSAGE_BYTES. */
 const REPORT_BYTES = MESSAGE_BYTES - 2_048
+
+function reportBytes(value: BookReport): number {
+  return new TextEncoder().encode(JSON.stringify(value)).length
+}
 
 function bookOf(text: string | null | undefined): Workbook | null | 'invalid' {
   if (text === null || text === undefined) return null
@@ -264,7 +274,7 @@ function sendSaveReport(
 ): void {
   if (kept !== undefined && kept !== null) {
     const payload = { t: 'save', state, version, undo, kept } as const
-    if (new TextEncoder().encode(JSON.stringify(payload)).length <= REPORT_BYTES) {
+    if (reportBytes(payload) <= REPORT_BYTES) {
       report(payload)
       return
     }
@@ -333,14 +343,21 @@ function DrivenBook({
       const current = saver.shown()
       if (!el || !current) return
       const now = stateRef.current
-      report({
-        t: 'layout',
-        version: current.version,
-        sheets: grid.sheetNames(),
-        sheet: grid.sheetIndex(),
-        selection: grid.selection(),
-        places: now.track.map(({ key, range }) => ({ key, box: grid.boxOf(range, el) })),
-      })
+      const places = now.track.map(({ key, range }) => ({ key, box: grid.boxOf(range, el) }))
+      report(
+        fitBookLayout(
+          {
+            t: 'layout',
+            version: current.version,
+            sheets: grid.sheetNames(),
+            sheet: grid.sheetIndex(),
+            selection: grid.selection(),
+            places,
+          },
+          REPORT_BYTES,
+          reportBytes,
+        ),
+      )
     })
   }, [grid, saver])
   useLayoutEffect(() => {
@@ -515,7 +532,9 @@ function DrivenBook({
           return
         case 'input':
           if (stateRef.current.mode !== 'edit') return
-          grid.input(ask.text, ask.cell)
+          if (!grid.input(ask.text, ask.cell, ask.shown) && ask.cell) {
+            report({ t: 'unwritten', cell: ask.cell })
+          }
           layout()
           return
         case 'format':

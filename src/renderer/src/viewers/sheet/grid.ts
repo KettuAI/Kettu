@@ -36,11 +36,12 @@ import {
   type Workbook,
 } from '@shared/artifact-sheet'
 import { typedNumber } from '@shared/cell-edit'
-import type {
-  BookBox,
-  BookFormat,
-  BookSelection,
-  BookStats,
+import {
+  sameBookCell,
+  type BookBox,
+  type BookFormat,
+  type BookSelection,
+  type BookStats,
 } from '@shared/artifact-runtime/workbook-sheet'
 import { sheetId, univerData, workbookOf } from './univer-data'
 
@@ -611,11 +612,20 @@ export class Grid {
 
   /**
    * Types what the formula bar holds into the cell at `address`, or the active one: a formula when
-   * it starts with `=`, and nothing when the cell holds it already.
+   * it starts with `=`, and nothing when the cell holds it already. False when that cell is no
+   * longer the one the bar showed, which is left as it is.
    */
-  input(text: string, address: string | null): void {
+  input(
+    text: string,
+    address: string | null,
+    shown: { sheet: string | null; was: string | null },
+  ): boolean {
     const cell = address ? this.sheet()?.getRange(address) : this.book?.getActiveCell()
-    if (!cell || this.held(cell) === text) return
+    if (!cell) return false
+    const held = this.held(cell)
+    const sheet = this.sheetNames()[this.sheetIndex()] ?? ''
+    if (!sameBookCell(shown, { sheet, held })) return false
+    if (held === text) return true
     const number = typedNumber(text)
     if (text.startsWith('=') && text.length > 1) {
       cell.setValue({ f: text, v: null, p: null, si: null })
@@ -624,6 +634,7 @@ export class Grid {
     else if (text !== text.trim() || text.includes('\n') || Number.isFinite(Number(text || NaN))) {
       cell.setValue({ v: text, t: CellValueType.STRING, f: null, p: null, si: null })
     } else cell.setValue(text)
+    return true
   }
 
   format(format: BookFormat, color: string | null): void {
