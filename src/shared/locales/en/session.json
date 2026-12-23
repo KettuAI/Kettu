@@ -115,6 +115,9 @@
       "move": "Moved",
       "run": "Ran"
     },
+    "filesMore_one": "{{name}} and {{count}} more file",
+    "filesMore_other": "{{name}} and {{count}} more files",
+    "openFile": "Open {{path}}",
     "runInTerminal": "Run in terminal",
     "copyCommand": "Copy command",
     "showAll": "Show all",
