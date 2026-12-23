@@ -108,6 +108,11 @@ export class AutoSync {
     if (!this.pullTimer || this.pullAt > performance.now() + GATHER_MS) this.schedule(GATHER_MS)
   }
 
+  /** Only the user can settle what the last sync found, so nothing else may start another. */
+  get waitsForUser(): boolean {
+    return this.active && this.blocked
+  }
+
   /** The sign-in or the backend changed, which may be what a sync waited for. */
   accountChanged(): void {
     if (this.blocked) this.request()

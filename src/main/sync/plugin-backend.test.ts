@@ -30,6 +30,7 @@ import {
   type PluginSyncBackendCall,
   type PluginSyncBackendDecl,
 } from '@shared/plugin-sync'
+import { networkFetch } from '../../agent-host/plugin-runtime/network'
 import { PluginSyncBackendDispatcher } from '../../agent-host/plugin-runtime/sync-backend'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
 import { HOST_FUNCTIONS } from '../../plugin-host/host-functions'
@@ -275,13 +276,14 @@ const MOCK_WEBDAV_PLUGIN_SCRIPT = `
 
 function createSandboxDispatcher(
   plugins: Record<string, { decl: PluginSyncBackendDecl; source: string }>,
+  forward: (pluginId: string, name: string, args: unknown[]) => Promise<unknown> = async () => null,
 ) {
   const scripts = new Map<string, string>()
   const decls = new Map<string, PluginSyncBackendDecl>()
   const manager = new PluginManager({
     engine,
     functions: HOST_FUNCTIONS,
-    forward: async () => null,
+    forward,
     readScript: async (file) => scripts.get(file)!,
     log: () => {},
     onStatus: () => {},
@@ -643,6 +645,52 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
     expect(unhandledResp).toMatchObject({ ok: false })
 
     manager.clear()
+  })
+
+  it('passes on that the server refused the sign-in, which the plugin only tells in words (#9724)', async () => {
+    const pluginId = 'p112233445566'
+    const statuses: number[] = []
+    const fetchCall = networkFetch(
+      async () => ({ status: statuses.shift()!, headers: {}, body: '' }),
+      { answered: (id, status) => dispatcher.noteAnswer(id, status) },
+    )
+    const { dispatcher } = createSandboxDispatcher(
+      {
+        [pluginId]: {
+          decl: { id: 'webdav', title: { en: 'WebDAV Vault' } },
+          source: `
+            kettu.on('sync.getStatus', async () => {
+              let res = await kettu.call('network.fetch', 'https://dav.example.com/manifest')
+              if (res.status === 409) res = await kettu.call('network.fetch', 'https://dav.example.com/again')
+              if (res.status !== 200) throw new Error('WebDAV failed')
+              return { generation: 1, nextRevision: 1, itemCount: 0, usedBytes: 0, quotaBytes: null }
+            })
+            kettu.on('sync.resetVault', () => { throw new Error('No network was asked') })
+          `,
+        },
+      },
+      (id, _, args) =>
+        fetchCall.run({ pluginId: id, permissions: ['network:*.example.com'] }, args),
+    )
+    const backend = new PluginSyncStorageBackend({
+      backendId: pluginSyncBackendId(pluginId, 'webdav'),
+      invoke: (call) => dispatcher.invoke(call),
+    })
+    statuses.push(401)
+    await expect(backend.status()).rejects.toMatchObject({
+      code: 'unauthorized',
+      status: 401,
+      message: 'WebDAV failed',
+    })
+    // Another call's answer says nothing about this one.
+    const reset = await backend.reset().catch((error: unknown) => error)
+    expect(reset).toMatchObject({ code: 'http_error', status: undefined })
+    statuses.push(409, 401)
+    await expect(backend.status()).rejects.toMatchObject({ status: 401 })
+    statuses.push(503)
+    await expect(backend.status()).rejects.toMatchObject({ code: 'http_error', status: 503 })
+    statuses.push(200)
+    expect(await backend.status()).toMatchObject({ vaultGeneration: 1 })
   })
 
   it('disposes active manager, stops peer sync, and blocks startup construction when selected plugin backend is disabled or removed (#7296)', async () => {

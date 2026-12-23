@@ -19,6 +19,45 @@ export function syncConflictTitle(
     : name
 }
 
+/** Which kind of item is in conflict. */
+export function syncConflictBadge(
+  t: TFunction<'settings'>,
+  { domain, itemId }: Pick<ConfigSyncConflictItem, 'domain' | 'itemId'>,
+): string {
+  switch (domain) {
+    case 'settings':
+    case 'client-prefs':
+      return t('sync.dialogs.conflict.badge.setting')
+    case 'themes':
+      return t('sync.dialogs.conflict.badge.theme')
+    case 'skills':
+      return t('sync.dialogs.conflict.badge.skill')
+    case 'mcp':
+      return t('sync.dialogs.conflict.badge.mcp')
+    case 'workflows':
+      return t('sync.dialogs.conflict.badge.workflow')
+    case 'commands-roles':
+      return itemId.startsWith('role:')
+        ? t('sync.dialogs.conflict.badge.role')
+        : t('sync.dialogs.conflict.badge.command')
+    case 'plugins':
+      return t('sync.dialogs.conflict.badge.plugin')
+    case 'memory':
+      return t('sync.dialogs.conflict.badge.memory')
+    case 'secrets':
+      return t('sync.dialogs.conflict.badge.secret')
+    case 'tasks-board':
+      return t('sync.dialogs.conflict.badge.project')
+    case 'hosts-network':
+    case 'optional':
+      if (itemId.startsWith('bot-persona:')) return t('sync.dialogs.conflict.badge.bot')
+      if (itemId.startsWith('routine:')) return t('sync.dialogs.conflict.badge.routine')
+      if (itemId.startsWith('model-provider:')) return t('sync.dialogs.conflict.badge.provider')
+      if (itemId.startsWith('ssh-')) return t('sync.dialogs.conflict.badge.ssh')
+      return t('sync.dialogs.conflict.badge.network')
+  }
+}
+
 /** What a snapshot was taken before. */
 export function syncSnapshotKind(t: TFunction<'settings'>, snapshot: SyncBackupSnapshot): string {
   if (snapshot.automatic) return t('sync.dialogs.conflict.kind.automatic')
