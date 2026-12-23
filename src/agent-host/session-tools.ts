@@ -1310,8 +1310,7 @@ export class SessionTools {
       reasons.push(
         callingPlugin(caller) === null
           ? 'your own mode allows no wider'
-          : `the user lets this plugin set modes up to "${workflowPermissionForRank(starter)}", ` +
-              "which they can change on the plugin's page",
+          : `the mode ${pastCeiling(caller, starter)}`,
       )
     }
     const inherits = scope === 'same-scope'

@@ -538,6 +538,7 @@
     "ended": "Finished",
     "failed": "{{name}} failed",
     "timedOut": "The run reached its time limit",
+    "runAt": "Run of {{time}}",
     "chatGone": "This chat is no longer available to the Bot. Choose another one.",
     "resultCut": "The rest was cut off here. Open the session in Kettu to read all of it.",
     "needsApproval": "{{name}} needs approval",
@@ -2410,6 +2411,9 @@
     "changed": "The listing changed while the bundle was downloading. Click Install again.",
     "notHttps": "not https"
   },
+  "replaceFolder": {
+    "notPutBack": "Replacing {{name}} failed: {{error}} The version before could not be put back either: {{reason}}. It is kept at {{path}}."
+  },
   "marketSkills": {
     "cancelled": "The download was cancelled. Nothing was installed.",
     "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove that one first: an agent keeps only one of two skills with the same name.",
@@ -2419,7 +2423,7 @@
     "sameName": "{{path}} has its name, {{name}}",
     "notInCatalog": "{{id}} is not in the skills catalog",
     "noRestore": "The copy of this skill is gone, so it cannot be restored.",
-    "notPutBack": "Changing the skill {{name}} failed: {{error}} Its previous files could not be put back either: {{reason}}. Try again to put them back.",
+    "notPutBack": "Changing the skill {{name}} failed: {{error}} Its previous files could not be put back either: {{reason}}. They are kept at {{path}}. Try again to put them back.",
     "noSuchSkill": "The catalog has no skill {{name}}",
     "needsGithub": "Give a github.com repository, or a folder in one",
     "noSkillFile": "There is no {{file}} in {{url}}",
@@ -2962,6 +2966,10 @@
         "hostOffline": "The other computer is offline.",
         "grantGone": "This work may no longer go on where it was.",
         "notHandled": "This could not be handled.",
+        "late": {
+          "offline": "The other computer is offline, so your message waits. It goes on once that computer is back.",
+          "unchecked": "Your message still waits: Kettu could not check the work it belongs to. It keeps trying."
+        },
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",

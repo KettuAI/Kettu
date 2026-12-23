@@ -242,7 +242,6 @@ import {
   scopeOfLevel,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
-import { MARK_ONLY } from '@shared/routine-hold'
 import type { PermissionScope, RoutineHold } from '@shared/routines'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled } from '@shared/settings'
 import {
@@ -1041,7 +1040,7 @@ import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sess
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
-import { routineHoldOfTurn } from './sessions/routine-holds'
+import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
@@ -1921,6 +1920,10 @@ export class SessionManager {
       checkpoint: (live) => this.checkpoint(live),
       syncRunningSnapshot: () => this.syncRunningSnapshot(),
       unloadSoon: (child) => this.scheduleSubagentUnload(child, 0),
+      unloadLater: (child) => this.scheduleSubagentUnload(child),
+      stopSubagent: (child) => void this.convergeStoppedSubagent(child),
+      blocking: (live) => this.blockingWaitingCount(live),
+      reconcileRequests: (live) => void this.reconcileSettledPermissions(live),
       dropLive: (live) => this.dropLive(live),
       forget: (sessionId) => this.forget(sessionId),
     })
@@ -1971,6 +1974,7 @@ export class SessionManager {
     })
     this.steering = new PluginSteering({
       deps: this.deps,
+      hold: (id) => this.pluginHold(id),
       live: this.live,
       records: this.records,
       summary: (sessionId) => this.summary(sessionId),
@@ -3870,6 +3874,7 @@ export class SessionManager {
     let plan = false
     let activity = false
     let becameNonEmpty = false
+    if (live.replaying) this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
       if (patch.op === 'entry.add') {
@@ -5441,6 +5446,8 @@ export class SessionManager {
     const wait = this.botTargetWaits.get(this.botTargetWaitKey(live.id, entryId))
     if (!wait) return false
     const entry = live.thread.byId[entryId]
+    // A replay puts the card back at its end.
+    if (!entry && live.replaying) return now < wait.expiresAt
     if (entry?.kind !== 'bot_target_access' || entry.outcome !== null) return false
     return now < entry.expiresAt
   }
@@ -7219,6 +7226,8 @@ export class SessionManager {
       workEndedAt?: number
       /** Says in the session why its worktree stays, also when the change is just not merged yet. */
       explain?: boolean
+      /** Called when the worktree could not be looked at, which says nothing of what it holds. */
+      onUnread?: () => void
       /** What the user was shown before discarding; without it only what holds nothing goes. */
       expected?: WorktreeInspection
     } = {},
@@ -7230,6 +7239,7 @@ export class SessionManager {
     if (worktree.removed !== undefined) return 'gone'
     const key = pathKey(worktree.path, this.deps.platform)
     const keep = async (reason: WorktreeUnsettled | 'turn'): Promise<'kept'> => {
+      if (reason === 'unknown') options.onUnread?.()
       this.deps.diagnostics.log(
         'info',
         `Kept worktree of session ${sessionId} (branch=${worktree.branch}, reason=${reason})`,
@@ -8571,7 +8581,7 @@ export class SessionManager {
    */
   turnLevel(sessionId: string): BotGrantLevel | 'own' | null {
     const live = this.live.get(sessionId)
-    if (!live) return null
+    if (!live) return this.pluginHold(sessionId)?.level ?? null
     return (
       this.outsideTurns.levelOf(live) ??
       (live.record.turnLevel === 'own' ? live.record.turnLevel : null)
@@ -8594,7 +8604,8 @@ export class SessionManager {
       if (!parent) break
       record = parent
     }
-    return record ? turnOriginOf(record) : 'unattended'
+    if (record) return turnOriginOf(record)
+    return this.pluginHold(sessionId)?.outside ? 'outside' : 'unattended'
   }
 
   /** Whether a message's sender was itself acting on someone else's text. */
@@ -8612,7 +8623,7 @@ export class SessionManager {
     const record = sender?.record ?? this.records.get(marked.sessionId)
     const level =
       (sender && this.outsideTurns.levelOf(sender)) ??
-      (marked.outside && record ? levelLeft(record) : null)
+      (marked.outside && record ? levelLeft(record) : this.pluginHold(marked.sessionId)?.level)
     if (!level) return marked
     const { bot } = marked
     return {
@@ -8653,9 +8664,8 @@ export class SessionManager {
 
   /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
   routineHold(sessionId: string): RoutineHold | null {
-    // A plugin or another program has no session to read. What it makes is marked as not the
-    // owner's own, and how far it goes was settled where the user let it use the tools.
-    if (pluginOfCaller(sessionId) !== null || isExternalStarter(sessionId)) return MARK_ONLY
+    const without = holdWithoutSession(sessionId, (id) => this.askerHold(id))
+    if (without) return without
     return routineHoldOfTurn({
       came: this.cameThroughChannel(sessionId),
       origin: this.turnOrigin(sessionId),
@@ -8663,6 +8673,16 @@ export class SessionManager {
       record: this.recordOf(sessionId),
       rank: () => this.starterRank(sessionId),
     })
+  }
+
+  /** What holds a plugin back while it works for a session, by its id as a caller or a starter. */
+  private pluginHold(id: string): RoutineHold | null {
+    return pluginHold(id, (sessionId) => this.askerHold(sessionId))
+  }
+
+  /** How far a session that called a plugin's tool may go now; null for one that is gone. */
+  private askerHold(sessionId: string): RoutineHold | null {
+    return this.has(sessionId) ? this.routineHold(sessionId) : null
   }
 
   /** Marks a record made from `sourceId`, or let go by its Bot, when that came through a channel. */
@@ -10704,7 +10724,7 @@ export class SessionManager {
         nextId: () => this.nextId(live),
         sessionIdFor: (acpSessionId) => this.findByAcp(record.agentId, acpSessionId)?.id ?? null,
       }),
-      apply: (output) => this.applyOutput(live, output),
+      apply: (output) => this.replays.applied(() => this.applyOutput(live, output)),
       requestPermission: (request, signal) => this.requestPermission(live, request, signal),
       hasPermissionPlugins: () => this.pluginRequests.listening(live),
       checkPermissionPlugin: (request, signal) => this.pluginRequests.check(live, request, signal),
@@ -38464,15 +38484,13 @@ export class SessionManager {
     const pending = live.permissions.get(requestId)
     if (!pending) return
     live.permissions.delete(requestId)
-    if (live.thread.byId[pending.toolEntryId]) {
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: pending.toolEntryId,
-          changes: { permission: null, permissionResult: result },
-        },
-      ])
+    const settled: Patch = {
+      op: 'entry.update',
+      id: pending.toolEntryId,
+      changes: { permission: null, permissionResult: result },
     }
+    if (live.thread.byId[pending.toolEntryId]) this.emit(live, [settled])
+    else if (live.replaying) this.replays.note(live, [settled])
     this.stopWaiting(live)
     if (live.permissions.size === 0 && live.record.origin === 'routine') {
       this.deps.routine?.current?.waiting(live.id, false)
@@ -38949,6 +38967,8 @@ export class SessionManager {
    * async question) so `awaiting_permission` and workflow `asking` cannot remain stuck.
    */
   private reconcileSettledPermissions(live: Live, onlyToolEntryIds?: ReadonlySet<string>): boolean {
+    // History going in says nothing of a request that waits; the end of the replay asks again.
+    if (live.replaying) return false
     let changed = false
     for (const [requestId, pending] of [...live.permissions]) {
       if (onlyToolEntryIds && !onlyToolEntryIds.has(pending.toolEntryId)) continue

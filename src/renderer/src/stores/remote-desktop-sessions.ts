@@ -143,6 +143,8 @@ interface ManagedSession {
   openBuffer: RemoteDesktopOpenEventBuffer | null
   decoder: VideoDecoder | null
   decoderNeedsKey: boolean
+  /** Whether decoding in hardware failed, as it does without a decoder for it. */
+  hardwareDecodingFailed: boolean
   decodeStartByTs: Map<number, { seq: number; startedAt: number; wakes: DisplayAsleep | null }>
   deferredAcks: DeferredVideoAck[]
   frameTimestamps: number[]
@@ -718,9 +720,11 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
     const codecString = avcCodecFromConfig(bytes)
     const description = new Uint8Array(bytes.byteLength)
     description.set(bytes)
+    let decoded = false
     try {
       const decoder = new VideoDecoder({
         output: (frame) => {
+          decoded = true
           const meta = entry.decodeStartByTs.get(frame.timestamp)
           entry.decodeStartByTs.delete(frame.timestamp)
           const elapsed = meta ? transport.monotonicMs() - meta.startedAt : undefined
@@ -741,6 +745,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
           flushDeferredAcks(entry)
         },
         error: () => {
+          if (!decoded) entry.hardwareDecodingFailed = true
           closeDecoder(entry)
           requestFreshKeyframe(entry)
         },
@@ -748,7 +753,8 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
       decoder.configure({
         codec: codecString,
         description,
-        hardwareAcceleration: 'prefer-hardware',
+        // Chromium decodes only in hardware when asked to prefer it.
+        hardwareAcceleration: entry.hardwareDecodingFailed ? 'no-preference' : 'prefer-hardware',
         optimizeForLatency: true,
       })
       entry.decoder = decoder
@@ -1302,6 +1308,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     openBuffer: null,
     decoder: null,
     decoderNeedsKey: true,
+    hardwareDecodingFailed: false,
     decodeStartByTs: new Map(),
     deferredAcks: [],
     frameTimestamps: [],

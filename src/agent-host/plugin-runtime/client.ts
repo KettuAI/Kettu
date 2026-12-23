@@ -3,6 +3,7 @@
 // process go once no plugin is loaded.
 
 import { createRedactor } from '@shared/log/redact'
+import { isPluginAsked } from '@shared/plugin-asked'
 import {
   isPluginId,
   pluginCallWaitMs,
@@ -25,6 +26,7 @@ import {
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import type { PluginActivitySink } from './activity'
+import { askedNow, whileAsked } from './asked'
 import { missingPermission, type PluginApiCall } from './call'
 
 export interface PluginHostClientTimings {
@@ -271,14 +273,22 @@ export class PluginHostClient {
     }
   }
 
-  /** Calls a function an active plugin exported. */
+  /** Calls a function an active plugin exported, for the sessions the caller works for. */
   call(
     pluginId: string,
     name: string,
     args: unknown[],
     deadline: PluginDeadline = 'call',
   ): Promise<unknown> {
-    return this.request({ type: 'call', pluginId, name, args, deadline })
+    const asked = askedNow()
+    return this.request({
+      type: 'call',
+      pluginId,
+      name,
+      args,
+      deadline,
+      ...(asked.length > 0 ? { asked } : {}),
+    })
   }
 
   /** Delivers an event to an active plugin's listeners. */
@@ -586,7 +596,7 @@ export class PluginHostClient {
     port: PortChannel<AgentToPluginHost>,
     message: Extract<PluginHostToAgent, { type: 'function-call' }>,
   ): void {
-    const { callId, pluginId, name, args } = message
+    const { callId, pluginId, name, args, asked = [] } = message
     if (!Number.isSafeInteger(callId)) return
     const fail = (error: PluginError): void => port.send({ type: 'function-result', callId, error })
     const functions = this.options.functions
@@ -596,6 +606,8 @@ export class PluginHostClient {
       !plugin ||
       typeof name !== 'string' ||
       !Array.isArray(args) ||
+      !Array.isArray(asked) ||
+      !asked.every(isPluginAsked) ||
       !Object.hasOwn(functions, name)
     ) {
       fail({ code: 'unknown_function', message: `No host function "${String(name)}"` })
@@ -618,14 +630,16 @@ export class PluginHostClient {
     const waitMs = pluginCallWaitMs(name, args)
     Promise.race([
       Promise.resolve().then(() =>
-        call.run(
-          {
-            pluginId,
-            permissions,
-            ...(syncBackend ? { syncBackend: true } : {}),
-            record: (fact) => this.options.activity?.record(pluginId, fact),
-          },
-          args,
+        whileAsked(asked, () =>
+          call.run(
+            {
+              pluginId,
+              permissions,
+              ...(syncBackend ? { syncBackend: true } : {}),
+              record: (fact) => this.options.activity?.record(pluginId, fact),
+            },
+            args,
+          ),
         ),
       ),
       new Promise<never>((_, reject) => {

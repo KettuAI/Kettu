@@ -8,6 +8,7 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import type { PluginAsked } from '@shared/plugin-asked'
 import { PLUGIN_SYNC_LIMITS, syncBackendTrigger } from '@shared/plugin-sync'
 import { PLUGIN_CRYPTO_MAX_BYTES } from '@shared/plugins'
 import { loadEngine, type Engine } from './engine'
@@ -41,6 +42,8 @@ interface Setup {
   logs: { pluginId: string; level: string; text: string }[]
   statuses: PluginStatus[][]
   forwarded: { pluginId: string; name: string; args: unknown[] }[]
+  /** The sessions each call of `agent.double` was for, by its number. */
+  askedFor: Record<number, string[]>
   clock: { now: number }
   wake(id: string, source: string): Promise<void>
 }
@@ -50,12 +53,14 @@ function setup(extraFunctions: HostFunctions = {}, limits: Partial<EnvironmentLi
   const logs: Setup['logs'] = []
   const statuses: PluginStatus[][] = []
   const forwarded: Setup['forwarded'] = []
+  const askedFor: Setup['askedFor'] = {}
   const clock = { now: 1_000_000 }
   const manager = new PluginManager({
     engine,
     functions: Object.freeze({ ...HOST_FUNCTIONS, ...extraFunctions }),
-    forward: async (pluginId, name, args) => {
+    forward: async (pluginId, name, args, asked) => {
       forwarded.push({ pluginId, name, args })
+      askedFor[args[0] as number] = asked.map(({ session }) => session).sort()
       if (name !== 'agent.double') throw new Error(`No host function "${name}"`)
       return (args[0] as number) * 2
     },
@@ -75,6 +80,7 @@ function setup(extraFunctions: HostFunctions = {}, limits: Partial<EnvironmentLi
     logs,
     statuses,
     forwarded,
+    askedFor,
     clock,
     wake: (id, source) => {
       scripts.set(`/${id}.js`, source)
@@ -379,6 +385,104 @@ describe('calls and events', () => {
     expect(await code(manager.call('slow', 'never', [], 'before-send'))).toBe('timeout')
     expect(performance.now() - started).toBeLessThan(500)
     expect(state(manager, 'slow')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+})
+
+describe('the sessions a host call is for', () => {
+  const by = (session: string): PluginAsked[] => [
+    { session, hold: { outside: true, level: 'read' } },
+  ]
+  const SCRIPT = `
+    const double = (n) => kettu.call('agent.double', n)
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+    const queue = []
+    const gates = {}
+    const queued = (n) => new Promise((done) => queue.push(() => double(n).then(done)))
+    exports.steps = async (n) => {
+      await double(n)
+      await sleep(5)
+      await Promise.resolve()
+      await double(n + 1)
+      setTimeout(() => double(n + 2), 20)
+    }
+    exports.waits = (gate) => new Promise((done) => (gates[gate] = done))
+    exports.open = (gate) => gates[gate]()
+    exports.queued = queued
+    exports.raced = (n) => Promise.race([queued(n), sleep(900)])
+    exports.polled = async (n) => {
+      let done = false
+      void queued(n).then(() => (done = true))
+      while (!done) await sleep(5)
+    }
+    exports.work = async () => { for (const job of queue.splice(0)) await job() }
+    exports.throws = (n) => { Promise.resolve().then(() => double(n)); throw new Error('no') }
+    exports.rejects = async () => { await sleep(5); throw new Error('no') }
+    exports.large = () => 'x'.repeat(2 * 1024 * 1024)
+    exports.never = () => new Promise(() => {})
+    exports.polls = async () => { for (;;) await sleep(5) }
+    exports.double = double
+  `
+
+  it('are those of the call it follows from, through answers and timers', async () => {
+    const { manager, askedFor, wake } = setup()
+    await wake('one', SCRIPT)
+    // The last timer of each goes off once the next one runs.
+    await manager.call('one', 'steps', [10], 'call', by('a'))
+    await manager.call('one', 'steps', [20], 'call')
+    await manager.call('one', 'steps', [30], 'call', by('b'))
+    await expect.poll(() => Object.keys(askedFor)).toHaveLength(9)
+    for (const n of [10, 11]) expect(askedFor[n]).toEqual(['a'])
+    expect(askedFor[12]).toContain('a')
+    for (const n of [20, 21]) expect(askedFor[n]).toEqual([])
+    for (const n of [30, 31, 32]) expect(askedFor[n]).toEqual(['b'])
+  })
+
+  it.each(['queued', 'raced', 'polled'])(
+    'are also those of a call that has not ended, which is %s',
+    async (kind) => {
+      const { manager, askedFor, wake } = setup()
+      await wake('one', SCRIPT)
+      const waiting = manager.call('one', kind, [1], 'call', by('a'))
+      await manager.call('one', 'double', [2], 'call')
+      await manager.call('one', 'work', [], 'call')
+      await waiting
+      await manager.call('one', 'double', [3], 'call')
+      expect(askedFor).toEqual({ 1: ['a'], 2: ['a'], 3: [] })
+    },
+  )
+
+  it('are those of the calls still left when one of them ends', async () => {
+    const { manager, askedFor, wake } = setup()
+    await wake('one', SCRIPT)
+    const first = manager.call('one', 'waits', ['a'], 'call', by('a'))
+    const second = manager.call('one', 'waits', ['b'], 'call', by('b'))
+    await manager.call('one', 'double', [1], 'call')
+    await manager.call('one', 'open', ['b'], 'call')
+    await second
+    await manager.call('one', 'double', [2], 'call')
+    await manager.call('one', 'open', ['a'], 'call')
+    await first
+    await manager.call('one', 'double', [3], 'call')
+    expect(askedFor).toEqual({ 1: ['a', 'b'], 2: ['a'], 3: [] })
+  })
+
+  it('leave nothing behind once a call failed or ran out of time', async () => {
+    const { manager, askedFor, wake } = setup({}, { answerMs: 50 })
+    await wake('one', SCRIPT)
+    expect(await code(manager.call('one', 'throws', [1], 'call', by('a')))).toBe('failed')
+    let n = 2
+    for (const [name, ended] of [
+      ['rejects', 'failed'],
+      ['large', 'too_large'],
+      ['none', 'failed'],
+      ['never', 'timeout'],
+      ['polls', 'timeout'],
+    ] as const) {
+      expect(await code(manager.call('one', name, [], 'call', by('b'))), name).toBe(ended)
+      await manager.call('one', 'double', [n], 'call')
+      expect(askedFor[n++], name).toEqual([])
+    }
+    expect(askedFor[1]).toEqual(['a'])
   })
 })
 
