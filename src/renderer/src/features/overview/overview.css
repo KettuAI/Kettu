@@ -2596,7 +2596,16 @@
   grid-template-columns: 1fr;
 }
 
-/* The reminders stay beside the routines, over the Bots. */
+/* As tall as the button some of them have, so the cards side by side start level. */
+.k-ov-bottom-grid .k-ov-sec-head {
+  min-height: calc(24px * var(--ui-scale));
+}
+
+/* The reminders stay beside the routines, over the Bots, which are a section's gap below. */
+.k-ov-bottom-grid[data-three] {
+  row-gap: 24px;
+}
+
 .k-ov-bottom-grid[data-three] > [data-bots] {
   order: 1;
   grid-column: 1 / -1;
