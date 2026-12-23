@@ -5,6 +5,13 @@ import type { CanvasDoc, CanvasOp } from './canvas-doc'
 /** The note of the version that split an old canvas into the canvas format, which clients name. */
 export const CANVAS_SPLIT_NOTE = 'kettu:canvas-split'
 
+/**
+ * Why the user's changes are not in a version after an attempt to save them, while they stay in the
+ * live document: `retrying` when the host keeps trying by itself, `too_large` when the canvas is
+ * over its size limit, and `refused` when the latest version cannot take them.
+ */
+export type CanvasUnsaved = 'retrying' | 'too_large' | 'refused'
+
 /** `artifacts.canvas`: the live document a client starts from. */
 export interface CanvasState {
   /** The latest version. */
@@ -15,12 +22,14 @@ export interface CanvasState {
   doc: CanvasDoc | null
   /** An old canvas: the first change on it splits it into the canvas format. */
   legacy: boolean
+  /** Why changes are still not saved, null when none failed; not said by an older host. */
+  unsaved?: CanvasUnsaved | null
 }
 
 /**
  * `artifacts.canvas` event: operations a client sent, in the order the host applied them, which
  * the client that sent them knows by `client` and `clientSeq`; or the whole document again after
- * a version from elsewhere.
+ * a version from elsewhere; or `unsaved` alone, when saving starts to fail or works again.
  */
 export interface CanvasEvent {
   id: string
@@ -30,4 +39,5 @@ export interface CanvasEvent {
   clientSeq?: number
   doc?: CanvasDoc
   version?: number
+  unsaved?: CanvasUnsaved | null
 }

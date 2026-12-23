@@ -23,7 +23,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
-import { officeSummary } from './artifacts/office-summary'
+import { officeFileLost, officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import type nodeNet from 'node:net'
 import os from 'node:os'
@@ -2344,8 +2344,12 @@ export class AgentHost {
         this.hub.broadcast({ type: 'artifacts.changed' })
         this.options.send({ type: 'host:artifacts-changed' })
       },
-      syncStopped: (id, file) =>
-        this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file }),
+      lost: (project, relative) =>
+        this.filesCall(project, async (root) =>
+          officeFileLost(relative, await this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
+        ),
+      syncStopped: (id, file, reason) =>
+        this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
     })
     this.artifactWriters = new ArtifactWriters({
       store: this.artifacts,
@@ -9581,6 +9585,7 @@ export class AgentHost {
       sync,
       stamp,
       officeFormatOf(file) === 'csv' ? csvShapeOf(bytes) : undefined,
+      read.lost,
     )
     return { id }
   }
@@ -9592,7 +9597,8 @@ export class AgentHost {
     )
     try {
       return await officeSummary(file, bytes)
-    } catch {
+    } catch (error) {
+      if (error instanceof HostError) throw error
       throw invalidParams(t('artifacts.officeUnreadable', { path: file }))
     }
   }
@@ -12939,6 +12945,7 @@ export class AgentHost {
       'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),
       'artifacts.canvasOps': ({ id, ops, client, clientSeq }) =>
         artifacts.canvases.apply(id, ops, client, clientSeq),
+      'artifacts.canvasSave': ({ id }) => artifacts.canvases.save(id),
       'artifacts.canvasConvert': ({ id }) => artifacts.canvases.convert(id),
       'artifacts.runtime': ({ artifactId, message, stream }, { portId, device }) => {
         // A window's frames reach the runtime through main; only a device's remote host relays.

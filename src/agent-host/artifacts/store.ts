@@ -341,17 +341,17 @@ export class ArtifactStore {
   }
 
   /**
-   * Reads the latest version under an explicit account id without waiting on `accountTransition`.
+   * Reads a version, the latest by default, under an explicit account id without waiting on `accountTransition`.
    * Used by `LiveCanvases` after awaiting readiness or while flushing an outgoing account.
    */
   getForAccount(
     id: string,
     accountId: string | null,
-    { project }: Reach = {},
+    { project, version }: Reach & { version?: number } = {},
   ): Promise<FoundVersion> {
     return this.callRaw('get', {
       id,
-      version: null,
+      version: version ?? null,
       project: project ?? null,
       accountId,
     })
@@ -699,12 +699,18 @@ export class ArtifactStore {
     const { project, note, editor, ...rest } = input
     const accountId = this.currentAccountId
     const epoch = this.accountEpoch
-    const { version } = await this.call('restore', {
-      ...rest,
-      project: project ?? null,
-      accountId,
-      note: note ?? null,
-      at: this.now(),
+    const { version } = await this.canvases.restoring(rest, project, (baseVersion) => {
+      if (this.accountEpoch !== epoch) {
+        throw new HostError('conflict', 'Live canvas state was reset')
+      }
+      return this.callRaw('restore', {
+        ...rest,
+        baseVersion,
+        project: project ?? null,
+        accountId,
+        note: note ?? null,
+        at: this.now(),
+      })
     })
     if (this.accountEpoch !== epoch) return { version }
     const pieces = editor ? await this.written(input.id, version) : []
@@ -780,7 +786,9 @@ export class ArtifactStore {
   /** Brings the artifact back from Recently deleted; the user's alone. */
   async undelete(id: string): Promise<void> {
     const { changed } = await this.call('undelete', { id, accountId: this.currentAccountId })
-    if (changed) this.deps.changed()
+    if (!changed) return
+    this.deps.changed()
+    this.canvases.undeleted(id)
   }
 
   /** Removes an artifact in Recently deleted for good; the user's alone. */
@@ -1387,7 +1395,7 @@ export class ArtifactStore {
       ports.delete(portId)
       this.views.get(id)?.delete(portId)
     }
-    if (ports.size === 0) this.unwatched(id)
+    if (ports.size === 0) this.unwatched(id, portId)
     return true
   }
 
@@ -1395,15 +1403,15 @@ export class ArtifactStore {
     for (const [id, ports] of [...this.watches]) {
       if (!ports.delete(portId)) continue
       this.views.get(id)?.delete(portId)
-      if (ports.size === 0) this.unwatched(id)
+      if (ports.size === 0) this.unwatched(id, null)
       else this.sendActivity(id)
     }
   }
 
-  private unwatched(id: string): void {
+  private unwatched(id: string, portId: string | null): void {
     this.watches.delete(id)
     this.views.delete(id)
-    this.canvases.closed(id)
+    this.canvases.closed(id, portId)
     this.deps.unwatched?.(id)
   }
 }

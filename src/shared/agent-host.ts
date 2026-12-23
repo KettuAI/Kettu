@@ -4662,7 +4662,8 @@ export interface HostContract extends PluginContract {
   }
   // A version written over the `officeFile` it was opened from, in that file's format; `sync` and
   // `ask` change how later saves go where given. The answer is the path written. A file changed
-  // outside Kettu since it was opened or last written is `conflict` unless `replace`.
+  // outside Kettu since it was opened or last written is `conflict` unless `replace`; one that was
+  // not all read in, which the `officeFile`'s `lost` says, is refused either way.
   'artifacts.saveBack': {
     params: { id: string; version: number; sync?: boolean; ask?: boolean; replace?: boolean }
     result: { path: string }
@@ -4747,6 +4748,9 @@ export interface HostContract extends PluginContract {
     params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
     result: { seq: number }
   }
+  // Saves the user's operations on a canvas as a version now, as Retry does after a save failed;
+  // `saved` is false while some still are not in a version.
+  'artifacts.canvasSave': { params: { id: string }; result: { saved: boolean } }
   // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
   // `from` is the version converted, null when it already was a canvas document.
   'artifacts.canvasConvert': {
@@ -5928,6 +5932,7 @@ export const HOST_METHODS = [
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
+  'artifacts.canvasSave',
   'artifacts.canvasConvert',
   'artifacts.runtime',
   'artifacts.consent',
@@ -6157,8 +6162,14 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
-  // Syncing an Office file stopped on its own: the file changed outside Kettu
-  | { type: 'artifacts.syncStopped'; id: string; path: string }
+  // Syncing an Office file stopped on its own: the file changed outside Kettu, or holds more than
+  // was read in; older hosts send no reason and mean the first.
+  | {
+      type: 'artifacts.syncStopped'
+      id: string
+      path: string
+      reason?: 'changed' | 'incomplete'
+    }
   // To every port: where agents write the artifact now, null once none does. Hearing it does not
   // count as showing the artifact.
   | { type: 'artifacts.writing'; id: string; writing: ArtifactWritingPlace | null }
