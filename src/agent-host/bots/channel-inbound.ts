@@ -21,6 +21,7 @@ import {
 import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
 import type { Platform } from '@shared/platform'
 import { FROM_CHANNEL_QUOTE_CHARS, type FromChannel, type FromSession } from '@shared/thread'
+import { cutText, repairCutText } from '@shared/whole-text'
 import { t } from '../i18n'
 import type { BotSessionBridge, DispatchParams } from './manager-deps'
 import type { ChannelCommandPlace } from './channels/inbound-fields'
@@ -277,11 +278,11 @@ export class ChannelInbound {
       const was = key ? before.keyTitle : (before.chatTitle ?? fallback)
       const named =
         existing.titleManuallySet === true ||
-        (was !== undefined && existing.title !== was.slice(0, BOT_CHAT_TITLE_CHARS))
+        (was !== undefined && repairCutText(existing.title) !== cutText(was, BOT_CHAT_TITLE_CHARS))
       const changed: BotChat = {
         ...existing,
         channel,
-        ...(title && !named ? { title: title.slice(0, BOT_CHAT_TITLE_CHARS) } : {}),
+        ...(title && !named ? { title: cutText(title, BOT_CHAT_TITLE_CHARS) } : {}),
         updatedAt: now,
       }
       host.bots.set(bot.id, host.withChat(bot, changed))
@@ -296,7 +297,7 @@ export class ChannelInbound {
       id: makeId('chat'),
       kind: 'channel',
       sessionId: null,
-      title: title.slice(0, BOT_CHAT_TITLE_CHARS),
+      title: cutText(title, BOT_CHAT_TITLE_CHARS),
       archived: false,
       createdAt: now,
       updatedAt: now,
@@ -342,7 +343,7 @@ export class ChannelInbound {
             ? {
                 quoted: {
                   authorLabel: message.quoted.authorLabel,
-                  text: message.quoted.text.slice(0, FROM_CHANNEL_QUOTE_CHARS),
+                  text: cutText(message.quoted.text, FROM_CHANNEL_QUOTE_CHARS),
                 },
               }
             : {}),
@@ -414,7 +415,7 @@ export class ChannelInbound {
       role: message.role,
       access: message.access,
       externalUrl: message.externalUrl ?? null,
-      asked: message.text.trim().slice(0, ASKED_CHARS),
+      asked: cutText(message.text.trim(), ASKED_CHARS),
       repliedAt: null,
     }
     const sender = senderBlock({
@@ -437,7 +438,7 @@ export class ChannelInbound {
       ? message.keyTitle
       : message.scope
         ? `${message.scope}${message.threadId ? `#${message.threadId}` : ''}`
-        : `${message.channelTitle}: ${message.text.slice(0, 48)}`
+        : `${message.channelTitle}: ${cutText(message.text, 48)}`
     const role = await host.roleText(bot.id)
     const prompt = [
       role ? `Role instructions:\n${role}` : '',

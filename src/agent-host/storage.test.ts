@@ -582,6 +582,29 @@ describe('the host files', () => {
     expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [session] })
   })
 
+  it('repairs a summary an older version cut through an emoji, and only that', async () => {
+    const file = path.join(dir, 'state', 'sessions.json')
+    const cut = (summary: string): SessionRecord => ({
+      ...session,
+      lastTurn: { reason: 'end_turn', endedAt: 5, workedMs: 3, summary },
+    })
+    const records = [cut('done \ud83e'), cut('a\ud83eb'), cut('fine \ud83e\udd8a')]
+    const text = JSON.stringify({ version: 1, sessions: records })
+    await mkdir(path.dirname(file), { recursive: true })
+    // Twice, as an older version that ran in between writes the half back.
+    for (let run = 0; run < 2; run++) {
+      await writeFile(file, text)
+      const store = sessionsFile(dir, log)
+      expect((await store.load()).sessions).toEqual([
+        cut('done '),
+        cut('a\ufffdb'),
+        cut('fine \ud83e\udd8a'),
+      ])
+      await store.flush()
+      expect(await readFile(file, 'utf8')).toBe(text)
+    }
+  })
+
   it('validates every session field', () => {
     expect(parseSessionsFile({ sessions: [session] })).toEqual({ version: 1, sessions: [session] })
     for (const titleSource of ['agent', 'written', 'given'] as const) {

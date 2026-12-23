@@ -4,6 +4,7 @@ import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import type { BotGrantLevel } from '@shared/bots'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
+import { cutText } from '@shared/whole-text'
 import {
   type FromKettuEvent,
   type FromWorkAsk,
@@ -78,14 +79,14 @@ export function defaultWorkWaitingTitle(
   fallbackTitle: string,
 ): string {
   const firstQuestion = snapshot.permission.questions?.[0]
-  if (firstQuestion?.header?.trim()) return firstQuestion.header.trim().slice(0, 120)
-  if (firstQuestion?.question?.trim()) return firstQuestion.question.trim().slice(0, 120)
-  if (snapshot.permission.plan !== undefined) return `Review plan · ${fallbackTitle}`.slice(0, 120)
+  if (firstQuestion?.header?.trim()) return cutText(firstQuestion.header.trim(), 120)
+  if (firstQuestion?.question?.trim()) return cutText(firstQuestion.question.trim(), 120)
+  if (snapshot.permission.plan !== undefined) return cutText(`Review plan · ${fallbackTitle}`, 120)
   if (snapshot.permission.elicitation) {
-    return `${snapshot.permission.elicitation.server} · ${snapshot.toolTitle}`.slice(0, 120)
+    return cutText(`${snapshot.permission.elicitation.server} · ${snapshot.toolTitle}`, 120)
   }
-  if (snapshot.toolTitle.trim()) return snapshot.toolTitle.trim().slice(0, 120)
-  return fallbackTitle.slice(0, 120)
+  if (snapshot.toolTitle.trim()) return cutText(snapshot.toolTitle.trim(), 120)
+  return cutText(fallbackTitle, 120)
 }
 
 /** What a work session's request asks, drawn as an event line in the chat it wakes. */
@@ -103,7 +104,7 @@ export function workAskEvent(snapshot: BotWorkPermissionSnapshot): FromKettuEven
     ask = 'elicitation'
     label = permission.elicitation.message
   }
-  return { kind: 'work_asks', ask, label: label.trim().slice(0, FROM_EVENT_LABEL_CHARS) }
+  return { kind: 'work_asks', ask, label: cutText(label.trim(), FROM_EVENT_LABEL_CHARS) }
 }
 
 export function formatWorkPermissionWakeup(tracked: TrackedWorkPermission): string {
@@ -123,7 +124,7 @@ export function formatWorkPermissionWakeup(tracked: TrackedWorkPermission): stri
       lines.push(`  Q${idx} (${q.header}): ${q.question}${opts ? ` — options: ${opts}` : ''}`)
     })
   } else if (permission.plan !== undefined) {
-    const preview = permission.plan.markdown.slice(0, 1200)
+    const preview = cutText(permission.plan.markdown, 1200)
     lines.push(`Plan:\n${preview}${permission.plan.markdown.length > 1200 ? '\n…' : ''}`)
   } else if (permission.elicitation) {
     lines.push(

@@ -22,6 +22,8 @@ import {
   withDraft,
   type QuestionDraft,
 } from './question-state'
+import { QuestionText } from './question-text'
+import { splitQuestion } from './split-question'
 import { useAnswering } from './use-answering'
 
 type QuestionCardProps = ComponentProps<typeof QuestionCard>
@@ -94,7 +96,9 @@ function QuestionRoundCard({
           metrics={[]}
           variants={[]}
           disabled={busy}
-          title={count > 1 ? t('question.round', { count }) : questions[0]!.question}
+          title={
+            count > 1 ? t('question.round', { count }) : splitQuestion(questions[0]!.question).title
+          }
           note={
             count > 1
               ? `${agentName} · ${t('question.answered', { answered: given, total: count })}`
@@ -158,6 +162,7 @@ function RoundQuestion({
   const { t } = useTranslation('session')
   const heading = useId()
   const several = question.multiSelect
+  const { title, body } = splitQuestion(question.question)
   const placeholder =
     question.options.length === 0
       ? t('question.otherPlaceholder')
@@ -168,7 +173,7 @@ function RoundQuestion({
     value: draft.text,
     placeholder,
     disabled,
-    'aria-label': `${question.question} ${placeholder}`,
+    'aria-label': `${title} ${placeholder}`,
     onChange: (e: { target: { value: string } }) => onType(e.target.value),
   }
   return (
@@ -176,18 +181,17 @@ function RoundQuestion({
       {number !== null && (
         <div className="ks-question-round__head">
           <span id={heading} className="ks-question-round__question" dir="auto">
-            {number}. {question.question}
+            {number}. {title}
           </span>
           <span className="ks-question-round__hint">{hintOf(t, question)}</span>
         </div>
       )}
+      {body !== null && <QuestionText text={body} />}
       <div
         ref={glideAnswers}
         className="ui-xcc__rows"
         role={several ? 'group' : 'radiogroup'}
-        {...(number !== null
-          ? { 'aria-labelledby': heading }
-          : { 'aria-label': question.question })}
+        {...(number !== null ? { 'aria-labelledby': heading } : { 'aria-label': title })}
       >
         {question.options.map((option, choice) => {
           const { label, recommended } = splitRecommended(option.label)
