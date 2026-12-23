@@ -17,6 +17,12 @@
   background: var(--danger-tint);
   color: var(--danger);
 }
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge.k-badge-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  padding-right: 3px;
+}
 :is(.kettu-settings, .kettu-sd) .k-badge-action {
   display: inline-flex;
   align-items: center;

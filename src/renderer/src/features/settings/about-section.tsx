@@ -27,6 +27,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb, webMode, webVersion } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   checkForUpdates,
@@ -572,6 +573,31 @@ export function DownloadSource() {
  * unchanged-permission sandbox plugins, skills, and themes) with rollback preserved.
  * Desktop native plugins and permission expansions always wait for explicit confirmation.
  */
+/** Whether Kettu looks for the agents' newer versions by itself; a check by hand works either way. */
+export function CheckAgentUpdates() {
+  const { t } = useTranslation('settings')
+  const checked = useSettingsStore((s) => s.settings.updates.checkAgents !== false)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={t('harnesses.checkUpdates.name')}
+        checked={checked}
+        onChange={(next) => {
+          // Off hides what the last check found, which would then read as all up to date.
+          if (!useAgentsStore.getState().updateCheck.running) {
+            useAgentsStore.setState({
+              updateCheck: { running: false, finishedAt: null, error: null },
+            })
+          }
+          apply({ updates: { checkAgents: next } })
+        }}
+      />
+    </>
+  )
+}
+
 export function AutoUpdateSafeExtensions() {
   const { t } = useTranslation('settings')
   const checked = useSettingsStore((s) => s.settings.updates.autoUpdateSafeExtensions !== false)

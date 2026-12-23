@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { createExec } from './git/exec'
 import {
@@ -294,8 +294,7 @@ describe('Projects repository index, whitelist and rescan', () => {
     })
     await makeRepo(path.join(projectDir, 'packages', 'cli'))
     watchers.get(path.join(projectDir, 'packages'))?.()
-    await new Promise((resolve) => setTimeout(resolve, 40))
-    expect(notified).toBeGreaterThan(0)
+    await vi.waitFor(() => expect(notified).toBeGreaterThan(0), 10_000)
     const listed = await projects.listScanned()
     expect(listed[0]?.repositories?.map((r) => r.name)).toContain('cli')
 

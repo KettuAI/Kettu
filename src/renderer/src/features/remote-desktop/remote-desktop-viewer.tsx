@@ -876,6 +876,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         ref={barRef}
         data-fold={folded.join(' ')}
         data-kettu-region="topbar"
+        data-corner-head=""
         className={cn('k-rd-header app-region-drag', SHEET_HEAD)}
         data-cornered={cornered || undefined}
       >

@@ -27,27 +27,6 @@ export interface FleetHarnessTarget {
   agentId: AgentId
 }
 
-export type HarnessListUpdateAction =
-  { kind: 'cli'; target: FleetHarnessTarget } | { kind: 'package'; harnessId: HarnessId }
-
-/**
- * Resolves what clicking the end-of-row "Update" button in Settings › Harnesses should start.
- * User-installed CLIs (`status.cli.update`) always go through the command-confirmation and update
- * queue for `hostId`; Kettu-managed packages (`status.update`) keep direct package updates.
- */
-export function resolveHarnessListUpdateAction(
-  status: Pick<AgentStatus, 'id' | 'harnessId' | 'cli' | 'update'>,
-  hostId: string | null,
-): HarnessListUpdateAction | null {
-  if (status.cli?.update) {
-    return { kind: 'cli', target: { hostId, agentId: status.id } }
-  }
-  if (status.update) {
-    return { kind: 'package', harnessId: status.harnessId }
-  }
-  return null
-}
-
 export interface FleetHarnessTaskError {
   kind: AgentTask['kind']
   message: string
