@@ -35,7 +35,11 @@ import {
   type ProjectIcon,
 } from '@shared/project-icon'
 import { validateProjectScripts, type ProjectScript } from '@shared/project-scripts'
-import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
+import {
+  DEFAULT_SETUP_MINUTES,
+  DEFAULT_WORKTREE_SETTINGS,
+  type ProjectWorktreeSettings,
+} from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { LinkFolderAdd } from '@shared/files'
 import { invalidParams, notFound } from './errors'
@@ -1380,6 +1384,7 @@ export class Projects {
         ? { defaultWorkspace: storedDefault }
         : {}),
       botsOnCurrentBranch: stored.botsOnCurrentBranch === true,
+      setupMinutes: stored.setupMinutes ?? DEFAULT_SETUP_MINUTES,
     }
   }
 
@@ -1399,10 +1404,12 @@ export class Projects {
     if (settings.defaultWorkspace === 'local' || settings.defaultWorkspace === 'worktree') {
       differs.defaultWorkspace = settings.defaultWorkspace
     }
-    // A client that does not know the setting leaves it out, which must not change it.
+    // A client that does not know these settings leaves them out, which must not change them.
     if (settings.botsOnCurrentBranch ?? record.worktree?.botsOnCurrentBranch) {
       differs.botsOnCurrentBranch = true
     }
+    const minutes = settings.setupMinutes ?? record.worktree?.setupMinutes
+    if (minutes !== undefined && minutes !== DEFAULT_SETUP_MINUTES) differs.setupMinutes = minutes
     if (Object.keys(differs).length > 0) record.worktree = differs
     else delete record.worktree
     this.changed()

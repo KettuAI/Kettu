@@ -2865,7 +2865,8 @@
     "copyCount": "copy must be a list of at most {{max}} paths",
     "copyPaths": "copy must list paths",
     "copyEntry": "copy: {{entry}} {{reason}}",
-    "setupCommand": "setup must be null or a command of at most {{max}} characters"
+    "setupCommand": "setup must be null or a command of at most {{max}} characters",
+    "setupMinutes": "setupMinutes must be one of {{choices}}"
   },
   "migration": {
     "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",

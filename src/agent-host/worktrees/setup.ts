@@ -66,6 +66,7 @@ export function runSetup(
   return new Promise<SetupRun>((resolve) => {
     let tail = ''
     let timedOut = false
+    let halted: Promise<void> | undefined
     let stopped = false
     let exitCode: number | null = null
     let settled = false
@@ -104,7 +105,10 @@ export function runSetup(
       child.stdout?.destroy()
       child.stderr?.destroy()
       for (const decoder of decoders) append(decoder.end())
-      resolve({ exitCode: stopped ? null : exitCode, timedOut, tail })
+      const result: SetupRun = { exitCode: stopped ? null : exitCode, timedOut, tail }
+      // A retry must not run beside what a command out of time started and is still ending.
+      if (timedOut && halted) void halted.then(() => resolve(result))
+      else resolve(result)
     }
 
     const stop = (): void => {
@@ -112,14 +116,19 @@ export function runSetup(
       stopped = true
       const pid = child.pid
       if (pid === undefined) return
-      void stopTrees(deps.control, [{ pid, startedAt }], SETUP_STOP_GRACE_MS).catch(() => {
-        // Listing failed: the root alone is still stopped.
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // Already gone.
-        }
-      })
+      halted = stopTrees(deps.control, [{ pid, startedAt }], SETUP_STOP_GRACE_MS).then(
+        () => undefined,
+        () => {
+          // Listing failed. While the command runs, the group it leads is still its own.
+          if (child.exitCode !== null || child.signalCode !== null) return
+          try {
+            if (deps.platform === 'win32') child.kill('SIGKILL')
+            else deps.control.kill(-pid, 'SIGKILL')
+          } catch {
+            // Already gone.
+          }
+        },
+      )
     }
     const onAbort = (): void => stop()
 
@@ -132,6 +141,7 @@ export function runSetup(
     })
     child.on('exit', (code) => {
       exitCode = code
+      clearTimeout(timer)
       // A background process the command left may hold the pipes open.
       drain = setTimeout(finish, DRAIN_MS)
     })

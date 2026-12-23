@@ -23,6 +23,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/worktrees/copy.test.ts',
   'src/agent-host/worktrees/git.test.ts',
   'src/agent-host/worktrees/held-work.test.ts',
+  'src/agent-host/worktrees/setup.test.ts',
   'src/agent-host/worktrees/task-folder.test.ts',
   'src/agent-host/worktrees/turns.test.ts',
   'src/agent-host/worktrees/upstream.test.ts',

@@ -5,6 +5,7 @@ import {
   changeEntryKey,
   isChangeStatus,
   isProjectNewSessionWorkspace,
+  isSetupMinutes,
   isValidStashOid,
   isValidStashRef,
   isValidTagName,
@@ -12,6 +13,7 @@ import {
   DEFAULT_WORKTREE_SETTINGS,
   GITHUB_PULL_REQUEST_URL,
   MERGE_METHODS,
+  SETUP_MINUTES,
   type ChangeSelection,
   type MergeMethod,
   type ProjectWorktreeSettings,
@@ -355,6 +357,12 @@ export function worktreeSettings(value: unknown, platform: Platform): ProjectWor
     defaultWorkspace = o.defaultWorkspace
   }
   const botsOnCurrentBranch = optionalFlag(o, 'botsOnCurrentBranch')
+  const { setupMinutes } = o
+  if (setupMinutes !== undefined && !isSetupMinutes(setupMinutes)) {
+    throw invalidParams(t('validate.setupMinutes', { choices: SETUP_MINUTES.join(', ') }), {
+      field: 'setup',
+    })
+  }
   return {
     branchTemplate: template,
     copy: [...new Set(copy)],
@@ -363,6 +371,7 @@ export function worktreeSettings(value: unknown, platform: Platform): ProjectWor
     ...(repositories === undefined ? {} : { repositories }),
     ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
     ...(botsOnCurrentBranch === undefined ? {} : { botsOnCurrentBranch }),
+    ...(setupMinutes === undefined ? {} : { setupMinutes }),
   }
 }
 

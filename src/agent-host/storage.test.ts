@@ -3113,7 +3113,7 @@ describe('the host files', () => {
       // Another client still shows the defaults when it changes only the prefix.
       expect(
         projects.updateWorktreeSettings('/work/app', { branchTemplate: 'alpha/{slug}' }),
-      ).toEqual({ ...saved, branchTemplate: 'alpha/{slug}' })
+      ).toEqual({ ...saved, branchTemplate: 'alpha/{slug}', setupMinutes: 10 })
       projects.updateWorktreeSettings('/work/app', { copy: [] })
       projects.updateWorktreeSettings('/work/app', { defaultWorkspace: 'inherit' })
       await projects.flush()
@@ -3127,8 +3127,66 @@ describe('the host files', () => {
         waitForSetup: false,
         repositories: ['/work/app/api'],
         botsOnCurrentBranch: true,
+        setupMinutes: 10,
       })
       expect(() => reloaded.updateWorktreeSettings('/work/other', { copy: [] })).toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('limits the setup command to 10 minutes unless the project says otherwise (#10196)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-minutes-'))
+    const log = () => {}
+    const load = async () => {
+      const projects = new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+      await projects.load()
+      return projects
+    }
+    const file = path.join(dir, 'state', 'projects.json')
+    const stored = async () =>
+      (JSON.parse(await readFile(file, 'utf8')) as { projects: { worktree?: object }[] })
+        .projects[0]!.worktree
+
+    try {
+      const projects = await load()
+      await projects.add('/work/app')
+      // As a client from before the setting saves: without it.
+      const older = {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: 'make',
+        waitForSetup: true,
+      }
+      projects.setWorktreeSettings('/work/app', older)
+      await projects.flush()
+      expect(await stored()).toEqual({ setup: 'make' })
+      expect((await load()).worktreeSettings('/work/app').setupMinutes).toBe(10)
+
+      projects.updateWorktreeSettings('/work/app', { setupMinutes: 60 })
+      projects.setWorktreeSettings('/work/app', { ...older, setup: 'make all' })
+      await projects.flush()
+      expect((await load()).worktreeSettings('/work/app')).toMatchObject({
+        setup: 'make all',
+        setupMinutes: 60,
+      })
+
+      // One that does not read is dropped alone.
+      await writeFile(file, (await readFile(file, 'utf8')).replace(/60/, '6000'))
+      expect((await load()).worktreeSettings('/work/app')).toMatchObject({
+        setup: 'make all',
+        setupMinutes: 10,
+      })
+
+      projects.updateWorktreeSettings('/work/app', { setupMinutes: 10 })
+      await projects.flush()
+      expect(await stored()).toEqual({ setup: 'make all' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

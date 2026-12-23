@@ -2455,6 +2455,8 @@
     "failedTitle": "Couldn't prepare the worktree",
     "failedCopy": "Copying the local files failed.",
     "failedSetup": "The setup command exited with code {{code}}.",
+    "failedTimedOut": "The setup command ran for more than {{minutes}} minutes and was stopped.",
+    "changeLimit": "Change time limit",
     "failedStopped": "The setup command was stopped before it finished.",
     "failedWaits": "Your first message waits until the worktree is ready.",
     "retry": "Retry",

@@ -4156,6 +4156,15 @@ describe('worktree requests', () => {
     for (const badWorkspace of ['remember', 'auto', '', null, 1]) {
       rejects(() => set({ ...settings, defaultWorkspace: badWorkspace }))
     }
+    for (const setupMinutes of [10, 30, 60]) {
+      expect(set({ ...settings, setupMinutes })).toEqual({
+        path: '/repo',
+        settings: { ...settings, setupMinutes },
+      })
+    }
+    for (const setupMinutes of [0, -10, 11, 1e9, '10', null, Number.NaN]) {
+      rejects(() => set({ ...settings, setupMinutes }))
+    }
     rejects(() => set({ ...settings, waitForSetup: 'yes' }))
     rejects(() => posix['projects.setWorktreeSettings']({ path: 'repo', settings }))
 
@@ -4169,6 +4178,8 @@ describe('worktree requests', () => {
       path: '/repo',
       changes: { copy: ['.env'], setup: null, botsOnCurrentBranch: false },
     })
+    expect(change({ setupMinutes: 30 })).toEqual({ path: '/repo', changes: { setupMinutes: 30 } })
+    rejects(() => change({ setupMinutes: 45 }))
     rejects(() => change({ branchTemplate: '{user}/{slug}' }))
     rejects(() => change({ copy: ['../secret'] }))
     rejects(() => change({ setup: 'a\0b' }))
