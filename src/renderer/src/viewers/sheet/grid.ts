@@ -2,6 +2,7 @@
 // hidden, since the window draws Kettu's own. Loaded only when a sheet opens.
 
 import {
+  CellValueType,
   CommandType,
   createUniver,
   LocaleType,
@@ -34,6 +35,7 @@ import {
   type SheetChart,
   type Workbook,
 } from '@shared/artifact-sheet'
+import { typedNumber } from '@shared/cell-edit'
 import type {
   BookBox,
   BookFormat,
@@ -488,10 +490,7 @@ export class Grid {
       r2: active.startRow,
       c2: active.startColumn,
     })
-    const target = cell ?? range
-    const formula = target.getFormula()
-    const raw = target.getValue()
-    const input = formula || (raw === null || raw === undefined ? '' : String(raw))
+    const input = this.held(cell ?? range)
     return { range: name, cell: cellAddress, input, stats: this.stats(range, area) }
   }
 
@@ -604,14 +603,27 @@ export class Grid {
     this.highlights = []
   }
 
-  /** Types into the active cell what the formula bar holds, a formula when it starts with `=`. */
-  input(text: string): void {
-    const cell = this.book?.getActiveCell()
-    if (!cell) return
-    if (text.startsWith('=') && text.length > 1) cell.setFormula(text)
-    else if (text !== '' && Number.isFinite(Number(text)) && /^\s*[+-]?[\d.]/.test(text))
-      cell.setValue(Number(text))
-    else cell.setValue(text)
+  /** What a cell holds as typed: its formula, else its value. */
+  private held(cell: FRange): string {
+    const raw = cell.getValue()
+    return cell.getFormula() || (raw === null || raw === undefined ? '' : String(raw))
+  }
+
+  /**
+   * Types what the formula bar holds into the cell at `address`, or the active one: a formula when
+   * it starts with `=`, and nothing when the cell holds it already.
+   */
+  input(text: string, address: string | null): void {
+    const cell = address ? this.sheet()?.getRange(address) : this.book?.getActiveCell()
+    if (!cell || this.held(cell) === text) return
+    const number = typedNumber(text)
+    if (text.startsWith('=') && text.length > 1) {
+      cell.setValue({ f: text, v: null, p: null, si: null })
+    } else if (number !== null) cell.setValue(number)
+    // The grid would read these as numbers or dates and drop the spaces, breaks and zeros.
+    else if (text !== text.trim() || text.includes('\n') || Number.isFinite(Number(text || NaN))) {
+      cell.setValue({ v: text, t: CellValueType.STRING, f: null, p: null, si: null })
+    } else cell.setValue(text)
   }
 
   format(format: BookFormat, color: string | null): void {

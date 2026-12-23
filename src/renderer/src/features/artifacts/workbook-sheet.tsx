@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
+  ArrowDown01Icon,
   ArrowExpandIcon,
   BorderAll02Icon,
   ChartColumnIcon,
@@ -33,6 +34,7 @@ import {
   type BookTrack,
 } from '@shared/artifact-runtime/workbook-sheet'
 import { cellName, parseCell, parseRange, SHEET_FILLS } from '@shared/artifact-sheet'
+import { editedCellText, shownCellText } from '@shared/cell-edit'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import {
   dropPendingSheet,
@@ -489,6 +491,8 @@ export function WorkbookSheet({
       ...(color && { color }),
     })
 
+  const [tall, setTall] = useState(false)
+
   return (
     <>
       <div className="awb" data-tier={tier}>
@@ -504,11 +508,14 @@ export function WorkbookSheet({
                 ? save
                 : null
           }
+          tall={tall}
+          onTall={setTall}
           onGo={(address) => goTo(address)}
-          onInput={(text) =>
+          onInput={(cell, text) =>
             link.post({
               v: RUNTIME_VERSION,
               kind: 'select-book-input',
+              cell,
               text: text.slice(0, BOOK_INPUT_CHARS),
             })
           }
@@ -754,12 +761,17 @@ export function WorkbookSheet({
   )
 }
 
-/** The cell's address, fx and what the cell holds, typed into in Edit; the save state at its end. */
+/**
+ * The cell's address, fx and what the cell holds, typed into in Edit; the save state at its end.
+ * It is one line high and opens to show more; Alt+Enter breaks the line and Enter submits.
+ */
 function FormulaBar({
   cell,
   input,
   editable,
   save,
+  tall,
+  onTall,
   onGo,
   onInput,
   onRetry,
@@ -771,8 +783,10 @@ function FormulaBar({
   input: string
   editable: boolean
   save: Save | null
+  tall: boolean
+  onTall: (tall: boolean) => void
   onGo: (address: string) => void
-  onInput: (text: string) => void
+  onInput: (cell: string, text: string) => void
   onRetry: () => void
   onUndo: () => void
   endRef?: (el: HTMLElement | null) => void
@@ -780,9 +794,19 @@ function FormulaBar({
 }) {
   const { t } = useTranslation('artifacts')
   const [address, setAddress] = useState(cell ?? '')
-  const [text, setText] = useState(input)
+  const [text, setText] = useState(() => shownCellText(input))
+  const writable = editable && cell !== null && parseCell(cell) !== null
+  // What the cell was last given, so leaving the bar after Enter does not write it again.
+  const given = useRef(input)
+  const submit = () => {
+    if (!writable) return
+    const next = editedCellText(input, text)
+    if (next === given.current) return
+    given.current = next
+    onInput(cell, next)
+  }
   return (
-    <div className="awb-fbar">
+    <div className="awb-fbar" data-tall={tall || undefined}>
       <input
         className="awb-ref"
         value={address}
@@ -806,29 +830,44 @@ function FormulaBar({
       <span className="awb-fx" aria-hidden>
         <Icon icon={FunctionIcon} size={15} />
       </span>
-      <input
+      <textarea
         className="awb-formula"
         value={text}
-        readOnly={!editable || cell === null || parseCell(cell) === null}
+        rows={1}
+        wrap={tall ? 'soft' : 'off'}
+        readOnly={!writable}
         aria-label={t('sheet.formula')}
         spellCheck={false}
         maxLength={BOOK_INPUT_CHARS}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return
-          if (event.key === 'Enter' && editable) {
+          // The Enter that picks what an input method offers, which Safari sends as 229.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === 'Enter') {
             event.preventDefault()
-            if (text !== input) onInput(text)
+            // Typed as the browser would, so undo takes it back.
+            if (!event.altKey) submit()
+            else if (writable) document.execCommand('insertText', false, '\n')
           } else if (event.key === 'Escape') {
             event.stopPropagation()
-            setText(input)
+            setText(shownCellText(input))
             event.currentTarget.blur()
           }
         }}
-        onBlur={() => {
-          if (editable && text !== input) onInput(text)
-        }}
+        onBlur={submit}
       />
+      <button
+        type="button"
+        className="awb-undo awb-tall"
+        aria-expanded={tall}
+        aria-label={t(tall ? 'sheet.formulaLess' : 'sheet.formulaMore')}
+        title={t(tall ? 'sheet.formulaLess' : 'sheet.formulaMore')}
+        // Keeps the caret in the formula.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onTall(!tall)}
+      >
+        <Icon icon={ArrowDown01Icon} size={14} />
+      </button>
       {pillRef && <span ref={pillRef} className="awb-fbar__pill" />}
       {save && (
         <span className="awb-fbar__end">

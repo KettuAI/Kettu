@@ -34,7 +34,7 @@ import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { askArtifactDialog } from '@renderer/stores/artifacts'
 import { canSaveFolders, exportWith } from './menu-entries'
-import { saveBack, stopSaveBackSync } from './save-back'
+import { saveBack, saveBackBlocked, stopSaveBackSync } from './save-back'
 import { useShell } from './viewer-shell-context'
 
 const FORMATS = {
@@ -180,18 +180,22 @@ export function ArtifactExport({
         : project
           ? basename(project)
           : undefined
+      const blocked = saveBackBlocked(officeFile)
       items.push(
         {
           label: t('saveBack.menu', { file }),
           icon: FolderExportIcon,
-          shortcut: folder,
+          shortcut: blocked === undefined ? folder : undefined,
           divider: true,
+          disabled: blocked !== undefined,
+          description: blocked,
           onSelect: () => saveBack(id, version, officeFile, officeFile.sync),
         },
         {
           label: t('saveBack.sync'),
           icon: RefreshIcon,
           checked: officeFile.sync,
+          disabled: blocked !== undefined,
           description:
             !officeFile.sync && officeFile.stopped === 'changed'
               ? t('saveBack.stoppedChanged')

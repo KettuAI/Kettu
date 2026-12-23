@@ -530,7 +530,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'usage.externalQuotasChanged') receiveExternalQuotasChanged(hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
-  if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
+  if (event.type === 'artifacts.syncStopped') {
+    saveBackSyncStopped(event.path, event.reason ?? 'changed')
+  }
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {

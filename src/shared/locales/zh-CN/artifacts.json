@@ -455,6 +455,8 @@
     "count": "计数",
     "address": "单元格",
     "formula": "公式",
+    "formulaMore": "展开公式栏",
+    "formulaLess": "收起公式栏",
     "comment": "评论",
     "filter": "筛选",
     "format": {
@@ -1275,13 +1277,45 @@
         "stays": ["按这份幻灯片重新写出；导入时转成图片的内容仍是图片"]
       },
       "xlsx": {
-        "goes": ["图片和数据透视表", "数据验证、条件格式和宏", "Kettu 读不了的图表"],
+        "goes": [
+          "主题颜色，以及同一单元格内的混合格式",
+          "打印设置、保护和行列分组",
+          "隐藏的工作表、行和列会显示出来"
+        ],
         "stays": ["值、公式、样式、合并、列宽、冻结、筛选和图表"]
       },
       "csv": {
         "goes": ["其他工作表", "公式和样式"],
         "stays": ["第一个工作表的值（公式存成计算结果）"]
       }
+    },
+    "incomplete": "文件没有完整读入，少了{{items}}。请导出为新文件。",
+    "syncIncomplete": "{{file}} 没有完整读入，已停止同步",
+    "syncIncompleteDescription": "原文件保持不变。请把这份表格导出为新文件。",
+    "loss": {
+      "rows_other": "第 10,000 行之后的 {{count}} 行",
+      "columns_other": "IV 列之后的 {{count}} 列",
+      "cells_other": "超出 20 万个上限的 {{count}} 个单元格",
+      "sheets_other": "第 64 个之后的 {{count}} 个工作表",
+      "texts_other": "{{count}} 处超过 32,767 字的文本",
+      "formulas_other": "{{count}} 个数组公式或超长公式",
+      "merges_other": "{{count}} 处合并单元格",
+      "filters_other": "{{count}} 条筛选条件",
+      "charts_other": "{{count}} 个 Kettu 读不全的图表",
+      "pictures_other": "{{count}} 张图片",
+      "shapes_other": "{{count}} 个形状或文本框",
+      "comments_other": "{{count}} 条批注",
+      "links_other": "{{count}} 个链接",
+      "validations_other": "{{count}} 条数据验证",
+      "conditions_other": "{{count}} 条条件格式",
+      "tables_other": "{{count}} 个 Excel 表格区域",
+      "pivots_other": "{{count}} 个数据透视表",
+      "names_other": "{{count}} 个命名区域",
+      "sparklines_other": "{{count}} 组迷你图",
+      "external_other": "{{count}} 个外部文件或数据源链接",
+      "objects_other": "{{count}} 个嵌入对象、控件或切片器",
+      "macros_other": "{{count}} 个宏工程",
+      "more_other": "另外 {{count}} 类内容"
     }
   }
 }
