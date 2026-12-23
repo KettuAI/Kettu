@@ -1770,6 +1770,7 @@ export class AgentHost {
       mcpServers: () => this.settings.marketplace.mcp,
       listPlugins: () => this.plugins.list(),
       inspectPlugin: (source) => this.plugins.inspect(source),
+      pluginChanges: (token) => this.plugins.changes(token),
       installPlugin: async (token) => {
         const plugin = await this.plugins.install(token)
         await this.pluginScripts.whenReady()
@@ -1844,6 +1845,7 @@ export class AgentHost {
       agents: () => this.agents.statuses(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       approvePluginWorkflows: (call, workflowIds, version) =>
         approveForAgent(

@@ -172,6 +172,7 @@ import { isRendererUrl, rendererPage } from './renderer'
 import type { TrayHostAgentsFeed } from './tray-host-agents'
 import { limitKeys } from './tray-limit-reads'
 import type { TrayPanel } from './tray-panel'
+import { readPanelComponents } from './tray-themes'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
@@ -393,6 +394,7 @@ const START_ERROR_LIMIT = 16_384
 const PANEL_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
+  'themes:read-components',
   'remote:status',
   'island:status',
   'agent-host:connect',
@@ -407,10 +409,11 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:host-agents',
 ])
 
-/**
- * Whether the sender may use `channel`: any for the window's page, the panel's few for its own.
- * The panel is told by its window, since a page can change its URL with history.pushState.
- */
+/** The panel is told by its window, since a page can change its URL with history.pushState. */
+const fromPanel = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
+  isPanel(event.sender) || rendererPage(event.senderFrame?.url) === 'tray'
+
+/** Whether the sender may use `channel`: any for the window's page, the panel's few for its own. */
 export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string): boolean {
   // The overlays' pages talk only to their own channels, which each checks itself.
   const page = rendererPage(event.senderFrame?.url)
@@ -421,8 +424,7 @@ export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string
   )
     return false
   if (page === 'overlay' || page === 'computer-overlay') return false
-  const panel = isPanel(event.sender) || page === 'tray'
-  return !panel || PANEL_CHANNELS.has(channel)
+  return !fromPanel(event) || PANEL_CHANNELS.has(channel)
 }
 
 function handle<C extends IpcInvokeChannel>(
@@ -1143,9 +1145,12 @@ export function registerIpcHandlers({
     if (!allowedThemeIds().has(id)) return null
     return themes.readPackageCss(id)
   })
-  handle('themes:read-components', 1, async (_, id) =>
-    typeof id === 'string' ? themes.readComponents(id) : [],
-  )
+  handle('themes:read-components', 1, async ({ event }, id) => {
+    if (typeof id !== 'string') return []
+    return fromPanel(event)
+      ? readPanelComponents(id, allowedThemeIds(), themes)
+      : themes.readComponents(id)
+  })
   handle('themes:read-tweak-css', 1, async (_, id) => {
     if (typeof id !== 'string' || !THEME_ID.test(id)) return ''
     return themes.readTweakCss(id)

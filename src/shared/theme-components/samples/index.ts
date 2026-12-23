@@ -6,6 +6,7 @@ import { PAGES_SAMPLES } from './pages'
 import { SETTINGS_SAMPLES } from './settings'
 import { SIDEBAR_SAMPLES } from './sidebar'
 import { THREAD_SAMPLES } from './thread'
+import { TRAY_SAMPLES } from './tray'
 import { UI_SAMPLES } from './ui'
 import { WINDOW_SAMPLES } from './window'
 
@@ -15,6 +16,7 @@ export const COMPONENT_SAMPLES: { readonly [Id in ComponentId]: ComponentData<Id
   ...SIDEBAR_SAMPLES,
   ...WINDOW_SAMPLES,
   ...PAGES_SAMPLES,
+  ...TRAY_SAMPLES,
   ...SETTINGS_SAMPLES,
   ...UI_SAMPLES,
 }

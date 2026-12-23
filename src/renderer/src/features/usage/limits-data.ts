@@ -36,6 +36,8 @@ export interface LimitFacts {
   status?: string | null
   passed?: number | null
   forecast?: string | null
+  /** How full it is, where the place colors it by a rule of its own. */
+  level?: WindowData['level']
 }
 
 const unitText = (unit: string, t: T): string =>
@@ -64,7 +66,7 @@ export function limitWindow(
     used,
     left: 100 - used,
     shown: shownPercent(used, view),
-    level: stale ? 'ok' : METER[usageTone(limit)],
+    level: facts.level ?? (stale ? 'ok' : METER[usageTone(limit)]),
     reached: !stale && limit.state === 'reached',
     ...known({
       resetsIn: resetsAt && Math.round((resetsAt - now) / 1000),
@@ -106,11 +108,14 @@ export function limitWindows(
   view: LimitView,
   t: T,
   factsOf: (limit: PlanLimit) => LimitFacts = () => ({}),
+  named?: PlanLimit,
 ): Pick<Data, 'windows' | 'groups' | 'tightest'> {
   const read = limits.filter((limit) => limit.usedPercent !== null)
   const draw = (limit: PlanLimit) => limitWindow(limit, now, view, t, factsOf(limit))
   const tightest =
-    selectActiveModelLimit(read, now) ?? read.toSorted((a, b) => b.usedPercent! - a.usedPercent!)[0]
+    named ??
+    selectActiveModelLimit(read, now) ??
+    read.toSorted((a, b) => b.usedPercent! - a.usedPercent!)[0]
   return {
     windows: read.map(draw),
     groups: groupPlanLimits(read, holding).map((group) => ({

@@ -35,7 +35,7 @@ import {
 import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { SyncBackendError } from './cloud-backend'
-import { buildConflictBothCopy, canKeepBoth } from './conflict-copy'
+import { buildConflictBothCopy, canKeepBoth, takenCopyIds } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -438,6 +438,8 @@ export interface LocalSyncAdapter {
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
+  /** The ids of all files of the domain here, also of those that are not exported. */
+  listFileIds?(domain: 'commands-roles' | 'workflows'): Promise<string[]>
   /**
    * Gives a local model provider another id, along with its key and everything that refers to it.
    * Rejects, leaving the provider as it was, when it cannot.
@@ -1683,6 +1685,7 @@ export class ConfigSyncManager {
             conflict.itemId,
             sanitizedRemoteCopy,
             conflict.remoteDeviceId || 'remote',
+            await takenCopyIds(conflict.domain, this.options.adapter, this.state),
           )
         }
 
@@ -2945,6 +2948,9 @@ export class ConfigSyncManager {
           value: structuredClone(entry.record.value),
         })
       }
+
+      const batches = [applyBatch, { upserts: pendingRetryUpserts, deletes: pendingRetryDeletes }]
+      memories.settleDeletes(batches, draftState, exportedLocal.memory, newConflicts, now)
 
       const pulledChangeCount =
         Object.keys(applyBatch.settings).length +
