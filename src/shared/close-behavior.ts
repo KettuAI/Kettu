@@ -38,3 +38,15 @@ export function closeBehaviorPatch(choice: CloseBehavior): SettingsPatch {
     general: { background: choice !== 'quit', minimizeOnClose: choice === 'minimize' },
   }
 }
+
+/** The patch for a choice an agent or the user asks for; throws while it may not be made. */
+export function chooseCloseBehavior(choice: CloseBehavior, settings: CloseSettings): SettingsPatch {
+  if (!closeBehaviorAvailable(choice, settings)) {
+    throw new Error(
+      choice === 'quit'
+        ? 'closing the window cannot quit Kettu while remote access is on.'
+        : 'the window cannot hide while the tray icon is turned off.',
+    )
+  }
+  return closeBehaviorPatch(choice)
+}

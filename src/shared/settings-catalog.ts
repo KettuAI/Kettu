@@ -8,9 +8,8 @@ import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import {
   CLOSE_BEHAVIORS,
+  chooseCloseBehavior,
   closeBehavior,
-  closeBehaviorAvailable,
-  closeBehaviorPatch,
   type CloseBehavior,
 } from './close-behavior'
 import { IDLE_ARCHIVE_DAYS } from './idle-archive'
@@ -832,17 +831,7 @@ const ENTRIES = {
           : `general.closeWindow.${value}`,
       ),
     get: (file) => closeBehavior(file),
-    patch: (value, file) => {
-      const choice = value as CloseBehavior
-      if (!closeBehaviorAvailable(choice, file)) {
-        throw new Error(
-          choice === 'quit'
-            ? 'closing the window cannot quit Kettu while remote access is on.'
-            : 'the window cannot hide while the tray icon is turned off.',
-        )
-      }
-      return closeBehaviorPatch(choice)
-    },
+    patch: (value, file) => chooseCloseBehavior(value as CloseBehavior, file),
   },
   'general.outline-summaries': {
     section: 'conversation',
