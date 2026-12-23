@@ -1741,7 +1741,7 @@ describe('project work that work from a thread starts', { timeout: 60_000 }, () 
     const h = await startHost()
     const botId = await botOnChannel(h, 'full', { maxConcurrent: 2 })
     await h.bots.bindChannel(botId, CHANNEL, { maxLevel: 'full' })
-    const { role: _role, access: _access, ...source } = FROM_THREAD
+    const source = { ...FROM_THREAD, role: undefined, access: undefined }
     await startIn(h, botId, 'plan', { source, workspace: true, projectPath: '' })
     await h.reached('plan')
     const [folder] = await h.work(botId)
