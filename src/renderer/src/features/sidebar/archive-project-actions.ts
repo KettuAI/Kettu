@@ -1,4 +1,4 @@
-import { Archive01Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon } from '@hugeicons/core-free-icons'
 import type { Project } from '@shared/agent-host'
 import { archiveProject, unarchiveProject } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
@@ -26,7 +26,7 @@ export async function archiveProjectNow(project: Project): Promise<void> {
           void unarchiveProject(project.path).catch((error: unknown) => toast(errorMessage(error)))
         },
       },
-      { icon: Archive01Icon },
+      { icon: Archive03Icon },
     )
   } catch (error) {
     toast(errorMessage(error))

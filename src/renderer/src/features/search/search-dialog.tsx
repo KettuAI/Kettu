@@ -11,7 +11,7 @@ import {
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import {
   Add01Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowRight01Icon,
   BrowserIcon,
   Clock01Icon,
@@ -708,7 +708,7 @@ function SearchPalette() {
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => setIncludeArchived((on) => !on)}
     >
-      <Icon icon={Archive01Icon} size={13} />
+      <Icon icon={Archive03Icon} size={13} />
       <span>{t('search.includeArchived')}</span>
     </button>
   ) : undefined

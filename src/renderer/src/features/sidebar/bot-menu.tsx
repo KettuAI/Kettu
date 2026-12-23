@@ -1,7 +1,7 @@
 // 侧边栏 Bot 行、Bots 分区标题栏与展开子对话行的统一菜单组件，视觉与交互规范完全对齐 ProjectMenuItems。
 
 import {
-  Archive01Icon,
+  Archive03Icon,
   BubbleChatIcon,
   Cancel01Icon,
   Delete02Icon,
@@ -244,7 +244,7 @@ export function BotSubChatMenuItems({
       case 'archive':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchive}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('chats.archiveThis')}
           </DropdownMenuItem>
         )
