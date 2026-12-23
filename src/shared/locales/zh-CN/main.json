@@ -121,7 +121,7 @@
     "quit": "退出"
   },
   "notifications": {
-    "stillRunning_other": "后台仍有 {{count}} 个任务运行 · {{body}}",
+    "stillRunning_other": "本轮已回复，还有 {{count}} 个后台任务 · {{body}}",
     "testTitle": "Kettu",
     "testBody": "通知已开启。智能体需要你时，会这样提醒你。",
     "onHost": "{{host}} · {{title}}",
