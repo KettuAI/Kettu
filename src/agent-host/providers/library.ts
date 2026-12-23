@@ -78,6 +78,7 @@ import {
 } from './manifest'
 import { agentModelsOf, knownModels, withPublicContext } from './model-facts'
 import { fetchProviderModels, testProviderConnection } from './probe'
+import { refuseTakenModelIds } from './model-additions'
 import { markEdits, syncedModels } from './model-edits'
 import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
 
@@ -1225,6 +1226,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const updated = await this.runSerializedWrite(async () => {
       const current = this.entries.get(providerId)
       if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+      refuseTakenModelIds(patch, current.models)
 
       const nextEndpoints = patch.endpoints
         ? normalizeProviderEndpoints(patch.endpoints)

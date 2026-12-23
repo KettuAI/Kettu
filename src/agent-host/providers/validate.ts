@@ -294,6 +294,14 @@ function validateModels(value: unknown): ProviderModel[] {
   return out
 }
 
+function validateAddedModelIds(value: unknown, models: readonly ProviderModel[]): string[] {
+  const listed = new Set(models.map((model) => model.id))
+  if (!Array.isArray(value) || !value.every((id) => typeof id === 'string' && listed.has(id))) {
+    throw invalidParams('patch.addedModelIds must be ids of patch.models')
+  }
+  return [...new Set<string>(value)]
+}
+
 function validateBudget(value: unknown): ProviderBudget | null {
   if (value === null) return null
   const o = fields(value, 'budget')
@@ -466,6 +474,9 @@ export function validateProviderUpdate(params: unknown): {
   if (p.quotaSpec !== undefined) patch.quotaSpec = validateQuotaSpec(p.quotaSpec)
   if (p.budget !== undefined) patch.budget = validateBudget(p.budget)
   if (p.models !== undefined) patch.models = validateModels(p.models)
+  if (p.addedModelIds !== undefined) {
+    patch.addedModelIds = validateAddedModelIds(p.addedModelIds, patch.models ?? [])
+  }
   if (p.disabled !== undefined) {
     if (typeof p.disabled !== 'boolean') throw invalidParams('patch.disabled must be a boolean')
     patch.disabled = p.disabled
