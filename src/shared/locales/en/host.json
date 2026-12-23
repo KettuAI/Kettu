@@ -2268,6 +2268,10 @@
       "command": "its command must be one program’s name, or a path in the package starting with ./",
       "url": "its URL must be an https address, or http on this computer",
       "unknownFolder": "Kettu doesn’t know this folder",
+      "secretUnknown": "it names a secret setting, {{key}}, that this plugin doesn’t declare. Add it to the plugin’s settings in plugin.json with the type secret",
+      "secretType": "it names the setting {{key}} as a secret, and its type is another. Give it the type secret in plugin.json",
+      "secretForm": "it names a secret in a form Kettu doesn’t read. Write {{form}}, with the key of one of this plugin’s own secret settings",
+      "secretPlace": "a secret can only be named in a value of env or headers, as {{form}}",
       "icon": {
         "missing": "the package has no such file",
         "tooLarge": "it’s larger than {{kb}} KB",

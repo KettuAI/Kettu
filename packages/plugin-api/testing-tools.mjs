@@ -10,6 +10,32 @@ const PART_CHARS = 150_000
 const EXTENSION_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$/
 const SKILL_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
 const KINDS = ['mcp', 'skill', 'command']
+const SECRET_REFERENCE = /\{\{secret:([a-z][a-zA-Z0-9_]{0,63})\}\}/g
+const LIKE_SECRET = /\{\{\s*secrets?\b/i
+
+/**
+ * Refuses a server that names a secret Kettu would not give it.
+ * @param {any} server
+ * @param {Map<string, any>} declared
+ */
+function checkSecrets(server, declared) {
+  const { name, type, env, headers, ...rest } = server
+  const others = [rest.command, rest.url, ...(rest.args ?? [])]
+  if (others.some((text) => LIKE_SECRET.test(String(text ?? '')))) {
+    throw new Error(`A secret can only be named in a value of env or headers ("${name}")`)
+  }
+  for (const value of Object.values((type === 'stdio' ? env : headers) ?? {})) {
+    const text = String(value)
+    if (LIKE_SECRET.test(text.replace(SECRET_REFERENCE, ''))) {
+      throw new Error('Write a secret as {{secret:key}}, with the key of a secret setting')
+    }
+    for (const [, key = ''] of text.matchAll(SECRET_REFERENCE)) {
+      if (declared.get(key)?.type !== 'secret') {
+        throw new Error(`"${key}" is not a setting of the type "secret" in the plugin's manifest`)
+      }
+    }
+  }
+}
 
 /**
  * @typedef {{ group: string, permission?: string, session?: true, closed?: string, instead?: string }} ToolRule
@@ -32,8 +58,9 @@ function frontmatter(text) {
 /**
  * @param {string[]} permissions
  * @param {import('./testing.d.ts').PluginHarnessOptions} options
+ * @param {Map<string, any>} [declared] The plugin's settings, by key.
  */
-export function toolCalls(permissions, options) {
+export function toolCalls(permissions, options, declared = new Map()) {
   /** @type {import('./testing.d.ts').RecordedToolCall[]} */
   const calls = []
   /** @type {Map<string, { kind: string, mimeType: string, body: Buffer | string }>} */
@@ -160,6 +187,7 @@ export function toolCalls(permissions, options) {
         if (http ? !URL.canParse(server.url) : type !== 'stdio' || !server.command) {
           throw new Error('Give a stdio server a command, and an http one its url')
         }
+        checkSecrets(server, declared)
         const runs = http ? server.url : [server.command, ...(server.args ?? [])].join(' ')
         return add({ kind: 'mcp', name, description: '', type, runs, on: true, agents: 'all' })
       },

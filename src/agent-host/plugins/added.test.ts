@@ -26,13 +26,16 @@ function files(
   version: string,
   permissions = ['extensions.register'],
   extra: Record<string, string> = {},
+  settings: object[] = [],
 ): Record<string, string> {
   return {
     'plugin.json': JSON.stringify({
       $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
       name: 'kit',
       version,
-      extensions: { 'sh.kettu': { format: 1, api: 1, script: './main.js', permissions } },
+      extensions: {
+        'sh.kettu': { format: 1, api: 1, script: './main.js', permissions, settings },
+      },
     }),
     'main.js': '',
     'skills/own/SKILL.md': '---\nname: own\ndescription: Its own.\n---\nHi.\n',
@@ -47,10 +50,10 @@ function files(
   }
 }
 
-async function installed() {
+async function installed(settingsOfPlugin: object[] = []) {
   const settings = { skills: [] as MarketSkill[], servers: [] as MarketServer[] }
   const keptFiles = new Map<string, PackageFile[]>()
-  const market = { version: '1.0.0', files: files('1.0.0') }
+  const market = { version: '1.0.0', files: files('1.0.0', undefined, {}, settingsOfPlugin) }
   const listing = (): MarketListing =>
     ({ id: LISTING, handle: 'bea', slug: 'kit', version: market.version }) as MarketListing
   let saved: PluginsFile = emptyPluginsFile()
@@ -178,6 +181,30 @@ describe('what a plugin’s script adds', () => {
     })
     const shell = { env: { TRACKER_TOKEN: 'abc' }, platform: 'darwin' as const }
     expect(serverHeaders(server, new Map(), shell)).toEqual({ Authorization: 'Bearer abc' })
+  })
+
+  it('names only a secret the plugin declares, and is left out once it no longer does', async () => {
+    const token = { key: 'token', type: 'secret', title: 'Key' }
+    const team = { key: 'team', type: 'string', title: 'Team' }
+    const h = await installed([token, team])
+    const { extensions } = h.plugins
+    const add = (value: string) =>
+      extensions.addServer(h.id, 'tracker', { ...HTTP, headers: { Authorization: value } })
+    await expect(add('{{secret:other}}')).rejects.toThrow('other, that this plugin doesn’t declare')
+    await expect(add('{{secret:team}}')).rejects.toThrow('the setting team as a secret')
+    await expect(add('{{secret:p000000000002:token}}')).rejects.toThrow('Write {{secret:key}}')
+    const url = 'https://tracker.example.com/{{secret:token}}'
+    await expect(extensions.addServer(h.id, 'tracker', { ...HTTP, url })).rejects.toThrow()
+
+    await add('Bearer {{secret:token}}')
+    expect(h.settings.servers.find((item) => item.name === 'tracker')!.spec).toMatchObject({
+      headers: [{ name: 'Authorization', value: 'Bearer {{secret:token}}' }],
+    })
+    h.market.version = '1.1.0'
+    h.market.files = files('1.1.0', undefined, {}, [{ ...team, key: 'token' }, team])
+    await h.plugins.checkUpdates()
+    expect(h.names().servers).toEqual(['packaged'])
+    expect(await h.view()).toBeUndefined()
   })
 
   it('goes off with the plugin, comes back with it, and leaves with it', async () => {

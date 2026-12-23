@@ -114,6 +114,33 @@ describe('a plugin package', () => {
     expect(contents.warnings).toHaveLength(1)
   })
 
+  it('leaves out a server that names a secret the plugin does not declare as one', () => {
+    const setting = (key: string, type: string) => ({ key, type, title: key })
+    const settings = [setting('token', 'secret'), setting('team', 'string')]
+    const http = (value: string) => ({
+      type: 'sse',
+      url: 'https://a.example',
+      headers: { Authorization: value },
+    })
+    const { contents } = read([
+      manifest({ extensions: { 'sh.kettu': { format: 1, api: 1, settings } } }),
+      file('mcp.json', {
+        $schema: MCP_SCHEMA,
+        mcpServers: {
+          good: http('Bearer {{secret:token}}'),
+          program: { type: 'stdio', command: 'npx', env: { KEY: '{{secret:token}}' } },
+          other: http('{{secret:missing}}'),
+          plain: http('{{secret:team}}'),
+          form: http('{{secret:}}'),
+          args: { type: 'stdio', command: 'npx', args: ['{{secret:token}}'] },
+        },
+      }),
+    ])
+    expect(contents.servers.map((item) => item.name)).toEqual(['good', 'program'])
+    expect(contents.warnings).toHaveLength(4)
+    expect(contents.warnings.join('\n')).toContain('Write {{secret:key}}')
+  })
+
   it('turns MCP off for a file of another format version, or with a field it does not have', () => {
     const servers = { a: { type: 'stdio', command: 'npx' } }
     for (const mcp of [

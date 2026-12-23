@@ -17,7 +17,7 @@ import { foldName } from '../plugin-runtime/git-folder'
 import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from '../marketplace/skill-catalog'
 import type { LogFn } from '../storage'
 import { packagePath } from './manifest'
-import { parseServer, serverSpec, type PortableServer } from './mcp'
+import { parseServer, serverSpec, type DeclaredSettings, type PortableServer } from './mcp'
 import {
   PACKAGE_LIMITS,
   readPackageFolder,
@@ -93,6 +93,7 @@ async function checkServer(
   name: string,
   entry: Record<string, unknown>,
   root: string,
+  settings: DeclaredSettings,
 ): Promise<PortableServer> {
   const inner = packagePath(entry.command)
   const bundled =
@@ -101,7 +102,7 @@ async function checkServer(
       (info) => info.isFile(),
       () => false,
     ))
-  const read = parseServer(name, entry, bundled ? [{ path: inner }] : [], tEnglish)
+  const read = parseServer(name, entry, bundled ? [{ path: inner }] : [], settings, tEnglish)
   if (typeof read === 'string') throw refused(`the MCP server "${name}"`, read)
   return read
 }
@@ -207,7 +208,7 @@ export class PluginExtensions {
   addServer(pluginId: string, name: string, entry: Record<string, unknown>): Promise<AddedItem> {
     return this.change(pluginId, async (record) => {
       const root = this.home.packageDir(record)
-      const portable = await checkServer(name, entry, root)
+      const portable = await checkServer(name, entry, root, record.contents.settings)
       if (record.contents.servers.some((server) => server.name === name)) {
         throw refused(`the MCP server "${name}"`, 'the plugin’s package has a server of that name')
       }
@@ -338,7 +339,8 @@ export class PluginExtensions {
     const out: AddedItem[] = []
     for (const { name, entry } of record.added.servers) {
       const item = servers.find((server) => server.id === pluginItemId(pluginId, name))
-      if (item) out.push(serverView(await checkServer(name, entry, root), item))
+      if (item)
+        out.push(serverView(await checkServer(name, entry, root, record.contents.settings), item))
     }
     for (const { name, description } of record.added.skills) {
       const item = skills.find((skill) => skill.id === pluginItemId(pluginId, name))
@@ -361,11 +363,12 @@ export class PluginExtensions {
   }
 
   /** What the plugin's page shows of what the script added. */
-  view({ added }: PluginRecord): PluginAdded | undefined {
+  view({ added, contents }: PluginRecord): PluginAdded | undefined {
     if (!added || empty(added)) return undefined
     return {
       servers: added.servers.flatMap(({ name, entry }) => {
-        const read = parseServer(name, entry, [{ path: packagePath(entry.command) ?? '' }])
+        const file = { path: packagePath(entry.command) ?? '' }
+        const read = parseServer(name, entry, [file], contents.settings)
         if (typeof read === 'string') return []
         return [{ name, type: read.type, runs: redactLogText(read.runs) }]
       }),
@@ -377,7 +380,8 @@ export class PluginExtensions {
   /**
    * What the script added, for a version of the package about to be put in place in `root`: what
    * still fits it. A version that has an item of the same name itself, no longer holds the program
-   * a server runs, or may not add extensions any more leaves that out for good.
+   * a server runs or declares the secret it names, or may not add extensions any more leaves that
+   * out for good.
    */
   async again(
     record: PluginRecord,
@@ -396,7 +400,7 @@ export class PluginExtensions {
     for (const { name, entry } of record.added.servers) {
       if (contents.servers.some((own) => own.name === name)) continue
       try {
-        servers.push(await checkServer(name, entry, root))
+        servers.push(await checkServer(name, entry, root, contents.settings))
         added.servers.push({ name, entry })
       } catch (error) {
         left(`the MCP server ${name}`, error)

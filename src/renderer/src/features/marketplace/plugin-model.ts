@@ -15,7 +15,9 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { ArtifactTypeName } from '@shared/artifact-types'
 import type { MarketRuntimeTier, PublishAdds } from '@shared/market-publish'
+import type { MarketServer } from '@shared/marketplace'
 import { NATIVE_PERMISSION } from '@shared/plugin-native'
+import { serverSecretKeys } from '@shared/plugin-secret-refs'
 import {
   declaredSettings,
   describePermission,
@@ -390,6 +392,19 @@ export function pluginOfItem(
   const item = pluginItem(id)
   if (!item) return null
   return plugins?.find((plugin) => plugin.id === item.pluginId) ?? null
+}
+
+/** The secrets of its plugin a server names that are not filled in, which it does not run without. */
+export function waitingSecrets(
+  server: MarketServer,
+  plugins: readonly InstalledKettuPlugin[] | null,
+): { plugin: InstalledKettuPlugin; settings: PluginSetting[] } | null {
+  if (!server.on) return null
+  const plugin = pluginOfItem(plugins, server.id)
+  if (!plugin?.enabled) return null
+  const unset = serverSecretKeys(server).filter((key) => !plugin.secretsSet?.includes(key))
+  const settings = plugin.contents.settings.filter((setting) => unset.includes(setting.key))
+  return settings.length > 0 ? { plugin, settings } : null
 }
 
 /** Whether a kept id is an item a plugin brought, whether or not the plugin is known yet. */

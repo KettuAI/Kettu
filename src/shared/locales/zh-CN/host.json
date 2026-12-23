@@ -2252,6 +2252,10 @@
       "command": "它的命令只能是一个程序的名字，或包里以 ./ 开头的路径",
       "url": "它的网址只能是 https 地址，或这台电脑上的 http 地址",
       "unknownFolder": "Kettu 不认识这个文件夹",
+      "secretUnknown": "它引用了密钥设置 {{key}}，但这个插件没有声明它。在 plugin.json 的设置里加上它，类型写 secret",
+      "secretType": "它把设置 {{key}} 当作密钥引用，但这个设置不是密钥。在 plugin.json 里把它的类型写成 secret",
+      "secretForm": "它引用密钥的写法 Kettu 不认识。写成 {{form}}，key 换成这个插件自己的密钥设置的 key",
+      "secretPlace": "只有 env 或 headers 的值里可以引用密钥，写成 {{form}}",
       "icon": {
         "missing": "包里没有这个文件",
         "tooLarge": "它超过 {{kb}} KB",
