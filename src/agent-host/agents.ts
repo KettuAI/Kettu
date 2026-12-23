@@ -14,7 +14,6 @@ import type {
   AgentProviderAction,
   AgentStatus,
   AgentTask,
-  AgentCliManual,
   AgentUpdate,
   AgyFolderProbe,
   AgyIsolationInfo,
@@ -30,7 +29,6 @@ import type {
   McpStatus,
   OptionsRefresh,
   PlanLimit,
-  ProgramMethod,
   ResetSpendCode,
   VersionMoveReason,
 } from '@shared/agent-host'
@@ -189,7 +187,6 @@ import {
   uninstallPlan,
   updatePlan,
   type ArchiveEntry,
-  type GlobalInstall,
   type InstallPlan,
   type ProgramVersionCheck,
   type UpdatePlan,
@@ -282,6 +279,7 @@ import { proxyFetch, type Fetch } from './proxy-fetch'
 import { isTransientOrProxyNetworkError } from './proxy-health'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
+import { startFailure } from './failure-output'
 import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
 import {
   fetchRegistry,
@@ -346,6 +344,10 @@ import {
   registeredByDefault,
   shimTarget,
   outsideProject,
+  withProject,
+  manualUpdate,
+  programBroken,
+  type ProgramRoute,
   symlinkGlobalRoute,
   isLocalNpmWrapper,
   unhashed,
@@ -356,6 +358,7 @@ import {
   programOf,
   sameUpdate,
 } from './agent-manager/program'
+import { movedScriptFolders, ScriptRegions } from './agent-manager/script-install'
 import {
   sameEffectiveAgentProxy,
   stripZCodeProxyEnv,
@@ -434,6 +437,7 @@ export class AgentManager {
   private readonly npmConfigs = new Map<string, Promise<NpmConfig | null>>()
   /** The host's requests to the internet, through the agents' proxy as it is at each one. */
   private readonly net: Fetch
+  private readonly scriptRegions = new ScriptRegions((...args) => this.net(...args))
   /** What the agents of plugins started, each to end with its agent as a plugin's programs do. */
   private readonly pluginTrees: ProgramKeeper | null
   hooks: AgentSessionHooks = {
@@ -735,13 +739,7 @@ export class AgentManager {
     let effective: Detection
     let installedCli: string | null = null
     let plans: InstallPlan[]
-    let route: {
-      method: ProgramMethod | null
-      global: GlobalInstall | null
-      brewCask: string | null
-      externallyManaged: boolean
-      otherManager?: string
-    } = {
+    let route: ProgramRoute = {
       method: null,
       global: null,
       brewCask: null,
@@ -897,13 +895,7 @@ export class AgentManager {
     detection: Detection,
     env: Env,
     node: Pick<NodeProbe, 'nodePath' | 'nodeVersion'> | null = null,
-  ): Promise<{
-    method: ProgramMethod | null
-    global: GlobalInstall | null
-    brewCask: string | null
-    externallyManaged: boolean
-    otherManager?: string
-  }> {
+  ): Promise<ProgramRoute> {
     const none = { method: null, global: null, brewCask: null, externallyManaged: false }
     if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
@@ -921,17 +913,22 @@ export class AgentManager {
         platform,
         home: os.homedir(),
         ...(xdgDataHome ? { xdgDataHome } : {}),
+        scriptFolders: movedScriptFolders(installs, { platform, env }),
       })
       if (!method) return null
       const global = packageGlobalInstallOf(installs, file, platform)
       const brewCask = method === 'brew' ? brewCaskOf(installs, file, platform) : null
       return {
         method,
-        global: global?.manager === method ? global : null,
+        global: global?.manager === method ? withProject(global, file) : null,
         brewCask,
         externallyManaged: false,
       }
     }
+    const placed = (route: NonNullable<ReturnType<typeof routeOf>>) =>
+      outsideProject(route, installs.npm, platform, () =>
+        this.npmPrefix(this.deps.env.nodeProbe().npmPath),
+      )
     const resolveReal =
       platform === 'win32' && this.deps.windowsNvmProxy?.fs
         ? this.deps.windowsNvmProxy.fs.realpath
@@ -959,14 +956,14 @@ export class AgentManager {
       const otherManager = otherManagerOf(installs, realTarget, platform)
       if (otherManager) return { ...none, otherManager }
       const fromShim = routeOf(target) ?? routeOf(realTarget)
-      if (fromShim) return outsideProject(fromShim, platform)
+      if (fromShim) return placed(fromShim)
     }
     if (platform !== 'win32' && foundIsSymlink) {
       const fromSymlinkGlobal = await symlinkGlobalRoute(found, routeOf)
       if (fromSymlinkGlobal) return fromSymlinkGlobal
     }
     const direct = routeOf(real)
-    if (direct) return outsideProject(direct, platform)
+    if (direct) return placed(direct)
     if (platform === 'win32') {
       const nvmProxyTarget = await resolveWindowsNvmProxyTarget(real, {
         found,
@@ -988,7 +985,7 @@ export class AgentManager {
     if (managedRoot) {
       const p = platform === 'win32' ? path.win32 : path.posix
       const fromRoot = routeOf(p.join(managedRoot, 'package.json'))
-      if (fromRoot) return fromRoot
+      if (fromRoot) return placed(fromRoot)
     }
     if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
       return { method: 'npm', global: null, brewCask: null, externallyManaged: false }
@@ -1746,7 +1743,7 @@ export class AgentManager {
         lost.catch(() => {})
         try {
           const failExited = (info: ExitInfo): never => {
-            const tail = slot.progress.lastLines(3).join(' ')
+            const tail = startFailure(slot.progress.lastLines(200))
             const exit = exitText(slot.name, info)
             throw new Error(`${t('agent.exitedBeforeReady', { exit })}${tail ? ` ${tail}` : ''}`)
           }
@@ -4040,9 +4037,10 @@ export class AgentManager {
     const { platform, diagnostics } = this.deps
     const timeoutMs = this.timings.installMs
     const wasAvailable = h.detection?.state === 'available'
+    const reinstall = programBroken(h)
     const versionBefore = this.userProgram(h)?.version ?? null
     const verifyAfterUpdate = (): void => {
-      if (wasAvailable && h.detection?.state !== 'available') {
+      if ((wasAvailable || reinstall) && h.detection?.state !== 'available') {
         throw new Error(
           h.detection?.detail ?? t('agent.binaryInstall.incomplete', { agent: h.def.name }),
         )
@@ -4184,7 +4182,9 @@ export class AgentManager {
     // The updater of a program another manager installed would put a second copy beside it.
     if (h.detection?.cliCustomLauncher || h.cliExternallyManaged || h.cliOtherManager) return null
     const mine = this.userProgram(h)
-    if (!mine) return null
+    const reinstall = programBroken(h)
+    // Without a version there is none to keep to a range the harness needs.
+    if (!mine || (reinstall && this.ownRange(h))) return null
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
     const channel = await this.readClaudeUpdateChannel(h)
@@ -4236,9 +4236,19 @@ export class AgentManager {
         : method === 'script' && installs.selfUpdateVersion
           ? pinnedVersion
           : null
-      const plan = await updatePlan(installs, method, {
+      const env = this.deps.env.agentEnv()
+      const scripted =
+        method === 'script'
+          ? await this.scriptRegions.installsFor(installs, mine.path, {
+              platform,
+              env,
+              home: os.homedir(),
+            })
+          : installs
+      const plan = await updatePlan(scripted, method, {
         platform,
-        env: this.deps.env.agentEnv(),
+        env,
+        reinstall,
         npm: this.deps.env.nodeProbe().npmPath,
         isExecutable: (file) => isExecutableFile(file, platform),
         program: mine.path,
@@ -4249,6 +4259,7 @@ export class AgentManager {
       })
       if (plan) return plan
     }
+    if (reinstall) return null
     if (method === null) {
       // Standalone CLIs (like `agy`, `codex`, `claude`, `pi`) that live outside a package manager
       // store can self-update in place from custom paths.
@@ -4269,17 +4280,6 @@ export class AgentManager {
       }
     }
     return null
-  }
-
-  /** Why no command updates the user's program, for one a newer version is out for. */
-  private manualUpdate(h: Harness): AgentCliManual {
-    if (h.detection?.cliCustomLauncher) return { reason: 'launcher' }
-    if (h.cliExternallyManaged) return { reason: 'app' }
-    if (h.cliOtherManager) return { reason: 'manager', manager: h.cliOtherManager }
-    if ((h.cliMethod === 'npm' || h.cliMethod === 'pnpm') && !h.cliGlobal?.dir) {
-      return { reason: 'not-global', manager: h.cliMethod }
-    }
-    return { reason: h.cliMethod ? 'unsupported' : 'unknown' }
   }
 
   /**
@@ -9783,7 +9783,8 @@ export class AgentManager {
             update: cliVersion && cliCommand ? { version: cliVersion, command: cliCommand } : null,
             checkable: this.canCheckProgram(h),
             newerVersion: cliVersion,
-            ...(cliVersion && !cliCommand ? { manual: this.manualUpdate(h) } : {}),
+            ...(cliVersion && !cliCommand ? { manual: manualUpdate(h) } : {}),
+            reinstall: programBroken(h) ? this.cliCommands.get(h) : undefined,
           }
         : null,
       configDir: config
@@ -10118,7 +10119,7 @@ export class AgentManager {
    * looks up tools such as brew on PATH, which `status` does not wait for.
    */
   private async refreshCliCommand(h: Harness): Promise<void> {
-    const version = this.cliUpdateVersion(h)
+    const version = programBroken(h) ? 'reinstall' : this.cliUpdateVersion(h)
     if (!version) {
       this.cliCommandKeys.delete(h)
       this.cliCommands.delete(h)
@@ -10140,7 +10141,7 @@ export class AgentManager {
     this.cliCommandKeys.set(h, key)
     const plan = await this.cliUpdatePlan(h).catch(() => null)
     if (this.cliCommandKeys.get(h) !== key) return
-    if (plan) this.cliCommands.set(h, plan.command)
+    if (plan && (plan.run || version !== 'reinstall')) this.cliCommands.set(h, plan.command)
     else this.cliCommands.delete(h)
     this.emit(this.home(h))
   }

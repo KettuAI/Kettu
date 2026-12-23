@@ -228,6 +228,10 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
   }
 }
 
+/** A line that says what set off the round below it, which means nothing anywhere else. */
+const opensRound = (entry: OwnEntry): boolean =>
+  entry.kind === 'notice' && entry.backgroundEnded === true
+
 /**
  * A thread's entries the host added and keeps while a replay rebuilds it, artifact entries,
  * started sessions, git events, turn ends and its own notices: each goes back after the entry it
@@ -259,7 +263,7 @@ export class ReplayKeeper {
   before(entry: ThreadEntry): OwnEntry[] {
     if (entry.kind !== 'user') return []
     const ended = this.users++
-    return this.take((k) => k.turn <= ended)
+    return this.take((k) => k.turn <= ended).filter((entry) => !opensRound(entry))
   }
 
   /** The kept entries that go in right after this entry of the replay. */
@@ -270,7 +274,7 @@ export class ReplayKeeper {
 
   /** What the replay never came back to, for its end. */
   rest(): OwnEntry[] {
-    return this.take(() => true)
+    return this.take(() => true).filter((entry) => !opensRound(entry))
   }
 
   private take(test: (kept: { entry: OwnEntry; turn: number }) => boolean): OwnEntry[] {

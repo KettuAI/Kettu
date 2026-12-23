@@ -1460,6 +1460,8 @@ export type ThreadEntry =
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
       restarted?: true
+      /** Background work ended here and set off the round below: a small line that opens it. */
+      backgroundEnded?: true
       /** The session's model provider changed here, null for the agent's own sign-in: a small line. */
       runsOn?: { providerId: string | null }
     }
@@ -1951,6 +1953,8 @@ export interface ProjectMcpEntry {
   selfRun?: string[]
   /** The card asks only whether the folder's instruction files, such as `AGENTS.md`, may load. */
   instructions?: boolean
+  /** The card asks whether the harness may trust the folder, which may declare nothing at all. */
+  folderTrust?: boolean
   /** Only names what the harness runs anyway, with nothing to answer. */
   notice?: true
   decision: ProjectMcpAnswer | null
@@ -5028,6 +5032,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.selfRun === undefined ||
           isListOf(value.selfRun, (item): item is string => typeof item === 'string')) &&
         (value.instructions === undefined || typeof value.instructions === 'boolean') &&
+        (value.folderTrust === undefined || typeof value.folderTrust === 'boolean') &&
         (value.notice === undefined || value.notice === true) &&
         (value.decision === null || isProjectAnswer(value.decision)) &&
         (value.after === null || typeof value.after === 'string')

@@ -47,8 +47,10 @@ import { isCommandEcho } from './shell'
 import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 import { ContentBlock, ToolMedia } from './tool-parts'
+import { UntrustedFolderNote } from './untrusted-folder-note'
 import { useAnswering } from './use-answering'
 import { cachedStats, useDiffStats } from './use-diff-stats'
+import { useUntrustedFolder } from './use-untrusted-folder'
 
 const ACTION_KEY = {
   read: 'read',
@@ -284,6 +286,7 @@ export function PermissionEntry({
   )
   const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
+  const untrusted = useUntrustedFolder(targetSessionId, agentId)
   const toolLabels = useToolCallLabels()
   const root = useRef<HTMLDivElement>(null)
   useDiffStats(entry.content)
@@ -474,6 +477,16 @@ export function PermissionEntry({
     })
     if (media.length > 0) {
       more.push(<ToolMedia key="media" sessionId={sessionId} entryId={entry.id} media={media} />)
+    }
+    if (untrusted && !permission.options.some((option) => option.kind === 'allow_always')) {
+      more.push(
+        <UntrustedFolderNote
+          key="untrusted"
+          sessionId={targetSessionId}
+          asked={untrusted.asked}
+          agentName={agentName}
+        />,
+      )
     }
     if (level) {
       more.push(
