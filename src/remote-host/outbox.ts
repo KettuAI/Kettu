@@ -837,6 +837,8 @@ function stateKey(value: unknown): string | null {
       if (typeof fields.removedId === 'string') return idKey('agentInbox', fields.removedId)
       return null
     }
+    case 'reminder.changed':
+      return idKey('reminder', of('reminder').id ?? fields.removedId)
     default:
       return typeof kind === 'string' && WHOLE_STATES.has(kind) ? kind : null
   }

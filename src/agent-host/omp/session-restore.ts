@@ -14,6 +14,7 @@ import { isInside } from '../paths'
 import { SessionMapper } from '../pi/mapper'
 import type { PiEntry } from '../pi/protocol'
 import { folderName } from '../pi/session-files'
+import { paced } from '../replay-pace'
 import type { MapperContext, MapperOutput } from '../session-updates'
 
 const MODEL_RESTORE_ERROR_RE = /could not restore model\s+([^\r\n]+)/i
@@ -469,15 +470,18 @@ export async function replayOmpLocalHistory(options: {
   cwd: string
   platform: Platform
   deliver: (build: (ctx: MapperContext) => MapperOutput | null) => boolean
+  signal?: AbortSignal | undefined
 }): Promise<{ ok: boolean; emitted: boolean }> {
   const branch = await readOmpSessionBranch(options)
   if (!branch) return { ok: false, emitted: false }
   const mapper = new SessionMapper(options.cwd)
   let emitted = false
-  for (const entry of branch.entries) {
-    if (options.deliver((ctx) => mapper.entry(entry, ctx))) {
-      emitted = true
-    }
-  }
+  await paced(
+    branch.entries,
+    (entry) => {
+      if (options.deliver((ctx) => mapper.entry(entry, ctx))) emitted = true
+    },
+    { signal: options.signal },
+  )
   return { ok: true, emitted }
 }

@@ -1,3 +1,5 @@
+import { RowClock } from '@renderer/features/reminders/row-clock'
+import { usePendingReminder } from '@renderer/stores/reminders'
 import {
   memo,
   useCallback,
@@ -152,6 +154,7 @@ function pointAnchor(x: number, y: number, size = 0): VirtualAnchor {
 const BADGE_WORKTREE = 1
 const BADGE_PR = 2
 const BADGE_SUBAGENT = 4
+const BADGE_REMINDER = 8
 
 // Isolated leaf component so the shared 30 s clock tick never re-renders the whole session row.
 export const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { updatedAt: number }) {
@@ -604,7 +607,8 @@ export const SessionRow = memo(function SessionRow({
   const activeBadgeBits =
     (hasWorktreeBadge ? BADGE_WORKTREE : 0) |
     (hasPrBadge ? BADGE_PR : 0) |
-    (hasSubagentBadge ? BADGE_SUBAGENT : 0)
+    (hasSubagentBadge ? BADGE_SUBAGENT : 0) |
+    BADGE_REMINDER
   const badgeOpen = (badgeMask & activeBadgeBits) !== 0
   const pinScope = sessionPinScope(summary)
   const projectPinned = pinScope === 'project'
@@ -636,8 +640,9 @@ export const SessionRow = memo(function SessionRow({
     botWorkActive ? { ...summary, activeBotRequest: true } : summary,
   )
   const hasIndicator = !away && hasSessionIndicator(status, expiring)
+  const reminder = usePendingReminder(summary.id)
   const showActivityTime = shouldShowSessionRowTime({
-    enabled: showSidebarActivityTime,
+    enabled: showSidebarActivityTime && !reminder,
     away,
     hasIndicator: hasIndicator || archivePending,
     updatedAt: summary.updatedAt,
@@ -784,6 +789,16 @@ export const SessionRow = memo(function SessionRow({
       onPopupOpenChange={(open) => setBadgeOpen(BADGE_SUBAGENT, open)}
     />
   )
+  const clock = reminder && (
+    <RowClock
+      reminder={reminder}
+      onOpen={() => {
+        cancelCardTimers()
+        setCardOpen(false)
+      }}
+      onPopupOpenChange={(open) => setBadgeOpen(BADGE_REMINDER, open)}
+    />
+  )
   const indicatorLabel =
     status.running && node.summary.phase === 'waiting_model'
       ? node.summary.modelWait?.attempt !== undefined
@@ -836,6 +851,7 @@ export const SessionRow = memo(function SessionRow({
       )}
       {gone && <span className="sr-only">{gone}</span>}
       {subagentsMark}
+      {clock}
       <RowEnd empty={!hasEndContent}>
         {dirTag && (
           <span
@@ -1253,7 +1269,12 @@ export const SessionRow = memo(function SessionRow({
             <RingSpinner />
           </span>
         ) : (
-          hasIndicator && indicator
+          (clock || hasIndicator) && (
+            <>
+              {clock}
+              {hasIndicator && indicator}
+            </>
+          )
         ),
       }}
     />
@@ -1344,7 +1365,7 @@ export const SessionRow = memo(function SessionRow({
             hasPrBadge,
             hasSubagentBadge,
             inlineChildToggle,
-          })
+          }) || reminder
             ? ''
             : undefined
         }

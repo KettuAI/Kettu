@@ -62,6 +62,7 @@ import {
 } from '../session-updates'
 import { forkPrompt, sidePromptBlocks } from '../side-chat'
 import { projectRoots } from '../project-settings'
+import { paced, ReplayGate, type PaceOptions } from '../replay-pace'
 import {
   chatGptPlanLabel,
   mapAccount,
@@ -239,6 +240,9 @@ const MODELS_REREAD_MS = 60_000
 
 /** The kinds of thread `thread/list` names, as codex-acp listed them; subagents are left out. */
 const LISTED_SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'unknown']
+
+// Notifications that add to a thread or its turns.
+const CONVERSATION = /^(?:turn\/|item\/|error$)/
 
 // Notifications that change nothing Kettu shows.
 const QUIET = new Set([
@@ -1034,6 +1038,19 @@ type Delivery = { method: string; params: unknown }
 type PendingItem =
   { kind: 'notification'; delivery: Delivery } | { kind: 'effects'; effects: MapperEffect[] }
 
+type GeneratedImageFile = Extract<ThreadItem, { type: 'imageGeneration' }> & { savedPath: string }
+
+/** Whether a finished image names its file without carrying the image. */
+function lacksGeneratedImage(item: ThreadItem): item is GeneratedImageFile {
+  return (
+    item.type === 'imageGeneration' &&
+    item.status === 'completed' &&
+    item.failure == null &&
+    !(typeof item.result === 'string' && item.result.trim() !== '') &&
+    Boolean(item.savedPath)
+  )
+}
+
 export interface CodexConnectionTimings {
   /** How long a control-plane RPC stays unanswered before triggering a liveness probe (0 disables). */
   rpcStallProbeMs?: number
@@ -1054,6 +1071,9 @@ export class CodexConnection implements AgentConnection {
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
+  private readonly gate = new ReplayGate((error) =>
+    this.hooks.log('error', `Codex event held by a replay: ${(error as Error).message}`),
+  )
   /** Formal titles observed for subagent threads (from thread metadata or renames). */
   private readonly subagentTitles = new Map<string, string>()
   /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
@@ -2222,6 +2242,19 @@ export class CodexConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const record = await this.resume(sessionId, cwd, options)
+    await this.gate.run(record.id, () => this.replayTree(record, options.signal))
+    this.scheduleContextSync(record.id)
+    return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
+  }
+
+  /** Replays a thread, then those of its subagents that Kettu shows. */
+  private async replayTree(record: ThreadRecord, signal: AbortSignal | undefined): Promise<void> {
+    const pace: PaceOptions = {
+      signal,
+      check: () => {
+        if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      },
+    }
     const replayed = new Set<string>([record.id])
     const queue: Array<{ childId: string; parentId: string }> = []
     const enqueue = (parentId: string, children: string[]): void => {
@@ -2231,7 +2264,7 @@ export class CodexConnection implements AgentConnection {
         queue.push({ childId, parentId })
       }
     }
-    const rootReplay = await this.replay(record)
+    const rootReplay = await this.replay(record, record.id, pace)
     enqueue(record.id, rootReplay.children)
     while (queue.length > 0) {
       const { childId, parentId } = queue.shift()!
@@ -2242,7 +2275,7 @@ export class CodexConnection implements AgentConnection {
       }
       const childRecord = this.threads.get(childId) ?? this.child(childId, parentId)
       try {
-        const childReplay = await this.replay(childRecord)
+        const childReplay = await this.replay(childRecord, record.id, pace)
         await this.backfillSubagentTitle(
           childId,
           parentId,
@@ -2251,6 +2284,8 @@ export class CodexConnection implements AgentConnection {
         )
         enqueue(childId, childReplay.children)
       } catch (error: unknown) {
+        signal?.throwIfAborted()
+        pace.check?.()
         this.hooks.log(
           'warn',
           `Could not replay Codex subagent ${childId}: ${(error as Error).message}`,
@@ -2258,8 +2293,6 @@ export class CodexConnection implements AgentConnection {
         await this.backfillSubagentTitle(childId, parentId, null, null)
       }
     }
-    this.scheduleContextSync(record.id)
-    return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
 
   /** The thread's history, oldest first, each item with its turn. */
@@ -2309,7 +2342,11 @@ export class CodexConnection implements AgentConnection {
   }
 
   /** Replays a thread's items to its target; returns discovered subagents and metadata. */
-  private async replay(record: ThreadRecord): Promise<{
+  private async replay(
+    record: ThreadRecord,
+    rootId: string,
+    pace: PaceOptions,
+  ): Promise<{
     children: string[]
     thread: Thread | null
     firstUserText: string | null
@@ -2319,18 +2356,26 @@ export class CodexConnection implements AgentConnection {
     const children: string[] = []
     const codexHome = this.effectiveCodexHome()
     let firstUserText: string | null = null
-    for (const { item } of entries) {
-      if (firstUserText === null && item.type === 'userMessage') {
-        firstUserText = firstUserItemText(item.content)
-      }
-      for (const child of childThreads(item, record.id)) {
-        this.learnChild(child, record.id)
-        if (!children.includes(child)) children.push(child)
-      }
-      const hydrated = await this.hydrateGeneratedImage(record.id, codexHome, item)
+    this.gate.seal(rootId)
+    const apply = (item: ThreadItem): void => {
       const target = this.targets.get(record.id)
-      if (target) target.apply(record.mapper.replay(hydrated, target.context(), record.id))
+      if (target) target.apply(record.mapper.replay(item, target.context(), record.id))
     }
+    await paced(
+      entries,
+      ({ item }) => {
+        if (firstUserText === null && item.type === 'userMessage') {
+          firstUserText = firstUserItemText(item.content)
+        }
+        for (const child of childThreads(item, record.id)) {
+          this.learnChild(child, record.id)
+          if (!children.includes(child)) children.push(child)
+        }
+        if (!lacksGeneratedImage(item) || !codexHome) return apply(item)
+        return this.hydrateGeneratedImage(record.id, codexHome, item).then(apply)
+      },
+      pace,
+    )
     return { children, thread, firstUserText }
   }
 
@@ -2380,19 +2425,9 @@ export class CodexConnection implements AgentConnection {
    */
   private async hydrateGeneratedImage(
     threadId: string,
-    codexHome: string | null,
-    item: ThreadItem,
+    codexHome: string,
+    item: GeneratedImageFile,
   ): Promise<ThreadItem> {
-    if (
-      item.type !== 'imageGeneration' ||
-      item.status !== 'completed' ||
-      item.failure != null ||
-      (typeof item.result === 'string' && item.result.trim() !== '') ||
-      !item.savedPath ||
-      !codexHome
-    ) {
-      return item
-    }
     const data = await readCodexGeneratedImage({
       codexHome,
       threadId,
@@ -3747,6 +3782,35 @@ export class CodexConnection implements AgentConnection {
   }
 
   private onNotification(method: string, params: unknown): void {
+    const root = this.replayRoot(method, (params ?? {}) as Record<string, unknown>)
+    const handle = (): void => this.handleNotification(method, params)
+    if (root && this.gate.keep(root, handle, CONVERSATION.test(method))) return
+    handle()
+  }
+
+  /** The session whose replay a notification waits for; null for one that never waits. */
+  private replayRoot(method: string, p: Record<string, unknown>): string | null {
+    // The withdrawal of a request reaches it wherever it waits, and an account is no session's.
+    if (method === 'serverRequest/resolved' || method.startsWith('account/')) return null
+    if (method === 'thread/started') {
+      const parent = p.thread ? subagentParentId(p.thread as Thread) : null
+      return parent ? this.topOf(parent) : null
+    }
+    return typeof p.threadId === 'string' ? this.topOf(p.threadId) : null
+  }
+
+  /** The thread at the top of the subagents a thread belongs to, or itself. */
+  private topOf(threadId: string): string {
+    const seen = new Set<string>()
+    let current = threadId
+    while (!seen.has(current)) {
+      seen.add(current)
+      current = this.parents.get(current) ?? current
+    }
+    return current
+  }
+
+  private handleNotification(method: string, params: unknown): void {
     const p = (params ?? {}) as Record<string, unknown>
     switch (method) {
       case 'serverRequest/resolved':
@@ -4360,6 +4424,11 @@ export class CodexConnection implements AgentConnection {
   ): Promise<unknown> {
     const p = params as { threadId?: string }
     const threadId = typeof p?.threadId === 'string' ? p.threadId : null
+    const replayed = threadId ? this.gate.released(this.topOf(threadId)) : null
+    if (replayed) {
+      await replayed
+      signal.throwIfAborted()
+    }
     const target = threadId ? this.targets.get(threadId) : undefined
     if (refusal(method) === null) throw methodNotFound(method)
     if (!target || !threadId) {

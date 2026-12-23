@@ -249,6 +249,40 @@ describe('OMP session restore helpers (#5785)', () => {
     ).toBe(true)
   })
 
+  it('replays a long transcript in slices and stops when told', async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-omp-long-')))
+    tempDirs.push(root)
+    const file = path.join(root, 'long.jsonl')
+    const lines: unknown[] = [{ type: 'session', version: 3, id: 'long', cwd: root }]
+    for (let i = 0; i < 3_000; i++) {
+      lines.push({
+        type: 'message',
+        id: `h${i}`,
+        parentId: i === 0 ? null : `h${i - 1}`,
+        message: { role: 'user', content: `Prompt ${i}` },
+      })
+    }
+    await writeFile(file, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+    let taken = 0
+    const abort = new AbortController()
+    const replay = replayOmpLocalHistory({
+      file,
+      root,
+      sessionId: 'long',
+      cwd: root,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      signal: abort.signal,
+      deliver: () => {
+        // The first slice asks to stop as soon as the loop gets a turn.
+        if (taken++ === 0) setImmediate(() => abort.abort(new Error('stop')))
+        return true
+      },
+    })
+    await expect(replay).rejects.toThrow('stop')
+    expect(taken).toBeGreaterThan(0)
+    expect(taken).toBeLessThan(3_000)
+  })
+
   it('recovers natively on AcpConnection.loadSession when omp rejects a deleted model and degrades cleanly without models', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-omp-acp-restore-'))
     tempDirs.push(root)

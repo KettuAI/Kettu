@@ -64,7 +64,7 @@ function linkHostOf(url: string): string {
   }
 }
 
-function HomeContextMarkdown({
+export function HomeContextMarkdown({
   markdown,
   projectPath,
   sessionId,

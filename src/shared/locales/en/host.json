@@ -2967,5 +2967,15 @@
     "pluginGone": "The plugin that added this model provider is off or was removed. Turn it on again, or choose another model.",
     "addressChanged": "The addresses of this provider just changed. Check them and try again.",
     "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
+  },
+  "reminders": {
+    "title": "Time to look at “{{title}}”",
+    "body": "You asked to be reminded",
+    "late": "Meant for {{time}}",
+    "notFound": "This reminder is gone",
+    "handled": "This reminder was already handled",
+    "past": "That time has passed",
+    "tooFar": "That time is too far away",
+    "archived": "Restore the session to set a reminder"
   }
 }

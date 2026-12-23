@@ -6,6 +6,7 @@
 // permission request asks for, with the session's title, and only a request told this way can be
 // answered from it: nobody should allow what they were not shown.
 
+import { attentionReminder } from '@shared/attention'
 import type { HostToMain } from '@shared/host-control'
 import { redactLogText } from '@shared/log/process-log'
 import {
@@ -73,7 +74,7 @@ export class PluginChannels {
    * answer that request. `full` is all of what a finished Routine run said, its secrets masked.
    */
   notice(message: Notice, facts?: RequestFacts | null, full?: string): void {
-    const kind = noticeKindOf(message.kind)
+    const kind = attentionReminder(message) ? 'permission' : noticeKindOf(message.kind)
     const asked =
       facts && message.kind === 'permission' && message.request?.allow && message.request.deny
         ? {
