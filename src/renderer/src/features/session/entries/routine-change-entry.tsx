@@ -12,6 +12,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { isHeldBack } from '@shared/routine-hold'
 import { WORKING_RUNS, type RoutineHold } from '@shared/routines'
 import type { RoutineAction, RoutineCardFields, RoutineChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -289,7 +290,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
 /** That someone outside asks, and how far the runs go for it, whatever the rows above say. */
 function HoldNote({ action, hold }: { action: RoutineAction; hold: RoutineHold }) {
   const { t, i18n } = useTranslation('session')
-  if (!hold.outside && (hold.level === 'full' || action === 'delete')) return null
+  if (!isHeldBack(hold) || (!hold.outside && action === 'delete')) return null
   return (
     <p className="ks-routine-rows__note">
       {[

@@ -11,8 +11,11 @@ import {
 import { isBotGrantLevel, type BotGrantLevel } from './bots'
 import type { Routine, RoutineHold } from './routines'
 
-/** What stands in where the level of someone else's turn is not known. */
-export const UNKNOWN_HOLD: RoutineHold = { outside: true, level: 'read' }
+/**
+ * What a Routine marked before the level was kept has: it came through a channel, perhaps from the
+ * owner's own private chat, and goes as far as it is set to.
+ */
+const MARK_ONLY: RoutineHold = { outside: false, level: 'full' }
 
 export function isRoutineHold(value: unknown): value is RoutineHold {
   if (typeof value !== 'object' || value === null) return false
@@ -20,11 +23,16 @@ export function isRoutineHold(value: unknown): value is RoutineHold {
   return typeof outside === 'boolean' && isBotGrantLevel(level)
 }
 
-/** The Routine's hold; one marked before the level was kept only reads. Null for the owner's own. */
+/** The Routine's hold; null for the owner's own. */
 export function routineHoldOf(
   routine: Pick<Routine, 'hold' | 'startedOutside'>,
 ): RoutineHold | null {
-  return routine.hold ?? (routine.startedOutside ? UNKNOWN_HOLD : null)
+  return routine.hold ?? (routine.startedOutside ? MARK_ONLY : null)
+}
+
+/** Whether there is anything to say of the hold: it limits the runs, or someone outside asked. */
+export function isHeldBack(hold: RoutineHold): boolean {
+  return hold.outside || hold.level !== 'full'
 }
 
 /** Both holds together: the lower level, and from outside when either is. */
@@ -65,29 +73,13 @@ export function heldRoutine(own: Routine, hold: RoutineHold | null): Routine {
   }
 }
 
-/** What a run does, unlike its name, its switch and what belongs to this computer. */
-const WHAT_RUNS = [
-  'prompt',
-  'agentId',
-  'options',
-  'trigger',
-  'scope',
-  'permissionMode',
-  'allowSubsessions',
-] as const satisfies readonly (keyof Routine)[]
-
 /**
  * The hold of a Routine that arrives from another computer: `sent` as that one has it, null for
- * the owner's own. An older Kettu leaves it out, so what they bring in anew only reads, and
- * what they do not change stays as it is here.
+ * the owner's own. An older Kettu leaves it out, which says nothing of it: `held`, the Routine as
+ * it is here, keeps what it has, and a new one gets none.
  */
-export function syncedHold(sent: unknown, held?: Routine, next?: Routine): RoutineHold | null {
+export function syncedHold(sent: unknown, held?: Routine): RoutineHold | null {
   if (sent === null) return null
   const own = held ? routineHoldOf(held) : null
-  if (isRoutineHold(sent)) return joinedHold(own, sent)
-  const same =
-    held &&
-    next &&
-    WHAT_RUNS.every((key) => JSON.stringify(held[key]) === JSON.stringify(next[key]))
-  return same ? own : joinedHold(own, UNKNOWN_HOLD)
+  return isRoutineHold(sent) ? joinedHold(own, sent) : own
 }

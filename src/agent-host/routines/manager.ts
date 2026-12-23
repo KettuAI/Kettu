@@ -493,7 +493,7 @@ export class RoutinesManager {
           next.reportPolicy = item.reportPolicy
         }
       }
-      next = withHold(next, syncedHold(item.hold, existing, next))
+      next = withHold(next, syncedHold(item.hold, existing))
       this.routines.set(item.id, next)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
       this.save()

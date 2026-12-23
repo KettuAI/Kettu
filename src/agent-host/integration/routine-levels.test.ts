@@ -1,13 +1,13 @@
 // A Routine keeps the origin and the level of the turn that made, changed or ran it, with a whole
 // host, a scripted agent and a clock a test sets on.
 
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Bot } from '@shared/bots'
 import type { Routine } from '@shared/routines'
-import { heldRoutine, routineHoldOf } from '@shared/routine-hold'
+import { isHeldBack, routineHoldOf } from '@shared/routine-hold'
 import { sanitizeRoutineTemplate, type PortableRoutineItem } from '../../main/sync/provider'
 import type { ChannelInboundMessage } from '../bots/channels/types'
 import type { InboundAnswer } from '../bots/channel-inbound'
@@ -729,16 +729,28 @@ it('a Routine changed at several levels keeps the lowest', async () => {
   expect((await h.routines())[0]!.hold).toEqual({ outside: true, level: 'read' })
 })
 
-it('a Routine marked before levels were kept only reads', () => {
-  const routine = {
-    id: 'r-0123456789ab',
-    startedOutside: true,
-    scope: { level: 'commands', web: true },
-    permissionMode: 'full-access',
-  } as Routine
-  expect(heldRoutine(routine, routineHoldOf(routine))).toMatchObject({
-    scope: { level: 'read' },
-    permissionMode: 'ask',
+it('a Routine marked before levels were kept runs as it is set, and nothing is said of it', async () => {
+  const folder = await keptFolder()
+  const first = await startHost(folder)
+  const routineId = await ownRoutine(first)
+  await first.stop()
+  const file = path.join(folder, 'state', 'routines.json')
+  const stored = JSON.parse(await readFile(file, 'utf8')) as { routines: Routine[] }
+  expect(stored.routines).toHaveLength(1)
+  stored.routines[0]!.startedOutside = true
+  await writeFile(file, JSON.stringify(stored))
+
+  const h = await startHost(folder, HOUR + 60_000)
+  const [routine] = await h.routines()
+  expect(routine).toMatchObject({ startedOutside: true })
+  expect(isHeldBack(routineHoldOf(routine!)!)).toBe(false)
+  h.forward(60_000)
+  const { sessionId } = await h.runOf(routineId, 'my own routine')
+  expect(await h.facts(sessionId, 'my own routine')).toEqual({
+    came: true,
+    origin: 'unattended',
+    tier: 'full',
+    sandbox: 'dangerFullAccess',
   })
 })
 
@@ -755,16 +767,18 @@ describe('a synced Routine', () => {
   }
   const READS = { outside: true, level: 'read' }
 
-  it('stays as it is when a computer that sends no level changed nothing', async () => {
-    const { hold } = await synced(() => ({ hold: undefined, name: 'Renamed' }))
-    expect(hold(0)).toBeNull()
+  it('gets no level from a computer that sends none', async () => {
+    const changed = await synced(() => ({ hold: undefined, prompt: 'another' }))
+    expect(changed.hold(0)).toBeNull()
+    const made = await synced(() => ({ hold: undefined, id: 'r-0123456789ab' }))
+    expect(made.hold(1)).toBeNull()
   })
 
-  it('only reads when such a computer changed what it does or made it', async () => {
-    const changed = await synced(() => ({ hold: undefined, prompt: 'another' }))
-    expect(changed.hold(0)).toEqual(READS)
-    const made = await synced(() => ({ hold: undefined, id: 'r-0123456789ab' }))
-    expect(made.hold(1)).toEqual(READS)
+  it('keeps the level it has when such a computer changes it', async () => {
+    const { routines, item } = await synced(() => ({ hold: READS }))
+    const older = { ...item, hold: undefined, prompt: 'another' }
+    await routines.syncUpsertTemplate(older as unknown as PortableRoutineItem)
+    expect((await routines.listRawForSync())[0]).toMatchObject({ prompt: 'another', hold: READS })
   })
 
   it("is the owner's own again once they saved it on another computer", async () => {
