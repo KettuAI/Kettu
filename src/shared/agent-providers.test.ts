@@ -1818,6 +1818,18 @@ describe('provider effort on harnesses that take a private config', () => {
       'low',
       'medium',
       'high',
+      'xhigh',
+      'max',
+    ])
+    expect(
+      providerModelEffortLevels('omp', { id: 'm', reasoningLevels: ['none', 'low', 'max'] }),
+    ).toEqual(['off', 'low', 'max'])
+    expect(providerModelEffortLevels('pi', reasons)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
     ])
     for (const harness of ['junie', 'mistral-vibe', 'codebuddy', 'omp'] as const) {
       expect(providerModelEffortLevels(harness, { id: 'm', reasoning: false })).toEqual([])

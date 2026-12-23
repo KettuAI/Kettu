@@ -82,6 +82,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/omp/model-requests.test.ts',
   'src/agent-host/pi/extension.test.ts',
   'src/agent-host/process-tree.test.ts',
+  'src/agent-host/providers/provider-extension.test.ts',
   'src/agent-host/routines/manager.test.ts',
   'src/agent-host/search/index-without-fts.test.ts',
   'src/agent-host/settings-file.test.ts',
