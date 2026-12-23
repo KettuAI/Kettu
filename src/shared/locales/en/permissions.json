@@ -63,7 +63,8 @@
   "grants": {
     "read": "Read, with {{agent}}",
     "write": "Write, with {{agent}}",
-    "outside": "Work asked for from group chats or webhooks may be held to less by that entry’s own limit."
+    "outside": "Work asked for from group chats or webhooks may be held to less by that entry’s own limit.",
+    "readNotGiven": "Read-only work asked for there is not given to {{agent}}, which Kettu cannot keep to reading."
   },
   "join": "{{first}} {{second}}"
 }

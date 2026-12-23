@@ -223,6 +223,8 @@ function setup(overrides?: {
   /** Why a session stays: known at once, or only after a look at its messages and worktree. */
   const holds = new Map<string, string>()
   const settledHolds = new Map<string, string>()
+  /** Sessions whose entry in the list did not read. */
+  const unreadable = new Set<string>()
   const sessions: RoutineSessions = {
     // A session starts after its folder is resolved, as the sessions manager starts one.
     createRun: async (params) => {
@@ -253,6 +255,7 @@ function setup(overrides?: {
     runHold: (sessionId) => holds.get(sessionId) ?? null,
     settledRunHold: async (sessionId) =>
       holds.get(sessionId) ?? settledHolds.get(sessionId) ?? null,
+    isUnreadable: (sessionId) => unreadable.has(sessionId),
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
   }
   const manager: RoutinesManager = new RoutinesManager({
@@ -363,6 +366,7 @@ function setup(overrides?: {
     deletedSessions,
     holds,
     settledHolds,
+    unreadable,
     holdProject,
     holdCreate,
     advance,
@@ -2903,6 +2907,19 @@ describe('sessions of old runs (#9640)', () => {
     })
     await h.start()
     expect(h.deletedSessions).toEqual(['old-2'])
+  })
+
+  it('keeps a run tied to its session when that one did not read, and does not count it', async () => {
+    const h = await withRuns(13, { keptRunSessions: 10 })
+    for (const id of ['old-1', 'old-2']) h.live.delete(id)
+    h.unreadable.add('old-1')
+    expect(await h.manager.countRemoved({ routineId: ID, keptRunSessions: 10 })).toEqual({
+      count: 2,
+    })
+    await h.start()
+    expect(h.store.runs.get('old-1')?.sessionId).toBe('old-1')
+    expect(h.store.runs.get('old-2')?.sessionId).toBeNull()
+    expect(h.deletedSessions).toEqual(['old-3', 'old-4'])
   })
 
   it('keeps one pinned, and stops for a larger number, while older ones are deleted', async () => {

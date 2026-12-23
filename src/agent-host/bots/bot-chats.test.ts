@@ -460,6 +460,37 @@ describe('BotManager chats', () => {
     expect(h.restored).toEqual([topic.sessionId])
   })
 
+  it('keeps the chats whose sessions did not read, archived, with their sessions', async () => {
+    const first = h.makeManager()
+    const bot = await first.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    const main = await first.sendMain({ botId: bot.id, text: 'Main' })
+    const side = await first.sendChat({
+      botId: bot.id,
+      text: 'Side',
+      chatId: (await first.newChat(bot.id)).chatId,
+    })
+    await first.dispose()
+
+    const stateOf = h.bridge.chatSessionState!
+    const unread = new Set([main.sessionId, side.sessionId])
+    h.bridge.chatSessionState = (sessionId, botId) =>
+      unread.has(sessionId) ? 'unreadable' : stateOf(sessionId, botId)
+    h.bridge.hasActiveMainSession = (sessionId) => !unread.has(sessionId)
+    const second = h.makeManager()
+    await second.load()
+    const loaded = await second.get(bot.id)
+    const kept = botChats(loaded).filter((chat) => chat.sessionId !== null)
+    expect(kept.map((chat) => [chat.sessionId, chat.archived]).sort()).toEqual(
+      [...unread].sort().map((id) => [id, true]),
+    )
+    expect(loaded.mainSessionId).toBeNull()
+    // What is written next never takes the place of either.
+    const next = await second.sendMain({ botId: bot.id, text: 'Next' })
+    expect(unread.has(next.sessionId)).toBe(false)
+    const ids = botChats(await second.get(bot.id)).map((chat) => chat.sessionId)
+    expect(ids).toEqual(expect.arrayContaining([...unread, next.sessionId]))
+  })
+
   it('keeps thousands of chats, sends the latest and gives the others by page', async () => {
     const first = h.makeManager()
     const bot = await first.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })

@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
 import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
+import { minGrantLevel } from '@shared/bot-grants'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
 import { withLocalAgentChoice, type HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import {
@@ -39,6 +40,7 @@ import {
   type Routine,
   type RoutineChanges,
   type RoutineDraft,
+  type RoutineHold,
   type RoutineRef,
   type RoutineReportPolicy,
   type RoutineRun,
@@ -49,6 +51,14 @@ import {
   type RunView,
   type Schedule,
 } from '@shared/routines'
+import {
+  heldRoutine,
+  joinedHold,
+  routineHoldOf,
+  runLevelOf,
+  syncedHold,
+  withHold,
+} from '@shared/routine-hold'
 import {
   limitsForModel,
   modelOptionForValue,
@@ -193,16 +203,10 @@ export interface RoutinesDeps {
 }
 
 /** A run in flight: its record, the clock of its time limit, and how it is being stopped. */
-/** Who asked for a routine or a run of one, when a session's agent did. */
-export interface RoutineCaller {
-  /** That session came through a channel. */
-  outside: boolean
-}
-
 interface LiveRun {
   run: RoutineRun
-  /** A session that came through a channel asked for this run. */
-  startedOutside?: boolean
+  /** The turn that asked for this run alone, when it was not the owner's own. */
+  hold: RoutineHold | null
   /** Snapshot of the schedule that spawned this run, for one-off completion matching. */
   schedule?: Schedule
   /** Routine schedule generation when this run launched. */
@@ -472,7 +476,7 @@ export class RoutinesManager {
     const existing = this.routines.get(item.id)
     if (existing) {
       const triggerChanged = JSON.stringify(existing.trigger) !== JSON.stringify(item.trigger)
-      const next: Routine = {
+      let next: Routine = {
         ...receiveKeptRuns(existing, item),
         name: routineName(item.name ?? '', item.prompt),
         prompt: item.prompt,
@@ -513,6 +517,7 @@ export class RoutinesManager {
           next.reportPolicy = item.reportPolicy
         }
       }
+      next = withHold(next, syncedHold(item.hold, existing))
       this.routines.set(item.id, next)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
       this.save()
@@ -523,7 +528,7 @@ export class RoutinesManager {
       return { status: 'updated' }
     }
 
-    const created: Routine = {
+    const made: Routine = {
       id: item.id,
       name: routineName(item.name ?? '', item.prompt),
       prompt: item.prompt,
@@ -549,6 +554,7 @@ export class RoutinesManager {
       updatedAt: now,
       checkedThrough: now,
     }
+    const created = withHold(made, syncedHold(item.hold))
     this.routines.set(created.id, created)
     this.save()
     const view = await this.viewOf(created)
@@ -593,8 +599,8 @@ export class RoutinesManager {
     return true
   }
 
-  /** `by.outside` when a session that came through a channel makes it, which its runs keep. */
-  async create(draft: RoutineDraft, by?: RoutineCaller): Promise<RoutineView> {
+  /** `by` is the turn that makes it, when it is not the owner's own; its runs go no further. */
+  async create(draft: RoutineDraft, by: RoutineHold | null = null): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     this.assertValidSchedule(draft.trigger.schedule, this.now())
     const {
@@ -615,7 +621,7 @@ export class RoutinesManager {
     const now = this.now()
     this.assertValidSchedule(draft.trigger.schedule, now)
     const cleanBotId = typeof botId === 'string' && botId.length > 0 ? botId : null
-    const routine: Routine = {
+    const made: Routine = {
       ...withKeptRuns(rest, keepAllRunSessions === true ? 'all' : draft.keptRunSessions),
       ...(readRoots.length > 0 ? { readRoots } : {}),
       ...(cleanBotId ? { botId: cleanBotId } : {}),
@@ -631,11 +637,11 @@ export class RoutinesManager {
       name: routineName(draft.name, draft.prompt),
       projectPath,
       enabled: draftEnabled !== false,
-      ...(by?.outside ? { startedOutside: true as const } : {}),
       createdAt: now,
       updatedAt: now,
       checkedThrough: now,
     }
+    const routine = withHold(made, by)
     this.routines.set(routine.id, routine)
     this.save()
     const view = await this.viewOf(routine)
@@ -645,10 +651,14 @@ export class RoutinesManager {
     return view
   }
 
+  /**
+   * `by` is the turn of the session that changes it, null for the owner's own there. Without one
+   * the owner saves it in Kettu, which makes it theirs again; turning it on or off does not.
+   */
   async update(
     routineId: string,
     changes: RoutineChanges,
-    by?: RoutineCaller,
+    by?: RoutineHold | null,
   ): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     this.presentOf(routineId)
@@ -668,7 +678,8 @@ export class RoutinesManager {
     // Read again after the wait, so a routine deleted meanwhile is not saved back.
     const routine = this.presentOf(routineId)
     const now = this.now()
-    let next: Routine = { ...routine, ...(by?.outside ? { startedOutside: true as const } : {}) }
+    const saved = by === undefined && Object.keys(changes).some((key) => key !== 'enabled')
+    let next = withHold(routine, saved ? null : joinedHold(routineHoldOf(routine), by ?? null))
     if (changes.name !== undefined) {
       next.name = routineName(changes.name, changes.prompt ?? routine.prompt)
     }
@@ -885,14 +896,14 @@ export class RoutinesManager {
     }))
   }
 
-  async runNow(routineId: string, by?: RoutineCaller): Promise<RoutineRun> {
+  async runNow(routineId: string, by: RoutineHold | null = null): Promise<RoutineRun> {
     const held = this.deps.runsHeld?.() ?? null
     if (held !== null) throw new HostError('busy', held)
     if (!this.loaded) await this.load()
     const routine = this.presentOf(routineId)
     if (this.activeOf(routineId)) throw new HostError('busy', t('routines.busy'))
     if (this.stopped) throw new HostError('busy', t('routines.stopping'))
-    const run = this.launch(routine, 'manual', null, 1, by?.outside)
+    const run = this.launch(routine, 'manual', null, 1, by)
     this.deps.log('info', `Run ${run.id} of ${routine.name}: ${run.status}`)
     return { ...run }
   }
@@ -1199,7 +1210,7 @@ export class RoutinesManager {
     trigger: RoutineRun['trigger'],
     scheduledFor: number | null,
     count: number,
-    startedOutside = false,
+    hold: RoutineHold | null = null,
   ): RoutineRun {
     const working = this.workingCount()
     const run: RoutineRun = {
@@ -1223,7 +1234,7 @@ export class RoutinesManager {
     }
     const live: LiveRun = {
       run,
-      startedOutside,
+      hold,
       schedule: structuredClone(routine.trigger.schedule),
       scheduleGeneration: this.scheduleGenerationOf(routine.id),
       abort: new AbortController(),
@@ -1438,8 +1449,10 @@ export class RoutinesManager {
       return
     }
     if (this.runs.get(live.run.id) !== live || this.stopped) return
-    const routine = this.routines.get(live.run.routineId)
-    if (!routine) return
+    const own = this.routines.get(live.run.routineId)
+    if (!own) return
+    const hold = joinedHold(routineHoldOf(own), live.hold)
+    const routine = heldRoutine(own, hold)
     // Run now starts outside a plan-limit pause, since the user asked for it.
     const scheduled = live.run.trigger !== 'manual'
     if (scheduled && this.held(routine)) {
@@ -1553,8 +1566,20 @@ export class RoutinesManager {
             runId: live.run.id,
             trigger: live.run.trigger,
             scheduledFor: live.run.scheduledFor,
+            ...(hold?.outside
+              ? {
+                  outside: minGrantLevel(
+                    hold.level,
+                    effectiveLevel ??
+                      runLevelOf({
+                        scope: effectiveScope,
+                        permissionMode: effectivePermissionMode,
+                      }),
+                  ),
+                }
+              : {}),
           },
-          ...(live.startedOutside || routine.startedOutside ? { startedOutside: true } : {}),
+          ...(hold ? { startedOutside: true } : {}),
           scope: effectiveScope,
           ...(effectiveReadRoots.length > 0 ? { readRoots: effectiveReadRoots } : {}),
           mode: askingModeForScope(effectiveAgent, effectiveScope.level),

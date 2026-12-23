@@ -45,7 +45,7 @@ export function computeSyncChecksum(value: unknown): string {
 const LATER_FIELDS: Readonly<Record<string, readonly string[]>> = {
   model_provider: ['endpointsModified', 'routeId'],
   provider_key: ['addresses'],
-  routine: ['keepAllRunSessions'],
+  routine: ['keepAllRunSessions', 'hold'],
 }
 
 /** The item as an earlier version keeps it, so what it only left out is no change of the user's. */

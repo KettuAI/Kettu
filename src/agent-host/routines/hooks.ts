@@ -81,5 +81,7 @@ export interface RoutineSessions {
   runHold(sessionId: string): string | null
   /** As `runHold`, after a look at its messages, its worktree and its terminals. */
   settledRunHold(sessionId: string): Promise<string | null>
+  /** Not in the session list, but perhaps one of its entries that did not read. */
+  isUnreadable?(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null
 }

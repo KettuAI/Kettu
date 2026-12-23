@@ -200,6 +200,7 @@ import {
 } from '@shared/bot-delivery'
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import type { BotWebhookCause } from '@shared/bot-webhook-answers'
+import { holdsReadThere, readHoldOf } from '@shared/bot-read-agents'
 import {
   BOT_OWNER_ROLE,
   parseAskedIn,
@@ -390,6 +391,7 @@ import {
 import {
   isReleased,
   resumeFrom,
+  resumeFromOutside,
   RESUME_PROMPT,
   DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY,
   isQueuedResume,
@@ -417,8 +419,15 @@ import { handoffCard } from './handoff-card'
 import { ChannelInbound } from './channel-inbound'
 import { ChannelReplies } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
+import { readNotHeld } from '../sessions/read-hold'
 import { WorkLevels } from './work-levels'
-import { outsideReason, outsideWorkError, remoteError, setWorkError } from './outside-reasons'
+import {
+  outsideReason,
+  outsideWorkError,
+  remoteError,
+  setWorkError,
+  workErrorCause,
+} from './outside-reasons'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { WorkStall } from './work-stall'
@@ -832,6 +841,7 @@ export class BotManager {
       channels: this.channels,
       outsideChatOf: (bot, sessionId) => this.outsideChatOf(bot, sessionId),
       isRequestFromOutside: (request) => this.isRequestFromOutside(request),
+      assertReadHeld: (request) => this.assertReadHeld(request),
       findLatestRequestForSession: (hostId, sessionId) =>
         this.findLatestRequestForSession(hostId, sessionId),
       requestTemporaryGrants: (bot, request) => this.requestTemporaryGrants(bot, request),
@@ -1038,7 +1048,14 @@ export class BotManager {
     const staleIds = new Set<string>()
     for (const original of this.bots.values()) {
       let bot = original
-      if (hasActive && bot.mainSessionId && !hasActive(bot.mainSessionId, bot.id)) {
+      const mainUnreadable =
+        bot.mainSessionId !== null && stateOf?.(bot.mainSessionId, bot.id) === 'unreadable'
+      if (
+        hasActive &&
+        bot.mainSessionId &&
+        !mainUnreadable &&
+        !hasActive(bot.mainSessionId, bot.id)
+      ) {
         this.deps.log(
           'warn',
           `Cleared dangling main session ${bot.mainSessionId} for bot ${bot.id}`,
@@ -1061,7 +1078,8 @@ export class BotManager {
           if (state === 'missing') {
             bot = this.withoutChat(bot, chat.id)
             staleIds.add(bot.id)
-          } else if (state === 'archived' && !chat.archived) {
+          } else if (state !== 'active' && !chat.archived) {
+            // One whose session did not read stays too, out of the way until it does.
             bot = this.syncDefaultChat(
               this.withChat(bot, {
                 ...chat,
@@ -1663,7 +1681,7 @@ export class BotManager {
     error?: unknown,
   ): 'archived' | 'removed' {
     const state = this.deps.sessions.chatSessionState?.(sessionId, bot.id)
-    if (state === 'missing') return 'removed'
+    if (state === 'missing' || state === 'unreadable') return 'removed'
     if (state === 'archived') return 'archived'
     const chat = botChatOfSession(bot, sessionId)
     if (chat?.archived) return 'archived'
@@ -3848,7 +3866,7 @@ export class BotManager {
     try {
       if (!request.sessionId) throw new Error('Work session no longer exists.')
       await this.workLevels.capResumed(bot, request)
-      const from = resumeFrom(bot, 'released')
+      const from = await this.resumeOrigin(bot, request, 'released')
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,
@@ -3874,6 +3892,22 @@ export class BotManager {
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+  }
+
+  /** Who the prompt that resumes `request` comes from: its level goes with it to another computer. */
+  private async resumeOrigin(
+    bot: Bot,
+    request: BotRequest,
+    reason: 'cut' | 'background' | 'released',
+  ): Promise<FromSession> {
+    const from = resumeFrom(bot, reason)
+    if (request.targetHostId === null || !this.isRequestFromOutside(request)) return from
+    const probe = await this.readWorkStateProbe(request)
+    if (probe.kind === 'failed') throw new HostError('unavailable', probe.message)
+    const work = { level: effectiveBotRequestLevel(request), asker: this.askerOf(request) }
+    const there =
+      probe.kind === 'found' ? { hostName: request.targetHostName, ...probe.state } : null
+    return resumeFromOutside(bot, from, work, there)
   }
 
   private async failResumed(bot: Bot, request: BotRequest, error: unknown): Promise<void> {
@@ -4271,6 +4305,11 @@ export class BotManager {
       if (handoff.sourceRequestId) pinned.add(handoff.sourceRequestId)
     }
     return pinned
+  }
+
+  /** What did not read of the Bots' files. */
+  get unreadable(): BotStorage['unreadable'] {
+    return this.storage.unreadable
   }
 
   private async writeRequestsToStorage(): Promise<void> {
@@ -10586,7 +10625,7 @@ export class BotManager {
     while (cur && !seen.has(cur.id)) {
       seen.add(cur.id)
       if (!isOwnerBotSource(cur.source.kind) && cur.source.kind !== 'handoff') return true
-      if (cur.handoffOrigin === 'outside') return true
+      if (cur.handoffOrigin === 'outside' || cur.source.outside) return true
       if (bot && this.outsideChatOf(bot, cur.source.sessionId)) return true
       cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
     }
@@ -11084,6 +11123,13 @@ export class BotManager {
     })
   }
 
+  /** Fails when work from outside may only read and its agent cannot be held to that there. */
+  private assertReadHeld({ agentId, targetHostId }: BotRequest): void {
+    const held = targetHostId === null ? readHoldOf(agentId) !== 'none' : holdsReadThere(agentId)
+    if (held) return
+    throw readNotHeld(this.deps.agents().find((agent) => agent.id === agentId)?.name ?? agentId)
+  }
+
   /** Step 5: launches the actual local or remote work session. */
   private async launchRequest(
     bot: Bot,
@@ -11138,6 +11184,7 @@ export class BotManager {
       deliveryAt?: number | null
     } | null = null
     try {
+      if (fromOutside && level === 'read') this.assertReadHeld(request)
       if (request.targetHostId === null) {
         const extraOptions: Record<string, string | boolean> = {}
         if (request.serviceTier) {
@@ -11282,7 +11329,7 @@ export class BotManager {
               this.holdForHost(request)
             } else {
               request.status = 'failed'
-              request.error = remoteRes.message
+              setWorkError(request, remoteError(remoteRes))
               request.endedAt = this.now()
             }
           }
@@ -11321,7 +11368,7 @@ export class BotManager {
       }
     } catch (error) {
       request.status = 'failed'
-      request.error = error instanceof Error ? error.message : String(error)
+      setWorkError(request, error)
       request.endedAt = this.now()
     }
     this.launching.delete(request.id)
@@ -11509,9 +11556,9 @@ export class BotManager {
           null)
         : null
     this.wakeBoundaries.set(request.id, { wokeAt: now, priorTurnEndedAt })
-    const from = resumeFrom(bot, 'cut')
     try {
       await this.workLevels.capResumed(bot, request)
+      const from = await this.resumeOrigin(bot, request, 'cut')
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,
@@ -13424,7 +13471,7 @@ export class BotManager {
       )
       return answerNow({ status: 'invalid_signature' })
     }
-    if (!hook.enabled) return refuse('off', `${hook.name} is off.`)
+    if (!hook.enabled) return refuse('off', t('bot.webhook.notTaken'))
     if (bot.paused) {
       await this.recordPausedCall(bot, {
         source: 'webhook',
@@ -13432,13 +13479,13 @@ export class BotManager {
         chatTitle: null,
         text: hook.instruction,
       })
-      return refuse('paused', t('bot.channel.reply.paused', { name: bot.name }))
+      return refuse('paused', t('bot.webhook.notTaken'))
     }
     if (isBotPrivate(bot)) {
-      return refuse('private', t('bot.channel.reply.privateOnly', { name: bot.name }))
+      return refuse('private', t('bot.webhook.notTaken'))
     }
     if (hook.project && this.webhookProjectLevel(bot, hook.project) === null) {
-      return refuse('grant_gone', `${bot.name} no longer has a grant for ${hook.project.name}.`)
+      return refuse('grant_gone', t('bot.webhook.notTaken'))
     }
     if (!this.webhookTraffic.take(hook.id, hook.callsPerMinute, now)) {
       const answer = { status: 'rate_limited' as const }
@@ -13464,6 +13511,7 @@ export class BotManager {
       .catch((error: unknown): RoutedWebhookCall => {
         const cause = webhookRefusal(error)
         const reason = outsideReason(error)
+        const detail = this.ownReason(error)
         // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
         const busy = error instanceof HostError && error.code === 'conflict'
         if (busy || cause === 'host_offline') {
@@ -13473,7 +13521,7 @@ export class BotManager {
           answer: { status: 'rejected', reason },
           reason,
           cause: cause ?? 'start_failed',
-          ...(cause === 'host_outdated' ? { detail: (error as Error).message } : {}),
+          ...(detail ? { detail } : {}),
         }
       })
       .then((routed) => {
@@ -13498,6 +13546,13 @@ export class BotManager {
     return answer
   }
 
+  /** What Kettu's own list says of a failed call where its cause alone would not tell enough. */
+  private ownReason(error: unknown): string | undefined {
+    const cause = webhookRefusal(error)
+    if (cause && cause !== 'host_outdated' && cause !== 'no_mode') return undefined
+    return error instanceof Error ? error.message : undefined
+  }
+
   /** Tells the owner that a webhook's calls are not worked on, once in a while for each reason. */
   private noteCallLost(bot: Bot, hook: BotWebhook, cause: BotWebhookCause, reason?: string): void {
     if (!isWebhookFault(cause) || !this.webhookTraffic.tells(hook.id, cause, this.now())) return
@@ -13510,7 +13565,8 @@ export class BotManager {
       // The notice opens the Bot's chat, which one that only ever took calls has none of yet.
       if (!this.bots.get(bot.id)?.mainSessionId) await this.ensureMainSession(bot.id)
       const now = this.bots.get(bot.id)
-      const said = (cause === 'start_failed' || cause === 'host_outdated') && reason
+      const said =
+        (cause === 'start_failed' || cause === 'host_outdated' || cause === 'no_mode') && reason
       if (now) this.notifyBot(now, 'failed', title, said || body)
     })().catch((error: unknown) => {
       this.deps.log('warn', `Could not tell of a lost webhook call: ${String(error)}`)
@@ -13572,7 +13628,7 @@ export class BotManager {
         // The work was waiting for this very call, so it ends here and reports that itself.
         const before = request.status
         request.status = 'failed'
-        request.error = error
+        setWorkError(request, error, 'no_mode')
         request.summary = null
         request.endedAt = this.now()
         request.updatedAt = request.endedAt
@@ -13764,14 +13820,15 @@ export class BotManager {
         const hook = bot.webhooks?.find((item) => item.id === work?.source.webhookId)
         if (error !== undefined && work && hook) {
           void this.sendWebhookResult(bot, work)
-          this.noteCallLost(bot, hook, 'start_failed', error)
+          const cause = workErrorCause(work) === 'no_mode' ? 'no_mode' : 'start_failed'
+          this.noteCallLost(bot, hook, cause, work.error ?? error)
         }
         const led = { ...(outcome ? { outcome } : {}), ...(requestId ? { requestId } : {}) }
         if (this.webhookCalls.amend(bot.id, call.deliveryId, led)) this.emitDeliveries(bot.id)
       },
       dropped: (bot, webhookId, call, status, cause, reason, error) => {
         this.deps.log('warn', `Webhook ${webhookId}: call ${call.deliveryId} was not worked on`)
-        const detail = isHostOutdated(error) ? (error as Error).message : undefined
+        const detail = this.ownReason(error)
         const why = { cause, ...(detail ? { reason: detail } : {}) }
         const hook = bot.webhooks?.find((item) => item.id === webhookId)
         if (hook) this.noteCallLost(bot, hook, cause, detail ?? reason)
@@ -13868,7 +13925,15 @@ export class BotManager {
     const request = led.requestId ? this.requests.get(led.requestId) : undefined
     if (request) void this.sendWebhookResult(bot, request)
     const reason = (request && outsideWorkError(request)) ?? 'The work could not start.'
-    return { answer: { status: 'rejected', reason }, ...led, reason, cause: 'start_failed' }
+    const cause = request && workErrorCause(request) === 'no_mode' ? 'no_mode' : 'start_failed'
+    const detail = request?.error
+    return {
+      answer: { status: 'rejected', reason },
+      ...led,
+      reason,
+      cause,
+      ...(detail ? { detail } : {}),
+    }
   }
 
   private setWebhookWorkLevel(request: BotRequest, level: BotGrantLevel): void {
@@ -13947,7 +14012,8 @@ export class BotManager {
         key: src.webhookKey ?? null,
         status: request.status === 'delivered' ? 'done' : request.status,
         result,
-        error: outsideWorkError(request),
+        // A call that opened no work comes with words meant for its caller.
+        error: request.id === null ? request.error : outsideWorkError(request),
         finishedAt: request.endedAt ?? this.now(),
       }),
       'utf8',
@@ -14126,8 +14192,15 @@ export class BotManager {
       sendToWork: (requestId, text, from) => this.sendToWorkSession(requestId, text, { from }),
       answersLater: (bot, message) =>
         this.channelReplies.sendOf(bot, message.channelKey, message) !== 'auto',
-      noteUnanswered: (bot, message, reason) =>
-        this.channelReplies.noteUnanswered(bot, message, reason),
+      noteUnanswered: (bot, message, reason) => {
+        const tell = () =>
+          this.channelReplies.noteUnanswered(this.bots.get(bot.id) ?? bot, message, reason)
+        if (bot.mainSessionId) return tell()
+        // The notice opens the Bot's chat, which one only ever asked in shared threads has none of.
+        void this.ensureMainSession(bot.id)
+          .catch(() => null)
+          .then(tell)
+      },
       noteNotSent: (bot, request, error) => this.noteChannelMessageNotSent(bot, request, error),
     }
   }
@@ -15658,9 +15731,10 @@ export class BotManager {
     this.wakeBoundaries.set(request.id, { wokeAt: request.updatedAt, priorTurnEndedAt })
 
     const resumeText = options.waitingBackground ? RESUME_BACKGROUND_PROMPT : RESUME_PROMPT
-    const from = resumeFrom(bot, options.waitingBackground ? 'background' : 'cut')
     try {
       await this.workLevels.capResumed(bot, request)
+      const reason = options.waitingBackground ? 'background' : 'cut'
+      const from = await this.resumeOrigin(bot, request, reason)
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,

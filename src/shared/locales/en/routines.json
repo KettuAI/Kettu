@@ -335,6 +335,15 @@
     "newAt": "Once it is created, Run now tries it, or wait for its first run: {{when}}."
   },
   "permission": {
+    "held": {
+      "outside": "Someone outside Kettu asked for this routine or for a change to it.",
+      "chat": "This routine was made or changed from a chat with limited permissions.",
+      "read": "Its runs may only read, whatever is set below.",
+      "write": "Its runs may read and edit files, and no more.",
+      "commands": "Its runs may read, edit and run commands, and no more.",
+      "full": "Its runs may do what is set below.",
+      "own": "Change any setting here to make it your own."
+    },
     "levels": "Permissions",
     "level": {
       "read": {

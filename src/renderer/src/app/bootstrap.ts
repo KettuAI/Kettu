@@ -280,6 +280,7 @@ import {
 import { draftReportHostClosed, draftReportHostOpened } from './draft-report'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
+import { showUnreadableNotices } from './unreadable-notices'
 import { reportWindowContent } from './window-content'
 import { followWindowTitle } from './window-title'
 
@@ -1006,6 +1007,7 @@ export function bootstrap(): Promise<unknown> {
     void removeEmptySessions()
     draftReportHostOpened(null)
     void loadHostState()
+    void showUnreadableNotices(null)
     artifactsChanged()
     refreshHostPlugins(null, { loadSurfaces: true })
     marketPluginsChanged()
@@ -1108,6 +1110,7 @@ export function bootstrap(): Promise<unknown> {
       event: (hostId, event) => onHostEvent(event, hostId),
       opened: (hostId) => {
         draftReportHostOpened(hostId)
+        void showUnreadableNotices(hostId)
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
@@ -1236,6 +1239,7 @@ export function bootstrap(): Promise<unknown> {
   void Promise.allSettled([settingsReady, sessionState]).then(() =>
     hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
+      void showUnreadableNotices(null)
       scheduleMarketplaceWarmup()
       loadRestWhenIdle()
     }),

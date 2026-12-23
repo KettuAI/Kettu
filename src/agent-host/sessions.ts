@@ -137,6 +137,7 @@ import {
 } from '@shared/permission-modes'
 import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
+import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
@@ -230,7 +231,6 @@ import {
 } from '@shared/bots'
 import {
   BOT_WORKSPACE_LEVEL,
-  botTurnLevel,
   botWorktreeForLevel,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
@@ -241,7 +241,7 @@ import {
   scopeOfLevel,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
-import type { PermissionScope } from '@shared/routines'
+import type { PermissionScope, RoutineHold } from '@shared/routines'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled } from '@shared/settings'
 import {
   MEMORY_PROPOSALS_WAITING,
@@ -785,6 +785,7 @@ import type {
   AntigravitySubagentUsageTarget,
 } from './usage/antigravity-subagents'
 import { priceFor } from './usage/model'
+import type { UnreadableEntries } from './unreadable'
 import { buildTurnUsage, recordRows, repriceTurnUsage } from './usage/record'
 import {
   type Live,
@@ -1026,10 +1027,13 @@ import {
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
-import { mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
+import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
+import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
+import { routineHoldOfTurn } from './sessions/routine-holds'
+import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
 import { DecisionCards } from './sessions/decision-cards'
 import { SessionTitles } from './sessions/session-titles'
@@ -1865,7 +1869,10 @@ export class SessionManager {
       threads: deps.threads ?? null,
       sessions: () =>
         sessionSentRefs({
-          statuses: [deps.file.status, deps.returned.status],
+          statuses: [
+            deps.file.unreadable?.any ? 'corrupt' : deps.file.status,
+            deps.returned.status,
+          ],
           records: this.records,
           live: this.live,
           kept: [
@@ -2097,6 +2104,21 @@ export class SessionManager {
 
   has(sessionId: string): boolean {
     return this.live.has(sessionId) || this.records.has(sessionId)
+  }
+
+  /** Whether the session may be one the list on disk holds and that did not read: not a gone one. */
+  isUnreadable(sessionId: string): boolean {
+    return !this.has(sessionId) && this.deps.file.unreadable?.mayHold(sessionId) === true
+  }
+
+  /** What did not read of the session list. */
+  get unreadable(): UnreadableEntries | undefined {
+    return this.deps.file.unreadable
+  }
+
+  /** Whether the list is known in part only, so what no session refers to may still be needed. */
+  private get listIncomplete(): boolean {
+    return this.deps.file.readOnly || this.deps.file.unreadable?.any === true
   }
 
   /** Whether a session itself, an ancestor, or its owning project is archived. */
@@ -6391,6 +6413,7 @@ export class SessionManager {
       params.level,
       requestedModeGrantLevel(params.agentId, params.mode),
     )
+    assertReadHold(params, level, agents)
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (
@@ -6492,6 +6515,7 @@ export class SessionManager {
           if (modeOptId) live.startValues[modeOptId] = requestedMode
         }
       }
+      if (level === 'read') live.startValues = readStartValues(params.agentId, live.startValues)
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -7329,7 +7353,8 @@ export class SessionManager {
   }
 
   /** Whether a Bot's chat session is open, archived, or no longer one of its chats. */
-  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' {
+  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' | 'unreadable' {
+    if (this.isUnreadable(sessionId)) return 'unreadable'
     const live = this.live.get(sessionId)
     if (live?.prepared) return 'missing'
     const record = live?.record ?? this.records.get(sessionId)
@@ -8511,8 +8536,12 @@ export class SessionManager {
     const marked: FromSession =
       from.outside !== true && this.isFromOutside(from) ? { ...from, outside: true } : from
     // What its own turn may do goes with what it hands on; a report is no request.
-    const sender = marked.ended || marked.access ? undefined : this.live.get(marked.sessionId)
-    const level = sender && this.outsideTurns.levelOf(sender)
+    if (marked.ended || marked.access) return marked
+    const sender = this.live.get(marked.sessionId)
+    const record = sender?.record ?? this.records.get(marked.sessionId)
+    const level =
+      (sender && this.outsideTurns.levelOf(sender)) ??
+      (marked.outside && record ? levelLeft(record) : null)
     if (!level) return marked
     const { bot } = marked
     return {
@@ -8548,6 +8577,17 @@ export class SessionManager {
           record.bot?.homeHostId != null,
         from: [record.parentId, record.startedBy, ...start.from].filter((from) => from != null),
       }
+    })
+  }
+
+  /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
+  routineHold(sessionId: string): RoutineHold | null {
+    return routineHoldOfTurn({
+      came: this.cameThroughChannel(sessionId),
+      origin: this.turnOrigin(sessionId),
+      turnLevel: this.turnLevel(sessionId),
+      record: this.recordOf(sessionId),
+      rank: () => this.starterRank(sessionId),
     })
   }
 
@@ -14990,6 +15030,7 @@ export class SessionManager {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    assertRunHold(params, agents)
     if (params.signal?.aborted) throw routineStartCancelled()
     const projectPath = await projects.resolveDirectory(params.projectPath)
     if (params.signal?.aborted) throw routineStartCancelled()
@@ -15080,6 +15121,9 @@ export class SessionManager {
       )
       if (record.provider) {
         live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
+      }
+      if (params.routine.outside === 'read') {
+        live.startValues = readStartValues(params.agentId, live.startValues)
       }
       await this.startNew(live)
     } catch (error) {
@@ -17225,6 +17269,7 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     if (live.startedMode) await this.applyStartedMode(live, runtime.connection)
+    assertHeldToRead(live, this.deps.agents)
     if (gone()) {
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
       return
@@ -24532,7 +24577,7 @@ export class SessionManager {
       this.promptPrefixSweepTimer = null
     }
     this.promptPrefixSweepPending = false
-    if (this.deps.file.readOnly) return 0
+    if (this.listIncomplete) return 0
     return this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
   }
 
@@ -24629,7 +24674,7 @@ export class SessionManager {
     if (dirtyIds.length > 0) {
       this.saveIndex(dirtyIds)
     }
-    await this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
+    await this.sweepPromptPrefixes()
   }
 
   private async loadFrozenPromptPrefix(
@@ -42858,7 +42903,9 @@ export class SessionManager {
         live.record.bot?.botId === bot.id &&
         this.isBotWorkReadOnly(live.id)
       )
-    const plan = needsBotClamp ? this.botTurnPlan(live, bot.level) : null
+    const plan = needsBotClamp
+      ? this.botTurnPlan(live, bot.level, batch[0]!.from?.outside === true)
+      : null
     if (needsBotClamp ? plan === null : this.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
@@ -42869,6 +42916,8 @@ export class SessionManager {
         `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
       )
       for (const item of batch) this.noteDroppedCall(live, item)
+      const notice = droppedNotice(batch, this.deps.agents.name(live.record.agentId))
+      if (notice) void this.addBotNotice(live.id, notice)
       const started = this.drainInterSessionSync(live)
       if (!started) this.touch(live.id)
       return started
@@ -43377,7 +43426,7 @@ export class SessionManager {
     if (!canSend(status) && !working) {
       throw busyError(status, this.sessionErrorForTool(live.record, live))
     }
-    const plan = this.botTurnPlan(live, bot.level)
+    const plan = this.botTurnPlan(live, bot.level, this.isFromOutside(from))
     if (plan === null) {
       throw new HostError(
         'restricted',
@@ -43439,37 +43488,9 @@ export class SessionManager {
     return { delivered: 'queued' }
   }
 
-  /**
-   * How a Bot's turn at `level` runs in the session now: as it is, or in `mode` with Kettu
-   * answering inside `scope`; null when the agent has no mode narrow enough.
-   */
-  private botTurnPlan(
-    live: Live,
-    level: BotGrantLevel,
-  ): { optionId: string; mode: string; scope: PermissionScope | null } | { mode: null } | null {
-    const config = live.thread.session.config
-    const restore = live.record.botTurnRestore
-    // While a Bot's lowered mode is still set, the user's own mode is the one to compare with.
-    const userConfig = restore
-      ? config.map((option) =>
-          option.id === restore.optionId ? { ...option, value: restore.value } : option,
-        )
-      : config
-    const turn = botTurnLevel(level, this.starterRankFromConfig(live.record.agentId, userConfig))
-    if (!turn.lowers || turn.level === 'full') return { mode: null }
-    const agentId = live.record.agentId
-    const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
-    const option = config.find(
-      (candidate) => candidate.category === 'mode' && candidate.type === 'select',
-    )
-    if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
-      return null
-    }
-    return {
-      optionId: option.id,
-      mode: asking,
-      scope: BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(turn.level) : null,
-    }
+  /** How a Bot's turn runs in the session now; null when the agent has no mode narrow enough. */
+  private botTurnPlan(live: Live, level: BotGrantLevel, outside: boolean): BotTurnPlan | null {
+    return planBotTurn(live, level, outside, (id, config) => this.starterRankFromConfig(id, config))
   }
 
   /** Starts a Bot's queued message once its narrower mode is set; puts it back on a failure. */
@@ -46210,7 +46231,7 @@ export class SessionManager {
    */
   removeEmptyOnce(keep: readonly string[] = []): Promise<void> {
     // The run records itself before it removes the threads, so a caller meanwhile waits for it.
-    if (!this.emptyRemoval && this.emptySessionsRemovedAt === null && !this.deps.file.readOnly) {
+    if (!this.emptyRemoval && this.emptySessionsRemovedAt === null && !this.listIncomplete) {
       this.emptyRemoval = this.removeEmpty(new Set(keep))
     }
     return this.emptyRemoval ?? Promise.resolve()
