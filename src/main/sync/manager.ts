@@ -35,7 +35,7 @@ import {
 import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { SyncBackendError } from './cloud-backend'
-import { buildConflictBothCopy } from './conflict-copy'
+import { buildConflictBothCopy, canKeepBoth } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -1657,6 +1657,10 @@ export class ConfigSyncManager {
         if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
       }
 
+      if (choice === 'both' && !canKeepBoth(conflict)) {
+        throw new Error('Both versions of this item cannot be kept: choose one of them')
+      }
+
       const effectiveChoice = choice === 'both' ? 'local' : choice
       const chosenValue =
         effectiveChoice === 'local'
@@ -1690,9 +1694,7 @@ export class ConfigSyncManager {
         } | null = null
         if (
           choice === 'both' &&
-          (conflict.domain === 'workflows' || conflict.domain === 'commands-roles') &&
-          conflict.remoteValue !== null &&
-          conflict.remoteValue !== undefined
+          (conflict.domain === 'workflows' || conflict.domain === 'commands-roles')
         ) {
           const sanitizedRemoteCopy = this.sanitizeIncomingItem(
             conflict.domain,
@@ -1913,9 +1915,6 @@ export class ConfigSyncManager {
     const entry = conflict.entry ?? []
     const whole = (await this.exportLocalSettings()).settings[key]
     const current = entryAt(whole, entry) ?? (entry.length === 0 ? conflict.localValue : undefined)
-    if (choice === 'both' && entry.length > 0) {
-      throw new Error(`Only one version of "${entry.join(' ')}" can be kept: choose one of them`)
-    }
     const chosen =
       choice === 'local'
         ? current

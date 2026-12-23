@@ -309,7 +309,9 @@ describe('settings sync between devices (#8680)', () => {
       b.set(TITLES, 'b'.repeat(300))
       await b.sync()
       const { conflicts } = await a.sync()
-      await expect(a.manager.resolveConflict(conflicts[0]!.id, 'both')).rejects.toThrow('longer')
+      await expect(a.manager.resolveConflict(conflicts[0]!.id, 'both')).rejects.toThrow(
+        'one of them',
+      )
       expect(await a.manager.listConflicts()).toHaveLength(1)
       await a.manager.resolveConflict(conflicts[0]!.id, 'remote')
       expect((await a.manager.listBackups()).length).toBeGreaterThan(0)
