@@ -125,17 +125,21 @@ export function ModelMakerPicker({
 
   const perMaker = adding ? 3 : 6
   const searchable = models.length >= SEARCH_FROM
-  const search = searchable ? query.trim() : ''
+  const search = query.trim()
   const newCount = models.filter((model) => model.isNew).length
   const inMenu = models.filter((model) => model.enabled).length
   const showsNew = newCount > 0 && newCount < models.length
   const shownTab = search || (tab === 'new' && !showsNew) ? 'all' : tab
+  // Fewer models than that keep the bar while a filter is on, or nothing could turn it off.
+  const showsBar = searchable || search !== '' || shownTab !== 'all'
   // A search or a tab lists all it finds, with nothing folded.
   const flat = search !== '' || shownTab !== 'all'
   const listed =
     shownTab === 'sel'
       ? models.filter((model) => model.enabled || heldInMenu.has(model.id))
       : filterProviderModels(models, search, shownTab)
+  // The last model in the menu went away. A tab opened with none says so instead.
+  if (tab === 'sel' && heldInMenu.size > 0 && listed.length === 0) setTab('all')
 
   const makers = groupModelsByMaker(models)
   const ofMaker = new Map(makers.map((maker) => [maker.key, maker]))
@@ -285,7 +289,7 @@ export function ModelMakerPicker({
 
   return (
     <div ref={attachModelListGlide} className="kmp-models kmp-glide">
-      {searchable && (
+      {showsBar && (
         <div className="kmp-m3-bar">
           <label className="kmp-m3-search">
             <Icon icon={Search01Icon} size={13} />
@@ -318,7 +322,7 @@ export function ModelMakerPicker({
           )}
         </div>
       )}
-      <div className={adding && searchable ? 'kmp-models__scroll' : undefined}>
+      <div className={adding && showsBar ? 'kmp-models__scroll' : undefined}>
         {listed.length === 0 ? (
           <p className="kmp-models__empty">{empty}</p>
         ) : single && !flat ? (

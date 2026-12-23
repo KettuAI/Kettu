@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderDiscoveredModel, ProviderModel } from '@shared/providers'
-import { markOnlyTicked, mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
+import { markEdits } from './model-edits'
+import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
 
 const DAY = 24 * 60 * 60_000
 const NOW = 100 * DAY
@@ -155,7 +156,7 @@ describe('mergeUpstreamModels', () => {
 
   it('keeps what the user edited', () => {
     const edited = stored('glm-5', { name: 'Mine', contextWindow: 9, userModified: true })
-    expect(merge([edited], listed('glm-5')).get('glm-5')).toEqual(edited)
+    expect(merge([edited], listed('glm-5')).get('glm-5')).toMatchObject(edited)
   })
 
   it('keeps a model whose details the user edited for as long as it is missing (#10042)', () => {
@@ -178,7 +179,8 @@ describe('mergeUpstreamModels', () => {
           const kept = merge([...gone.values()], listed('glm-5'), later)
           expect(kept.get('glm-4')).toEqual(gone.get('glm-4'))
           const back = merge([...kept.values()], listed('glm-5', 'glm-4'), later)
-          expect(back.get('glm-4')).toEqual(edited)
+          expect(back.get('glm-4')).toMatchObject(edited)
+          expect(back.get('glm-4')?.missingUpstream).toBeUndefined()
         }
       }
     }
@@ -192,12 +194,12 @@ describe('mergeUpstreamModels', () => {
       { reconnected: true },
     )
     expect([...models.keys()]).toEqual(['both', 'new'])
-    expect(models.get('both')).toEqual(edited)
+    expect(models.get('both')).toMatchObject(edited)
   })
 
   it('does not take a tick for an edit of the details', () => {
     const before = [stored('glm-5'), stored('glm-4')]
-    const ticked = markOnlyTicked(
+    const ticked = markEdits(
       before.map((model) => ({ ...model, userModified: true })),
       before,
     )
@@ -219,8 +221,7 @@ describe('mergeUpstreamModels', () => {
       enabled: !model.enabled,
       userModified: true,
     })
-    const mark = (next: ProviderModel, before: ProviderModel) =>
-      markOnlyTicked([next], [before])[0]!
+    const mark = (next: ProviderModel, before: ProviderModel) => markEdits([next], [before])[0]!
 
     const ticked = mark(tick(plain), plain)
     expect(ticked.onlyTicked).toBe(true)

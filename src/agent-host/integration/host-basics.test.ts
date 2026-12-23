@@ -1316,6 +1316,8 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
         },
       })
     })
+    // Named after its thread, since the title's turn may come first.
+    server.on('turn/start', ({ threadId }) => ({ turn: turn(`turn-of-${String(threadId)}`) }))
     server.on('config/read', () => ({
       config: {
         sandbox_mode: 'danger-full-access',
@@ -1406,7 +1408,7 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     const turnId = (firstTurn?.threadId as string) ?? ''
     server.notify('turn/completed', {
       threadId: turnId,
-      turn: { id: 'turn-1', items: [], status: 'completed', error: null },
+      turn: { id: `turn-of-${turnId}`, items: [], status: 'completed', error: null },
     })
     await window.untilStatus(adopted.id, 'ready')
     expect(window.thread(adopted.id).session.config.find((o) => o.id === 'mode')?.value).toBe(

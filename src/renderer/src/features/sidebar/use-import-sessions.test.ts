@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { StateCreator } from 'zustand'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { HarnessId } from '@shared/agents'
 import type {
@@ -193,15 +194,46 @@ vi.mock('react', () => {
       inst.stagedEffects.push({ idx, deps, create })
     },
     useSyncExternalStore: <T>(
-      _subscribe: (onChange: () => void) => () => void,
+      subscribe: (onChange: () => void) => () => void,
       getSnapshot: () => T,
-    ): T => getSnapshot(),
+    ): T => {
+      const inst = activeInstance!
+      const idx = inst.cursor++
+      const value = getSnapshot()
+      const slot = (inst.refs[idx] ??= { current: undefined })
+      slot.current = value
+      inst.stagedEffects.push({
+        idx,
+        deps: [subscribe],
+        create: () =>
+          subscribe(() => {
+            if (inst.mounted && !inst.rendering && !Object.is(getSnapshot(), slot.current)) {
+              runRender(inst)
+            }
+          }),
+      })
+      return value
+    },
   }
   return { ...api, default: api }
 })
 
+// The stores the hook reads must run on the React above too.
+vi.mock('zustand', async () => {
+  const { createStore } = await import('zustand/vanilla')
+  const { useSyncExternalStore } = await import('react')
+  const create = () => (init: StateCreator<object>) => {
+    const api = createStore(init)
+    const useStore = <T>(selector: (state: object) => T): T =>
+      useSyncExternalStore(api.subscribe, () => selector(api.getState()))
+    return Object.assign(useStore, api)
+  }
+  return { create }
+})
+
 const hostAtMock = vi.fn()
 const toastMock = vi.fn()
+const eventToastMock = vi.fn()
 const upsertMock = vi.fn()
 const openSessionMock = vi.fn()
 const openSettingsMock = vi.fn()
@@ -224,7 +256,10 @@ vi.mock('react-i18next', () => ({
 }))
 
 vi.mock('@renderer/lib/i18n', () => ({
-  i18n: { t: (key: string) => key },
+  i18n: {
+    t: (key: string, opts?: Record<string, unknown>) =>
+      opts ? `${key}:${JSON.stringify(opts)}` : key,
+  },
 }))
 
 vi.mock('@renderer/components/refresh', () => ({
@@ -236,6 +271,7 @@ vi.mock('@renderer/components/refresh', () => ({
 
 vi.mock('@renderer/components/ui/toast', () => ({
   toast: (...args: unknown[]) => toastMock(...args),
+  eventToast: (...args: unknown[]) => eventToastMock(...args),
 }))
 
 vi.mock('@renderer/lib/host', () => ({
@@ -327,6 +363,7 @@ vi.mock('@renderer/stores/view', () => ({
   },
 }))
 
+import { useImportBatchStore } from '@renderer/stores/import-batch'
 import {
   SESSION_IMPORT_OPEN_EVENT,
   closeSessionImportDialog,
@@ -694,6 +731,8 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
   beforeEach(() => {
     hostAtMock.mockReset()
     toastMock.mockReset()
+    eventToastMock.mockReset()
+    useImportBatchStore.setState({ batches: {}, viewing: null })
     upsertMock.mockReset()
     openSessionMock.mockReset()
     openSettingsMock.mockReset()
@@ -1739,7 +1778,7 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
       hook.current.showMore()
       failed.reject(new Error('Offline'))
       await flushMicrotasks()
-      expect(toastMock).toHaveBeenCalledTimes(1)
+      expect(hook.current.searchError).toBe('Offline')
       expect(shown()).toEqual(['w1'])
       expect(hook.current.loadingMore).toBe(false)
 
@@ -1749,6 +1788,105 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
       hook.current.showMore()
       await flushMicrotasks()
       expect(shown()).toEqual(['w1', 'w2'])
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reads on for the agent filter, then offers the older pages (#9758)', async () => {
+    const review = (n: number) => makeDiscovered(`c${n}`, { title: `Review ${n}` })
+    const target = makeDiscovered('target', { harnessId: 'codex', title: 'Review target' })
+    const other = makeDiscovered('other', { harnessId: 'codex', title: 'Unrelated' })
+    const searches: Parameters<typeof searchHost>[1] = {}
+    for (let n = 0; n < 6; n++) searches[`review@${n}`] = listing([review(n)], String(n + 1))
+    searches['review@6'] = listing([target])
+    searchHost(() => listing([other]), searches)
+    const asked = () =>
+      hostAtMock.mock.calls.filter((call) => (call[2] as { query?: string } | undefined)?.query)
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      await flushMicrotasks()
+      hook.current.toggleHarness('codex')
+      const held = deferred<DiscoverImportableResult>()
+      searches['review@1'] = held.promise
+      hook.current.setQuery('review')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(hook.current.viewState).toBe('searching_more')
+      held.resolve(listing([review(1)], '2'))
+      for (let n = 0; n < 6; n++) await flushMicrotasks()
+
+      // The first page and three more, and then only when asked.
+      expect(asked()).toHaveLength(4)
+      expect(hook.current).toMatchObject({ viewState: 'no_match', hasMore: true })
+
+      hook.current.showMore()
+      expect(hook.current.viewState).toBe('searching_more')
+      for (let n = 0; n < 6; n++) await flushMicrotasks()
+      expect(hook.current.viewState).toBe('ready')
+      expect(hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)).toEqual(['target'])
+      expect(asked()).toHaveLength(7)
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tells a failed search from one without a match, and retries it (#9793)', async () => {
+    const loaded = makeDiscovered('loaded', { title: 'Notes' })
+    const older = makeDiscovered('older', { title: 'Puffin notes' })
+    const offline = (): Promise<DiscoverImportableResult> => {
+      const failed = Promise.reject(new Error('Discovery timed out'))
+      failed.catch(() => undefined)
+      return failed
+    }
+    const searches: Parameters<typeof searchHost>[1] = {
+      'puffin@0': offline(),
+      'walrus@0': listing([]),
+      'notes@0': offline(),
+    }
+    searchHost(() => listing([loaded]), searches)
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      const shown = () => hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)
+      const search = async (query: string): Promise<void> => {
+        hook.current.setQuery(query)
+        await vi.advanceTimersByTimeAsync(200)
+        await flushMicrotasks()
+      }
+      await flushMicrotasks()
+
+      await search('puffin')
+      expect(hook.current).toMatchObject({
+        viewState: 'search_error',
+        searchError: 'Discovery timed out',
+      })
+      await search('walrus')
+      expect(hook.current).toMatchObject({ viewState: 'no_match', searchError: null })
+
+      // The same query asks again, by typing it or with Retry.
+      searches['puffin@0'] = offline()
+      await search('puffin')
+      expect(hook.current.viewState).toBe('search_error')
+      searches['puffin@0'] = listing([older])
+      hook.current.retrySearch()
+      await flushMicrotasks()
+      expect(hook.current).toMatchObject({ viewState: 'ready', searchError: null })
+      expect(shown()).toEqual(['older'])
+
+      // Loaded matches stay, marked as not all.
+      await search('notes')
+      expect(hook.current).toMatchObject({
+        viewState: 'ready',
+        searchError: 'Discovery timed out',
+      })
+      expect(shown()).toEqual(['loaded'])
       hook.unmount()
     } finally {
       vi.useRealTimers()
@@ -1786,5 +1924,236 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('a batch in the background (#9815, #9822)', () => {
+    type Results = SessionImportBatchResult<SessionSummary>
+    type Item = { clientKey: string; acpSessionId: string; overrideCwd?: string }
+    interface Sent {
+      hostId: string | null
+      items: Item[]
+      answer: (failed?: readonly string[], needsOverrideCwd?: boolean) => Promise<void>
+    }
+
+    function setUp(count: number) {
+      const sessions = Array.from({ length: count }, (_, n) => makeDiscovered(`s${n + 1}`))
+      const sent: Sent[] = []
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params: { items: Item[] }) => {
+          if (method === 'sessions.discoverImportable') {
+            return Promise.resolve({
+              sessions,
+              projects: [],
+              unregisteredConfigDirs: [],
+              warnings: [],
+              total: count,
+              nextCursor: null,
+            })
+          }
+          if (method === 'sessions.previewImportable') {
+            return Promise.resolve(makePreview(sessions[0]!))
+          }
+          const { promise, resolve } = deferred<Results>()
+          const { items } = params
+          sent.push({
+            hostId,
+            items,
+            answer: async (failed = [], needsOverrideCwd = false) => {
+              resolve({
+                results: items.map(({ clientKey, acpSessionId }, index) =>
+                  failed.includes(acpSessionId)
+                    ? {
+                        index,
+                        clientKey,
+                        acpSessionId,
+                        ok: false,
+                        error: { code: 'internal', message: 'No luck', needsOverrideCwd },
+                      }
+                    : {
+                        index,
+                        clientKey,
+                        acpSessionId,
+                        ok: true,
+                        session: makeSummary(`imp-${acpSessionId}`, '/projects/kettu'),
+                      },
+                ),
+                importedCount: items.length - failed.length,
+                failedCount: failed.length,
+                addedProjects: [],
+              })
+              await flushMicrotasks()
+            },
+          })
+          return promise
+        },
+      )
+      let open = true
+      let requestId = 1
+      let hostId: string | null = null
+      const hook = mountHook(() =>
+        useImportSessions({
+          open,
+          requestId,
+          hostId,
+          onOpenChange: (next) => {
+            open = next
+          },
+        }),
+      )
+      return {
+        sessions,
+        sent,
+        hook,
+        isOpen: () => open,
+        show: async (on: string | null = null) => {
+          open = true
+          requestId += 1
+          hostId = on
+          hook.rerender()
+          await flushMicrotasks()
+        },
+        start: async () => {
+          await flushMicrotasks()
+          for (const session of sessions) hook.current.handleRowClick(session)
+          void hook.current.startBatchImport()
+          await flushMicrotasks()
+        },
+        statuses: () => hook.current.batchItems.map((item) => item.status),
+      }
+    }
+
+    it('goes on when a finished row is opened, and leads back to its rows', async () => {
+      const { hook, sent, start, show, isOpen, statuses } = setUp(9)
+      await start()
+      await sent[0]!.answer()
+      expect(sent[1]!.items).toHaveLength(4)
+
+      hook.current.openBatchImportedSession(hook.current.batchItems[0]!)
+      hook.rerender()
+      expect(openSessionMock).toHaveBeenCalledWith('imp-s1', '/projects/kettu')
+      expect(isOpen()).toBe(false)
+
+      await sent[1]!.answer(['s6'])
+      expect(eventToastMock).not.toHaveBeenCalled()
+      await sent[2]!.answer()
+      expect(sent.map(({ items }) => items.length)).toEqual([4, 4, 1])
+      const ids = sent.flatMap(({ items }) => items.map((item) => item.acpSessionId))
+      expect(new Set(ids).size).toBe(9)
+
+      expect(eventToastMock).toHaveBeenCalledTimes(1)
+      const [content, action] = eventToastMock.mock.calls[0] as [object, { onClick: () => void }]
+      expect(content).toEqual({
+        title: 'sidebar:import.batchNotice:{"count":8}',
+        description: 'sidebar:import.batchNoticeAttention:{"count":1}',
+        warning: true,
+      })
+      action.onClick()
+      expect(useSessionImportStore.getState()).toMatchObject({ open: true, hostId: null })
+      closeSessionImportDialog()
+
+      await show()
+      expect(hook.current.viewState).toBe('batch')
+      expect(statuses().filter((status) => status === 'imported')).toHaveLength(8)
+      expect(statuses()[5]).toBe('error')
+
+      // Opening a row leaves the failed one to come back to; closing the settled batch does not.
+      hook.current.openBatchImportedSession(hook.current.batchItems[0]!)
+      await show()
+      expect(hook.current.batchActive).toBe(true)
+      hook.current.handleOpenChange(false)
+      await show()
+      expect(hook.current.batchActive).toBe(false)
+      hook.unmount()
+    })
+
+    it('goes on when the dialog is closed, and only Stop remaining stops it', async () => {
+      const { hook, sent, start, show, statuses } = setUp(9)
+      await start()
+      hook.current.handleOpenChange(false)
+      hook.rerender()
+      await sent[0]!.answer()
+      expect(sent).toHaveLength(2)
+
+      await show()
+      expect(statuses().slice(3)).toEqual([
+        'imported',
+        'running',
+        'running',
+        'running',
+        'running',
+        'pending',
+      ])
+      expect(hook.current.batchRunning).toBe(true)
+      hook.current.stopRemainingBatch()
+      await sent[1]!.answer()
+      expect(sent).toHaveLength(2)
+      expect(statuses().filter((status) => status === 'stopped')).toHaveLength(1)
+      expect(hook.current.batchRunning).toBe(false)
+      expect(eventToastMock).not.toHaveBeenCalled()
+      hook.unmount()
+    })
+
+    it('keeps the batch of each computer apart', async () => {
+      const { hook, sent, start, show } = setUp(5)
+      await start()
+      await show('remote-1')
+      expect(hook.current.batchActive).toBe(false)
+      await start()
+      expect(sent.map(({ hostId, items }) => [hostId, items.length])).toEqual([
+        [null, 4],
+        ['remote-1', 4],
+      ])
+      await sent[0]!.answer()
+      expect(sent[2]).toMatchObject({ hostId: null })
+      await sent[2]!.answer()
+      expect(eventToastMock).toHaveBeenCalledTimes(1)
+      expect(hook.current.batchRunning).toBe(true)
+
+      await show()
+      expect(hook.current.batchItems.every(({ status }) => status === 'imported')).toBe(true)
+      hook.unmount()
+    })
+
+    it('stays unfinished while retries run, several at once', async () => {
+      const { hook, sent, sessions, start, statuses } = setUp(3)
+      await start()
+      await sent[0]!.answer(['s1', 's2'])
+      expect(hook.current.batchRunning).toBe(false)
+
+      void hook.current.retryBatchItem(sessions[0]!.dedupeKey)
+      void hook.current.retryBatchItem(sessions[0]!.dedupeKey)
+      void hook.current.retryBatchItem(sessions[1]!.dedupeKey)
+      await flushMicrotasks()
+      expect(sent.slice(1).map(({ items }) => items.map((i) => i.acpSessionId))).toEqual([
+        ['s1'],
+        ['s2'],
+      ])
+      expect(statuses()).toEqual(['running', 'running', 'imported'])
+      expect(hook.current.batchRunning).toBe(true)
+
+      await sent[2]!.answer()
+      expect(statuses()).toEqual(['running', 'imported', 'imported'])
+      expect(hook.current.batchRunning).toBe(true)
+      await sent[1]!.answer(['s1'])
+      expect(statuses()).toEqual(['error', 'imported', 'imported'])
+      expect(hook.current.batchRunning).toBe(false)
+      hook.unmount()
+    })
+
+    it('retries in the folder that was chosen before', async () => {
+      const { hook, sent, sessions, start } = setUp(1)
+      openProjectDialogMock.mockResolvedValue('/projects/recovered')
+      await start()
+      await sent[0]!.answer(['s1'], true)
+      const { dedupeKey } = sessions[0]!
+      void hook.current.retryBatchItem(dedupeKey)
+      await flushMicrotasks()
+      await sent[1]!.answer(['s1'])
+      void hook.current.retryBatchItem(dedupeKey)
+      await flushMicrotasks()
+      expect(sent[2]!.items[0]).toMatchObject({ overrideCwd: '/projects/recovered' })
+      expect(openProjectDialogMock).toHaveBeenCalledTimes(1)
+      hook.unmount()
+    })
   })
 })
