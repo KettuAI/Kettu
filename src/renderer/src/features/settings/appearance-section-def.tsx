@@ -31,6 +31,7 @@ import {
   SidebarHover,
 } from './appearance-controls'
 import { CodeBlockExpand, CodeBlockWrap, ConversationWidth } from './conversation-controls'
+import { levelsTranslate } from '@renderer/features/session/composer/level-name'
 import { useSidebarPages } from '@renderer/features/slots/sidebar-slot'
 import { useToolbarEntries, withOffered } from '@renderer/features/slots/toolbar-slot'
 import { SidebarCard } from './sidebar-pages'
@@ -39,7 +40,7 @@ import { ThemeRow } from './theme-section'
 import { group } from './section-group'
 
 export function useAppearanceSection(): SectionDef {
-  const { t } = useTranslation('settings')
+  const { t, i18n } = useTranslation('settings')
   const themeGroup = group('theme', t('appearance.groups.theme'))
   const textGroup = group('text', t('appearance.groups.text'), {
     card: () => <TextCard />,
@@ -208,6 +209,16 @@ export function useAppearanceSection(): SectionDef {
         searchOnly: true,
         render: () => null,
       },
+      ...(levelsTranslate(i18n.language)
+        ? [
+            {
+              id: 'effort-translated',
+              setting: 'appearance.effort-translated' as const,
+              searchOnly: true,
+              render: () => null,
+            },
+          ]
+        : []),
       {
         id: 'app-icon',
         setting: 'appearance.app-icon',

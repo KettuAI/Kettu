@@ -175,11 +175,21 @@
     },
     "background": {
       "name": "Run in the background",
-      "descriptionMac": "Keeps sessions and routines running in the menu bar after you close the window.",
-      "descriptionWindows": "Keeps sessions and routines running in the notification area after you close the window.",
-      "descriptionLinux": "Keeps sessions and routines running in the system tray after you close the window.",
-      "keywords": "background tray menu bar notification area close window keep running",
+      "description": "Keeps sessions and routines running in the menu bar after you close the window.",
+      "keywords": "background tray menu bar close window keep running",
       "lockedByRemote": "On while remote access is on."
+    },
+    "closeWindow": {
+      "name": "When you close the window",
+      "description": "Sessions and routines keep running unless Kettu quits.",
+      "quit": "Quit Kettu",
+      "hide": "Hide to notification area",
+      "hideLinux": "Hide to system tray",
+      "minimize": "Minimize to taskbar",
+      "remoteNote": "Kettu can’t quit when you close the window while remote access is on, because your devices reach this computer only while Kettu runs.",
+      "trayNote": "Turn on the notification area icon in Appearance to hide the window there.",
+      "trayNoteLinux": "Turn on the system tray icon in Appearance to hide the window there.",
+      "keywords": "close window quit exit hide minimize taskbar tray notification area background keep running"
     },
     "openAtLogin": {
       "name": "Open at login",
@@ -193,8 +203,8 @@
       "nameWindows": "Show notification area icon",
       "nameLinux": "Show system tray icon",
       "descriptionMac": "Show Kettu’s icon and panel in the menu bar. Turn off to remove it; you can still open Kettu from the Dock.",
-      "descriptionWindows": "Show Kettu’s icon in the notification area. Turn off to remove it; if Kettu runs in the background, open Kettu again to bring the window back.",
-      "descriptionLinux": "Show Kettu’s icon in the system tray. Turn off to remove it; if Kettu runs in the background, open Kettu again to bring the window back.",
+      "descriptionWindows": "Show Kettu’s icon in the notification area. Turn off to remove it; a window that hides there when closed is minimized to the taskbar instead.",
+      "descriptionLinux": "Show Kettu’s icon in the system tray. Turn off to remove it; a window that hides there when closed is minimized to the taskbar instead.",
       "keywords": "menu bar menubar status bar tray notification area icon hide remove show"
     },
     "outlineSummaries": {
@@ -619,6 +629,11 @@
       "description": "Cast a subtle blue-to-violet depth glow along the bottom of the model picker at higher effort levels.",
       "keywords": "effort ambient glow bottom light model picker blue violet"
     },
+    "effortTranslated": {
+      "name": "Show effort levels in the interface's language",
+      "description": "Levels keep the agent's own names, such as Low, High and Max. When on, the ones Kettu knows are translated, and the others keep their names.",
+      "keywords": "effort level thinking name translate translation language original Low High Xhigh Max"
+    },
     "uiSize": {
       "name": "Interface text size",
       "description": "The sidebar, title bar, Settings, menus, dialogs, tips and buttons. Replies, code and the terminal have sizes of their own.",
@@ -763,7 +778,7 @@
       "leftNote": "Beside the traffic lights; stays shown when the sidebar is collapsed",
       "leftNoteBand": "At the left edge; stays shown when the sidebar is collapsed",
       "right": "Right",
-      "rightNote": "At the sidebar’s right edge; hides with the sidebar",
+      "rightNote": "At the sidebar’s right edge; stays in place when the sidebar is collapsed",
       "alwaysShown": "Always shown",
       "alwaysShownDescription": "Always shown in the toolbar.",
       "rowDescription": "Shown in the title bar toolbar. Drag in Settings to reorder or move between sides.",

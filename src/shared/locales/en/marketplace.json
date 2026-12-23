@@ -592,6 +592,10 @@
         "name": "Run programs",
         "description": "Run any program or command on this computer. It can then do anything you can, including reading files that hold your sign-ins, and Kettu sees only what it started."
       },
+      "native": {
+        "name": "Bring its own program",
+        "description": "Runs a program of its own on this computer, as you. It can do anything you can, including reading files that hold your sign-ins. The permissions here don’t hold it back, and Kettu doesn’t see what it does."
+      },
       "terminal": {
         "name": "Use terminals",
         "description": "Open terminals in Kettu, type into them and read what they show."
@@ -704,6 +708,44 @@
         "name": "Network",
         "description": "Connect to any host matching {{domain}} over https."
       }
+    },
+    "program": {
+      "heading": "Its own program",
+      "from": "{{name}}, from {{repository}}",
+      "fromNone": "From {{repository}}",
+      "built": "Built on GitHub by {{workflow}} from commit {{commit}}.",
+      "builtOwn": "Built by {{workflow}} from commit {{commit}} on a machine of the author’s own, where the author can change what comes out.",
+      "unbuilt": "Kettu checks that it’s the file the plugin names, not how it was built.",
+      "folder": "{{path}} in the plugin’s folder.",
+      "fromFolder": "From the plugin’s folder",
+      "seeBuild": "See the build",
+      "seeSource": "See the source",
+      "mac": {
+        "title": "macOS checks it before it first opens",
+        "both": "If Apple has checked this app, macOS asks you once. If not, macOS blocks it until you allow it in System Settings › Privacy & Security.",
+        "asks": "Apple has checked this app, so macOS asks you once.",
+        "refuses": "Apple hasn’t checked this app, so macOS blocks it. To allow it, open System Settings › Privacy & Security and choose Open Anyway next to its name."
+      },
+      "bar": {
+        "system": "Its program doesn’t run on this computer",
+        "systemNote": "It’s made for {{systems}}. Here you get the rest of the plugin.",
+        "screen": "Its program needs a screen",
+        "screenNote": "This computer runs Kettu without the desktop app, so the program never starts here."
+      },
+      "state": {
+        "stopped": "Not running",
+        "starting": "Starting",
+        "running": "Running",
+        "down": "Stopped",
+        "failed": "Couldn’t start"
+      },
+      "auto": "Starts with the plugin, and stops when you turn it off.",
+      "demand": "Starts when the plugin’s script asks for it.",
+      "downTitle": "{{name}} keeps stopping",
+      "failedTitle": "{{name}} couldn’t start",
+      "startAgain": "Start again",
+      "downloading": "Downloading {{name}}, {{size}}.",
+      "startFailed": "Couldn’t start the program of {{name}}: {{error}}"
     },
     "install": {
       "title": "Install {{name}}",
@@ -918,6 +960,8 @@
       "titleNoVersion": "Update {{name}}",
       "line": "From {{version}}, and it asks for more",
       "lineNoVersion": "It asks for more than the version you have",
+      "lineProgram": "From {{version}}, with a new program of its own",
+      "lineProgramNoVersion": "It has a new program of its own",
       "newIn": "New in {{version}}",
       "newInNoVersion": "New in this update",
       "nowScript": "Now runs a script",
@@ -925,6 +969,8 @@
       "changedServer": "Changes MCP server {{name}}",
       "native": "Adds or changes native integration",
       "nativeNote": "Declares native executable or host integration capabilities.",
+      "program": "Brings a new program of its own",
+      "programNote": "Kettu downloads the one for this computer when you update. It runs as you, and can do anything you can.",
       "unchanged": "Unchanged permissions",
       "unchangedCount_one": "{{count}} permission",
       "unchangedCount_other": "{{count}} permissions",
@@ -995,6 +1041,9 @@
       "asksForMore": "{{version}} asks for more",
       "asksForMoreNoVersion": "An update asks for more",
       "asksNote": "It needs permissions the installed version doesn’t have. Nothing changes until you update.",
+      "newProgram": "{{version}} brings a new program",
+      "newProgramNoVersion": "An update brings a new program",
+      "newProgramNote": "It runs outside Kettu’s sandbox, as you. Nothing changes until you update.",
       "viewUpdate": "Review update",
       "items_one": "{{count}} item",
       "items_other": "{{count}} items",
@@ -1042,6 +1091,7 @@
       "needsSetup": "Needs setup",
       "off": "Off",
       "error": "Error",
+      "program": "Program stopped",
       "needs": "Needs {{what}}",
       "recalled": "Recalled"
     },
@@ -2937,6 +2987,8 @@
       "instructionsOnlyDetail": "It runs no code and asks for no tools.",
       "runsInSandbox": "Runs in Kettu’s sandbox",
       "programsOutsideSandbox": "Runs programs outside Kettu’s sandbox",
+      "ownProgram": "Runs a program of its own",
+      "scriptInSandbox": "Its script runs in Kettu’s sandbox",
       "sandboxDomains": "It can reach {{domains}} and nothing else."
     },
     "skill": {
@@ -2979,7 +3031,8 @@
       "roles": "Roles",
       "workflows": "Workflows",
       "themes": "Themes",
-      "templates": "Templates"
+      "templates": "Templates",
+      "native": "Its own program"
     },
     "common": {
       "done": "Done"
@@ -3848,7 +3901,8 @@
       "thisComputer": "On this computer",
       "publisherServers": "On {{publisher}}’s servers",
       "sandbox": "In Kettu’s sandbox",
-      "noScript": "No script"
+      "noScript": "No script",
+      "program": "Outside the sandbox"
     },
     "signIn": {
       "device": "{{name}} · one-time code",
@@ -5502,6 +5556,7 @@
     "advice": "Uninstall it. If you gave it a key or a password, change that too.",
     "adviceKeys": "Uninstall it, then replace what you gave it: {{keys}}.",
     "adviceAndKeys": "{{advice}} You gave it: {{keys}}.",
+    "leftover": "A program it started may have hidden from Kettu. Restart the computer, and check what opens at login.",
     "seeActivity": "See what it did",
     "view": "See why",
     "turnOn": "Turn on anyway",

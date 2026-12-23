@@ -33,6 +33,7 @@ import { pageIcon } from '@renderer/features/sidebar/sidebar-pages'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { SHEET_HEAD } from './sheet'
+import { createShellResizeDeferrer } from './shell-resize'
 import { leaveToggle, pointAtToggle } from './sidebar-peek'
 
 const HistoryDialog = lazyPart(() =>
@@ -178,16 +179,29 @@ export function CornerControls() {
  * would swallow clicks on the controls; this no-drag box comes after the whole frame.
  */
 export function CornerDragHole() {
+  return (
+    <>
+      <DragHole over=".ui-as-corner > .ui-as-corner__tools" />
+      <DragHole over=".ui-as-corner > .kettu-side-head-actions" />
+    </>
+  )
+}
+
+function DragHole({ over }: { over: string }) {
   const [rect, setRect] = useState<DOMRect | null>(null)
   const fullScreen = useWindowFullScreen()
   const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   const uiSize = useSettingsStore((s) => s.settings.appearance.uiSize)
   useLayoutEffect(() => {
-    const tools = document.querySelector('.ui-as-corner__tools')
-    if (!tools) return
+    const group = document.querySelector(over)
+    const row = group?.parentElement
+    if (!group || !row) return
+    // While the sidebar's edge is dragged no head is under the row, so its end is soon enough.
+    const drag = createShellResizeDeferrer(row, () => update())
     const update = (): void => {
-      const next = tools.getBoundingClientRect()
+      if (drag.defer()) return
+      const next = group.getBoundingClientRect()
       setRect((prev) =>
         prev &&
         prev.left === next.left &&
@@ -200,13 +214,15 @@ export function CornerDragHole() {
     }
     update()
     const observer = new ResizeObserver(update)
-    observer.observe(tools)
+    observer.observe(group)
+    observer.observe(row)
     window.addEventListener('resize', update)
     return () => {
+      drag.dispose()
       observer.disconnect()
       window.removeEventListener('resize', update)
     }
-  }, [fullScreen, sidebarStyle, uiSize, zoom])
+  }, [over, fullScreen, sidebarStyle, uiSize, zoom])
   if (!rect || rect.width === 0) return null
   return (
     <div

@@ -1,6 +1,6 @@
 {
-  "sequence": 12,
-  "updatedAt": "2026-12-20T00:00:00Z",
+  "sequence": 13,
+  "updatedAt": "2026-12-23T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -308,10 +308,10 @@
       "icon": "apophiscode",
       "category": "partner",
       "catalogGroup": "partner",
-      "badge": "¥3 bonus",
-      "zhBadge": "送 ¥3",
-      "description": "All major models · OSS free · Invoices",
-      "zhDescription": "多模型统一 · 开源免费 · 可开票",
+      "badge": "Free for OSS",
+      "zhBadge": "开源项目领Token",
+      "description": "Multi-protocol API · Invoices",
+      "zhDescription": "多协议统一 · 开源免费 · 可开票",
       "currency": "USD",
       "keyUrl": "https://www.kettu.sh/go/apophiscode/app-provider",
       "consoleName": "ApophisCode",

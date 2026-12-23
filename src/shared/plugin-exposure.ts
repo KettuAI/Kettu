@@ -797,6 +797,7 @@ export const HOST_METHODS_CLOSED = {
     'plugins.declineUpdate',
     'plugins.restoreUpdate',
     'plugins.rollBack',
+    'plugins.startProgram',
     'plugins.logs',
     'plugins.clearLogs',
     'plugins.activity',

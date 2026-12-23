@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Toggle } from '@base-ui/react/toggle'
 import { ToggleGroup } from '@base-ui/react/toggle-group'
 import {
@@ -19,6 +19,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effort-control'
 import { effortGlowRank, type EffortItem } from '@renderer/features/agents/effort-rank'
+import { levelsTranslate, useLevelName } from '@renderer/features/session/composer/level-name'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, SettingSwitch } from './controls'
@@ -165,28 +166,23 @@ function StyleThumbnail({ style }: { style: EffortStyle }) {
   )
 }
 
+const PREVIEW_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+
 export function EffortStyleSection() {
-  const { t } = useTranslation('settings')
+  const { t, i18n } = useTranslation('settings')
   const { t: tc } = useTranslation('composer')
   const scope = useHostScope()
   const storedStyle = scope.useSettingsStore((s) => s.settings.appearance.effortStyle)
   const effortGlow = scope.useSettingsStore((s) => s.settings.appearance.effortGlow)
+  const effortTranslated = scope.useSettingsStore((s) => s.settings.appearance.effortTranslated)
+  const levelName = useLevelName(effortTranslated)
   const [apply, applyError] = useApply()
 
   const activeStyle: EffortStyle =
     normalizeEffortStyle(storedStyle) ?? DEFAULT_SETTINGS.appearance.effortStyle
 
-  const previewLevels = useMemo<EffortItem[]>(
-    () => [
-      { id: 'low', label: tc('controls.effortLevels.low') },
-      { id: 'medium', label: tc('controls.effortLevels.medium') },
-      { id: 'high', label: tc('controls.effortLevels.high') },
-      { id: 'extra', label: tc('controls.effortLevels.xhigh') },
-    ],
-    [tc],
-  )
-
-  const [previewEffort, setPreviewEffort] = useState('extra')
+  const previewLevels: EffortItem[] = PREVIEW_LEVELS.map((id) => ({ id, label: levelName(id) }))
+  const [previewEffort, setPreviewEffort] = useState<string>('xhigh')
   const [previewFast, setPreviewFast] = useState(false)
 
   const previewIdx = Math.max(
@@ -341,6 +337,24 @@ export function EffortStyleSection() {
             />
           </RowLine>
         </RowShell>
+        {levelsTranslate(i18n.language) && (
+          <RowShell id="effort-translated">
+            <RowLine
+              text={
+                <RowText
+                  name={t('appearance.effortTranslated.name')}
+                  description={t('appearance.effortTranslated.description')}
+                />
+              }
+            >
+              <SettingSwitch
+                label={t('appearance.effortTranslated.name')}
+                checked={effortTranslated}
+                onChange={(checked) => apply({ appearance: { effortTranslated: checked } })}
+              />
+            </RowLine>
+          </RowShell>
+        )}
       </RowGroup>
 
       <ControlError error={applyError} />

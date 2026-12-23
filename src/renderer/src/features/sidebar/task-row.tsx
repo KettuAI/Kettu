@@ -58,6 +58,7 @@ import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from '
 import { opens } from '@renderer/features/theme-components/active'
 import { drawnKey, useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
+import { SidebarFold } from './sidebar-fold'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { archiveTask } from '@renderer/features/tasks/actions'
@@ -685,36 +686,40 @@ export const TaskRow = memo(function TaskRow({
         )}
       </div>
       {footer}
-      {expanded && (
-        <ul className="flex flex-col">
-          <AnimatePresence initial={false}>
-            {origin && originId && (
-              <OriginRowItem
-                key={originId}
-                node={origin}
-                tabStopDisabled={tabStopDisabled || (indent && isGloballyPinned(origin.summary))}
-                base={base}
-                indent={indent}
-                last={steps.length === 0}
-                away={away}
-              />
-            )}
-            {steps.map((step, i) => (
-              <StepRowItem
-                key={step.id}
-                task={task}
-                view={view}
-                row={step}
-                summary={step.sessionId ? sessions[sessionIds.indexOf(step.sessionId)] : undefined}
-                tabStopDisabled={tabStopDisabled}
-                base={base}
-                indent={indent}
-                last={i === steps.length - 1}
-                away={away}
-              />
-            ))}
-          </AnimatePresence>
-        </ul>
+      {hasSteps && (
+        <SidebarFold open={expanded}>
+          <ul className="flex flex-col">
+            <AnimatePresence initial={false}>
+              {origin && originId && (
+                <OriginRowItem
+                  key={originId}
+                  node={origin}
+                  tabStopDisabled={tabStopDisabled || (indent && isGloballyPinned(origin.summary))}
+                  base={base}
+                  indent={indent}
+                  last={steps.length === 0}
+                  away={away}
+                />
+              )}
+              {steps.map((step, i) => (
+                <StepRowItem
+                  key={step.id}
+                  task={task}
+                  view={view}
+                  row={step}
+                  summary={
+                    step.sessionId ? sessions[sessionIds.indexOf(step.sessionId)] : undefined
+                  }
+                  tabStopDisabled={tabStopDisabled}
+                  base={base}
+                  indent={indent}
+                  last={i === steps.length - 1}
+                  away={away}
+                />
+              ))}
+            </AnimatePresence>
+          </ul>
+        </SidebarFold>
       )}
       <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
       <DeleteTaskDialog task={task} open={deleting} onOpenChange={setDeleting} />

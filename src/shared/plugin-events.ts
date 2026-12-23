@@ -6,6 +6,7 @@ import { PLUGIN_WAKE_EVENT } from './plugin-background'
 import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from './plugin-bot-channels'
 import { PLUGIN_CHANNEL_EVENT } from './plugin-channels'
 import { PLUGIN_MEMORY_EVENTS } from './plugin-memory'
+import { PLUGIN_NATIVE_EVENTS } from './plugin-native'
 import { PLUGIN_REF_EVENTS } from './plugin-refs'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from './plugin-remote'
 import { PLUGIN_SLOT_EVENTS } from './plugin-slot-content'
@@ -60,4 +61,5 @@ export const PLUGIN_EVENT_PERMISSIONS: Readonly<Record<string, EventPermission>>
     [SHORTCUT_EVENT, 'system.shortcuts'],
     ...Object.entries(PLUGIN_HOOK_EVENTS),
     ...Object.entries(PLUGIN_COMPUTER_EVENTS),
+    ...Object.entries(PLUGIN_NATIVE_EVENTS),
   ])

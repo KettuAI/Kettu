@@ -193,12 +193,7 @@ import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
-import {
-  applyLoginItemChange,
-  isOpenedAtLogin,
-  startMode,
-  syncLoginItemOnStartup,
-} from './login-item'
+import { applyLoginItemChange, loginStart, syncLoginItemOnStartup } from './login-item'
 import { moveLocalState } from './local-state'
 import {
   configureThemeSoundResolver,
@@ -355,6 +350,7 @@ import {
   reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
+  setTrayIcon,
   showMainWindow,
   watchTheme,
   watchWindowVisibility,
@@ -515,11 +511,7 @@ async function start(): Promise<void> {
       null,
     (id) => themeFolder.packageRoots?.get(id) ?? pluginThemes.packageRoots?.get(id) ?? null,
   )
-  const start = startMode(
-    process.platform,
-    isOpenedAtLogin(process.platform, process.argv, wasOpenedAtLogin),
-    settings.get().general.background,
-  )
+  const start = loginStart(settings.get(), wasOpenedAtLogin)
 
   // The system's languages are read once; macOS and Windows ask for a restart to change them.
   const systemLocale = matchLocale(app.getPreferredSystemLanguages())
@@ -821,7 +813,7 @@ async function start(): Promise<void> {
     },
   })
   setBadgeEnabled(settings.get().notifications.badge)
-  // Shown while general.trayIcon is on, whatever Run in the background says. The updater is made later.
+  // Shown while general.trayIcon is on, whatever closing the window does. The updater is made later.
   let checkForUpdates = (): void => {}
   // Bound to hide covering BrowserViews once BrowserViews is created below.
   let reloadAppWindow = (target: BrowserWindow | null): boolean => reloadMainWindow(target)
@@ -3528,7 +3520,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
     if (changed.has('general')) {
-      tray.setVisible(next.general.trayIcon)
+      setTrayIcon(tray, next.general.trayIcon, quitFlow.quitting)
     }
     if (changed.has('proxy')) {
       terminalHost.pushProxy(next.proxy)

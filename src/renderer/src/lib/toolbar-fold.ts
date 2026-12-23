@@ -46,7 +46,7 @@ export interface ToolbarFoldInput {
   hysteresis?: number
   /** Previously applied fold count, used to apply hysteresis only when unfolding. */
   previousFolded?: number | null
-  /** False when the sidebar is collapsed so the left group never folds. */
+  /** False while a narrow window's drawer is closed, so the left group never folds. */
   active: boolean
 }
 
