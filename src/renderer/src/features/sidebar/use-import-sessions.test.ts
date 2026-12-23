@@ -1739,7 +1739,7 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
       hook.current.showMore()
       failed.reject(new Error('Offline'))
       await flushMicrotasks()
-      expect(toastMock).toHaveBeenCalledTimes(1)
+      expect(hook.current.searchError).toBe('Offline')
       expect(shown()).toEqual(['w1'])
       expect(hook.current.loadingMore).toBe(false)
 
@@ -1749,6 +1749,105 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
       hook.current.showMore()
       await flushMicrotasks()
       expect(shown()).toEqual(['w1', 'w2'])
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reads on for the agent filter, then offers the older pages (#9758)', async () => {
+    const review = (n: number) => makeDiscovered(`c${n}`, { title: `Review ${n}` })
+    const target = makeDiscovered('target', { harnessId: 'codex', title: 'Review target' })
+    const other = makeDiscovered('other', { harnessId: 'codex', title: 'Unrelated' })
+    const searches: Parameters<typeof searchHost>[1] = {}
+    for (let n = 0; n < 6; n++) searches[`review@${n}`] = listing([review(n)], String(n + 1))
+    searches['review@6'] = listing([target])
+    searchHost(() => listing([other]), searches)
+    const asked = () =>
+      hostAtMock.mock.calls.filter((call) => (call[2] as { query?: string } | undefined)?.query)
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      await flushMicrotasks()
+      hook.current.toggleHarness('codex')
+      const held = deferred<DiscoverImportableResult>()
+      searches['review@1'] = held.promise
+      hook.current.setQuery('review')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(hook.current.viewState).toBe('searching_more')
+      held.resolve(listing([review(1)], '2'))
+      for (let n = 0; n < 6; n++) await flushMicrotasks()
+
+      // The first page and three more, and then only when asked.
+      expect(asked()).toHaveLength(4)
+      expect(hook.current).toMatchObject({ viewState: 'no_match', hasMore: true })
+
+      hook.current.showMore()
+      expect(hook.current.viewState).toBe('searching_more')
+      for (let n = 0; n < 6; n++) await flushMicrotasks()
+      expect(hook.current.viewState).toBe('ready')
+      expect(hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)).toEqual(['target'])
+      expect(asked()).toHaveLength(7)
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tells a failed search from one without a match, and retries it (#9793)', async () => {
+    const loaded = makeDiscovered('loaded', { title: 'Notes' })
+    const older = makeDiscovered('older', { title: 'Puffin notes' })
+    const offline = (): Promise<DiscoverImportableResult> => {
+      const failed = Promise.reject(new Error('Discovery timed out'))
+      failed.catch(() => undefined)
+      return failed
+    }
+    const searches: Parameters<typeof searchHost>[1] = {
+      'puffin@0': offline(),
+      'walrus@0': listing([]),
+      'notes@0': offline(),
+    }
+    searchHost(() => listing([loaded]), searches)
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      const shown = () => hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)
+      const search = async (query: string): Promise<void> => {
+        hook.current.setQuery(query)
+        await vi.advanceTimersByTimeAsync(200)
+        await flushMicrotasks()
+      }
+      await flushMicrotasks()
+
+      await search('puffin')
+      expect(hook.current).toMatchObject({
+        viewState: 'search_error',
+        searchError: 'Discovery timed out',
+      })
+      await search('walrus')
+      expect(hook.current).toMatchObject({ viewState: 'no_match', searchError: null })
+
+      // The same query asks again, by typing it or with Retry.
+      searches['puffin@0'] = offline()
+      await search('puffin')
+      expect(hook.current.viewState).toBe('search_error')
+      searches['puffin@0'] = listing([older])
+      hook.current.retrySearch()
+      await flushMicrotasks()
+      expect(hook.current).toMatchObject({ viewState: 'ready', searchError: null })
+      expect(shown()).toEqual(['older'])
+
+      // Loaded matches stay, marked as not all.
+      await search('notes')
+      expect(hook.current).toMatchObject({
+        viewState: 'ready',
+        searchError: 'Discovery timed out',
+      })
+      expect(shown()).toEqual(['loaded'])
       hook.unmount()
     } finally {
       vi.useRealTimers()
