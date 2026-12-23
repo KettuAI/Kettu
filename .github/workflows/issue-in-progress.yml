@@ -1,7 +1,8 @@
 name: Issue in progress
 
 # Marks linked open issues as `in-progress` (and assigns the PR author if unassigned) when a
-# same-repository pull request opens, reopens, or updates its body with a closing reference.
+# same-repository pull request opens, reopens, or, while open, updates its body with a closing
+# reference. Once it merges into `dev`, issue-in-dev.yml moves its issues on to `in-dev`.
 # A pull request into `main` promotes work already on `dev`, so its issues keep `in-dev`.
 on:
   pull_request:
@@ -14,8 +15,10 @@ permissions:
 jobs:
   mark:
     name: Mark linked issues in progress
-    # Skip fork PRs (read-only token) and edits that change neither the body nor the base branch.
+    # Skip closed and merged PRs (editing one must not take `in-dev` off its issues), fork PRs
+    # (read-only token), and edits that change neither the body nor the base branch.
     if: >-
+      github.event.pull_request.state == 'open' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.action != 'edited' || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-24.04
