@@ -44166,7 +44166,7 @@ export class SessionManager {
   /**
    * Every descendant below `sessionId` linked by `parentId` or `startedBy`, deepest first.
    */
-  private cascadeDescendants(sessionId: string): SessionRecord[] {
+  cascadeDescendants(sessionId: string): SessionRecord[] {
     const visited = new Set<string>([sessionId])
     const out: SessionRecord[] = []
     const visit = (parentId: string): void => {

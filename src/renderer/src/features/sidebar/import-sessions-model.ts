@@ -4,6 +4,7 @@ import {
   parseResumeQuery,
   type DiscoveredImportProject,
   type DiscoveredImportSession,
+  type SessionImportBatchItem,
   type SessionImportItemErrorCode,
   type UnreadableHistories,
 } from '@shared/session-import'
@@ -16,7 +17,8 @@ import { AGENT_NAMES } from '@renderer/stores/agents'
 export type ImportScope = 'all' | 'project'
 
 /** Top-level display state for the Session Import 2.0 dialog body. */
-export type ImportDialogViewState = 'batch' | 'loading' | 'error' | 'empty' | 'no_match' | 'ready'
+export type ImportDialogViewState =
+  'batch' | 'loading' | 'error' | 'empty' | 'search_error' | 'searching_more' | 'no_match' | 'ready'
 
 /** One project group in the left-hand session list. */
 export interface ImportProjectGroup {
@@ -54,6 +56,8 @@ export type BatchImportItemStatus = 'pending' | 'running' | 'imported' | 'error'
 export interface BatchImportItemState {
   key: string
   session: DiscoveredImportSession
+  /** What the host is asked for, a chosen folder included. */
+  request: SessionImportBatchItem
   status: BatchImportItemStatus
   importedSessionId?: string
   importedProjectPath?: string
@@ -500,12 +504,20 @@ export function resolveImportDialogViewState(input: {
   scopedCount: number
   visibleCount: number
   hasActiveFilter: boolean
+  /** Why the host could not answer the search, or a further page of it. */
+  searchError?: string | null
+  /** An older page is being read. */
+  readingMore?: boolean
 }): ImportDialogViewState {
   if (input.batchActive) return 'batch'
   if (input.error && input.scopedCount === 0) return 'error'
   if (input.loading && input.visibleCount === 0) return 'loading'
   if (input.scopedCount === 0 && !input.hasActiveFilter) return 'empty'
-  if (input.visibleCount === 0) return input.hasActiveFilter ? 'no_match' : 'empty'
+  if (input.visibleCount === 0) {
+    if (input.searchError != null) return 'search_error'
+    if (input.readingMore) return 'searching_more'
+    return input.hasActiveFilter ? 'no_match' : 'empty'
+  }
   return 'ready'
 }
 
