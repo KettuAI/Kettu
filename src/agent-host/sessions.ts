@@ -1036,6 +1036,8 @@ import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-setti
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { Sends } from './sends'
+import { withoutIdleActivity } from './sessions/activity-time'
+import { ImportTimes } from './sessions/import-times'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
@@ -1456,6 +1458,7 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  private readonly importTimes: ImportTimes
   private readonly replays: Replays
   /** Which sessions of a routine's old runs stay. */
   readonly runRetention: RunRetention
@@ -1898,6 +1901,14 @@ export class SessionManager {
       workHold: (family) => this.familyWorkHold(family),
     })
     this.sends = new Sends(deps.sends ?? null, () => this.now())
+    this.importTimes = new ImportTimes({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      update: (live, changes) => this.update(live, changes),
+      saveIndex: (sessionId) => this.saveIndex(sessionId),
+      touch: (sessionId) => this.touch(sessionId),
+    })
     this.replays = new Replays({
       deps: this.deps,
       records: this.records,
@@ -12627,6 +12638,7 @@ export class SessionManager {
 
   private applyOutput(live: Live, output: MapperOutput): void {
     if (live.closing) return
+    output = withoutIdleActivity(live, output)
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
     const isCodex = harnessOf(live.record.agentId) === 'codex'
@@ -13219,6 +13231,8 @@ export class SessionManager {
     const { agentId } = parent.record
     if (effect.sessionId === parent.record.acpSessionId) return
     const now = this.now()
+    // One a history names is as old as its parent, as far as anything tells.
+    const madeAt = parent.replaying ? parent.thread.session.updatedAt : now
     let record = this.findByAcp(agentId, effect.sessionId)
     if (record && (record.id === parent.id || record.origin !== 'subagent')) return
     const subagentTitle = isIgnoredCodexTitle(agentId, effect.title) ? undefined : effect.title
@@ -13232,8 +13246,8 @@ export class SessionManager {
           ? { worktree: cloneWorktreeRecord(parent.record.worktree) }
           : {}),
         title: subagentTitle ?? null,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: madeAt,
+        updatedAt: madeAt,
         lastViewedAt: null,
         parentId: parent.id,
         origin: 'subagent',
@@ -13361,7 +13375,7 @@ export class SessionManager {
         info.stateKnown = true
         changes.status = this.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'running'
         changes.error = null
-        changes.updatedAt = now
+        if (!child.replaying) changes.updatedAt = now
         break
       case 'idle': {
         const startedAt = child.childStartedAt
@@ -13369,7 +13383,7 @@ export class SessionManager {
         child.childStartedAt = null
         info.stateKnown = true
         info.stopReason = state.stopReason
-        changes.updatedAt = now
+        if (!child.replaying) changes.updatedAt = now
         this.helperEnded(child)
         if (state.error) {
           changes.status = 'failed'
@@ -18390,6 +18404,7 @@ export class SessionManager {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
+    this.importTimes.check(sessionId)
     const inFlightSync = this.outsideSyncing.get(sessionId)
     if (inFlightSync) await inFlightSync.catch(() => null)
     let existing = this.live.get(sessionId)
@@ -44340,7 +44355,13 @@ export class SessionManager {
    */
   private convergeStoppedSubagent(
     child: Live,
-    options: { force?: boolean; targetStatus?: SessionStatus; notifyEnded?: boolean } = {},
+    options: {
+      force?: boolean
+      targetStatus?: SessionStatus
+      notifyEnded?: boolean
+      /** It ended before now, with a process that is gone, so its time stays. */
+      endedBefore?: boolean
+    } = {},
   ): boolean {
     const status = child.thread.session.status
     const wasRunning =
@@ -44392,7 +44413,7 @@ export class SessionManager {
     this.update(child, {
       status: options.targetStatus ?? 'ready',
       error: null,
-      updatedAt: now,
+      ...(options.endedBefore ? {} : { updatedAt: now }),
       subagent: {
         ...info,
         canCancel: false,
@@ -44451,6 +44472,7 @@ export class SessionManager {
           const converged = this.convergeStoppedSubagent(childLive, {
             targetStatus: 'ready',
             notifyEnded: true,
+            endedBefore: true,
           })
           if (converged) {
             this.checkpoint(childLive, { final: true })
