@@ -128,15 +128,24 @@ export class BodyReader {
   async pipeTo(out: BodyWriter): Promise<number> {
     if (this.busy) throw new StillReading()
     this.busy = true
-    let total = 0
-    for (;;) {
-      if (this.size > 0) {
-        const bytes = this.take(this.size)
-        total += bytes.length
-        await out.write(bytes, Infinity)
-      } else if (this.ended) return total
-      else if (this.error) throw this.error
-      else await this.waiting.next(WAIT_MS)
+    // While nothing comes in, only this tells that nobody takes it any more.
+    out.settled = () => this.waiting.happened()
+    try {
+      let total = 0
+      for (;;) {
+        const failure = out.failure()
+        if (failure) throw failure
+        if (this.size > 0) {
+          const bytes = this.take(this.size)
+          total += bytes.length
+          await out.write(bytes, Infinity)
+        } else if (this.ended) return total
+        else if (this.error) throw this.error
+        else await this.waiting.next(WAIT_MS)
+      }
+    } finally {
+      out.settled = null
+      this.busy = false
     }
   }
 
@@ -190,21 +199,38 @@ export class BodyWriter {
   private full = false
   private ended = false
   private written = 0
+  private error: Error | null
   private readonly waiting = new Waiting()
+  /** Called when the other side took what was written, or will take nothing more. */
+  settled: (() => void) | null = null
 
   constructor(
     private readonly out: Writable,
-    /** Why nothing more can be written; null while it can. */
+    /** What the other side did that ends the writing; null while it goes on. */
     private readonly closed: () => string | null,
     /** The size the other side was told; null when it was told none. */
     private readonly size: number | null = null,
   ) {
+    this.error = out.errored ?? null
     const settle = (): void => {
       this.full = false
       this.waiting.happened()
+      this.settled?.()
     }
     out.on('drain', settle)
     out.on('close', settle)
+    // A stream may fail without closing, which would leave a part waiting for good.
+    out.on('error', (error) => {
+      this.error ??= error
+      settle()
+    })
+  }
+
+  /** Why nothing more can be written; null while it can. */
+  failure(): Error | null {
+    const why = this.closed() ?? (this.ended ? 'It is finished already' : null)
+    if (why !== null) return new Error(why)
+    return this.error ?? (this.out.destroyed ? new Error('The connection was cut off') : null)
   }
 
   async write(bytes: Uint8Array, waitMs = WAIT_MS): Promise<void> {
@@ -216,8 +242,8 @@ export class BodyWriter {
       }
       await this.waiting.next(Math.min(left, WAIT_MS))
     }
-    const why = this.closed() ?? (this.ended ? 'It is finished already' : null)
-    if (why !== null) throw new Error(why)
+    const failure = this.failure()
+    if (failure) throw failure
     if (this.size !== null && this.written + bytes.length > this.size) {
       throw new Error(`This part goes past the size of ${this.size} bytes the request named`)
     }
