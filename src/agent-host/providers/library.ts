@@ -78,7 +78,7 @@ import {
 } from './manifest'
 import { agentModelsOf, knownModels, withPublicContext } from './model-facts'
 import { fetchProviderModels, testProviderConnection } from './probe'
-import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
+import { markOnlyTicked, mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
 
 const STORE_VERSION = 1
 /** How long a balance is not asked for again unless the user asks. */
@@ -1280,7 +1280,10 @@ export class ProviderLibrary implements ProviderLibraryService {
         ...(patch.models !== undefined
           ? withProviderModels(
               cloneProvider(current),
-              keepPriceCleared(structuredClone([...patch.models]), current.models),
+              markOnlyTicked(
+                keepPriceCleared(structuredClone([...patch.models]), current.models),
+                current.models,
+              ),
             )
           : cloneProvider(current)),
         ...(patch.name !== undefined ? { name: patch.name } : {}),

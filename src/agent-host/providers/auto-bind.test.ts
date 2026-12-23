@@ -133,6 +133,27 @@ describe('ProviderAutoBind', () => {
     expect(state.bound).toEqual({ 'claude-code': ['glm', 'kimi'], codex: ['kimi'] })
   })
 
+  it('leaves a provider that is switched off alone until it is on again (#10041)', async () => {
+    for (const decided of [null, {}]) {
+      const { state, autoBind } = setup({
+        providers: [provider('off', { disabled: true }), provider('glm')],
+        decided,
+      })
+      await autoBind.start()
+      expect(state.bound).toEqual({ 'claude-code': ['glm'], codex: ['glm'] })
+      expect(state.told).not.toContain('off')
+
+      state.providers = [provider('off'), provider('glm')]
+      await autoBind.reconcile()
+      expect(state.bound).toEqual({ 'claude-code': ['glm', 'off'], codex: ['glm', 'off'] })
+
+      // Switching it off later takes nothing away.
+      state.providers = [provider('off', { disabled: true }), provider('glm')]
+      await autoBind.reconcile()
+      expect(state.bound.codex).toEqual(['glm', 'off'])
+    }
+  })
+
   it('waits for a key, and for the user to confirm one entered for another address', async () => {
     const { state, autoBind } = setup({
       providers: [
