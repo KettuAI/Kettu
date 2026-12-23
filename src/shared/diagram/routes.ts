@@ -26,7 +26,7 @@ export interface EdgePath {
 /** How far a route keeps from the nodes it passes. */
 const CLEAR = 14
 /** How far it runs straight out of a node before it turns. */
-const STUB = 18
+const STUB = 14
 /** Between edges that share a side. */
 const SPREAD = 14
 export const LABEL_HEIGHT = 20
@@ -37,8 +37,20 @@ const STRIP = 8
 
 const CROSSING = 900
 const BEND = 26
+/** Over another edge's words, which the line would run behind. */
+const OVER_WORDS = 500
+/** Over another edge. */
+const OVER_LINE = 22
+/** How near a lane's border a line counts as lying on it, and what each point of that costs. */
+const BORDER = 8
+const ON_BORDER = 3
+/** What a way may cost beyond its length before a better one is searched for. */
+const POOR = 60
 /** The most lines the search looks along in all, over a page; past it an edge takes its best elbow. */
 const SEARCH_BUDGET = 1_500_000
+
+/** The most edges on a page whose ways are also weighed by what they cross and searched again. */
+const FINE_EDGES = 160
 
 const OUT: Readonly<Record<Side, Point>> = {
   top: { x: 0, y: -1 },
@@ -57,10 +69,10 @@ function port(node: Box & { shape: NodeShape }, side: Side, offset: number): Poi
   const upright = side === 'left' || side === 'right'
   const half = (upright ? node.h : node.w) / 2
   const reach = (upright ? node.w : node.h) / 2
-  const off = Math.max(-half * 0.8, Math.min(half * 0.8, offset))
+  // A decision is left and reached at its corners.
+  const off = node.shape === 'decision' ? 0 : Math.max(-half * 0.8, Math.min(half * 0.8, offset))
   let inset = 0
-  if (node.shape === 'decision') inset = reach * (Math.abs(off) / half)
-  else if (node.shape === 'start-end' && upright) {
+  if (node.shape === 'start-end' && upright) {
     const r = Math.min(node.h / 2, node.w / 2)
     inset = r - Math.sqrt(Math.max(0, r * r - off * off))
   } else if (node.shape === 'data' && !upright) {
@@ -144,20 +156,42 @@ interface Line {
   /** The edge's ends: lines of edges that share one may lie on each other. */
   from: string
   to: string
+  edge?: DiagramEdge
+}
+
+/** Whether a line crosses another, one of them level and the other upright. */
+function over(a: Point, b: Point, line: Line): boolean {
+  const level = a.y === b.y
+  if (level === (line.a.y === line.b.y)) return false
+  const [p, q, r, t] = level ? [a, b, line.a, line.b] : [line.a, line.b, a, b]
+  return (
+    r.x > Math.min(p.x, q.x) &&
+    r.x < Math.max(p.x, q.x) &&
+    p.y > Math.min(r.y, t.y) &&
+    p.y < Math.max(r.y, t.y)
+  )
 }
 
 class Router {
   private readonly nodes: Map<string, PlacedNode>
   private readonly solid: PlacedNode[]
-  private readonly lanes: PlacedNode[]
+  private readonly borders: Line[]
   /** The lines drawn so far that run level or upright, by which strip of the page they run in. */
   private readonly drawn = new Map<string, Line[]>()
   private budget = SEARCH_BUDGET
+  /** The words of the other edges, once they have their places. */
+  words: readonly Box[] = []
 
-  constructor(page: { nodes: readonly PlacedNode[] }) {
+  constructor(
+    page: { nodes: readonly PlacedNode[] },
+    /** Whether the page is small enough to weigh what a way crosses. */
+    private readonly fine: boolean,
+  ) {
     this.nodes = new Map(page.nodes.map((node) => [node.id, node]))
     this.solid = page.nodes.filter((node) => node.shape !== 'lane')
-    this.lanes = page.nodes.filter((node) => node.shape === 'lane')
+    this.borders = page.nodes
+      .filter((node) => node.shape === 'lane')
+      .flatMap((lane) => borders(lane).map(([a, b]) => ({ a, b, from: '', to: '' })))
   }
 
   node(id: string): PlacedNode {
@@ -203,13 +237,24 @@ class Router {
       }
       // Back through the node it left, or through the one it reaches.
       for (const box of ends) if (crosses(a, b, box, -1)) cost += CROSSING
-      for (const line of this.beside(a, b)) {
-        const shared = line.from === edge.from || line.to === edge.to
-        cost += this.together(a, b, line) * (shared ? 0.1 : 3)
-      }
-      for (const lane of this.lanes) {
-        for (const [p, q] of borders(lane)) {
-          cost += this.together(a, b, { a: p, b: q, from: '', to: '' }) * 0.8
+      cost += this.nuisance(a, b, edge)
+    }
+    return cost
+  }
+
+  /** What a line costs for what it lies on or runs over, nodes aside. */
+  private nuisance(a: Point, b: Point, edge: DiagramEdge): number {
+    let cost = 0
+    for (const line of this.beside(a, b)) {
+      const shared = line.from === edge.from || line.to === edge.to
+      cost += this.together(a, b, line, 5) * (shared ? 0.1 : 3)
+    }
+    for (const border of this.borders) cost += this.together(a, b, border, BORDER) * ON_BORDER
+    for (const box of this.words) if (crosses(a, b, box, 3)) cost += OVER_WORDS
+    if (this.fine) {
+      for (const lines of this.drawn.values()) {
+        for (const line of lines) {
+          if (line.from !== edge.from && line.to !== edge.to && over(a, b, line)) cost += OVER_LINE
         }
       }
     }
@@ -225,8 +270,7 @@ class Router {
   }
 
   /** How far two level or upright lines run on top of each other. */
-  private together(a: Point, b: Point, line: Line): number {
-    const near = 5
+  private together(a: Point, b: Point, line: Line, near: number): number {
     if (a.y === b.y && line.a.y === line.b.y && Math.abs(a.y - line.a.y) < near) {
       return Math.max(
         0,
@@ -317,7 +361,7 @@ class Router {
     intos: readonly Side[],
     offsets: { out: number; into: number },
     used?: ReadonlyMap<string, number>,
-  ): { points: Point[]; out: Side; into: Side; clear: boolean } {
+  ): { points: Point[]; out: Side; into: Side; clear: boolean; poor: boolean } {
     const from = this.node(edge.from)
     const to = this.node(edge.to)
     const ways: { points: Point[]; out: Side; into: Side; around: Box[]; least: number }[] = []
@@ -347,9 +391,22 @@ class Router {
       const into = intos[0]!
       const start = port(from, out, offsets.out)
       const end = port(to, into, offsets.into)
-      return { points: tidy([start, { x: end.x, y: start.y }, end]), out, into, clear: false }
+      return {
+        points: tidy([start, { x: end.x, y: start.y }, end]),
+        out,
+        into,
+        clear: false,
+        poor: true,
+      }
     }
-    return { ...best, clear: this.clear(best.points, edge) }
+    const poor = this.price(best.points, edge) - lengthCost(best.points) > POOR
+    return { ...best, clear: this.clear(best.points, edge), poor }
+  }
+
+  /** What a way costs in all, to tell the better of two. */
+  price(points: readonly Point[], edge: DiagramEdge): number {
+    const around = this.around(edge, points[0]!, points.at(-1)!)
+    return this.cost(points, edge, around, lengthCost(points), Infinity)
   }
 
   /**
@@ -364,7 +421,8 @@ class Router {
   ): number {
     const same = used.get(`${end} ${side} ${node.id}`) ?? 0
     const other = used.get(`${end === 'out' ? 'into' : 'out'} ${side} ${node.id}`) ?? 0
-    return same * (node.shape === 'decision' ? 120 : 12) + (other > 0 ? 70 : 0)
+    const decision = node.shape === 'decision'
+    return same * (decision ? 120 : 12) + (other > 0 ? (decision ? 420 : 70) : 0)
   }
 
   clear(points: readonly Point[], edge: DiagramEdge): boolean {
@@ -390,8 +448,9 @@ class Router {
     const a = { x: start.x + OUT[out].x * CLEAR, y: start.y + OUT[out].y * CLEAR }
     const b = { x: end.x + OUT[into].x * CLEAR, y: end.y + OUT[into].y * CLEAR }
     const sorted = (values: number[]): number[] => [...new Set(values)].sort((p, q) => p - q)
-    const xs = sorted([a.x, b.x, ...boxes.flatMap((n) => [n.x - CLEAR, n.x + n.w + CLEAR])])
-    const ys = sorted([a.y, b.y, ...boxes.flatMap((n) => [n.y - CLEAR, n.y + n.h + CLEAR])])
+    const beside = [...boxes, ...this.words]
+    const xs = sorted([a.x, b.x, ...beside.flatMap((n) => [n.x - CLEAR, n.x + n.w + CLEAR])])
+    const ys = sorted([a.y, b.y, ...beside.flatMap((n) => [n.y - CLEAR, n.y + n.h + CLEAR])])
     const wide = xs.length
     const count = wide * ys.length
     if (this.budget < count) return null
@@ -448,9 +507,11 @@ class Router {
         const q = { x, y }
         const way = dx === 0 ? 1 : 0
         const id = ((row + dy) * wide + col + dx) * 2 + way
-        const next =
+        const least =
           spent + Math.abs(x - p.x) + Math.abs(y - p.y) + (way === (state.id & 1) ? 0 : BEND)
-        if (next >= cost[id]! || blocked(p, q, row, col)) continue
+        if (least >= cost[id]! || blocked(p, q, row, col)) continue
+        const next = least + this.nuisance(p, q, edge)
+        if (next >= cost[id]!) continue
         cost[id] = next
         came[id] = state.id
         heap.push(id, next + left(q))
@@ -466,14 +527,19 @@ class Router {
       if (!way) continue
       const at = `${way} ${Math.floor((way === 'level' ? a.y : a.x) / STRIP)}`
       const lines = this.drawn.get(at)
-      const line = { a, b, from: edge.from, to: edge.to }
+      const line = { a, b, from: edge.from, to: edge.to, edge }
       if (lines) lines.push(line)
       else this.drawn.set(at, [line])
     }
   }
 
-  forget(): void {
-    this.drawn.clear()
+  /** Takes back the lines of one edge, or of all. */
+  forget(edge?: DiagramEdge): void {
+    for (const [at, lines] of this.drawn) {
+      const kept = edge ? lines.filter((line) => line.edge !== edge) : []
+      if (kept.length > 0) this.drawn.set(at, kept)
+      else this.drawn.delete(at)
+    }
   }
 }
 
@@ -573,7 +639,8 @@ const ALL: readonly Side[] = ['right', 'bottom', 'left', 'top']
 
 /** Every edge of the page with the way it takes. */
 export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[] {
-  const router = new Router(page)
+  const fine = page.edges.length <= FINE_EDGES
+  const router = new Router(page, fine)
   const keys = edgeKeys(page.edges)
   // First each edge alone, to learn which sides it uses.
   const used = new Map<string, number>()
@@ -615,9 +682,9 @@ export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[
   })
   const offsets = page.edges.map(() => ({ out: 0, into: 0 }))
   for (const [at, ends] of shared) {
-    if (ends.length < 2) continue
     const [side, id] = at.split(' ') as [Side, string]
     const node = router.node(id)
+    if (ends.length < 2 || node.shape === 'decision') continue
     const length = OUT[side].x !== 0 ? node.h : node.w
     const step = Math.min(SPREAD, (length * 0.7) / (ends.length - 1))
     ends.sort((a, b) => a.toward - b.toward || a.edge - b.edge)
@@ -656,8 +723,30 @@ export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[
     }
   })
 
+  const elbow = (
+    edge: DiagramEdge,
+    side: { out: Side; into: Side },
+    offset: { out: number; into: number },
+  ): Point[] => {
+    const plain = router.best(edge, [side.out], [side.into], offset)
+    if (plain.clear && !(plain.poor && fine)) return plain.points
+    const from = router.node(edge.from)
+    const to = router.node(edge.to)
+    const found =
+      router.search(edge, side.out, side.into, offset) ??
+      (plain.clear
+        ? null
+        : router.search(edge, edge.fromSide ?? sideTo(from, to), edge.toSide ?? sideTo(to, from), {
+            out: 0,
+            into: 0,
+          }))
+    if (!found) return plain.points
+    return !plain.clear || router.price(found, edge) < router.price(plain.points, edge)
+      ? found
+      : plain.points
+  }
+
   const loops = new Map<string, number>()
-  const taken: Box[] = []
   const paths = page.edges.map((edge, i): Omit<EdgePath, 'label'> => {
     const key = keys[i]!
     const from = router.node(edge.from)
@@ -693,27 +782,57 @@ export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[
       ]
       if (router.clear(curveLines(points), edge)) return { key, edge, points, curved: true }
     }
-    const plain = router.best(edge, [side.out], [side.into], offset)
-    let points = plain.points
-    if (!plain.clear) {
-      const outs = edge.fromSide ? [edge.fromSide] : [side.out, sideTo(from, to)]
-      const intos = edge.toSide ? [edge.toSide] : [side.into, sideTo(to, from)]
-      points =
-        router.search(edge, outs[0]!, intos[0]!, offset) ??
-        router.search(edge, outs.at(-1)!, intos.at(-1)!, { out: 0, into: 0 }) ??
-        plain.points
-    }
+    const points = elbow(edge, side, offset)
     router.draw(edge, points)
     return { key, edge, points, curved: false }
   })
 
   const solid = page.nodes.filter((node) => node.shape !== 'lane')
   const lines = paths.map((path) => (path.curved ? curveLines(path.points) : path.points))
-  return paths.map((path, i) => {
-    const label = path.edge.text ? placeLabel(path.edge.text, i, lines, solid, taken) : null
-    if (label) taken.push(label)
-    return { ...path, label }
-  })
+  const labels: EdgePath['label'][] = paths.map(() => null)
+  const label = (i: number): void => {
+    const { text } = paths[i]!.edge
+    const taken = labels.filter((other, n) => other !== null && n !== i) as Box[]
+    if (text) labels[i] = placeLabel(text, i, lines, solid, taken)
+  }
+  paths.forEach((_, i) => label(i))
+  // Then the edges that run behind the words of another go around them.
+  for (let round = 0; fine && round < 3; round++) {
+    let moved = false
+    paths.forEach((path, i) => {
+      const words = labels.filter((other, n): other is Box & { text: string } =>
+        n === i ? false : other !== null,
+      )
+      const side = sides[i]
+      const runs = path.points.some(
+        (b, n) => n > 0 && words.some((box) => cuts(path.points[n - 1]!, b, box)),
+      )
+      if (!runs || !side || path.curved || path.edge.route === 'line') return
+      router.forget(path.edge)
+      router.words = words
+      let points = elbow(path.edge, side, offsets[i]!)
+      // Or it leaves or arrives on another side.
+      const { fromSide, toSide } = path.edge
+      const round = router.best(
+        path.edge,
+        fromSide ? [fromSide] : ALL,
+        toSide ? [toSide] : ALL,
+        { out: 0, into: 0 },
+        used,
+      ).points
+      if (router.price(round, path.edge) + POOR < router.price(points, path.edge)) points = round
+      if (router.price(points, path.edge) < router.price(path.points, path.edge)) {
+        path.points = points
+        lines[i] = points
+        label(i)
+        moved = true
+      }
+      router.draw(path.edge, path.points)
+    })
+    if (!moved) break
+    paths.forEach((_, i) => label(i))
+  }
+  return paths.map((path, i) => ({ ...path, label: labels[i]! }))
 }
 
 /** Where an edge's words stand: on its longest clear stretch, off nodes and other words. */
@@ -735,7 +854,7 @@ function placeLabel(
     const b = points[i]!
     const level = Math.abs(a.x - b.x) >= Math.abs(a.y - b.y)
     const length = Math.hypot(a.x - b.x, a.y - b.y)
-    for (const t of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+    for (const t of [0.5, 0.35, 0.65, 0.25, 0.75, 0.15, 0.85]) {
       const box = {
         x: a.x + (b.x - a.x) * t - w / 2,
         y: a.y + (b.y - a.y) * t - h / 2,
@@ -756,7 +875,7 @@ function placeLabel(
         if (n === at) return
         for (let j = 1; j < other.length; j++) {
           if (crosses(other[j - 1]!, other[j]!, box, 0) && cuts(other[j - 1]!, other[j]!, box))
-            cost += 60
+            cost += 160
         }
       })
       if (cost < least) {

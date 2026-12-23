@@ -31,25 +31,45 @@ export function textWidth(text: string, size: number = FONT_SIZE): number {
   return width * size
 }
 
-/** What may stand on a line by itself: a word, a run of spaces, or one wide character. */
+/** Marks that close what stands before them, and those that open what comes after. */
+const CLOSING =
+  /[!?,.:;)\]}%\u2019\u201d\u2026\u3001\u3002\u3009\u300b\u300d\u300f\u3011\u3015\uff01\uff05\uff09\uff0c\uff0e\uff1a\uff1b\uff1f\uff3d\uff5d\uff5e\u30fc]/
+const OPENING = /[\u2018\u201c\u3008\u300a\u300c\u300e\u3010\u3014\uff08\uff3b\uff5b]/
+
+/**
+ * What may stand on a line by itself: a word, a space, or one wide character, each with the marks
+ * that open and close it, which never end or start a line.
+ */
 function pieces(text: string): string[] {
   const out: string[] = []
   let word = ''
-  for (const char of text) {
-    if (char === ' ' || WIDE.test(char)) {
-      // A mark that closes a phrase never starts a line.
-      if (/[\u3001\u3002\uff01\uff09\uff0c\uff1a\uff1b\uff1f\u300d\u300f\u3011]/.test(char)) {
-        word += char
-        continue
-      }
-      if (word) out.push(word)
-      word = ''
-      out.push(char)
-    } else if (word === '' && out.length > 0 && /\p{M}|\u200d|\ufe0f/u.test(char)) {
-      out[out.length - 1] += char
-    } else word += char
+  const chars = [...text]
+  const end = (): void => {
+    if (word) out.push(word)
+    word = ''
   }
-  if (word) out.push(word)
+  chars.forEach((char, i) => {
+    const last = out.at(-1)
+    if (char === ' ') {
+      end()
+      out.push(char)
+    } else if (/\p{M}|\u200d|\ufe0f/u.test(char)) {
+      if (word === '' && last !== undefined && last !== ' ') out[out.length - 1] += char
+      else word += char
+    } else if (CLOSING.test(char) && !(char <= '~' && /[A-Za-z0-9]/.test(chars[i + 1] ?? ''))) {
+      if (word === '' && last !== undefined && last !== ' ') out[out.length - 1] += char
+      else word += char
+      if (char > '~') end()
+    } else if (OPENING.test(char)) {
+      end()
+      word = char
+    } else if (WIDE.test(char)) {
+      if (!OPENING.test(word)) end()
+      word += char
+      end()
+    } else word += char
+  })
+  end()
   return out
 }
 
@@ -82,7 +102,7 @@ export function wrapText(text: string, width: number, size: number = FONT_SIZE):
       }
       for (const char of piece) {
         const c = textWidth(char, size)
-        if (line !== '' && used + c > width) flush()
+        if (line !== '' && used + c > width && !CLOSING.test(char)) flush()
         line += char
         used += c
       }
@@ -90,6 +110,23 @@ export function wrapText(text: string, width: number, size: number = FONT_SIZE):
     flush()
   }
   return lines
+}
+
+/** As `wrapText`, with the lines of each paragraph about as long, for words in a shape's middle. */
+function wrapEven(text: string, width: number): string[] {
+  return text.split('\n').flatMap((paragraph) => {
+    const lines = wrapText(paragraph, width)
+    if (lines.length === 1) return lines
+    // The narrowest they go without a line more.
+    let low = textWidth(paragraph) / lines.length / 2
+    let high = width
+    while (high - low > 0.5) {
+      const middle = (low + high) / 2
+      if (wrapText(paragraph, middle).length > lines.length) low = middle
+      else high = middle
+    }
+    return wrapText(paragraph, high)
+  })
 }
 
 /** `text` on one line of at most `width`, its end cut when it is longer. */
@@ -124,6 +161,65 @@ const ROOM: Readonly<Record<NodeShape, Room>> = {
   lane: { w: 480, h: 140, max: 480 },
 }
 
+/** One part of a lane's name: its words, how far down it they stand, and how they are turned. */
+export interface TitlePart {
+  text: string
+  /** Its middle, from the top of the name. */
+  at: number
+  turn: 0 | 90
+}
+
+/** How far the characters of a name that runs down stand apart. */
+const STACKED = 16
+/** Signs that lie along the way the words run, so they turn with it. */
+const ALONG = /^[\u2014\u2026\u3008-\u3011\u3014\u3015\u30fc\uff08\uff09\uff5e]$/
+
+/**
+ * A lane's name running down in at most `room`, one wide character to a line, or null when it has
+ * none and is turned whole. Its words in Latin letters turn, unless they are short enough to
+ * stand across.
+ */
+export function stackedTitle(
+  text: string,
+  room: number,
+): { parts: TitlePart[]; length: number } | null {
+  if (![...text].some((char) => WIDE.test(char))) return null
+  const runs: string[] = []
+  let narrow = false
+  for (const char of text.replace(/\s+/g, ' ').trim()) {
+    const wide = WIDE.test(char)
+    if (/\p{M}|\u200d|\ufe0f/u.test(char) && runs.length > 0) runs[runs.length - 1] += char
+    else if (!wide && narrow) runs[runs.length - 1] += char
+    else {
+      runs.push(char)
+      narrow = !wide
+    }
+  }
+  const parts: TitlePart[] = []
+  let length = 0
+  for (const run of runs) {
+    const words = run.trim()
+    if (words === '') {
+      length += STACKED / 4
+      continue
+    }
+    const wide = WIDE.test(words)
+    const turn = ALONG.test(words) || (!wide && textWidth(words) > 24) ? 90 : 0
+    const long = turn && !wide ? textWidth(words) + 6 : STACKED
+    if (length + long > room && parts.length > 0) {
+      // What does not fit is cut, as other words are.
+      const last = parts.at(-1)!
+      if (length + STACKED / 2 > room) length = last.at - STACKED / 2
+      else parts.push(last)
+      parts[parts.length - 1] = { text: '\u2026', at: length + STACKED / 2, turn: 90 }
+      return { parts, length: length + STACKED }
+    }
+    parts.push({ text: words, at: length + long / 2, turn })
+    length += long
+  }
+  return { parts, length }
+}
+
 /** The part of a node's box its words may take. */
 export function textRoom(shape: NodeShape, w: number, h: number): { w: number; h: number } {
   switch (shape) {
@@ -149,7 +245,10 @@ export function nodeLines(node: { shape: NodeShape; text: string; w: number; h: 
   const width = Math.max(room.w, FONT_SIZE)
   const lines = wrapText(node.text, width)
   const most = Math.max(1, Math.floor((room.h + 2) / LINE_HEIGHT))
-  if (lines.length <= most) return { lines, cut: false }
+  if (lines.length <= most) {
+    const start = node.shape === 'note' || node.shape === 'text'
+    return { lines: start ? lines : wrapEven(node.text, width), cut: false }
+  }
   const kept = lines.slice(0, most)
   kept[most - 1] = clipText(`${kept[most - 1]!} ${lines[most]!}\u2026`, width)
   return { lines: kept, cut: true }

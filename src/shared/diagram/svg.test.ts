@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { FLOW } from './flow.fixture'
 import type { DiagramPage } from './format'
 import { DARK_PALETTE } from './palette'
 import { diagramSvg } from './svg'
@@ -33,6 +34,17 @@ describe('diagramSvg', () => {
       expect(names.filter((name) => /^on|href|style|src/i.test(name))).toEqual([])
       expect(svg.replace('http://www.w3.org/2000/svg', '')).not.toMatch(/="[^"]*(?:https?:|url\()/)
     }
+  })
+
+  it('stands Chinese lane names upright and turns English ones', () => {
+    const { svg } = diagramSvg(FLOW)
+    const titles = [...svg.matchAll(/<text [^>]*font-weight="600"[^>]*>[^<]*/g)].map(String)
+    const of = (words: string) => titles.filter((title) => title.endsWith(`>${words}`))
+    for (const char of '\u91c7\u8d2d\u4e0e\u7f16\u76ee') {
+      expect(of(char)).toHaveLength(1)
+      expect(of(char)[0]).not.toContain('rotate')
+    }
+    expect(of('Supplier')[0]).toContain('rotate(-90')
   })
 
   it('has a size that holds the page', () => {

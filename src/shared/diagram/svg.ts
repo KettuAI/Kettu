@@ -46,17 +46,19 @@ export function diagramSvg(
     `<title>${escaped(page.name)}</title>`,
     `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${palette.ground}"/>`,
   ]
-  for (const { node, title, strip, upright } of drawing.lanes) {
+  for (const { node, title, strip } of drawing.lanes) {
     const paint = node.color ? palette.colors[node.color] : null
-    const cx = strip.x + strip.w / 2
-    const cy = strip.y + strip.h / 2
-    const turn = upright ? ` transform="rotate(-90 ${n(cx)} ${n(cy)})"` : ''
     out.push(
       `<path d="${roundRect(node, 10)}" fill="${palette.lane}" stroke="${paint?.line ?? palette.laneLine}"/>`,
       `<path d="${roundRect(strip, 10)}" fill="${paint?.fill ?? palette.lane}" stroke="${paint?.line ?? palette.laneLine}"/>`,
-      `<text x="${n(cx)}" y="${n(cy + FONT_SIZE * 0.35)}" text-anchor="middle" font-weight="600" ` +
-        `fill="${palette.text}"${turn}>${escaped(title)}</text>`,
     )
+    for (const { text, x: cx, y: cy, turn } of title) {
+      const turned = turn ? ` transform="rotate(${turn} ${n(cx)} ${n(cy)})"` : ''
+      out.push(
+        `<text x="${n(cx)}" y="${n(cy + FONT_SIZE * 0.35)}" text-anchor="middle" ` +
+          `font-weight="600" fill="${palette.text}"${turned}>${escaped(text)}</text>`,
+      )
+    }
   }
   for (const edge of drawing.edges) {
     const color = edge.edge.color ? palette.colors[edge.edge.color].line : palette.edge

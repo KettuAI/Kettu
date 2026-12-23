@@ -75,33 +75,32 @@ export const PageShapes = memo(function PageShapes({
   const back = (on: boolean): true | undefined => (stream && !on ? true : undefined)
   return (
     <g className="kdg" data-live={handlers ? '' : undefined}>
-      {drawing.lanes.map(({ node, title, strip, upright }) => {
-        const cx = strip.x + strip.w / 2
-        const cy = strip.y + strip.h / 2
-        return (
-          <g
-            key={node.id}
-            className="kdg-lane"
-            data-node={node.id}
-            data-color={node.color}
-            data-selected={selected.has(node.id) || undefined}
-          >
-            <path className="kdg-lane__band" d={roundRect(node, 10)} />
-            <g className="kdg-lane__head" {...act(node.id, nodeName(node))}>
-              <path className="kdg-lane__strip" d={roundRect(strip, 10)} />
+      {drawing.lanes.map(({ node, title, strip }) => (
+        <g
+          key={node.id}
+          className="kdg-lane"
+          data-node={node.id}
+          data-color={node.color}
+          data-selected={selected.has(node.id) || undefined}
+        >
+          <path className="kdg-lane__band" d={roundRect(node, 10)} />
+          <g className="kdg-lane__head" {...act(node.id, nodeName(node))}>
+            <path className="kdg-lane__strip" d={roundRect(strip, 10)} />
+            {title.map(({ text, x, y, turn }, i) => (
               <text
-                x={cx}
-                y={cy}
+                key={i}
+                x={x}
+                y={y}
                 dy="0.35em"
                 textAnchor="middle"
-                transform={upright ? `rotate(-90 ${cx} ${cy})` : undefined}
+                transform={turn ? `rotate(${turn} ${x} ${y})` : undefined}
               >
-                {title}
+                {text}
               </text>
-            </g>
+            ))}
           </g>
-        )
-      })}
+        </g>
+      ))}
       {drawing.edges.map((edge) => (
         <g
           key={edge.key}

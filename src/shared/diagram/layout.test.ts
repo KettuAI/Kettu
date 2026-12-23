@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { drawPage } from './drawing'
+import { FLOW } from './flow.fixture'
 import type { Box, DiagramEdge, DiagramNode, DiagramPage, Direction } from './format'
 import { DIRECTIONS } from './format'
 import { placeNodes } from './layout'
@@ -126,6 +127,39 @@ describe('placeNodes', () => {
     )
   })
 
+  it('keeps a step that goes on in another lane in the same column', () => {
+    const placed = placeNodes(FLOW).nodes
+    const steps = placed.filter((n) => n.shape !== 'lane')
+    const middle = (id: string): number => {
+      const { x, w } = steps.find((n) => n.id === id)!
+      return x + w / 2
+    }
+    expect(new Set(steps.map((n) => middle(n.id))).size).toBeLessThanOrEqual(8)
+    expect(middle('search')).toBe(middle('complete'))
+    expect(middle('confirm')).toBe(middle('send'))
+    expectClean(FLOW)
+    expectClearEdges(FLOW)
+  })
+
+  it('goes on a column further where the way across is taken', () => {
+    const source = page(
+      [
+        ...['top', 'middle', 'bottom'].map((id) => node(id, { shape: 'lane' })),
+        node('a', { lane: 'top' }),
+        node('b', { lane: 'middle' }),
+        node('c', { lane: 'bottom' }),
+        node('d', { lane: 'bottom' }),
+      ],
+      ['a>b', 'a>c', 'b>d'],
+    )
+    const at = new Map(placeNodes(source).nodes.map((n) => [n.id, n]))
+    expect(at.get('b')!.x).toBe(at.get('a')!.x)
+    // The way down from a runs into b, so c stands in the next column.
+    expect(at.get('c')!.x).toBeGreaterThan(at.get('a')!.x)
+    expect(at.get('d')!.x).toBe(at.get('b')!.x)
+    expectClearEdges(source)
+  })
+
   it('lays out a full page', () => {
     const ids = Array.from({ length: 300 }, (_, i) => `n${i}`)
     const ends = Array.from({ length: 600 }, (_, i) => {
@@ -147,6 +181,64 @@ describe('placeNodes', () => {
 
   it('gives the same places every time', () => {
     expect(placeNodes(lanes('right'))).toEqual(placeNodes(lanes('right')))
+  })
+})
+
+describe('the ways of edges', () => {
+  const pages = [FLOW, ...DIRECTIONS.map((direction) => ({ ...FLOW, direction }))]
+
+  it('leaves a decision at one of its four corners', () => {
+    for (const source of pages) {
+      const placed = placeNodes(source)
+      for (const { edge, points } of drawPage(placed).edges) {
+        const from = placed.nodes.find((n) => n.id === edge.from)!
+        if (from.shape !== 'decision') continue
+        const dx = Math.abs(points[0]!.x - from.x - from.w / 2)
+        const dy = Math.abs(points[0]!.y - from.y - from.h / 2)
+        expect([`${dx} 0`, `0 ${dy}`]).toContain(`${dx} ${dy}`)
+        expect(dx + dy).toBeGreaterThan(20)
+      }
+    }
+  })
+
+  it('keeps off the borders of lanes and the words of other edges', () => {
+    for (const source of pages) {
+      const placed = placeNodes(source)
+      const { edges } = drawPage(placed)
+      const borders = placed.nodes
+        .filter((n) => n.shape === 'lane')
+        .flatMap((n) => [
+          { x: n.x, y: n.y, w: n.w, h: 0 },
+          { x: n.x, y: n.y + n.h, w: n.w, h: 0 },
+          { x: n.x, y: n.y, w: 0, h: n.h },
+          { x: n.x + n.w, y: n.y, w: 0, h: n.h },
+        ])
+      for (const { key, points } of edges) {
+        points.slice(1).forEach((b, i) => {
+          const a = points[i]!
+          const line = {
+            x: Math.min(a.x, b.x),
+            y: Math.min(a.y, b.y),
+            w: Math.abs(a.x - b.x),
+            h: Math.abs(a.y - b.y),
+          }
+          for (const side of borders) {
+            const along =
+              side.h === 0
+                ? line.h === 0 && Math.abs(line.y - side.y) < 6 && line.w > 0
+                : line.w === 0 && Math.abs(line.x - side.x) < 6 && line.h > 0
+            const wide = { ...side, x: side.x - 6, y: side.y - 6, w: side.w + 12, h: side.h + 12 }
+            expect(along && meet(line, wide), `${source.direction} ${key}`).toBe(false)
+          }
+          for (const other of edges) {
+            if (other.key === key || !other.label) continue
+            expect(meet(line, other.label), `${source.direction} ${key} over ${other.key}`).toBe(
+              false,
+            )
+          }
+        })
+      }
+    }
   })
 })
 
@@ -232,6 +324,24 @@ describe('words', () => {
       // A closing mark may hang over the end rather than start a line.
       for (const line of lines) expect(textWidth(line)).toBeLessThanOrEqual(90 + 14)
     }
+  })
+
+  it('starts no line with a closing mark', () => {
+    for (const mark of ['\uff1f', '\uff0c', '\u3002', '\u3001', '\uff09', '\u300d', '?', ')']) {
+      const text = `10 \u5929\u5185\u5230\u9f50\u4e86${mark}\u518d\u5165\u5e93`
+      for (let width = 13; width < 130; width += 3) {
+        const lines = wrapText(text, width)
+        expect(lines.join('').replaceAll(' ', '')).toBe(text.replaceAll(' ', ''))
+        expect(lines.some((line) => line.startsWith(mark))).toBe(false)
+      }
+    }
+  })
+
+  it('breaks words in the middle of a shape into two lines about as long', () => {
+    const text = '10 \u5929\u5185\u5230\u9f50\u4e86\uff1f'
+    const sized = { id: 'a', shape: 'decision' as const, text }
+    const { lines } = nodeLines({ ...sized, ...nodeSize(sized) })
+    expect(lines).toEqual(['10 \u5929\u5185', '\u5230\u9f50\u4e86\uff1f'])
   })
 
   it('sizes each shape so that its words fit', () => {

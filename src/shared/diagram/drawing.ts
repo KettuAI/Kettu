@@ -3,7 +3,7 @@
 
 import type { Box, DiagramNode, DiagramPage, PlacedNode } from './format'
 import { placeNodes } from './layout'
-import { FONT_SIZE, LANE_TITLE, LINE_HEIGHT, clipText, nodeLines } from './measure'
+import { FONT_SIZE, LANE_TITLE, LINE_HEIGHT, clipText, nodeLines, stackedTitle } from './measure'
 import { DATA_RIM, type EdgePath, type Point, routeEdges } from './routes'
 
 export interface DrawnNode {
@@ -20,10 +20,10 @@ export interface DrawnNode {
 
 export interface DrawnLane {
   node: PlacedNode
-  title: string
-  /** The strip its name stands in, and the way the name runs. */
+  /** The strip its name stands in. */
   strip: Box
-  upright: boolean
+  /** Its name in one part, or a part for each line when it runs down, turned about its middle. */
+  title: { text: string; x: number; y: number; turn: 0 | 90 | -90 }[]
 }
 
 export interface DrawnEdge extends EdgePath {
@@ -124,11 +124,27 @@ function drawLane(node: PlacedNode, page: DiagramPage): DrawnLane {
         w: node.w,
         h: LANE_TITLE,
       }
+  const x = strip.x + strip.w / 2
+  const y = strip.y + strip.h / 2
+  const stacked = upright ? stackedTitle(node.text, node.h - 16) : null
   return {
     node,
-    title: clipText(node.text, (upright ? node.h : node.w) - 16),
     strip,
-    upright,
+    title: stacked
+      ? stacked.parts.map(({ text, at, turn }) => ({
+          text,
+          x,
+          y: y - stacked.length / 2 + at,
+          turn,
+        }))
+      : [
+          {
+            text: clipText(node.text, (upright ? node.h : node.w) - 16),
+            x,
+            y,
+            turn: upright ? -90 : 0,
+          },
+        ],
   }
 }
 

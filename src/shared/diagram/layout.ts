@@ -5,11 +5,11 @@
 
 import type { Box, DiagramNode, DiagramPage, Direction, PlacedNode, PlacedPage } from './format'
 import { isPlaced } from './format'
-import { LANE_TITLE, nodeSize, textWidth } from './measure'
+import { LANE_TITLE, nodeSize, stackedTitle, textWidth } from './measure'
 
 const RANK_GAP = 56
 const NODE_GAP = 28
-const LANE_PADDING = 24
+const LANE_PADDING = 28
 /** Between loose nodes, and the parts of a page that no edge joins. */
 const PART_GAP = 48
 const LOOSE_IN_ROW = 6
@@ -315,10 +315,10 @@ function layWhole(page: DiagramPage, direction: Direction): Map<string, Flat> {
   const nodes = page.nodes.filter((node) => node.shape !== 'lane')
   const ids = nodes.map((node) => node.id)
   const links = forward(ids, linksOf(page))
-  const rank = ranks(ids, links)
   const lanes = page.nodes.filter((node) => node.shape === 'lane')
-  if (lanes.length > 0) return layLanes(page, lanes, nodes, links, rank, direction)
+  if (lanes.length > 0) return layLanes(page, lanes, nodes, links, direction)
 
+  const rank = ranks(ids, links)
   const gap = rankGaps(page, rank)
   const flats = new Map<string, Flat>()
   const byId = new Map(nodes.map((node) => [node.id, node]))
@@ -355,37 +355,160 @@ function layWhole(page: DiagramPage, direction: Direction): Map<string, Flat> {
   return flats
 }
 
-/** Lanes run the way the page reads, one beside the other, and share the ranks of their nodes. */
+/** What stands in one lane in one column. */
+interface Cell {
+  nodes: string[]
+  /** The nodes that lines leave or reach straight across the lanes, on either side. */
+  up: string | null
+  down: string | null
+  /** Whether such a line runs through it. */
+  crossed: boolean
+}
+
+/**
+ * The column of each node of a page with lanes. A step along its lane takes the next column; one
+ * that goes on in another lane stays in the same, straight across, where that is free all the way.
+ */
+function columns(
+  nodes: readonly DiagramNode[],
+  laneOf: (id: string) => number,
+  links: Links,
+): { column: Map<string, number>; side: (id: string) => -1 | 0 | 1 } {
+  const column = new Map<string, number>()
+  const cells = new Map<string, Cell>()
+  const cell = (lane: number, at: number): Cell => {
+    const key = `${lane} ${at}`
+    const found = cells.get(key) ?? { nodes: [], up: null, down: null, crossed: false }
+    cells.set(key, found)
+    return found
+  }
+  /** Whether a line may run straight from a node in column `at` to `to`, were that there too. */
+  const straight = (from: string, to: string, at: number): boolean => {
+    const a = laneOf(from)
+    const b = laneOf(to)
+    const [near, far] = b > a ? (['down', 'up'] as const) : (['up', 'down'] as const)
+    const own = cell(a, at)
+    if (own[near] !== null && own[near] !== from) return false
+    if (own.nodes.length > 1 && own[far] === from) return false
+    for (let lane = Math.min(a, b) + 1; lane < Math.max(a, b); lane++) {
+      const { nodes: between, crossed } = cell(lane, at)
+      if (between.length > 0 || crossed) return false
+    }
+    const other = cell(b, at)
+    return other.nodes.length === 0 && !other.crossed
+  }
+  const join = (from: string, to: string, at: number): void => {
+    const a = laneOf(from)
+    const b = laneOf(to)
+    const [near, far] = b > a ? (['down', 'up'] as const) : (['up', 'down'] as const)
+    cell(a, at)[near] = from
+    cell(b, at)[far] = to
+    for (let lane = Math.min(a, b) + 1; lane < Math.max(a, b); lane++) cell(lane, at).crossed = true
+  }
+  /** Whether one more node may stand there beside those that do. */
+  const open = (lane: number, at: number): boolean => {
+    const { nodes: there, up, down, crossed } = cell(lane, at)
+    return !crossed && !(there.length > 0 && up !== null && up === down)
+  }
+  const put = (id: string, at: number): void => {
+    column.set(id, at)
+    cell(laneOf(id), at).nodes.push(id)
+  }
+
+  const before = new Map<string, string[]>(nodes.map(({ id }) => [id, []]))
+  const after = new Map<string, string[]>(nodes.map(({ id }) => [id, []]))
+  for (const { from, to } of links) {
+    if (!before.get(to)!.includes(from)) before.get(to)!.push(from)
+    if (!after.get(from)!.includes(to)) after.get(from)!.push(to)
+  }
+  const waiting = new Map(nodes.map(({ id }) => [id, before.get(id)!.length]))
+  const ready = nodes
+    .map(({ id }) => id)
+    .filter((id) => waiting.get(id) === 0 && after.get(id)!.length > 0)
+  for (let i = 0; i < ready.length; i++) {
+    const id = ready[i]!
+    const lane = laneOf(id)
+    const from = before.get(id)!
+    let at = Math.max(0, ...from.map((of) => column.get(of)! + (laneOf(of) === lane ? 1 : 0)))
+    const beside = from.filter((of) => column.get(of) === at)
+    const across = beside.length > 0 && beside.every((of) => straight(of, id, at))
+    if (!across) {
+      if (beside.length > 0) at += 1
+      while (!open(lane, at)) at += 1
+    }
+    put(id, at)
+    if (across) for (const of of beside) join(of, id, at)
+    for (const to of after.get(id)!) {
+      const left = waiting.get(to)! - 1
+      waiting.set(to, left)
+      if (left === 0) ready.push(to)
+    }
+  }
+  // A node that only leads on stands by what it leads to, not at the far start.
+  for (const id of ready.toReversed()) {
+    if (before.get(id)!.length > 0) continue
+    const lane = laneOf(id)
+    const own = column.get(id)!
+    const next = after.get(id)!
+    const first = Math.min(...next.map((to) => column.get(to)!))
+    if (first - 1 <= own) continue
+    const beside = next.filter((to) => column.get(to) === first)
+    const across = beside.every((to) => laneOf(to) !== lane && straight(to, id, first))
+    if (!across && !open(lane, first - 1)) continue
+    const old = cell(lane, own).nodes
+    old.splice(old.indexOf(id), 1)
+    put(id, across ? first : first - 1)
+    if (across) for (const to of beside) join(to, id, first)
+  }
+  // Nodes that no edge ranks follow one another in their lane.
+  const end = new Map<number, number>()
+  for (const [id, at] of column) end.set(laneOf(id), Math.max(end.get(laneOf(id)) ?? 0, at + 1))
+  for (const { id } of nodes) {
+    if (column.has(id)) continue
+    const lane = laneOf(id)
+    let at = end.get(lane) ?? 0
+    while (!open(lane, at)) at += 1
+    put(id, at)
+    end.set(lane, at + 1)
+  }
+  return {
+    column,
+    side: (id) => {
+      const { up, down } = cell(laneOf(id), column.get(id)!)
+      return up === id ? -1 : down === id ? 1 : 0
+    },
+  }
+}
+
+/** How far across a new lane is at least: its name has room when it runs down. */
+function laneDepth(lane: DiagramNode, direction: Direction): number {
+  if (!sideways(direction)) return 196
+  return Math.max(100, Math.ceil(stackedTitle(lane.text, 260)?.length ?? 0) + 24)
+}
+
+/** Lanes run the way the page reads, one beside the other, and share the columns of their nodes. */
 function layLanes(
   page: DiagramPage,
   lanes: readonly DiagramNode[],
   nodes: readonly DiagramNode[],
   links: Links,
-  rank: Map<string, number>,
   direction: Direction,
 ): Map<string, Flat> {
-  const linked = new Set(links.flatMap((link) => [link.from, link.to]))
-  // Nodes that no edge ranks follow one another in their lane.
-  const loose = new Map<string, number>()
-  for (const node of nodes) {
-    if (linked.has(node.id)) continue
-    const lane = node.lane ?? ''
-    const own = nodes.filter((n) => linked.has(n.id) && (n.lane ?? '') === lane)
-    const next = loose.get(lane) ?? Math.max(-1, ...own.map((n) => rank.get(n.id)!)) + 1
-    rank.set(node.id, next)
-    loose.set(lane, next + 1)
-  }
-  const least = Math.min(0, ...rank.values())
-  const deepest = Math.max(0, ...rank.values()) - least
+  const place = new Map(lanes.map((lane, i) => [lane.id, i]))
+  const lanesOf = new Map(
+    nodes.map((node) => [node.id, place.get(node.lane ?? '') ?? lanes.length] as const),
+  )
+  const { column: rank, side } = columns(nodes, (id) => lanesOf.get(id)!, links)
+  const deepest = Math.max(0, ...rank.values())
   const gap = rankGaps(page, rank)
   const sizes = new Map(nodes.map((node) => [node.id, flatSize(node, direction)]))
   const starts: number[] = []
   let a = LANE_TITLE + LANE_PADDING
   for (let r = 0; r <= deepest; r++) {
     starts.push(a)
-    const here = nodes.filter((node) => rank.get(node.id)! - least === r)
+    const here = nodes.filter((node) => rank.get(node.id) === r)
     if (here.length === 0) continue
-    a += Math.max(...here.map((node) => sizes.get(node.id)!.la)) + gap(r + least)
+    a += Math.max(...here.map((node) => sizes.get(node.id)!.la)) + gap(r)
   }
   const long = Math.max(a - RANK_GAP + LANE_PADDING, ...lanes.map((l) => flatSize(l, direction).la))
   const flats = new Map<string, Flat>()
@@ -396,25 +519,26 @@ function layLanes(
     if (lane === null && own.length === 0) break
     if (lane === null) c += PART_GAP
     const rows: string[][] = Array.from({ length: deepest + 1 }, () => [])
-    for (const node of own) rows[rank.get(node.id)! - least]!.push(node.id)
+    for (const node of own) rows[rank.get(node.id)!]!.push(node.id)
     const inside = new Set(own.map((node) => node.id))
     order(
       rows,
       links.filter((link) => inside.has(link.from) && inside.has(link.to)),
     )
-    // Those that hang on a lane above come first, and on one below last.
+    // Those that hang on a lane above come first, and on one below last, most of all where the
+    // line between them runs straight across.
     for (const row of rows) {
       const pull = (id: string): number =>
-        links.some((l) => (l.to === id && seat.has(l.from)) || (l.from === id && seat.has(l.to)))
+        side(id) * 2 ||
+        (links.some((l) => (l.to === id && seat.has(l.from)) || (l.from === id && seat.has(l.to)))
           ? 0
-          : 1
+          : 1)
       row.sort((x, y) => pull(x) - pull(y))
     }
     const deep = (row: readonly string[]): number =>
       row.reduce((sum, id) => sum + sizes.get(id)!.lc + NODE_GAP, -NODE_GAP)
-    const least_ = lane ? flatSize({ ...lane, w: undefined, h: undefined }, direction) : null
     const wide = Math.max(
-      lane ? (sideways(direction) ? 100 : Math.min(least_!.lc, 196)) : 0,
+      lane ? laneDepth(lane, direction) : 0,
       ...rows.map((row) => deep(row) + (lane ? 2 * LANE_PADDING : 0)),
     )
     rows.forEach((row, r) => {
@@ -433,7 +557,7 @@ function layLanes(
   return flats
 
   function inRank(id: string, r: number): boolean {
-    return rank.get(id)! - least === r
+    return rank.get(id) === r
   }
 }
 
@@ -475,7 +599,7 @@ function fitIn(page: DiagramPage, direction: Direction): Map<string, Flat> {
     const own = page.nodes.filter((node) => node.lane === lane.id)
     const sizes = own.map((node) => flatSize(node, direction))
     const lc = Math.max(
-      sideways(direction) ? 100 : 196,
+      laneDepth(lane, direction),
       ...sizes.map((size) => size.lc + 2 * LANE_PADDING),
     )
     const flat: Flat = {
