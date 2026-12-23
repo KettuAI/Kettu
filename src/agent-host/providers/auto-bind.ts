@@ -35,9 +35,9 @@ export interface ProviderAutoBindDeps {
   log(message: string): void
 }
 
-/** Whether a request to the provider would carry what it needs. */
+/** Whether the provider is on and a request to it would carry what it needs. */
 function usable(provider: ModelProvider): boolean {
-  if (provider.key.unconfirmed) return false
+  if (provider.disabled || provider.key.unconfirmed) return false
   return provider.key.set || provider.authKind === 'none' || provider.isLocal
 }
 

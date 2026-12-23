@@ -84,6 +84,7 @@ import {
   type SkillInfo,
   type StructuredError,
 } from './protocol'
+import { unsafeSavedPattern } from './saved-patterns'
 import {
   ServerError,
   locationQuery,
@@ -2902,7 +2903,7 @@ export class OpenCodeConnection implements AgentConnection {
     const saved = (request.save ?? []).filter((pattern) => pattern !== '')
     const options: PermissionOption[] = [
       { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' },
-      ...(saved.length > 0
+      ...(saved.length > 0 && !saved.some((pattern) => unsafeSavedPattern(request.action, pattern))
         ? [
             {
               id: OPTION.always,

@@ -801,6 +801,34 @@ describe('agy-auto-policy: shell parser and evaluator hardening (#6373)', () => 
     expect(evaluateAgyCommand('echo "$(( 10 - 4 ))"', ctx).safe).toBe(true)
   })
 
+  it('asks past a session grant for options that force a write, write a file or load code', () => {
+    const grants = new AgySessionGrants('darwin')
+    for (const prefix of [['git', 'diff'], ['git', 'stash'], ['git', 'add'], ['awk']]) {
+      grants.add({ kind: 'command_prefix', prefix, display: prefix.join(' ') })
+    }
+    for (const cmd of [
+      'git diff --output=out.txt',
+      'git diff --output out.txt',
+      'git stash show -p --output=out.txt',
+      'git add -vf .env',
+      'awk -f script.awk a.txt',
+      'awk \'{ print > "out.txt" }\' a.txt',
+      'awk \'@load "ext"; { print }\' a.txt',
+    ]) {
+      expect(evaluateAgyCommand(cmd, makeCtx()).safe, cmd).toBe(false)
+      expect(matchesCommandGrant(cmd, 'posix', grants), cmd).toBe(false)
+    }
+    for (const cmd of [
+      'git diff --stat',
+      'git stash show -p',
+      'git add .',
+      "awk '{ print $1 }' a",
+    ]) {
+      expect(evaluateAgyCommand(cmd, makeCtx()).safe, cmd).toBe(true)
+      expect(matchesCommandGrant(cmd, 'posix', grants), cmd).toBe(true)
+    }
+  })
+
   it('parses attached redirections and rejects attached process substitutions outside quotes', () => {
     const ctx = makeCtx()
     const grants = new AgySessionGrants('darwin')

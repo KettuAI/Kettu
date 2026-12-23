@@ -89,6 +89,8 @@ export interface ProviderModel {
   missingSince?: number
   /** Preserves user edits when following preset manifest updates. */
   userModified?: boolean
+  /** Set by the host on a `userModified` model whose tick is all the user is known to have changed. */
+  onlyTicked?: boolean
 }
 
 /** Public key state sent to clients; never contains the secret. */

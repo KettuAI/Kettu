@@ -80,6 +80,8 @@ interface Own {
   problem: string | null
   running: AttachedProgram | null
   launching: Promise<void> | null
+  /** The round that `launching` is for: once `round` is another, its program is not wanted. */
+  launchRound: number
   /** Changes when what is being started is not wanted any more. */
   round: number
   /** Whether Kettu starts it by itself soon, so that a message can wait for it. */
@@ -145,6 +147,7 @@ export class NativePrograms {
         problem: null,
         running: null,
         launching: null,
+        launchRound: 0,
         round: 0,
         coming: false,
         stopping: false,
@@ -209,7 +212,7 @@ export class NativePrograms {
     if (text.length > MESSAGE_CHARS) {
       throw new Error('One message is at most 1 MB as JSON; send a larger one in parts')
     }
-    if (!own.running && (own.launching || own.coming)) await this.launch(own)
+    if (!own.running && (this.launchingNow(own) || own.coming)) await this.launch(own)
     const stdin = own.running?.stdin
     if (!own.running || !stdin?.writable) {
       throw new Error('The program does not run; start it with native.start')
@@ -332,11 +335,21 @@ export class NativePrograms {
     if (own.running && !own.stopping) return Promise.resolve()
     if (own.restart) clearTimeout(own.restart)
     own.restart = null
-    own.launching ??= this.run(own).finally(() => {
+    const now = this.launchingNow(own)
+    if (now) return now
+    const launching = this.run(own).finally(() => {
+      if (own.launching !== launching) return
       own.launching = null
       own.coming = false
     })
-    return own.launching
+    own.launching = launching
+    own.launchRound = own.round
+    return launching
+  }
+
+  /** The start that goes on, unless the program was stopped meanwhile. */
+  private launchingNow(own: Own): Promise<void> | null {
+    return own.launchRound === own.round ? own.launching : null
   }
 
   private async run(own: Own): Promise<void> {
@@ -352,7 +365,9 @@ export class NativePrograms {
       const { file, app, cwd } = await this.deps.plugins.ready(id)
       still()
       await mkdir(cwd, { recursive: true })
+      still()
       own.spoke = false
+      let wanted = true
       const spoke = (): void => {
         if (own.spoke) return
         own.spoke = true
@@ -367,16 +382,24 @@ export class NativePrograms {
         { file, app, cwd },
         {
           stdout: (text) => {
+            if (!wanted) return
             spoke()
             lines.push(text)
           },
           stderr: (text) => {
+            if (!wanted) return
             spoke()
             notes.push(text)
           },
         },
         still,
       )
+      if (!this.current(own, round)) {
+        // Never taken in, so its end is no crash and the next start does not find it.
+        wanted = false
+        await running.end()
+        still()
+      }
       own.running = running
       // Told now, the end of the one before would pass for the end of this one.
       own.untold = null
@@ -387,7 +410,6 @@ export class NativePrograms {
         notes.end()
         this.ended(own, running, exit)
       })
-      still()
       this.say(own, 'running')
     } catch (error) {
       // One that was stopped meanwhile did not fail.

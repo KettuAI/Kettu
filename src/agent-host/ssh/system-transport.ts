@@ -8,7 +8,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, rm, rmdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { Duplex } from 'node:stream'
@@ -61,7 +61,14 @@ import {
   type RunOptions,
   type SystemControlEntry,
 } from './system-sign-in-runs'
-import { controlSocketName, leftControlSockets } from './left-controls'
+import {
+  controlSocketName,
+  FALLBACK_ROOT,
+  fallbackDirs,
+  leftControlSockets,
+  leftFallbackSockets,
+  makeFallbackDir,
+} from './left-controls'
 import {
   appendBounded,
   classifyAuthFailureReason,
@@ -117,6 +124,8 @@ export interface SystemSshTransportOptions {
   dataPath?: string
   knownHostsFile?: string
   controlDir?: string
+  /** Where the folders for sockets that cannot be in `controlDir` are made and looked for. */
+  fallbackRoot?: string
   program?: SshProgram
   resolve?: Resolve
   home?: string
@@ -165,6 +174,7 @@ export class SystemSshTransport implements SshTransport {
   private readonly platform: NodeJS.Platform
   private readonly knownHostsFile: string
   private readonly explicitControlDir?: string
+  private readonly fallbackRoot?: string
   private readonly controlPersistSec: number
   private readonly instanceId = randomBytes(4).toString('hex')
   private nextControlSeq = 0
@@ -183,6 +193,7 @@ export class SystemSshTransport implements SshTransport {
     this.platform = options.platform ?? process.platform
     this.controlPersistSec = options.controlPersistSec ?? CONTROL_PERSIST_SEC
     this.explicitControlDir = options.controlDir
+    this.fallbackRoot = options.fallbackRoot
     this.knownHostsFile =
       options.knownHostsFile ??
       (options.dataPath
@@ -253,9 +264,7 @@ export class SystemSshTransport implements SshTransport {
       // Fall back to a freshly created 0700 temp directory below.
     }
 
-    const fallback = await mkdtemp('/tmp/ks-')
-    await chmod(fallback, 0o700).catch(() => {})
-    return fallback
+    return makeFallbackDir(this.fallbackRoot ?? FALLBACK_ROOT)
   }
 
   /** The directory the control sockets of every Kettu host of this user are in. */
@@ -275,6 +284,15 @@ export class SystemSshTransport implements SshTransport {
     if (!this.supportsControlMaster) return
     const left = await leftControlSockets(this.sharedControlDir())
     await Promise.all(left.map((file) => this.exitControlMaster(file, 'kettu')))
+    // A test names a root of its own, so that none reaches the connections of the real Kettu.
+    const root = this.fallbackRoot ?? (process.env.VITEST ? null : FALLBACK_ROOT)
+    if (!root) return
+    for (const dir of await fallbackDirs(root)) {
+      const files = await leftFallbackSockets(dir)
+      if (files.length === 0) continue
+      await Promise.all(files.map((file) => this.exitControlMaster(file, 'kettu')))
+      await rmdir(dir).catch(() => {})
+    }
   }
 
   /** Builds a unique short (< 84 byte) Unix socket path for one control entry. */
@@ -291,8 +309,7 @@ export class SystemSshTransport implements SshTransport {
     const sockPath = path.join(dir, fileName)
     if (Buffer.byteLength(sockPath, 'utf8') > MAX_UNIX_CONTROL_PATH_BYTES) {
       // Fall back to a shorter /tmp dir if a custom controlDir exceeded the sun_path budget.
-      const shortDir = await mkdtemp('/tmp/ks-')
-      await chmod(shortDir, 0o700).catch(() => {})
+      const shortDir = await makeFallbackDir(this.fallbackRoot ?? FALLBACK_ROOT)
       const fallbackPath = path.join(shortDir, fileName)
       this.fallbackControlDirs.set(fallbackPath, shortDir)
       return fallbackPath
