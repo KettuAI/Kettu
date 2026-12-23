@@ -44,6 +44,19 @@ function ledgerOf(stored: readonly BotRequest[]) {
 }
 
 describe('the requests in memory', () => {
+  it('are listed in the order they were made, also within one millisecond', () => {
+    const { ledger } = ledgerOf([])
+    // Ids that sort against the order they are made in.
+    for (const n of [3, 2, 1]) {
+      const at = ledger.madeAt(5 * DAY)
+      ledger.set(`req-${n}`, request(n, { id: `req-${n}`, createdAt: at, updatedAt: at }))
+    }
+    const newest = ledger.listed(5 * DAY).requests.map((item) => item.id)
+    expect(newest).toEqual(['req-1', 'req-2', 'req-3'])
+    expect(ledger.madeAt(5 * DAY + 100)).toBe(5 * DAY + 100)
+    expect(ledger.madeAt(DAY)).toBe(DAY)
+  })
+
   it('come back with the ones they belong to, and are asked for once when there are none', async () => {
     const first = request(1)
     const retry = request(2, { parentRequestId: first.id })
