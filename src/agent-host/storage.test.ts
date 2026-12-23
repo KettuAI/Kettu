@@ -26,17 +26,16 @@ import {
   parseAgentUpdatesFile,
   parseProjectsFile,
   parseRoutinesFile,
-  parseRunningSessionsFile,
   parseSessionsFile,
   projectsFile,
   routinesFile,
-  runningSessionsFile,
   sessionsFile,
   writeFileAtomic,
   writeFileAtomicExclusive,
   type Migration,
   type SessionRecord,
 } from './storage'
+import { parseRunningSessionsFile, runningSessionsFile } from './sessions/running-file'
 import type { UnreadableEntry } from './unreadable'
 import { parseAgentOptionsFile } from './agent-options'
 import { Projects } from './projects'
@@ -2926,6 +2925,18 @@ describe('the host files', () => {
           waitingForUser: true,
           origin: 'subagent' as const,
           parentId: 'step-1',
+        },
+        {
+          sessionId: 's4',
+          startedAt: 1_764_199_995_000,
+          waitingForUser: false,
+          message: {
+            item: { id: 'q1', at: 1, content: [{ type: 'text' as const, text: 'hi' }] },
+            entryId: 'e:4',
+            giving: true as const,
+          },
+          took: ['q1'],
+          channelMessage: 'm1',
         },
       ],
     }

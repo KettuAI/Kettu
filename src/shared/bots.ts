@@ -2079,6 +2079,8 @@ export interface BotRequestSource extends RoutineRequestSource {
   key?: string
   /** External message or comment ID used for reply threading. */
   messageId?: string | null
+  /** The ID the channel gave the shared app's message it works on, so none is taken twice. */
+  inboundId?: string
   /** Human-readable sender or thread label (display only; never used for auth). */
   senderLabel?: string | null
   /** The webhook entry a call came to when kind === 'webhook'. */

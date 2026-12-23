@@ -1183,6 +1183,15 @@ export class BotManager {
    */
   private markCutAtStart(): void {
     const now = this.now()
+    const taken = this.channelInbound.waiting.settleLast((request, id) =>
+      request.targetHostId === null
+        ? (this.deps.sessions.messageState?.(request.sessionId!, id) ?? null)
+        : 'unknown',
+    )
+    for (const request of taken) {
+      if (request.status === 'cancelled') continue
+      Object.assign(request, { status: 'running', endedAt: null, summary: null, error: null })
+    }
     for (const request of this.requests.values()) {
       if (
         request.status !== 'running' ||
@@ -11238,7 +11247,11 @@ export class BotManager {
       botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff'
         ? (request.requestedMode ?? null)
         : null
-    const workFrom = this.buildWorkFrom(bot, request, level)
+    const { inboundId } = request.source
+    const workFrom: FromSession = {
+      ...this.buildWorkFrom(bot, request, level),
+      ...(inboundId ? { channelMessage: inboundId } : {}),
+    }
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     this.launching.add(request.id)
