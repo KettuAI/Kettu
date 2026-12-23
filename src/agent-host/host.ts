@@ -444,7 +444,7 @@ import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
 import { ExternalQuotaRegistry } from './external-quotas'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
-import { watchSyncedChanges } from './sync-changes'
+import { watchSyncedChanges, type SyncedChanges } from './sync-changes'
 import { PluginTools } from './plugin-runtime/tools'
 import { createPluginTransports, type PluginTransports } from './plugin-runtime/transports'
 import { PluginWebSockets } from './plugin-runtime/ws'
@@ -598,6 +598,7 @@ import {
   type LogFn,
 } from './storage'
 import { sendsFile } from './sends'
+import { fromThere, sideOverrides, startTaskOnce } from './host/sent-once'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -804,6 +805,8 @@ export class AgentHost {
     { hostId: string; botId: string; requestId: string; expiresAt: number }
   >()
   private nextBotRemoteCall = 1
+  /** What cloud sync covers and changed here; a quit has it told at once. */
+  readonly syncedChanges: SyncedChanges
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
@@ -4996,15 +4999,13 @@ export class AgentHost {
       send: (portId, event) => this.hub.send([portId], event),
       servicePort: () => this.artifactService.listeningPort,
     })
-    const syncedChanges = watchSyncedChanges(() =>
-      options.send({ type: 'host:sync-local-changed' }),
-    )
+    this.syncedChanges = watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' }))
     this.hub = new PortHub({
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
       broadcasted: (event) => {
-        syncedChanges(event)
+        this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
       },
       log,
@@ -10128,6 +10129,7 @@ export class AgentHost {
           ok: false,
           code: 'offline',
           message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+          remoteCode: 'timeout',
         })
       }, timeoutMs)
       timer.unref?.()
@@ -11606,25 +11608,21 @@ export class AgentHost {
         fast,
         mode,
         images,
+        requestId,
       }) => {
         sessions.assertUserWritable(sessionId)
-        const overrides =
-          model !== undefined || effort !== undefined || fast !== undefined
-            ? {
-                ...(model !== undefined ? { model } : {}),
-                ...(effort !== undefined ? { effort } : {}),
-                ...(fast !== undefined ? { fast } : {}),
-              }
-            : undefined
+        const overrides = sideOverrides({ model, effort, fast })
         sessions.dropUnreadMark(sessionId)
-        return sessions.sideAsk(
-          sessionId,
-          question,
-          quote ?? null,
-          agentId ?? null,
-          mode ?? 'queue',
-          images,
-          overrides,
+        return sessions.sends.onceSame(sessionId, requestId, () =>
+          sessions.sideAsk(
+            sessionId,
+            question,
+            quote ?? null,
+            agentId ?? null,
+            mode ?? 'queue',
+            images,
+            overrides,
+          ),
         )
       },
       'sessions.sideUnqueue': ({ sessionId, itemId }) => {
@@ -11784,22 +11782,16 @@ export class AgentHost {
         })
         return { turns }
       },
-      'sessions.toolSend': ({ sessionId, text, from, now }, { device }) =>
-        sessions.sendFromTool(
-          sessionId,
-          text,
-          from?.bot && device
-            ? { ...from, hostId: device.id, hostName: from.hostName || device.name }
-            : from,
-          now === true,
-        ),
-      'sessions.botSend': ({ sessionId, text, from, now }, { device }) =>
-        sessions.sendFromBot(
-          sessionId,
-          text,
-          device ? { ...from, hostId: device.id, hostName: from.hostName || device.name } : from,
-          now !== undefined ? { now } : undefined,
-        ),
+      'sessions.toolSend': ({ sessionId, text, from, now, requestId }, { device }) => {
+        const sender = from?.bot ? fromThere(from, device) : from
+        const send = () => sessions.sendFromTool(sessionId, text, sender, now === true)
+        return sessions.sends.onceSame(sessionId, requestId, send)
+      },
+      'sessions.botSend': ({ sessionId, text, from, now, requestId }, { device }) => {
+        const options = now !== undefined ? { now } : undefined
+        const send = () => sessions.sendFromBot(sessionId, text, fromThere(from, device), options)
+        return sessions.sends.onceSame(sessionId, requestId, send)
+      },
       'sessions.setBotWorkVisibility': ({ sessionId, visibility }) => {
         sessions.setBotWorkVisibility(sessionId, visibility)
       },
@@ -12154,7 +12146,10 @@ export class AgentHost {
       }),
       'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
       // The user's own @handle in a composer reaches even a private Bot.
-      'bots.handoff': (params) => this.bots.handoff({ ...params, byUser: true }),
+      'bots.handoff': ({ requestId, ...params }) =>
+        sessions.sends.onceSame(params.botId, requestId, () =>
+          this.bots.handoff({ ...params, byUser: true }),
+        ),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
       'bots.copyAsMySession': ({ sessionId }) => this.bots.copyAsMySession(sessionId),
       'bots.channelsList': () => this.bots.listChannels(),
@@ -12421,7 +12416,8 @@ export class AgentHost {
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
       'tasks.checkRoles': (params) => this.tasks.checkRoles(params),
-      'tasks.start': ({ from, ...params }) => this.tasks.start(params, from),
+      'tasks.start': ({ from, requestId, ...params }) =>
+        startTaskOnce(sessions.sends, this.tasks, requestId, () => this.tasks.start(params, from)),
       'tasks.review': ({ taskId, roundId, approve, note }) =>
         this.tasks.review(taskId, roundId, approve, note ?? null),
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>

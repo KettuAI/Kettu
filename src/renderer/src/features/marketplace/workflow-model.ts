@@ -24,9 +24,11 @@ import {
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
   applyFastOption,
-  explicitFastFromValues,
+  applyStepTier,
   fallbackFastOptionId,
   fastValueFromConfig,
+  stepSpeedFromConfig,
+  stepSpeedFromValues,
 } from '@shared/workflow-fast'
 import {
   resolveProviderChoiceEffortLabel,
@@ -337,7 +339,9 @@ export function pinValues(entry: AgentOptions | undefined, pick: StepPick): Opti
     const speedOpt = entry ? speedOption(entry, pick.model) : undefined
     const speedConfig = speedOpt ? [speedOpt] : entry?.config
     const fallbackFast = fallbackFastOptionId(harnessOf(pick.agentId))
-    if (typeof pick.fast === 'boolean') {
+    if (pick.serviceTier) {
+      applyStepTier(values, entry, pick.model, pick.serviceTier, fallbackFast)
+    } else if (typeof pick.fast === 'boolean') {
       applyFastOption(values, speedConfig, pick.fast, fallbackFast)
     } else if (entry) {
       // Seed the effective speed value explicitly so AgentMenu reflects what will actually run
@@ -379,14 +383,12 @@ export function pinOf(
       (entry ? levelOption(entry, effectiveRaw)?.id : undefined)
     const effort =
       effortId && typeof values[effortId] === 'string' ? (values[effortId] as string) : null
-    const fast = isProviderModel
-      ? undefined
-      : explicitFastFromValues(values, undefined, fallbackFast)
+    const speed = isProviderModel ? {} : stepSpeedFromValues(values, undefined, fallbackFast)
     return {
       agentId,
       model: effectiveRaw,
       effort,
-      ...(fast !== undefined ? { fast } : {}),
+      ...speed,
     }
   }
   const effectiveValues =
@@ -396,12 +398,11 @@ export function pinOf(
   const config = startConfig(entry, effectiveValues)
   const chosen = config.find((o) => o.category === 'model' && o.type === 'select')?.value
   const level = config.find((o) => o.category === 'thought_level' && o.type === 'select')?.value
-  const fast = fastValueFromConfig(config)
   return {
     agentId,
     model: typeof chosen === 'string' ? chosen : model,
     effort: typeof level === 'string' ? level : null,
-    ...(fast !== undefined ? { fast } : {}),
+    ...stepSpeedFromConfig(config),
   }
 }
 

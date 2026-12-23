@@ -4252,6 +4252,17 @@ describe('worktree requests', () => {
       'sessions.switchAgent': { sessionId: 's', agentId: 'codex', content },
       'sessions.delegate': { sessionId: 's', agentId: 'codex', content },
       'bots.sendChat': { botId: 'b', chatId: 'c', text: 'x' },
+      'bots.handoff': { botId: 'b', sessionId: 's', text: 'x' },
+      'sessions.sideAsk': { sessionId: 's', question: 'Why?' },
+      'sessions.toolSend': { sessionId: 's', text: 'x' },
+      'sessions.create': { agentId: 'codex', projectPath: null },
+      'tasks.start': {
+        projectPath: '/repo',
+        workflowId: 'w-1',
+        text: 'x',
+        agentId: 'codex',
+        options: {},
+      },
       'tasks.retriggerStep': { taskId: 't-0123456789ab', stepId: 'build', text: 'x' },
     } as const
     for (const [method, params] of Object.entries(sends)) {

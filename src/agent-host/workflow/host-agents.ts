@@ -28,6 +28,7 @@ import { findSpeedOption, modelHasNoSpeeds, speedValueForOption } from '@shared/
 import type { CustomModelTier, StepPick } from '@shared/workflow'
 import {
   applyFastOption,
+  applyStepTier,
   explicitFastFromValues,
   fallbackFastOptionId,
   fastValueFromConfig,
@@ -389,7 +390,12 @@ export function optionsOfPick(
       }
     }
   }
-  if (typeof pick.fast === 'boolean') {
+  if (pick.serviceTier) {
+    for (const key of ['fast-mode', 'service-tier', 'fast'] as const) delete out[key]
+    if (!isProviderModel) {
+      applyStepTier(out, options, targetModel, pick.serviceTier, fallback.fast)
+    }
+  } else if (typeof pick.fast === 'boolean') {
     const speedOpt = isProviderModel ? undefined : ownSpeedOption(options, targetModel)
     const speedConfig = speedOpt ? [speedOpt] : options?.config
     // Clear any peer speed key copied by configuredFallbackOptions before writing the explicit pin.

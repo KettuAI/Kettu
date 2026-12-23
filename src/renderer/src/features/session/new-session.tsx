@@ -53,7 +53,7 @@ import {
   type Workflow,
   type WireWorkflowEntry,
 } from '@shared/workflow'
-import { fastValueFromConfig } from '@shared/workflow-fast'
+import { stepSpeedFromConfig } from '@shared/workflow-fast'
 import {
   isUsableExistingWorktree,
   resolveWorktreeTrayState,
@@ -202,6 +202,7 @@ import {
   useDraftBrowserAnnotations,
 } from './composer/browser-annotations'
 import { draftQuotes, serializeComposerQuotes } from './composer/draft-quotes'
+import { clearArrived } from './composer/draft-send'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
 import {
@@ -1188,12 +1189,11 @@ function DraftComposer({
     const effortVal =
       effort?.pending?.value ??
       (typeof effort?.value === 'string' && effort.value ? effort.value : null)
-    const fastVal = !displayProvider && config ? fastValueFromConfig(config) : undefined
     return {
       agentId,
       model: modelVal ? String(modelVal) : null,
       effort: effortVal ? String(effortVal) : null,
-      ...(fastVal !== undefined ? { fast: fastVal } : {}),
+      ...(!displayProvider && config ? stepSpeedFromConfig(config) : {}),
     }
   }, [agentId, model, effort, displayProvider, config])
   // A used-up window of another model does not hold the picked one back. Select only the reached
@@ -1377,6 +1377,7 @@ function DraftComposer({
           language: i18n.language || undefined,
         },
         hostId,
+        () => clearArrived(draftKey, taken),
       )
       taskStarted(taskPath)
       openTask(view.id)

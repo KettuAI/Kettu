@@ -1,0 +1,36 @@
+/* A review pinned above a step's conversation: its title and buttons stay, what is between scrolls. */
+.ks-need-pinned {
+  display: flex;
+  flex-direction: column;
+}
+.ks-need-pinned > * {
+  flex: none;
+}
+.ks-need-pinned > .ui-apc {
+  flex: 0 1 auto;
+}
+.ks-need-pinned > .ui-apc,
+.ks-need-pinned .ui-apc__pending,
+.ks-need-pinned .ui-apc__card {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+.ks-need-pinned .ui-apc__head,
+.ks-need-pinned .ui-apc__foot {
+  flex: none;
+}
+.ks-need-pinned .ui-apc__pending > .ui-apc__card {
+  padding: 12px;
+}
+.ks-need-pinned .ui-apc__preview {
+  min-height: 0;
+  max-height: none;
+  margin-top: 10px;
+  padding-top: 10px;
+  overscroll-behavior: auto;
+}
+.ks-need-pinned .ui-apc__card > .ui-apc__foot {
+  margin-top: 10px;
+  padding-top: 10px;
+}

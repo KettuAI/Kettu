@@ -8,6 +8,11 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { BotList } from '@renderer/features/sidebar/bot-group'
 import { applyLanguage } from '@renderer/lib/i18n'
+import {
+  moveListedBotChat,
+  sortBotChatsByActivity,
+  useBotChatListStore,
+} from '@renderer/stores/bot-chat-list'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
@@ -82,8 +87,11 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  useBotChatListStore.setState({ all: {}, order: {} })
   for (const id of ['other', 'bot-main', `bot:${BOT_ID}:new`]) clearDraft(id)
 })
+
+const botListOf = (chats: readonly BotChat[]) => [...chats].reverse()
 
 const write = (id: string, text: string) => act(() => writeDraft(id, text))
 
@@ -141,5 +149,45 @@ describe("a Bot's chat rows", () => {
     act(() => setWork('Fix the build', { status: 'ready' }))
     await settle()
     expect(toggle()).toBeNull()
+  })
+
+  const many = Array.from({ length: 9 }, (_, at) => ({ ...chat(`c${at}`, null), updatedAt: at }))
+  const titles = (at: HTMLElement) =>
+    [...at.querySelectorAll('.kettu-bot-subchat')].map((row) => row.getAttribute('data-row-title'))
+
+  it('list every chat in place, which the Bot remembers until it is deleted (#10224)', async () => {
+    patchBot({ chats: [chat('main', 'bot-main', 'main'), ...many] })
+    const { container } = await mount()
+    const more = () => container.querySelector<HTMLElement>('.kettu-bot-subchat--more')!
+    expect(titles(container)).toHaveLength(7)
+    expect(more().textContent).toBe('4 more')
+    fireEvent.click(more())
+    expect(titles(container)).toHaveLength(11)
+    expect(more().textContent).toBe('Show less')
+    expect(useViewStore.getState().main.kind).toBe('new-session')
+    expand(false)
+    expand(true)
+    expect(more().textContent).toBe('Show less')
+    fireEvent.click(more())
+    expect(titles(container)).toHaveLength(7)
+
+    fireEvent.click(more())
+    act(() => useBotsStore.getState().receiveRemoved(BOT_ID, null))
+    expect(useBotChatListStore.getState().all).toEqual({})
+  })
+
+  it('keep the order they were moved into, the main chat first (#9962)', async () => {
+    const three = many.slice(0, 3)
+    patchBot({ chats: [chat('main', 'bot-main', 'main'), ...three] })
+    const { container } = await mount()
+    expect(titles(container)).toEqual(['main', 'c2', 'c1', 'c0'])
+    act(() => moveListedBotChat(BOT_ID, botListOf(three), 'c0', 'c2'))
+    expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
+    patchBot({
+      chats: [chat('main', 'bot-main', 'main'), ...three.map((c) => ({ ...c, updatedAt: 99 }))],
+    })
+    expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
+    act(() => sortBotChatsByActivity(BOT_ID))
+    expect(titles(container)).toEqual(['main', 'c0', 'c1', 'c2'])
   })
 })

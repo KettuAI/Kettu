@@ -1,6 +1,7 @@
 // Electron 主进程通用跨机调度桥：将 AgentHost 发起的跨主机发现、新建、追发/插话、
 // 分页历史、停止、归档与重命名调用经 HostSessions 路由到已配对远端主机，并对旧版目标机自动降级。
 
+import { randomUUID } from 'node:crypto'
 import type { AgentStatus, KettuRole, Project, SessionSummary } from '@shared/agent-host'
 import { countHostWorkingSessions } from '@shared/bots'
 import {
@@ -501,12 +502,9 @@ export async function handleHostBridgeCall(params: {
         }
       }
       case 'create_session': {
+        const params = { ...call.params, requestId: randomUUID() }
         try {
-          const created = (await callHost(
-            call.hostId,
-            'sessions.create',
-            call.params,
-          )) as SessionSummary
+          const created = (await callHost(call.hostId, 'sessions.create', params)) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
           // Retry without newer fields on older hosts that reject them, but never strip
@@ -521,7 +519,7 @@ export async function handleHostBridgeCall(params: {
             !call.params.from?.bot &&
             (call.params.from !== undefined || call.params.remoteStartedBy !== undefined)
           ) {
-            const legacyParams = { ...call.params }
+            const legacyParams = { ...params }
             delete legacyParams.from
             delete legacyParams.remoteStartedBy
             const created = (await callHost(
@@ -535,6 +533,8 @@ export async function handleHostBridgeCall(params: {
         }
       }
       case 'send_session': {
+        // One for every way it is tried, so the host runs it once.
+        const requestId = randomUUID()
         if (call.from?.bot && !call.ownBotWork) {
           // An older host would take the message at the session's own mode, past the Bot's level.
           try {
@@ -543,6 +543,7 @@ export async function handleHostBridgeCall(params: {
               text: call.text,
               from: call.from,
               ...(call.now ? { now: true } : {}),
+              requestId,
             })) as RemoteToolDelivery
             return { ok: true, data: delivery }
           } catch (error) {
@@ -551,6 +552,7 @@ export async function handleHostBridgeCall(params: {
                 sessionId: call.sessionId,
                 text: call.text,
                 from: call.from,
+                requestId,
               })) as RemoteToolDelivery
               return { ok: true, data: delivery }
             }
@@ -568,6 +570,7 @@ export async function handleHostBridgeCall(params: {
             text: call.text,
             ...(call.from ? { from: call.from } : {}),
             ...(call.now ? { now: true } : {}),
+            requestId,
           })) as RemoteToolDelivery
           return { ok: true, data: delivery }
         } catch (error) {
@@ -583,6 +586,7 @@ export async function handleHostBridgeCall(params: {
           await callHost(call.hostId, 'sessions.queue', {
             sessionId: call.sessionId,
             content: [{ type: 'text', text: call.text }],
+            requestId,
           })
           return { ok: true, data: { delivered: 'queued' } satisfies RemoteToolDelivery }
         }

@@ -62,6 +62,35 @@ describe('Sends', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  it('answers a repeat as the first, over a restart, and runs it again once that is gone', async () => {
+    const dir = await folder()
+    const before = new Sends(sendsFile(dir, () => {}))
+    await before.load()
+    const send = vi.fn(async () => ({ outcome: 'queued', itemId: 'i1' }))
+    await before.onceSame('s1', 'r1', send)
+    const make = vi.fn(async () => ({ id: 'made' }))
+    const start = (sends: Sends, there: boolean) =>
+      sends.onceFor(
+        'tasks.start',
+        'r1',
+        make,
+        (id) => ({ id: id! }),
+        ({ id }) => id,
+        () => there,
+      )
+    await start(before, true)
+    await before.flush()
+
+    const after = new Sends(sendsFile(dir, () => {}))
+    await after.load()
+    expect(await after.onceSame('s1', 'r1', send)).toEqual({ outcome: 'queued', itemId: 'i1' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(await start(after, true)).toEqual({ id: 'made' })
+    expect(make).toHaveBeenCalledTimes(1)
+    await start(after, false)
+    expect(make).toHaveBeenCalledTimes(2)
+  })
+
   it('forgets old sends, the oldest past its limit and those to what is gone', async () => {
     let now = 1_000
     const sends = new Sends(null, () => now)

@@ -20,6 +20,11 @@ const ULTRAFAST_ALIASES: ReadonlySet<string> = new Set([
   'ultra fast',
 ])
 
+/** Whether `value` names the Ultrafast tier. */
+export function isUltrafastSpeed(value: string): boolean {
+  return ULTRAFAST_ALIASES.has(value.trim().toLowerCase())
+}
+
 /** Whether `optionId` identifies a per-model speed option (`fast-mode` / `service-tier`). */
 export function isSpeedOptionId(optionId: string): boolean {
   return SPEED_OPTION_IDS.has(optionId) || /fast/i.test(optionId)
