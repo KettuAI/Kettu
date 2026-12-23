@@ -368,7 +368,10 @@ export function BlockAction({
   )
 }
 
-/** Copies `text` (or what the function returns, at the click) and shows a check for a moment. */
+/**
+ * Copies `text` (or what the function returns, at the click) and shows a check for a moment. With
+ * nothing to copy the clipboard keeps what it holds.
+ */
 export function BlockCopy({
   text,
   label,
@@ -385,7 +388,9 @@ export function BlockCopy({
       className={className}
       data-copied={copied || undefined}
       onClick={() => {
-        void navigator.clipboard.writeText(typeof text === 'function' ? text() : text).then(() => {
+        const copy = typeof text === 'function' ? text() : text
+        if (copy === '') return
+        void navigator.clipboard.writeText(copy).then(() => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })
