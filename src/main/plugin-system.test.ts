@@ -129,6 +129,20 @@ describe('what main does for a plugin', () => {
     expect(told).toEqual([{ kind: 'notification-clicked', pluginId: A, id: 'n' }])
   })
 
+  it('asks for the user’s choice by the plugin and its kind', async () => {
+    const kinds: (string | null)[] = []
+    const { system } = setup({
+      notify: ({ kind }) => {
+        kinds.push(kind)
+        return null
+      },
+    })
+    const call = { kind: 'notify', pluginId: A, plugin: 'Mail', id: 'n', title: 'One', body: '' }
+    await system.run({ ...call, answers: true, noticeKind: 'new-mail' })
+    await system.run({ ...call, answers: true })
+    expect(kinds).toEqual([`${A}/new-mail`, null])
+  })
+
   it('says when the user keeps notifications away', async () => {
     const { system } = setup({ notify: () => null })
     const call = { kind: 'notify', pluginId: A, plugin: 'Mail', id: 'n', title: 'One', body: '' }

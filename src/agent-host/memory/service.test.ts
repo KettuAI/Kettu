@@ -108,6 +108,28 @@ afterEach(async () => {
 })
 
 describe('MemoryService store', () => {
+  it('keeps the overview when one project memory cannot be read, and counts it again after', async () => {
+    const other = path.join(dir, 'work', 'site')
+    projects = [
+      { path: project, name: 'Shop' },
+      { path: other, name: 'Site' },
+    ]
+    const memory = service()
+    await memory.save(scopeOf(), null, { title: 'Tests', description: '', body: '' }, BY)
+    // A file where the folder belongs fails to list on every system.
+    const folder = path.join(root, 'projects', projectDirName(other))
+    await writeFile(folder, '')
+
+    expect((await memory.overview()).projects).toEqual([
+      { path: project, name: 'Shop', count: 1 },
+      { path: other, name: 'Site', count: 0, countUnknown: true },
+    ])
+    await expect(memory.list({ layer: 'project', project: other })).rejects.toThrow()
+
+    await rm(folder)
+    expect((await memory.overview()).projects[1]).toEqual({ path: other, name: 'Site', count: 0 })
+  })
+
   it('writes an entry file, the layer index and project.json, and reads them back', async () => {
     const memory = service()
     const { entry, undo } = await memory.save(

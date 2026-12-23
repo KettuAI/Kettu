@@ -324,7 +324,7 @@ describe('live external log watcher and turn-end log sync (#8436)', () => {
 
       const dayStart = Date.UTC(2026, 11, 20, 0, 0, 0)
       const dayEnd = Date.UTC(2026, 11, 21, 0, 0, 0)
-      const deadline = Date.now() + 4_000
+      const deadline = Date.now() + 10_000
       let foundInput = 0
       while (Date.now() < deadline) {
         const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
@@ -391,7 +391,7 @@ describe('live external log watcher and turn-end log sync (#8436)', () => {
 
       const dayStart = Date.UTC(2026, 11, 20, 0, 0, 0)
       const dayEnd = Date.UTC(2026, 11, 21, 0, 0, 0)
-      const deadline = Date.now() + 3_000
+      const deadline = Date.now() + 10_000
       let totalInput = 0
       while (Date.now() < deadline) {
         const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')

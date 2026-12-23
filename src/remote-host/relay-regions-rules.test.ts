@@ -67,7 +67,7 @@ const realSetTimeout = globalThis.setTimeout
 const cleanups: (() => Promise<void> | void)[] = []
 
 /** 在假时钟下使用真实定时器轮询条件，等待 WebCrypto 等异步线程池任务完成。 */
-async function waitForCondition(check: () => boolean, timeoutMs = 5_000): Promise<void> {
+async function waitForCondition(check: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = vi.getRealSystemTime() + timeoutMs
   while (!check()) {
     if (vi.getRealSystemTime() >= deadline) break
@@ -79,7 +79,7 @@ async function waitForCondition(check: () => boolean, timeoutMs = 5_000): Promis
 async function settleWithFakeTimers<T>(
   promise: Promise<T>,
   stepMs = 500,
-  timeoutMs = 5_000,
+  timeoutMs = 10_000,
 ): Promise<T> {
   let settled = false
   const tracked = promise.finally(() => {

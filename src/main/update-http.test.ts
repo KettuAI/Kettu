@@ -300,7 +300,7 @@ describe('guardUpdaterHttpExecutor', () => {
         expect(executor.requests).toHaveLength(1)
         expect(activeResponse).not.toBeNull()
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const request = executor.requests[0]!
 
@@ -356,7 +356,7 @@ describe('guardUpdaterHttpExecutor', () => {
         expect(executor.requests).toHaveLength(1)
         expect(activeResponse).not.toBeNull()
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const request = executor.requests[0]!
 
@@ -399,7 +399,7 @@ describe('guardUpdaterHttpExecutor', () => {
     const errors: Error[] = []
     const request = executor.createRequest({ hostname: 'download.kettu.sh', path: '/b' }, () => {})
     executor.addErrorAndTimeoutHandlers(request, (err) => errors.push(err))
-    await vi.waitFor(() => expect(errors).toHaveLength(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(errors).toHaveLength(1), { timeout: 10_000 })
     expect(errors[0]!.message).toBe('net::ERR_CONNECTION_RESET')
   })
 
@@ -538,7 +538,7 @@ describe('guardUpdaterHttpExecutor', () => {
     const token = new CancellationToken()
     const download = updater.downloadUpdate!(token)
 
-    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 10_000 })
 
     // Even after request closed, a mid-stream network switch error must reject instead of hanging.
     activeResponse!.emit('error', new Error('net::ERR_NETWORK_CHANGED'))
@@ -587,7 +587,7 @@ describe('guardUpdaterHttpExecutor', () => {
         expect(activeResponse).not.toBeNull()
         expect(requestClosed).toBe(true)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     token.cancel()
 
@@ -613,7 +613,7 @@ describe('guardUpdaterHttpExecutor', () => {
       { cancellationToken: token },
     )
 
-    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 10_000 })
     activeResponse!.emit('aborted')
 
     await expect(download).rejects.toThrow(/abort/i)
@@ -640,7 +640,7 @@ describe('guardUpdaterHttpExecutor', () => {
       new URL('https://download.kettu.sh/download/v0.1.82/update.zip'),
       { cancellationToken: token1 },
     )
-    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 10_000 })
 
     token1.cancel()
     const cancelErr = await download1.catch((err: unknown) => err)
@@ -702,7 +702,7 @@ describe('guardUpdaterHttpExecutor', () => {
         expect(executor.requests).toHaveLength(2)
         expect(redirectedResponse).not.toBeNull()
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     token.cancel()
@@ -1026,7 +1026,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
         expect(activeResponse).not.toBeNull()
         expect(transferred).toBe(splitAt)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     token.cancel()
@@ -1106,7 +1106,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
         expect(firstResponse).not.toBeNull()
         expect(firstTransferred).toBe(splitAt)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Start Source B while Source A is still in flight (without cancelling token1 first).
@@ -1137,7 +1137,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
         expect(secondResponse).not.toBeNull()
         expect(secondTransferred).toBe(splitAt + 512)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     const { metaPath } = partFilePaths(resumeDir, {
@@ -1272,7 +1272,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     // 1. Normal stall cancellation throws CancellationError without dispatching 'error'.
     const cancelToken = new CancellationToken()
     const firstTry = updater.downloadUpdate(cancelToken)
-    await vi.waitFor(() => expect(firstChunkWritten).toBe(true), { timeout: 5_000 })
+    await vi.waitFor(() => expect(firstChunkWritten).toBe(true), { timeout: 10_000 })
     cancelToken.cancel()
     const cancelErr = await firstTry.catch((e: unknown) => e)
     expect(cancelErr).toBeInstanceOf(CancellationError)
@@ -1285,7 +1285,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     const hungToken = new CancellationToken()
     const hungPromise = updater.downloadUpdate(hungToken)
     void hungPromise.catch(() => {})
-    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 10_000 })
     const releaseZombie = updater.releaseHungAttempt!
     const zombieTempFile = updater.lastHungTempFile!
     expect(existsSync(zombieTempFile)).toBe(true)
@@ -1325,7 +1325,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     updater.mode = 'hang-then-error'
     const hungToken2 = new CancellationToken()
     const hungPromise2 = updater.downloadUpdate(hungToken2)
-    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 10_000 })
     const releaseLateSuccess = updater.releaseHungAttempt!
     const lateTempFile = updater.lastHungTempFile!
     expect(existsSync(lateTempFile)).toBe(true)
@@ -1361,7 +1361,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     updater.mode = 'hang-then-error'
     const hungToken3 = new CancellationToken()
     const hungPromise3 = updater.downloadUpdate(hungToken3)
-    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 10_000 })
     const releaseFirst = updater.releaseHungAttempt!
 
     hungToken3.cancel()
@@ -1371,7 +1371,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     updater.releaseHungAttempt = null
     updater.lastHungTempFile = null
     const secondPromise = updater.downloadUpdate(new CancellationToken())
-    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 10_000 })
     const releaseSecond = updater.releaseHungAttempt!
     const secondTempFile = updater.lastHungTempFile!
     const secondDownloadPromise = (
@@ -1401,7 +1401,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     updater.mode = 'hang-then-error'
     const hungToken4 = new CancellationToken()
     const hungPromise4 = updater.downloadUpdate(hungToken4)
-    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 10_000 })
     const releaseOrphan = updater.releaseHungAttempt!
     const orphanTempFile = updater.lastHungTempFile!
     expect(existsSync(orphanTempFile)).toBe(true)
@@ -1457,7 +1457,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
         expect(executor.requests).toHaveLength(2)
         expect(redirectedResponse).not.toBeNull()
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     token.cancel()

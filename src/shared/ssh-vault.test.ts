@@ -18,6 +18,7 @@ import {
   rollbackCreatedSshLogin,
   sshLoginUsage,
   sshServerDisplayName,
+  sshServersCalled,
   classifySshProbeError,
   detectHighRiskSshCommand,
   formatSshDialogError,
@@ -783,6 +784,57 @@ describe('adding servers by address and sharing logins', () => {
     })
     expect(findSshServerBySelector(servers, '\u200B\u4E1C\u4EAC VPS')?.id).toBe('s1')
     expect(findSshServerNameConflict(servers, '\u200B')).toBeUndefined()
+  })
+
+  it('gives names that look the same one form', () => {
+    const nfc = 'caf\u00E9'
+    const nfd = 'cafe\u0301'
+    expect(normalizeSshServerName(nfd)).toBe(nfc)
+    for (const hidden of [
+      ...['\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF', '\u00AD', '\u034F', '\u061C'],
+      ...['\u180E', '\u2064', '\u3164', '\u2800', '\uFE0F', '\u{E0101}', '\u{E0041}', '\u0085'],
+      '\uD800',
+    ]) {
+      expect(normalizeSshServerName(`we${hidden}b`), JSON.stringify(hidden)).toBe('web')
+      expect(normalizeSshServerName(hidden)).toBe('')
+    }
+    expect(normalizeSshServerName('cafe\u200D\u0301')).toBe(nfc)
+    expect(normalizeSshServerName('\u4E1C\u4EAC\u3000 VPS 1')).toBe('\u4E1C\u4EAC VPS 1')
+    // Cleaning twice changes nothing, also where the limit falls on a space.
+    const cut = normalizeSshServerName(`${'a'.repeat(39)} b`)
+    expect(cut).toBe('a'.repeat(39))
+    expect(normalizeSshServerName(cut)).toBe(cut)
+  })
+
+  it('takes an emoji made of joined parts apart, and keeps its parts', () => {
+    expect(normalizeSshServerName('\u{1F468}\u200D\u{1F469}\u200D\u{1F467} box')).toBe(
+      '\u{1F468}\u{1F469}\u{1F467} box',
+    )
+    expect(normalizeSshServerName('\u2764\uFE0F')).toBe('\u2764')
+    expect(normalizeSshServerName('\u{1F680} web')).toBe('\u{1F680} web')
+  })
+
+  it('finds a server by either form of its name, and none when two have it', () => {
+    const cafe = { ...tokyo, name: 'caf\u00E9' }
+    // As an older host sends it.
+    const old = { ...tokyo, name: 'cafe\u0301' }
+    for (const server of [cafe, old]) {
+      for (const sel of ['caf\u00E9', 'cafe\u0301', 'CAFE\u0301', 'ca\u2060fe\u0301']) {
+        expect(findSshServerBySelector([sg, server], sel)?.id).toBe('s1')
+      }
+      expect(findSshServerNameConflict([sg, server], 'Cafe\u0301')?.id).toBe('s1')
+      expect(parseSshPasteList('cafe\u0301, root@10.0.0.9', [server])[0]?.status).toBe('name_taken')
+      expect(sshServerDisplayName(server)).toBe('caf\u00E9')
+    }
+    const twin = { ...sg, name: 'cafe\u0301' }
+    expect(sshServersCalled([cafe, twin], 'caf\u00E9').map((s) => s.id)).toEqual(['s1', 's2'])
+    expect(resolveSshTargets([cafe, twin], ['caf\u00E9'])).toMatchObject({
+      matched: [],
+      missing: ['caf\u00E9'],
+    })
+    expect(findSshServerBySelector([cafe, twin], 'sg')?.id).toBe('s2')
+    // A name can also equal another server's alias.
+    expect(findSshServerBySelector([{ ...tokyo, name: 'S\u2060G' }, sg], 'sg')).toBeUndefined()
   })
 
   it('normalizes names and reports conflicts with names and aliases', () => {

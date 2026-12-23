@@ -96,10 +96,13 @@ export function parseCompactValue(unit: CompactUnit, text: string): number | nul
   return Math.round(Number(match[1]) * scale)
 }
 
-/** A value as Settings writes it: 272K, 1M, 1.5M, 85%. */
+/**
+ * A value as Settings writes it: 272K, 1M, 1.5M, 85%. One that a tenth of the unit cannot hold is
+ * written in full, such as 128001, so that two values never read the same.
+ */
 export function compactLabel(unit: CompactUnit, value: number): string {
-  if (unit === 'percent') return `${Math.round(value * 10) / 10}%`
-  if (value >= 1_000_000) return `${Math.round(value / 100_000) / 10}M`
-  if (value >= 1_000) return `${Math.round(value / 100) / 10}K`
+  if (unit === 'percent') return `${value}%`
+  if (value >= 1_000_000 && value % 100_000 === 0) return `${value / 1_000_000}M`
+  if (value >= 1_000 && value < 1_000_000 && value % 100 === 0) return `${value / 1_000}K`
   return String(value)
 }

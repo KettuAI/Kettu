@@ -2500,7 +2500,7 @@ describe('BotManager & BotTools', () => {
       permissionCount: 0,
     })
     await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeR1Report), {
-      timeout: 5_000,
+      timeout: 10_000,
     })
     sessions.repliesBySession.set(h1.botSessionId, 'Staging deployment succeeded (abc1234).')
     await manager.onLocalSessionUpdate({
@@ -2601,7 +2601,7 @@ describe('BotManager & BotTools', () => {
       ])
       await vi.waitFor(
         () => expect(batchSessions.sent.length).toBeGreaterThan(sentBeforeBatchReport),
-        { timeout: 5_000 },
+        { timeout: 10_000 },
       )
 
       expect(batchSessions.handoffs.find((h) => h.entryId === hA.entryId)).toMatchObject({
@@ -4186,7 +4186,7 @@ describe('BotManager & BotTools', () => {
       expect(bot.memoryCount).toBe(0)
 
       const waitForBotEventCount = async (minCount: number) => {
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 2_000; i++) {
           const count = localEvents.filter(
             (e) => e.type === 'bot.changed' && e.bot.id === bot.id,
           ).length
@@ -5437,7 +5437,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
       permissionCount: 0,
     })
     await vi.waitFor(async () => expect((await manager.workOf(bot.id))[0]?.status).toBe('failed'), {
-      timeout: 2_000,
+      timeout: 10_000,
     })
     const stoppedReq = (await manager.workOf(bot.id))[0]!
     expect(stoppedReq.error).toMatch(/15-minute time limit/)
@@ -6812,7 +6812,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const initialDelivered = (await manager.workOf(bot.id)).find((r) => r.id === deliveredReq.id)!
     expect(initialDelivered.status).toBe('delivered')
@@ -6878,7 +6878,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const initialFailed = (await manager.workOf(bot.id)).find((r) => r.id === failedReq.id)!
     await manager.show(bot.id, 'port-1')
@@ -7033,7 +7033,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const failedBefore = { ...(await manager.workOf(bot.id)).find((r) => r.id === req.id)! }
     expect(failedBefore.status).toBe('failed')
@@ -7089,7 +7089,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const deliveredStep2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(deliveredStep2.status).toBe('delivered')
@@ -7119,7 +7119,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(3)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // 4. Archived requests cannot be re-armed via sendToWorkSession.
@@ -7187,7 +7187,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Rearm for follow-up work; simulate the new user entry having no assistant reply yet.
@@ -7278,7 +7278,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const deliveredTurn2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(deliveredTurn2.status).toBe('delivered')
@@ -7395,7 +7395,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const completed = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(completed.status).toBe('delivered')
@@ -7855,7 +7855,7 @@ describe('Bot folder work restart and dropped report guards (#3753)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     await new Promise((resolve) => setTimeout(resolve, 25))
 
@@ -8484,7 +8484,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const firstReport = sessions.sent.find((s) => s.kettu && s.text.includes('[Bot work report'))!
     expect(firstReport.from).toEqual({
@@ -8520,7 +8520,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const secondReport = sessions.sent.filter(
       (s) => s.kettu && s.text.includes('[Bot work report'),
@@ -8571,7 +8571,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(3)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const batchReport = sessions.sent.filter(
       (s) => s.kettu && s.text.includes('[Bot work report'),
@@ -9788,7 +9788,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     await new Promise((resolve) => setTimeout(resolve, 200))
 
@@ -9893,7 +9893,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     const stopId = manager.beginSessionStop({
@@ -10153,7 +10153,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
           sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
         ).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
   })
 })

@@ -1405,6 +1405,66 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       expect(cleared.name).toBeUndefined()
     })
 
+    it('reads stored names in one form and keeps servers whose names became equal', async () => {
+      const server = (id: string, alias: string, host: string, name?: string) => ({
+        ...{ id, alias, host, port: 22, username: 'root', groups: ['g'], tier: 'standard' },
+        ...{ note: `note of ${id}`, signIn: 'credential', source: 'manual', updatedAt: 5 },
+        ...(name === undefined ? {} : { name }),
+      })
+      const stored = [
+        server('a', 'one', '10.0.0.1', 'caf\u00E9'),
+        server('b', 'two', '10.0.0.2', 'cafe\u0301'),
+        server('c', 'three', '10.0.0.3', 'f\u2060our'),
+        server('d', 'four', '10.0.0.4'),
+        server('e', 'five', '10.0.0.5', '\u200B'),
+      ]
+      await writeFile(
+        sshVaultFile(dir),
+        JSON.stringify({
+          ...{ version: 1, enabled: true, configSignInMigrated: true },
+          ...{ servers: stored, credentials: [] },
+        }),
+      )
+      const { vault } = await open()
+      expect(vault.snapshot().servers).toEqual([
+        stored[0],
+        { ...stored[1], name: 'caf\u00E9' },
+        { ...stored[2], name: 'four' },
+        stored[3],
+        server('e', 'five', '10.0.0.5'),
+      ])
+
+      // Anything else of them still saves, with the name sent back or left out.
+      const input = { username: 'admin', tier: 'standard' as const }
+      const b = { ...input, id: 'b', alias: 'two', host: '10.0.0.2' }
+      const d = { ...input, id: 'd', alias: 'four', host: '10.0.0.4' }
+      await vault.upsertServer({ ...b, name: 'cafe\u0301' })
+      await vault.upsertServer(b)
+      expect((await vault.upsertServer({ ...d, name: null })).username).toBe('admin')
+      // A new name must be free, and the old one is not free to come back to.
+      await expect(vault.upsertServer({ ...b, name: 'fo\u200Bur' })).rejects.toThrow(/already/)
+      expect((await vault.upsertServer({ ...b, name: 'bar' })).name).toBe('bar')
+      await expect(vault.upsertServer({ ...b, name: 'cafe\u0301' })).rejects.toThrow(/already/)
+    })
+
+    it('tells which hosts of the SSH config it cannot offer for their name', async () => {
+      const { vault } = await open()
+      const home = join(dir, 'home')
+      await mkdir(join(home, '.ssh'), { recursive: true })
+      await writeFile(join(home, '.ssh', 'config'), 'Host web\nHost \u901A\u5DDE\n')
+      const discovered = await vault.discoverFromSshConfig({
+        home,
+        platform: 'linux',
+        // OpenSSH refuses such a name: "hostname contains invalid characters".
+        resolve: async (alias) =>
+          alias === 'web' ? { stdout: 'user root\nhostname 10.0.0.1\nport 22\n' } : 'failed',
+      })
+      expect(discovered).toMatchObject({
+        candidates: [{ alias: 'web' }],
+        nonAsciiHosts: ['\u901A\u5DDE'],
+      })
+    })
+
     it('deletes a login with the last server that uses it and keeps a shared one', async () => {
       const { secrets, vault } = await open()
       const shared = await vault.upsertCredential({

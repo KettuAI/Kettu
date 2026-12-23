@@ -204,6 +204,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.updates',
   'notifications.planLimits',
   'notifications.plugins',
+  'notifications.pluginKinds',
   'notifications.sound',
   'notifications.soundTiming',
   'notifications.sounds',

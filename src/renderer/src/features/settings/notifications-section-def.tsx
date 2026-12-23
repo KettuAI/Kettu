@@ -7,6 +7,7 @@ import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
+import { usePluginNoticeRows } from './plugin-notices'
 import { useIslandDescription } from './island-state'
 import { GroupNote } from './rows'
 import type { RowDef, SectionDef } from './model'
@@ -26,6 +27,7 @@ export function useNotificationsSection(): SectionDef {
   const how = group('how', t('notifications.groups.how'))
   const islandDescription = useIslandDescription()
   const channelRows = usePluginChannelRows()
+  const noticeRows = usePluginNoticeRows()
   const rows: RowDef[] = [
     {
       id: 'preview',
@@ -109,6 +111,7 @@ export function useNotificationsSection(): SectionDef {
             ),
           },
         ]),
+    ...noticeRows,
     {
       id: 'prompt-cache-drop-notice',
       setting: 'general.prompt-cache-drop-notice',

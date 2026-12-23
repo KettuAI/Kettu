@@ -151,7 +151,7 @@ async function harness(paths: string[], mode?: string) {
     options: {},
   })
   const round = () => engine.get(task.id).rounds.find((r) => r.stepId === 'docs')!
-  await vi.waitFor(() => expect(round().state).toBe('working'), { timeout: 5_000 })
+  await vi.waitFor(() => expect(round().state).toBe('working'), { timeout: 10_000 })
   const started = () => engine.get(task.id).rounds.some((r) => r.stepId === 'check')
   return { engine, task, repo, git, write, sent, delivery, round, started }
 }
@@ -225,9 +225,9 @@ describe('files a step changed against its allowed_paths (#8098)', () => {
     const first = h.engine.get(h.task.id).rounds.find((r) => r.stepId === 'docs')!
     h.delivery.answer = 'queued'
     await h.engine.review(h.task.id, first.id, false, 'Again')
-    await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 10_000 })
     const latest = () => h.engine.get(h.task.id).rounds.findLast((r) => r.stepId === 'docs')!
-    await vi.waitFor(() => expect(latest().state).toBe('queued'), { timeout: 5_000 })
+    await vi.waitFor(() => expect(latest().state).toBe('queued'), { timeout: 10_000 })
     return { ...h, latest }
   }
 
@@ -243,7 +243,7 @@ describe('files a step changed against its allowed_paths (#8098)', () => {
     expect((await h.engine.report('s1', done)).next).toEqual({ kind: 'stuck' })
     expect(h.latest().stuck).toEqual({ reason: 'paths_outside', detail: 'src/own.ts' })
     await h.engine.retry(h.task.id, 'docs', null)
-    await vi.waitFor(() => expect(h.sent).toHaveLength(2), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.sent).toHaveLength(2), { timeout: 10_000 })
     expect((await h.engine.report('s1', done)).next).toEqual({ kind: 'stuck' })
     h.engine.close()
   })

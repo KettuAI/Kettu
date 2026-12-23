@@ -49,6 +49,7 @@ import {
   NoProjects,
   PendingRow,
   ProjectPicker,
+  ProjectsFailed,
   ShowMoreRow,
 } from './memory-rows'
 import type { GroupDef, RowDef, SectionDef } from './model'
@@ -104,7 +105,11 @@ export function useMemorySection(): SectionDef {
   const projectCanWrite = projectIsReady && (projectStatus.capabilities?.write ?? true)
 
   const projects = useMemo(() => read?.projects ?? [], [read?.projects])
-  const nonEmptyProjects = useMemo(() => projects.filter((p) => p.count > 0), [projects])
+  // A project whose memory could not be counted may have entries: reading it tells what is wrong.
+  const nonEmptyProjects = useMemo(
+    () => projects.filter((p) => p.count > 0 || p.countUnknown),
+    [projects],
+  )
   const totalProjectCount = useMemo(() => projects.reduce((sum, p) => sum + p.count, 0), [projects])
   const chosen = useMemoryProject(hostId)
   const hasChosenProject = chosen !== null && projects.some((p) => p.path === chosen)
@@ -258,6 +263,15 @@ export function useMemorySection(): SectionDef {
     ...entryRow(scope, entry, within),
     searchOnly: true,
     render: () => null,
+  })
+
+  const failedRow = (id: string, within: GroupDef, render: RowDef['render']): RowDef => ({
+    id,
+    setting: 'memory.entries',
+    unsearched: true,
+    group: within,
+    layout: 'custom',
+    render,
   })
 
   const stateGroup = group('state', t('memory.switch.name'), {
@@ -456,16 +470,7 @@ export function useMemorySection(): SectionDef {
       })
     } else {
       rows.push(...externalGlobalItems.map((entry) => entryRow(GLOBAL, entry, globalGroup)))
-      if (globalQuery.error) {
-        rows.push({
-          id: 'global-more-error',
-          setting: 'memory.entries',
-          unsearched: true,
-          group: globalGroup,
-          layout: 'custom',
-          render: () => <ListFailed error={globalQuery.error!} onRetry={globalQuery.retry} />,
-        })
-      } else if (globalQuery.hasMore) {
+      if (globalQuery.error === null && globalQuery.hasMore) {
         rows.push({
           id: 'global-more',
           setting: 'memory.entries',
@@ -477,6 +482,14 @@ export function useMemorySection(): SectionDef {
           ),
         })
       }
+    }
+    const { error, moreFailed, retry } = globalQuery
+    if (externalGlobalItems !== null && error !== null) {
+      rows.push(
+        failedRow('global-failed', globalGroup, () => (
+          <ListFailed error={error} stale={!moreFailed} onRetry={retry} />
+        )),
+      )
     }
   } else {
     rows.push(
@@ -496,6 +509,14 @@ export function useMemorySection(): SectionDef {
         render: () => <EmptyLayer scope={GLOBAL} projectName="" canWrite={globalCanWrite} />,
       })
     }
+    const { error, retry } = overview
+    if (error !== null) {
+      rows.push(
+        failedRow('global-failed', globalGroup, () => (
+          <ListFailed error={error} stale onRetry={retry} />
+        )),
+      )
+    }
   }
 
   // ---- Project layer
@@ -510,7 +531,7 @@ export function useMemorySection(): SectionDef {
       ? projectQuery.items.map((entry) => ({ project, entry }))
       : null
     : allSelected
-      ? allList.value
+      ? (allList.value?.items ?? null)
       : project && list.value !== null
         ? list.value.map((entry) => ({ project, entry }))
         : null
@@ -604,6 +625,27 @@ export function useMemorySection(): SectionDef {
     })
     return { ...base, rows }
   }
+
+  // Below whatever the list shows, since that is only what could be read.
+  const failedProjects = allSelected ? (allList.value?.failed ?? []) : []
+  const failedRows: RowDef[] = []
+  if (listError !== null) {
+    failedRows.push(
+      failedRow('project-failed', projectGroup, () => (
+        <ListFailed
+          error={listError}
+          stale={!(projectIsExternal && projectQuery.moreFailed)}
+          onRetry={retryList}
+        />
+      )),
+    )
+  } else if (failedProjects.length > 0) {
+    failedRows.push(
+      failedRow('project-failed', projectGroup, () => (
+        <ProjectsFailed failed={failedProjects} onRetry={retryList} />
+      )),
+    )
+  }
   if (items.length === 0) {
     if ((projectIsExternal || allSelected) && needle !== '') {
       rows.push({
@@ -614,8 +656,10 @@ export function useMemorySection(): SectionDef {
         layout: 'custom',
         render: () => <NoMatches query={query.trim()} />,
       })
-      return { ...base, rows }
+      return { ...base, rows: [...rows, ...failedRows] }
     }
+    // Not "nothing yet" while some projects could not be read.
+    if (failedProjects.length > 0) return { ...base, rows: [...rows, ...failedRows] }
     rows.push({
       id: 'project-add',
       setting: 'memory.entries',
@@ -633,7 +677,7 @@ export function useMemorySection(): SectionDef {
           <EmptyLayer scope={projectScope} projectName={project.name} canWrite={projectCanWrite} />
         ),
     })
-    return { ...base, rows }
+    return { ...base, rows: [...rows, ...failedRows] }
   }
 
   if (projectIsExternal) {
@@ -642,16 +686,7 @@ export function useMemorySection(): SectionDef {
         entryRow({ layer: 'project', project: item.project.path }, item.entry, projectGroup),
       ),
     )
-    if (projectQuery.error) {
-      rows.push({
-        id: 'project-more-error',
-        setting: 'memory.entries',
-        unsearched: true,
-        group: projectGroup,
-        layout: 'custom',
-        render: () => <ListFailed error={projectQuery.error!} onRetry={projectQuery.retry} />,
-      })
-    } else if (projectQuery.hasMore) {
+    if (projectQuery.error === null && projectQuery.hasMore) {
       rows.push({
         id: 'project-more',
         setting: 'memory.entries',
@@ -663,7 +698,7 @@ export function useMemorySection(): SectionDef {
         ),
       })
     }
-    return { ...base, rows }
+    return { ...base, rows: [...rows, ...failedRows] }
   }
 
   const found = items.filter(matchesProjectItem)
@@ -682,7 +717,7 @@ export function useMemorySection(): SectionDef {
       layout: 'custom',
       render: () => <NoMatches query={query.trim()} />,
     })
-    return { ...base, rows }
+    return { ...base, rows: [...rows, ...failedRows] }
   }
   const short = needle === '' && allOf !== selectedKey && found.length > LONG
   const shown = short ? found.slice(0, SHORT) : found
@@ -710,5 +745,5 @@ export function useMemorySection(): SectionDef {
       ),
     })
   }
-  return { ...base, rows }
+  return { ...base, rows: [...rows, ...failedRows] }
 }
