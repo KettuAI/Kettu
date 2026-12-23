@@ -2182,6 +2182,36 @@ describe('approvals', () => {
     })
   })
 
+  it('offers no rule Codex would keep for a command whose options can write', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-1', t.target)
+    const offered = async (command: string, prefix: string[]) => {
+      await server.request('item/commandExecution/requestApproval', {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        itemId: `exec-${t.requests.length}`,
+        command: `/bin/zsh -lc '${command}'`,
+        cwd: '/project',
+        proposedExecpolicyAmendment: prefix,
+      }).answer
+      return t.requests
+        .at(-1)!
+        .request.options.filter((option) => option.kind === 'allow_always')
+        .map((option) => option.id)
+    }
+    // Codex remembers the exact command for the session, and the prefix for later ones.
+    expect(await offered('git diff', ['git', 'diff'])).toEqual(['allow_for_session'])
+    expect(await offered('git log -3', ['git', 'log'])).toEqual(['allow_for_session'])
+    expect(await offered('git stash show --output=out.txt', ['git', 'stash', 'show'])).toEqual([])
+    expect(await offered('awk -f script.awk a', ['awk'])).toEqual([])
+    expect(await offered('git status', ['git', 'status'])).toEqual([
+      'allow_for_session',
+      'accept_execpolicy_amendment',
+    ])
+  })
+
   it('offers the usual decisions when the request lists none, and cancels an unanswered one', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')

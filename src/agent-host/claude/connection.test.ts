@@ -391,6 +391,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(options.allowedTools).toBeUndefined()
     expect(options.hooks?.PreToolUse).toEqual([
       { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+      { matcher: '^(?:Bash|PowerShell|Monitor)$', hooks: [expect.any(Function)] },
       { hooks: [expect.any(Function)] },
     ])
     expect(options.mcpServers).toBeUndefined()
@@ -772,6 +773,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(query.options.allowedTools).toBeUndefined()
     expect(query.options.hooks?.PreToolUse).toEqual([
       { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+      { matcher: '^(?:Bash|PowerShell|Monitor)$', hooks: [expect.any(Function)] },
       { hooks: [expect.any(Function)] },
     ])
     // All servers are handed at launch so Claude Code never spawns its own copy first.
@@ -5855,6 +5857,36 @@ describe('sessions', () => {
     expect(s.sdk.last.options.hooks?.PreToolUse).toBeUndefined()
   })
 
+  it('has Claude Code ask for options that write, whatever rules it saved, but not in full access', async () => {
+    const s = await setup()
+    const decide = async (command: string, tool = 'Bash') => {
+      const hook = s.sdk.last.options.hooks!.PreToolUse!.find(({ matcher }) =>
+        matcher?.includes('Bash'),
+      )!.hooks[0]!
+      const output = await hook(
+        {
+          hook_event_name: 'PreToolUse',
+          session_id: 's',
+          tool_name: tool,
+          tool_input: { command },
+          tool_use_id: 'tu',
+        },
+        'tu',
+        { signal: new AbortController().signal },
+      )
+      return output.hookSpecificOutput?.permissionDecision
+    }
+    await s.connection.newSession('/repo')
+    expect(await decide('git diff --output=out.txt')).toBe('ask')
+    expect(await decide('git diff --output=out.txt', 'PowerShell')).toBe('ask')
+    expect(await decide('git status && git add -f .env')).toBe('ask')
+    expect(await decide('awk -f script.awk a.txt')).toBe('ask')
+    expect(await decide('git diff --stat | head -20')).toBeUndefined()
+    expect(await decide('rm -rf build')).toBeUndefined()
+    await s.connection.newSession('/repo', { fullAccess: true })
+    expect(await decide('git diff --output=out.txt')).toBeUndefined()
+  })
+
   it('stops a tool a plugin stops before it runs, whatever the permission mode', async () => {
     const s = await setup()
     const { sessionId } = await s.connection.newSession('/repo', { fullAccess: true })
@@ -9343,8 +9375,11 @@ describe('the connection', () => {
       const unscoped = await s.connection.newSession(repo, { fullAccess: true })
       const unscopedTarget = new Target()
       s.connection.register(unscoped.sessionId, unscopedTarget)
-      // Only the hook that shows a tool to plugins is left, which has nothing to ask here.
-      expect(s.sdk.last.options.hooks?.PreToolUse).toEqual([{ hooks: [expect.any(Function)] }])
+      // Left are the hook that asks for options that write, and the one that shows a tool to plugins.
+      expect(s.sdk.last.options.hooks?.PreToolUse).toEqual([
+        { matcher: '^(?:Bash|PowerShell|Monitor)$', hooks: [expect.any(Function)] },
+        { hooks: [expect.any(Function)] },
+      ])
       expect(
         await s.sdk.last.options.canUseTool!(
           'Edit',
