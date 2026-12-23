@@ -192,6 +192,60 @@ export function buildRunSnapshot(
   }
 }
 
+/** A run that goes on: the call its line names and how many steps are done. */
+export interface RunProgress {
+  entryId: string
+  /** False between two calls, when the line keeps the one that ended last. */
+  running: boolean
+  done: number
+}
+
+/** When a call that ended did so, as far as this window saw it. */
+function endedAt({ facts }: RunItemSnapshot): number | undefined {
+  return facts?.startedAt !== undefined && facts.duration !== undefined
+    ? facts.startedAt + facts.duration
+    : undefined
+}
+
+/**
+ * The call a run's line names while the run goes on: the running one that started last, or, in the
+ * `latest` run of a running turn, the one that ended last until the next starts. Null once the run
+ * is over, and while it holds no call.
+ */
+export function runProgress(
+  items: readonly RunItemSnapshot[],
+  latest: boolean,
+): RunProgress | null {
+  // Thread order decides between two whose times are not both known.
+  const later = (a: number | undefined, b: number | undefined): boolean =>
+    a === undefined || b === undefined || b >= a
+  let current: RunItemSnapshot | null = null
+  let begun = false
+  let ended: RunItemSnapshot | null = null
+  let done = 0
+  for (const item of items) {
+    const { step } = item
+    if (step?.kind === 'memory') done++
+    if (step?.kind !== 'tool') continue
+    if (step.status === 'pending' || step.status === 'in_progress') {
+      // A call still being written or waiting its turn comes after one that does its work.
+      const begins = step.status === 'in_progress'
+      if (
+        !current ||
+        (begins === begun ? later(current.facts?.startedAt, item.facts?.startedAt) : begins)
+      ) {
+        current = item
+        begun = begins
+      }
+      continue
+    }
+    if (step.status === 'completed') done++
+    if (!ended || later(endedAt(ended), endedAt(item))) ended = item
+  }
+  const named = current ?? (latest ? ended : null)
+  return named && { entryId: named.id, running: current !== null, done }
+}
+
 export interface CachedRunSelection {
   key: string
   sessionId: string
