@@ -1107,6 +1107,7 @@ export function startRemoteHost(
         platform,
         version: appVersion,
         ...(systemName ? { systemName } : {}),
+        ...(clientDeviceId ? { deviceId: clientDeviceId } : {}),
       },
       uploads,
       openAgentPort: (device) => deps.openAgentPort(device),

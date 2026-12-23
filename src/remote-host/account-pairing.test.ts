@@ -65,6 +65,7 @@ async function setup(
     laptopRelay?: { urls: string[]; pin?: string }
     hostName?: string
     systemName?: string
+    hostDeviceId?: string
     hostClientId?: string | null
     relayClientId?: string
   } = {},
@@ -112,6 +113,7 @@ async function setup(
       platform: 'darwin',
       version: '0.0.0-test',
       ...(options.systemName ? { systemName: options.systemName } : {}),
+      ...(options.hostDeviceId ? { deviceId: options.hostDeviceId } : {}),
     },
     uploads: path.join(hostDir, 'uploads'),
     openAgentPort: async () => memoryPorts()[0],
@@ -422,6 +424,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     const t = await setup('laptop-token', {
       hostName: 'AmigoerdeMac-Mini.local',
       systemName: 'AmigoerdeMac-Mini.local',
+      hostDeviceId: 'ab'.repeat(16),
     })
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
@@ -432,6 +435,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
 
     const hostId = t.client.list()[0].id
     expect(t.client.list()[0].systemName).toBe('AmigoerdeMac-Mini.local')
+    expect(t.client.list()[0].deviceId).toBe('ab'.repeat(16))
 
     // Simulate a legacy desktop-only local alias, then receive a canonical host.renamed broadcast.
     expect(t.client.setDisplayName(hostId, 'Old Local Alias')).toBe(true)

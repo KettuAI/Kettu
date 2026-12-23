@@ -56,6 +56,8 @@ export interface OtherHost {
   ssh?: SshRoute
   /** Local WSL 2 distribution on Windows. */
   wsl?: WslRoute
+  /** The device id it connects to other computers as, when it said. */
+  deviceId?: string
   /** Relay endpoints, cloud pool groups, and routing policy advertised by the host. */
   relay?: HostRelay
   /** Per-host relay route preference override. */
@@ -200,7 +202,8 @@ function toOtherHost(host: HostStatus): OtherHost {
     mergeStructural(prev.ssh, host.ssh) === prev.ssh &&
     mergeStructural(prev.wsl, host.wsl) === prev.wsl &&
     mergeStructural(prev.relay, host.relay) === prev.relay &&
-    prev.relayRoute === host.relayRoute
+    prev.relayRoute === host.relayRoute &&
+    prev.deviceId === host.deviceId
   ) {
     otherHostByStatus.set(host, prev)
     return prev
@@ -217,6 +220,7 @@ function toOtherHost(host: HostStatus): OtherHost {
     ...(host.wsl ? { wsl: host.wsl } : {}),
     ...(host.relay ? { relay: host.relay } : {}),
     ...(host.relayRoute !== undefined ? { relayRoute: host.relayRoute } : {}),
+    ...(host.deviceId ? { deviceId: host.deviceId } : {}),
   }
   otherHostByStatus.set(host, next)
   lastOtherHostById.set(host.id, next)

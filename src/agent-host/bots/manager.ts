@@ -30,6 +30,7 @@ import {
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import type { AvatarRig } from '@shared/avatar-rig'
 import { settledWithin } from '../agent-manager/timings'
+import { avatarFiles, removeOldAvatar } from './avatar-files'
 import { AvatarPackStore } from './avatar-packs'
 import {
   withLocalAgentChoice,
@@ -7024,9 +7025,16 @@ export class BotManager {
     } catch (error) {
       throw invalidParams((error as Error).message)
     }
-    return this.update(botId, {
-      avatar: { kind: 'image', file, ...(crop ? { crop } : {}) },
-    })
+    return this.replaceAvatar(botId, { kind: 'image', file, ...(crop ? { crop } : {}) })
+  }
+
+  /** Gives a Bot an avatar whose files are saved, then removes the ones of the avatar before. */
+  private async replaceAvatar(botId: string, avatar: BotAvatar): Promise<BotView> {
+    const before = this.bots.get(botId)?.avatar
+    const view = await this.update(botId, { avatar })
+    const now = this.bots.get(botId)?.avatar
+    if (before && now) await removeOldAvatar(this.storage.botDir(botId), before, now)
+    return view
   }
 
   /**
@@ -7086,18 +7094,16 @@ export class BotManager {
       rig ? { rig, assetFiles: rigAssetFiles } : undefined,
     )
     const chosenPalette = mode === 'tinted' ? (palette ?? defaultPalette ?? 'fox') : undefined
-    return this.update(botId, {
-      avatar: {
-        kind: 'pack',
-        packId: resolvedPackId,
-        avatarId: resolvedAvatarId,
-        mode,
-        ...(chosenPalette ? { palette: chosenPalette } : {}),
-        file: saved.file,
-        stateFiles: saved.stateFiles,
-        ...(saved.rigFile ? { rigFile: saved.rigFile } : {}),
-        ...(saved.rigAssets ? { rigAssets: saved.rigAssets } : {}),
-      },
+    return this.replaceAvatar(botId, {
+      kind: 'pack',
+      packId: resolvedPackId,
+      avatarId: resolvedAvatarId,
+      mode,
+      ...(chosenPalette ? { palette: chosenPalette } : {}),
+      file: saved.file,
+      stateFiles: saved.stateFiles,
+      ...(saved.rigFile ? { rigFile: saved.rigFile } : {}),
+      ...(saved.rigAssets ? { rigAssets: saved.rigAssets } : {}),
     })
   }
 
@@ -7111,15 +7117,8 @@ export class BotManager {
       return dataUrl ? { dataUrl } : null
     }
     if (bot.avatar.kind === 'pack') {
-      const allowed = new Set<string>([
-        bot.avatar.file,
-        ...Object.values(bot.avatar.stateFiles ?? {}).filter(
-          (f): f is string => typeof f === 'string',
-        ),
-        ...(bot.avatar.rigFile ? [bot.avatar.rigFile] : []),
-        ...(bot.avatar.rigAssets ?? []),
-      ])
-      const target = requestedFile && allowed.has(requestedFile) ? requestedFile : bot.avatar.file
+      const known = requestedFile && avatarFiles(bot.avatar).includes(requestedFile)
+      const target = known ? requestedFile : bot.avatar.file
       const dataUrl = await this.storage.readAvatarDataUrl(botId, target)
       return dataUrl ? { dataUrl } : null
     }

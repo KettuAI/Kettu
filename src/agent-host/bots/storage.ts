@@ -111,6 +111,7 @@ import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { cutText } from '@shared/whole-text'
+import { avatarFileName } from './avatar-files'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -2617,16 +2618,8 @@ export class BotStorage {
     }
     const dir = this.botDir(botId)
     await mkdir(dir, { recursive: true })
-    const fileName = `avatar.${AVATAR_EXT[mimeType]}`
-    const target = path.join(dir, fileName)
-    await writeFile(target, bytes)
-    // Remove stale avatar files left behind under other extensions.
-    for (const ext of Object.values(AVATAR_EXT)) {
-      const other = `avatar.${ext}`
-      if (other !== fileName) {
-        await rm(path.join(dir, other), { force: true }).catch(() => {})
-      }
-    }
+    const fileName = avatarFileName('avatar', AVATAR_EXT[mimeType], bytes)
+    await writeFile(path.join(dir, fileName), bytes)
     return fileName
   }
 
@@ -2652,7 +2645,6 @@ export class BotStorage {
     }
     const dir = this.botDir(botId)
     await mkdir(dir, { recursive: true })
-    const written = new Set<string>()
     const stateFiles: Partial<Record<AvatarPackState, string>> = {}
     for (const st of AVATAR_PACK_STATES) {
       const entry = files[st]
@@ -2664,9 +2656,8 @@ export class BotStorage {
       }
       const ext = PACK_AVATAR_EXT[entry.mime]
       if (!ext) throw new Error(`Unsupported avatar image format: ${entry.mime}`)
-      const fileName = `avatar-${st}.${ext}`
+      const fileName = avatarFileName(`avatar-${st}`, ext, entry.bytes)
       await writeFile(path.join(dir, fileName), entry.bytes)
-      written.add(fileName)
       stateFiles[st] = fileName
     }
     let rigFile: string | undefined
@@ -2680,24 +2671,16 @@ export class BotStorage {
         }
         const ext = PACK_AVATAR_EXT[entry.mime]
         if (!ext) throw new Error(`Unsupported avatar rig sprite format: ${entry.mime}`)
-        const localName = `avatar-rig-${idx++}.${ext}`
+        const localName = avatarFileName(`avatar-rig-${idx++}`, ext, entry.bytes)
         await writeFile(path.join(dir, localName), entry.bytes)
-        written.add(localName)
         assetMap[rel] = localName
         rigAssets.push(localName)
       }
       const rewritten = rewriteAvatarRigAssets(rigBundle.rig, assetMap)
       const rigJson = Buffer.from(JSON.stringify(rewritten), 'utf8')
       if (rigJson.byteLength <= AVATAR_RIG_MAX_BYTES) {
-        rigFile = 'avatar-rig.json'
+        rigFile = avatarFileName('avatar-rig', 'json', rigJson)
         await writeFile(path.join(dir, rigFile), rigJson)
-        written.add(rigFile)
-      }
-    }
-    const existing = await readdir(dir).catch(() => [])
-    for (const name of existing) {
-      if ((name.startsWith('avatar.') || name.startsWith('avatar-')) && !written.has(name)) {
-        await rm(path.join(dir, name), { force: true }).catch(() => {})
       }
     }
     return {
