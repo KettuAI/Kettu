@@ -1056,7 +1056,7 @@ const BotRow = memo(function BotRow({
         )}
       </div>
 
-      {showSubchats && (
+      <SidebarFold open={showSubchats}>
         <BotSubChats
           bot={bot}
           home={home}
@@ -1070,7 +1070,7 @@ const BotRow = memo(function BotRow({
           viewing={viewing}
           unreadChatIds={unreadState.unreadChatIds}
         />
-      )}
+      </SidebarFold>
 
       {deleteOpen && (
         <PartBoundary>

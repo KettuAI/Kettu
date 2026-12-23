@@ -1,44 +1,48 @@
-import { useRef, type ReactNode } from 'react'
-import { AnimatePresence, motion, type TargetAndTransition } from 'motion/react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { prefersReducedMotion } from '@renderer/stores/settings'
+import { foldMidway, glideFold, releaseFold } from './fold-glide'
 
-// --duration-open, as the Activity bar's views fold (activity-bar.css).
-const GLIDE = { duration: 0.32, ease: [0.32, 0.72, 0, 1] } as const
-
-const CLOSED: TargetAndTransition = {
-  height: 0,
-  opacity: 0,
-  transition: { height: GLIDE, opacity: { duration: 0.15 } },
-}
-
-const OPEN: TargetAndTransition = {
-  height: 'auto',
-  opacity: 1,
-  transition: { height: GLIDE, opacity: { duration: 0.18, delay: 0.04 } },
-}
-
-function FoldedPart({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null)
-  return (
-    <motion.div
-      ref={ref}
-      initial={CLOSED}
-      animate={OPEN}
-      exit={CLOSED}
-      // Cut off only while it moves, since a row's focus ring and shadow reach past its edges.
-      onAnimationStart={() => ref.current?.setAttribute('data-gliding', '')}
-      onAnimationComplete={() => ref.current?.removeAttribute('data-gliding')}
-      className="flow-root data-gliding:overflow-clip"
-    >
-      {children}
-    </motion.div>
-  )
-}
-
-/** What a sidebar heading folds away: it glides open and closed in place, and is gone once closed. */
+/**
+ * What a heading or a row of the sidebar folds away: it glides open and closed in place, turns
+ * around when it is pressed halfway, and is gone once closed.
+ */
 export function SidebarFold({ open, children }: { open: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [kept, setKept] = useState(open)
+  if (open && !kept) setKept(true)
+  const last = useRef(open)
+  const turn = useRef(0)
+
+  useLayoutEffect(() => {
+    if (last.current === open) return
+    last.current = open
+    const mine = ++turn.current
+    const frame = ref.current
+    if (!frame) return
+    const part = { frame, list: frame }
+    const midway = foldMidway(part)
+    const settle = () => {
+      if (turn.current !== mine) return
+      // Closed, it stays at no height until it is gone.
+      if (open) releaseFold(part)
+      setKept(open)
+    }
+    if (prefersReducedMotion()) {
+      settle()
+      return
+    }
+    releaseFold(part)
+    // Set before anything is measured, so what follows the fold's state in the styles glides too.
+    frame.dataset['folding'] = 'at'
+    const full = { height: frame.getBoundingClientRect().height, opacity: 1 }
+    const none = { height: 0, opacity: 0 }
+    glideFold([{ part, from: midway ?? (open ? none : full), to: open ? full : none }], settle)
+  }, [open])
+
+  if (!open && !kept) return null
   return (
-    <AnimatePresence initial={false}>
-      {open && <FoldedPart key="part">{children}</FoldedPart>}
-    </AnimatePresence>
+    <div ref={ref} inert={!open} className="kettu-side-fold">
+      {children}
+    </div>
   )
 }
