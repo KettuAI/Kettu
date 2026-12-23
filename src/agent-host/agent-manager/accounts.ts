@@ -80,6 +80,11 @@ export function sameEmail(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase()
 }
 
+/** Tells the accounts of one agent apart, for what is kept in memory for each. */
+export function accountKey({ account }: Slot): string {
+  return JSON.stringify([account?.kind, account?.id, account?.email, account?.label])
+}
+
 export function accountSnapshot(slot: Slot): AccountSnapshot {
   return {
     signIn: slot.signIn,

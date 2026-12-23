@@ -30,9 +30,8 @@ import {
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
-import { AgentRequestError } from '../connection'
+import { RefusedLightModels } from '../light-refusals'
 import { getEnv, type Env } from '../find-command'
-import type { ModelPick } from '../outline-titles'
 import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
@@ -55,6 +54,7 @@ import {
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
@@ -163,6 +163,8 @@ function formatBridgeBaseUrl(origin: string, agentProtocol: ProviderProtocol): s
 }
 
 export class AgentProviderManager {
+  /** Small models a provider refused, until it changes or its models are asked for again. */
+  private readonly refusedLightModels = new RefusedLightModels()
   private port: ProviderLibraryPort
   private unsubProviders: (() => void) | null = null
   private readonly changeListeners = new Set<
@@ -1877,13 +1879,9 @@ export class AgentProviderManager {
    *
    * Returns `undefined` when the task should use the agent's native/official account.
    */
-  async prepareLightTaskLaunch(params: {
-    agentId: AgentId
-    model: ModelPick
-    preferredProvider?: { providerId: string; model?: string | null } | null
-    /** True when the agent is known to lack native/official sign-in (e.g. account.kind === 'none'). */
-    missingOfficialSignIn?: boolean
-  }): Promise<SessionProviderLaunchSpec | undefined> {
+  async prepareLightTaskLaunch(
+    params: LightLaunchParams,
+  ): Promise<SessionProviderLaunchSpec | undefined> {
     const harnessId = this.deps.agents.harnessOf(params.agentId)
     if (!harnessId || !supportsModelProviders(harnessId)) return undefined
     const cfg = await this.offeringConfig(params.agentId)
@@ -1905,7 +1903,7 @@ export class AgentProviderManager {
         providerId,
         model,
       })
-      return prepared.launch
+      return noteLightLaunch(prepared.launch, provider, prepared.model)
     }
 
     if (params.model.pinned) {
@@ -2031,45 +2029,17 @@ export class AgentProviderManager {
     return undefined
   }
 
-  /**
-   * Runs `execute` for a hidden lightweight task with the agent's bound provider launch spec.
-   * Always releases any acquired protocol-bridge lease, and if the agent initially ran without a
-   * provider because its sign-in state was still unknown on cold start and then failed with
-   * `auth_required`, retries once using a configured provider binding.
-   */
-  async runLightTaskWithProvider<T>(
-    params: {
-      agentId: AgentId
-      model: ModelPick
-      preferredProvider?: { providerId: string; model?: string | null } | null
-      missingOfficialSignIn?: boolean
-    },
+  /** Runs a hidden lightweight task on the agent's provider; see `runLightLaunch`. */
+  runLightTaskWithProvider<T>(
+    params: LightLaunchParams,
     execute: (providerLaunch: SessionProviderLaunchSpec | undefined) => Promise<T>,
   ): Promise<T> {
-    const firstLaunch = await this.prepareLightTaskLaunch(params)
-    try {
-      return await execute(firstLaunch)
-    } catch (error) {
-      if (
-        firstLaunch !== undefined ||
-        params.missingOfficialSignIn ||
-        !(error instanceof AgentRequestError && error.kind === 'auth_required')
-      ) {
-        throw error
-      }
-      const fallbackLaunch = await this.prepareLightTaskLaunch({
-        ...params,
-        missingOfficialSignIn: true,
-      })
-      if (!fallbackLaunch) throw error
-      try {
-        return await execute(fallbackLaunch)
-      } finally {
-        fallbackLaunch.bridgeLease?.release()
-      }
-    } finally {
-      firstLaunch?.bridgeLease?.release()
+    const host = {
+      refused: this.refusedLightModels,
+      prepare: (asked: LightLaunchParams) => this.prepareLightTaskLaunch(asked),
+      log: (message: string) => this.deps.log?.('warn', message),
     }
+    return runLightLaunch(host, params, execute)
   }
 
   /** Where the agent's own folders are, for a harness that runs on a mirror of one of them. */

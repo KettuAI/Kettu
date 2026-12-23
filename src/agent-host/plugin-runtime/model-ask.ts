@@ -26,7 +26,9 @@ import {
   inspectLightAgent,
   runHiddenLightTask,
 } from '../light-model'
-import { askSmallModelWithModel, SMALL_MODEL } from '../outline-titles'
+import { modelRefusal, RefusedLightModels } from '../light-refusals'
+import { askSmallModelWithModel, SMALL_MODEL, SMALL_MODELS_ASKED } from '../outline-titles'
+import { providerOwner } from '../providers/light-launches'
 import { NON_CHAT_MODEL_RE } from '../providers/probe'
 import { recordHidden } from '../usage/record'
 import { flag, oneOf, options, optionalText, whole } from './args'
@@ -232,14 +234,16 @@ function usageOf(tokens: TokenTotals | null): ModelAnswer['usage'] {
   }
 }
 
-/** A small model of a provider, or the one it starts with; null when it offers none that chats. */
-function smallModel(provider: ModelProvider): ProviderModel | null {
+/**
+ * The models of a provider to ask, in order: the small ones not refused before, and last the one
+ * it starts with; none when it offers none that chats.
+ */
+function lightModels(provider: ModelProvider, refused: ReadonlySet<string>): ProviderModel[] {
   const models = offeredProviderModels(provider).filter((m) => !NON_CHAT_MODEL_RE.test(m.id))
-  return (
-    models.find((m) => SMALL_MODEL.test(m.name ?? '') || SMALL_MODEL.test(m.id)) ??
-    models[0] ??
-    null
+  const small = models.filter(
+    (m) => (SMALL_MODEL.test(m.name ?? '') || SMALL_MODEL.test(m.id)) && !refused.has(m.id),
   )
+  return [...new Set([...small.slice(0, SMALL_MODELS_ASKED), ...models.slice(0, 1)])]
 }
 
 function ready(provider: ModelProvider): boolean {
@@ -249,6 +253,7 @@ function ready(provider: ModelProvider): boolean {
 
 export class ModelAsk {
   private readonly turns = new Turns()
+  private readonly refused = new RefusedLightModels()
 
   constructor(
     private readonly parts: () => PluginHostParts,
@@ -344,7 +349,7 @@ export class ModelAsk {
           return light.withProvider(target, (providerLaunch) =>
             askSmallModelWithModel(
               {
-                connection: runtime.connection,
+                ...runtime,
                 used: (turn, sessionId) => {
                   used.turn = turn
                   this.count(pluginId, target.agentId, turn, sessionId)
@@ -395,17 +400,44 @@ export class ModelAsk {
           { cause: error },
         )
       }
-      return this.provider(context, other, question, deltas, signal)
+      return this.lightProvider(context, other, question, deltas, signal)
+    }
+  }
+
+  /** Asks a small model of the provider, and the next one when its account cannot use that. */
+  private async lightProvider(
+    context: PluginCallContext,
+    { provider, models }: { provider: ModelProvider; models: ProviderModel[] },
+    question: ModelQuestion,
+    deltas: Deltas,
+    signal: AbortSignal,
+  ): Promise<ModelAnswer> {
+    const refused = this.refused.of('plugin', providerOwner(provider))
+    const [model, ...others] = models as [ProviderModel, ...ProviderModel[]]
+    try {
+      return await this.provider(context, { provider, model }, question, deltas, signal)
+    } catch (error) {
+      const reason = modelRefusal(error)
+      if (reason === null || others.length === 0) throw error
+      signal.throwIfAborted()
+      refused.add(model.id)
+      this.parts().log(
+        'warn',
+        `The lightweight model "${model.id}" was refused for the question of a plugin (${reason}); asking "${others[0]!.id}" instead`,
+      )
+      return this.lightProvider(context, { provider, models: others }, question, deltas, signal)
     }
   }
 
   /** A provider to ask when no agent can answer, but none another plugin brought. */
-  private anyProvider(pluginId: string): { provider: ModelProvider; model: ProviderModel } | null {
+  private anyProvider(
+    pluginId: string,
+  ): { provider: ModelProvider; models: ProviderModel[] } | null {
     for (const provider of this.parts().providers.list()) {
       const owner = pluginProvider(provider.id)
       if (!ready(provider) || (owner !== null && owner.pluginId !== pluginId)) continue
-      const model = smallModel(provider)
-      if (model) return { provider, model }
+      const models = lightModels(provider, this.refused.of('plugin', providerOwner(provider)))
+      if (models.length > 0) return { provider, models }
     }
     return null
   }

@@ -19522,6 +19522,7 @@ export class SessionManager {
   /** The agent's configuration folder changed: its prepared sessions belong to the old one. */
   private configChanged(agentId: AgentId): void {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId === agentId && live.prepared) void this.dropPrepared(live)
@@ -20628,6 +20629,7 @@ export class SessionManager {
    */
   private async accountChanged(agentId: AgentId): Promise<void> {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
@@ -20853,6 +20855,7 @@ export class SessionManager {
   }
 
   private agentSignedIn(agentId: AgentId): void {
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId) continue
@@ -40229,6 +40232,7 @@ export class SessionManager {
   /** The agent's models were just read by hand, so the sessions a window shows list them too. */
   async refreshAgentModels(agentId: AgentId): Promise<void> {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     const shown = [...this.live.values()].filter(
       (live) =>
         live.record.agentId === agentId && !live.prepared && this.watchers.get(live.id)?.size,

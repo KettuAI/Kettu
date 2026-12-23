@@ -35,6 +35,8 @@ import {
   parseDiscoveryEvent,
   parseReverseGrant,
   type DiscoveredHosts,
+  discoveryNow,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type PairGroup,
   type ReverseGrant,
@@ -437,7 +439,7 @@ export class RemoteHost {
 
   /** The discovery request the owner is asked about now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null {
-    return this.discoveryRequest
+    return discoveryNow(this.discoveryRequest)
   }
 
   /** The inbox offers that wait for the user, the first to answer first. */
@@ -908,7 +910,7 @@ export class RemoteHost {
     discoveryId: number,
     add: boolean,
     name: string,
-    by: string | null = null,
+    by: DiscoveryApprover | null = null,
   ): Promise<boolean> {
     if (this.discoveryRequest?.requestId !== discoveryId || !this.serving) return false
     const answer = await this.request((requestId) => ({

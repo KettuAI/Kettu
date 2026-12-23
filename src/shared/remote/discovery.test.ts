@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   accountComputers,
   attachClientKinds,
+  discoveryNow,
   groupCodeOf,
   groupPairCode,
   newPairGroup,
   pairCode,
   pairCommit,
+  parseApprover,
   parsePairGroup,
   parseDiscoveredHosts,
   parseDiscoveryEvent,
@@ -19,7 +21,7 @@ import {
   revealMatches,
 } from './discovery'
 import vectors from './pair-code-vectors.json'
-import { decodeRelayBytes } from './relay'
+import { decodeRelayBytes, encodeRelayBytes } from './relay'
 
 const filled = (byte: number): Uint8Array => new Uint8Array(32).fill(byte)
 const bytes = (value: string): Uint8Array => decodeRelayBytes(value)!
@@ -178,6 +180,45 @@ describe('the discovery messages', () => {
     }
     expect(parseDiscoveredHosts({ state: 'signed_out' })).toEqual({ state: 'signed_out' })
     expect(parseDiscoveredHosts({ state: 'ok', hosts: [{ ...host, relayId: 'x' }] })).toBeNull()
+  })
+})
+
+describe('the time a request has left', () => {
+  const part = encodeRelayBytes(new Uint8Array(32).fill(7))
+  const event = {
+    requestId: 3,
+    request: {
+      state: 'confirm' as const,
+      device: { name: 'Laptop', model: '', kind: 'desktop', platform: 'macOS 26', known: false },
+      code: '123456',
+      startedAt: 1_000,
+      expiresAt: 121_000,
+      deviceConfirmed: true,
+      transcript: { hash: part, hostNonce: part, deviceNonce: part },
+    },
+  }
+
+  it('crosses with the event, and an older host that says nothing of it still reads', () => {
+    expect(parseDiscoveryEvent(event)).toEqual(event)
+    const newer = { ...event, request: { ...event.request, remainingMs: 9_000, approved: true } }
+    expect(parseDiscoveryEvent(newer)).toEqual(newer)
+    for (const remainingMs of [-1, 1.5, '9000', null]) {
+      const odd = { ...event, request: { ...event.request, remainingMs, approved: 'yes' } }
+      expect(parseDiscoveryEvent(odd)).toEqual(event)
+    }
+  })
+
+  it('is what is left when a kept request is handed on', () => {
+    expect(discoveryNow(event, 101_000)?.request).toMatchObject({ remainingMs: 20_000 })
+    expect(discoveryNow(event, 500_000)?.request).toMatchObject({ remainingMs: 0 })
+    expect(discoveryNow(null)).toBeNull()
+  })
+
+  it('names an approver only as a whole', () => {
+    expect(parseApprover({ id: 'a', name: 'Phone' })).toEqual({ id: 'a', name: 'Phone' })
+    for (const bad of [null, 'Phone', { id: '', name: 'Phone' }, { name: 'Phone' }, { id: 'a' }]) {
+      expect(parseApprover(bad)).toBeNull()
+    }
   })
 })
 

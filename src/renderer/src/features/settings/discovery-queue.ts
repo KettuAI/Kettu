@@ -11,6 +11,26 @@ export interface DiscoveryEntry {
   hostId: string | null
   requestId: number
   request: AskingDiscovery
+  /** When its host ends it at the latest, on this window's `performance.now()`. */
+  deadline: number
+}
+
+/** How long past its deadline a request waits for its end from the host. */
+const DISCOVERY_GRACE_MS = 5_000
+
+/** How long from now until a request with this deadline is given up on. */
+export function graceLeft(deadline: number): number {
+  return Math.max(0, deadline - performance.now()) + DISCOVERY_GRACE_MS
+}
+
+/**
+ * The deadline of a request heard at `now`, a `performance.now()`: only from the time it has left,
+ * since the host's clock may not be this computer's. One from an older host, which does not say,
+ * may have all of its time.
+ */
+export function discoveryDeadline(request: AskingDiscovery, now: number): number {
+  const whole = Math.max(0, request.expiresAt - request.startedAt)
+  return now + Math.min(whole, request.remainingMs ?? whole)
 }
 
 /** What the dialog asks about: one request, or every request of one multi-host batch. */
@@ -42,4 +62,25 @@ export function nextShownDiscovery(
     }
   }
   return { entries: [first], group: null }
+}
+
+/**
+ * An approved question as it goes on: every request it was about, as last heard, until the last of
+ * them ended. One computer's end neither changes what was approved nor asks about the others anew.
+ */
+export function keptDiscovery(
+  approved: ShownDiscovery | null,
+  entries: DiscoveryEntry[],
+): ShownDiscovery | null {
+  if (!approved) return null
+  const now = approved.entries.map((kept) =>
+    entries.find(
+      (entry) => entry.key === kept.key && entry.request.startedAt === kept.request.startedAt,
+    ),
+  )
+  if (now.every((entry) => entry === undefined)) return null
+  return {
+    group: approved.group,
+    entries: approved.entries.map((kept, index) => now[index] ?? kept),
+  }
 }
