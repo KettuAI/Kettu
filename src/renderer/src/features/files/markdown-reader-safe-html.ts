@@ -3,6 +3,7 @@
 // 本地图片继续通过 data-local-src / data-local-srcset 接入宿主安全 grant 链路，
 // 危险标签（script/iframe/object/embed/style/form 等）、on* 事件属性及危险协议一律严格拦截。
 
+import { inlineImage } from '@shared/inline-image'
 import type { MediaGrant } from '@shared/media'
 import {
   imageSizeStyle,
@@ -11,6 +12,7 @@ import {
   type ImageDimension,
 } from '@renderer/features/session/markdown/local-images'
 import {
+  createInlineHtmlImage,
   createLocalHtmlImage,
   decodeHtmlEntities,
   hasAsciiControlChar,
@@ -105,7 +107,8 @@ export interface SafeHtmlTextNode {
 }
 
 export interface SafeHtmlLocalImageNode {
-  kind: 'local-img'
+  /** A file of the project, or a picture written into the file itself. */
+  kind: 'local-img' | 'inline-img'
   src: string
   alt: string
   title: string
@@ -146,6 +149,8 @@ export type SafeHtmlNode =
 export interface BuildSafeHtmlOptions {
   /** 当前应用主题，用于匹配 `<picture><source media="(prefers-color-scheme: ...)">`。 */
   theme?: HtmlTheme
+  /** Said of a picture written into the file that is past the size limit. */
+  tooLarge?: string
   /** 可选文档工厂，便于在 Node 单元测试中无全局污染地验证真实 DOM 构建结果。 */
   doc?: Document
 }
@@ -471,14 +476,15 @@ function sanitizeImageNode(
   attrs: Record<string, string>,
 ): SafeHtmlLocalImageNode | SafeHtmlRemoteImageNode | null {
   const src = (attrs.src ?? '').trim()
-  if (!src || hasAsciiControlChar(src)) return null
+  const inline = inlineImage(src) !== null
+  if (!src || (!inline && hasAsciiControlChar(src))) return null
   const alt = attrs.alt ?? ''
   const title = attrs.title ?? ''
 
-  if (isLocalImage(src)) {
+  if (inline || isLocalImage(src)) {
     const rawHeight = parseImageDimension(attrs.height)
     return {
-      kind: 'local-img',
+      kind: inline ? 'inline-img' : 'local-img',
       src,
       alt,
       title,
@@ -494,7 +500,7 @@ function sanitizeImageNode(
     return { kind: 'remote-img', url: remoteUrl, alt, title }
   }
 
-  // javascript: / vbscript: / data: / //evil.com 等非白名单协议一律直接拦截丢弃。
+  // javascript: / vbscript: / 其余 data: / //evil.com 等非白名单协议一律直接拦截丢弃。
   return null
 }
 
@@ -704,7 +710,7 @@ export function parseSafeHtmlBlock(source: string): SafeHtmlNode[] {
       continue
     }
 
-    // 2. 处理 <img>：本地图走安全 grant，远程 http(s) 图走降级徽章，危险协议直接拦截丢弃。
+    // 2. 处理 <img>：本地图走安全 grant，内嵌位图直接展示，远程 http(s) 图走降级徽章，危险协议直接拦截丢弃。
     if (rawTag === 'img') {
       const imgNode = sanitizeImageNode(tag.attrs)
       if (imgNode) appendNode(imgNode)
@@ -797,7 +803,9 @@ export function hasVisibleSafeHtml(nodes: readonly SafeHtmlNode[]): boolean {
       if (node.text.trim() !== '') return true
       continue
     }
-    if (node.kind === 'local-img' || node.kind === 'remote-img') return true
+    if (node.kind === 'local-img' || node.kind === 'inline-img' || node.kind === 'remote-img') {
+      return true
+    }
     if (node.kind === 'source') continue
     if (node.tag === 'hr') return true
     if (hasVisibleSafeHtml(node.children)) return true
@@ -818,7 +826,7 @@ function isLocalImagesOnly(nodes: readonly SafeHtmlNode[]): boolean {
         sawLocalImage = true
         continue
       }
-      if (node.kind === 'remote-img') return false
+      if (node.kind === 'remote-img' || node.kind === 'inline-img') return false
       if (node.kind === 'source') continue
       if (node.tag === 'hr') return false
       if (!walk(node.children)) return false
@@ -841,6 +849,7 @@ function renderSafeNode(
   granted: ReadonlyMap<string, MediaGrant>,
   activeTheme: HtmlTheme,
   doc: Document,
+  tooLarge: string | undefined,
 ): Node | null {
   if (node.kind === 'text') {
     return doc.createTextNode(node.text)
@@ -850,6 +859,12 @@ function renderSafeNode(
     const img = createLocalHtmlImage(node, granted, false, doc)
     if (node.align) img.dataset.align = node.align
     return img
+  }
+
+  if (node.kind === 'inline-img') {
+    const picture = createInlineHtmlImage(node, tooLarge, false, doc)
+    if (node.align && picture && 'dataset' in picture) picture.dataset.align = node.align
+    return picture
   }
 
   if (node.kind === 'remote-img') {
@@ -877,7 +892,7 @@ function renderSafeNode(
     if (!hasLocalMedia) {
       const frag = doc.createDocumentFragment()
       for (const child of node.children) {
-        const rendered = renderSafeNode(child, granted, activeTheme, doc)
+        const rendered = renderSafeNode(child, granted, activeTheme, doc, tooLarge)
         if (rendered) frag.append(rendered)
       }
       return frag.childNodes.length > 0 ? frag : null
@@ -926,7 +941,7 @@ function renderSafeNode(
   }
 
   for (const child of node.children) {
-    const rendered = renderSafeNode(child, granted, activeTheme, doc)
+    const rendered = renderSafeNode(child, granted, activeTheme, doc, tooLarge)
     if (rendered) el.append(rendered)
   }
 
@@ -963,7 +978,7 @@ export function buildSafeHtmlBlock(
   }
 
   for (const node of nodes) {
-    const rendered = renderSafeNode(node, granted, activeTheme, doc)
+    const rendered = renderSafeNode(node, granted, activeTheme, doc, options.tooLarge)
     if (rendered) container.append(rendered)
   }
 
