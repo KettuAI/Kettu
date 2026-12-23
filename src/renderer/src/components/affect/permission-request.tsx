@@ -55,6 +55,8 @@ export type PermissionRequestProps = {
   action: string;
   /** Where, e.g. "acme/web" – shown with the tool's mark */
   target?: string;
+  /** A line right under the target that wraps instead of being cut, such as its address */
+  targetDetail?: string;
   /** The tool's mark next to the target */
   toolIcon?: ReactNode;
   risk?: PermissionRisk;
@@ -320,6 +322,7 @@ export function PermissionRequest({
   agent,
   action,
   target,
+  targetDetail,
   toolIcon,
   risk: riskProp = "risky",
   reason,
@@ -607,6 +610,11 @@ export function PermissionRequest({
                       <span className="ui-prc__sub-text" dir="auto">
                         {target ?? agent.model}
                       </span>
+                    </span>
+                  )}
+                  {targetDetail && (
+                    <span className="ui-prc__detail" dir="ltr">
+                      {targetDetail}
                     </span>
                   )}
                 </span>

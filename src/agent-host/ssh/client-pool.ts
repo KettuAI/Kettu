@@ -116,6 +116,9 @@ interface PendingConnection {
   promise: Promise<PooledConnection>
 }
 
+/** ssh2's error for a channel that was still being opened when the connection closed. */
+const NO_CHANNEL = 'No response from server'
+
 class PoolConnectionRevokedError extends Error {
   constructor(alias: string) {
     super(`SSH connection to "${alias}" was cancelled during disconnect.`)
@@ -1049,6 +1052,11 @@ export class SshClientPool {
     )
   }
 
+  /** Closes the system-ssh connections a host that did not stop properly left open. */
+  closeLeftControls(): Promise<void> {
+    return this.systemTransport.closeLeftControls()
+  }
+
   /** Awaits pending system-ssh ControlMaster exit calls (for tests and graceful shutdown). */
   flushSystemTeardowns(): Promise<void> {
     return this.systemTransport.flushTeardowns()
@@ -1098,15 +1106,24 @@ export class SshClientPool {
     return closed
   }
 
-  /** Destroys connections for specific server ids within one session (e.g. lease revocation). */
-  disconnectServers(sessionId: string, serverIds: readonly string[]): number {
+  /**
+   * Destroys connections for specific server ids within one session (e.g. lease revocation), with
+   * `throughHops` also those that pass through one of them.
+   */
+  disconnectServers(
+    sessionId: string,
+    serverIds: readonly string[],
+    options?: { throughHops?: boolean },
+  ): number {
     if (serverIds.length === 0) return 0
-    const idSet = new Set(serverIds)
-    let closed = this.revokePendingConnections(
-      (pending) => pending.sessionId === sessionId && idSet.has(pending.serverId),
-    )
+    const matches = (to: PendingConnection | PooledConnection): boolean =>
+      to.sessionId === sessionId &&
+      serverIds.some(
+        (id) => to.serverId === id || (options?.throughHops === true && to.hopServerIds.has(id)),
+      )
+    let closed = this.revokePendingConnections(matches)
     for (const [key, entry] of [...this.connections.entries()]) {
-      if (entry.sessionId === sessionId && idSet.has(entry.serverId)) {
+      if (matches(entry)) {
         this.teardownEntry(key, entry)
         closed++
       }
@@ -1332,6 +1349,16 @@ export class SshClientPool {
           }
         }
 
+        /** The connection closed with the command sent and no word on how it ended. */
+        const resolveLost = (): void =>
+          resolve({
+            exitCode: null,
+            ...snapshot(),
+            timedOut,
+            remoteStarted: true,
+            ...(!timedOut ? { disconnectedAfterLaunch: true } : {}),
+          })
+
         const onAbort = (): void => {
           if (done) return
           done = true
@@ -1369,16 +1396,8 @@ export class SshClientPool {
               } catch {
                 // Ignore destroy errors.
               }
-              resolve({
-                exitCode: null,
-                ...snapshot(),
-                timedOut,
-                remoteStarted: true,
-                ...(!timedOut ? { disconnectedAfterLaunch: true } : {}),
-              })
-            } else {
-              reject(new Error(`SSH connection to "${options.server.alias}" closed unexpectedly.`))
             }
+            resolveLost()
           }, 100)
           leafCloseFallbackTimer.unref?.()
         }
@@ -1433,8 +1452,13 @@ export class SshClientPool {
             }
             if (err) {
               done = true
+              // ssh2 reports the closed connection first, then fails what waits for an answer. The
+              // server may have run a command it had not confirmed; without a channel, none was sent.
+              const unconfirmed = leafCloseFallbackTimer !== null && err.message !== NO_CHANNEL
               cleanup()
-              if (options.signal?.aborted) {
+              if (unconfirmed) {
+                resolveLost()
+              } else if (options.signal?.aborted) {
                 reject(new SshExecAbortedError({ remoteStarted: false }))
               } else {
                 reject(err)

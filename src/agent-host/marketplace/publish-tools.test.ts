@@ -510,6 +510,51 @@ describe('a first publish’s listing text', () => {
   })
 })
 
+describe('an avatar pack that misses states', () => {
+  it('uploads nothing, as a new listing or a new version, from the page or an agent', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkt-avatars-'))
+    tempDirs.push(dir)
+    await mkdir(path.join(dir, 'assets'))
+    await writeFile(
+      path.join(dir, 'assets', 'owl.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><circle cx="4" cy="4" r="3"/></svg>',
+    )
+    const states = { idle: 'assets/owl.svg', done: 'assets/owl.svg' }
+    await writeFile(
+      path.join(dir, 'avatars.json'),
+      JSON.stringify({
+        format: 1,
+        id: 'paper-pals',
+        version: '1.1.0',
+        name: 'Paper Pals',
+        description: 'Paper friends.',
+        avatars: [{ id: 'owl', name: 'Owl', mode: 'tinted', states }],
+      }),
+    )
+    const problem = {
+      path: 'avatars.json',
+      message: expect.stringContaining('Owl (owl) is missing working, needs, paused.'),
+    }
+    const listed = makeListing({ slug: 'paper-pals', kind: 'avatar-pack' })
+    for (const listings of [[], [listed]]) {
+      const harness = createHarness({
+        mine: {
+          publisher: { handle: 'ada', since: '2026-11-01' },
+          listings,
+          storage: { bytes: 0, limit: 10_000 },
+        },
+        tier: 'full',
+      })
+      await expect(
+        harness.tools.publishFolder(dir, { draftId: null, visibility: null, notes: null }),
+      ).rejects.toMatchObject({ data: { problems: [expect.objectContaining(problem)] } })
+      const answer = await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir })
+      expect(answer).toMatchObject({ isError: true, structuredContent: { problems: [problem] } })
+      expect(harness.calls.map((call) => call.kind)).not.toContain('publish')
+    }
+  })
+})
+
 describe('publishing from a session in full access', () => {
   const MINE: MarketMine = {
     publisher: { handle: 'ada', since: '2026-11-01' },

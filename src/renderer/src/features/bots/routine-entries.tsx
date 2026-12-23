@@ -30,6 +30,7 @@ import {
   botRoutineWorkspaceValue,
 } from '@shared/bot-routine-workspace'
 import type { BotGrantLevel, BotView } from '@shared/bots'
+import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import { WORKFLOW_PERMISSION_MODES, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { activeRoutineEditingError, displayedRoutineFields } from '@shared/routine-editing-draft'
 import {
@@ -37,10 +38,8 @@ import {
   DEFAULT_SCHEDULE,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
-  KEPT_RUN_SESSIONS,
   ROUTINE_NAME_CHARS,
   TIME_LIMITS,
-  type KeptRunSessions,
   type PermissionScope,
   type RoutineChanges,
   type RoutineView,
@@ -49,22 +48,19 @@ import {
 } from '@shared/routines'
 import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import { Icon } from '@renderer/components/affect/app-shell'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
+import { RoutinePermissionEffect } from '@renderer/features/permissions/routine-permission-effect'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
 import { FailedRunDetails } from '@renderer/features/routines/failed-run'
+import { useHoldText } from '@renderer/features/routines/hold-text'
+import {
+  parseKeptRuns,
+  useKeptRuns,
+  useKeptRunsOptions,
+} from '@renderer/features/routines/kept-runs'
 import { Notice, SettingsStyles as RoutineSettingsStyles } from '@renderer/features/routines/kit'
 import {
   cloneSchedule,
@@ -497,7 +493,8 @@ export function NewBotRoutinePage({
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(null)
   const [allowSubsessions, setAllowSubsessions] = useState(false)
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(defaultTimeLimit)
-  const [kept, setKept] = useState<KeptRunSessions>(DEFAULT_KEPT_RUN_SESSIONS)
+  const [kept, setKept] = useState<KeptRuns>(DEFAULT_KEPT_RUN_SESSIONS)
+  const keptOptions = useKeptRunsOptions(home, kept)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -540,7 +537,7 @@ export function NewBotRoutinePage({
           ...(permissionMode !== null ? { permissionMode } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           timeLimitMinutes: timeLimit,
-          keptRunSessions: kept,
+          ...keptRunsFields(kept),
         },
         home,
       )
@@ -699,6 +696,13 @@ export function NewBotRoutinePage({
             grantLevel={grantLevel}
             onChange={setPermissionMode}
           />
+          <RoutinePermissionEffect
+            hostId={home}
+            agentId={bot.agentId}
+            scope={scope}
+            permissionMode={permissionMode}
+            bot={{ grantLevel, workspace: projectPath === null }}
+          />
           <PlainRow
             name={t('manage.routineAllowSubsessions')}
             line={t('manage.routineAllowSubsessionsHint', { name: bot.name })}
@@ -731,16 +735,13 @@ export function NewBotRoutinePage({
               onChange={(next) => setTimeLimit(Number(next) as TimeLimitMinutes)}
             />
           </PlainRow>
-          <PlainRow name={t('manage.routineKeptRuns')} line={t('manage.routineKeptRunsHint')}>
+          <PlainRow name={t('manage.routineKeptRuns')} line={keptOptions.description}>
             <SettingSelect
               label={t('manage.routineKeptRuns')}
-              value={String(kept) as `${KeptRunSessions}`}
+              value={keptOptions.value}
               className="kbm-select"
-              options={KEPT_RUN_SESSIONS.map((count) => ({
-                value: String(count) as `${KeptRunSessions}`,
-                label: tr('routine.keptRunsOption', { count }),
-              }))}
-              onChange={(next) => setKept(Number(next) as KeptRunSessions)}
+              options={keptOptions.options}
+              onChange={(next) => setKept(parseKeptRuns(next))}
             />
           </PlainRow>
         </Section>
@@ -857,13 +858,13 @@ function BotRoutineBody({
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
   const [openingRun, setOpeningRun] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [trimming, setTrimming] = useState<KeptRunSessions | null>(null)
   const [pageError, setPageError] = useState<string | null>(null)
   const nameCancelled = useRef(false)
   const { name, prompt } = displayedRoutineFields(draftState, routine)
   const error = activeRoutineEditingError(draftState) ?? pageError
   const routineAgentSummary = useRoutineAgentSummary(routine, home)
   const followingBot = isFollowingBotAgent(bot, routine)
+  const holdText = useHoldText(routine)
   const workspaces = useMemo(
     () => botRoutineWorkspaces(bot, projects, home, routine.projectPath),
     [bot, projects, home, routine.projectPath],
@@ -949,10 +950,7 @@ function BotRoutineBody({
       })
   }
 
-  const saveKept = (keptRunSessions: KeptRunSessions) => {
-    if (keptRunSessions < routine.sessions) setTrimming(keptRunSessions)
-    else save({ keptRunSessions })
-  }
+  const keptRuns = useKeptRuns(routine, save, setNonDraftError)
 
   const entries = useMemo(() => runEntries(runsState?.items ?? []), [runsState?.items])
 
@@ -1140,6 +1138,7 @@ function BotRoutineBody({
               <BotGuardrailsFacts bot={bot} />
             </PlainRow>
           )}
+          {holdText && <PlainRow name={tr('routine.permissions')} line={holdText} />}
           <PlainRow
             name={t('manage.routineWorkspace')}
             line={t('manage.routineWorkspaceHint', { name: bot.name })}
@@ -1182,6 +1181,13 @@ function BotRoutineBody({
             grantLevel={grantLevel}
             onChange={(permissionMode) => save({ permissionMode })}
           />
+          <RoutinePermissionEffect
+            hostId={home}
+            agentId={followingBot ? bot.agentId : routine.agentId}
+            scope={routine.scope}
+            permissionMode={routine.permissionMode ?? null}
+            bot={{ grantLevel, workspace: routine.projectPath === null }}
+          />
           <PlainRow
             name={t('manage.routineAllowSubsessions')}
             line={t('manage.routineAllowSubsessionsHint', { name: bot.name })}
@@ -1214,16 +1220,15 @@ function BotRoutineBody({
               onChange={(next) => save({ timeLimitMinutes: Number(next) as TimeLimitMinutes })}
             />
           </PlainRow>
-          <PlainRow name={t('manage.routineKeptRuns')} line={t('manage.routineKeptRunsHint')}>
+          <PlainRow name={t('manage.routineKeptRuns')} line={keptRuns.description}>
+            {keptRuns.review}
             <SettingSelect
               label={t('manage.routineKeptRuns')}
-              value={String(routine.keptRunSessions) as `${KeptRunSessions}`}
+              value={keptRuns.value}
               className="kbm-select"
-              options={KEPT_RUN_SESSIONS.map((count) => ({
-                value: String(count) as `${KeptRunSessions}`,
-                label: tr('routine.keptRunsOption', { count }),
-              }))}
-              onChange={(next) => saveKept(Number(next) as KeptRunSessions)}
+              disabled={keptRuns.disabled}
+              options={keptRuns.options}
+              onChange={keptRuns.choose}
             />
           </PlainRow>
         </Section>
@@ -1297,39 +1302,7 @@ function BotRoutineBody({
         />
       )}
 
-      <AlertDialog
-        protected
-        surface="confirm"
-        open={trimming !== null}
-        onOpenChange={(open) => {
-          if (!open) setTrimming(null)
-        }}
-      >
-        {trimming !== null && (
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {tr('routine.keptConfirmTitle', { count: routine.sessions - trimming })}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {tr('routine.keptConfirm', { count: trimming })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{tr('routine.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => {
-                  save({ keptRunSessions: trimming })
-                  setTrimming(null)
-                }}
-              >
-                {tr('routine.keptConfirmAction')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        )}
-      </AlertDialog>
+      {keptRuns.dialog}
     </>
   )
 }

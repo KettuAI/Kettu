@@ -50,6 +50,7 @@ function fakeHost(
   options: {
     hello?: 'fail' | 'ok'
     signedOut?: boolean
+    missing?: 'none' | 'unread'
     helloReply?: () => unknown
     signInReply?: () => unknown
   } = {},
@@ -117,7 +118,13 @@ function fakeHost(
       case METHOD.open:
         if (options.signedOut)
           fail(ERROR.authRequired, 'Sign in to Cline before starting a session')
-        else reply({ ...recorded.opened, settings, stored: params.resume === true })
+        else
+          reply({
+            ...recorded.opened,
+            settings,
+            stored: params.resume === true,
+            missing: options.missing,
+          })
         break
       case METHOD.prompt:
         prompted.add(params.sessionId as string)
@@ -375,6 +382,21 @@ describe('Cline connection', () => {
     })
     const open = host.requests.find((request) => request.method === METHOD.open)!
     expect(open.params).toMatchObject({ sessionId: '1_cli', resume: true, instructions: null })
+  })
+
+  it('does not open a session Cline lacks as a new one once its project got another folder', async () => {
+    const missing = async (why: 'none' | 'unread', folderMoved: boolean): Promise<unknown> => {
+      const { connection } = await started(fakeHost({ missing: why }))
+      return connection
+        .resumeSession('1_cli', '/work/app', { folderMoved })
+        .catch((e: unknown) => e)
+    }
+    expect(await missing('none', true)).toMatchObject({
+      kind: 'agent_error',
+      code: ERROR.noSession,
+    })
+    expect(await missing('unread', true)).toMatchObject({ kind: 'agent_error', code: null })
+    expect(await missing('none', false)).toHaveProperty('config')
   })
 
   it('asks for a sign-in when Cline has none', async () => {

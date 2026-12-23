@@ -194,6 +194,9 @@ export function startTerminalHost(
       case 'terminal-host:projects':
         projects?.set(message.paths)
         break
+      case 'terminal-host:project-moves':
+        manager?.projectsMoved(message.moves)
+        break
       case 'terminal-host:sessions-ended':
         manager?.endSessions(message.sessionIds)
         break

@@ -14,7 +14,7 @@ export const CONFIG = {
   autoApprove: 'auto_approve',
 } as const
 
-const MODES = ['plan', 'act'] as const
+export const MODES = ['plan', 'act'] as const
 const THINKING = { on: 'on', off: 'off' } as const
 
 export function isMode(value: string): value is ClineSettings['mode'] {

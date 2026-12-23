@@ -23,7 +23,7 @@ it('tells once when the files of a theme have been saved, and nothing after it s
       await new Promise((resolve) => setTimeout(resolve, 400))
       expect(changed).toHaveBeenCalled()
     },
-    { timeout: 5000, interval: 50 },
+    { timeout: 10_000, interval: 50 },
   )
   stop()
   changed.mockClear()

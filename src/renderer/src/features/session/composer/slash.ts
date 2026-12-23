@@ -1,11 +1,13 @@
 import {
   applySlashChoice,
   insertSkill,
+  isMultiAgentSlashCommand,
   keepsCompletedSlash,
   leadingCommand,
   leadingCommands,
   leadingNames,
   nextSlashPopoverState,
+  orderSlashMatches,
   placeCommand,
   slashAt,
   slashPopoverAt,
@@ -17,16 +19,17 @@ import {
   type SlashPopoverTrackerState,
 } from '@shared/slash'
 import { isSkillCommand, isStackableCommand, type SlashCommand } from '@shared/thread'
-import { prioritizeSlashCommands } from '@renderer/features/swarm/swarm-model'
 
 export {
   applySlashChoice,
   insertSkill,
+  isMultiAgentSlashCommand,
   keepsCompletedSlash,
   leadingCommand,
   leadingCommands,
   leadingNames,
   nextSlashPopoverState,
+  orderSlashMatches,
   placeCommand,
   slashAt,
   slashPopoverAt,
@@ -85,23 +88,6 @@ export function findSortedSkillTokens(
     }
   }
   return tokens
-}
-
-/** The commands whose name holds the query, those that start with it first, each in the agent's order. */
-export function orderSlashMatches(
-  commands: readonly SlashCommand[],
-  query: string,
-): SlashCommand[] {
-  const needle = query.toLowerCase()
-  const starts: SlashCommand[] = []
-  const contains: SlashCommand[] = []
-  for (const command of commands) {
-    const name = command.name.toLowerCase()
-    if (name.startsWith(needle)) starts.push(command)
-    else if (name.includes(needle)) contains.push(command)
-  }
-  // 将多代理协作命令（/swarm board、/swarm）置顶于前缀匹配组前端，其余命令保持原序。
-  return [...prioritizeSlashCommands(starts), ...contains]
 }
 
 export interface ActiveSlashItems {

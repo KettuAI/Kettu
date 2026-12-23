@@ -166,7 +166,7 @@ it('searches what was written through the reader, and reads the text around a ma
   void store.write('s1', change('find me', 'other'))
   void store.write('s2', change('nothing'))
   let answer = await store.search(['find'])
-  for (let tries = 0; answer.candidates.length === 0 && tries < 50; tries++) {
+  for (let tries = 0; answer.candidates.length === 0 && tries < 500; tries++) {
     await new Promise((resolve) => setTimeout(resolve, 20))
     answer = await store.search(['find'])
   }

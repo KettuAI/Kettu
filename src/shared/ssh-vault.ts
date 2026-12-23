@@ -386,6 +386,16 @@ export interface SshImportCandidate {
   alreadyAdded?: boolean
 }
 
+/** What the import list finds in `~/.ssh/config`. */
+export type SshConfigDiscoveryResult =
+  | {
+      state: 'ok'
+      candidates: SshImportCandidate[]
+      /** Hosts it cannot offer, as their `Host` name is not ASCII; older hosts leave it out. */
+      nonAsciiHosts?: string[]
+    }
+  | { state: 'failed'; reason: string }
+
 export interface SshServerUpsertInput {
   id?: string
   /** Omitted for a new server added by hand: the vault generates one from the address. */
@@ -1131,7 +1141,7 @@ export function parseSshCsvBatch(
 /**
  * Finds one active server by what an agent or a person calls it: its alias (the internal id), its
  * display name, its record id, or its address as `host`, `host:port`, `user@host` or
- * `user@host:port`. An address that matches several servers matches none.
+ * `user@host:port`. A name or address that several servers have matches none of them.
  */
 export function findSshServerBySelector(
   servers: readonly ManagedSshServer[],
@@ -1140,15 +1150,8 @@ export function findSshServerBySelector(
   const sel = selector.trim()
   if (!sel) return undefined
   const active = servers.filter((s) => !s.deletedAt)
-  const lower = sel.toLowerCase()
-  const byAlias = active.find((s) => s.alias.toLowerCase() === lower)
-  if (byAlias) return byAlias
-  const named = normalizeSshServerName(sel).toLowerCase()
-  // Control characters alone clean to nothing, which must not match a server without a name.
-  const byName = named
-    ? active.find((s) => (s.name ?? '').trim().toLowerCase() === named)
-    : undefined
-  if (byName) return byName
+  const called = sshServersCalled(active, sel)
+  if (called.length > 0) return called.length === 1 ? called[0] : undefined
   const byId = active.find((s) => s.id === sel)
   if (byId) return byId
   const parts = parseSshAddressInput(sel)
@@ -1160,6 +1163,21 @@ export function findSshServerBySelector(
       (parts.username === undefined || s.username === parts.username),
   )
   return hits.length === 1 ? hits[0] : undefined
+}
+
+/** The active servers with `called` as their alias or display name, more than one if it is ambiguous. */
+export function sshServersCalled(
+  servers: readonly ManagedSshServer[],
+  called: string,
+): ManagedSshServer[] {
+  const alias = called.trim().toLowerCase()
+  const name = sshServerNameKey(called)
+  return servers.filter(
+    (s) =>
+      !s.deletedAt &&
+      // Invisible characters alone clean to nothing, which must not match a server without a name.
+      (s.alias.toLowerCase() === alias || (name !== '' && sshServerNameKey(s.name) === name)),
+  )
 }
 
 /** Resolves server names, aliases, addresses or `group:<name>` selectors into unique active servers. */
@@ -1208,20 +1226,27 @@ export function resolveSshTargets(
 // ---------------------------------------------------------------------------------------------
 // Display names, addresses, duplicates and login sharing.
 
-// eslint-disable-next-line no-control-regex
-const NAME_CONTROL_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g
+/** What draws nothing: controls, lone surrogates, joiners, variation selectors, blank letters. */
+const INVISIBLE_RE = /[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]/gu
 
 /** The name a server shows in the list, approvals and the audit log. */
 export function sshServerDisplayName(server: Pick<ManagedSshServer, 'name' | 'alias'>): string {
-  return server.name?.trim() || server.alias
+  return normalizeSshServerName(server.name) || server.alias
 }
 
-/** Cleans a typed display name: no control or direction characters, single spaces, 40 at most. */
+/** Text in one form, so what looks the same is the same: NFC, nothing invisible, single spaces. */
+export function normalizeSshText(raw: string): string {
+  return raw.replace(INVISIBLE_RE, '').normalize('NFC').replace(/\s+/g, ' ').trim()
+}
+
+/** A display name as it is stored, compared and shown: in one form, 40 characters at most. */
 export function normalizeSshServerName(raw: string | null | undefined): string {
   if (!raw) return ''
-  return Array.from(raw.replace(NAME_CONTROL_RE, '').replace(/\s+/g, ' ').trim())
-    .slice(0, MAX_SSH_SERVER_NAME_CHARS)
-    .join('')
+  return Array.from(normalizeSshText(raw)).slice(0, MAX_SSH_SERVER_NAME_CHARS).join('').trimEnd()
+}
+
+function sshServerNameKey(name: string | null | undefined): string {
+  return normalizeSshServerName(name).toLowerCase()
 }
 
 /**
@@ -1233,13 +1258,13 @@ export function findSshServerNameConflict(
   name: string,
   exceptId?: string,
 ): ManagedSshServer | undefined {
-  const key = normalizeSshServerName(name).toLowerCase()
+  const key = sshServerNameKey(name)
   if (!key) return undefined
   return servers.find(
     (s) =>
       !s.deletedAt &&
       s.id !== exceptId &&
-      (s.alias.toLowerCase() === key || (s.name ?? '').trim().toLowerCase() === key),
+      (s.alias.toLowerCase() === key || sshServerNameKey(s.name) === key),
   )
 }
 
@@ -1385,9 +1410,8 @@ export function parseSshPasteList(
   const taken = new Set(
     servers
       .filter((s) => !s.deletedAt)
-      .flatMap((s) => [s.alias, (s.name ?? '').trim()])
-      .filter(Boolean)
-      .map((value) => value.toLowerCase()),
+      .flatMap((s) => [s.alias.toLowerCase(), sshServerNameKey(s.name)])
+      .filter(Boolean),
   )
   const lines = text.replace(/\r/g, '').split('\n')
   for (let i = 0; i < lines.length; i++) {

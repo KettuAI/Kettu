@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { applyPatches, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import type { PermissionRequest, SessionTarget } from '../connection'
 import { newTurnScope } from '../session-updates'
-import { AgyAskPolicies, askRulesWin, mustAsk } from './agy-ask-rules'
+import { agyAdminSettingsFile, AgyAskPolicies, askRulesWin, mustAsk } from './agy-ask-rules'
 import { parseAgyRule } from './agy-auto-policy'
 import { AcpConnection, inProcessTransport } from './connection'
 
@@ -27,8 +27,11 @@ function call(name: string, rawInput: Record<string, unknown> = {}): ToolCallUpd
 
 const run = (CommandLine: string) => call('run_command', { CommandLine })
 
+/** A project's file with these permission grants. */
+const project = (grants: string) => `{"permissionGrants":{"permissionGrants":{${grants}}}}`
+
 function asks(rule: string, toolCall: ToolCallUpdate): boolean {
-  return mustAsk(toolCall, { strict: false, rules: [parseAgyRule(rule)!] }, CTX).ask
+  return mustAsk(toolCall, { strict: false, rules: [parseAgyRule(rule)!], deny: [] }, CTX).ask
 }
 
 describe("agy's ask rules", () => {
@@ -73,7 +76,7 @@ describe("agy's ask rules", () => {
   })
 
   it('leave everything to the user under strict tool permission', () => {
-    expect(mustAsk(call('mcp_browser_click'), { strict: true, rules: [] }, CTX)).toEqual({
+    expect(mustAsk(call('mcp_browser_click'), { strict: true, rules: [], deny: [] }, CTX)).toEqual({
       ask: true,
       rule: false,
     })
@@ -82,31 +85,115 @@ describe("agy's ask rules", () => {
 
 describe("agy's settings and an always allow of Kettu's", () => {
   let home: string
-  const settings = async (text: string) => {
-    const dir = path.join(home, '.gemini', 'antigravity-cli')
-    await mkdir(dir, { recursive: true })
-    await writeFile(path.join(dir, 'settings.json'), text)
+  let logged: string[]
+  const put = async (file: string, text: string) => {
+    const full = path.join(home, file)
+    await mkdir(path.dirname(full), { recursive: true })
+    await writeFile(full, text)
   }
+  const USER = '.gemini/antigravity-cli/settings.json'
+  const settings = (text: string) => put(USER, text)
+  const SHARED = '.gemini/config/config.json'
+  const PROJECT = '.gemini/config/projects/default-cli-project.json'
+  const PROJECT_ID = '.gemini/antigravity-cli/cache/default_project_id.txt'
+  const ADMIN = 'admin/admin_settings.json'
+  const load = () =>
+    new AgyAskPolicies({
+      home,
+      adminFile: path.join(home, ADMIN),
+      log: (message) => logged.push(message),
+    })
 
   beforeEach(async () => {
     home = await mkdtemp(path.join(os.tmpdir(), 'agy-ask-'))
+    logged = []
   })
   afterEach(() => rm(home, { recursive: true, force: true }))
 
   it('reads the rules again once they changed, and asks when it cannot read them', async () => {
-    const policies = new AgyAskPolicies()
-    expect(await policies.read(home)).toEqual({ strict: false, rules: [] })
-    await settings('{"toolPermission":"strict","permissions":{"ask":["command(ls)","nonsense"]}}')
-    expect(await policies.read(home)).toEqual({
+    const policies = load()
+    expect(await policies.read()).toEqual({ strict: false, rules: [], deny: [] })
+    await settings(
+      '{"toolPermission":"strict","permissions":{"ask":["command(ls)","nonsense"],"deny":["mcp(*)"]}}',
+    )
+    expect(await policies.read()).toEqual({
       strict: true,
       rules: [{ action: 'command', target: 'ls' }],
+      deny: [{ action: 'mcp', target: '*' }],
     })
     await settings('{')
-    expect((await policies.read(home)).strict).toBe(true)
+    expect((await policies.read()).strict).toBe(true)
+    await settings('{}')
+    expect((await policies.read()).strict).toBe(false)
+  })
+
+  it('logs a file it cannot read once, without its path or content', async () => {
+    const policies = load()
+    await put(SHARED, '{"secret-token"')
+    await policies.read()
+    await policies.read()
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain('shared')
+    expect(logged[0]).not.toContain(home)
+    expect(logged[0]).not.toContain('secret-token')
+  })
+
+  it('reads the rules of the project agy runs its sessions in', async () => {
+    await put(PROJECT_ID, 'mine\n')
+    await put(PROJECT, project('"ask":["command(ls)"]'))
+    expect((await load().read()).rules).toEqual([])
+    await put('.gemini/config/projects/mine.json', project('"ask":["command(pwd)"]'))
+    expect((await load().read()).rules).toEqual([{ action: 'command', target: 'pwd' }])
+    // An id that names another folder opens no project.
+    await put('.gemini/config/other.json', project('"ask":["command(ls)"]'))
+    await put(PROJECT_ID, '../other')
+    expect(await load().read()).toEqual({ strict: false, rules: [], deny: [] })
+  })
+
+  it("knows where each platform has the administrator's file", () => {
+    expect(agyAdminSettingsFile('darwin', {})).toBe(
+      '/Library/Application Support/Antigravity/admin_settings.json',
+    )
+    expect(agyAdminSettingsFile('linux', {})).toBe('/etc/antigravity/admin_settings.json')
+    expect(agyAdminSettingsFile('win32', {})).toBe(
+      'C:\\ProgramData\\Antigravity\\admin_settings.json',
+    )
+    expect(agyAdminSettingsFile('win32', { PROGRAMDATA: 'D:\\Data' })).toBe(
+      'D:\\Data\\Antigravity\\admin_settings.json',
+    )
+  })
+
+  it.each([
+    ['{"agentControls":{"permissionPreset":"default"}}', true],
+    ['{"agentControls":{"permissionPreset":"auto"}}', true],
+    ['{"agentControls":{"permissionPreset":"turbo"}}', false],
+    ['{"gateway":{"enabled":false}}', false],
+    // A policy Kettu does not know, which agy refuses too.
+    ['{"agentControls":{"permissionPreset":"other"}}', true],
+  ])("the administrator's %s has commands asked: %s", async (text, expected) => {
+    await put(ADMIN, text)
+    expect(mustAsk(run('ls'), await load().read(), CTX).ask).toBe(expected)
+  })
+
+  it.each([
+    ['disabled', true],
+    ['request_review', true],
+    ['not_enforced', false],
+  ])("the administrator's %s policy has browser scripts asked: %s", async (policy, expected) => {
+    await put(ADMIN, `{"browserControls":{"javascriptExecutionPolicy":"${policy}"}}`)
+    const read = await load().read()
+    expect(mustAsk(call('mcp_chrome_devtools_evaluate_script'), read, CTX).ask).toBe(expected)
+    expect(mustAsk(call('mcp_chrome_devtools_click'), read, CTX).ask).toBe(false)
+    expect(mustAsk(run('ls'), read, CTX).ask).toBe(false)
   })
 
   /** Two requests for one call, the first card answered with its lasting allow when it has one. */
-  async function twice(version: string, name: string, rawInput: Record<string, unknown>) {
+  async function twice(
+    version: string,
+    name: string,
+    rawInput: Record<string, unknown>,
+    mode = 'default',
+  ) {
     const responses: RequestPermissionResponse[] = []
     const app = agent({ name: 'agy-test' })
       .onRequest(methods.agent.initialize, () => ({
@@ -141,6 +228,7 @@ describe("agy's settings and an always allow of Kettu's", () => {
       log: () => {},
       agentId: 'antigravity',
       home,
+      agyAdminSettings: path.join(home, ADMIN),
       platform: 'darwin',
     })
     let thread: ThreadState = threadFromSnapshot({
@@ -151,7 +239,7 @@ describe("agy's settings and an always allow of Kettu's", () => {
         acpSessionId: 's-1',
         status: 'running',
         title: null,
-        config: [],
+        config: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: mode }],
         commands: [],
         usage: null,
         error: null,
@@ -224,9 +312,81 @@ describe("agy's settings and an always allow of Kettu's", () => {
     expect(await twice('1.6.2', ...COMMAND)).toEqual(ONCE)
   })
 
+  const shared = (grants: string) => `{"userSettings":{"globalPermissionGrants":{${grants}}}}`
+  const snake = (grants: string) => `{"user_settings":{"global_permission_grants":{${grants}}}}`
+  const preset = (name: string) => `// MDM\n{"agentControls":{"permissionPreset":"${name}",},}`
+
+  it.each([
+    ['shared', SHARED, shared('"ask":["command(git)"]'), shared('"ask":["command(npm)"]')],
+    ['shared', SHARED, snake('"ask":["command(git)"]'), snake('"allow":["command(git)"]')],
+    ['shared', SHARED, `\uFEFF${shared('"deny":["command(git)"]')}`, `\uFEFF${shared('')}`],
+    ['project', PROJECT, project('"ask":["command(git)"]'), project('"ask":["command(npm)"]')],
+    ['project', PROJECT, project('"deny":["command(git)"]'), '{"name":"CLI Project"}'],
+    ['administrator', ADMIN, preset('request_review'), preset('turbo')],
+  ])('asks each time for what the %s settings alone want asked', async (_, file, rule, none) => {
+    await put(file, rule)
+    expect(await twice('1.6.2', ...COMMAND)).toEqual(EACH)
+    expect(await twice('1.6.1', ...COMMAND)).toEqual(ONCE)
+    await put(file, none)
+    expect(await twice('1.6.2', ...COMMAND)).toEqual(ONCE)
+  })
+
+  it.each([
+    ['user', USER],
+    ['shared', SHARED],
+    ['project', PROJECT],
+    ['administrator', ADMIN],
+  ])('asks each time when the %s settings cannot be read', async (_, file) => {
+    await put(file, '{"permissions":')
+    expect(await twice('1.6.2', ...COMMAND)).toEqual(EACH)
+    await rm(path.join(home, file))
+    await mkdir(path.join(home, file))
+    expect(await twice('1.6.2', ...COMMAND)).toEqual(EACH)
+  })
+
   it('asks each time under strict tool permission, from agy 1.6.2 on', async () => {
     await settings('{"toolPermission":"strict","permissions":{"allow":["command(git)"]}}')
     expect(await twice('1.6.2', ...COMMAND)).toEqual(EACH)
     expect(await twice('1.6.1', ...COMMAND)).toEqual(ONCE)
+  })
+
+  describe('in Auto mode', () => {
+    const auto = (version: string) => twice(version, ...COMMAND, 'auto')
+    const user = (grants: string) => `{"permissions":{${grants}}}`
+
+    it('lets a safe command through without any settings', async () => {
+      expect(await auto('1.6.2')).toEqual([])
+      expect(await auto('1.6.1')).toEqual([])
+    })
+
+    it.each([
+      ['user', USER, user('"ask":["command(git)"]'), user('"ask":["command(npm)"]')],
+      ['user', USER, user('"deny":["command(git)"]'), user('"allow":["command(git)"]')],
+      ['user', USER, '{"toolPermission":"strict"}', '{"toolPermission":"request-review"}'],
+      ['shared', SHARED, shared('"ask":["command(git)"]'), shared('"ask":["command(npm)"]')],
+      ['shared', SHARED, shared('"deny":["command(git)"]'), shared('"allow":["command(git)"]')],
+      ['project', PROJECT, project('"ask":["command(git)"]'), project('"ask":["command(npm)"]')],
+      ['project', PROJECT, project('"deny":["command(git)"]'), '{"name":"CLI Project"}'],
+      ['administrator', ADMIN, preset('request_review'), preset('turbo')],
+    ])('asks for what the %s settings alone want asked', async (_, file, rule, none) => {
+      await put(file, rule)
+      expect(await auto('1.6.2')).toEqual(EACH)
+      // There an answer given on the card still counts for the session.
+      expect(await auto('1.6.1')).toEqual(ONCE)
+      await put(file, none)
+      expect(await auto('1.6.2')).toEqual([])
+      expect(await auto('1.6.1')).toEqual([])
+    })
+
+    it.each([
+      ['user', USER],
+      ['shared', SHARED],
+      ['project', PROJECT],
+      ['administrator', ADMIN],
+    ])('asks when the %s settings cannot be read', async (_, file) => {
+      await put(file, '{"permissions":')
+      expect(await auto('1.6.2')).toEqual(EACH)
+      expect(await auto('1.6.1')).toEqual(ONCE)
+    })
   })
 })

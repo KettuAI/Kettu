@@ -1,4 +1,5 @@
 import type { McpInstallEntry } from '@shared/mcp-discovery'
+import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { isAbsolute, join } from 'node:path'
@@ -75,6 +76,7 @@ import type {
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
 import type { PluginRecallList } from '@shared/plugin-recalls'
+import type { Platform } from '@shared/platform'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
@@ -95,6 +97,7 @@ import threadWorkerPath from '../agent-host/threads/worker?modulePath'
 import usageWorkerPath from '../agent-host/usage/worker?modulePath'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { ContentCache } from './artifacts/content-cache'
+import type { BrowserOriginStore } from './browser/origins'
 import { computerHostOptions } from './computer-use'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
 import { saveFileAccessReopen } from '../agent-host/file-access/reopen'
@@ -109,6 +112,8 @@ import { createLogger } from './log'
 import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import type { PluginSystem } from './plugin-system'
+import type { SettingsStore } from './settings'
+import type { TerminalHost } from './terminal-host'
 import { updaterUserAgent } from './update-sources'
 import {
   queryUtilityHostBusy,
@@ -269,6 +274,8 @@ export interface AgentHostDeps {
   onMediaGrant(grant: MediaGrantRecord): void
   /** A session's grants are gone, or every grant for null, as when the host stopped. */
   onMediaRevoke(sessionId: string | null): void
+  /** Projects given another folder: what this process stored by the old one follows. */
+  onProjectMoves(moves: ProjectFolderMove[]): void
   /** Whether any routine run is starting or running, for keeping the computer awake. */
   onRoutinesWorking(working: boolean): void
   onBotWorkWorking(working: boolean): void
@@ -522,6 +529,20 @@ function isBackgroundWork(value: unknown): value is BackgroundWork {
   )
 }
 
+/** Tells what this process stores by a project's folder that projects got another one. */
+export function followProjectMoves(
+  settings: Pick<SettingsStore, 'followMoves'>,
+  browserOrigins: Pick<BrowserOriginStore, 'projectsMoved'>,
+  terminalHost: Pick<TerminalHost, 'projectsMoved'>,
+): (moves: ProjectFolderMove[]) => void {
+  const platform = process.platform as Platform
+  return (moves) => {
+    settings.followMoves(moves, platform)
+    browserOrigins.projectsMoved(moves, platform)
+    terminalHost.projectsMoved(moves)
+  }
+}
+
 /** Main's side of the agent host: supervision, ports, and what the host asks main to do. */
 export class AgentHost {
   private readonly host: UtilityHost<MainToHost, HostToMain>
@@ -671,6 +692,9 @@ export class AgentHost {
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
+      renewingType: 'host:renewing',
+      slowStartType: 'host:slow-start',
+      stuckType: 'host:stuck',
       onMessage: (message) => this.receive(message),
       onReady: () => this.deps.onReady?.(),
       onExit: (clean) => this.exited(clean),
@@ -1970,6 +1994,9 @@ export class AgentHost {
       }
       case 'host:media-grant':
         if (isMediaGrant(message.grant)) this.deps.onMediaGrant(message.grant)
+        break
+      case 'host:project-moves':
+        if (isProjectMoves(message.moves)) this.deps.onProjectMoves(message.moves)
         break
       case 'host:media-revoke':
         if (message.sessionId === null || typeof message.sessionId === 'string') {

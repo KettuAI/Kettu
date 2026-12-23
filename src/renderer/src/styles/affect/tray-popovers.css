@@ -260,21 +260,25 @@
   height: 7px;
   border-radius: 50%;
 }
-.kettu-speed__foot {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin: 12px 0 0;
-  padding-top: 10px;
-  border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
+.kettu-speed__rows {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px var(--space-3);
+  margin: 6px 0 0;
   font-size: var(--text-small);
   line-height: calc(16px * var(--ui-scale));
 }
-.kettu-speed__foot dt {
+.kettu-speed__rows[data-foot] {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
+}
+.kettu-speed__rows dt {
   color: var(--composer-muted);
 }
-.kettu-speed__foot dd {
+.kettu-speed__rows dd {
   margin: 0;
+  text-align: right;
   color: var(--composer-ink);
 }
 /* Anchor the top-opening context popover's bottom edge to the tray so animated collapsible height

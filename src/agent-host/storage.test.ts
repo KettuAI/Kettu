@@ -37,6 +37,7 @@ import {
   type Migration,
   type SessionRecord,
 } from './storage'
+import type { UnreadableEntry } from './unreadable'
 import { parseAgentOptionsFile } from './agent-options'
 import { Projects } from './projects'
 
@@ -225,7 +226,7 @@ describe('JsonFile', () => {
     store.save({ version: 1, value: 7 })
     // The write syncs to disk, which a busy Windows runner can take well over 50 ms to finish.
     await vi.waitFor(async () => expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(7), {
-      timeout: 5_000,
+      timeout: 10_000,
       interval: 20,
     })
   })
@@ -284,7 +285,7 @@ describe('JsonFile', () => {
     await vi.waitFor(() => expect(logs.some((line) => line.includes('Could not write'))).toBe(true))
     await rm(`${file}.tmp`, { recursive: true })
     await vi.waitFor(async () => expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(4), {
-      timeout: 5_000,
+      timeout: 10_000,
       interval: 20,
     })
   })
@@ -603,12 +604,14 @@ describe('the host files', () => {
       version: 1,
       sessions: [session],
     })
-    expect(parseSessionsFile({ sessions: [{ ...session, agentId: 'other' }] })).toBe(
-      'session 0 is malformed',
-    )
-    expect(parseSessionsFile({ sessions: [{ ...session, origin: 'x' }] })).toBe(
-      'session 0 is malformed',
-    )
+    for (const bad of [{ ...session, agentId: 'other' }, { ...session, origin: 'x' }, null]) {
+      const left: UnreadableEntry[] = []
+      expect(parseSessionsFile({ sessions: [bad, session] }, left)).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+      expect(left).toEqual([{ list: 'sessions', value: bad }])
+    }
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
   })
 
@@ -1503,6 +1506,19 @@ describe('the host files', () => {
       version: 1,
       routines: [{ ...routine, keptRunSessions: 100 }],
     })
+    // Keeping all is a mark beside the largest number, since versions before 0.1.98 refuse the
+    // whole file for another one. A number another computer chose waits beside the one in effect.
+    const all = { ...routine, keptRunSessions: 200, keepAllRunSessions: true }
+    const waiting = { ...routine, keptRunSessions: 100, waitingKeptRunSessions: 10 }
+    expect(parseRoutinesFile({ routines: [all, waiting] })).toEqual({
+      version: 1,
+      routines: [all, waiting],
+    })
+    expect(
+      parseRoutinesFile({
+        routines: [{ ...routine, keepAllRunSessions: 'yes', waitingKeptRunSessions: 30 }],
+      }),
+    ).toEqual({ version: 1, routines: [routine] })
     expect(parseRoutinesFile({ routines: [{ ...routine, keptRunSessions: 30 }] })).toBe(
       'routine 0 is malformed',
     )
@@ -1595,6 +1611,11 @@ describe('the host files', () => {
           rememberedRepositories: ['packages/nested/deep'],
         },
       ],
+    })
+    expect(parseProjectsFile({ projects: [], followedMoves: ['a', 1, 'b'] })).toEqual({
+      version: 1,
+      projects: [],
+      followedMoves: ['a', 'b'],
     })
     expect(parseProjectsFile({ projects: [{ ...project, addedAt: -1 }] })).toBe(
       'project 0 is malformed',

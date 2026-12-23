@@ -53,7 +53,7 @@ import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
 import { setEntryShown, useEntryShown } from '@renderer/features/slots/choices'
-import { pluginIcon } from '@renderer/features/slots/plugin-icon'
+import { slotIcon } from '@renderer/features/slots/plugin-icon'
 import { openPluginMain } from '@renderer/stores/plugin-page'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { DangerButton, Pill, SettingSwitch } from '@renderer/features/settings/controls'
@@ -231,12 +231,15 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
     const view = contents.views.find((item) => item.id === slot.view)
     const title = languageText(slot.title, locale)
     const entry = { decl: slot, plugin: { pluginId: plugin.id }, offered: slotOffered(slot, slots) }
-    // The menu bar's panel and the island are only in the desktop app on a Mac.
-    const here = !slotSpec(slot.slot).desktop || (isMac && !isWeb)
+    // A computer's own notifications are set on it; the menu bar's panel and the island are only in
+    // the desktop app on a Mac.
+    const notice = slot.slot === 'notice.kind'
+    const here =
+      !slotSpec(slot.slot).desktop || (!isWeb && (notice ? scope.hostId === null : isMac))
     rows.push(
       <WhereRow
         key={`slot:${slot.id}`}
-        icon={pluginIcon(slot.icon ?? view?.icon)}
+        icon={slotIcon(slot, view?.icon)}
         place={t(`plugin.where.slot.${slot.slot}`)}
         title={title}
         note={slot.description ? languageText(slot.description, locale) : null}
@@ -262,7 +265,9 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
               />
             </>
           ) : (
-            <span className="k-plug-where__place">{t('plugin.where.macOnly')}</span>
+            <span className="k-plug-where__place">
+              {t(notice ? 'plugin.where.itsComputer' : 'plugin.where.macOnly')}
+            </span>
           ))
         }
       />,

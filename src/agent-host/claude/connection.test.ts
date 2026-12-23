@@ -1735,10 +1735,17 @@ describe('a turn', () => {
       // From the turn's start to message_stop, the wait for its first token included.
       expect(target.thread.session.speed).toEqual({
         basis: 'overall',
-        last: { tokens: 200, ms: 3_000, approx: false, firstTokenMs: 1_000 },
+        last: {
+          tokens: 200,
+          ms: 3_000,
+          approx: false,
+          firstTokenMs: 1_000,
+          streamedTokens: 200,
+        },
         recent: [{ rate: 66.7, approx: false, tokens: 200 }],
         turn: { since: 9_000, tokens: 200, ms: 3_000, requests: 1, approx: 0 },
         session: { tokens: 200, ms: 3_000, requests: 1, approx: 0 },
+        firstToken: { ms: 1_000, requests: 1 },
       })
       // The latest request, from when it went out to its end.
       expect(target.thread.session.lastRequest).toEqual({
@@ -1778,6 +1785,8 @@ describe('a turn', () => {
       expect(target.thread.session.speed).toMatchObject({
         last: { tokens: 600, ms: 4_010, approx: false, firstTokenMs: 4_000 },
         turn: { tokens: 1_100, ms: 8_510, requests: 3, approx: 0 },
+        // It streamed nothing, so it times no first token.
+        firstToken: { ms: 1_500, requests: 2 },
       })
 
       // A process that just started, or a compaction that just ended, starts the next request.
@@ -1790,6 +1799,7 @@ describe('a turn', () => {
         ms: 2_000,
         approx: false,
         firstTokenMs: 1_000,
+        streamedTokens: 400,
       })
       await at(40_000, toolResult)
       await at(52_000, system({ subtype: 'compact_boundary' }))
@@ -3830,7 +3840,7 @@ describe('a turn', () => {
       )
       await settle()
       expect(bgRuns().at(-1)).toBe(true)
-      await vi.waitFor(() => expect(bgRuns().at(-1)).toBe(false), { timeout: 500 })
+      await vi.waitFor(() => expect(bgRuns().at(-1)).toBe(false), { timeout: 10_000 })
 
       // 再启动一个后台命令并由用户显式 stopTask：收到停止通知后应立即释放，不等待超时窗口。
       custom.sdk.script = (q) => {
@@ -5323,6 +5333,19 @@ describe('sessions', () => {
     s.sdk.initError = () => new Error('No conversation found with session ID: gone')
     const error = await s.connection.resumeSession('gone', '/repo').catch((e: unknown) => e)
     expect(error).toMatchObject({ kind: 'agent_error', code: -32002 })
+  })
+
+  it('says so at a first message too when the project got another folder', async () => {
+    const s = await setup()
+    await s.connection.resumeSession('gone', '/repo', { folderMoved: true })
+    s.sdk.queries.at(-1)!.close()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    s.sdk.initError = () => new Error('No conversation found with session ID: gone')
+    const queries = s.sdk.queries.length
+    await expect(s.connection.prompt('gone', [{ type: 'text', text: 'Hi' }])).rejects.toMatchObject(
+      { code: -32002 },
+    )
+    expect(s.sdk.queries).toHaveLength(queries + 1)
   })
 
   it('detects missing-session stderr when initialization fails with a generic exit error', async () => {

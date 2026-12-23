@@ -33,11 +33,13 @@ export const BOT_WEBHOOK_CAUSES = [
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
 
-/** The causes of failed work whose text names a computer. */
-export type BotRequestCause = Extract<
-  BotWebhookCause,
-  'host_outdated' | 'host_offline' | 'grant_gone'
->
+/** The causes of failed work whose text names a computer or an agent. */
+const REQUEST_CAUSES = ['host_outdated', 'host_offline', 'grant_gone', 'no_mode'] as const
+export type BotRequestCause = (typeof REQUEST_CAUSES)[number]
+
+export function isRequestCause(value: unknown): value is BotRequestCause {
+  return (REQUEST_CAUSES as readonly unknown[]).includes(value)
+}
 
 /** The most calls one webhook got within a minute lately, shown so its owner may set a limit. */
 export interface BotWebhookBurst {

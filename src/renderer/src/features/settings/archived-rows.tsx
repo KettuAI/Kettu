@@ -242,7 +242,9 @@ export function ArchivedProjectCard({
                   <span className="k-ar-title" title={item.title}>
                     {item.title}
                   </span>
-                  {item.summary.bot && <ArchivedBotBadge bot={item.summary.bot} />}
+                  {item.summary.bot && (
+                    <ArchivedBotBadge bot={item.summary.bot} moved={item.summary.botMoved} />
+                  )}
                   {item.subSessionCount > 0 && (
                     <span className="k-ar-kids">
                       <Icon icon={ArrowRight01Icon} size={11} />
@@ -449,7 +451,9 @@ function FullArchivedRow({
         <Highlight text={entry.title} query={query} />
       </span>
 
-      {entry.summary.bot && <ArchivedBotBadge bot={entry.summary.bot} />}
+      {entry.summary.bot && (
+        <ArchivedBotBadge bot={entry.summary.bot} moved={entry.summary.botMoved} />
+      )}
 
       {entry.parentTitle !== null && (
         <span className="k-ar-sub" title={t('archived.parent', { title: entry.parentTitle })}>
@@ -490,14 +494,16 @@ function FullArchivedRow({
 
       {!selecting && (
         <span className="k-ar-acts">
-          <SetButton
-            size="sm"
-            loading={restoring}
-            icon={<Icon icon={Undo02Icon} size={13} />}
-            onClick={() => void handleRestore()}
-          >
-            {t('archived.restore')}
-          </SetButton>
+          {!entry.summary.botMoved && (
+            <SetButton
+              size="sm"
+              loading={restoring}
+              icon={<Icon icon={Undo02Icon} size={13} />}
+              onClick={() => void handleRestore()}
+            >
+              {t('archived.restore')}
+            </SetButton>
+          )}
           <IconAction
             label={deletable ? t('archived.delete') : t('archived.deleteBotWorkRunning')}
             icon={Delete02Icon}
@@ -586,18 +592,30 @@ export function ArchivedTaskRow({
   )
 }
 
-function ArchivedBotBadge({ bot }: { bot: NonNullable<ArchivedEntry['summary']['bot']> }) {
-  const { t } = useTranslation('bots')
+function ArchivedBotBadge({
+  bot,
+  moved = false,
+}: {
+  bot: NonNullable<ArchivedEntry['summary']['bot']>
+  moved?: boolean
+}) {
+  const { t } = useTranslation(['bots', 'settings'])
   const live = useBotsStore((s) => s.byId[bot.botId])
   const name = live?.name ?? bot.botName ?? (bot.botHandle ? `@${bot.botHandle}` : 'Bot')
-  const label = bot.role === 'main' ? `${name} · ${t('sourceShort.main')}` : name
+  const kind = moved
+    ? t('settings:archived.botMoved')
+    : bot.role === 'main'
+      ? t('sourceShort.main')
+      : null
+  const hint = moved
+    ? t('settings:archived.botMovedHint')
+    : bot.botHandle
+      ? `@${bot.botHandle}`
+      : name
   return (
-    <span
-      className="k-ar-kids inline-flex items-center gap-1"
-      title={bot.botHandle ? `@${bot.botHandle}` : name}
-    >
+    <span className="k-ar-kids inline-flex items-center gap-1" title={hint}>
       {live && <BotAvatar avatar={live.avatar} name={live.name} botId={live.id} size={14} />}
-      <span>{label}</span>
+      <span>{kind ? `${name} · ${kind}` : name}</span>
     </span>
   )
 }

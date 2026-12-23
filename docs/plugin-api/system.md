@@ -35,14 +35,17 @@ async function tell(title, body) {
 
 Needs `system.notify`. Shows a notification with the plugin's name on it.
 
-| Field     | Type     | Meaning                                                                                                                                                     |
-| --------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `title`   | `string` | At most 120 characters.                                                                                                                                     |
-| `body`    | `string` | At most 500 characters. May be left out.                                                                                                                    |
-| `id`      | `string` | Your name for it, at most 64 characters. Another one with the same `id` replaces it. Left out, Kettu makes one up.                                          |
-| `onClick` | any JSON | What `system.notificationClicked` gives back when the user clicks, at most 4,000 characters as JSON. Without it a click brings Kettu's window to the front. |
+| Field     | Type     | Meaning                                                                                                                                                                                                                                                    |
+| --------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `title`   | `string` | At most 120 characters.                                                                                                                                                                                                                                    |
+| `body`    | `string` | At most 500 characters. May be left out.                                                                                                                                                                                                                   |
+| `id`      | `string` | Your name for it, at most 64 characters. Another one with the same `id` replaces it. Left out, Kettu makes one up.                                                                                                                                         |
+| `kind`    | `string` | Which of the plugin's kinds of notifications it is of: the `id` of a [`notice.kind`](./slots.md#noticekind-kinds-of-notifications) entry, which the user can turn off alone. One the manifest does not declare fails the call. Left out, it is of no kind. |
+| `onClick` | any JSON | What `system.notificationClicked` gives back when the user clicks, at most 4,000 characters as JSON. Without it a click brings Kettu's window to the front.                                                                                                |
 
-It gives `{ id, shown }`. `shown` is false when the user's settings kept it from showing: notifications are off, or those of plugins are. That is the user's choice and no error, so do not ask again or look for another way.
+It gives `{ id, shown }`. `shown` is false when the user's settings kept it from showing: the notifications of plugins or of its `kind` are off, or its `kind` shows only while Kettu is not in front. That is the user's choice and no error, so do not send it again or look for another way.
+
+A plugin that notifies of more than one thing should declare [kinds](./slots.md#noticekind-kinds-of-notifications), so the user can keep the ones they need.
 
 ### Event `system.notificationClicked`
 
@@ -182,7 +185,7 @@ hold()
 
 ## Mistakes to avoid
 
-- **A notification for everything.** Users turn off the ones of a plugin that is loud. Notify when they have to do something, and use one `id` for news about the same thing.
+- **A notification for everything.** Users turn off the ones of a plugin that is loud. Notify when they have to do something, use one `id` for news about the same thing, and give each sort of news a `kind`.
 - **Opening a page from a wake or an event.** It is refused. Notify, and open it on the click.
 - **Asking for `system.open` twice in one click.** The second fails: one click opens one thing.
 - **Fixed key combinations.** Someone else has them. Use a setting, and say in the status line when it was refused.

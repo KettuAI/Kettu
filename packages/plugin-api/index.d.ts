@@ -1786,9 +1786,9 @@ export interface KettuCalls {
   'system.available': { args: []; result: SystemAbilities }
   /**
    * Shows a notification of the system's, under the plugin's name. Needs `system.notify`.
-   * `shown` is false when the user's settings kept it from showing: notifications or those of
-   * plugins are off, or the system does not allow them. A second one with the same `id` replaces
-   * the first.
+   * `shown` is false when the user's settings kept it from showing: those of plugins or its `kind`
+   * are off, or its kind waits until Kettu is not in front. Do not send it again. A second one with
+   * the same `id` replaces the first.
    *
    * `onClick` is any JSON value, at most 4,000 characters of it, that comes back in
    * `system.notificationClicked` when the user clicks; without it a click brings Kettu forward.
@@ -4540,6 +4540,11 @@ export interface SystemNotice {
   body?: string
   /** Your own name for it, at most 64 characters: another with the same one replaces it. */
   id?: string
+  /**
+   * The `id` of the `notice.kind` entry under `slots` it is of, which the user can turn off alone.
+   * One the manifest does not declare fails the call; without it the notification is of no kind.
+   */
+  kind?: string
   /** Any JSON value, given back in `system.notificationClicked`. */
   onClick?: unknown
 }
@@ -4709,6 +4714,15 @@ export interface PluginManifestSearchSlot extends PluginManifestSlotMore {
   slot: 'search.source'
 }
 
+/**
+ * A kind of notification, which `system.notify` names as `kind`. Settings lists it beside Kettu's
+ * own, for the user to turn off or to choose its sound and when it shows. Needs the permission
+ * `system.notify`.
+ */
+export interface PluginManifestNoticeSlot extends PluginManifestSlotCommon {
+  slot: 'notice.kind'
+}
+
 /** An entry under `slots`. An entry whose slot this Kettu does not have is passed over. */
 export type PluginManifestSlot =
   | PluginManifestPageSlot
@@ -4725,6 +4739,7 @@ export type PluginManifestSlot =
   | PluginManifestFenceSlot
   | PluginManifestExportSlot
   | PluginManifestSearchSlot
+  | PluginManifestNoticeSlot
 
 /** What `slot.run` is told: the entry, and only what the user clicked it on. */
 export interface SlotRunRequest {

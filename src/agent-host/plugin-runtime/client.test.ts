@@ -889,6 +889,7 @@ describe('the sample plugin and the published types', () => {
       'sessions.summary',
       'prompt.attach',
       'requests.check',
+      'system.notify',
       'network:hooks.example.com',
     ])
     expect(pkg.contents.events).toEqual([
@@ -905,6 +906,7 @@ describe('the sample plugin and the published types', () => {
       { slot: 'statusbar.item', id: 'waiting', view: 'states' },
       { slot: 'search.source', id: 'find-state' },
       { slot: 'export.format', id: 'outline', when: { of: ['conversation'] } },
+      { slot: 'notice.kind', id: 'post-failed' },
     ])
     expect(pkg.contents.warnings).toEqual([])
     expect(pkg.contents.mentions).toMatchObject([{ id: 'states' }])

@@ -1,7 +1,7 @@
 // The Idle sessions group's rows: the warning while a Claude Code version is in fallback, and the
 // choice of when idle sessions let their agent go.
 
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
@@ -14,6 +14,7 @@ import {
 } from '@shared/idle-release'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { readIdleRelease } from '@renderer/stores/idle-release'
 import { ControlError, Segmented, SettingSelect, SettingSwitch } from './controls'
 import { BlockLine, Notice } from './rows'
 import { useApply } from './use-apply'
@@ -43,12 +44,12 @@ function duration(t: TFunction<'settings'>, minutes: number): string {
 function autoLine(t: TFunction<'settings'>, { memory, rule }: IdleReleaseState): string | null {
   if (!rule) return null
   if (rule.now) return t('agents.idle.auto.critical')
-  if (rule.limit === 0) return t('agents.idle.auto.noneKept')
   const values = {
     outOfView: duration(t, rule.outOfView),
     inView: duration(t, rule.inView),
     limit: rule.limit,
   }
+  if (rule.limit === 0) return t('agents.idle.auto.noneKept', values)
   if (memory === 'unknown') return t('agents.idle.auto.unknown', values)
   const level = memory === 'tight' ? 'tight' : 'plenty'
   return rule.limit === null
@@ -79,7 +80,9 @@ export function IdleCompact({ text }: { text: ReactNode }) {
 
 export function IdleRelease({ text, state }: { text: ReactNode; state: IdleReleaseState | null }) {
   const { t } = useTranslation('settings')
-  const { useSettingsStore } = useHostScope()
+  const { hostId, useSettingsStore } = useHostScope()
+  // The page's hooks stay mounted while Settings is open; this block mounts each time it is shown.
+  useEffect(() => readIdleRelease(hostId), [hostId])
   const idle = useSettingsStore((s) => s.settings.idleSessions) ?? DEFAULT_SETTINGS.idleSessions
   const [apply, error] = useApply()
   const set = (change: Partial<IdleSessionsSettings>) => apply({ idleSessions: change })

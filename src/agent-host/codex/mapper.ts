@@ -483,6 +483,8 @@ export class ThreadMapper {
   private sentAt: number | null = null
   /** When the request running now first showed output, if it has. */
   private firstOutputAt: number | null = null
+  /** Whether that request's reasoning reached Kettu, so its tokens came after its first output. */
+  private reasoned = false
 
   constructor(
     configContext: CodexConfigWarningContext = {},
@@ -1211,12 +1213,14 @@ export class ThreadMapper {
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
         this.firstOutputAt ??= ctx.now
+        if (method.startsWith('item/reasoning/')) this.reasoned = true
         return
       case 'item/started': {
         // Any item the model writes, a tool call or hidden reasoning included, is its first output.
         const type = (p.item as ThreadItem | undefined)?.type
         if (type !== undefined && type !== 'userMessage' && type !== 'subAgentActivity') {
           this.firstOutputAt ??= ctx.now
+          if (type === 'reasoning') this.reasoned = true
         }
         return
       }
@@ -1230,11 +1234,14 @@ export class ThreadMapper {
         const last = (p.tokenUsage as ThreadTokenUsage | undefined)?.last
         const firstOutputAt = this.firstOutputAt
         const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
+        const reasoned = this.reasoned
         this.firstOutputAt = null
+        this.reasoned = false
         this.sentAt = ctx.now
         // A compaction reports a total with no input or output.
         if (!last || ctx.cancelling || (last.inputTokens === 0 && last.outputTokens === 0)) return
-        const sample = timeRequest(last.outputTokens, sentAt, firstOutputAt, ctx.now)
+        const hidden = reasoned ? 0 : last.reasoningOutputTokens
+        const sample = timeRequest(last.outputTokens, sentAt, firstOutputAt, ctx.now, hidden)
         const session = ctx.thread.session
         const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
         // Codex counts the cached and cache-written input in its input.

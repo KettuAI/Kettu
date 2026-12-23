@@ -188,7 +188,7 @@ describe('requests saved before the database', () => {
     const loaded = await openStorage(dir).loadRequests()
     expect(loaded.map(({ id }) => id)).toEqual(['req-1'])
     expect(existsSync(requestsFile(dir))).toBe(false)
-    const aside = readdirSync(path.join(dir, 'state')).find((name) => name.includes('.unread-'))
+    const aside = readdirSync(path.join(dir, 'state')).find((name) => name.includes('.corrupt-'))
     expect(readFileSync(path.join(dir, 'state', aside!), 'utf8')).toContain('broken')
   })
 
@@ -238,5 +238,73 @@ describe('requests saved before the database', () => {
     const page = await again.requests.requestPage(BOT, null, 100)
     expect(page!.requests.every((item) => item.prompt === prompt)).toBe(true)
     expect((await again.records.allRequests(BOT))!).toHaveLength(700)
+  })
+})
+
+describe('Bot files that do not read whole', () => {
+  const handoffsFile = (dir: string) => path.join(dir, 'state', 'bots-handoffs.json')
+  const copiesOf = (dir: string, file: string): string[] =>
+    readdirSync(path.join(dir, 'state'))
+      .filter((name) => name.startsWith(`${path.basename(file)}.corrupt-`))
+      .map((name) => readFileSync(path.join(dir, 'state', name), 'utf8'))
+  const handoff = (n: number, over: object = {}) => ({
+    id: `handoff-${n}`,
+    botId: BOT,
+    sourceSessionId: 's-1',
+    entryId: `e-${n}`,
+    prompt: 'Look',
+    phase: 'awaiting_main',
+    requestIds: [],
+    createdAt: n,
+    updatedAt: n,
+    ...over,
+  })
+  const writeHandoffs = (dir: string, text: string): void => {
+    mkdirSync(path.join(dir, 'state'), { recursive: true })
+    writeFileSync(handoffsFile(dir), text)
+  }
+
+  it('keep a copy of the hand-offs, the others, and the one that did not read', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const later = handoff(2, { phase: 'later_phase' })
+    const text = JSON.stringify({ version: 1, handoffs: [handoff(1), later, handoff(3)] })
+    writeHandoffs(dir, text)
+    const store = openStorage(dir)
+    const { handoffs } = await store.loadHandoffLedger()
+    expect(handoffs.map(({ id }) => id)).toEqual(['handoff-1', 'handoff-3'])
+    await store.saveHandoffs(handoffs)
+    expect(copiesOf(dir, handoffsFile(dir))).toEqual([text])
+    expect(store.unreadable[1].notices()).toMatchObject([{ kind: 'botHandoffs', entries: 1 }])
+
+    // As a version that knows the phase finds it.
+    const kept = path.join(dir, 'state', 'bots-handoffs-unreadable.json')
+    writeFileSync(kept, readFileSync(kept, 'utf8').replace('later_phase', 'waiting_requests'))
+    const back = await openStorage(dir).loadHandoffs()
+    expect(back.map(({ id }) => id).sort()).toEqual(['handoff-1', 'handoff-2', 'handoff-3'])
+    expect(readFileSync(handoffsFile(dir), 'utf8')).toContain('handoff-2')
+  })
+
+  it('keep one copy of hand-offs that are not JSON', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeHandoffs(dir, '{"version":1,"hand')
+    for (let run = 0; run < 2; run++) {
+      expect(await openStorage(dir).loadHandoffs()).toEqual([])
+    }
+    await openStorage(dir).saveHandoffs([])
+    expect(copiesOf(dir, handoffsFile(dir))).toEqual(['{"version":1,"hand'])
+  })
+
+  it('keep a copy of the requests before a database that takes none has them rewritten', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), { id: 'broken' }])
+    const before = readFileSync(requestsFile(dir), 'utf8')
+    const records = flakyRecords(dir)
+    records.down = true
+    const store = openStorage(dir, records)
+    const loaded = await store.loadRequests()
+    await store.saveRequests([...loaded, request(2)])
+    expect(readFileSync(requestsFile(dir), 'utf8')).not.toContain('broken')
+    expect(copiesOf(dir, requestsFile(dir))).toEqual([before])
+    expect(store.unreadable[0].notices()).toMatchObject([{ kind: 'botRequests', entries: 1 }])
   })
 })

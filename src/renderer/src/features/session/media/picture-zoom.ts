@@ -18,6 +18,7 @@ import {
   bounded,
   fitZoom,
   isZoomed,
+  MAX_ZOOM,
   PIXELATED_FROM,
   snapped,
   stepZoom,
@@ -136,10 +137,13 @@ export function usePictureZoom({
     }, SETTLE_MS)
     setZoomed(isZoomed(camera.current, fit.current))
     // The zoom is shown to whole percent: a pan, which leaves it as it was, re-renders nothing.
+    // Reaching either end does, since the buttons change there.
     setZoom((previous) =>
       previous &&
       previous.fit === fit.current &&
-      Math.round(previous.z * 100) === Math.round(z * 100)
+      Math.round(previous.z * 100) === Math.round(z * 100) &&
+      isZoomed(previous, fit.current) === isZoomed(camera.current, fit.current) &&
+      previous.z >= MAX_ZOOM === z >= MAX_ZOOM
         ? previous
         : { z, fit: fit.current },
     )
@@ -163,13 +167,17 @@ export function usePictureZoom({
       glideTo.current = animate(0, 1, {
         ...follow,
         onUpdate: (k) => {
-          // The zoom on a log scale, so a step feels the same at every level.
+          // The zoom on a log scale, so a step feels the same at every level. The last frame takes
+          // the target itself, which the logarithm misses by a rounding error.
           const z = Math.exp(Math.log(start.z) + (Math.log(target.z) - Math.log(start.z)) * k)
-          camera.current = {
-            z,
-            x: start.x + (target.x - start.x) * k,
-            y: start.y + (target.y - start.y) * k,
-          }
+          camera.current =
+            k >= 1
+              ? target
+              : {
+                  z,
+                  x: start.x + (target.x - start.x) * k,
+                  y: start.y + (target.y - start.y) * k,
+                }
           draw()
         },
       })

@@ -42,6 +42,7 @@ import { base64Bytes } from './carried'
 import { copyPicture, isSvgMimeType } from './copy-picture'
 import { openMedia, peekMedia, subscribeMedia, type OpenMediaOptions } from './grants'
 import { handleZoomKeys, type PictureControls } from './picture-zoom'
+import { playStopped } from './playback'
 import { showFileAction } from './show-file'
 import { placeOf } from './viewer-motion'
 import { draftItems, threadItems, viewerProbeOrder, type ViewerItem } from './viewer-items'
@@ -423,7 +424,11 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     viewer.currentTime = inline.currentTime
     const playing = !inline.paused
     inline.pause()
-    if (playing) void viewer.play().catch(() => {})
+    if (!playing) return
+    viewer.play().catch((e: unknown) => {
+      if (!mounted.current || viewing.current !== key || playStopped(e)) return
+      say({ tone: 'failed', text: t('viewer.playFailed'), detail: errorMessage(e) })
+    })
   }
   const handBack = (playOn: boolean) => {
     const held = player.current
@@ -559,8 +564,11 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
         setCopyFeedback('idle')
         say({ tone: 'failed', text: t('viewer.copyFailed'), detail: errorMessage(e) })
       } finally {
-        clearTimeout(copyBusyTimer.current)
-        if (copySeq.current === seq) copyRunning.current = false
+        // A later copy, of the picture stepped to, has the timer by now.
+        if (copySeq.current === seq) {
+          clearTimeout(copyBusyTimer.current)
+          copyRunning.current = false
+        }
       }
     })()
   }

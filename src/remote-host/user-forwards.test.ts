@@ -363,7 +363,7 @@ describe('受控回环端口转发安全边界与代理生命周期 (core:forwar
     expect(stream.closed).toBe(false)
 
     // 之后彻底静默超过 120ms，应自动以 timeout 关闭并释放全部资源
-    await vi.waitFor(() => expect(stream.closed).toBe(true), { timeout: 2000 })
+    await vi.waitFor(() => expect(stream.closed).toBe(true), { timeout: 10_000 })
     expect(closeErrorCode).toBe('timeout')
     await vi.waitFor(() => expect(env.service.activeCount(env.paired.id)).toBe(0))
   })

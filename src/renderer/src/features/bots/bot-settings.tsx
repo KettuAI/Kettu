@@ -145,6 +145,7 @@ import {
 } from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
+import { BotGrantEffects } from '@renderer/features/permissions/bot-grant-effects'
 import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
 import { Fact, PlainRow, Section } from './entry-rows'
 import { HeldGrants } from './held-grants'
@@ -1293,7 +1294,15 @@ function ProjectsPage({
       <Section
         label={t('manage.granted')}
         count={places.length || undefined}
-        foot={t('manage.levelsNote')}
+        note={
+          <BotGrantEffects
+            home={home}
+            agentId={bot.agentId}
+            grants={places.flatMap(({ grant }) => ('hostId' in grant ? [grant] : []))}
+            place="note"
+            fallback={<GroupNote>{t('manage.levelsNote')}</GroupNote>}
+          />
+        }
       >
         {places.length === 0 && (
           <div className="k-row">
@@ -2043,7 +2052,7 @@ function ComputerSection({
               {t('manage.moveConfirmTitle', { name: bot.name, host: moveToName })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('manage.moveConfirmBody', { host: moveToName })}
+              {t('manage.moveConfirmBody', { name: bot.name, host: moveToName })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <DialogLedger
@@ -2053,13 +2062,11 @@ function ComputerSection({
                 items: [t('manage.moveLedgerMoveItem')],
               },
               {
-                label: t('manage.moveLedgerClean'),
-                tone: 'gone',
-                items: [t('manage.moveLedgerCleanItem')],
-              },
-              {
                 label: t('delete.stays'),
-                items: [t('manage.moveLedgerStaysItem', { name: bot.name })],
+                items: [
+                  t('manage.moveLedgerChatsItem', { host: homeName }),
+                  t('manage.moveLedgerStaysItem', { name: bot.name }),
+                ],
               },
             ]}
           />

@@ -269,10 +269,20 @@
     "timeLimitDescription": "运行到达这个时间后自动中止，等待批准的时间一并计入。",
     "limits": "限制",
     "keptRuns": "保留的运行会话",
-    "keptRunsDescription": "更早的运行会话会被移除，结果仍留在运行记录里。",
+    "keptRunsDescription": "更早的运行会话会被删除，结果仍留在运行记录里。置顶的、有草稿的、第一条消息之后又写过消息的、正在运行或等你处理的，以及有未提交或未合并改动的会话始终保留，也不计入数量。",
+    "keptRunsAll": "全部",
+    "keptRunsAllDescription": "不会自动删除任何运行会话。",
+    "keptRunsOlderHost": "更早的运行会话会被删除，置顶的也不例外，结果仍留在运行记录里。更新这台电脑上的 Kettu 后，仍有用的会话会保留。",
+    "keptRunsWaiting": "已在另一台电脑上设为最近 {{waiting}} 次。你看过会删除多少会话并确认之前，这台电脑仍保留最近 {{kept}} 次。",
+    "keptRunsWaitingAll": "已在另一台电脑上设为最近 {{waiting}} 次。你看过会删除多少会话并确认之前，这台电脑仍全部保留。",
+    "keptRunsReview": "查看",
     "keptRunsOption": "最近 {{count}} 次",
-    "keptConfirm_other": "只保留最近 {{count}} 次；这些运行的结果仍留在运行记录里。",
-    "keptConfirmAction": "移除",
+    "keptConfirm_other": "删除后无法恢复。最近 {{count}} 次和始终保留的会话会留下，结果仍留在运行记录里。",
+    "keptConfirmOlderHost_other": "只保留最近 {{count}} 次；这些运行的结果仍留在运行记录里。",
+    "keptConfirmNoneTitle_other": "保留最近 {{count}} 次？",
+    "keptConfirmNone": "现在不会删除会话。之后有新的运行开始时，更早的会话会被删除，结果仍留在运行记录里。",
+    "keptConfirmNoneAction": "保留",
+    "keptConfirmAction": "删除",
     "schedule": "计划",
     "scheduleHint": "按本地时间",
     "scheduleNotSaved": "这个计划尚未保存；修正后即可保存。",
@@ -301,7 +311,7 @@
     "deleteSynced": "定时任务同步已开启，其他同步的电脑上也会一起删掉。",
     "deleteConfirm": "删除",
     "deleteFailed": "无法删除定时任务：{{error}}",
-    "keptConfirmTitle_other": "移除 {{count}} 个更早的运行会话？"
+    "keptConfirmTitle_other": "删除 {{count}} 个更早的运行会话？"
   },
   "runsHint": {
     "now": "立即运行可以先试一次。",
@@ -312,6 +322,15 @@
     "newAt": "创建之后，立即运行可以先试一次，或等第一次运行：{{when}}。"
   },
   "permission": {
+    "held": {
+      "outside": "有 Kettu 外部的人要求建立或修改了这个定时任务。",
+      "chat": "这个定时任务是在权限受限的聊天里建立或修改的。",
+      "read": "不管下面怎么设，它运行时只能读取。",
+      "write": "它运行时最多只能读取和修改文件。",
+      "commands": "它运行时最多只能读取、修改文件和运行命令。",
+      "full": "它运行时按下面的设置来。",
+      "own": "在这里改动任意一项设置，它就算你自己的了。"
+    },
     "levels": "权限",
     "level": {
       "read": {

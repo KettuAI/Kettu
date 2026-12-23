@@ -102,6 +102,7 @@ export function requestStart(request: BotRequest): BotRequestStart {
     outside:
       kind === 'channel' ||
       kind === 'webhook' ||
+      request.source.outside === true ||
       request.handoffOrigin === 'outside' ||
       Boolean(hostId) ||
       request.fromChannel === true,

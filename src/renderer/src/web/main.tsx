@@ -4,6 +4,8 @@
 // any of them is imported.
 
 import '@shared/url-parse-polyfill'
+// Before any store reads what it kept by a project's folder.
+import '../lib/project-moves-start'
 import './web.css'
 
 import type { KettuApi } from '@shared/ipc'

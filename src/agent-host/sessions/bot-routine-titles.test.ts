@@ -142,6 +142,8 @@ describe('titles of Bot routine sessions (#9266)', () => {
         cancel: (id) => sessions.cancel(id),
         delete: (id) => sessions.delete(id),
         has: (id) => sessions.has(id),
+        runHold: () => null,
+        settledRunHold: async () => null,
         summary: (id) => (sessions.has(id) ? sessions.summary(id) : null),
       },
       agents: {

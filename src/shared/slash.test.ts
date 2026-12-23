@@ -9,10 +9,12 @@ import {
 import {
   applySlashChoice,
   botDraftSlashCommands,
+  isMultiAgentSlashCommand,
   keepsCompletedSlash,
   leadingCommands,
   mergeCommands,
   nextSlashPopoverState,
+  orderSlashMatches,
   slashAt,
   slashKeys,
   slashPopoverAt,
@@ -419,5 +421,65 @@ describe('commands that stack at the start of a message', () => {
     const text = '/plan /grill-me x'
     expect(slashPopoverAt(text, '/plan /grill-me'.length, AGY)).toBeNull()
     expect(slashPopoverAt('/plan x /grill-me y', '/plan x /grill-me'.length, AGY)).not.toBeNull()
+  })
+})
+
+describe('commands whose name holds a space', () => {
+  const BOARD: SlashCommand = { name: 'swarm board', description: 'Open the board' }
+  const SWARM: SlashCommand = { name: 'swarm', description: 'Start a swarm' }
+  const BTW: SlashCommand = { name: 'btw', description: 'Side question' }
+  const ALONE = [BOARD, BTW, REVIEW_SKILL]
+  const BOTH = [BOARD, BTW, SWARM, REVIEW_SKILL]
+  const pick = (text: string, chosen: SlashCommand, commands: readonly SlashCommand[]) => {
+    const caret = text.indexOf('|')
+    const typed = text.replace('|', '')
+    return applySlashChoice(typed, slashAt(typed, caret)!, chosen, commands).text
+  }
+
+  it('reads the longest name the text starts with', () => {
+    for (const names of [
+      ['swarm', 'swarm board'],
+      ['swarm board', 'swarm'],
+    ]) {
+      const read = (text: string) => leadingCommands(text, names).map((command) => command.name)
+      expect(read('/swarm board')).toEqual(['swarm board'])
+      expect(read('/swarm board x')).toEqual(['swarm board'])
+      expect(read('/swarm boards')).toEqual(['swarm'])
+      expect(read('/swarm fix it')).toEqual(['swarm'])
+      expect(read('/swarms')).toEqual([])
+    }
+  })
+
+  it('replaces the whole command with the one chosen next (#9510)', () => {
+    for (const commands of [ALONE, BOTH]) {
+      expect(pick('/swarm board /bt|', BTW, commands)).toBe('/btw ')
+      expect(pick('/swarm board why /bt|', BTW, commands)).toBe('/btw why ')
+      expect(pick('/swarm| board', BTW, commands)).toBe('/btw ')
+      expect(pick('/swa|rm board why', BTW, commands)).toBe('/btw why')
+      expect(pick('/swarm| board', BOARD, commands)).toBe('/swarm board ')
+      expect(pick('/swarm| board why', REVIEW_SKILL, commands)).toBe('/code-review why')
+    }
+    expect(pick('/swarm| board', SWARM, BOTH)).toBe('/swarm ')
+    expect(pick('/swarm| the board', BTW, BOTH)).toBe('/btw the board')
+  })
+
+  it('keeps each group of the list together, the best match first (#9511)', () => {
+    const list = [BOARD, BTW, SWARM, { name: 'debug', description: 'Debug' }]
+    const shown = (query: string) =>
+      orderSlashMatches(list, query).map((command) => [
+        command.name,
+        isMultiAgentSlashCommand(command),
+      ])
+    expect(shown('b')).toEqual([
+      ['btw', false],
+      ['debug', false],
+      ['swarm board', true],
+    ])
+    expect(shown('sw')).toEqual([
+      ['swarm board', true],
+      ['swarm', true],
+    ])
+    expect(shown('').map(([name]) => name)).toEqual(['swarm board', 'swarm', 'btw', 'debug'])
+    expect(shown('none')).toEqual([])
   })
 })

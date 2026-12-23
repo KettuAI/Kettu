@@ -51,6 +51,8 @@ function syncedPart(event: HostEvent): { key: string; value: unknown } | null | 
           routine.reportPolicy,
           routine.timeLimitMinutes,
           routine.keptRunSessions,
+          routine.keepAllRunSessions,
+          routine.waitingKeptRunSessions,
           routine.enabled,
         ],
       }
