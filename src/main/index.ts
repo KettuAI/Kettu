@@ -223,6 +223,7 @@ import { KettuUnauthorized } from './sharing/kettu'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
+import { ScreenWindows } from './remote-desktop/screen-windows'
 import { RemoteHost } from './remote-host'
 import { RemoteOffers } from './remote-offer'
 import {
@@ -499,6 +500,7 @@ async function start(): Promise<void> {
     (url) => rendererPage(url) === 'index',
     (contents) => isRevoked(contents) || hasPendingFrame(contents),
     () => !!computerHold?.window,
+    (url) => rendererPage(url) === 'screen',
   )
   allowCallStacks(session.defaultSession, (url) => rendererPage(url) !== null)
   const windowHangs = createWindowHangWatch(app.commandLine.hasSwitch('remote-debugging-port'))
@@ -3599,6 +3601,7 @@ async function start(): Promise<void> {
       sender.postMessage('remote-desktop:port', null, [port2])
       sender.once('destroyed', () => port1.close())
     },
+    screenWindows: new ScreenWindows({ systemLocale }),
     artifacts,
     genUiFrames,
     browserViews,

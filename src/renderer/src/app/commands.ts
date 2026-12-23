@@ -30,6 +30,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { queuePendingProviderImport } from '@renderer/stores/providers'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
+import { takeScreenBack } from '@renderer/stores/screen-windows'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -293,6 +294,10 @@ export function useAppCommands(): void {
           break
         case 'open-task':
           coordinator.submit(command)
+          break
+        case 'show-screen':
+          coordinator.cancel()
+          takeScreenBack(command.handover)
           break
         // The menu and native swipe/app-command events share these commands; keep Settings openable.
         case 'go-back':

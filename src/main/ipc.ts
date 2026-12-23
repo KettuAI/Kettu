@@ -165,6 +165,8 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
+import { parseScreenHandover, screenHostId } from '@shared/screen-window'
+import type { ScreenWindows } from './remote-desktop/screen-windows'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -233,6 +235,7 @@ import {
   isDevToolsContents,
   isOverlay,
   isPanel,
+  isScreenContents,
   reloadMainWindow,
   syncWindowColorMode,
 } from './window'
@@ -257,6 +260,7 @@ export interface IpcDeps {
   terminalHost: TerminalHost
   deviceHost: DeviceHost
   connectRemoteDesktop(sender: WebContents): void
+  screenWindows: ScreenWindows
   artifacts: Artifacts
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
@@ -409,6 +413,20 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:host-agents',
 ])
 
+// What the page of a window that shows a computer's screen may call: the look and the language, the
+// connection to a computer, and its own window.
+const SCREEN_CHANNELS = new Set<string>([
+  'settings:get',
+  'themes:get',
+  'themes:read-css',
+  'themes:read-components',
+  'remote-desktop:open-viewer',
+  'screen-window:target',
+  'screen-window:taken',
+  'screen-window:give-back',
+  'screen-window:close-own',
+])
+
 /** The panel is told by its window, since a page can change its URL with history.pushState. */
 const fromPanel = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
   isPanel(event.sender) || rendererPage(event.senderFrame?.url) === 'tray'
@@ -424,6 +442,7 @@ export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string
   )
     return false
   if (page === 'overlay' || page === 'computer-overlay') return false
+  if (isScreenContents(event.sender) || page === 'screen') return SCREEN_CHANNELS.has(channel)
   return !fromPanel(event) || PANEL_CHANNELS.has(channel)
 }
 
@@ -1021,6 +1040,7 @@ export function registerIpcHandlers({
   terminalHost,
   deviceHost,
   connectRemoteDesktop,
+  screenWindows,
   artifacts,
   genUiFrames,
   browserViews,
@@ -2565,6 +2585,30 @@ export function registerIpcHandlers({
       params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
     )
   })
+  handle('screen-windows:list', 0, () => screenWindows.list())
+  handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
+  on('screen-window:open', (_, value) => {
+    const handover = parseScreenHandover(value)
+    if (handover) screenWindows.open(handover)
+  })
+  on('screen-window:focus', (_, value) => {
+    const hostId = screenHostId(value)
+    if (hostId) screenWindows.focus(hostId)
+  })
+  on('screen-window:ask-back', (_, value) => {
+    const hostId = screenHostId(value)
+    if (hostId) screenWindows.askBack(hostId)
+  })
+  on('screen-window:close', (_, value) => {
+    const hostId = screenHostId(value)
+    if (hostId) screenWindows.close(hostId)
+  })
+  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
+  on('screen-window:give-back', (event, value) => {
+    const handover = parseScreenHandover(value)
+    if (handover) screenWindows.giveBack(event.sender, handover)
+  })
+  on('screen-window:close-own', (event) => screenWindows.closeOf(event.sender))
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

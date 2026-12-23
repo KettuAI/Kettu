@@ -21,7 +21,6 @@ const DENIED = [
   'hand-tracking',
   'hid',
   'idle-detection',
-  'keyboardLock',
   'local-network',
   'local-network-access',
   'loopback-network',
@@ -53,12 +52,33 @@ const DENIED = [
 ]
 
 describe('isPermissionAllowed', () => {
-  it.each(['clipboard-read', 'clipboard-sanitized-write', 'local-fonts', 'fullscreen'])(
-    'grants %s to the app',
-    (permission) => {
-      expect(isPermissionAllowed(permission, own, isOwnUrl)).toBe(true)
-    },
-  )
+  it.each([
+    'clipboard-read',
+    'clipboard-sanitized-write',
+    'local-fonts',
+    'fullscreen',
+    'keyboardLock',
+  ])('grants %s to the app', (permission) => {
+    expect(isPermissionAllowed(permission, own, isOwnUrl)).toBe(true)
+  })
+
+  it("grants a window with another computer's screen full screen and its keys, nothing else", () => {
+    const screen = { url: `${APP_URL}screen.html`, isMainFrame: true }
+    const isScreenUrl = (url: string | undefined): boolean => url === screen.url
+    const allowed = (permission: string, context = screen): boolean =>
+      isPermissionAllowed(permission, context, isOwnUrl, true, isScreenUrl)
+    expect(allowed('fullscreen')).toBe(true)
+    expect(allowed('keyboardLock')).toBe(true)
+    for (const permission of [
+      'clipboard-read',
+      'clipboard-sanitized-write',
+      'local-fonts',
+      ...DENIED,
+    ]) {
+      expect(allowed(permission), permission).toBe(false)
+    }
+    expect(allowed('fullscreen', { ...screen, isMainFrame: false })).toBe(false)
+  })
 
   it('仅对主窗口主帧放行 fullscreen，拒绝子帧、Artifact 与外部网页', () => {
     expect(isPermissionAllowed('fullscreen', { url: APP_URL, isMainFrame: false }, isOwnUrl)).toBe(

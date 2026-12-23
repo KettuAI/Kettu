@@ -12,6 +12,7 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
+import { useScreenWindowCount } from '@renderer/stores/screen-window-list'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   prefetchRemoteDesktopHostStatus,
@@ -28,7 +29,7 @@ export interface RemoteDesktopAvailability {
   localInstalled: boolean
   /** True when any paired remote host shares its screen. */
   anyRemoteInstalled: boolean
-  /** Count of live (attached/streaming/connecting) viewer sessions. */
+  /** Count of live (attached/streaming/connecting) viewer sessions, in windows of their own too. */
   liveCount: number
   /** Count of background keep-alive suspended viewer sessions. */
   pausedCount: number
@@ -42,6 +43,8 @@ export function computeRemoteDesktopAvailability(input: {
   cachedStatuses: Readonly<Record<string, RemoteDesktopHostStatus>>
   sessions: Readonly<Record<string, RemoteDesktopSessionSnapshot>>
   webHostInstalled?: boolean
+  /** How many windows of their own show a screen. */
+  ownWindows?: number
 }): RemoteDesktopAvailability {
   let anyRemoteInstalled = Boolean(input.webHostInstalled)
   let agentCount = 0
@@ -50,7 +53,7 @@ export function computeRemoteDesktopAvailability(input: {
     if (key !== 'self' && status.agentOperator) agentCount += 1
   }
 
-  let liveCount = 0
+  let liveCount = input.ownWindows ?? 0
   let pausedCount = 0
   const agentKeys = new Set<string>()
   for (const [key, status] of Object.entries(input.cachedStatuses)) {
@@ -89,6 +92,7 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
   const { status: webStatus } = useRemoteDesktopHostStatus(null, webOnline)
   const cachedStatuses = useCachedRemoteDesktopStatuses()
   const sessions = useRemoteDesktopSessionsStore((s) => s.byKey)
+  const ownWindows = useScreenWindowCount()
 
   useEffect(() => {
     if (!isWeb) pruneRemoteDesktopHostStatuses(otherHosts)
@@ -116,7 +120,8 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
         cachedStatuses,
         sessions,
         webHostInstalled: isWeb ? Boolean(webStatus?.installed) : false,
+        ownWindows,
       }),
-    [localInstalled, cachedStatuses, sessions, webStatus?.installed],
+    [localInstalled, cachedStatuses, sessions, webStatus?.installed, ownWindows],
   )
 }

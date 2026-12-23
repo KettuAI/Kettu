@@ -57,6 +57,8 @@ export interface RemoteDesktopSessionSnapshot {
   phase: RemoteDesktopSessionPhase
   attached: boolean
   routeKind: RemoteDesktopRouteKind | null
+  /** Whether the picture has a lane of its own, which a window of its own needs. */
+  ownLane: boolean
   viewerId: string | null
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality
@@ -238,6 +240,7 @@ function createEmptySnapshot(
     phase: 'connecting',
     attached: false,
     routeKind: null,
+    ownLane: false,
     viewerId: null,
     mode: 'control',
     quality: 'auto',
@@ -851,6 +854,7 @@ function startConnection(
     initialMode?: RemoteDesktopMode
     /** Continues the dropped connection: its activity entry and start time stay. */
     automatic?: boolean
+    takeOver?: boolean
   },
 ): void {
   // Reopening keeps the session's own mode, so a view-only session never regains input by itself.
@@ -902,7 +906,10 @@ function startConnection(
   const startLegacyRpc = (fallbackRoute?: RemoteDesktopRouteKind): void => {
     if (entry.connectEpoch !== epoch) return
     entry.binary = null
-    if (fallbackRoute) commitSnapshot(entry, { routeKind: fallbackRoute })
+    commitSnapshot(entry, {
+      ownLane: false,
+      ...(fallbackRoute ? { routeKind: fallbackRoute } : {}),
+    })
     const openBuffer = new RemoteDesktopOpenEventBuffer()
     entry.openBuffer = openBuffer
 
@@ -996,6 +1003,7 @@ function startConnection(
         quality: entry.snapshot.quality,
         codec: requestedCodec,
         localCursor: true,
+        ...(options?.takeOver && requestedMode === 'control' ? { takeOver: true } : {}),
       })
       .then((res) => {
         if (entry.connectEpoch !== epoch) {
@@ -1146,11 +1154,13 @@ function startConnection(
     quality: entry.snapshot.quality,
     codec: requestedCodec,
     localCursor: true,
+    ...(options?.takeOver && requestedMode === 'control' ? { takeOver: true } : {}),
     ...(options?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
   })
 
   if (binary) {
     entry.binary = binary
+    commitSnapshot(entry, { ownLane: true })
     entry.binaryUnsub = binary.onMessage((inbound) => {
       if (entry.connectEpoch !== epoch) return
       switch (inbound.type) {
@@ -1336,6 +1346,13 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
   return entry
 }
 
+export interface RemoteDesktopAttachOptions {
+  initialMode?: RemoteDesktopMode
+  quality?: RemoteDesktopQuality
+  /** Takes the control from the viewer that has it, as another window of this app. */
+  takeOver?: boolean
+}
+
 /**
  * Attaches a mounted `RemoteDesktopViewer` canvas sink to `hostId`.
  * Resumes an existing suspended keep-alive session instantly without re-establishing the transport,
@@ -1345,7 +1362,7 @@ export function attachRemoteDesktopViewer(
   hostId: string | null,
   hostName: string,
   sink: RemoteDesktopCanvasSink,
-  options?: { initialMode?: RemoteDesktopMode },
+  options?: RemoteDesktopAttachOptions,
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
   entry.sink = sink
@@ -1385,8 +1402,12 @@ export function attachRemoteDesktopViewer(
     }
   }
 
-  commitSnapshot(entry, { attached: true }, { setLastActive: true })
-  startConnection(entry, { initialMode: options?.initialMode })
+  commitSnapshot(
+    entry,
+    { attached: true, ...(options?.quality ? { quality: options.quality } : {}) },
+    { setLastActive: true },
+  )
+  startConnection(entry, { initialMode: options?.initialMode, takeOver: options?.takeOver })
 }
 
 /**
@@ -1443,7 +1464,7 @@ export function detachRemoteDesktopViewer(
 /** Explicitly disconnects a live or suspended Remote Desktop session and releases host resources. */
 export function disconnectRemoteDesktopSession(
   hostId: string | null,
-  origin: 'user' | 'idle_timeout' = 'user',
+  origin: 'user' | 'idle_timeout' | 'moved' = 'user',
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
@@ -1462,7 +1483,14 @@ export function disconnectRemoteDesktopSession(
     fps: 0,
     bitrateKbps: 0,
   })
-  if (wasEverConnected) {
+  if (origin === 'moved') {
+    // It goes on in its own window, so nothing ended.
+    const id = entry.activityId
+    entry.activityId = null
+    useRemoteDesktopSessionsStore.setState((state) => ({
+      recentActivity: state.recentActivity.filter((item) => item.id !== id),
+    }))
+  } else if (wasEverConnected) {
     upsertActivity(entry, 'closed', reason)
   }
 }

@@ -29,6 +29,15 @@
     "captureShortcuts": "捕获快捷键",
     "captureShortcutsHint": "将 Cmd/Ctrl+W、Tab、Esc 等系统快捷键转发至远端电脑",
     "more": "更多",
+    "fullscreen": "全屏",
+    "exitFullscreen": "退出全屏",
+    "ownWindow": {
+      "open": "在独立窗口中打开",
+      "back": "放回主窗口",
+      "show": "显示窗口",
+      "title": "画面在独立窗口中",
+      "summary": "{{host}} 在那个窗口里保持连接，关闭窗口就会断开。"
+    },
     "display": "显示器",
     "displayIndex": "显示器 {{index}}",
     "quality": {
@@ -167,7 +176,8 @@
       "p2pNeeded": "需直连或 P2P",
       "offline": "离线",
       "agentActive": "{{agent}} 操作中",
-      "remoteAgentActive": "来自 {{host}} 的 {{agent}} 操控中"
+      "remoteAgentActive": "来自 {{host}} 的 {{agent}} 操控中",
+      "ownWindow": "在独立窗口中"
     },
     "actions": {
       "open": "继续查看",

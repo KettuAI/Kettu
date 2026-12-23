@@ -30,6 +30,15 @@
     "captureShortcuts": "Capture shortcuts",
     "captureShortcutsHint": "Forward system shortcuts such as Cmd/Ctrl+W, Tab, and Escape to the remote computer",
     "more": "More",
+    "fullscreen": "Full screen",
+    "exitFullscreen": "Exit full screen",
+    "ownWindow": {
+      "open": "Open in its own window",
+      "back": "Bring back to the main window",
+      "show": "Show the window",
+      "title": "This screen is in its own window",
+      "summary": "{{host}} stays connected there. Closing that window disconnects."
+    },
     "display": "Display",
     "displayIndex": "Display {{index}}",
     "quality": {
@@ -174,7 +183,8 @@
       "p2pNeeded": "Direct P2P required",
       "offline": "Offline",
       "agentActive": "{{agent}} operating",
-      "remoteAgentActive": "{{agent}} from {{host}} operating"
+      "remoteAgentActive": "{{agent}} from {{host}} operating",
+      "ownWindow": "In its own window"
     },
     "actions": {
       "open": "Open",
