@@ -33,6 +33,7 @@ import { basename } from '@renderer/lib/format'
 import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { askArtifactDialog } from '@renderer/stores/artifacts'
+import { savedVersion } from './canvas-unsaved'
 import { canSaveFolders, exportWith } from './menu-entries'
 import { saveBack, saveBackBlocked, stopSaveBackSync } from './save-back'
 import { useShell } from './viewer-shell-context'
@@ -50,6 +51,7 @@ export function ArtifactExport({
   id,
   title,
   version,
+  latest,
   files,
   type,
   canvas = false,
@@ -63,6 +65,8 @@ export function ArtifactExport({
   id: string
   title: string
   version: number
+  /** `version` is the latest, not an earlier one picked in the history. */
+  latest: boolean
   /** The version's files: Markdown with pictures, or a page of several, is saved as a folder. */
   files: number
   /** The type it was made from; null for a page. */
@@ -229,7 +233,12 @@ export function ArtifactExport({
       shortcut: noFolder ? undefined : t('export.fileCount', { count: files }),
       disabled: noFolder,
       onSelect: () =>
-        exportWith(title, () => window.kettu.artifacts.export(artifactRefOf(id), version)),
+        exportWith(title, async () =>
+          window.kettu.artifacts.export(
+            artifactRefOf(id),
+            await savedVersion({ id, version, canvas, latest }),
+          ),
+        ),
     })
     if (onDownloadPng) {
       items.push({

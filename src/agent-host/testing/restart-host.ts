@@ -11,12 +11,17 @@ import { pageRuntime } from '../../../tools/build/page-runtime.ts'
 
 /** Moments a host can be told to stop at; nothing past it happens until the process ends. */
 export type HoldPoint =
-  'session opens' | 'session resumes' | 'turn is saved' | 'message leaves the line'
+  | 'session opens'
+  | 'options are set'
+  | 'session resumes'
+  | 'turn is saved'
+  | 'message leaves the line'
 
 export type ChildCall =
   | { kind: 'request'; method: string; params: unknown }
-  | { kind: 'say'; botId: string; id: string; text: string }
+  | { kind: 'say'; botId: string; id: string; text: string; access: 'act' | 'ask' }
   | { kind: 'finish'; text: string }
+  | { kind: 'speak'; text: string }
   | { kind: 'hold'; point: HoldPoint }
   | { kind: 'quit' }
 
@@ -81,9 +86,11 @@ export interface RunningHost {
   answers: { messageId: string | null; body: string }[]
   request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
   /** A message in the shared app's one thread, by the ID the app gave it. */
-  say(botId: string, id: string, text: string): Promise<unknown>
+  say(botId: string, id: string, text: string, access?: 'act' | 'ask'): Promise<unknown>
   /** Lets the agent answer the prompt that holds `text`. */
   finish(text: string): Promise<unknown>
+  /** Has the agent say something in the turn of the prompt that holds `text`, and work on. */
+  speak(text: string): Promise<unknown>
   /** Stops the host the next time it comes to `point`. */
   hold(point: HoldPoint): Promise<unknown>
   /** Resolves once the host stopped at `point`. */
@@ -176,9 +183,10 @@ export async function startRestartHost(
       return news.filter((item) => item.type === 'answer')
     },
     request: (method, params) => call({ kind: 'request', method, params }),
-    say: (botId, id, text) => call({ kind: 'say', botId, id, text }),
+    say: (botId, id, text, access = 'act') => call({ kind: 'say', botId, id, text, access }),
     hold: (point) => call({ kind: 'hold', point }),
     finish: (text) => call({ kind: 'finish', text }),
+    speak: (text) => call({ kind: 'speak', text }),
     held: async (point) => {
       await until(`stop at "${point}"`, () =>
         news.find((item) => item.type === 'held' && item.point === point),

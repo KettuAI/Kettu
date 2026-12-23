@@ -212,7 +212,7 @@ import type {
   VersionSummary,
 } from './artifacts'
 import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
-import type { CanvasEvent, CanvasState } from './artifact-canvas'
+import type { CanvasEvent, CanvasSaved, CanvasState } from './artifact-canvas'
 import type { CanvasOp } from './canvas-doc'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
@@ -4758,9 +4758,9 @@ export interface HostContract extends PluginContract {
     params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
     result: { seq: number }
   }
-  // Saves the user's operations on a canvas as a version now, as Retry does after a save failed;
-  // `saved` is false while some still are not in a version.
-  'artifacts.canvasSave': { params: { id: string }; result: { saved: boolean } }
+  // Saves the user's operations on a canvas as a version now, as Retry does after a save failed and
+  // an export does first; `saved` is false while some still are not in a version.
+  'artifacts.canvasSave': { params: { id: string }; result: CanvasSaved }
   // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
   // `from` is the version converted, null when it already was a canvas document.
   'artifacts.canvasConvert': {
