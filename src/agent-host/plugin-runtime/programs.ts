@@ -2,15 +2,16 @@
 // environment without its keys, and everything it started ends with it, or with the plugin at the
 // latest: what stays in its group when it exits, and what left the group once the plugin stops.
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { findCommand, isExecutableFile, needsShell, type Env } from '../find-command'
 import type { AgentTrees } from '../agent-trees'
-import { terminateTrees } from '../process-tree'
+import { terminateTrees, type ProcessId } from '../process-tree'
 import { ChildOutputDecoder } from '../stderr-decode'
 import { spawnWords } from '../windows-batch'
+import { openApp, type ProgramChild } from './open-app'
 import { programEnv, withPluginEnv } from './program-env'
 import { ProgramKeeper, type KeeperDeps, type KeptTree } from './program-keeper'
 
@@ -40,6 +41,22 @@ export interface ProgramRequest {
   env: Readonly<Record<string, string>>
   /** The command line as it may be shown, with its secrets masked. */
   line: string
+}
+
+/** A program whose input and output the caller has: one of the plugin's own. */
+export interface AttachedProgram {
+  readonly pid: number
+  readonly stdin: ProgramChild['stdin']
+  /** Makes it wait before it writes more, or go on. */
+  hold(held: boolean): void
+  /** Resolves once it has ended and all it wrote was read. */
+  readonly ended: Promise<ProgramExit>
+}
+
+/** How a program ended; neither is known of an app that macOS started. */
+export interface ProgramExit {
+  code: number | null
+  signal: NodeJS.Signals | null
 }
 
 export interface RunResult {
@@ -76,16 +93,11 @@ export interface ProgramsDeps extends KeeperDeps {
   loaded(pluginId: string): boolean
 }
 
-interface Exit {
-  code: number | null
-  signal: NodeJS.Signals | null
-}
-
 interface Program extends KeptTree {
   id: string
   pluginId: string
   line: string
-  child: ChildProcess
+  child: ProgramChild
   startedAt: number
   /** When it last wrote something. */
   readAt: number
@@ -160,6 +172,38 @@ export class PluginPrograms extends ProgramKeeper<Program> {
     return { id: program.id, pid: program.root.pid }
   }
 
+  /**
+   * Starts a program that was checked, by its path, and hands over what it writes. With `app` it
+   * is an app of macOS, which the system starts and Kettu does not.
+   */
+  async attach(
+    pluginId: string,
+    request: { file: string; app: boolean; cwd: string },
+    take: Record<OutputStream, (text: string) => void>,
+    still: () => void,
+  ): Promise<AttachedProgram> {
+    const { file, app, cwd } = request
+    const line = path.basename(file)
+    const program = await this.spawn(
+      pluginId,
+      { command: file, args: [], shell: false, cwd, env: {}, line },
+      false,
+      still,
+      app,
+    )
+    const { child } = program
+    for (const stream of ['stdout', 'stderr'] as const) this.read(program, stream, take[stream])
+    return {
+      pid: program.root.pid,
+      stdin: child.stdin,
+      hold: (held) => {
+        if (held) child.stdout?.pause()
+        else child.stdout?.resume()
+      },
+      ended: this.ended(program),
+    }
+  }
+
   /** Sends `bytes` to a running program, and with `end` tells it that no more comes. */
   write(pluginId: string, id: string, bytes: Buffer | null, end: boolean): void {
     const { child } = this.running(pluginId, id)
@@ -211,27 +255,69 @@ export class PluginPrograms extends ProgramKeeper<Program> {
     request: ProgramRequest,
     kept: boolean,
     still: () => void,
+    app = false,
   ): Promise<Program> {
     const { platform } = this.deps
     const base = programEnv(await this.deps.env())
     const env = withPluginEnv(base, request.env, platform)
-    const words = await this.words(request, env)
+    const words = app ? null : await this.words(request, env)
     if (!(await stat(request.cwd).catch(() => null))?.isDirectory()) {
       throw new Error('There is no folder at cwd')
     }
-    if (this.closed) throw new Error('Kettu is quitting')
-    still()
+    const wanted = (): void => {
+      if (this.closed) throw new Error('Kettu is quitting')
+      still()
+    }
+    wanted()
+    const marked = { ...env, ...this.marker(pluginId) }
+    const owner = this.owners.get(pluginId)
+    const { child, root } = words
+      ? await this.launch(words, request.cwd, marked)
+      : await openApp(request.command, {
+          env: marked,
+          control: this.deps.control,
+          still: wanted,
+        })
+    const { startedAt } = root
+    const program: Program = {
+      id: randomUUID(),
+      pluginId,
+      line: request.line,
+      child,
+      root,
+      startedAt,
+      members: [],
+      exited: false,
+      readAt: startedAt,
+      kept,
+    }
+    this.deps.trees.launched(program.root)
+    if (this.owners.get(pluginId) !== owner) {
+      // Stopped while the system was still starting it, so nobody else ends it.
+      void this.ended(program)
+      await this.end([program], { marker: owner?.marker, quitting: this.closed })
+      throw new Error('The plugin was stopped')
+    }
+    this.keep(pluginId, program.id, program)
+    return program
+  }
+
+  private async launch(
+    words: { file: string; args: string[]; windowsVerbatimArguments: boolean },
+    cwd: string,
+    env: Env,
+  ): Promise<{ child: ProgramChild; root: ProcessId }> {
     const child = spawn(words.file, words.args, {
-      cwd: request.cwd,
-      env: { ...env, ...this.marker(pluginId) },
+      cwd,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       // A group of its own on macOS and Linux, so that all of it can be signalled.
-      detached: platform !== 'win32',
+      detached: this.deps.platform !== 'win32',
       windowsHide: true,
       windowsVerbatimArguments: words.windowsVerbatimArguments,
     })
     // A program that closes its input early makes the write fail, which is no error of the plugin's.
-    child.stdin?.on('error', () => {})
+    child.stdin.on('error', () => {})
     const { pid } = child
     if (pid === undefined) {
       const error = await new Promise<NodeJS.ErrnoException>((resolve) =>
@@ -240,22 +326,7 @@ export class PluginPrograms extends ProgramKeeper<Program> {
       throw new Error(`The program could not be started (${error.code ?? 'unknown error'})`)
     }
     child.on('error', () => {})
-    const startedAt = Date.now()
-    const program: Program = {
-      id: randomUUID(),
-      pluginId,
-      line: request.line,
-      child,
-      root: { pid, startedAt },
-      startedAt,
-      members: [],
-      exited: false,
-      readAt: startedAt,
-      kept,
-    }
-    this.deps.trees.launched(program.root)
-    this.keep(pluginId, program.id, program)
-    return program
+    return { child, root: { pid, startedAt: Date.now() } }
   }
 
   /** What to spawn: the program itself, a Windows script through cmd.exe, or the system's shell. */
@@ -304,10 +375,10 @@ export class PluginPrograms extends ProgramKeeper<Program> {
   }
 
   /** Resolves once the program exited, what it left in its group was ended and its output read. */
-  private ended(program: Program): Promise<Exit> {
+  private ended(program: Program): Promise<ProgramExit> {
     const { child } = program
     return new Promise((resolve) => {
-      let exit: Exit = { code: null, signal: null }
+      let exit: ProgramExit = { code: null, signal: null }
       let timer: ReturnType<typeof setTimeout> | null = null
       const done = (): void => {
         if (timer) clearTimeout(timer)
@@ -373,7 +444,7 @@ class Output {
   constructor(
     private readonly tell: (stream: OutputStream, text: string) => void,
     private readonly loaded: () => boolean,
-    private readonly child: ChildProcess,
+    private readonly child: ProgramChild,
   ) {}
 
   push(stream: OutputStream, text: string): void {

@@ -286,6 +286,7 @@ function itemOf(listing: MarketListing): CommunityItem {
     updatedAt: listing.updatedAt,
     ...(listing.kind === 'workflow' ? flowOf(listing) : {}),
     ...(listing.kind === 'agent-plugin' && listing.adds ? { adds: listing.adds } : {}),
+    ...(listing.kind === 'agent-plugin' && listing.native ? { native: listing.native } : {}),
     ...(listing.kind === 'theme' && listing.theme ? { theme: listing.theme } : {}),
     ...(listing.kind === 'avatar-pack' && listing.avatarPack
       ? { avatarPack: listing.avatarPack }

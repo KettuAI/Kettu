@@ -68,6 +68,7 @@ import {
   SCRIPT_ICON,
   addsRows,
   addsTags,
+  heldWords,
   contentsRows,
   permissionRows,
   pluginTitle,
@@ -119,12 +120,11 @@ export function PluginTags({ tags, limit }: { tags: PluginTag[]; limit?: number 
 
 /** "<version> asks for more", the mark of an update that waits for the user. */
 function AsksForMore({ plugin }: { plugin: InstalledKettuPlugin }) {
-  const { t } = useTranslation('marketplace')
-  const version = plugin.held?.version
+  useTranslation('marketplace')
   return (
     <span className="k-plug-asks">
       <Icon icon={Alert02Icon} size={11} />
-      {version ? t('plugin.row.asksForMore', { version }) : t('plugin.row.asksForMoreNoVersion')}
+      {heldWords(plugin).title}
     </span>
   )
 }
