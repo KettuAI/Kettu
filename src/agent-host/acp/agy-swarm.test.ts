@@ -640,6 +640,57 @@ describe('agy-swarm 只读观测与降级引擎', () => {
       )
     })
 
+    it('keeps the members and their wake when members.json is read half written', async () => {
+      const coordId = 'coord-torn-members'
+      const workerConv = 'worker-torn-members'
+      const dir = await setupSwarmDir(coordId)
+      const membersFile = path.join(dir, 'members.json')
+      const members = (wakeMode: string) =>
+        JSON.stringify({
+          title: 'Torn',
+          members: {
+            coordinator: { conversation_id: coordId, role: 'coordinator', phase: 'RUNNING' },
+            builder: {
+              conversation_id: workerConv,
+              role: 'worker',
+              phase: 'RUNNING',
+              wake_mode: wakeMode,
+              wait_since: 10,
+              killed: false,
+            },
+          },
+        })
+      await writeFile(
+        path.join(dir, 'board.jsonl'),
+        JSON.stringify({ seq: 10, agent: 'coordinator', text: 'go', time: '2026-12-17T04:10:01Z' }),
+      )
+      await writeFile(membersFile, members('mentions'))
+
+      const woken: string[][] = []
+      const memberCounts: number[] = []
+      const engine = new AgySwarm({
+        home: tempHome,
+        debounceMs: 200,
+        pollMs: 5_000,
+        memberRuntimeState: () => ({ running: false }),
+        onSnapshot: (_coord, snapshot) => memberCounts.push(snapshot.members.length),
+        onMemberDiskWake: (_coord, ids) => woken.push([...ids]),
+      })
+      try {
+        await engine.refresh(coordId)
+        await writeFile(membersFile, members('working').slice(0, 40))
+        await engine.refresh(coordId)
+        expect(engine.diskMemberStateOf(coordId, workerConv, 'builder')).toBe('waiting')
+
+        await writeFile(membersFile, members('working'))
+        await vi.waitFor(() => expect(woken).toEqual([[workerConv]]), { timeout: 10_000 })
+        expect(engine.diskMemberStateOf(coordId, workerConv, 'builder')).toBe('working')
+        expect(memberCounts.every((count) => count === 2)).toBe(true)
+      } finally {
+        engine.stop()
+      }
+    })
+
     it('wakes channel subscribers on disk and derives matching channel board target, filter, and lane handoff (#7177)', async () => {
       const coordId = 'coord-channel-wake-7177'
       const dir = await setupSwarmDir(coordId)
