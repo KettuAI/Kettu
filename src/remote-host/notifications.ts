@@ -132,8 +132,19 @@ function parseQuickOptions(value: unknown): LiveQuickOptions | null {
  */
 export function parseAttention(value: unknown): Attention | null {
   if (typeof value !== 'object' || value === null) return null
-  const { kind, sessionId, agentId, changedFiles, level, key, title, body, request, front } =
-    value as Record<string, unknown>
+  const {
+    kind,
+    sessionId,
+    agentId,
+    changedFiles,
+    level,
+    key,
+    title,
+    body,
+    request,
+    front,
+    reminder,
+  } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
   if (typeof title !== 'string' || typeof body !== 'string') return null
   if (title.length > MAX_TEXT || body.length > MAX_TEXT) return null
@@ -155,6 +166,9 @@ export function parseAttention(value: unknown): Attention | null {
   } else {
     if (!isId(sessionId)) return null
     attention.sessionId = sessionId
+    if (kind === 'turn-ended' && typeof reminder === 'object' && reminder !== null) {
+      attention.reminder = true
+    }
     if (isId(agentId)) attention.agentId = agentId
     if (
       typeof changedFiles === 'number' &&

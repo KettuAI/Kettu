@@ -231,6 +231,8 @@ import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
 import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from './inbox/store'
+import { ReminderService } from './reminders/service'
+import { remindersFile } from './reminders/store'
 import { InboxTools, type PostInboxRequest, type PostInboxResult } from './inbox/tools'
 import {
   classifyProtectedPath,
@@ -1021,6 +1023,7 @@ export class AgentHost {
   private readonly decisionTools: DecisionTools
   /** Persistent non-blocking Agent inbox store (`post_inbox` and auto turn reports). */
   readonly agentInbox: AgentInboxStore
+  readonly reminders: ReminderService
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
   private readonly inboxTools: InboxTools
   /** macOS file access (`request_file_access`) tool service. */
@@ -1596,6 +1599,22 @@ export class AgentHost {
     this.agentInbox = new AgentInboxStore({
       file: agentInboxFile(options.userDataPath, log),
       onChanged: (event) => this.hub.broadcast(event),
+    })
+    this.reminders = new ReminderService({
+      file: remindersFile(options.userDataPath, log),
+      sessions: {
+        has: (id) => this.sessions.has(id),
+        isUnreadable: (id) => this.sessions.isUnreadable(id),
+        isSessionArchived: (id) => this.sessions.isSessionArchived(id),
+        markUnread: (id, unread) => this.sessions.markUnread(id, unread),
+        lastReply: (id) => this.sessions.lastReply(id),
+        summary: (id) => this.sessions.summary(id),
+      },
+      changed: (event) => this.hub.broadcast(event),
+      front: (sessionId) => this.front(sessionId),
+      attend: (message) => this.attend(message),
+      seen: (sessionId) => options.send({ type: 'host:seen', sessionId }),
+      locale: () => this.settings.locale,
     })
     this.inboxTools = new InboxTools({
       platform: options.platform,
@@ -3985,6 +4004,7 @@ export class AgentHost {
             return
           }
           this.hub.broadcast(event)
+          this.reminders.store.sessionsChanged()
           this.emitCliSessionEvent({ hostId: null, sessionId: summary.id, kind: 'update' })
           if (summary.scratch || summary.worktree) this.sendFolders()
           this.scheduleActivity()
@@ -4024,6 +4044,7 @@ export class AgentHost {
           void this.bots.onMainSessionRemoved(sessionId)
           void this.bots.onLocalSessionRemoved(sessionId)
           this.hub.broadcast(event)
+          if (!this.sessions.has(sessionId)) this.reminders.store.sessionRemoved(sessionId)
           this.emitCliSessionEvent({ hostId: null, sessionId, kind: 'removed' })
           this.sendFolders()
           this.scheduleActivity()
@@ -5218,6 +5239,7 @@ export class AgentHost {
       sessionSummary: (sessionId) => host.sessions.summary(sessionId),
       tasksById: host.threads ? new Map(host.tasks.list().map((task) => [task.id, task])) : null,
     })
+    await host.reminders.store.load()
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
@@ -5292,6 +5314,7 @@ export class AgentHost {
     host.sendServicePorts()
     await host.writeConnect()
     options.send({ type: 'host:ready' })
+    host.reminders.start()
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
@@ -8573,6 +8596,7 @@ export class AgentHost {
   power(state: 'suspend' | 'resume'): void {
     // While runs are held the schedule stays stopped, and goes on once they are released.
     if (state === 'suspend' || !this.folderChange.held) this.routines.power(state)
+    if (state === 'resume') this.reminders.store.woke()
     void this.bots.power(state).catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
     })
@@ -10374,6 +10398,7 @@ export class AgentHost {
       ['writing workflows', () => this.workflowLibrary.flush()],
       ['writing workflow suggestions', () => this.workflowSuggestions.flush()],
       ['writing the agent inbox', () => this.agentInbox.flush()],
+      ['writing reminders', () => this.reminders.store.flush()],
       ['writing artifact positions', () => this.artifactPositions.flush()],
       ['writing file encodings', () => this.fileEncodings.flush()],
       ['writing artifact files', () => this.artifactProjectFiles.flush()],
@@ -10986,6 +11011,12 @@ export class AgentHost {
       'agentInbox.later': ({ id, until }) => ({ item: this.agentInbox.later(id, until) }),
       'agentInbox.reopen': ({ id }) => ({ item: this.agentInbox.reopen(id) }),
       'agentInbox.archive': ({ id }) => ({ item: this.agentInbox.archive(id) }),
+      'reminders.list': (_, { device }) => this.reminders.list(device?.id ?? null),
+      'reminders.set': (params) => this.reminders.set(params),
+      'reminders.cancel': (params) => this.reminders.cancel(params),
+      'reminders.complete': (params) => this.reminders.complete(params),
+      'reminders.lastReply': (params) => this.reminders.lastReply(params),
+      'reminders.undo': (params) => this.reminders.undo(params),
       'agentInbox.archiveReports': (params) => ({
         count: this.agentInbox.archiveReports(params),
       }),
@@ -11458,8 +11489,10 @@ export class AgentHost {
         }
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
-      'sessions.show': ({ sessionIds, focused, opened }, { portId }) =>
-        sessions.show(sessionIds, portId, focused, opened),
+      'sessions.show': ({ sessionIds, focused, opened }, { portId, device }) => {
+        this.reminders.shown(sessionIds, device?.id ?? null)
+        return sessions.show(sessionIds, portId, focused, opened)
+      },
       'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)

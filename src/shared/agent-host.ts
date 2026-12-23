@@ -198,6 +198,7 @@ import type {
   AgentInboxItem,
   AgentInboxListStatus,
 } from './agent-inbox'
+import type { SessionReminder, SessionReminderHow, SetReminderParams } from './session-reminders'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -4878,6 +4879,26 @@ export interface HostContract extends PluginContract {
     params: AgentInboxArchiveReportsParams
     result: AgentInboxArchiveReportsResult
   }
+  // Reminders beside sessions, on hosts of `SESSION_REMINDERS_SINCE`: one open for each session.
+  'reminders.list': { params: Record<string, never>; result: { reminders: SessionReminder[] } }
+  'reminders.set': { params: SetReminderParams; result: { reminder: SessionReminder } }
+  // Answers what `reminders.undo` takes; null when none waited.
+  'reminders.cancel': {
+    params: { sessionId: string }
+    result: { cancelled: { id: string; updatedAt: number } | null }
+  }
+  // The first to handle a due one counts; everyone after is answered what it is by then.
+  'reminders.complete': {
+    params: { sessionId: string; id: string; how: SessionReminderHow }
+    result: { reminder: SessionReminder }
+  }
+  // The start of the last thing the session's agent said, for a due reminder to show.
+  'reminders.lastReply': { params: { sessionId: string }; result: { text: string | null } }
+  // Takes back the change that left the reminder at `updatedAt`, while nothing changed it since.
+  'reminders.undo': {
+    params: { sessionId: string; id: string; updatedAt: number }
+    result: { reminder: SessionReminder | null }
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -5909,6 +5930,12 @@ export const HOST_METHODS = [
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'reminders.list',
+  'reminders.set',
+  'reminders.cancel',
+  'reminders.complete',
+  'reminders.lastReply',
+  'reminders.undo',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
@@ -6177,6 +6204,7 @@ export type HostEvent =
       removedId?: string
       allRead?: boolean
     }
+  | { type: 'reminder.changed'; reminder?: SessionReminder; removedId?: string }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

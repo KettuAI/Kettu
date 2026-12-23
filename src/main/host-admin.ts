@@ -697,6 +697,7 @@ export class HostAdmin {
         title,
         body,
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
+        ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
       }
     }
     this.deps.send({ type: 'attention', attention }, null)

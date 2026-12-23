@@ -26,6 +26,7 @@ import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
+import { useTimeAsk } from '@renderer/features/reminders/model'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
@@ -197,6 +198,9 @@ const ArchiveConfirmDialog = lazyPart(() =>
 const RestartDialog = lazyPart(() =>
   import('@renderer/features/sidebar/restart-dialog').then((m) => ({ default: m.RestartDialog })),
 )
+const ReminderLayer = lazyPart(() =>
+  import('@renderer/features/reminders/reminder-layer').then((m) => ({ default: m.ReminderLayer })),
+)
 const CloseAllTerminalsDialog = lazyPart(() =>
   import('@renderer/features/terminal/close-all-terminals').then((m) => ({
     default: m.CloseAllTerminalsDialog,
@@ -311,6 +315,7 @@ export function App() {
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
+  const remindersMounted = useMountedOnce(useTimeAsk((s) => s.menu !== null || s.custom !== null))
   const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
@@ -511,6 +516,11 @@ export function App() {
         {archiveConfirmMounted && (
           <PartBoundary>
             <ArchiveConfirmDialog />
+          </PartBoundary>
+        )}
+        {remindersMounted && (
+          <PartBoundary>
+            <ReminderLayer />
           </PartBoundary>
         )}
         {restartMounted && (

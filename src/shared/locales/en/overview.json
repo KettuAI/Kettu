@@ -293,10 +293,9 @@
     "sentArchived": "Archived",
     "sentDeclined": "Declined",
     "replySentToast": "Sent follow-up note to session",
-    "movedToEnd": "Moved to the end of the list",
+    "movedToEnd": "Moved to the end of the list until {{time}}",
     "nudgeWriteAnswer": "Write an answer first",
     "nudgePickOption": "Pick an option first",
-    "nudgeOnlyOne": "It's the only one left",
     "listEmptyOpen": "Nothing waiting for review",
     "listEmptyDone": "Nothing resolved yet",
     "caughtUp": "All caught up",
@@ -449,5 +448,29 @@
     "subSessions": "Sub-sessions",
     "openTask": "Open task",
     "openSession": "Open session"
+  },
+  "reminder": {
+    "tag": "Remind me later",
+    "note": "Your note",
+    "lastSaid": "It last said",
+    "time": "Reminder",
+    "timeSet": "{{time}}, set {{set}}",
+    "now": "Session now",
+    "state": {
+      "idle": "Idle. The reminder did not start any work",
+      "running": "Working",
+      "waiting": "Waiting for your answer",
+      "failed": "Something went wrong"
+    },
+    "again": "Snooze",
+    "done": "Done",
+    "open": "Open",
+    "cameDue": "due {{ago}}",
+    "wasOpened": "Opened",
+    "wasDone": "Done",
+    "pending_one": "{{count}} ahead",
+    "pending_other": "{{count}} ahead",
+    "change": "Change time",
+    "cancel": "Cancel"
   }
 }

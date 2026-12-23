@@ -1,3 +1,5 @@
+import { ReminderMenu } from '@renderer/features/reminders/reminder-menu'
+import { useRemindable } from '@renderer/features/reminders/use-remindable'
 import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
@@ -313,6 +315,10 @@ export function SessionMenuItems({
       : false,
   )
   const botWorkVisibility = useBotWorkVisibility(summary)
+  const remind = useRemindable(
+    summary,
+    summary.origin === 'bot_work' && botWorkVisibility !== 'project',
+  )
   const canToggleBotWorkVisibility = useProjectsStore((s) =>
     Boolean(
       summary.origin === 'bot_work' &&
@@ -675,41 +681,57 @@ export function SessionMenuItems({
             <DropdownMenuSubContent>{worktreeItems.map(item)}</DropdownMenuSubContent>
           </DropdownMenuSub>
         )
+      case 'remindMenu':
+        return <ReminderMenu key={name} summary={summary} />
       case 'copyMenu':
         return (
-          <DropdownMenuSub key={name}>
-            <DropdownMenuSubTrigger>
-              <MenuGlyph icon={Copy01Icon} />
-              {t('rowMenu.copy')}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              {copyItems.map((copyItem) =>
-                copyItem === 'copyResume' ? (
-                  resume && (
+          <Fragment key={name}>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <MenuGlyph icon={Copy01Icon} />
+                {t('rowMenu.copy')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+              >
+                {copyItems.map((copyItem) =>
+                  copyItem === 'copyResume' ? (
+                    resume && (
+                      <DropdownMenuItem
+                        key={copyItem}
+                        onClick={() => copyWithToast(resume, t('row.copiedResume'))}
+                      >
+                        <MenuGlyph icon={ComputerTerminal01Icon} />
+                        {t('rowMenu.copyResume')}
+                      </DropdownMenuItem>
+                    )
+                  ) : copyItem === 'copySessionId' ? (
                     <DropdownMenuItem
                       key={copyItem}
-                      onClick={() => copyWithToast(resume, t('row.copiedResume'))}
+                      onClick={() =>
+                        copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
+                      }
                     >
-                      <MenuGlyph icon={ComputerTerminal01Icon} />
-                      {t('rowMenu.copyResume')}
+                      <MenuGlyph icon={Copy01Icon} />
+                      {t('rowMenu.copySessionId')}
                     </DropdownMenuItem>
-                  )
-                ) : copyItem === 'copySessionId' ? (
-                  <DropdownMenuItem
-                    key={copyItem}
-                    onClick={() =>
-                      copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-                    }
-                  >
-                    <MenuGlyph icon={Copy01Icon} />
-                    {t('rowMenu.copySessionId')}
-                  </DropdownMenuItem>
-                ) : (
-                  item(copyItem)
-                ),
-              )}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+                  ) : (
+                    item(copyItem)
+                  ),
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {/* Export's key works from the top level as well, through this inert stand-in. */}
+            <span
+              hidden
+              data-accelerator={ACCELERATORS.exportConversation}
+              onClick={(event) => {
+                event.stopPropagation()
+                exportConversation(summary)
+                onClose?.()
+              }}
+            />
+          </Fragment>
         )
       case 'subagents':
         return (
@@ -1045,6 +1067,7 @@ export function SessionMenuItems({
     canToggleBotWorkVisibility,
     restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
+    remind,
   }
   const worktreeItems = rowWorktreeItems({
     topLevel: summary.parentId === null && summary.origin !== 'task',
@@ -1053,7 +1076,10 @@ export function SessionMenuItems({
     newInWorktree: context.newInWorktree,
     removeWorktree: context.removeWorktree,
   })
-  const copyItems = rowCopyItems({ resume: context.resume, rename: context.rename })
+  const copyItems = rowCopyItems({
+    resume: context.resume,
+    rename: context.rename && place === 'row' && summary.origin !== 'bot_work',
+  })
   const groups = sessionMenuGroups(summary, context)
   return (
     <>
