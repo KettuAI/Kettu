@@ -44,6 +44,7 @@ import { OUTSIDE_WINDOW_MS, LISTED_SESSIONS } from './constants'
 import { sanitizedTitle, isIgnoredCodexTitle } from './titles'
 import { isListAllFallbackError, classifyImportBatchError } from './notices'
 import { outsideValuesOf } from './config-values'
+import { refuseMovedChat } from './moved-bot-chats'
 
 /** What it needs of the session manager. */
 export interface SessionImportsHost {
@@ -782,6 +783,7 @@ export class SessionImports {
     const existing = own ?? (match ? this.host.recordOf(match.sessionId) : undefined)
 
     if (existing && !params.fork) {
+      refuseMovedChat(existing)
       let changed = false
       const live = this.host.live.get(existing.id)
       const targetChanged =

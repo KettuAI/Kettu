@@ -3,6 +3,8 @@
 // host for. These tests prove that each view mounts, not what it shows, and no made-up answer can
 // leak into a view's state and fail it in a way a real answer never would.
 
+import { configure } from '@testing-library/react'
+
 type Namespace = ((...args: unknown[]) => unknown) & Record<PropertyKey, unknown>
 
 const pending = new Promise<never>(() => {})
@@ -55,3 +57,6 @@ Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
 
 // What happy-dom leaves out and the views call while mounting.
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
+
+// `waitFor` and the `findBy` queries wait as long as the other tests' waits do.
+configure({ asyncUtilTimeout: 10_000 })

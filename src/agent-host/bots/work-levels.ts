@@ -37,6 +37,7 @@ export interface WorkLevelsHost {
   readonly channels: BotChannelManager
   outsideChatOf(bot: Bot, sessionId: string | null | undefined): BotChat | null
   isRequestFromOutside(request: BotRequest): boolean
+  assertReadHeld(request: BotRequest): void
   findLatestRequestForSession(hostId: string | null, sessionId: string): BotRequest | undefined
   requestTemporaryGrants(bot: Bot, request: BotRequest): BotTemporaryGrant[]
   setWebhookWorkLevel(request: BotRequest, level: BotGrantLevel): void
@@ -127,6 +128,8 @@ export class WorkLevels {
         const { channelKey, chatId = '' } = source
         const asker = bot && channelKey && this.askerCeiling(bot, source, { channelKey, chatId })
         lower(asker || (bot && channelKey ? botChannelCeiling(bot, channelKey) : 'read'))
+      } else if (source.outside) {
+        lower(effectiveBotRequestLevel(cur))
       }
       const handedOn: boolean = source.kind === 'handoff' && cur.handoffOrigin === 'outside'
       // Another Bot's chat or work handed it on.
@@ -248,6 +251,9 @@ export class WorkLevels {
       }
     }
     const level = effectiveBotRequestLevel(now)
+    if (level === 'read' && this.host.isRequestFromOutside(request)) {
+      this.host.assertReadHeld(request)
+    }
     if (grantLevelRank(level) >= grantLevelRank(effectiveBotRequestLevel(request))) return
     const lowered =
       request.targetHostId === null &&

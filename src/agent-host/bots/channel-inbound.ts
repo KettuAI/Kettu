@@ -397,7 +397,7 @@ export class ChannelInbound {
       .filter(Boolean)
       .join('\n\n')
     try {
-      await host.dispatch({
+      const work = await host.dispatch({
         botId: bot.id,
         targetHostId: target?.targetHostId ?? null,
         projectPath: target?.projectPath ?? '',
@@ -407,9 +407,12 @@ export class ChannelInbound {
         dedupKey: message.dedupId,
         source,
       })
-      const reply = target
-        ? `Accepted by ${bot.name} on ${target.projectName}. Working in an isolated session…`
-        : `Accepted by ${bot.name}. Working in an isolated session…`
+      if (work.status === 'failed') {
+        const reason = work.error ?? 'The work could not start.'
+        host.noteUnanswered(bot, message, reason)
+        return { accepted: false, reply: t('bot.channel.reply.notHandled'), reason }
+      }
+      const reply = `Accepted by ${bot.name}. Working in an isolated session…`
       return { accepted: true, ...(later ? {} : { reply }) }
     } catch (error) {
       const reason = (error as Error).message
@@ -459,7 +462,7 @@ export class ChannelInbound {
       }
       return {
         accepted: false,
-        ...(turn.later ? {} : { reply: `Could not continue task: ${outsideReason(error)}` }),
+        ...(turn.later ? {} : { reply: outsideReason(error) }),
         reason: cause ?? (error as Error).message,
       }
     }

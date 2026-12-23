@@ -1,4 +1,4 @@
-// When an idle Claude Code session lets its agent go, as each host's Settings › Agents › Idle
+// When an idle session lets its agent go, as each host's Settings › Agents › Idle
 // sessions sets it, whether it is compacted first, and the rule in force that the host tells its
 // clients.
 
@@ -29,11 +29,14 @@ export interface IdleSessionsSettings {
 /** The system's memory as the host last read it: unknown when it could not be read. */
 export type MemoryState = 'plenty' | 'tight' | 'critical' | 'unknown'
 
-/** What idle Claude Code sessions follow now, in minutes. */
+/** What idle sessions follow now, in minutes. */
 export interface IdleReleaseRule {
   outOfView: number
   inView: number
-  /** The most idle processes kept, the least recently used going first; null for no limit. */
+  /**
+   * The most idle processes kept, the least recently used going first; null for no limit. It counts
+   * the harnesses with a process per session, which the setting's description names.
+   */
   limit: number | null
   /** Memory is critical: every idle session lets its agent go at once. */
   now: boolean

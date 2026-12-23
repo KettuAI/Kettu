@@ -45,6 +45,7 @@ import type {
   SshBulkUpdatePatch,
   SshCredentialMeta,
   SshCredentialUpsertInput,
+  SshConfigDiscoveryResult,
   SshImportCandidate,
   SshKeyFileInspection,
   SshServerUpsertInput,
@@ -1301,7 +1302,7 @@ export interface HostAdminContract {
   'sshVault.deleteCredential': { params: { id: string }; result: SshVaultSnapshot }
   'sshVault.discoverConfig': {
     params: undefined
-    result: { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+    result: SshConfigDiscoveryResult
   }
   'sshVault.importServers': {
     params: { candidates: SshImportCandidate[]; options?: SshBatchImportOptions }

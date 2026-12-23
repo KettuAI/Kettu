@@ -12,7 +12,7 @@ import {
   absolutePath,
   URL_CHARS,
 } from '../fields'
-import { routineDraft, routineId, routineChanges } from '../routines'
+import { routineChanges, routineDraft, routineId, routineKeptRunSessions } from '../routines'
 import { invalidParams } from '../../errors'
 import { roleSave, roleSlug } from '../roles'
 import {
@@ -77,6 +77,13 @@ export function tasksValidators(
       return {
         routineId: routineId(o),
         ...(o.before === undefined ? {} : { before: position(o, 'before') }),
+      }
+    },
+    'routines.countRemoved': (params) => {
+      const o = fields(params)
+      return {
+        routineId: routineId(o),
+        keptRunSessions: routineKeptRunSessions(o.keptRunSessions),
       }
     },
     'routines.markSeen': (params) => ({ routineId: routineId(fields(params)) }),

@@ -15,6 +15,7 @@ import {
   type SshConfigHost,
   type SshConfigHosts,
 } from '@shared/remote/hosts'
+import { validateSshAlias } from '@shared/ssh-vault'
 
 /** How deep `Include` may nest, as in OpenSSH. */
 const MAX_DEPTH = 16
@@ -439,13 +440,14 @@ export interface SshConfigEntry extends ResolvedSshConfig {
 }
 
 export type SshConfigEntriesResult =
-  | { state: 'ok'; entries: SshConfigEntry[] }
+  | { state: 'ok'; entries: SshConfigEntry[]; nonAscii?: string[] }
   | { state: 'failed'; reason: 'ssh_missing' }
   | { state: 'failed'; reason: 'unreadable'; path: string; detail: string }
 
 /**
  * Resolves all concrete `Host` entries in the user's SSH config (following `Include`), including
  * Git-only hosts marked with `gitOnly: true` so the Managed SSH import UI can show them unchecked.
+ * `nonAscii` has the aliases that are not ASCII, which `ssh` itself may refuse to resolve.
  */
 export async function listSshConfigEntries(
   options: {
@@ -461,6 +463,9 @@ export async function listSshConfigEntries(
   const read = await readConfigAliasesWithSource(file, { home, platform })
   if ('failed' in read) return { state: 'failed', reason: 'unreadable', ...read.failed }
   const sources = read.entries.filter((entry) => parseSshTarget(entry.alias) === entry.alias)
+  const nonAscii = sources
+    .map((source) => source.alias)
+    .filter((alias) => validateSshAlias(alias) === 'nonAscii')
   const resolve = options.resolve ?? createSystemResolve(home, platform)
   const found: (SshConfigEntry | null)[] = []
   let next = 0
@@ -491,6 +496,7 @@ export async function listSshConfigEntries(
     entries: found
       .filter((entry): entry is SshConfigEntry => entry != null)
       .slice(0, MAX_SSH_CONFIG_HOSTS),
+    ...(nonAscii.length > 0 ? { nonAscii } : {}),
   }
 }
 

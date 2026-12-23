@@ -339,6 +339,23 @@ describe('a turn someone outside starts', () => {
     expect(h.modeFor('Ship it')).toBe(ASK)
   })
 
+  it.each([
+    [FULL, 'ask', ASK],
+    [ASK, 'act', FULL],
+  ] as const)(
+    'is never told as what a chat in %s may do itself, when it may %s',
+    async (own, access, during) => {
+      const { sessions, hear, reached, modeFor, finish, idle } = await setup(own)
+      hear('hello', access)
+      await reached('hello')
+      expect(modeFor('hello')).toBe(during)
+      expect(sessions.summary(CHAT).permission).toBeUndefined()
+      finish()
+      await idle()
+      await vi.waitFor(() => expect(sessions.summary(CHAT).permission).toEqual({ scope: null }))
+    },
+  )
+
   it('leaves what carries it on at its level, until the owner writes', async () => {
     const h = await setup()
     await h.hear('Look into it', 'ask')

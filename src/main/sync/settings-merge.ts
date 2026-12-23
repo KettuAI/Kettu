@@ -30,6 +30,7 @@ const MERGED_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'appearance.fonts',
   'thread.alwaysOpenIn',
   'notifications.sounds',
+  'notifications.pluginKinds',
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',

@@ -71,9 +71,16 @@
     "topLevelOnly": "Only a top-level session can be pinned",
     "cannotArchive": "This session cannot be archived on its own",
     "archived": "This session is archived",
+    "botMoved": "This chat stayed here when its Bot moved to another computer, so it can only be read. It carries on once the Bot moves back.",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "levelNotHeld": "The agent could not be set to ask you first, so this message was not run. Pick another agent for the Bot, or let this sender's messages run directly.",
+    "readNotHeld": "{{agent}} cannot be kept to reading only, so this work was not started. Pick one of these agents for the Bot instead: {{agents}}.",
+    "runNotHeld": "{{agent}} cannot be kept to reading only, so this run was not started. Pick one of these agents for the routine instead: {{agents}}.",
+    "messageDropped": {
+      "title": "A message was not run",
+      "description": "{{agent}} could not be set to ask first, so a message from {{from}} was not run here."
+    },
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
     "externalWorktreeProtected": "This session uses an external Git worktree that Kettu did not create, so it cannot be removed or modified automatically.",
     "importCwdMissing": "The original folder {{path}} no longer exists on disk. Choose a replacement folder or import as a transcript replica.",
@@ -1792,6 +1799,7 @@
     "refused": "pi refused it"
   },
   "cline": {
+    "historyUnread": "Cline did not give the history of this session",
     "mode": {
       "name": "Mode",
       "plan": "Plan",
@@ -2063,6 +2071,7 @@
       "nativePath": "Its program is named by path, a file in your folder. To publish it, name a file of a GitHub release with url, sha256 and size.",
       "themeAssetMissing": "theme.json names {{file}}, which isn’t in the package. Add the file or fix the path.",
       "themeAssetTooLarge": "{{file}} is larger than a theme package allows. Make it smaller.",
+      "avatarStates": "The avatar {{name}} ({{id}}) is missing {{states}}. A listed avatar needs all five states, as images or drawn by its rig.",
       "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
       "listingFile": {
         "json": ".kettu/listing.json isn’t valid JSON in UTF-8.",
@@ -2131,6 +2140,7 @@
     "slotNeeds": "its entry {{entry}} in {{slot}} has to say what it is for, in {{names}}.",
     "slotTool": "its entry {{entry}} names the tool {{tool}}, which isn’t one of the plugin’s.",
     "slotPermission": "its entry {{entry}} is on sessions, so the package needs the permission {{permission}}.",
+    "slotNotice": "its entry {{entry}} is a kind of notification, so the package needs the permission {{permission}}.",
     "slotOf": "its entry {{entry}} says it’s another way to {{other}}, which isn’t one of its entries.",
     "linkHost": "its link pattern {{pattern}} is on {{host}}, which the plugin has no network permission for.",
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",
@@ -2774,6 +2784,16 @@
     "primaryFolderRequired": "The primary source folder cannot be removed",
     "duplicateFolder": "{{path}} is already listed in this project",
     "folderInOtherProject": "{{path}} already belongs to {{name}}",
+    "folderChanging": "A project's folder is being changed. Work can start again once that is done or cancelled.",
+    "folderRefused": "The project cannot have that folder.",
+    "folderInterrupted": "The change was interrupted, and everything was put back as it was. You can try again.",
+    "folderFile": "This file could not be written: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again.",
+    "folderSpace": "The disk is {{size}} short. Kettu keeps a copy of the files it replaces until the change is done, and its databases need some room to change.",
+    "folderStuck": "Changing a project's folder was interrupted, and this file could not be put back yet: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again. The old contents are kept, and Kettu opens no data until they are back.",
+    "folderDiskFull": "The disk is full. Free up some space, then try again.",
+    "folderStuckFull": "Changing a project's folder is not finished, because the disk is full. Free up some space, then try again. Nothing is lost, and Kettu opens no data until the change has ended.",
+    "folderHalf": "Changing a project's folder is not finished: this file could not be changed yet: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again. Other data already has the new folder, so Kettu opens none until this file has it too.",
+    "folderDamaged": "Changing a project's folder was interrupted, and the record of how far it got cannot be read: {{file}}. Only part of the data may have the new folder, so Kettu opens none. Please report this problem, and delete nothing beside this file: the old contents are kept there.",
     "conflictsWithDirectScratch": "{{path}} overlaps the folder currently used directly for no-project sessions. Change that folder or turn on per-session scratch-* subfolders in Settings > Storage first.",
     "nameTooLong": "Project name must be at most {{max}} characters",
     "repositoryOutsideProject": "Selected folder must be inside this project",
@@ -2840,6 +2860,7 @@
       "tooLargeHere": "This Bot’s chats, memory and workspace come to more than {{mb}} MB, more than can be exported from another computer. Export it on its home computer."
     },
     "work": {
+      "resumeNeedsUpdate": "This work was not resumed. Update Kettu on {{name}} to {{version}} or later, then run it again.",
       "startedTitle": "{{bot}} started waiting work",
       "startedBody": "{{host}} is back online, so “{{title}}” started.",
       "deliveryStuckTitle": "{{bot}}’s delivery needs you",
@@ -2852,6 +2873,7 @@
       "startAsk": "Start “{{title}}”"
     },
     "webhook": {
+      "notTaken": "This address takes no calls right now.",
       "failedTitle": "“{{name}}” was not done",
       "waitingTitle": "“{{name}}” needs you",
       "changeWaits": "“{{title}}” made a change. Decide whether to merge it.",
@@ -2898,6 +2920,7 @@
         "hostOutdated": "Kettu on the other computer is too old, so the message was not delivered.",
         "hostOffline": "The other computer is offline.",
         "grantGone": "This work may no longer go on where it was.",
+        "notHandled": "This could not be handled.",
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",

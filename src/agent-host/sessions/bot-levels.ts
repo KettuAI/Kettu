@@ -4,6 +4,7 @@
 
 import { botModeAllowedByCeiling, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { grantLevelOfScope, grantLevelRank } from '@shared/bot-grants'
+import { readHoldOf } from '@shared/bot-read-agents'
 import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption } from '@shared/thread'
@@ -12,6 +13,7 @@ import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
+import { isOutsideWork } from './read-hold'
 
 /** What it needs of the session manager. */
 export interface BotLevelsHost {
@@ -176,6 +178,7 @@ export class BotLevels {
     record.botWorkPermission = { ...record.botWorkPermission, level }
     if (live.saved) this.host.save(live)
     this.host.touch(sessionId)
-    return true
+    // As narrow as it goes, yet not held to it for someone outside.
+    return level !== 'read' || !isOutsideWork(record.bot) || readHoldOf(record.agentId) !== 'none'
   }
 }

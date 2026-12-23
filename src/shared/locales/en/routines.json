@@ -277,11 +277,23 @@
     "timeLimitDescription": "A run stops when it reaches this time, including time spent waiting for approval.",
     "limits": "Limits",
     "keptRuns": "Run sessions kept",
-    "keptRunsDescription": "Older run sessions are removed; their results stay in Runs.",
+    "keptRunsDescription": "Older run sessions are deleted; their results stay in Runs. Sessions that are pinned, hold a draft, were written in after their first message, are running or waiting for you, or have uncommitted or unmerged work always stay and do not count.",
+    "keptRunsAll": "All",
+    "keptRunsAllDescription": "No run session is deleted by itself.",
+    "keptRunsOlderHost": "Older run sessions are deleted, pinned ones too; their results stay in Runs. Update Kettu on this computer to keep those still of use.",
+    "keptRunsWaiting": "Set to the last {{waiting}} runs on another computer. This one still keeps the last {{kept}} until you review what the smaller number deletes.",
+    "keptRunsWaitingAll": "Set to the last {{waiting}} runs on another computer. This one still keeps all until you review what the smaller number deletes.",
+    "keptRunsReview": "Review",
     "keptRunsOption": "Last {{count}} runs",
-    "keptConfirm_one": "Only the last {{count}} run is kept; results stay in Runs.",
-    "keptConfirm_other": "Only the last {{count}} runs are kept; results stay in Runs.",
-    "keptConfirmAction": "Remove",
+    "keptConfirm_one": "They cannot be restored. The last {{count}} run and the sessions that always stay are kept; results stay in Runs.",
+    "keptConfirm_other": "They cannot be restored. The last {{count}} runs and the sessions that always stay are kept; results stay in Runs.",
+    "keptConfirmOlderHost_one": "Only the last {{count}} run is kept; results stay in Runs.",
+    "keptConfirmOlderHost_other": "Only the last {{count}} runs are kept; results stay in Runs.",
+    "keptConfirmNoneTitle_one": "Keep the last {{count}} run?",
+    "keptConfirmNoneTitle_other": "Keep the last {{count}} runs?",
+    "keptConfirmNone": "No session is deleted now. Older ones are deleted as new runs start; their results stay in Runs.",
+    "keptConfirmNoneAction": "Keep",
+    "keptConfirmAction": "Delete",
     "schedule": "Schedule",
     "scheduleHint": "In your local time",
     "scheduleNotSaved": "This schedule is not saved yet; fix it to save it.",
@@ -311,8 +323,8 @@
     "deleteSynced": "Routine sync is on, so it will be deleted from your other synced computers too.",
     "deleteConfirm": "Delete",
     "deleteFailed": "The routine could not be deleted: {{error}}",
-    "keptConfirmTitle_one": "Remove {{count}} older run session?",
-    "keptConfirmTitle_other": "Remove {{count}} older run sessions?"
+    "keptConfirmTitle_one": "Delete {{count}} older run session?",
+    "keptConfirmTitle_other": "Delete {{count}} older run sessions?"
   },
   "runsHint": {
     "now": "Run now tries it.",
@@ -323,6 +335,15 @@
     "newAt": "Once it is created, Run now tries it, or wait for its first run: {{when}}."
   },
   "permission": {
+    "held": {
+      "outside": "Someone outside Kettu asked for this routine or for a change to it.",
+      "chat": "This routine was made or changed from a chat with limited permissions.",
+      "read": "Its runs may only read, whatever is set below.",
+      "write": "Its runs may read and edit files, and no more.",
+      "commands": "Its runs may read, edit and run commands, and no more.",
+      "full": "Its runs may do what is set below.",
+      "own": "Change any setting here to make it your own."
+    },
     "levels": "Permissions",
     "level": {
       "read": {

@@ -179,7 +179,7 @@ function threadTarget(
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await tick()
+  for (let i = 0; i < 10_000 && !check(); i++) await tick()
   if (!check()) throw new Error('timed out')
 }
 

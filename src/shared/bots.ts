@@ -25,6 +25,7 @@ import {
   type BotWebhookCause,
 } from './bot-webhook-answers'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
+import type { BotRelocationInfo } from './bot-relocation'
 import type { HostTargetProject } from './host-dispatch'
 import type { MediaFile, MediaGrant } from './media'
 import {
@@ -52,7 +53,7 @@ import {
   isPermissionScope,
   isTimeLimit,
   type PermissionScope,
-  type RoutineReportPolicy,
+  type RoutineRequestSource,
   type TimeLimitMinutes,
 } from './routines'
 import type {
@@ -63,6 +64,8 @@ import type {
   SessionInterrupted,
   StopReason,
 } from './thread'
+
+export { normalizeBotRelocation, type BotRelocationInfo } from './bot-relocation'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
@@ -966,30 +969,6 @@ export function isBotSyncMode(value: unknown): value is BotSyncMode {
 /** Effective sync mode for a Bot; absent defaults to `'single_host'`. */
 export function botSyncMode(bot: Pick<Bot, 'syncMode'> | null | undefined): BotSyncMode {
   return bot?.syncMode === 'replica' ? 'replica' : DEFAULT_BOT_SYNC_MODE
-}
-
-/**
- * Recorded on the former Home Host when another computer explicitly took over a single-host Bot.
- * The old local copy is paused and excluded from sync exports so it never splits or overwrites
- * the new Home Host, while keeping local history intact until the user deletes it.
- */
-export interface BotRelocationInfo {
-  hostId: string | null
-  hostName: string | null
-  at: number
-}
-
-/** Normalizes persisted relocation metadata from untrusted JSON. */
-export function normalizeBotRelocation(raw: unknown): BotRelocationInfo | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
-  const o = raw as Record<string, unknown>
-  const at = typeof o.at === 'number' && Number.isFinite(o.at) && o.at > 0 ? o.at : 0
-  if (!at) return undefined
-  const hostId = typeof o.hostId === 'string' && o.hostId.trim().length > 0 ? o.hostId.trim() : null
-  const hostName =
-    typeof o.hostName === 'string' && o.hostName.trim().length > 0 ? o.hostName.trim() : null
-  if (!hostId && !hostName) return undefined
-  return { hostId, hostName, at }
 }
 
 /**
@@ -2077,7 +2056,7 @@ export type BotRequestSourceKind =
   'main' | 'mention' | 'handoff' | 'channel' | 'routine' | 'webhook'
 
 /** Trigger provenance attached to a BotRequest for routing, UI badges and reply delivery. */
-export interface BotRequestSource {
+export interface BotRequestSource extends RoutineRequestSource {
   kind: BotRequestSourceKind
   /** Originating normal session and host when triggered via @Bot mention or handoff. */
   sessionId?: string
@@ -2106,11 +2085,6 @@ export interface BotRequestSource {
   webhookKey?: string | null
   /** The hand-off a job handed in through the tools serves, when kind === 'handoff'. */
   handoffId?: string
-  /** Linked Routine and run IDs when triggered from a scheduled Routine. */
-  routineId?: string
-  runId?: string
-  /** Completion report policy snapshot for a Routine run (`'always'` when omitted). */
-  reportPolicy?: RoutineReportPolicy
   /** What someone outside asked, or a webhook's instruction, for the notice in the main chat. */
   asked?: string
   /** What whoever asked from outside may do; its reports are answered at the same access. */

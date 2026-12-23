@@ -311,13 +311,59 @@ export function slashKeys(commands: readonly SlashCommand[]): Map<SlashCommand, 
   return keys
 }
 
+/** Whether a slash command belongs to the multi-agent group of the slash list. */
+export function isMultiAgentSlashCommand(command: Pick<SlashCommand, 'name'>): boolean {
+  const name = command.name.trim().toLowerCase()
+  return name === 'swarm' || name === 'swarm board'
+}
+
 /**
- * The length of the command the text starts with: `/` and one of the names exactly, case included,
- * since the agent receives the text as typed, then a space, a line break or nothing. 0 for none.
+ * The commands whose name holds the query, those that start with it first, each in the agent's
+ * order but `/swarm board` and `/swarm` ahead of their peers. The multi-agent commands and the
+ * rest each stay together, the group of the best match first, so each group has one heading.
+ */
+export function orderSlashMatches(
+  commands: readonly SlashCommand[],
+  query: string,
+): SlashCommand[] {
+  const needle = query.toLowerCase()
+  const starts: SlashCommand[] = []
+  const contains: SlashCommand[] = []
+  for (const command of commands) {
+    const name = command.name.toLowerCase()
+    if (name.startsWith(needle)) starts.push(command)
+    else if (name.includes(needle)) contains.push(command)
+  }
+  const matches = [...starts, ...contains]
+  const multiAgent = matches.filter(isMultiAgentSlashCommand)
+  if (multiAgent.length === 0) return matches
+  multiAgent.sort((a, b) => b.name.trim().length - a.name.trim().length)
+  const others = matches.filter((command) => !isMultiAgentSlashCommand(command))
+  const multiAgentFirst =
+    isMultiAgentSlashCommand(matches[0]!) || starts.some(isMultiAgentSlashCommand)
+  return multiAgentFirst ? [...multiAgent, ...others] : [...others, ...multiAgent]
+}
+
+/**
+ * Where the longest of `names` that follows the `/` at `at` ends, 0 for none. A name may hold
+ * spaces, as `swarm board` does, and ends at a space, a line break or the end of the text.
+ */
+function commandEnd(text: string, at: number, names: readonly string[]): number {
+  let end = 0
+  for (const name of names) {
+    const to = at + 1 + name.length
+    if (name === '' || to <= end || !text.startsWith(name, at + 1)) continue
+    if (to === text.length || text[to] === ' ' || text[to] === '\n') end = to
+  }
+  return end
+}
+
+/**
+ * The length of the command the text starts with: `/` and the longest of the names that matches
+ * exactly, case included, since the agent receives the text as typed. 0 for none.
  */
 export function leadingCommand(text: string, names: readonly string[]): number {
-  const match = /^\/(\S+)(?=[ \n]|$)/.exec(text)
-  return match && names.includes(match[1]) ? match[0].length : 0
+  return text.startsWith('/') ? commandEnd(text, 0, names) : 0
 }
 
 /** The names that can lead a text, skills left out, and which of them stack on each other. */
@@ -345,14 +391,32 @@ export function leadingCommands(
   if (led === 0) return []
   const tokens: SkillToken[] = [{ from: 0, to: led, name: text.slice(1, led) }]
   if (!stackable.includes(tokens[0]!.name)) return tokens
-  const next = / +\/(\S+)(?=[ \n]|$)/y
-  next.lastIndex = led
-  for (let match = next.exec(text); match; match = next.exec(text)) {
-    const name = match[1]!
-    if (!stackable.includes(name)) break
-    tokens.push({ from: next.lastIndex - name.length - 1, to: next.lastIndex, name })
+  const spaces = / +(?=\/)/y
+  spaces.lastIndex = led
+  while (spaces.test(text)) {
+    const from = spaces.lastIndex
+    const to = commandEnd(text, from, stackable)
+    if (to === 0) break
+    tokens.push({ from, to, name: text.slice(from + 1, to) })
+    spaces.lastIndex = to
   }
   return tokens
+}
+
+/** `slash` grown to the whole command or skill it is the first word of, such as `/swarm board`. */
+function wholeSlash(text: string, slash: Slash, commands: readonly SlashCommand[]): Slash {
+  const known =
+    slash.start === 0
+      ? commands
+      : commands.filter((c) => isSkillCommand(c) || isStackableCommand(c))
+  const end = commandEnd(
+    text,
+    slash.start,
+    known.map((command) => command.name),
+  )
+  return end > slash.start + 1 + slash.query.length
+    ? { start: slash.start, query: text.slice(slash.start + 1, end) }
+    : slash
 }
 
 /**
@@ -464,16 +528,18 @@ export function botDraftSlashCommands({
 }
 
 /**
- * Applies a chosen slash entry: skills insert inline at `slash`, stackable commands join those the
+ * Applies a chosen slash entry in place of the word `typed`, or of the whole command it begins:
+ * skills insert inline there, stackable commands join those the
  * text starts with, and any other command moves to position 0 and replaces the leading commands.
  * `start` is where the entry now stands.
  */
 export function applySlashChoice(
   text: string,
-  slash: Slash,
+  typed: Slash,
   chosen: SlashCommand,
   commands: readonly SlashCommand[],
 ): { text: string; caret: number; start: number } {
+  const slash = wholeSlash(text, typed, commands)
   if (isSkillCommand(chosen)) {
     return { ...insertSkill(text, slash, chosen.name), start: slash.start }
   }

@@ -32,7 +32,7 @@ import type { ChannelInboundMessage, ChannelReplyTarget } from './channels/types
 import { formatExternalReply, makeId } from './chat-text'
 import type { BotSessionBridge } from './manager-deps'
 import { WatchedMap, WatchedSet } from './manager-state'
-import { outsideWorkError, workErrorCause } from './outside-reasons'
+import { outsideWorkError } from './outside-reasons'
 import type { RequestLedger } from './request-ledger'
 import { ReplyFiles, type ReadFiles, type SessionReplyRoute } from './reply-files'
 import type { BotRuntimeState, BotStoredChannelReply } from './storage'
@@ -400,8 +400,7 @@ export class ChannelReplies {
       return
     }
     const body = failed
-      ? (workErrorCause(request) === 'host_outdated' && outsideWorkError(request)) ||
-        `Task failed: ${outsideWorkError(request) ?? 'Unknown error'}`
+      ? (outsideWorkError(request) ?? t('bot.channel.reply.failedOutside'))
       : formatExternalReply(request.summary, length)
     const workSessionId = request.sessionId ?? ''
     const read = await this.files.read(
@@ -417,14 +416,12 @@ export class ChannelReplies {
       deliveryId: src.deliveryId ?? src.messageId ?? null,
       replyMode: length,
     }
-    const where = `${request.targetHostName}${request.branch ? ` · ${request.branch}` : ''}`
     const sent = await this.host.channels.sendReply(
       target,
       {
-        title: `${request.title} · ${request.projectName}`,
+        title: request.title,
         body,
         status: failed ? 'failed' : 'done',
-        ...(workErrorCause(request) ? {} : { meta: where }),
       },
       read?.message,
     )

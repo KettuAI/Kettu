@@ -7,19 +7,18 @@ import type { Plugin } from 'vite'
 
 export interface WebSandboxOptions {
   viewersDir: string
-  /** Map from sandbox shell route (e.g. `/_kettu/frame`) to its isolated HTTP CSP header. */
-  frames: Readonly<Record<string, string>>
+  /** Map from sandbox shell route (e.g. `/_kettu/frame`) to the headers it answers with. */
+  frames: Readonly<Record<string, Readonly<Record<string, string>>>>
   shellHtml: string
-  permissionsPolicy: string
   viewerPrefix: string
   mimeType: (filePath: string) => string
 }
 
 export function webSandbox(options: WebSandboxOptions): Plugin {
-  const cspByPath = new Map<string, string>()
-  for (const [route, csp] of Object.entries(options.frames)) {
-    cspByPath.set(route, csp)
-    cspByPath.set(`${route}.html`, csp)
+  const headersByPath = new Map<string, Readonly<Record<string, string>>>()
+  for (const [route, headers] of Object.entries(options.frames)) {
+    headersByPath.set(route, headers)
+    headersByPath.set(`${route}.html`, headers)
   }
 
   return {
@@ -28,17 +27,13 @@ export function webSandbox(options: WebSandboxOptions): Plugin {
       server.middlewares.use((req, res, next) => {
         const parsed = URL.parse(req.url ?? '', 'http://localhost')
         if (!parsed) return next()
-        const csp = cspByPath.get(parsed.pathname)
-        if (csp) {
+        const headers = headersByPath.get(parsed.pathname)
+        if (headers) {
           const body = Buffer.from(options.shellHtml, 'utf8')
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Content-Length': body.length,
-            'Content-Security-Policy': csp,
-            'Permissions-Policy': options.permissionsPolicy,
-            'X-Content-Type-Options': 'nosniff',
-            'Referrer-Policy': 'no-referrer',
-            'Cache-Control': 'no-cache',
+            ...headers,
           })
           res.end(req.method === 'HEAD' ? undefined : body)
           return

@@ -12,6 +12,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { download } from './download.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const out = path.resolve(process.argv[2] ?? path.join(root, 'out', 'helpers'))
@@ -31,13 +32,7 @@ async function scrcpyServer() {
     console.log('scrcpy-server: already in place')
     return
   }
-  const response = await fetch(SCRCPY_URL)
-  if (!response.ok) throw new Error(`scrcpy-server: download failed (${response.status})`)
-  const bytes = Buffer.from(await response.arrayBuffer())
-  const actual = sha256(bytes)
-  if (actual !== SCRCPY_SHA256) {
-    throw new Error(`scrcpy-server: SHA-256 ${actual} is not the pinned ${SCRCPY_SHA256}`)
-  }
+  const bytes = await download(SCRCPY_URL, { sha256: SCRCPY_SHA256 })
   await writeFile(`${file}.partial`, bytes)
   await rename(`${file}.partial`, file)
   // helperPath only takes executable files; the server is pushed to the device, never run here.

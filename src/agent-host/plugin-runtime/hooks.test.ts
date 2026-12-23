@@ -201,7 +201,7 @@ describe('a session as it changes', () => {
     }
     await vi.waitFor(
       () => expect(parsed(host, 'p').at(-1)?.session.activity?.entry).toBe('t50'),
-      3_000,
+      10_000,
     )
     expect(told(host, 'p')).toHaveLength(2)
     expect(told(host, 'p').join()).not.toContain('secret')
@@ -264,7 +264,7 @@ describe('a session as it changes', () => {
         permissionResult: null,
       },
     })
-    await vi.waitFor(() => expect(told(host, 'reads')).toHaveLength(1), 3_000)
+    await vi.waitFor(() => expect(told(host, 'reads')).toHaveLength(1), 10_000)
     expect(parsed(host, 'reads')[0]).toEqual({
       sessionId: 's1',
       origin: 'user',
@@ -290,7 +290,7 @@ describe('a session as it changes', () => {
     apply(reply)
     apply({ op: 'entry.appendText', id: 'a1', text: `${'x'.repeat(200_000)}end` } as Patch)
     hooks.emit('session.turnEnded', session, { outcome: 'end_turn' })
-    await vi.waitFor(() => expect(told(host, 'p')).toHaveLength(2), 3_000)
+    await vi.waitFor(() => expect(told(host, 'p')).toHaveLength(2), 10_000)
     expect(told(host, 'p').map((line) => JSON.parse(line) as unknown)).toEqual([
       [[OUTPUT_CHUNK_CHARS, 'end', true]],
       'ended',

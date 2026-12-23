@@ -1,7 +1,7 @@
-// What those outside Kettu are told when a message or work fails for a reason that names a computer:
-// the same failure in words without its name, version or folder, which only Kettu itself shows.
+// What those outside Kettu are told when a message or work fails: the failure in words without a
+// name, version or folder, since any error may hold one. Only Kettu itself shows its full text.
 
-import type { BotRequestCause } from '@shared/bot-webhook-answers'
+import { isRequestCause, type BotRequestCause } from '@shared/bot-webhook-answers'
 import type { BotRemoteAnswer, BotRequest } from '@shared/bots'
 import { HostError } from '../errors'
 import { t } from '../i18n'
@@ -10,22 +10,20 @@ import { hostOutdated, webhookRefusal } from './webhook-fields'
 function told(cause: BotRequestCause): string {
   if (cause === 'host_outdated') return t('bot.channel.reply.hostOutdated')
   if (cause === 'host_offline') return t('bot.channel.reply.hostOffline')
+  if (cause === 'no_mode') return t('bot.channel.reply.notHandled')
   return t('bot.channel.reply.grantGone')
 }
 
-/** The cause of `error` when its text names a computer. */
+/** The cause of `error` when its text names a computer or an agent. */
 export function namedCause(error: unknown): BotRequestCause | undefined {
   const cause = webhookRefusal(error)
-  return cause === 'host_outdated' || cause === 'host_offline' || cause === 'grant_gone'
-    ? cause
-    : undefined
+  return isRequestCause(cause) ? cause : undefined
 }
 
 /** Why something failed, as a webhook's caller or someone in a channel is told. */
 export function outsideReason(error: unknown): string {
   const cause = namedCause(error)
-  if (cause) return told(cause)
-  return error instanceof Error ? error.message : String(error)
+  return cause ? told(cause) : t('bot.channel.reply.notHandled')
 }
 
 /** The error of another computer's answer, with its cause where its text names that computer. */
@@ -60,6 +58,7 @@ export function workErrorCause(
 
 /** Why work failed, as those outside are told. */
 export function outsideWorkError(request: Pick<BotRequest, 'error' | 'errorCause'>): string | null {
+  if (request.error === null) return null
   const cause = workErrorCause(request)
-  return cause ? told(cause) : request.error
+  return cause ? told(cause) : t('bot.channel.reply.failedOutside')
 }

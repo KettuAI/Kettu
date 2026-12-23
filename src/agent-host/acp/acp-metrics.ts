@@ -23,6 +23,8 @@ interface SessionTiming {
   openTools: Set<string>
   nextSentAt: number | null
   hadTools: boolean
+  /** Whether the step showed its thinking. */
+  thought: boolean
   stepRecorded: boolean
   /** The latest call the agent timed itself, to tell a repeated report of it from a new call. */
   lastCall: SpeedSample | null
@@ -37,6 +39,14 @@ function generatedTokens(tokens: TokenTotals): number {
   return tokens.total >= nonOutput + tokens.output + thought
     ? tokens.output + thought
     : tokens.output
+}
+
+/**
+ * The thinking a step counted ahead of its first output. Unknown once it showed some, since agents
+ * send either the thinking itself or a summary that comes after it.
+ */
+function hiddenTokens(tokens: TokenTotals, thought: boolean): number | null {
+  return thought ? null : tokens.thought
 }
 
 /**
@@ -61,6 +71,7 @@ export class AcpMetrics {
         openTools: new Set(),
         nextSentAt: null,
         hadTools: false,
+        thought: false,
         stepRecorded: false,
         lastCall: null,
       }
@@ -78,13 +89,15 @@ export class AcpMetrics {
     state.openTools.clear()
     state.nextSentAt = null
     state.hadTools = false
+    state.thought = false
     state.stepRecorded = false
   }
 
   /** Records arrival of an assistant text or thought chunk. */
-  onOutput(sessionId: string): void {
+  onOutput(sessionId: string, thought: boolean): void {
     const state = this.states.get(sessionId)
     if (!state) return
+    if (thought) state.thought = true
     const now = this.now()
     if (state.firstOutputAt === null && state.firstToolAt === null && state.nextSentAt !== null) {
       state.sentAt = state.nextSentAt
@@ -116,12 +129,20 @@ export class AcpMetrics {
     if (!state) return
     const now = this.now()
     const endedAt = state.firstToolAt ?? now
-    this.emitMetrics(sessionId, tokens, state.sentAt, state.firstOutputAt, endedAt, false)
+    // A call may show before its arguments are written, so its start does not time the last token.
+    const hidden = state.firstToolAt === null ? hiddenTokens(tokens, state.thought) : null
+    this.emitMetrics(sessionId, tokens, state.sentAt, state.firstOutputAt, endedAt, false, hidden)
     state.stepRecorded = true
     state.sentAt = state.nextSentAt ?? now
     state.firstOutputAt = null
     state.firstToolAt = null
     state.nextSentAt = null
+    state.thought = false
+  }
+
+  /** Whether the model call running now showed its thinking. */
+  showedThought(sessionId: string): boolean {
+    return this.states.get(sessionId)?.thought ?? false
   }
 
   /**
@@ -141,6 +162,7 @@ export class AcpMetrics {
       return
     }
     state.lastCall = call
+    state.thought = false
     state.stepRecorded = true
     const { speed: previous, turnStartedAt } = ctx.thread.session
     const speed = addSpeedSample(previous, call, turnStartedAt)
@@ -169,6 +191,7 @@ export class AcpMetrics {
         state.firstOutputAt,
         now,
         true,
+        hiddenTokens(tokens, state.thought),
         !state.hadTools,
       )
     }
@@ -178,6 +201,7 @@ export class AcpMetrics {
     state.openTools.clear()
     state.nextSentAt = null
     state.hadTools = false
+    state.thought = false
     state.stepRecorded = false
   }
 
@@ -196,6 +220,7 @@ export class AcpMetrics {
     firstOutputAt: number | null,
     endedAt: number,
     isTurnSummary: boolean,
+    hidden: number | null,
     timed = true,
   ): void {
     const target = this.host.target(sessionId)
@@ -205,7 +230,8 @@ export class AcpMetrics {
     const session = ctx.thread.session
     const sentAt = latestTime(rawSentAt, session.turnStartedAt)
     const output = generatedTokens(tokens)
-    const sample = timed && output > 0 ? timeRequest(output, sentAt, firstOutputAt, endedAt) : null
+    const sample =
+      timed && output > 0 ? timeRequest(output, sentAt, firstOutputAt, endedAt, hidden) : null
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     const hasUsefulRequest =
       tokens.input > 0 || (tokens.cacheRead !== null && tokens.cacheRead > 0) || output > 0

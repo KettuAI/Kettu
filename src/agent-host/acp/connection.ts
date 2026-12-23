@@ -550,6 +550,8 @@ export interface AcpOptions {
    * read under it, and its print mode runs with it as the home folder.
    */
   home?: string
+  /** An administrator's agy settings file elsewhere than its usual place, injectable for tests. */
+  agyAdminSettings?: string
   /** 读取 agy transcript 单步用量的函数，便于单元测试注入。 */
   agyStepReader?: AgyStepReader
   /** agy 上下文定义估算器，便于单元测试注入。 */
@@ -1110,7 +1112,7 @@ export class AcpConnection implements AgentConnection {
   private readonly agySessionGrants = new Map<string, AgySessionGrants>()
   /** agy 用户 settings.json 中 permissions.ask 规则缓存（按文件 mtime 自动刷新）。 */
   private readonly agyUserAskRules = new AgyUserAskRules()
-  private readonly agyAskPolicies = new AgyAskPolicies()
+  private readonly agyAskPolicies: AgyAskPolicies
   /** The prompts of each agy turn running, for an agy that takes a message into one. */
   private readonly chains = new Map<string, PromptChain>()
   /** agy's commands, by session: the turn's, and those that outlived theirs. */
@@ -1244,6 +1246,13 @@ export class AcpConnection implements AgentConnection {
     private readonly transport: AcpTransport,
     private readonly hooks: AcpHooks,
   ) {
+    this.agyAskPolicies = new AgyAskPolicies({
+      home: hooks.home,
+      adminFile: hooks.agyAdminSettings,
+      platform: hooks.platform,
+      env: hooks.env,
+      log: (message) => hooks.log('warn', message),
+    })
     const app = client({ name: 'Kettu' })
       .onNotification(methods.client.session.update, (ctx) => {
         this.openAsks.ended(ctx.params.sessionId, ctx.params.update)
@@ -1295,8 +1304,10 @@ export class AcpConnection implements AgentConnection {
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
         let agyGrants: AgySessionGrants | undefined
         let agyMcp: AgyMcpIdentity | null | undefined
-        // What the user's own agy settings want asked, which nothing saved in Kettu may answer.
+        // What agy's settings want asked, which nothing saved in Kettu may answer.
         let agyAsks = { ask: false, rule: false }
+        // The same for managed Auto, which keeps to these settings whatever agy's version.
+        let autoAsks = agyAsks
 
         if (this.agy) {
           await this.readAgyConfigServers()
@@ -1322,27 +1333,35 @@ export class AcpConnection implements AgentConnection {
                 ? 'posix'
                 : 'powershell'
               : 'posix'
-          if (!fullAccess && askRulesWin(this.version)) {
-            agyAsks = mustAsk(asked, await this.agyAskPolicies.read(this.hooks.home), {
+          const rulesWin = askRulesWin(this.version)
+          if (!fullAccess && (autoMode || rulesWin)) {
+            const asks = mustAsk(asked, await this.agyAskPolicies.read(), {
               cwd,
               platform: evalPlatform,
               mcp: agyMcp,
             })
+            if (rulesWin) agyAsks = asks
+            if (autoMode) autoAsks = asks
+          }
+          const evalContext = {
+            cwd,
+            autoMode,
+            allowed: this.autoAllowed.get(ctx.params.sessionId),
+            sessionGrants: agyAsks.ask ? undefined : agyGrants,
+            mcp: agyMcp,
+            userAskRules,
+            platform: evalPlatform,
+            shell: evalShell,
+            agentHome: this.hooks.home,
+            agyAppDataDir: this.agyAppDataDirs.get(rootId),
           }
           agyDecision = fullAccess
             ? { action: 'allow', source: 'always' }
-            : evaluateAgyPermission(asked, {
-                cwd,
-                autoMode,
-                allowed: this.autoAllowed.get(ctx.params.sessionId),
-                sessionGrants: agyAsks.ask ? undefined : agyGrants,
-                mcp: agyMcp,
-                userAskRules,
-                platform: evalPlatform,
-                shell: evalShell,
-                agentHome: this.hooks.home,
-                agyAppDataDir: this.agyAppDataDirs.get(rootId),
-              })
+            : evaluateAgyPermission(asked, evalContext)
+          // What Auto would let through, but the settings want asked, is asked as without Auto.
+          if (autoAsks.ask && agyDecision.action === 'allow' && agyDecision.source === 'auto') {
+            agyDecision = evaluateAgyPermission(asked, { ...evalContext, autoMode: false })
+          }
           // Never let managed Auto or a session grant silently bypass a hard upstream escalation
           // (e.g. PreToolUse force_ask_hook, secure_mode, cross_project_isolation, effective_grant).
           if (
@@ -1381,13 +1400,13 @@ export class AcpConnection implements AgentConnection {
               ...(forbidsAutoReviewSessionGrant(autoReview) ? { sessionGrant: null } : {}),
             }
           }
-          if (agyAsks.ask && agyDecision.action === 'ask') {
+          if ((agyAsks.ask || autoAsks.ask) && agyDecision.action === 'ask') {
             agyDecision = {
               ...agyDecision,
-              ...(agyAsks.rule && !agyDecision.reason
+              ...((agyAsks.rule || autoAsks.rule) && !agyDecision.reason
                 ? { reason: t('antigravity.auto.reason.userRule') }
                 : {}),
-              sessionGrant: null,
+              ...(agyAsks.ask ? { sessionGrant: null } : {}),
             }
           }
           if (agyDecision.action === 'allow' && allowOnceId !== null) {
@@ -2729,7 +2748,7 @@ export class AcpConnection implements AgentConnection {
           update.sessionUpdate === 'agent_message_chunk' ||
           update.sessionUpdate === 'agent_thought_chunk'
         ) {
-          this.acpMetrics.onOutput(sessionId)
+          this.acpMetrics.onOutput(sessionId, update.sessionUpdate === 'agent_thought_chunk')
         } else if (
           update.sessionUpdate === 'tool_call' ||
           update.sessionUpdate === 'tool_call_update'
@@ -2741,7 +2760,7 @@ export class AcpConnection implements AgentConnection {
           update.sessionUpdate === 'usage_update' &&
           this.prompting.has(sessionId)
         ) {
-          const call = codebuddyCallSpeed(update)
+          const call = codebuddyCallSpeed(update, this.acpMetrics.showedThought(sessionId))
           if (call) this.acpMetrics.onTimedCall(sessionId, call)
         }
       }

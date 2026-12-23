@@ -16,6 +16,31 @@
     "restart": "Restart",
     "reportProblem": "Report a problem"
   },
+  "unreadable": {
+    "sessions": {
+      "entries_one": "{{count}} session could not be read",
+      "entries_other": "{{count}} sessions could not be read",
+      "whole": "The session list could not be read"
+    },
+    "botRequests": {
+      "entries_one": "{{count}} Bot work request could not be read",
+      "entries_other": "{{count}} Bot work requests could not be read",
+      "whole": "The Bots' work requests could not be read"
+    },
+    "botHandoffs": {
+      "entries_one": "{{count}} Bot hand-off could not be read",
+      "entries_other": "{{count}} Bot hand-offs could not be read",
+      "whole": "The Bots' hand-offs could not be read"
+    },
+    "botRecords": {
+      "entries_one": "{{count}} Bot record could not be read",
+      "entries_other": "{{count}} Bot records could not be read",
+      "whole": "The Bots' chats and work requests could not be read"
+    },
+    "copy": "The original is kept at {{path}}",
+    "copyName": "The original is kept as {{name}}",
+    "show": "Show in folder"
+  },
   "openProjectFailed": "Couldn't open the project: {{error}}",
   "launch": {
     "loadFailed": "Couldn't load your projects",

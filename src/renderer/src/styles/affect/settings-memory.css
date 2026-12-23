@@ -462,6 +462,40 @@
     padding-left: 16px;
   }
 }
+
+/* The projects that could not be read; many scroll in place */
+:is(.kettu-settings, .kettu-sd) .k-mem-failed__list {
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: calc(110px * var(--ui-scale));
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+  list-style: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-failed__list li {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-failed__list b {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-failed__list span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 :is(.kettu-settings, .kettu-sd) .k-mem-degraded {
   display: flex;
   flex-direction: column;
