@@ -581,6 +581,18 @@ describe('createValidators', () => {
     })
   })
 
+  it('takes the tools a review window accepts with the digests it showed', () => {
+    const accept = posix['market.acceptMcpTools']
+    const digest = 'a'.repeat(64)
+    const base = { serverId: 'manual:docs', names: ['search'] }
+    expect(accept(base)).toEqual(base)
+    const shown = [{ name: 'search', digest }]
+    expect(accept({ ...base, shown })).toEqual({ ...base, shown })
+    for (const wrong of [{}, [{ name: 'search' }], [{ name: 'search', digest: 'a' }], [null]]) {
+      rejects(() => accept({ ...base, shown: wrong }))
+    }
+  })
+
   it('takes a terminal takeover for an agent or a known app alone', () => {
     expect(posix['market.mcpTerminalPlan']({ target: 'codex~work' })).toEqual({
       target: 'codex~work',

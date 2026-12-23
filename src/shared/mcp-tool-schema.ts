@@ -10,14 +10,27 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(sortKeys(value))
 }
 
+/**
+ * The object with its keys in order and each value as `read` gives it, without those it gives
+ * undefined for. A server may name a parameter `__proto__`: made from entries it stays a key,
+ * where assigning it would set the object's prototype and hide what it says.
+ */
+function mapKeys(
+  value: Record<string, unknown>,
+  read: (child: unknown, key: string) => unknown,
+): Record<string, unknown> {
+  const entries = Object.keys(value)
+    .sort()
+    .map((key): [string, unknown] => [
+      key,
+      value[key] === undefined ? undefined : read(value[key], key),
+    ])
+  return Object.fromEntries(entries.filter(([, child]) => child !== undefined))
+}
+
 function sortKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeys)
-  if (!isRecord(value)) return value
-  const out: Record<string, unknown> = {}
-  for (const key of Object.keys(value).sort()) {
-    if (value[key] !== undefined) out[key] = sortKeys(value[key])
-  }
-  return out
+  return isRecord(value) ? mapKeys(value, sortKeys) : value
 }
 
 // Only the JSON Schema specification's own addresses, so no other text can hide in $schema.
@@ -52,77 +65,51 @@ const SINGLE_SUBSCHEMA_KEYS = new Set([
 // Keywords that hold a list of schemas.
 const SUBSCHEMA_ARRAY_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems'])
 
-function normalizeSchemaMap(map: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const key of Object.keys(map).sort()) {
-    const child = map[key]
-    if (child !== undefined) out[key] = normalizeSchemaNode(child)
+/** A keyword's value in the form it is compared by, or undefined to leave the keyword out. */
+function normalizeKeyword(child: unknown, key: string): unknown {
+  // The dialect a schema names, such as draft-07, changes nothing; any other value stays.
+  if (key === '$schema' && typeof child === 'string' && STANDARD_JSON_SCHEMA_URI.test(child)) {
+    return undefined
   }
-  return out
+
+  // An empty map, such as "properties": {}, is left out.
+  if (EMPTY_OMISSIBLE_SCHEMA_MAPS.has(key) && isRecord(child)) {
+    return nonEmpty(mapKeys(child, normalizeSchemaNode))
+  }
+
+  // An empty "required" is left out, and the order and repeats of another one do not count.
+  if (key === 'required' && Array.isArray(child)) {
+    if (child.length === 0) return undefined
+    if (child.every((item): item is string => typeof item === 'string')) {
+      return [...new Set(child)].sort()
+    }
+  }
+
+  // In draft-07 `items` is one schema or a list of them.
+  if (key === 'items') {
+    return Array.isArray(child) ? child.map(normalizeSchemaNode) : normalizeSchemaNode(child)
+  }
+
+  // In draft-07 a dependency is a schema or a list of names, and an empty map means none.
+  if (key === 'dependencies' && isRecord(child)) {
+    return nonEmpty(
+      mapKeys(child, (dep) => (isRecord(dep) ? normalizeSchemaNode(dep) : sortKeys(dep))),
+    )
+  }
+
+  if (SINGLE_SUBSCHEMA_KEYS.has(key)) return normalizeSchemaNode(child)
+  if (SUBSCHEMA_ARRAY_KEYS.has(key) && Array.isArray(child)) return child.map(normalizeSchemaNode)
+
+  // Everything else, such as description, enum or default, stays as it is, keys in order.
+  return sortKeys(child)
+}
+
+function nonEmpty(map: Record<string, unknown>): Record<string, unknown> | undefined {
+  return Object.keys(map).length > 0 ? map : undefined
 }
 
 function normalizeSchemaNode(value: unknown): unknown {
-  if (!isRecord(value)) return sortKeys(value)
-  const out: Record<string, unknown> = {}
-  for (const key of Object.keys(value).sort()) {
-    const child = value[key]
-    if (child === undefined) continue
-
-    // The dialect a schema names, such as draft-07, changes nothing; any other value stays.
-    if (key === '$schema' && typeof child === 'string' && STANDARD_JSON_SCHEMA_URI.test(child)) {
-      continue
-    }
-
-    // An empty map, such as "properties": {}, is left out.
-    if (EMPTY_OMISSIBLE_SCHEMA_MAPS.has(key) && isRecord(child)) {
-      const normalized = normalizeSchemaMap(child)
-      if (Object.keys(normalized).length === 0) continue
-      out[key] = normalized
-      continue
-    }
-
-    // An empty "required" is left out, and the order and repeats of another one do not count.
-    if (key === 'required' && Array.isArray(child)) {
-      if (child.length === 0) continue
-      if (child.every((item): item is string => typeof item === 'string')) {
-        out[key] = [...new Set(child)].sort()
-        continue
-      }
-    }
-
-    // In draft-07 `items` is one schema or a list of them.
-    if (key === 'items') {
-      out[key] = Array.isArray(child) ? child.map(normalizeSchemaNode) : normalizeSchemaNode(child)
-      continue
-    }
-
-    // In draft-07 a dependency is a schema or a list of names, and an empty map means none.
-    if (key === 'dependencies' && isRecord(child)) {
-      const normalized: Record<string, unknown> = {}
-      for (const depKey of Object.keys(child).sort()) {
-        const dep = child[depKey]
-        if (dep === undefined) continue
-        normalized[depKey] = isRecord(dep) ? normalizeSchemaNode(dep) : sortKeys(dep)
-      }
-      if (Object.keys(normalized).length === 0) continue
-      out[key] = normalized
-      continue
-    }
-
-    if (SINGLE_SUBSCHEMA_KEYS.has(key)) {
-      out[key] = normalizeSchemaNode(child)
-      continue
-    }
-
-    if (SUBSCHEMA_ARRAY_KEYS.has(key) && Array.isArray(child)) {
-      out[key] = child.map(normalizeSchemaNode)
-      continue
-    }
-
-    // Everything else, such as description, enum or default, stays as it is, keys in order.
-    out[key] = sortKeys(child)
-  }
-  return out
+  return isRecord(value) ? mapKeys(value, normalizeKeyword) : sortKeys(value)
 }
 
 /**
