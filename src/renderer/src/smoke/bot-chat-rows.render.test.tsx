@@ -1,0 +1,193 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { MotionGlobalConfig } from 'motion/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { SessionSummary } from '@shared/agent-host'
+import type { BotChat, BotView } from '@shared/bots'
+import type { AgentId } from '@shared/thread'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import { BotList } from '@renderer/features/sidebar/bot-group'
+import { applyLanguage } from '@renderer/lib/i18n'
+import {
+  moveListedBotChat,
+  sortBotChatsByActivity,
+  useBotChatListStore,
+} from '@renderer/stores/bot-chat-list'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { useViewStore } from '@renderer/stores/view'
+import { mountGuard, seedStores, settle } from './fixtures'
+
+const BOT_ID = 'release-bot'
+MotionGlobalConfig.skipAnimations = true
+
+const chat = (id: string, sessionId: string | null, kind: BotChat['kind'] = 'user'): BotChat => ({
+  id,
+  kind,
+  title: id,
+  sessionId,
+  createdAt: 1,
+  updatedAt: 1,
+  archived: false,
+})
+
+const patchBot = (patch: Partial<BotView>) =>
+  useBotsStore.setState((s) => ({ byId: { [BOT_ID]: { ...s.byId[BOT_ID]!, ...patch } } }))
+
+const setSession = (id: string, patch: Partial<SessionSummary>) =>
+  useSessionsStore.setState((s) => ({
+    byId: { ...s.byId, [id]: { ...(s.byId[id] ?? s.byId['bot-main']!), id, ...patch } },
+  }))
+
+const setWork = (id: string, patch: Partial<SessionSummary>) =>
+  setSession(id, {
+    title: id,
+    origin: 'bot_work',
+    projectPath: '/Users/me/code/app',
+    bot: { botId: BOT_ID, role: 'work', botName: 'Release Bot', botHandle: 'release-bot' },
+    ...patch,
+  })
+
+async function mount() {
+  const guard = mountGuard()
+  const { container } = render(
+    <TooltipProvider>
+      <BotList hostId={null} away={false} />
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+  await settle()
+  guard.expectNoCrash('Bot chat rows')
+  guard.restore()
+  const row = (title: string) =>
+    container.querySelector<HTMLElement>(`.kettu-bot-subchat[data-row-title="${title}"]`)
+  const botRow = () => container.querySelector<HTMLElement>('.kettu-bot-row__item')!
+  return { container, row, botRow }
+}
+
+const badge = (at: HTMLElement | null) => at?.querySelector('[data-subagent-badge]') ?? null
+const draftTag = (at: HTMLElement | null) => at?.querySelector('.kettu-draft-tag') ?? null
+const expand = (open: boolean) =>
+  act(() => useViewStore.setState({ expandedBots: { [BOT_ID]: open } }))
+
+beforeEach(async () => {
+  applyLanguage('en')
+  seedStores()
+  // The sessions go into their store after a tick.
+  await settle()
+  patchBot({
+    chats: [chat('main', 'bot-main', 'main'), chat('second', 'other'), chat('new', null)],
+  })
+  setSession('other', { agentId: 'claude-code' as AgentId })
+  useViewStore.setState({
+    expandedBots: { [BOT_ID]: true },
+    main: { kind: 'new-session' } as never,
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  useBotChatListStore.setState({ all: {}, order: {} })
+  for (const id of ['other', 'bot-main', `bot:${BOT_ID}:new`]) clearDraft(id)
+})
+
+const botListOf = (chats: readonly BotChat[]) => [...chats].reverse()
+
+const write = (id: string, text: string) => act(() => writeDraft(id, text))
+
+describe("a Bot's chat rows", () => {
+  it('show the sub-agent badge, which the folded Bot adds up (#10150)', async () => {
+    const helper = { origin: 'subagent', status: 'running' } as const
+    setSession('a1', { ...helper, parentId: 'other', bot: undefined })
+    setSession('a2', { ...helper, parentId: 'other', bot: undefined })
+    setSession('a3', { ...helper, parentId: 'bot-main', bot: undefined })
+    const { row, botRow } = await mount()
+    expect(badge(row('second'))?.textContent).toBe('2')
+    expect(badge(row('main'))?.textContent).toBe('1')
+    expect(badge(row('new'))).toBeNull()
+    expect(badge(botRow())).toBeNull()
+    expand(false)
+    expect(badge(botRow())?.textContent).toBe('3')
+  })
+
+  it('show a draft until it is sent or cleared, but not in the chat open now (#10261)', async () => {
+    const { row, botRow } = await mount()
+    write(`bot:${BOT_ID}:new`, 'half a question')
+    expect(draftTag(row('new'))).not.toBeNull()
+    expect(draftTag(row('second'))).toBeNull()
+    expect(draftTag(botRow())).toBeNull()
+    expand(false)
+    expect(draftTag(botRow())).not.toBeNull()
+    act(() => clearDraft(`bot:${BOT_ID}:new`))
+    expect(draftTag(botRow())).toBeNull()
+
+    write('other', 'more')
+    expect(draftTag(botRow())).not.toBeNull()
+    act(() => {
+      useBotsStore.setState({ chatShown: { [BOT_ID]: 'second' } })
+      useViewStore.setState({ main: { kind: 'bot', botId: BOT_ID } as never })
+    })
+    expect(draftTag(botRow())).toBeNull()
+  })
+
+  it('list the work under way of a Bot with one chat, until it is done (#9679)', async () => {
+    patchBot({ chats: [chat('main', 'bot-main', 'main')] })
+    const { container, row } = await mount()
+    const toggle = () => container.querySelector('.kettu-bot-row__expand')
+    expect(toggle()).toBeNull()
+
+    act(() => setWork('Fix the build', { status: 'running' }))
+    expect(toggle()?.textContent).toContain('1 task')
+    expect(row('Fix the build')).not.toBeNull()
+    fireEvent.click(row('Fix the build')!)
+    await settle()
+    expect(useViewStore.getState().main).toMatchObject({
+      kind: 'session',
+      sessionId: 'Fix the build',
+    })
+
+    act(() => setWork('Fix the build', { status: 'ready' }))
+    await settle()
+    expect(toggle()).toBeNull()
+  })
+
+  const many = Array.from({ length: 9 }, (_, at) => ({ ...chat(`c${at}`, null), updatedAt: at }))
+  const titles = (at: HTMLElement) =>
+    [...at.querySelectorAll('.kettu-bot-subchat')].map((row) => row.getAttribute('data-row-title'))
+
+  it('list every chat in place, which the Bot remembers until it is deleted (#10224)', async () => {
+    patchBot({ chats: [chat('main', 'bot-main', 'main'), ...many] })
+    const { container } = await mount()
+    const more = () => container.querySelector<HTMLElement>('.kettu-bot-subchat--more')!
+    expect(titles(container)).toHaveLength(7)
+    expect(more().textContent).toBe('4 more')
+    fireEvent.click(more())
+    expect(titles(container)).toHaveLength(11)
+    expect(more().textContent).toBe('Show less')
+    expect(useViewStore.getState().main.kind).toBe('new-session')
+    expand(false)
+    expand(true)
+    expect(more().textContent).toBe('Show less')
+    fireEvent.click(more())
+    expect(titles(container)).toHaveLength(7)
+
+    fireEvent.click(more())
+    act(() => useBotsStore.getState().receiveRemoved(BOT_ID, null))
+    expect(useBotChatListStore.getState().all).toEqual({})
+  })
+
+  it('keep the order they were moved into, the main chat first (#9962)', async () => {
+    const three = many.slice(0, 3)
+    patchBot({ chats: [chat('main', 'bot-main', 'main'), ...three] })
+    const { container } = await mount()
+    expect(titles(container)).toEqual(['main', 'c2', 'c1', 'c0'])
+    act(() => moveListedBotChat(BOT_ID, botListOf(three), 'c0', 'c2'))
+    expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
+    patchBot({
+      chats: [chat('main', 'bot-main', 'main'), ...three.map((c) => ({ ...c, updatedAt: 99 }))],
+    })
+    expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
+    act(() => sortBotChatsByActivity(BOT_ID))
+    expect(titles(container)).toEqual(['main', 'c0', 'c1', 'c2'])
+  })
+})

@@ -93,15 +93,21 @@
       "exportedToast": "Exported {{name}}",
       "delete": "Delete Bot…",
       "importBot": "Import Bot…",
-      "openBotPage": "Open Bot page"
+      "openBotPage": "Open Bot page",
+      "sortChatsByActivity": "Sort chats by activity"
     },
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
+    "workCount_one": "{{count}} task",
+    "workCount_other": "{{count}} tasks",
+    "toggleWork_one": "Show or hide {{count}} task of {{name}}",
+    "toggleWork_other": "Show or hide {{count}} tasks of {{name}}",
     "toggleChats": "Show or hide {{count}} chats of {{name}}",
     "expandChats": "Show chats",
     "collapseChats": "Hide chats",
-    "moreChats_one": "{{count}} more · see all on the Bot page",
-    "moreChats_other": "{{count}} more · see all on the Bot page",
+    "moreChats_one": "{{count}} more",
+    "moreChats_other": "{{count}} more",
+    "fewerChats": "Show less",
     "line": {
       "needsYou": "Needs you",
       "failed": "Failed",
@@ -140,6 +146,8 @@
     "copy": "Copy content"
   },
   "work": {
+    "underWay": "Under way",
+    "sentBy": "Sent by {{name}}",
     "mainWorkingTitle": "Working in main chat",
     "mainWorkingBody": "{{name}} is handling this in the main conversation. Dispatched project sessions will appear here when created.",
     "dispatchNow": "Dispatch now",

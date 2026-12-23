@@ -86,6 +86,7 @@ import {
 } from '@renderer/lib/host'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import { loadBotGroups } from './bot-groups'
+import { forgetBotChatLists } from './bot-chat-list'
 import { botChatsBefore, keepShownBotChat, shownBotChatAfter } from './bot-chat-views'
 import {
   migratePromptStashScope,
@@ -1158,13 +1159,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       cleanupDeletedBotPromptStash(id, prevById[id])
     }
     for (const bot of bots) {
-      const previous = prevById[bot.id]
-      if (previous) reconcileBotPromptStash(previous, bot)
+      if (prevById[bot.id]) reconcileBotPromptStash(prevById[bot.id]!, bot)
     }
-    const nextChannels = scopeBotChannels(
-      hostId,
-      Array.isArray(list?.channels) ? list.channels : [],
-    )
+    forgetBotChatLists((id) => hostOfBotKey(id) === hostId && !ids.has(id))
+    const channels = Array.isArray(list?.channels) ? list.channels : []
+    const nextChannels = scopeBotChannels(hostId, channels)
     if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
     else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
     relinkSentWork(hostId)
@@ -2020,6 +2019,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     })
     cleanupDeletedBotPromptStash(scopedId, removedBot)
+    forgetBotChatLists((id) => id === scopedId)
   },
 
   receiveRequest(rawRequest, hostId) {
