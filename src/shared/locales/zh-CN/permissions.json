@@ -63,7 +63,8 @@
   "grants": {
     "read": "读，使用 {{agent}} 时",
     "write": "写，使用 {{agent}} 时",
-    "outside": "从群聊或 Webhook 来的工作，还可能受那个入口自己的上限限制，实际更低。"
+    "outside": "从群聊或 Webhook 来的工作，还可能受那个入口自己的上限限制，实际更低。",
+    "readNotGiven": "从那里来的只读工作不会交给 {{agent}}，因为 Kettu 没法保证它只读。"
   },
   "join": "{{first}}{{second}}"
 }

@@ -29,7 +29,9 @@ export interface PermissionScope {
   web: boolean
 }
 
-const SCOPE_ASKING_MODES: Partial<Record<HarnessId, Record<PermissionScope['level'], string>>> = {
+const SCOPE_ASKING_MODES: Partial<
+  Record<HarnessId, Partial<Record<PermissionScope['level'], string>>>
+> = {
   'claude-code': { read: 'default', edit: 'default', commands: 'default' },
   codex: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
   antigravity: { read: 'default', edit: 'default', commands: 'default' },
@@ -40,6 +42,8 @@ const SCOPE_ASKING_MODES: Partial<Record<HarnessId, Record<PermissionScope['leve
   opencode: { read: 'plan', edit: 'build', commands: 'build' },
   zcode: { read: 'plan', edit: 'edit', commands: 'build' },
   trae: { read: 'plan', edit: 'default', commands: 'default' },
+  // Its other mode asks too, so more than reading keeps the one the user chose.
+  cline: { read: 'plan' },
   'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
 }
 

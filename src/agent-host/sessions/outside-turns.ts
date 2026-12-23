@@ -4,10 +4,11 @@
 
 import { harnessOf, isFullAccessMode } from '@shared/agents'
 import { grantLevelRank, minGrantLevel } from '@shared/bot-grants'
+import { isHeldToRead, readHoldOf } from '@shared/bot-read-agents'
 import { levelOfTurnAccess, type BotGrantLevel } from '@shared/bots'
 import { botModeAllowedByCeiling, isRankedHarness, type ModeRank } from '@shared/permission-modes'
 import type { PermissionScope } from '@shared/routines'
-import type { AgentId, ConfigOption, QueuedPrompt } from '@shared/thread'
+import type { AgentId, ConfigOption, FromSession, QueuedPrompt } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
@@ -29,6 +30,19 @@ function lastLevel(record: LevelRecord): BotGrantLevel | null {
   return record.turnLevel === 'own' ? null : record.turnLevel
 }
 
+/** The level a session last worked at for someone outside; null when nothing tells. */
+export function levelLeft(
+  record: LevelRecord & Pick<SessionRecord, 'botWorkPermission'>,
+): BotGrantLevel | null {
+  const opened = record.origin === 'bot_work' ? record.botWorkPermission?.level : undefined
+  return lastLevel(record) ?? opened ?? null
+}
+
+/** Someone else's words another session passes on, not what Kettu itself tells of its work. */
+function isRelayed(from: FromSession): boolean {
+  return from.outside === true && !from.ended && !from.event && !from.handoff
+}
+
 /**
  * The level the turn `prompt` starts runs at; null for the session's own mode, which only what the
  * owner writes in Kettu, or what carries that on, gets in a chat other people write in.
@@ -47,6 +61,12 @@ export function levelOfPrompt(record: LevelRecord, prompt: LevelPrompt): BotGran
   // Another's level never lifts a session of the owner's own.
   const lifts = record.origin === 'bot_work' || isOutsideChat(record)
   const level = from?.access && lifts ? levelOfTurnAccess(from.access) : lastLevel(record)
+  if (level === null && from && isRelayed(from)) {
+    if (lifts) return sender ?? 'read'
+    // A Bot's message to a session of the owner's own is held to the Bot's level on its way in, and
+    // one that comes without a level is gated by where it comes from alone.
+    if (from.access === 'ask' && !from.bot) return 'read'
+  }
   return level !== null && sender !== undefined ? minGrantLevel(level, sender) : level
 }
 
@@ -356,10 +376,21 @@ export class OutsideTurns {
     live: Live,
     level: BotGrantLevel,
   ): { scope: PermissionScope | null; mode: string | null } | null {
-    const plan = this.host.levelPlan(live.record.agentId, level)
+    const { agentId } = live.record
+    if (level === 'read' && readHoldOf(agentId) === 'none') return null
+    const plan = this.host.levelPlan(agentId, level)
+    // A session of the owner's own that asks already keeps its mode, such as one that only plans.
+    if (level === 'read' && !live.record.bot && isHeldToRead(agentId, live.thread.session.config)) {
+      return { ...plan, mode: null }
+    }
     const option = modeOptionOf(live)
     const mode = option?.choices?.some((choice) => choice.value === plan.mode) ? plan.mode : null
     if (level !== 'full' && mode === null && !this.asksFirst(live, level)) return null
+    if (level === 'read') {
+      const { config } = live.thread.session
+      const set = config.map((item) => (item === option && mode ? { ...item, value: mode } : item))
+      if (!isHeldToRead(agentId, set as ConfigOption[])) return null
+    }
     return { ...plan, mode }
   }
 

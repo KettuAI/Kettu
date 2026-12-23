@@ -96,6 +96,7 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import {
@@ -1463,7 +1464,7 @@ function storedBot(
 function parseErrorCause(raw: unknown): Pick<BotRequest, 'errorCause'> {
   if (typeof raw !== 'object' || raw === null) return {}
   const { cause, error } = raw as Record<string, unknown>
-  if (cause !== 'host_outdated' && cause !== 'host_offline' && cause !== 'grant_gone') return {}
+  if (!isRequestCause(cause)) return {}
   return typeof error === 'string' ? { errorCause: { cause, error } } : {}
 }
 

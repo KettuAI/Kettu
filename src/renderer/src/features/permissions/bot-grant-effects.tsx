@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { readHoldOf } from '@shared/bot-read-agents'
 import {
   botAccessOfLevel,
   botLevelOfAccess,
@@ -68,7 +69,9 @@ export function BotGrantEffects({
         />
       ))}
       <p className="k-peff" data-place={place}>
-        {t('grants.outside')}
+        {accesses.includes('read') && readHoldOf(agentId) === 'none'
+          ? t('join', { first: t('grants.outside'), second: t('grants.readNotGiven', { agent }) })
+          : t('grants.outside')}
       </p>
     </>
   )

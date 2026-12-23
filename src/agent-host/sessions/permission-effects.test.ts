@@ -212,6 +212,7 @@ describe('the rules explained', () => {
       opencode: ['plan', 'build', 'build'],
       zcode: ['plan', 'edit', 'build'],
       trae: ['plan', 'default', 'default'],
+      cline: ['plan', null, null],
       'fake-agent': ['ask', 'ask', 'ask'],
     })
   })
