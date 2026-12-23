@@ -2073,6 +2073,9 @@
       "nativePath": "Its program is named by path, a file in your folder. To publish it, name a file of a GitHub release with url, sha256 and size.",
       "themeAssetMissing": "theme.json names {{file}}, which isn’t in the package. Add the file or fix the path.",
       "themeAssetTooLarge": "{{file}} is larger than a theme package allows. Make it smaller.",
+      "themeEach": "<k-each> draws nothing itself, so “{{name}}” on it does nothing (line {{line}}). Put it on an element inside.",
+      "themeFilter": "It names an SVG filter by an id its file does not have (line {{line}}). Fix the id or add the filter.",
+      "themeKeyframes": "“{{name}}” is also a keyword of CSS animations, so the animation may not play (line {{line}}). Give it another name.",
       "avatarStates": "The avatar {{name}} ({{id}}) is missing {{states}}. A listed avatar needs all five states, as images or drawn by its rig.",
       "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
       "listingFile": {
