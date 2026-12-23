@@ -170,7 +170,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
   let logs: Array<{ level: string; message: string }>
   const managers: BotManager[] = []
 
-  function makeManager(): BotManager {
+  function makeManager(over: Partial<BotManagerDeps> = {}): BotManager {
     const made = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
@@ -188,6 +188,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       },
       now: () => clock,
       reportDebounceMs: 10,
+      ...over,
     })
     managers.push(made)
     return made
@@ -420,6 +421,44 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect((await marks(manager, botId)).workFailed).toBe(false)
       await runWork(manager, botId, 'failed')
       expect((await marks(manager, botId)).workFailed).toBe(true)
+    })
+
+    it('ends when the work is opened on the other computer it ran on', async () => {
+      const manager = makeManager({
+        remote: async ({ kind }) => {
+          if (kind === 'list_targets') {
+            const projects = [{ path: '/srv/app', name: 'app' }]
+            const target = { hostId: 'box', name: 'Box', platform: 'linux', online: true }
+            return { ok: true, data: [{ ...target, self: false, projects }] }
+          }
+          if (kind !== 'dispatch_session') return { ok: true, data: null }
+          return { ok: true, data: { sessionId: 'far-1', branch: null, worktree: false } }
+        },
+      })
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Far Bot',
+        handle: 'far',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: 'box', path: '/srv/app', level: 'commands' }],
+      })
+      const work = { targetHostId: 'box', projectPath: '/srv/app', title: 'Far', prompt: 'Go' }
+      await manager.dispatch({ botId: bot.id, ...work })
+      const failed = {
+        kind: 'session_update',
+        hostId: 'box',
+        sessionId: 'far-1',
+        status: 'failed',
+        permissionCount: 0,
+        error: 'Out of credit',
+        lastTurnEndedAt: (clock += 1_000),
+      } as const
+      await manager.onRemoteEvent(failed)
+      // It closes there without anyone looking.
+      await manager.onRemoteEvent({ ...failed, status: 'closed' })
+      expect((await marks(manager, bot.id)).workFailed).toBe(true)
+      await manager.onRemoteEvent({ ...failed, seen: true })
+      expect((await marks(manager, bot.id)).workFailed).toBe(false)
     })
 
     it('never marks cancelled work', async () => {

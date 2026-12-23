@@ -1083,6 +1083,8 @@ import {
   providerName,
   type SwitchTarget,
 } from './sessions/provider-line'
+import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
+import { WorkViews } from './sessions/work-views'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1119,23 +1121,6 @@ interface BotMainLaunchPlan {
   skipRememberKeys: Set<string>
   startsFullAccess: boolean
   key: string
-}
-
-/**
- * Whether a session should disable Codex's `features.default_mode_request_user_input` in Default
- * mode. Applies only to delegated or automated sessions (started by another session, remote host,
- * plugin, native subagent, or routine) so interactive user sessions (including manually created
- * sub-sessions with `parentId !== null` and no delegation starter) keep structured question cards.
- */
-export function shouldDisableDefaultModeRequestUserInput(
-  record: Pick<SessionRecord, 'origin' | 'startedBy' | 'remoteStartedBy'>,
-): boolean {
-  return (
-    record.startedBy !== undefined ||
-    record.remoteStartedBy !== undefined ||
-    record.origin === 'subagent' ||
-    record.origin === 'routine'
-  )
 }
 
 export class SessionManager {
@@ -1179,8 +1164,10 @@ export class SessionManager {
   private readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
-  /** When the user last looked at each Bot work session, for the Bot's own computer. */
-  private readonly workViewed = new Map<string, number>()
+  private readonly workViews = new WorkViews({
+    now: () => this.now(),
+    inFront: (sessionId) => this.inFront(sessionId),
+  })
   /** Each waiting new origin's session and entry, by `originKey`. */
   private readonly originRequests = new Map<string, OriginRequest>()
   /** Each device card's answer, scoped by `(sessionId, entryId)`, which the waiting tool call takes. */
@@ -2801,7 +2788,7 @@ export class SessionManager {
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.botResumedAt !== undefined ? { botResumedAt: record.botResumedAt } : {}),
-      ...(this.workSeen(record) ? { botSeen: true as const } : {}),
+      ...(this.workViews.seen(record) ? { botSeen: true as const } : {}),
       ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
       ...(record.origin === 'bot_work' && record.bot?.sourceKind === 'webhook'
         ? { botOutsideTurns: true as const }
@@ -14074,20 +14061,10 @@ export class SessionManager {
     if (this.has(sessionId)) this.markViewed(sessionId, this.recordOf(sessionId))
   }
 
-  /** Whether the user looked at a Bot's work session after its last change. */
-  private workSeen(record: SessionRecord): boolean {
-    if (record.origin !== 'bot_work') return false
-    const changed = Math.max(record.updatedAt, record.lastTurn?.endedAt ?? 0)
-    return this.inFront(record.id) || (this.workViewed.get(record.id) ?? 0) >= changed
-  }
-
   private markViewed(sessionId: string, record: SessionRecord): void {
     this.deps.events.seen(sessionId)
     this.deps.events.viewed?.(sessionId)
-    if (record.origin === 'bot_work') {
-      this.workViewed.set(sessionId, Math.max(this.now(), record.updatedAt))
-      this.touch(sessionId)
-    }
+    if (this.workViews.note(record)) this.touch(sessionId)
     const live = this.live.get(sessionId)
     const wasPersistedUnread = this.persistedUnread(record)
     const hadLiveUnread = live?.unread === true
@@ -46129,7 +46106,7 @@ export class SessionManager {
     this.pluginSessions.removed(sessionId)
     this.missing.delete(sessionId)
     this.watchers.delete(sessionId)
-    this.workViewed.delete(sessionId)
+    this.workViews.forget(sessionId)
     this.seqs.delete(sessionId)
     this.idleReleased.delete(sessionId)
     this.cleanIdleReleased.delete(sessionId)
