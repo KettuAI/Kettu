@@ -2063,6 +2063,7 @@
       "nativePath": "Its program is named by path, a file in your folder. To publish it, name a file of a GitHub release with url, sha256 and size.",
       "themeAssetMissing": "theme.json names {{file}}, which isn’t in the package. Add the file or fix the path.",
       "themeAssetTooLarge": "{{file}} is larger than a theme package allows. Make it smaller.",
+      "avatarStates": "The avatar {{name}} ({{id}}) is missing {{states}}. A listed avatar needs all five states, as images or drawn by its rig.",
       "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
       "listingFile": {
         "json": ".kettu/listing.json isn’t valid JSON in UTF-8.",
