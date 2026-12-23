@@ -237,17 +237,35 @@
     z-index: 51;
   }
 }
-/* While the sidebar slides, the frame cuts the sheets to its shape and draws their edge under the
-   title row, and a wing of sheet fills it where it is wider than they are (app/app.tsx). */
+/* While the sidebar slides, the frame cuts the sheets to its shape, the title row over a card with
+   round left corners, and draws the card's left edge; a wing of sheet fills it where it is wider
+   than they are (app/app.tsx). Their other edges stay their own. */
 .kettu-slide[data-sliding] {
   overflow: clip;
+  clip-path: shape(
+    from 0 0,
+    hline to 100%,
+    vline to 100%,
+    hline to var(--radius-card),
+    arc to 0 calc(100% - var(--radius-card)) of var(--radius-card) cw,
+    vline to calc(var(--title-row) + var(--radius-card)),
+    arc to var(--radius-card) var(--title-row) of var(--radius-card) cw,
+    hline to 0,
+    close
+  );
 }
+/* The left half of a card's edge. The line is translucent, so it lies on one of the sheet's color:
+   over a sheet's own line it would come out darker. */
 .kettu-slide[data-sliding]::after {
   content: '';
   position: absolute;
-  inset: var(--title-row) 0 0;
-  border: var(--border-width) solid var(--border-subtle);
+  inset: var(--title-row) auto 0 0;
+  width: calc(2 * (var(--radius-card) + var(--border-width)));
   border-radius: var(--radius-card);
+  box-shadow:
+    inset 0 0 0 var(--border-width) var(--border-subtle),
+    inset 0 0 0 var(--border-width) var(--bg-app);
+  clip-path: inset(0 50% 0 0);
   pointer-events: none;
 }
 .kettu-slide__wing {
@@ -255,6 +273,7 @@
   position: absolute;
   inset-block: var(--title-row) 0;
   left: 0;
+  border-block: var(--border-width) solid var(--border-subtle);
   background: var(--bg-app);
 }
 .kettu-slide[data-sliding] > .kettu-slide__wing {
