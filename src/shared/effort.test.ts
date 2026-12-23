@@ -30,17 +30,11 @@ function effortOption(
 }
 
 describe('names Kettu gives agent options', () => {
-  it('names the known levels whatever the agent calls them', () => {
-    for (const level of ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
-      expect(namedEffortLevel({ value: level, name: `Agent ${level}` })).toBe(level)
-    }
-    expect(namedEffortLevel({ value: 'XHigh', name: 'Extra High' })).toBe('xhigh')
-    expect(namedEffortLevel({ value: 'reasoning-1', name: 'High' })).toBe('high')
-  })
-
-  it('leaves the levels only the agent knows to the agent', () => {
-    for (const value of ['none', 'ultra', 'default', 'on', 'high-thinking', '']) {
-      expect(namedEffortLevel({ value, name: value })).toBeNull()
+  it('knows the common levels, and leaves the others to the agent', () => {
+    expect(namedEffortLevel('XHigh')).toBe('xhigh')
+    expect(namedEffortLevel(' max ')).toBe('max')
+    for (const text of ['none', 'ultra', 'default', 'on', 'high-thinking', '', null, undefined]) {
+      expect(namedEffortLevel(text)).toBeNull()
     }
   })
 

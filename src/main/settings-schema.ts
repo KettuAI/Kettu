@@ -946,6 +946,7 @@ const SECTION_FIELDS = {
     trayIconColor: isTrayIconColorChoice,
     effortStyle: oneOf(...EFFORT_STYLES),
     effortGlow: isBoolean,
+    effortTranslated: isBoolean,
     uiSize: isUiSizeChoice,
     textSize: isTextSizeChoice,
     codeSize: isCodeSizeChoice,

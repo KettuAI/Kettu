@@ -1526,14 +1526,7 @@
     "model": "Model",
     "effort": {
       "name": "Reasoning",
-      "default": "Default",
-      "off": "Off",
-      "minimal": "Minimal",
-      "low": "Low",
-      "medium": "Medium",
-      "high": "High",
-      "xhigh": "Extra high",
-      "max": "Max"
+      "default": "Default"
     },
     "noModel": "DeepSeek Harness has no model to run on",
     "initializeTimeout": "DeepSeek Harness started but did not finish initializing within {{seconds}} seconds",

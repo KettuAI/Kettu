@@ -16,10 +16,12 @@ import { devicePlatform, pageAddress } from './browser-env'
 import { installStaleChunkReload, stripRefreshQueryParam } from './cache-refresh'
 import { browserDevice, deviceName } from './device-name'
 import { followKeyboard } from './keyboard-inset'
-import { channelUrl, dialWebSocket } from '@shared/remote/link'
+import { channelUrl, claimFeature, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
+import { PLUGIN_FRAMES_FEATURE } from '@shared/remote/protocol'
 import type { PairingNotice } from './pairing-page'
 import { readPairingLink } from './pairing-controller'
+import { hasPluginShell } from './plugin-shell'
 import { WebLockManager, startIdleAutoLock } from './lock'
 import { hasWebAppMounted, registerWebTeardown, runWebTeardown } from './lock-lifecycle'
 import { WebSettings } from './settings'
@@ -40,6 +42,7 @@ stripRefreshQueryParam()
 installStaleChunkReload()
 followKeyboard()
 
+const pluginShell = hasPluginShell()
 const settings = new WebSettings(storage('localStorage'))
 const lockManager = new WebLockManager()
 const browser = browserDevice(navigator.userAgent)
@@ -219,6 +222,8 @@ async function bootUnlocked(): Promise<void> {
   lockEnabled = current.enabled
   lockAutoMinutes = current.autoLockMinutes
   restartIdleMonitor()
+  // Before the first hello, which is where the host learns of it.
+  if (await pluginShell) claimFeature(PLUGIN_FRAMES_FEATURE)
   // A constant of the build, so the served page carries none of the hosted code.
   if (__KETTU_HOSTED__) {
     const { startHosted } = await import('./hosted/start')
