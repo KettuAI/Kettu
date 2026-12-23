@@ -1400,6 +1400,54 @@ describe('sessions pi keeps', () => {
     expect(kinds.at(-1)).toBe('agent')
   })
 
+  it('replays a long history in slices, live events after it, and stops when told', async () => {
+    const entries = Array.from({ length: 3_000 }, (_, i) => ({
+      type: 'message',
+      id: `h${i}`,
+      parentId: i === 0 ? null : `h${i - 1}`,
+      timestamp: '2026-11-19T10:00:05.000Z',
+      message: { role: 'user', content: [{ type: 'text', text: `Prompt ${i}` }] },
+    }))
+    const setup = await connect({
+      script: (pi) => {
+        pi.handlers.get_entries = () => ({ entries, leafId: 'h2999' })
+      },
+    })
+    const { connection, cwd, spawned } = setup
+    await sessionFile(setup, 'pi-session-1')
+    const seen = watch()
+    connection.register('pi-session-1', seen.target)
+    const halfway = async (watched: Watched): Promise<void> => {
+      const until = Date.now() + 10_000
+      while (watched.entries().length === 0 && Date.now() < until) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      expect(watched.entries().length).toBeGreaterThan(0)
+      expect(watched.entries().length).toBeLessThan(3_000)
+    }
+    const loading = connection.loadSession('pi-session-1', cwd)
+    await halfway(seen)
+    spawned[0]!.send({
+      type: 'tool_execution_start',
+      toolCallId: 'live',
+      toolName: 'read',
+      args: { path: 'a.txt' },
+    })
+    await loading
+    await vi.waitFor(() => expect(seen.entries()).toHaveLength(3_001))
+    expect(seen.entries().at(-1)).toMatchObject({ kind: 'tool', id: 't:live' })
+
+    const stopped = watch()
+    connection.register('pi-session-1', stopped.target)
+    const abort = new AbortController()
+    const again = connection.loadSession('pi-session-1', cwd, { signal: abort.signal })
+    again.catch(() => {})
+    await halfway(stopped)
+    abort.abort(new Error('stop'))
+    await expect(again).rejects.toThrow('stop')
+    expect(stopped.entries().length).toBeLessThan(3_000)
+  })
+
   it('lists the sessions of a folder, and deletes one with its file', async () => {
     const setup = await connect()
     const { connection, cwd } = setup

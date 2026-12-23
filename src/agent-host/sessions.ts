@@ -778,7 +778,7 @@ import {
   LOCAL_DRAFTS,
   type IdleArchiveHold,
 } from './sessions/idle-archive'
-import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
+import { originOf, originText, type StoredOrigin } from './threads/origins'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
 import type {
   AntigravitySessionUsageSnapshot,
@@ -1031,6 +1031,7 @@ import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
+import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
@@ -1461,6 +1462,7 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  private readonly replays: Replays
   /** Which sessions of a routine's old runs stay. */
   readonly runRetention: RunRetention
   private readonly outsideTurns: OutsideTurns
@@ -1856,6 +1858,31 @@ export class SessionManager {
         this.summary(record.id).permissionCount > 0,
       userEntries: async (record) => (await this.readKind(record, 'user'))?.entries ?? null,
       workHold: (family) => this.familyWorkHold(family),
+    })
+    this.replays = new Replays({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      missing: this.missing,
+      harnessIsAgy: (live) => harnessOf(live.record.agentId) === 'antigravity',
+      tornDown: (sessionId) => this.teardownOver(sessionId) !== null,
+      subagents: (sessionId) => this.descendants(sessionId, 'subagent'),
+      makeLive: (record, saved, status) => this.makeLive(record, saved, status),
+      attach: (live, connection) => this.attach(live, connection),
+      emit: (live, patches) => void this.emit(live, patches),
+      update: (live, changes) => this.update(live, changes),
+      noteId: (live, id) => void (live.counter = Math.max(live.counter, idNumber(id))),
+      normalizeReplayedEntry: (live, entry) => this.normalizeReplayedEntry(live, entry),
+      closeOpenEntries: (live) => this.closeOpenEntries(live),
+      endBackground: (live) => this.endBackground(live),
+      persist: (live) => this.persist(live),
+      writeIndexNow: () => this.writeIndexNow(),
+      touch: (sessionId) => this.touch(sessionId),
+      checkpoint: (live) => this.checkpoint(live),
+      syncRunningSnapshot: () => this.syncRunningSnapshot(),
+      unloadSoon: (child) => this.scheduleSubagentUnload(child, 0),
+      dropLive: (live) => this.dropLive(live),
+      forget: (sessionId) => this.forget(sessionId),
     })
     this.sideQuestions = new SideQuestions({
       deps: this.deps,
@@ -9438,22 +9465,6 @@ export class SessionManager {
     ])
   }
 
-  /** A replay ended: the kept entries it never came back to go at its end. */
-  private restoreKept(live: Live): void {
-    const { keeper } = live
-    live.replayWorkflowResults = null
-    live.replayPlanItems = null
-    if (!keeper) return
-    live.keeper = null
-    this.emit(
-      live,
-      keeper.rest().map((entry) => ({
-        op: 'entry.add',
-        entry: this.normalizeReplayedEntry(live, entry),
-      })),
-    )
-  }
-
   /** Notes what a patch changed for the next checkpoint. */
   private track(live: Live, patch: Patch): void {
     switch (patch.op) {
@@ -12464,7 +12475,7 @@ export class SessionManager {
     this.indexRecordLinks(live.record)
     this.persist(live)
     if (added) {
-      this.writeIndexNow()
+      if (!live.replaying) this.writeIndexNow()
       this.pluginSessions.added(live)
       this.tellPlugins(live, 'session.started')
     }
@@ -12823,7 +12834,8 @@ export class SessionManager {
       live.contextRevision++
       this.refreshContext(live, this.timings.contextDebounceMs)
     }
-    if (summaryRelevant) this.touch(live.id)
+    // A replay ends with a summary of its own.
+    if (summaryRelevant && !live.replaying) this.touch(live.id)
   }
 
   /** The tool calls these patches finish, as the thread stands before they are applied. */
@@ -12910,7 +12922,7 @@ export class SessionManager {
             }
           }
         }
-        this.persist(live)
+        this.replays.record(live)
         break
       }
       case 'titleFallback':
@@ -12945,7 +12957,7 @@ export class SessionManager {
         const changed = !live.background
         live.background = true
         this.refreshRelease(live)
-        if (changed) this.syncRunningSnapshot()
+        if (changed && !live.replaying) this.syncRunningSnapshot()
         if (changed && this.underBot(live.id)) this.touch(live.id)
         break
       }
@@ -12955,7 +12967,7 @@ export class SessionManager {
         live.background = effect.running
         live.backgroundListed = effect.listed
         this.refreshRelease(live)
-        this.syncRunningSnapshot()
+        if (!live.replaying) this.syncRunningSnapshot()
         if ((changed || listedChanged) && this.underBot(live.id)) this.touch(live.id)
         break
       }
@@ -13274,7 +13286,8 @@ export class SessionManager {
     if (effect.state) this.applySubagentState(child, effect.state, changes, nextInfo, now)
     changes.subagent = nextInfo
     this.update(child, changes)
-    this.persist(child)
+    this.replays.record(child)
+    if (child.replaying) return
     this.touch(child.id)
     this.syncRunningSnapshot()
   }
@@ -18275,6 +18288,11 @@ export class SessionManager {
 
   /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
   private failStart(live: Live, error: unknown, failure: Failure): HostError {
+    if (error instanceof ReplayStopped) {
+      this.update(live, { status: 'closed', error: null })
+      this.touch(live.id)
+      return error
+    }
     live.agyAutoCompact.eligibleTurn = null
     this.deps.agents.noteNetworkError?.(live.record.agentId, error)
     const mapped = normalizeTransientAuthError(
@@ -18334,9 +18352,9 @@ export class SessionManager {
         existing.thread.session.heldOutside !== true &&
         this.holdReason(existing) === null
       ) {
-        const synced = await this.syncLiveOutside(sessionId)
+        const synced = await this.syncLiveOutside(sessionId).catch(unlessStopped)
         if (synced) existing = synced
-        else if (!this.has(sessionId))
+        else if (!this.has(sessionId) || this.live.get(sessionId) !== existing)
           return this.threadPages.snapshot(sessionId, undefined, images, digest)
       }
       if (!existing.connection && existing.thread.session.status === 'closed') {
@@ -18396,8 +18414,8 @@ export class SessionManager {
           }
           return snap
         }
-        const revived = await this.revive(sessionId)
-        if (!revived.connection && this.projectGate.hasAnySkippedProjectConfig()) {
+        const revived = await this.revive(sessionId).catch(unlessStopped)
+        if (revived && !revived.connection && this.projectGate.hasAnySkippedProjectConfig()) {
           const skipped = await this.projectGate.computeProjectConfigSkipped(record, revived)
           if (this.live.get(sessionId) === revived)
             this.projectGate.setProjectConfigSkipped(revived, skipped)
@@ -18501,12 +18519,15 @@ export class SessionManager {
     temp.replaying = true
     temp.unread = false
     this.attach(temp, connection)
+    const replay = this.replays.begin(temp)
     let loaded = false
     let attach: SessionOptions | undefined
     try {
       const projectPath = await this.cwdOf(temp)
       attach = await this.attachOptions(temp.id, record, runtime)
+      attach = { ...attach, signal: replay.signal }
       await connection.loadStandaloneSubagent(record.acpSessionId, projectPath, attach)
+      replay.signal.throwIfAborted()
       loaded = true
       temp.replaying = false
       this.closeOpenEntries(temp)
@@ -18577,6 +18598,7 @@ export class SessionManager {
         this.dropLive(temp)
         this.touch(record.id)
       }
+      replay.end()
     }
   }
 
@@ -18793,31 +18815,9 @@ export class SessionManager {
       }
       const runLoadOrResume = async (nextAttach: SessionOptions): Promise<SessionSetup> => {
         if (useLoad) {
-          this.prepareReplay(live, connection)
-          let setup: SessionSetup
-          try {
-            setup = await connection.loadSession(acpSessionId, projectPath, nextAttach)
-          } catch (loadError) {
-            this.finishReplay(live, false, kept)
-            if (live.thread.order.length === 0 && priorEntries.length > 0) {
-              for (const entry of priorEntries) {
-                live.counter = Math.max(live.counter, idNumber(entry.id))
-              }
-              this.emit(
-                live,
-                priorEntries.map((entry) => ({ op: 'entry.add' as const, entry })),
-              )
-            }
-            throw loadError
-          }
-          if (setup.modelFallback?.detached) {
-            // Detached OMP fallback did not complete a live agent replay; skip the live empty-cache
-            // warning so finishDetachedOmpModelFallback can restore any cached thread history.
-            this.finishReplay(live, false, kept)
-            return setup
-          }
-          this.finishReplay(live, true, kept)
-          return setup
+          return this.replays.load(live, connection, kept, caps.closeSession, (signal) =>
+            connection.loadSession(acpSessionId, projectPath, { ...nextAttach, signal }),
+          )
         }
         return connection.resumeSession(acpSessionId, projectPath, nextAttach)
       }
@@ -18847,6 +18847,10 @@ export class SessionManager {
         }
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
+        if (error instanceof ReplayStopped) {
+          detachFailedLoad()
+          throw this.failStart(live, error, { action: 'load' })
+        }
         const moved = this.movedResume(live, error)
         const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
         if (missingOmpModel) {
@@ -19011,7 +19015,11 @@ export class SessionManager {
                 try {
                   await runLoadOrResume(replayAttach)
                   replayedForHandoff = true
-                } catch {
+                } catch (replayError) {
+                  if (replayError instanceof ReplayStopped) {
+                    detachFailedLoad()
+                    throw this.failStart(live, replayError, { action: 'load' })
+                  }
                   replayedForHandoff = false
                 } finally {
                   replayPrepared?.launch.bridgeLease?.release()
@@ -19445,68 +19453,6 @@ export class SessionManager {
         },
       },
     ])
-  }
-
-  /** Resets the parent's thread and every known subagent below it for a replay. */
-  private prepareReplay(live: Live, connection: AgentConnection): void {
-    this.endBackground(live)
-    live.replaying = true
-    live.partial = false
-    live.emptyReplay = false
-    live.scope = newTurnScope()
-    this.emit(live, [{ op: 'thread.reset' }])
-    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
-    for (const record of this.descendants(live.id, 'subagent')) {
-      const existing = this.live.get(record.id)
-      // agy 全量回放不再把已完成的历史子代理强行灌回内存或清空其既有缓存，仅处理当前已在内存中的子代理。
-      if (isAgy && !existing) continue
-      const child = existing ?? this.makeLive(record, this.records.has(record.id), 'starting')
-      child.replaying = true
-      child.mentioned = false
-      child.scope = newTurnScope()
-      if (!isAgy) this.emit(child, [{ op: 'thread.reset' }])
-      this.attach(child, connection)
-    }
-  }
-
-  /**
-   * After a replay, its messages get back the origins Kettu kept for them, and children it did not
-   * mention are marked missing. After a failed one, every child goes back to the index, to come
-   * back with the next attempt.
-   */
-  private finishReplay(live: Live, ok: boolean, kept: readonly StoredOrigin[]): void {
-    live.replaying = false
-    live.partial = !ok
-    this.restoreOrigins(live, kept)
-    this.restoreKept(live)
-    if (ok) this.closeOpenEntries(live)
-    if (ok && live.thread.order.length === 0) {
-      live.emptyReplay = true
-      this.deps.diagnostics.log(
-        'warn',
-        `Replay of ${live.record.agentId} session ${live.id} (${live.record.acpSessionId}) returned 0 entries; skipping empty thread cache`,
-      )
-    }
-    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
-    for (const record of this.descendants(live.id, 'subagent')) {
-      const child = this.live.get(record.id)
-      if (!child) continue
-      child.replaying = false
-      this.restoreKept(child)
-      if (ok && child.mentioned) {
-        this.closeOpenEntries(child)
-        if (child.thread.session.status === 'starting') this.update(child, { status: 'ready' })
-        this.touch(child.id)
-        this.checkpoint(child)
-        // 回放结束后，所有 harness 已结束且无人观看的子代理立即排期从宿主内存卸载。
-        this.scheduleSubagentUnload(child, 0)
-        continue
-      }
-      if (ok && !isAgy) this.missing.add(child.id)
-      this.dropLive(child)
-      if (this.records.has(child.id)) this.touch(child.id)
-      else this.forget(child.id)
-    }
   }
 
   /** The agent's configuration folder changed: its prepared sessions belong to the old one. */
@@ -22673,6 +22619,7 @@ export class SessionManager {
         )
       }
       await this.runOpening(live)
+      this.replays.refuseStopped(live)
       return live
     }
     const outside = await this.outsideState(record)
@@ -22688,6 +22635,7 @@ export class SessionManager {
     } else if (outside === 'written') {
       // The stored thread lacks what the outside program wrote: the agent's history replaces it.
       await this.runOpening(live)
+      this.replays.refuseStopped(live)
     }
     return live
   }
@@ -22810,6 +22758,7 @@ export class SessionManager {
     }
     if (current.opening) {
       await current.opening
+      this.replays.refuseStopped(current)
       return this.live.get(sessionId) ?? current
     }
     if (
@@ -26330,6 +26279,7 @@ export class SessionManager {
 
   private enterTeardown(sessionId: string): () => void {
     this.teardownPending.set(sessionId, (this.teardownPending.get(sessionId) ?? 0) + 1)
+    void this.replays.stop([sessionId])
     let released = false
     return () => {
       if (released) return
@@ -27403,17 +27353,6 @@ export class SessionManager {
       )
       return []
     }
-  }
-
-  /** Puts back who sent each message of a rebuilt thread that matches one Kettu kept. */
-  private restoreOrigins(live: Live, kept: readonly StoredOrigin[]): void {
-    if (kept.length === 0) return
-    const found = restoredOrigins(threadEntries(live.thread), kept)
-    if (found.size === 0) return
-    this.emit(
-      live,
-      [...found].map(([id, changes]): Patch => ({ op: 'entry.update', id, changes })),
-    )
   }
 
   /** The user entry of a prompt, and the title it gives a session that has none; its entry id. */
@@ -36378,7 +36317,8 @@ export class SessionManager {
     }
 
     let live: Live | null = null
-    let resetStarted = false
+    let before: BeforeReplay | null = null
+    let replay: ReturnType<Replays['begin']> | undefined
     let keptOrigins: StoredOrigin[] = []
     let attach: SessionOptions | undefined
     const releaseBranchSwitch = this.beginExclusiveReservation(this.branchSwitches, sessionId)
@@ -36433,6 +36373,8 @@ export class SessionManager {
         throw busyError(live.thread.session.status)
       }
       if (live.connection !== connection) this.attach(live, connection)
+      replay = this.replays.begin(live)
+      attach = { ...attach, signal: replay.signal }
       const { setup, branches } = await connection.switchBranch(
         live.record.acpSessionId,
         cwd,
@@ -36440,21 +36382,22 @@ export class SessionManager {
         attach,
         () => {
           if (!live || !this.isLiveCurrent(sessionId, live)) return
-          resetStarted = true
+          before = this.replays.remember(live)
           // Drop prior replay keeper so Kettu-only entries from the previous branch are not grafted
           // onto the newly active branch.
           live.keeper = null
           live.replayWorkflowResults = null
           live.replayPlanItems = null
           this.update(live, { lastRequest: null })
-          this.prepareReplay(live, connection)
+          this.replays.prepare(live, connection)
         },
       )
       if (!this.isLiveCurrent(sessionId, live) || this.isArchived(live.record)) {
         throw busyError(live.thread.session.status)
       }
       this.adoptBridgeLease(live, attach.providerLaunch)
-      this.finishReplay(live, true, keptOrigins)
+      this.replays.finish(live, true, keptOrigins)
+      before = null
       this.opened(live, setup.config)
       live.record.branchLeafId = branches.activeLeafId
       live.historyGeneration++
@@ -36485,14 +36428,13 @@ export class SessionManager {
       return branches
     } catch (error) {
       attach?.providerLaunch?.bridgeLease?.release()
-      if (live && resetStarted && this.isLiveCurrent(sessionId, live)) {
-        this.finishReplay(live, false, keptOrigins)
-      }
+      if (live && before) this.replays.abandon(live, before)
       if (error instanceof HostError) throw error
       const mapped = agentError(error)
       throw new HostError(mapped.code, t('branch.failed', { reason: mapped.message }), mapped.data)
     } finally {
       if (live) live.switchingBranch = false
+      replay?.end()
       releaseBranchSwitch()
       if (live && this.isLiveCurrent(sessionId, live)) {
         this.refreshRelease(live)
@@ -36602,6 +36544,14 @@ export class SessionManager {
     )
   }
 
+  /** Lets go of a session whose replay was stopped, so its next open restores it whole. */
+  private async letGoReplayed(record: SessionRecord): Promise<void> {
+    await this.settled(record.id)
+    if (this.has(record.id)) {
+      await this.closeAll([...this.descendants(record.id, 'subagent'), record], true)
+    }
+  }
+
   async cancel(sessionId: string): Promise<void> {
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
@@ -36625,6 +36575,7 @@ export class SessionManager {
     }
     const turn = live.turn
     if (!turn || turn.ended) {
+      if (this.replays.stop([sessionId])) return this.letGoReplayed(live.record)
       if (live.startSignal?.aborted && live.heldFirst) live.heldFirst = null
       // Settle out-of-turn blocking requests (such as Codex/Antigravity plan approval cards asked
       // after the planning turn finished) so Stop returns the session cleanly to ready.
@@ -44241,6 +44192,10 @@ export class SessionManager {
     const hadFirst = live.first !== null
     if (hadFirst) live.first = null
     const activeTurn = live.turn && !live.turn.ended ? live.turn : null
+    if (!activeTurn && this.replays.stop([live.id])) {
+      await this.letGoReplayed(live.record)
+      return true
+    }
     const hadWaiting = this.waitingCountOf(live) > 0
     const wasWorking =
       activeTurn !== null ||
@@ -45514,6 +45469,8 @@ export class SessionManager {
       }
     }
     try {
+      const replays = this.replays.stop(records.map((record) => record.id))
+      if (replays) await replays
       for (const record of records) {
         const prior = prev.get(record.id)
         if (prior) await prior
