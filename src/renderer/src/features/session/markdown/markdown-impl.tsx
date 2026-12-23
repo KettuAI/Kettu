@@ -73,6 +73,8 @@ import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import { Blockquote } from './alert'
 import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
+import { InlineImage } from './inline-image'
+import { TOO_LARGE_IMAGE } from './inline-images'
 import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from './local-images'
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
@@ -288,7 +290,7 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
 /**
  * An image: a local file from the media scheme, in the Files pane's preview a project file found
  * from the previewed file's folder, a remote one as a link to it, since the CSP loads nothing
- * remote, or a `data:` or `blob:` picture as it comes. Anything else, such as `//host/x.png`,
+ * remote, one written into the text (inline-images.ts), or a `blob:` picture as it comes. Anything else, such as `//host/x.png`,
  * would resolve against the page, so it stays text.
  */
 function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
@@ -326,7 +328,19 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   if (remote) {
     return <ConfirmedLink url={src}>{remote.host}</ConfirmedLink>
   }
-  if (/^(?:data|blob):/i.test(src)) return <DefaultImage {...props} />
+  if (src === TOO_LARGE_IMAGE || src.startsWith('data:')) {
+    return (
+      <InlineImage
+        key={src}
+        src={src === TOO_LARGE_IMAGE ? null : src}
+        alt={props.alt ?? ''}
+        title={props.title}
+        width={width}
+        height={heightPx}
+      />
+    )
+  }
+  if (/^blob:/i.test(src)) return <DefaultImage {...props} />
   return <span title={src}>{props.alt}</span>
 }
 

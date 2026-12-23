@@ -575,6 +575,10 @@ function remoteDesktopOf(
       typeof part.smartModifierMap === 'boolean'
         ? part.smartModifierMap
         : DEFAULT_REMOTE_DESKTOP_SETTINGS.smartModifierMap,
+    shareClipboard:
+      typeof part.shareClipboard === 'boolean'
+        ? part.shareClipboard
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.shareClipboard,
   }
 }
 

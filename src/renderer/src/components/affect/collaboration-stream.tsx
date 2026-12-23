@@ -1,7 +1,7 @@
 // affectUI Pro - licensed under https://www.affectui.com/license, not under this project's open-source license. Don't copy it out of this project.
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createImeCompositionGuard, resolveCollaborationStreamFieldKey } from "@shared/ime-guard";
 import { swarmBoardMessageInvolvesMember } from "@shared/swarm";
 
@@ -12,7 +12,7 @@ import { swarmBoardMessageInvolvesMember } from "@shared/swarm";
  *     State, and "Writing…" shimmers
  *   · a quote shows what a message answers, a gray field who it's for; a handoff or a question for you is tagged
  *   · files and tool results are chips – a click opens them in a preview window over the stream
- *   · click a message and the rest fades while a card opens under it with what's behind it; pick an agent on top and
+ *   · click a message and it opens in place, downwards, with a card of what's behind it, while the rest fades; pick an agent on top and
  *     only what it says and hears stays
  *   · with onSend, a composer sits under the stream: "@" names agents – typed, or picked from the @ button –, Reply answers a question for you
  *   · live runs: the stream follows the newest message unless you've scrolled up
@@ -52,6 +52,8 @@ export type StreamMessage = {
   audience?: string[];
   kind: StreamKind;
   text: string;
+  /** Its words on one line, for a quote and a screen reader, when `text` holds markup */
+  plain?: string;
   /** When, already formatted – e.g. "14:02" or "2m ago" */
   at?: string;
   /** The message it answers – shown as a quote, a click on it jumps there */
@@ -137,6 +139,8 @@ export type CollaborationStreamProps = {
   onSend?: (message: { text: string; to: string[]; replyTo?: string }) => void;
   /** The composer's placeholder */
   placeholder?: string;
+  /** Draws a message's text, short while it is closed and whole once it is open – left out, plain text */
+  renderText?: (message: StreamMessage, open: boolean) => ReactNode;
   /** Companies or products whose name gets its logo in the text, e.g. { Notion: <NotionLogo />, Stripe: <StripeLogo /> } */
   logos?: Record<string, ReactNode>;
   /** Your own mark – left out, a full pixel mark */
@@ -314,6 +318,7 @@ export function CollaborationStream({
   showAllAgentTabs = false,
   maxHeight = 520,
   logos,
+  renderText,
   onSend,
   placeholder = "Message the agents – @ to name one",
   youAvatar,
@@ -386,6 +391,17 @@ export function CollaborationStream({
     onFocusAgentChange?.(id);
   };
 
+  // The messages shown whole. One stays open when another opens: closing it would move the one just clicked
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(selected ? [selected] : []));
+  const toggle = (id: string) => {
+    const open = !opened.has(id);
+    const next = new Set(opened);
+    if (open) next.add(id);
+    else next.delete(id);
+    setOpened(next);
+    setSelected(open ? id : null);
+  };
+
   // Who's in the stream, in the order they first speak – for the tabs on top
   const order: string[] = [];
   for (const m of messages) if (m.kind !== "spawn" && byId.has(m.from) && !order.includes(m.from)) order.push(m.from);
@@ -413,16 +429,19 @@ export function CollaborationStream({
     const added = messages.length - lastCount.current;
     lastCount.current = messages.length;
     if (!el) return;
-    if (atEnd) el.scrollTo({ top: el.scrollHeight, behavior: reduced() || added <= 0 ? "auto" : "smooth" });
+    // A message picked to read keeps its place, also at the end of the stream
+    if (atEnd && !picked) el.scrollTo({ top: el.scrollHeight, behavior: reduced() || added <= 0 ? "auto" : "smooth" });
     else if (added > 0) setMissed((n) => n + added);
   }, [messages.length, messages.at(-1)?.typing]); // eslint-disable-line react-hooks/exhaustive-deps
-  const onScroll = () => {
+  const readEnd = () => {
     const el = scrollRef.current;
     if (!el) return;
     const end = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
     setAtEnd(end);
     if (end) setMissed(0);
   };
+  // Opening a message grows the stream without a scroll, so whether it is at its end is read again
+  useLayoutEffect(readEnd, [opened]);
   const toEnd = () => {
     const el = scrollRef.current;
     el?.scrollTo({ top: el.scrollHeight, behavior: reduced() ? "auto" : "smooth" });
@@ -443,11 +462,11 @@ export function CollaborationStream({
       rowEls.current.get(m.id)?.focus();
       return;
     }
-    if (e.key === "Enter" || e.key === " ") {
+    // On a link or a button in the message the key is that one's
+    if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
       e.preventDefault();
-      const id = messages[i].id;
       setFocusAgent(null);
-      setSelected(selected === id ? null : id);
+      toggle(messages[i].id);
     }
     if (e.key === "Escape" && picking) {
       e.preventDefault();
@@ -683,7 +702,7 @@ export function CollaborationStream({
 
       {/* The stream and its "new" pill – the pill sits at the stream's foot, never on the composer */}
       <div className="ui-crsc__panel">
-        <div ref={scrollRef} className="ui-crsc__scroll" style={onSend ? { height: maxHeight } : { maxHeight }} onScroll={onScroll}>
+        <div ref={scrollRef} className="ui-crsc__scroll" style={onSend ? { height: maxHeight } : { maxHeight }} onScroll={readEnd}>
           {messages.length === 0 ? (
             <p className="ui-crsc__empty">{live ? labels.emptyLive : labels.emptyIdle}</p>
           ) : (
@@ -704,27 +723,22 @@ export function CollaborationStream({
                   "data-kept": picking ? (keeps(m) ? "" : undefined) : undefined,
                   onFocus: (e: FocusEvent<HTMLDivElement>) => e.target === e.currentTarget && setActive(m.id),
                   onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => onRowKey(e, i),
-                  onClick: () => {
+                  onClick: (e: MouseEvent<HTMLDivElement>) => {
+                    // What a menu of the text opened outside the message is no press on it
+                    if (!e.currentTarget.contains(e.target as Node)) return;
                     setActive(m.id);
+                    // A link or a button in the text does its own, and selecting words opens and closes nothing
+                    const own = (e.target as Element).closest("a, button, summary, input");
+                    if (own && own !== e.currentTarget) return;
+                    if (window.getSelection()?.isCollapsed === false) return;
                     if (!keepFocusOnOutsideClick) setFocusAgent(null);
-                    const opening = selected !== m.id;
-                    setSelected(opening ? m.id : null);
-                    // Its details card opens below – once it has grown, the stream scrolls just enough to show all of it
-                    if (opening && m.details)
-                      window.setTimeout(
-                        () =>
-                          rowEls.current
-                            .get(m.id)
-                            ?.querySelector(".ui-crsc__more")
-                            ?.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" }),
-                        340,
-                      );
+                    toggle(m.id);
                   },
                 };
                 if (m.kind === "spawn")
                   return (
-                    <div key={m.id} {...common} className="ui-crsc__system" aria-label={`${nameOf(m.from)} started ${toText}: ${m.text}`}>
-                      <span className="ui-crsc__system-text" dir="auto" title={m.text}>
+                    <div key={m.id} {...common} className="ui-crsc__system" aria-label={`${nameOf(m.from)} started ${toText}: ${m.plain ?? m.text}`}>
+                      <span className="ui-crsc__system-text" dir="auto" title={m.plain ?? m.text}>
                         {labels.started(nameOf(m.from), toText)}
                       </span>
                     </div>
@@ -741,8 +755,9 @@ export function CollaborationStream({
                     data-same={same ? "" : undefined}
                     data-typing={m.typing ? "" : undefined}
                     data-selected={selected === m.id ? "" : undefined}
+                    data-open={opened.has(m.id) ? "" : undefined}
                     aria-current={selected === m.id ? "true" : undefined}
-                    aria-label={`${nameOf(m.from)} to ${toText}${m.at ? `, ${m.at}` : ""}: ${m.typing ? labels.writing : m.text}`}
+                    aria-label={`${nameOf(m.from)} to ${toText}${m.at ? `, ${m.at}` : ""}: ${m.typing ? labels.writing : (m.plain ?? m.text)}`}
                   >
                     <span className="ui-crsc__side">{!same && <Mark id={m.from} busy={m.typing} />}</span>
                     <div className="ui-crsc__body">
@@ -778,7 +793,7 @@ export function CollaborationStream({
                           type="button"
                           className="ui-crsc__quote"
                           tabIndex={-1}
-                          aria-label={`Replying to ${nameOf(quoted.from)}: ${quoted.text}`}
+                          aria-label={`Replying to ${nameOf(quoted.from)}: ${quoted.plain ?? quoted.text}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             jumpTo(quoted.id);
@@ -791,7 +806,7 @@ export function CollaborationStream({
                             {nameOf(quoted.from)}
                           </span>
                           <span className="ui-crsc__quote-text" dir="auto">
-                            {quoted.text}
+                            {quoted.plain ?? quoted.text}
                           </span>
                         </button>
                       )}
@@ -826,9 +841,9 @@ export function CollaborationStream({
                         </span>
                       ) : (
                         m.text && (
-                          <p className="ui-crsc__text" dir="auto">
-                            {withLogos(m.text)}
-                          </p>
+                          <div className="ui-crsc__text" dir="auto">
+                            {renderText ? renderText(m, opened.has(m.id)) : withLogos(m.text)}
+                          </div>
                         )
                       )}
                       {!m.typing && m.attachments && m.attachments.length > 0 && (
@@ -946,7 +961,7 @@ export function CollaborationStream({
                   </button>
                 </span>
                 <span className="ui-crsc__quote-text" dir="auto">
-                  {reply.text}
+                  {reply.plain ?? reply.text}
                 </span>
               </div>
             )}
@@ -1131,8 +1146,8 @@ const css = /* css */ `
 .ui-crsc *, .ui-crsc *::before, .ui-crsc *::after { box-sizing: border-box; }
 :where(.ui-crsc) button { margin: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .ui-crsc button:focus-visible { outline: 2px solid var(--ui-crsc-focus); outline-offset: 2px; }
-.ui-crsc p { margin: 0; }
-.ui-crsc svg { display: block; flex: none; }
+:where(.ui-crsc) p { margin: 0; }
+:where(.ui-crsc) svg { display: block; flex: none; }
 
 /* ----- A quiet "Live" next to the tabs ----- */
 .ui-crsc__live { display: inline-flex; flex: none; align-items: center; gap: 6px; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-crsc-muted); }
@@ -1216,7 +1231,7 @@ const css = /* css */ `
 .ui-crsc__text { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; color: var(--ui-crsc-text); -webkit-line-clamp: 3; -webkit-box-orient: vertical; transition: color 160ms ease; }
 /* Hover: nothing fills – the words just darken a little */
 .ui-crsc__msg:hover .ui-crsc__text, .ui-crsc__msg[data-selected] .ui-crsc__text { color: var(--ui-crsc-ink); }
-.ui-crsc__msg[data-selected] .ui-crsc__text { -webkit-line-clamp: unset; }
+.ui-crsc__msg[data-open] .ui-crsc__text { display: block; -webkit-line-clamp: unset; }
 .ui-crsc__files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 1px; font-size: calc(12px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--ui-crsc-text); }
 /* Attachments: soft gray chips – a click opens them */
 .ui-crsc__file { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; height: calc(24px * var(--ui-scale)); padding: 0 8px 0 7px; border-radius: calc(var(--aui-radius-sm, 5px) + 2px); background: var(--ui-crsc-well); transition: background-color 140ms ease, color 140ms ease; }

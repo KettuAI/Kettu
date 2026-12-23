@@ -1,6 +1,7 @@
 // Marketplace > Installed > Themes: the theme in use as a full-width card, the others in two
 // columns of large cards (never a switch), protected recovery alerts, and Theme Mix.
 
+import { useInstalledText } from './use-item-text'
 import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import {
   Alert02Icon,
@@ -18,7 +19,6 @@ import { isComponentPack, packInUse, readThemeMix } from '@shared/theme-mix'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
   BUILTIN_THEME_ID,
-  resolveThemeLocalizedText,
   THEME_MIX_PARTS,
   THEME_MODES,
   themeHasMixPart,
@@ -46,7 +46,6 @@ import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -186,7 +185,6 @@ export function InstalledThemesSection({
 }) {
   const { t } = useTranslation(['marketplace', 'settings', 'common', 'components'])
   const picks = useSettingsStore((s) => s.settings.appearance.themeComponents)
-  const locale = currentLocale()
   const scope = useHostScope()
   const catalogOff = useMarketplaceCatalogOffHere()
   const themesState = useThemesStore((s) => s.state)
@@ -204,6 +202,7 @@ export function InstalledThemesSection({
     )
   }, [])
 
+  const texts = useInstalledText()
   const applyColorTheme = async (id: string) => {
     setNotice(null)
     try {
@@ -272,13 +271,17 @@ export function InstalledThemesSection({
           setConflict(result)
           setReplaceOpen(true)
         } else if (result.status === 'failed') {
-          setNotice({ kind: 'failed', file: item.theme.name, error: result.error })
+          setNotice({ kind: 'failed', file: texts.theme(item).name, error: result.error })
         } else if (result.status === 'installed') {
           await syncLocalThemesAfterMutation(pushVersion)
           void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-          toast(t('marketplace:themes.toast.updated', { name: item.theme.name }), undefined, {
-            tone: 'success',
-          })
+          toast(
+            t('marketplace:themes.toast.updated', { name: texts.theme(item).name }),
+            undefined,
+            {
+              tone: 'success',
+            },
+          )
         }
       })
       .catch((error: unknown) => setNotice({ kind: 'error', message: errorMessage(error) }))
@@ -292,6 +295,7 @@ export function InstalledThemesSection({
       if (!q) return true
       return matchesText(
         [
+          texts.theme(item).name,
           item.theme.name,
           item.theme.author,
           item.theme.description,
@@ -301,7 +305,7 @@ export function InstalledThemesSection({
         q,
       )
     })
-  }, [installed, liftedIds, query])
+  }, [installed, liftedIds, query, texts])
 
   const showBuiltIn = !query.trim() || matchesText(['Kettu'], query)
   const visiblePluginFailures = (failedPlugins ?? []).filter((item) => item.id !== failed?.id)
@@ -389,7 +393,7 @@ export function InstalledThemesSection({
             const publisherVerified = item.marketplace?.official === true
             return {
               id: item.id,
-              name: item.theme.name,
+              name: texts.theme(item).name,
               theme: resolveEffectiveTheme(themesState, item.id) ?? item.theme,
               publisherName: item.plugin
                 ? item.plugin.title
@@ -405,7 +409,7 @@ export function InstalledThemesSection({
                 ? t('components:choose.count', { count: item.components!.length })
                 : undefined,
               version: item.marketplace?.version ?? null,
-              description: resolveThemeLocalizedText(item.theme.description, locale) || null,
+              description: texts.theme(item).description,
               updateVersion:
                 item.marketplace && !catalogOff
                   ? updateFor(standings?.[item.marketplace.listingId], item.marketplace.version)

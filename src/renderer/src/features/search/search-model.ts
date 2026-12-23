@@ -18,6 +18,7 @@ import {
   type GlobalSearchKind,
   type GlobalSearchResults,
   type GlobalSearchScope,
+  type SearchParent,
 } from '@shared/global-search'
 import type { PluginIcon } from '@shared/plugin-slots'
 import type { AgentId } from '@shared/thread'
@@ -108,6 +109,8 @@ export type SearchEntry = EntryBase &
         agentId: AgentId
         hostId: string | null
         archived?: boolean
+        /** The parent an archived sub-session is found by too. */
+        parent?: SearchParent
         /** Summary preloaded from lazy archived search for instant hydration on open. */
         summary?: SessionSummary
       }

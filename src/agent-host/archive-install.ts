@@ -40,7 +40,7 @@ import {
 import type { Env } from './find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
-import { proxyFetch } from './proxy-fetch'
+import { fetchThrough, type Fetch } from './network'
 
 const MIB = 1024 * 1024
 /** How many bytes a download grows between two progress lines. */
@@ -85,6 +85,8 @@ export interface ArchiveInstallOptions {
   platform: Platform
   /** The agents' environment, whose proxy variables the download takes, as npm and git do. */
   env: Env
+  /** The host's fetch; by default through the proxy `env` names. */
+  fetch?: Fetch
   timeoutMs: number
   signal?: AbortSignal
   onOutput?(text: string): void
@@ -1621,10 +1623,13 @@ async function download(
   )
   let response: Response
   try {
-    response = await proxyFetch(() => options.env, options.platform)(options.url, {
-      signal,
-      redirect: 'follow',
-    })
+    response = await (options.fetch ?? fetchThrough(() => options.env, options.platform))(
+      options.url,
+      {
+        signal,
+        redirect: 'follow',
+      },
+    )
   } catch (error) {
     throw downloadFailure(options, timeout, error)
   }

@@ -1888,6 +1888,24 @@ export function isWaitingBackground(summary: Pick<SessionSummary, 'status' | 'ph
 }
 
 /**
+ * How many tasks a session left running once its turn ended, as its notification counts them.
+ * Schedules are not counted: a recurring one never ends.
+ */
+export function backgroundTaskCount(still: StillRunning | null | undefined): number {
+  if (!still) return 0
+  return still.commands + still.subagents + (still.monitors ?? 0) + (still.workflows ?? 0)
+}
+
+/** Whether a session's reply is in but its background work goes on, so it is not done yet. */
+export function repliedWithBackgroundWork(
+  summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning'>,
+): boolean {
+  if (isActivelyRunning(summary)) return false
+  if (backgroundTaskCount(summary.stillRunning) > 0) return true
+  return summary.stillRunning !== null && isWaitingBackground(summary)
+}
+
+/**
  * Whether a session currently has active background work expected to finish or report back
  * (non-daemon commands, sub-agents, monitors, workflows, schedules, or an unnamed wait). When the host
  * explicitly reports `stillRunning: null`, passive waits (such as idle Swarm workers or daemon

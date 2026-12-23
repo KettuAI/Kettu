@@ -39,6 +39,7 @@ import {
   type PluginMemoryBackendInfo,
   type PluginMemoryBackendState,
 } from '@shared/plugin-memory'
+import { hostFetch } from '../network'
 import type { PluginPageParts } from '../plugin-runtime/call'
 import type { ChosenTarget } from '../plugin-runtime/chosen-place'
 import type { InstalledQuotaSource } from '../plugin-runtime/quota-source'
@@ -363,7 +364,7 @@ export class PluginsService {
         arch: deps.arch ?? process.arch,
         desktop: deps.desktop === true,
       },
-      fetch: deps.fetch ?? fetch,
+      fetch: deps.fetch ?? hostFetch,
       log: deps.log,
     })
     this.recalls = new RecallHold(deps.recalls ?? null, {

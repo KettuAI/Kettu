@@ -25,6 +25,43 @@ export function resetGlideFillBox(fill: GlideFillStyleTarget): void {
   fill.style.borderRadius = ''
 }
 
+interface Box {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+/**
+ * Where a glide fill goes inside its container to cover `row`, both measured on screen. Fractions
+ * of a pixel that zoomed pages and rounded sizes bring never make it wider than what the container
+ * shows, since that alone would give the list a scrollbar.
+ */
+export function glideFillBox(
+  row: Box,
+  container: Box,
+  layout: Record<
+    'offsetWidth' | 'clientWidth' | 'clientLeft' | 'clientTop' | 'scrollLeft' | 'scrollTop',
+    number
+  >,
+): { x: number; y: number; width: number; height: number } {
+  // A menu opening with a scale is measured in its own, unscaled pixels. `offsetWidth` is rounded,
+  // so less than a pixel between the two is no scale.
+  const scaled = layout.offsetWidth > 0 && Math.abs(container.width - layout.offsetWidth) >= 1
+  const scale = scaled ? container.width / layout.offsetWidth : 1
+  const x = (row.left - container.left) / scale - layout.clientLeft + layout.scrollLeft
+  const y = (row.top - container.top) / scale - layout.clientTop + layout.scrollTop
+  const width = row.width / scale
+  // A row that is wider by more than that is one the list scrolls to.
+  const past = x + width - layout.clientWidth
+  return {
+    x,
+    y,
+    width: past > 0 && past < 1 ? width - past : width,
+    height: row.height / scale,
+  }
+}
+
 /**
  * Decides what `atPointer` / `resync` should do when `resolve(target)` returns `undefined`
  * (e.g. pointer sits on a gap or empty container area after list items shrink or unmount).

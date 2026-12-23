@@ -109,6 +109,7 @@ import { BreakdownCard } from './breakdown'
 import type { UsageExportFormat } from './export'
 import { FigureCards, type HourTotals } from './figures'
 import { pageOfPlaces } from './merge'
+import { MissingHosts } from './missing-hosts'
 import {
   addDays,
   clocksChange,
@@ -437,7 +438,8 @@ function Page() {
         {page && importing && <ImportProgress alone={false} />}
         {page && <ExternalLogsBanner />}
         <AwayContent away={away}>
-          {shownPage ? (
+          {shownPage && <MissingHosts page={shownPage} />}
+          {shownPage?.unread ? null : shownPage ? (
             <Body
               page={shownPage}
               allDays={allDays}
@@ -1414,6 +1416,7 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
           unknownModel: t('breakdown.unknownModel'),
           noProject: t('breakdown.noProject'),
           agentName: usageAgentName,
+          hostName,
         },
       }),
     )

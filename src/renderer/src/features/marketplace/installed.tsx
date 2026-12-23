@@ -3,6 +3,7 @@
 // row shows its state, next step and switch; managing an item happens on its page. Kettu's own
 // tools are the first MCP row.
 
+import { useInstalledListings, useInstalledText } from './use-item-text'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -105,8 +106,6 @@ import {
   holdsProgramOnly,
   missingWords,
   waitingSecrets,
-  pluginDescription,
-  pluginTitle,
   programDown,
 } from './plugin-model'
 import { TurnOnRecalledDialog } from './plugin-recall'
@@ -123,13 +122,7 @@ import {
   useNewWorkflowVersion,
   useWorkflows,
 } from './workflow-actions'
-import {
-  awaitsApproval,
-  listingOrigin,
-  waitsForYou,
-  workflowName,
-  workflowState,
-} from './workflow-model'
+import { awaitsApproval, listingOrigin, waitsForYou, workflowState } from './workflow-model'
 
 const glideRows = pageGlide('.mk4-r, .mk4-card-more')
 
@@ -411,6 +404,8 @@ function HostInstalledView({
     if (!store.discovery && !store.discoveryLoading) void store.loadDiscovery()
   }, [useMarketplaceStore])
 
+  useInstalledListings()
+  const texts = useInstalledText()
   const allKeptServers = useKeptServers('')
   const keptSkills = useSettingsStore((s) => s.settings.marketplace.skills)
   const {
@@ -461,6 +456,7 @@ function HostInstalledView({
         skills: keptSkills,
         skillUpdates,
         servers: allKeptServers.map((entry) => entry.server),
+        texts,
         workflows: allWorkflows,
         themes: installedThemes,
         cloudOff: catalogOff,
@@ -480,6 +476,7 @@ function HostInstalledView({
       locale,
       themeReason,
       t,
+      texts,
     ],
   )
 
@@ -514,7 +511,7 @@ function HostInstalledView({
                 note: t('marketplace:redesign.installed.waitingNote', {
                   name: server.title,
                   what,
-                  plugin: pluginTitle(waiting.plugin.contents, locale),
+                  plugin: texts.plugin(waiting.plugin).name,
                 }),
                 action: <WaitingStep waiting={waiting} />,
                 onOpen: openServer,
@@ -618,8 +615,7 @@ function HostInstalledView({
     }
 
     for (const plugin of installedPlugins ?? []) {
-      const title = pluginTitle(plugin.contents, locale)
-      const desc = pluginDescription(plugin.contents, locale)
+      const { name: title, description: desc } = texts.plugin(plugin)
       const state = pluginState(plugin)
       const openPlugin = () => openPluginPage(plugin.id)
       const tile = (
@@ -815,7 +811,7 @@ function HostInstalledView({
 
     for (const entry of allWorkflows) {
       const wfState = workflowState(entry)
-      const name = workflowName(entry, locale)
+      const { name } = texts.workflow(entry)
       const openWorkflow = () =>
         openMarketplace({
           item: itemKey({ kind: 'workflow', id: entry.id }),
@@ -961,6 +957,7 @@ function HostInstalledView({
     pluginPublisher,
     scope,
     t,
+    texts,
   ])
 
   const attentionByKey = useMemo(
@@ -1356,6 +1353,7 @@ function RemoteInstalledThemesSection({
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
   const scope = useHostScope()
+  const texts = useInstalledText()
   const [busyId, setBusyId] = useState<string | null>(null)
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
   const themeReason = useReason()
@@ -1368,6 +1366,7 @@ function RemoteInstalledThemesSection({
       if (!q) return true
       return matchesText(
         [
+          texts.theme(item).name,
           item.theme.name,
           item.theme.author,
           item.theme.description,
@@ -1377,7 +1376,7 @@ function RemoteInstalledThemesSection({
         q,
       )
     })
-  }, [themes, query])
+  }, [themes, query, texts])
 
   if (filtered.length === 0) {
     if (query.trim()) return null
@@ -1431,14 +1430,14 @@ function RemoteInstalledThemesSection({
                 if (result.status === 'installed') {
                   void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
                   toast(
-                    t('marketplace:themes.toast.updated', { name: item.theme.name }),
+                    t('marketplace:themes.toast.updated', { name: texts.theme(item).name }),
                     undefined,
                     { tone: 'success' },
                   )
                 } else if (result.status === 'failed') {
                   toast(
                     t('marketplace:toast.updateFailed', {
-                      name: item.theme.name,
+                      name: texts.theme(item).name,
                       error: themeReason(result.error),
                     }),
                     undefined,
@@ -1453,7 +1452,7 @@ function RemoteInstalledThemesSection({
             <ThemeCard
               key={item.id}
               listingId={listingId}
-              name={item.theme.name}
+              name={texts.theme(item).name}
               theme={item.theme}
               publisherName={publisherName}
               publisherVerified={publisherVerified}
@@ -1563,10 +1562,10 @@ function InstalledPluginRow({
 }) {
   const { t } = useTranslation('marketplace')
   const { setOn, dialog } = usePluginSwitch(plugin)
-  const locale = currentLocale()
   const pluginPublisher = usePluginPublisher()
-  const title = pluginTitle(plugin.contents, locale)
-  const desc = summarizeListDescription(pluginDescription(plugin.contents, locale))
+  const text = useInstalledText().plugin(plugin)
+  const title = text.name
+  const desc = summarizeListDescription(text.description)
   const open = () => openPluginPage(plugin.id)
   const publisher = pluginPublisher(plugin)
 
@@ -1889,8 +1888,7 @@ function InstalledWorkflowRow({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const locale = currentLocale()
-  const name = workflowName(entry, locale)
+  const { name } = useInstalledText().workflow(entry)
   const state = workflowState(entry)
   const origin = listingOrigin(entry)
   const next = useNewWorkflowVersion(entry)

@@ -22,6 +22,7 @@ import {
   type McpRunState,
   type McpServerLog,
 } from '@shared/mcp-insight'
+import { hostFetch } from '../network'
 import type { LogFn } from '../storage'
 import {
   allowsLocalMcpFetch,
@@ -741,9 +742,9 @@ export class McpRouter {
     const address = new URL(server.spec.url)
     const allowLocalFetch = allowsLocalMcpFetch(server, this.deps.declaredLocal?.(server))
     const base = allowLocalFetch
-      ? (this.deps.fetch ?? fetch)
+      ? (this.deps.fetch ?? hostFetch)
       : (this.deps.publicFetch ??
-        (this.deps.fetch && this.deps.fetch !== fetch ? this.deps.fetch : defaultPublicFetch))
+        (this.deps.fetch && this.deps.fetch !== hostFetch ? this.deps.fetch : defaultPublicFetch))
     const oauth = this.deps.signsIn(server)
     const sendOnce = async (
       input: Parameters<typeof fetch>[0],

@@ -1,4 +1,8 @@
-import { resetGlideFillBox, resolveGlideFillFallbackAction } from '@shared/sidebar-glide'
+import {
+  glideFillBox,
+  resetGlideFillBox,
+  resolveGlideFillFallbackAction,
+} from '@shared/sidebar-glide'
 import { prefersReducedMotionDom } from '@renderer/components/control/motion'
 
 /** How a glide fill finds what it covers inside its container. */
@@ -108,16 +112,12 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     // Over a row with its own fill it waits there unseen, so the next row is reached by a glide.
     const covered = !options.ownsFill?.(target)
     mark(target, pointing, covered)
-    const box = container.getBoundingClientRect()
     const rect = measuredRect ?? target.getBoundingClientRect()
-    // A menu opening with a scale is measured in its own, unscaled pixels.
-    const scale = container.offsetWidth > 0 ? box.width / container.offsetWidth : 1
-    const x = (rect.left - box.left) / scale - container.clientLeft + container.scrollLeft
-    const y = (rect.top - box.top) / scale - container.clientTop + container.scrollTop
+    const box = glideFillBox(rect, container.getBoundingClientRect(), container)
     fill.dataset.glide = String(shown && !prefersReducedMotionDom())
-    fill.style.transform = `translate(${x}px, ${y}px)`
-    fill.style.width = `${rect.width / scale}px`
-    fill.style.height = `${rect.height / scale}px`
+    fill.style.transform = `translate(${box.x}px, ${box.y}px)`
+    fill.style.width = `${box.width}px`
+    fill.style.height = `${box.height}px`
     fill.style.borderRadius = getComputedStyle(target).borderRadius
     fill.style.opacity = covered ? '1' : '0'
     shown = true

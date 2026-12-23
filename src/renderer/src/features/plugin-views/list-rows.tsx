@@ -152,7 +152,9 @@ const ListRow = memo(function ListRow({
           {text}
         </button>
       ) : (
-        <div className="kpv-row__main">{text}</div>
+        <div className="kpv-row__main" data-selectable="">
+          {text}
+        </div>
       )}
       {(row.actions?.length ?? 0) > 1 && (
         <RowMenu
@@ -230,8 +232,10 @@ export function ListRows({
     return (
       <Empty className="kpv-state">
         <EmptyHeader>
-          <EmptyTitle>{empty?.title ?? t('empty')}</EmptyTitle>
-          {empty?.description && <EmptyDescription>{empty.description}</EmptyDescription>}
+          <EmptyTitle data-selectable="">{empty?.title ?? t('empty')}</EmptyTitle>
+          {empty?.description && (
+            <EmptyDescription data-selectable="">{empty.description}</EmptyDescription>
+          )}
         </EmptyHeader>
       </Empty>
     )
@@ -242,7 +246,7 @@ export function ListRows({
         {parts.map(({ group, chunks }, i) => (
           <section key={group?.id ?? ''} className="kpv-group" aria-label={group?.title}>
             {group && (
-              <h3 className="kpv-group__head">
+              <h3 className="kpv-group__head" data-selectable="">
                 <span>{group.title}</span>
                 {group.end && <small>{group.end}</small>}
               </h3>

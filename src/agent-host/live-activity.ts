@@ -4,7 +4,7 @@
 // 同时让工作流在整段生命周期（运行、跨步骤切换、等待人工审核/交互、短时终态窗口）内稳定保活。
 
 import path from 'node:path'
-import type { SessionSummary } from '@shared/agent-host'
+import { repliedWithBackgroundWork, type SessionSummary } from '@shared/agent-host'
 import type {
   HostActivityLimit,
   HostActivityRecent,
@@ -346,6 +346,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       s.attention === 'unread' &&
       // A Bot reports its work itself, so the end of a work session raises no alert of its own.
       s.origin !== 'bot_work' &&
+      !repliedWithBackgroundWork(s) &&
       s.lastTurn &&
       s.lastTurn.reason !== 'failed' &&
       s.lastTurn.reason !== 'limit' &&

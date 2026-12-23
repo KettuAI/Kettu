@@ -48,6 +48,15 @@ describe("a welcome's account", () => {
     expect(parseWelcome({ ...WELCOME, account: 'a\u0007b' })).not.toHaveProperty('account')
   })
 
+  it('keeps the device id the host connects as, ignoring one that is none', () => {
+    const named = (deviceId: unknown) =>
+      parseWelcome({ ...WELCOME, host: { ...WELCOME.host, deviceId } })?.host
+    expect(named('ab'.repeat(16))).toHaveProperty('deviceId', 'ab'.repeat(16))
+    for (const bad of [undefined, null, 7, 'not an id']) {
+      expect(named(bad)).toEqual(WELCOME.host)
+    }
+  })
+
   it('keeps optional clientId and host.systemName when valid, ignoring invalid ones', () => {
     const family = '550e8400-e29b-41d4-a716-446655440000'
     const parsed = parseWelcome({

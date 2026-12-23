@@ -32,7 +32,7 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { useViewStore, type MarketplaceTab } from '@renderer/stores/view'
-import { useMarketRailContext } from './market-rail-context'
+import { useMarketDrawerStore, useMarketRailContext } from './market-rail-context'
 
 const RAIL_GLIDE: GlideFillOptions = {
   resolve: (target) => {
@@ -518,6 +518,12 @@ export function MarketRailOverlay({
   onClose: () => void
   children: ReactNode
 }) {
+  useEffect(() => {
+    if (!open) return
+    useMarketDrawerStore.setState({ open: true })
+    return () => useMarketDrawerStore.setState({ open: false })
+  }, [open])
+
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {

@@ -79,8 +79,8 @@ describe('AvatarPackStore + Bot copy-on-apply durability', () => {
     const botStorage = new BotStorage(dir, () => {})
     const botId = 'bot-packtest1'
     const saved = await botStorage.savePackAvatarFiles(botId, stateFiles!.files)
-    expect(saved.file).toBe('avatar-idle.svg')
-    expect(saved.stateFiles.working).toBe('avatar-working.svg')
+    expect(saved.file).toMatch(/^avatar-idle\.[0-9a-f]{12}\.svg$/)
+    expect(saved.stateFiles.working).toMatch(/^avatar-working\.[0-9a-f]{12}\.svg$/)
 
     await store.remove('linecraft')
     expect(await store.list()).toHaveLength(0)
@@ -152,8 +152,8 @@ describe('AvatarPackStore + Bot copy-on-apply durability', () => {
       loaded!.files,
       loaded?.rig ? { rig: loaded.rig, assetFiles: loaded.rigAssetFiles } : undefined,
     )
-    expect(saved.rigFile).toBe('avatar-rig.json')
-    expect(saved.rigAssets).toEqual(['avatar-rig-0.svg'])
+    expect(saved.rigFile).toMatch(/^avatar-rig\.[0-9a-f]{12}\.json$/)
+    expect(saved.rigAssets).toEqual([expect.stringMatching(/^avatar-rig-0\.[0-9a-f]{12}\.svg$/)])
 
     // Remove pack; Bot's self-contained rig and rewritten sprite must survive intact!
     await store.remove('rig-pack')
@@ -163,7 +163,7 @@ describe('AvatarPackStore + Bot copy-on-apply durability', () => {
     expect(parsed).not.toBeNull()
     expect(parsed!.body.shapes[0]).toEqual({
       k: 'sprite',
-      asset: 'avatar-rig-0.svg',
+      asset: saved.rigAssets![0],
       x: 0,
       y: 0,
       w: 128,
