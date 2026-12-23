@@ -6885,12 +6885,13 @@ export class SessionManager {
   }
 
   /**
-   * Adds a Bot's notice or delivery card for a request to a chat, or updates the one already there,
-   * reviving a closed chat without starting its agent.
+   * Updates a Bot's notice or delivery card for a request in a chat, or adds it when `adds`, reviving
+   * a closed chat without starting its agent.
    */
   async upsertBotRequestCard(
     sessionId: string,
     draft: Omit<BotNoticeEntry, 'id' | 'after'> | Omit<BotDeliveryEntry, 'id' | 'after'>,
+    adds = true,
   ): Promise<void> {
     const record = this.records.get(sessionId)
     if (!record || record.archivedAt !== undefined) return
@@ -6909,7 +6910,7 @@ export class SessionManager {
     )
     if (existing) {
       this.emit(live, [{ op: 'entry.update', id: existing.id, changes: draft }])
-    } else {
+    } else if (adds) {
       const entry = {
         ...draft,
         id: this.nextId(live),
