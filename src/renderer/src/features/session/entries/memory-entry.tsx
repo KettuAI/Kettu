@@ -10,11 +10,7 @@ import { isMemoryProposal, type MemoryWriteEntry } from '@shared/thread'
 import { openBotColumn, openBotMemoryDoc } from '@renderer/stores/bot-panel'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
-import {
-  ToolCallCard,
-  type ToolCallCardProps,
-  type ToolCallLabels,
-} from '@renderer/components/affect/tool-call-card'
+import type { ToolCallCardProps, ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { openMemoryItem } from '@renderer/features/settings/memory-items'
@@ -28,6 +24,7 @@ import { Clamp } from '../clamp'
 import { Markdown } from '../markdown'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { AccessCard, type AccessDecision } from './access-card'
+import { ToolStep } from './themed-step'
 import { MEMORY_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 
 /**
@@ -150,8 +147,10 @@ export function MemoryStep({
   }
 
   return (
-    <ToolCallCard
+    <ToolStep
       {...card}
+      kind="memory"
+      target={entry.title}
       labels={{ ...card.labels, cancelled: t('memory.undone') }}
       name={t(`memory.action.${entry.action}`)}
       summary={entry.title}
@@ -172,7 +171,7 @@ export function MemoryStep({
       }
     >
       {false}
-    </ToolCallCard>
+    </ToolStep>
   )
 }
 

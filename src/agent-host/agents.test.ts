@@ -66,6 +66,9 @@ import { cursorTurnOutcome, parseCursorUsage } from './vendor-usage/cursor'
 import type { WindowsNvmProxyFs } from './windows-nvm-proxy'
 import { tempFolder } from './testing/temp'
 
+/** A registry that lists nothing, so an update check leaves this computer alone. */
+const emptyRegistry = async () => new Map<string, unknown>()
+
 /** 构造测试用 HostSettings，按需覆盖 agents 配置或禁用列表。 */
 function makeSettings(overrides: Partial<HostSettings> = {}): HostSettings {
   return {
@@ -853,6 +856,7 @@ describe('Antigravity CLI update prefers agy update over manifest download', () 
           sha512: '0'.repeat(128),
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -1044,6 +1048,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -1160,6 +1165,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
               aborted: false,
             }
           },
+          fetchRegistry: emptyRegistry,
           status: () => {},
           processes: () => {},
           authCommands: () => {},
@@ -1264,6 +1270,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -1361,6 +1368,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -3495,6 +3503,7 @@ describe('Claude Code autoUpdatesChannel alignment and downgrade prevention (#60
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -4351,6 +4360,7 @@ describe('Claude Code custom launcher detection and update guard (#6311)', () =>
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -4466,6 +4476,7 @@ describe('Claude Code custom launcher detection and update guard (#6311)', () =>
       isDesktopApp: async () => false,
       fetchLatest: async () => ({ adapterVersion: '0.3.314', cliVersion: null }),
       fetchProgramLatest: async () => '2.1.349',
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -4596,6 +4607,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -4704,6 +4716,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -4836,6 +4849,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -6227,6 +6241,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -6610,6 +6625,7 @@ describe('Windows NVM for Windows 2.0 proxy install-source detection (#7858)', (
           aborted: false,
         }
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -7472,6 +7488,7 @@ describe('GROK CLI update check and update command channel alignment (#7375)', (
         checkedUrls.push([...urls])
         return parse('2.0.21\r\n') ?? ''
       },
+      fetchRegistry: emptyRegistry,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -7588,6 +7605,7 @@ describe('GROK CLI update check and update command channel alignment (#7375)', (
             aborted: false,
           }
         },
+        fetchRegistry: emptyRegistry,
         status: () => {},
         processes: () => {},
         authCommands: () => {},
@@ -7778,6 +7796,7 @@ describe('pnpm 12 global install detection (#7053)', () => {
             aborted: false,
           }
         },
+        fetchRegistry: emptyRegistry,
         status: () => {},
         processes: () => {},
         authCommands: () => {},
@@ -7959,6 +7978,7 @@ describe('pnpm 12 global install detection (#7053)', () => {
             cli: { path: cliPath, version: '2.5.1', variable: null, problem: null },
           }),
           fetchLatest: async () => ({ adapterVersion: '2.6.3', cliVersion: null }),
+          fetchRegistry: emptyRegistry,
           status: () => {},
           processes: () => {},
           authCommands: () => {},

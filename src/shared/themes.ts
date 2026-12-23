@@ -1,6 +1,9 @@
 // Themes: the file and package format, the tokens a theme may set, and the checks every file
 // passes before anything of it reaches a page.
 
+import type { ComponentId } from './theme-components/catalog'
+import { parseThemeLayout, type ThemeLayout } from './theme-components/layout'
+import type { ThemeComponentProblem } from './theme-components/files'
 import {
   findNodeAtLocation,
   parse as parseJsonc,
@@ -835,6 +838,10 @@ export interface Theme {
   sounds?: ThemeSounds
   /** Declarative user-facing theme options (format 2). */
   options?: ThemeOption[]
+  /** How groups of the interface are arranged; the user's own arrangement wins. */
+  layout?: ThemeLayout
+  /** The oldest Kettu this theme works with. */
+  minKettuVersion?: string
   light?: ThemeVariant
   dark?: ThemeVariant
 }
@@ -930,6 +937,8 @@ export type ThemeFileError =
   | ({ code: 'not-theme' } & ThemeErrorLocation)
   | ({ code: 'not-package' } & ThemeErrorLocation)
   | ({ code: 'newer-format' } & ThemeErrorLocation)
+  // `version`: the Kettu the theme asks for.
+  | ({ code: 'newer-kettu'; version: string } & ThemeErrorLocation)
   | ({ code: 'reserved-name' } & ThemeErrorLocation)
   | ({ code: 'missing-variant'; variant: ThemeMode } & ThemeErrorLocation)
   // `path` names the field, such as `version` or `dark.code`.
@@ -945,6 +954,7 @@ export type ThemeFileError =
   | ({ code: 'css-import' } & ThemeErrorLocation)
   | ({ code: 'css-at-rule'; rule: string } & ThemeErrorLocation)
   | ({ code: 'css-url' } & ThemeErrorLocation)
+  /** Only from hosts before 0.1.98, which refused text in `content`. */
   | ({ code: 'css-content' } & ThemeErrorLocation)
 
 export interface ThemeAssetRef {
@@ -1004,8 +1014,14 @@ export interface InstalledTheme {
   plugin?: { id: string; title: string }
   /** True when this theme package includes a validated `theme.css`. */
   hasCss?: boolean
+  /** Parts of the interface this theme draws with its own templates. */
+  components?: ComponentId[]
+  /** Components that do not read, so Kettu draws them itself. */
+  componentProblems?: ThemeComponentProblem[]
   /** Validated relative paths of assets in `assets/`. */
   assets?: string[]
+  /** How often its files changed on disk since Kettu first read them; clients then read them anew. */
+  edits?: number
 }
 
 export type ThemeLoadFailure =
@@ -1169,9 +1185,12 @@ const TOP_KEYS_V2 = new Set([
   'icons',
   'sounds',
   'options',
+  'layout',
+  'minKettuVersion',
   'light',
   'dark',
 ])
+const KETTU_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/
 const OPTION_BASE_KEYS = new Set([
   'id',
   'type',
@@ -2722,6 +2741,15 @@ export function parseThemeFile(source: string, options: ParseThemeOptions = {}):
     }
 
     if (parsedOptions.length > 0) theme.options = parsedOptions
+  }
+  if (isV2 && raw['layout'] !== undefined) {
+    const layout = parseThemeLayout(raw['layout'], ignore)
+    if (Object.keys(layout).length > 0) theme.layout = layout
+  }
+  if (isV2 && raw['minKettuVersion'] !== undefined) {
+    const wanted = raw['minKettuVersion']
+    if (typeof wanted === 'string' && KETTU_VERSION.test(wanted)) theme.minKettuVersion = wanted
+    else ignore('minKettuVersion')
   }
 
   return { ok: true, theme, ignored, assetRefs }

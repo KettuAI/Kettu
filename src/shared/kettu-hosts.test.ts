@@ -106,6 +106,10 @@ describe('the fetch guard', () => {
 
     const publicRequests: Array<[string, RequestInit]> = [
       [
+        'https://www.kettu.sh/api/v1/marketplace/plugin-recalls',
+        { method: 'GET', headers: { accept: 'application/json', 'if-none-match': '"v1"' } },
+      ],
+      [
         'https://www.kettu.sh/api/v1/marketplace/directory?kind=workflow&sort=popular',
         { method: 'GET', headers: { accept: 'application/json' } },
       ],
@@ -173,6 +177,12 @@ describe('the fetch guard', () => {
       ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/installs', { method: 'POST' }],
       ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/reports', { method: 'POST' }],
       ['https://www.kettu.sh/api/v1/marketplace/directory', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/plugin-recalls', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/plugin-reports', { method: 'POST' }],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/plugin-recalls',
+        { method: 'GET', headers: { authorization: 'Bearer tok' } },
+      ],
       ['https://www.kettu.sh/api/v1/marketplace/listings/standings', { method: 'GET' }],
       ['https://www.kettu.sh/api/v1/me', { method: 'GET' }],
       ['https://www.kettu.sh/api/oauth/token', { method: 'POST' }],

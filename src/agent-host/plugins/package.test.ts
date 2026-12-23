@@ -315,6 +315,45 @@ describe('a plugin package', () => {
   })
 })
 
+describe('a package with a page of the plugin’s own', () => {
+  const files = (...pages: PackageFile[]): PackageFile[] => [
+    manifest({
+      extensions: {
+        'sh.kettu': {
+          format: 1,
+          api: 1,
+          script: './main.js',
+          views: [
+            {
+              id: 'own',
+              kind: 'custom',
+              title: 'Own',
+              entry: './sh.kettu/ui/a.html',
+              fallback: 'b',
+            },
+            { id: 'b', kind: 'list', title: 'B' },
+          ],
+        },
+      },
+    }),
+    file('main.js', ''),
+    ...pages,
+  ]
+  const page = file('sh.kettu/ui/a.html', '<h1>Hi</h1>')
+
+  it('is taken with the page in it, and refused without', () => {
+    const { contents } = read(files(page, file('sh.kettu/ui/a.js', '')))
+    expect(contents.views[0]).toMatchObject({ entry: './sh.kettu/ui/a.html', fallback: 'b' })
+    expect(contents.warnings).toEqual([])
+    expect(() => read(files())).toThrow('./sh.kettu/ui/a.html, isn’t in the package')
+  })
+
+  it('is refused when its pages are too large to draw', () => {
+    const big = file('sh.kettu/ui/a.png', 'x'.repeat(5 * 1024 * 1024))
+    expect(() => read(files(page, big))).toThrow('larger than 5 MB')
+  })
+})
+
 describe('a server of a package, as Kettu keeps it', () => {
   it('runs a bundled program by its path in the package, with both folders in its environment', () => {
     const { servers } = read([
@@ -369,6 +408,20 @@ describe('a package folder', () => {
     await rm(path.join(folder, 'skills', 'leak'))
     await symlink(root, path.join(folder, 'up'), 'dir')
     await expect(readPackageFolder(folder)).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
+  it('passes over the dependencies of a folder its author works in, and links beside them not', async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-folder-'))
+    await writeFile(path.join(root, 'plugin.json'), manifest().data)
+    await mkdir(path.join(root, 'node_modules', '.bin'), { recursive: true })
+    await symlink(root, path.join(root, 'node_modules', '.bin', 'tool'), 'dir')
+    await expect(readPackageFolder(root)).rejects.toMatchObject({ code: 'invalid_params' })
+    const files = await readPackageFolder(root, undefined, true)
+    expect(files.map((file) => file.path)).toEqual(['plugin.json'])
+    await symlink(root, path.join(root, 'up'), 'dir')
+    await expect(readPackageFolder(root, undefined, true)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
   })
 
   it('stops at the limits', async () => {

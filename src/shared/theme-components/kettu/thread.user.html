@@ -1,0 +1,16 @@
+<k-part name="channel" />
+<k-part class="files" name="attachments" />
+<div class="bubble" k-if="words" data-card="{card}">
+  <k-part name="message" />
+</div>
+<k-part name="notes" />
+<div class="row">
+  <span class="meta">
+    <span class="at" k-if="at">{at | ago}</span>
+    <span k-if="device">· {device}</span>
+    <span k-if="steered">· {steered}</span>
+    <button k-if="canEdit" k-action="edit"><k-icon name="PencilEdit02" size="14" /></button>
+    <button k-action="copy"><k-icon name="{copied ? 'Tick02' : 'Copy01'}" size="14" /></button>
+  </span>
+  <span class="ended" k-if="ended">{ended}</span>
+</div>

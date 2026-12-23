@@ -10,7 +10,7 @@ import type {
   HostThemes,
 } from '@shared/remote/host-admin'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
-import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
+import { collectAllowedThemeIds, readThemeMix, themeChoice } from '@shared/theme-mix'
 import { isThemePreviewAsset } from '@shared/theme-protocol'
 import {
   allowedKindsForTweakAssetCategory,
@@ -176,7 +176,11 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
     shown = file.appearance.colorTheme
     publish()
   })
-  const choose = (id: string) => deps.settings.update({ appearance: { colorTheme: id } })
+  const choose = async (id: string) => {
+    const { installed } = await read()
+    const { themeComponents } = deps.settings.current().appearance
+    return deps.settings.update({ appearance: themeChoice(id, installed, themeComponents) })
+  }
   /** Shows the theme an install showed, as a window's install chooses it. */
   const installed = async <R extends { status: string; id?: string; show?: boolean }>(
     result: R,
@@ -244,6 +248,8 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
       if (!allowedIds().has(id)) return null
       return deps.admin('themes.css', { id })
     },
+    // A host of an older version has none.
+    readComponents: async (id) => deps.admin('themes.components', { id }).catch(() => []),
     readTweakCss: async (id) => deps.admin('themes.readTweakCss', { id }),
     readCodeTheme: async (id, asset) => {
       if (!allowedIds().has(id)) return null

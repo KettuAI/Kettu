@@ -172,6 +172,13 @@ const ToolCallGroupOpenContext = createContext(true);
 /** True while the enclosing `ToolCallCard` (and any parent `ToolCallGroup`) is expanded. */
 export const ToolCallCardOpenContext = createContext(true);
 
+/** The card's styles, for its sections shown outside a card. React hoists them into <head> once. */
+export const ToolCallStyles = () => (
+  <style href="ui-tool-call-clean" precedence="default">
+    {css}
+  </style>
+);
+
 const BODY_CLOSE_SETTLE_MS = 380;
 
 /**

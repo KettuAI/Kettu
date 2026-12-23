@@ -19,6 +19,7 @@ import { agentColor } from '@shared/settings'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostPlatform } from '@renderer/lib/host-platform'
@@ -371,7 +372,7 @@ function AntigravityLoginDialogBody({
                       <span className="k-agy-input-wrap__icon" aria-hidden="true">
                         <Icon icon={Key01Icon} size={14} />
                       </span>
-                      <input
+                      <SheetInput
                         ref={codeInputRef}
                         id="agy-oauth-code"
                         value={code}
@@ -379,7 +380,7 @@ function AntigravityLoginDialogBody({
                         spellCheck={false}
                         data-state={codeReady ? 'ok' : undefined}
                         placeholder={t('agents.antigravity.loginDialog.step2Placeholder')}
-                        className="ui-sg-input"
+
                         onChange={(event) => {
                           setCode(event.target.value)
                           setError(null)

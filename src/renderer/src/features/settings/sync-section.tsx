@@ -11,6 +11,7 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Bar } from '@renderer/components/ui/bar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage } from '@renderer/lib/host'
 import { isHosted, isWeb } from '@renderer/lib/platform'
@@ -83,7 +84,12 @@ export function SyncMasterStatusRow() {
     rowView.headline === 'error'
       ? keyMismatch
         ? t('sync.status.keyMismatch')
-        : t('sync.status.error', { message: state.error ?? '' })
+        : state.lastSyncAt === null
+          ? t('sync.status.error', { message: state.error ?? '' })
+          : t('sync.status.withLastSync', {
+              headline: t('sync.status.error', { message: state.error ?? '' }),
+              age: ageText,
+            })
       : rowView.headline === 'generation_mismatch'
         ? t('sync.status.generationMismatch')
         : rowView.headline === 'syncing'
@@ -178,16 +184,7 @@ export function SyncQuotaRow() {
       </span>
       <span className="ui-sg-control">
         <div className="ks-storage-bar">
-          <div
-            className="ks-storage-track"
-            role="progressbar"
-            aria-label={t('sync.status.quotaName')}
-            aria-valuenow={percent}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div className="ks-storage-fill" style={{ width: `${percent}%` }} />
-          </div>
+          <Bar className="ks-storage-track" value={percent} label={t('sync.status.quotaName')} />
           <span className="k-fact">{summary}</span>
         </div>
       </span>

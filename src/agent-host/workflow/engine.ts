@@ -2085,6 +2085,7 @@ export class TaskEngine implements TaskSessionHooks {
     for (const candidate of candidates) {
       const models = candidate.models ?? []
       for (const m of models) {
+        if (m.byDefault) continue
         const pick: StepPick = { agentId: candidate.id, model: m.value, effort: null }
         const collides = reviewedDone.some(
           (done) => done.agentId === pick.agentId && done.model === pick.model,

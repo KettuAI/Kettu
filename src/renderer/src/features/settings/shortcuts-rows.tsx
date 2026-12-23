@@ -64,8 +64,8 @@ function conflictLabel(
   return tSettings('shortcuts.errors.conflictBuiltin', { name: builtinName })
 }
 
-/** Shared click-to-record button reused by in-app and global shortcut rows. */
-function ShortcutRecorderButton({
+/** Shared click-to-record button reused by in-app and global shortcut rows and a plugin's. */
+export function ShortcutRecorderButton({
   actionId,
   ariaLabel,
   recording,

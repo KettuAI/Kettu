@@ -9,7 +9,13 @@ import {
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ToolbarItem, ToolbarSide } from '@shared/settings'
+import {
+  isKettuToolbarItem,
+  type KettuToolbarItem,
+  type ToolbarItem,
+  type ToolbarSide,
+} from '@shared/settings'
+
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -30,9 +36,16 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
+import type { PluginEntry } from '@renderer/features/slots/entry'
+import { useActions } from '@renderer/features/slots/slot-actions'
+import { PluginHomeItem } from '@renderer/features/slots/slot-menu'
+import { SlotSpot } from '@renderer/features/slots/slot-spot'
+import { TOOLBAR_PLACE, useToolbarEntries } from '@renderer/features/slots/toolbar-slot'
+import { drawnKey } from '@renderer/features/theme-components/hooks'
 import {
   activityButtonTone,
   activitySummaryText,
@@ -58,6 +71,7 @@ import {
   toolbarItemShortcut,
   useFocusedTerminalPanel,
 } from './toolbar-model'
+import { actionMark, useWindowAction } from './window-actions'
 
 /**
  * Wraps a toolbar button with its right-click menu and hover tooltip. Movable items offer Move to
@@ -66,29 +80,42 @@ import {
 export function ToolbarButtonShell({
   item,
   side,
+  plugin,
   tooltip,
   tooltipClassName,
   tooltipDisabled,
   button,
   children,
+  ...drawn
 }: {
   item?: ToolbarItem
   side?: ToolbarSide
+  /** The plugin's entry, for a button of one. */
+  plugin?: PluginEntry
   tooltip: ReactNode
   tooltipClassName?: string
   tooltipDisabled?: boolean
   button: ReactElement
   children: ReactNode
+  /** Set where the theme shows the button only while the pointer is on its row. */
+  'data-theme-hover'?: string
 }) {
   const { t } = useTranslation('shell')
   const [menuOpen, setMenuOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
-  const itemName = item ? t(`toolbar.items.${item}`) : null
+  const itemName = plugin?.label ?? (isKettuToolbarItem(item) ? t(`toolbar.items.${item}`) : null)
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip disabled={tooltipDisabled} open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
-        <TooltipTrigger render={<ContextMenuTrigger render={button} />}>{children}</TooltipTrigger>
+      <Tooltip
+        key={drawnKey(button)}
+        disabled={tooltipDisabled}
+        open={tipOpen && !menuOpen}
+        onOpenChange={setTipOpen}
+      >
+        <TooltipTrigger {...drawn} render={<ContextMenuTrigger render={button} />}>
+          {children}
+        </TooltipTrigger>
         <TooltipContent side="bottom" className={cn('px-2.25 py-1.5', tooltipClassName)}>
           {tooltip}
         </TooltipContent>
@@ -120,6 +147,7 @@ export function ToolbarButtonShell({
               <MenuGlyph icon={Settings02Icon} />
               {t('toolbar.customize')}
             </ContextMenuItem>
+            {plugin && <PluginHomeItem plugin={plugin.plugin} />}
           </>
         ) : (
           <ContextMenuItem onClick={() => customizeToolbar('toggle')}>
@@ -138,6 +166,7 @@ export function ToolbarItemButton({ item, side }: { item: ToolbarItem; side: Too
   if (item === 'search') return <SearchToolbarButton side={side} />
   if (item === 'activity') return <ActivityToolbarButton side={side} />
   if (item === 'terminal') return <TerminalToolbarButton side={side} />
+  if (!isKettuToolbarItem(item)) return <PluginToolbarButton item={item} side={side} />
   return <ActionToolbarButton item={item} side={side} />
 }
 
@@ -147,6 +176,7 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
   const shortcut = useFormattedShortcut('toggleAlwaysOnTop')
   const ariaKey = useAriaShortcut('toggleAlwaysOnTop')
   const label = pinned ? t('topBar.unpinWindow') : t('topBar.pinWindow')
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item="pin"
@@ -156,7 +186,7 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
           {label} <span className="opacity-60">{shortcut}</span>
         </span>
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item="pin"
@@ -167,8 +197,10 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
           aria-keyshortcuts={ariaKey}
           onClick={toggleAlwaysOnTop}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: 'pin', place: side, label, pressed: pinned },
+        (size = 16) => <Icon icon={PinIcon} size={size} />,
+      )}
     >
       <Icon icon={PinIcon} size={16} />
     </ToolbarButtonShell>
@@ -182,6 +214,7 @@ function SearchToolbarButton({ side }: { side: ToolbarSide }) {
   const ariaKey = useAriaShortcut('searchSessions')
   const name = t('nav.search')
   const ariaLabel = searchButtonLabel(name, shortcut)
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item="search"
@@ -191,7 +224,7 @@ function SearchToolbarButton({ side }: { side: ToolbarSide }) {
           {name} <span className="opacity-60">{shortcut}</span>
         </span>
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item="search"
@@ -203,8 +236,10 @@ function SearchToolbarButton({ side }: { side: ToolbarSide }) {
           aria-expanded={searchOpen}
           onClick={() => showSearch(true)}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: 'search', place: side, label: name, pressed: searchOpen },
+        (size = 16) => <Icon icon={Search01Icon} size={size} />,
+      )}
     >
       <Icon icon={Search01Icon} size={16} />
     </ToolbarButtonShell>
@@ -224,6 +259,7 @@ function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
       : t('nav.activityBack')
     : (summary ?? undefined)
 
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item="activity"
@@ -236,7 +272,7 @@ function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
           {activityOpen && <span className="opacity-60">{t('nav.activityBack')}</span>}
         </>
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item="activity"
@@ -249,8 +285,10 @@ function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
           aria-description={description}
           onClick={toggleSidebarActivity}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: 'activity', place: side, label: name, pressed: activityOpen, mark: actionMark(tone) },
+        (size = 16) => <Icon icon={Activity01Icon} size={size} />,
+      )}
     >
       <Icon icon={Activity01Icon} size={16} />
       {tone && (
@@ -273,6 +311,7 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
   const name = t('toolbar.items.terminal')
   const shortcut = useFormattedShortcut('toggleTerminal')
   const ariaKey = useAriaShortcut('toggleTerminal')
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item="terminal"
@@ -282,7 +321,7 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
           {name} <span className="opacity-60">{shortcut}</span>
         </span>
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item="terminal"
@@ -292,8 +331,10 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
           disabled={!panel}
           onClick={() => runToolbarItem('terminal')}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: 'terminal', place: side, label: name, disabled: !panel },
+        (size = 16) => <Icon icon={TOOLBAR_ITEM_ICON.terminal} size={size} />,
+      )}
     >
       <Icon icon={TOOLBAR_ITEM_ICON.terminal} size={16} />
     </ToolbarButtonShell>
@@ -304,7 +345,7 @@ function ActionToolbarButton({
   item,
   side,
 }: {
-  item: Exclude<ToolbarItem, 'pin' | 'search' | 'activity' | 'terminal'>
+  item: Exclude<KettuToolbarItem, 'pin' | 'search' | 'activity' | 'terminal'>
   side: ToolbarSide
 }) {
   const { t } = useTranslation('shell')
@@ -312,6 +353,7 @@ function ActionToolbarButton({
   const name = t(`toolbar.items.${item}`)
   const shortcutToken = toolbarItemShortcut(item, overrides)
   const shortcut = shortcutToken ? formatShortcut(shortcutToken) : null
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       item={item}
@@ -325,7 +367,7 @@ function ActionToolbarButton({
           <span>{name}</span>
         )
       }
-      button={
+      {...draw(
         <button
           type="button"
           data-toolbar-item={item}
@@ -333,13 +375,56 @@ function ActionToolbarButton({
           aria-label={name}
           onClick={() => runToolbarItem(item)}
           className={TITLE_BUTTON}
-        />
-      }
+        />,
+        { id: item, place: side, label: name },
+        (size = 16) => <Icon icon={TOOLBAR_ITEM_ICON[item]} size={size} />,
+      )}
     >
       <Icon icon={TOOLBAR_ITEM_ICON[item]} size={16} />
     </ToolbarButtonShell>
   )
 }
+
+function PluginToolbarButton({ item, side }: { item: ToolbarItem; side: ToolbarSide }) {
+  const entry = useToolbarEntries().get(item)
+  const [action] = useActions(entry ? [entry] : NO_ENTRIES, TOOLBAR_PLACE)
+  const draw = useWindowAction()
+  if (!action) return null
+  const { label, plugin, icon, live, open } = action
+  const glyph = (size = 16) =>
+    live ? <Spinner className="size-4" /> : <Icon icon={icon} size={size} />
+  return (
+    <SlotSpot entry={action}>
+      <ToolbarButtonShell
+        item={item}
+        side={side}
+        plugin={action}
+        tooltip={
+          <span>
+            {label} <span className="opacity-60">{plugin.title}</span>
+          </span>
+        }
+        {...draw(
+          <button
+            type="button"
+            data-toolbar-item={item}
+            data-toolbar-side={side}
+            aria-label={label}
+            aria-busy={live || undefined}
+            onClick={open}
+            className={TITLE_BUTTON}
+          />,
+          { id: item, place: side, label },
+          glyph,
+        )}
+      >
+        {glyph()}
+      </ToolbarButtonShell>
+    </SlotSpot>
+  )
+}
+
+const NO_ENTRIES: readonly PluginEntry[] = []
 
 /**
  * Overflow menu button rendered at the start of the right toolbar group whenever one or more
@@ -357,6 +442,11 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
   const overrides = useShortcutOverrides()
   const counts = useActivityCounts()
   const terminalPanel = useFocusedTerminalPanel()
+  const entries = useToolbarEntries()
+  const added = useActions(
+    folded.flatMap((item) => entries.get(item) ?? []),
+    TOOLBAR_PLACE,
+  )
   const [menuOpen, setMenuOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
 
@@ -364,6 +454,7 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
   const activityTone = activityFolded ? activityButtonTone(counts) : null
   const activitySummary = activityFolded ? activitySummaryText(ts, counts) : null
   const label = t('toolbar.more')
+  const draw = useWindowAction()
 
   return (
     <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -372,12 +463,16 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
           render={
             <DropdownMenuTrigger
               render={
-                <button
-                  type="button"
-                  data-toolbar-more=""
-                  aria-label={label}
-                  className={TITLE_BUTTON}
-                />
+                draw(
+                  <button
+                    type="button"
+                    data-toolbar-more=""
+                    aria-label={label}
+                    className={TITLE_BUTTON}
+                  />,
+                  { id: 'more', place: 'right', label, mark: actionMark(activityTone) },
+                  (size = 16) => <Icon icon={MoreHorizontalIcon} size={size} />,
+                ).button
               }
             />
           }
@@ -437,6 +532,16 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
                     <span className="truncate">{activitySummary}</span>
                   </span>
                 )}
+              </DropdownMenuItem>
+            )
+          }
+          if (!isKettuToolbarItem(item)) {
+            const action = added.find(({ key }) => key === item)
+            if (!action) return null
+            return (
+              <DropdownMenuItem key={item} disabled={action.live} onClick={action.open}>
+                <MenuGlyph icon={action.icon} />
+                <span>{action.label}</span>
               </DropdownMenuItem>
             )
           }

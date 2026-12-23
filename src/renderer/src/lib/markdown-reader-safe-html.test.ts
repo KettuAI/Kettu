@@ -1,5 +1,5 @@
 import type { JSONContent } from '@tiptap/core'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { TABLE_MATH_PIPE_MASK } from '@shared/markdown-table-math'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { previewImagePath, previewImageReadTargets } from '@renderer/features/files/file-refs'
@@ -263,6 +263,9 @@ function collectAllElements(root: MockElement): MockElement[] {
   walk(root.childNodes)
   return out
 }
+
+// What the file helpers import reads the platform as it loads, and this file runs without a page.
+vi.hoisted(() => vi.stubGlobal('window', { kettu: { platform: 'darwin' } }))
 
 describe('Markdown 只读预览器安全白名单 HTMLBlock 净化与渲染 (#4731)', () => {
   it('完整渲染 README 居中头部（div/h1/p/strong/br/a/外链徽章/本地图片），不吞掉标题文字与链接', () => {

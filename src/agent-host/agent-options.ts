@@ -6,6 +6,7 @@
 import path from 'node:path'
 import {
   MAX_PINNED_MODELS,
+  mergePinnedModels,
   MAX_RECENT_MODELS,
   reorderPinnedModels,
   type AgentOptions,
@@ -1384,14 +1385,15 @@ export class AgentOptionsStore {
 
   /**
    * Sets the agent's pins to `models`, in their order, or clears them with none. Throws when the
-   * agent has no options kept, or when they are more than `MAX_PINNED_MODELS`.
+   * agent has no options kept, or when they are more than `MAX_PINNED_MODELS`. Pins an older client
+   * does not show stay, as `mergePinnedModels` says.
    */
   setPinned(agentId: AgentId, models: readonly string[]): void {
-    if (models.length > MAX_PINNED_MODELS) {
+    const current = this.byAgent.get(agentId)
+    const unique = mergePinnedModels(current?.pinned ?? [], models)
+    if (models.length > MAX_PINNED_MODELS || unique.length > MAX_PINNED_MODELS) {
       throw new HostError('conflict', t('agent.pinsFull', { count: MAX_PINNED_MODELS }))
     }
-    const unique = [...new Set(models)]
-    const current = this.byAgent.get(agentId)
     if (!current) {
       if (unique.length === 0) return
       this.put({

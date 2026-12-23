@@ -431,7 +431,7 @@ export function clearedBoundProvidersFor(
 ): ModelProvider[] {
   return routableBoundProviders(agent, config, providers)
     .map(({ provider }) => provider)
-    .filter(providerModelsCleared)
+    .filter((provider) => !provider.disabled && providerModelsCleared(provider))
 }
 
 /** Toggles a single provider binding serially against the latest confirmed agent config. */

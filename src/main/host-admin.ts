@@ -2,6 +2,7 @@
 // settings and the host's actions in Settings, with the checks the window's calls have. Main and
 // the daemon each hand it what they run, so it never imports Electron.
 
+import type { ThemeComponentSource } from '@shared/theme-components/files'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ComputerUseStatus } from '@shared/computer-use'
@@ -325,6 +326,7 @@ export interface AdminThemes {
     select: ThemeSelect,
   ): Promise<ThemeMarketplaceInstallResult>
   readPackageCss?(id: string): Promise<string | null>
+  readComponents?(id: string): Promise<ThemeComponentSource[]>
   readTweakCss?(id: string): Promise<string>
   readPackageAssetBytes?(
     id: string,
@@ -1442,6 +1444,11 @@ export class HostAdmin {
         const { id } = fields(params)
         if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
         return (await this.deps.themes.readPackageCss?.(id)) ?? null
+      }
+      case 'themes.components': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        return (await this.deps.themes.readComponents?.(id)) ?? []
       }
       case 'themes.readTweakCss': {
         const { id } = fields(params)

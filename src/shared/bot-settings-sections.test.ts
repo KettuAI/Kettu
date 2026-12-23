@@ -6,7 +6,7 @@ import {
 } from './bot-settings-sections'
 
 describe('bot settings pages', () => {
-  it('lists the fourteen pages in nav order', () => {
+  it('lists the thirteen pages in nav order', () => {
     expect(BOT_SETTINGS_PAGES).toEqual([
       'role',
       'agent',
@@ -17,7 +17,6 @@ describe('bot settings pages', () => {
       'webhooks',
       'routines',
       'bots',
-      'fences',
       'notifications',
       'limits',
       'computer',
@@ -40,6 +39,7 @@ describe('bot settings pages', () => {
     expect(resolveBotSettingsPage('triggers')).toBe('channels')
     expect(resolveBotSettingsPage('entries')).toBe('channels')
     expect(resolveBotSettingsPage('callers')).toBe('channels')
+    expect(resolveBotSettingsPage('fences')).toBe('channels')
     expect(resolveBotSettingsPage('collab')).toBe('bots')
     expect(resolveBotSettingsPage('notifications')).toBe('notifications')
     expect(resolveBotSettingsPage('system')).toBe('computer')

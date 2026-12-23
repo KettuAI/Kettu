@@ -1,0 +1,17 @@
+<div class="{place}" data-used="{used}">
+  <k-part class="picture" name="picture" />
+  <k-part class="icon" name="icon" />
+  <div class="text">
+    <b title="{name}">{name}</b>
+    <p k-if="description" title="{description}">{description}</p>
+    <span class="by">
+      <span k-if="publisher">{publisher}</span>
+      <k-part name="verified" />
+      <span k-if="kindName">{kindName}</span>
+      <span k-if="fact">{fact}</span>
+      <span class="also" k-if="also">{also}</span>
+    </span>
+    <span class="why" k-if="why">{why}</span>
+  </div>
+  <k-part class="action" name="action" />
+</div>

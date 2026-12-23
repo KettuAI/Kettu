@@ -14,6 +14,7 @@ import {
 import { computeLiftedRowTop, SIDEBAR_SORT_SETTLE_DURATION_MS } from '@shared/sidebar-reorder-shift'
 import '@renderer/features/board/drag-overlay.css'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { pressesInside } from '@renderer/components/tab-sensors'
 import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -45,6 +46,7 @@ import type { Box } from './layout'
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const sensors = [
   PointerSensor.configure({
+    preventActivation: pressesInside,
     activationConstraints: (event, source) => {
       const constraints =
         typeof pointerDefaults === 'function' ? pointerDefaults(event, source) : pointerDefaults
@@ -174,18 +176,27 @@ function SidebarLiftedRowCard({
 }) {
   const cardRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const drawn = snapshot.drawn
 
   useLayoutEffect(() => {
     const card = cardRef.current
     const content = contentRef.current
     if (!card || !content) return
-    content.replaceChildren(cloneSidebarRowChildren(snapshot.sourceElement, snapshot.token))
+    const children = cloneSidebarRowChildren(snapshot.sourceElement, snapshot.token)
+    if (drawn) {
+      // A theme's style hangs on the row itself, so the copy is of the row and not of its content.
+      const row = snapshot.sourceElement.cloneNode(false) as HTMLElement
+      sanitizeClonedRowElement(row, `lifted-${snapshot.token}`)
+      row.append(children)
+      content.replaceChildren(row)
+      card.style.height = `${snapshot.height}px`
+    } else content.replaceChildren(children)
     const initialTop = computeLiftedRowTop(readSidebarDragPointerY(), snapshot.grabOffsetY)
     card.style.width = `${snapshot.width}px`
     card.style.transform = `translate3d(${snapshot.left}px, ${initialTop}px, 0)`
     notifyOverlayGeometryChange()
     return () => notifyOverlayGeometryChange()
-  }, [snapshot])
+  }, [snapshot, drawn])
 
   useEffect(() => {
     if (!active) return
@@ -251,8 +262,10 @@ function SidebarLiftedRowCard({
     >
       <div
         ref={contentRef}
-        className="ui-as-side__item ui-as-chat-row__link kettu-sort-lifted__row"
-        style={{ paddingLeft: snapshot.paddingLeft }}
+        className={
+          drawn ? 'flex size-full' : 'ui-as-side__item ui-as-chat-row__link kettu-sort-lifted__row'
+        }
+        style={drawn ? undefined : { paddingLeft: snapshot.paddingLeft }}
       />
     </div>
   )

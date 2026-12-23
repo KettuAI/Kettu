@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { homedir, networkInterfaces } from 'node:os'
-import { basename, join, posix, win32 } from 'node:path'
+import { basename, isAbsolute, join, posix, win32 } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -220,6 +220,7 @@ import {
   revealThemeFile,
 } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
+import { exportPluginFile } from './plugin-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
@@ -1142,6 +1143,9 @@ export function registerIpcHandlers({
     if (!allowedThemeIds().has(id)) return null
     return themes.readPackageCss(id)
   })
+  handle('themes:read-components', 1, async (_, id) =>
+    typeof id === 'string' ? themes.readComponents(id) : [],
+  )
   handle('themes:read-tweak-css', 1, async (_, id) => {
     if (typeof id !== 'string' || !THEME_ID.test(id)) return ''
     return themes.readTweakCss(id)
@@ -1313,6 +1317,25 @@ export function registerIpcHandlers({
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  handle('dialog:choose-path', 2, async ({ window }, kind, current) => {
+    if (kind !== 'folder' && kind !== 'file') throw new Error('kind must be folder or file')
+    if (current !== null && typeof current !== 'string') {
+      throw new Error('current must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t(kind === 'folder' ? 'dialogs.chooseFolder' : 'dialogs.chooseFile'),
+      ...(current && isAbsolute(current) ? { defaultPath: current } : {}),
+      properties:
+        kind === 'folder'
+          ? ['openDirectory', 'createDirectory', 'dontAddToRecent']
+          : ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
   handle('dialog:choose-migration-folder', 1, async ({ window }, defaultPath) => {
     if (defaultPath !== null && typeof defaultPath !== 'string') {
       throw new Error('defaultPath must be a string or null')
@@ -1375,6 +1398,10 @@ export function registerIpcHandlers({
   )
 
   handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
+
+  handle('dialog:export-file', 2, ({ window }, name, content) =>
+    exportPluginFile(window, name, content),
+  )
   handle('dialog:save-bot-file', 2, ({ window }, botId, relPath) =>
     saveBotWorkspaceFile(window, botId, relPath),
   )
@@ -1592,6 +1619,9 @@ export function registerIpcHandlers({
   handle('artifact:open', 1, ({ event }, id) => artifacts.open(event.sender, id))
   handle('artifact:close', 1, ({ event }, url) => artifacts.close(event.sender, url))
   handle('genui:open-frame', 1, ({ event }, html) => genUiFrames.open(event.sender, html))
+  handle('genui:open-plugin-frame', 1, ({ event }, html) =>
+    genUiFrames.open(event.sender, html, 'plugin'),
+  )
   handle('genui:close-frame', 1, ({ event }, url) => genUiFrames.close(event.sender, url))
   handle('artifact:thumbnail', 3, (_, id, version, layout) =>
     artifacts.thumbnail(id, version, layout),

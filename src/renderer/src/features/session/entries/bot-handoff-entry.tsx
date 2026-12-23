@@ -5,12 +5,12 @@ import { memo } from 'react'
 import { ArrowRight01Icon, ArrowRight02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { botChatOfSession } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { useBotOfChatSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -30,9 +30,7 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
   const entry = useEntry(sessionId, entryId, 'bot_handoff')
   const animation = useEntryAnimation(sessionId, entryId)
   const bot = useBotsStore((s) => (entry ? s.byId[entry.botId] : undefined))
-  const isBotMainSession = useBotsStore((s) =>
-    Object.values(s.byId).some((item) => botChatOfSession(item, sessionId) !== null),
-  )
+  const isBotMainSession = useBotOfChatSession(sessionId) !== undefined
 
   if (!entry) return null
   if (entry.title) {

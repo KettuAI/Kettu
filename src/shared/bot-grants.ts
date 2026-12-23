@@ -24,6 +24,7 @@ import {
   type BotRequestSourceKind,
   type BotSshGrantLevel,
   type BotTemporaryGrant,
+  type BotWorkOrigin,
   upgradeBotGrantLevel,
 } from './bots'
 import {
@@ -632,7 +633,7 @@ export function grantLevelForTarget(
 export type BotEntry =
   | { kind: 'owner' }
   | { kind: 'external'; maxLevel?: BotGrantLevel }
-  | { kind: 'handoff'; callerLevel: BotGrantLevel; origin?: 'owner' | 'routine' }
+  | { kind: 'handoff'; callerLevel: BotGrantLevel; origin?: BotWorkOrigin }
 
 /**
  * 返回任务来源入口允许的最高权限级别：主人及定时任务为 full，外部渠道与 Webhook 按用户配置的 `maxLevel`（缺省 read，可放开至 full），Bot 交接不超过调用方级别。

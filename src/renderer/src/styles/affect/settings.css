@@ -42,6 +42,26 @@
   transform: translateY(-6px) scale(0.98);
 }
 
+/* A theme that draws the window gives it its box: the dialog is the whole window then, and a press
+   beside what the theme draws lands on the scrim, which closes it. */
+:root .kettu-settings.ui-as[data-settings-dialog]:has(> [data-kc='settings.frame']) {
+  top: 0;
+  left: 0;
+  place-content: center;
+  align-items: center;
+  width: 100%;
+  height: calc(100% - var(--keyboard-inset, 0px));
+  translate: none;
+  overflow: visible;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  pointer-events: none;
+}
+.kettu-settings > [data-kc='settings.frame'] {
+  pointer-events: auto;
+}
+
 /* The section list */
 .kettu-settings .kettu-settings__nav {
   display: flex;
@@ -201,6 +221,10 @@
   width: var(--as-popover-anchor-w, 100%);
 }
 
+.kettu-settings .kettu-settings__scope .ui-as-popover[data-kc] .k-anchored {
+  width: var(--as-popover-anchor-w, auto);
+}
+
 /* The page */
 .kettu-settings .kettu-settings__page {
   position: relative;
@@ -305,6 +329,13 @@
   flex: none;
   place-items: center;
   color: var(--muted);
+}
+/* Whose page it is, after the name of one a plugin adds. */
+:is(.kettu-settings, .kettu-sd) .k-sort-from {
+  margin-left: 8px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  color: var(--faint);
 }
 :is(.kettu-settings, .kettu-sd) .k-sort-handle {
   display: grid;
@@ -539,13 +570,27 @@
 :is(.kettu-settings, .kettu-sd) .k-group > .ui-sg-hint + .ui-sg-hint {
   margin-top: 4px;
 }
-:is(.kettu-settings, .kettu-sd) .k-group > .k-plain {
+:is(.kettu-settings, .kettu-sd) .k-group .k-plain {
   margin-top: 12px;
 }
 /* Lift a group, card, or row with an open popover above later siblings in the DOM */
 :is(.kettu-settings, .kettu-sd) :is(.k-group, .ui-sg-card, .k-row):has(.ui-as-popover) {
   position: relative;
   z-index: 10;
+}
+
+/* Inside a theme's own template: its rows without Kettu's card, and headings in its type. */
+:is(.kettu-settings, .kettu-sd) .ui-sg-card.k-card-bare {
+  margin: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.k-inherit {
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
 }
 
 /* Rows: the hairline between them is drawn by each row after the first, since each row is wrapped
@@ -769,7 +814,8 @@
 /* Narrow containers stack .ui-sg-row into a column for wide controls or status meters, but item
    rows that only carry a trailing chevron keep their horizontal layout with a centered chevron. */
 @container ui-as-main (max-width: 600px) {
-  :is(.kettu-settings, .kettu-sd) .k-item:has(> .k-end > .k-chevron:only-child) {
+  :is(.kettu-settings, .kettu-sd) .k-item:has(> .k-end > .k-chevron:only-child),
+  :is(.kettu-settings, .kettu-sd) .k-result.k-item {
     flex-direction: row;
     align-items: center;
     gap: var(--space-3);

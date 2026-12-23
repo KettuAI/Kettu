@@ -5,7 +5,6 @@ import {
   formatContextWindowCompact,
   formatInlineModelPrice,
   formatModelPriceAmount,
-  resolveModelRowAction,
 } from '@shared/provider-model-display'
 import {
   PROVIDER_MAX_BALANCE_SCALE,
@@ -113,6 +112,12 @@ export function presetConsoleName(
 ): string {
   if (isZhLocale()) return preset.zhConsoleName || preset.zhName || preset.name
   return preset.consoleName || preset.name
+}
+
+/** A console's name inside a sentence: Chinese puts a space between its own words and Latin ones. */
+export function consoleInText(name: string): string {
+  if (!isZhLocale()) return name
+  return name.replace(/^(?=[A-Za-z0-9])/, ' ').replace(/(?<=[A-Za-z0-9])$/, ' ')
 }
 
 export function presetRouteDisplayName(
@@ -248,7 +253,6 @@ export {
   formatContextWindowCompact,
   formatInlineModelPrice,
   formatModelPriceAmount,
-  resolveModelRowAction,
 }
 
 export function formatContextWindow(tokens: number): string {
@@ -404,11 +408,10 @@ export function extractReadableServerError(rawMessage?: string | null): string |
 }
 
 // ---------------------------------------------------------------------------
-// Model family & aggregator vendor grouping for the shared family chip picker
+// A model's family and who made it
 // ---------------------------------------------------------------------------
 
 export interface ModelChipItem {
-  model: ProviderModel
   variant: string
   family: string
   vendorKey: string | null
@@ -416,22 +419,6 @@ export interface ModelChipItem {
   brandKey: string | null
   /** Brand inferred solely from the model id/family (never `defaultBrandKey`). */
   modelBrandKey?: string | null
-}
-
-export interface ModelFamilyGroup {
-  key: string
-  name: string
-  brandKey: string | null
-  items: ModelChipItem[]
-}
-
-export interface ModelVendorGroup {
-  key: string
-  name: string
-  brandKey: string | null
-  families: ModelFamilyGroup[]
-  totalCount: number
-  selectedCount: number
 }
 
 const VENDOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
@@ -596,6 +583,11 @@ const VENDOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   zenmux: 'ZenMux',
 }
 
+/** What a vendor or brand key is called, such as `Z.ai` for `zhipu`. */
+export function vendorDisplayName(key: string): string {
+  return VENDOR_DISPLAY_NAMES[key] ?? titleSegment(key)
+}
+
 function titleSegment(raw: string): string {
   if (!raw) return raw
   const lower = raw.toLowerCase()
@@ -623,7 +615,7 @@ function titleSegment(raw: string): string {
 
 /** Splits a model id into its readable family name and short variant chip label. */
 export function parseModelFamilyAndVariant(
-  model: ProviderModel,
+  model: Pick<ProviderModel, 'id' | 'name'>,
   defaultBrandKey: string | null = null,
 ): ModelChipItem {
   const fullId = model.id.trim()
@@ -738,7 +730,6 @@ export function parseModelFamilyAndVariant(
     modelBrandKey ?? (vendorKey ? resolveBrandKey(vendorKey) : null) ?? defaultBrandKey
 
   return {
-    model,
     variant,
     family,
     vendorKey,
@@ -746,95 +737,6 @@ export function parseModelFamilyAndVariant(
     brandKey,
     modelBrandKey,
   }
-}
-
-export function groupModelsIntoFamilies(
-  models: readonly ProviderModel[],
-  defaultBrandKey: string | null = null,
-): ModelFamilyGroup[] {
-  const byFamily = new Map<string, ModelFamilyGroup>()
-  for (const model of models) {
-    const item = parseModelFamilyAndVariant(model, defaultBrandKey)
-    const key = item.family.toLowerCase()
-    const existing = byFamily.get(key)
-    if (existing) {
-      existing.items.push(item)
-    } else {
-      byFamily.set(key, {
-        key,
-        name: item.family,
-        brandKey: item.brandKey,
-        items: [item],
-      })
-    }
-  }
-  return [...byFamily.values()]
-}
-
-export function groupModelsByVendor(
-  models: readonly ProviderModel[],
-  defaultBrandKey: string | null = null,
-): ModelVendorGroup[] | null {
-  const items = models.map((m) => parseModelFamilyAndVariant(m, defaultBrandKey))
-  const vendorKeys = new Set(items.map((i) => i.vendorKey).filter((v): v is string => Boolean(v)))
-  if (vendorKeys.size < 2) return null
-
-  const canonicalInferredKey = (brand: string): string => {
-    if (brand === 'claude' && vendorKeys.has('anthropic')) return 'anthropic'
-    if (brand === 'qwen' && vendorKeys.has('bailian')) return 'bailian'
-    return brand
-  }
-
-  const byVendor = new Map<
-    string,
-    { name: string; brandKey: string | null; modelBrands: Set<string>; models: ProviderModel[] }
-  >()
-  for (const item of items) {
-    const inferredKey =
-      item.vendorKey ?? (item.modelBrandKey ? canonicalInferredKey(item.modelBrandKey) : null)
-    const vKey = inferredKey ?? 'other'
-    const vName =
-      item.vendorName ??
-      (inferredKey ? (VENDOR_DISPLAY_NAMES[inferredKey] ?? titleSegment(inferredKey)) : 'Other')
-    const existing = byVendor.get(vKey)
-    if (existing) {
-      existing.models.push(item.model)
-      if (item.modelBrandKey) existing.modelBrands.add(item.modelBrandKey)
-    } else {
-      const modelBrands = new Set<string>()
-      if (item.modelBrandKey) modelBrands.add(item.modelBrandKey)
-      byVendor.set(vKey, {
-        name: vName,
-        brandKey: resolveBrandKey(vKey),
-        modelBrands,
-        models: [item.model],
-      })
-    }
-  }
-
-  const groups: ModelVendorGroup[] = [...byVendor.entries()].map(([key, data]) => {
-    const effectiveBrandKey =
-      data.brandKey ?? (data.modelBrands.size === 1 ? [...data.modelBrands][0]! : null)
-    const families = groupModelsIntoFamilies(data.models, effectiveBrandKey)
-    const selectedCount = data.models.filter((m) => m.enabled).length
-    return {
-      key,
-      name: data.name,
-      brandKey: effectiveBrandKey,
-      families,
-      totalCount: data.models.length,
-      selectedCount,
-    }
-  })
-
-  // Vendors with selected models come first, then larger catalogs.
-  groups.sort((a, b) => {
-    const aHas = a.selectedCount > 0 ? 0 : 1
-    const bHas = b.selectedCount > 0 ? 0 : 1
-    if (aHas !== bHas) return aHas - bHas
-    return b.totalCount - a.totalCount
-  })
-  return groups
 }
 
 export type ModelPickerFilterTab = 'all' | 'sel' | 'new'

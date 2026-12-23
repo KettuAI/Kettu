@@ -96,7 +96,7 @@ const WRITE_ARTIFACT_DATA_NAME = `${OWN_PREFIX}write_artifact_data`
 const COMPUTER_PREFIX = `${OWN_PREFIX}computer_`
 
 const READ_TOOLS = new Set(['read_file', 'view_file', 'list_dir', 'find_by_name', 'grep_search'])
-const WRITE_TOOLS = new Set([
+export const WRITE_TOOLS = new Set([
   'edit_file',
   'write_file',
   'write_to_file',
@@ -531,7 +531,11 @@ function compareKey(normalized: string, platform: Platform): string {
   return platform === 'linux' ? normalized : normalized.toLowerCase()
 }
 
-function isInsideDir(normalizedPath: string, normalizedDir: string, platform: Platform): boolean {
+export function isInsideDir(
+  normalizedPath: string,
+  normalizedDir: string,
+  platform: Platform,
+): boolean {
   const target = compareKey(normalizedPath, platform)
   const dir = compareKey(normalizedDir, platform)
   if (target === dir) return true
@@ -4940,7 +4944,7 @@ function evaluateWebRead(toolCall: acp.ToolCallUpdate): AgyAutoDecision {
 }
 
 /** 提取文件类工具调用涉及的所有路径。 */
-function extractToolPaths(toolCall: acp.ToolCallUpdate): string[] {
+export function extractToolPaths(toolCall: acp.ToolCallUpdate): string[] {
   const paths = new Set<string>()
   for (const loc of toolCall.locations ?? []) {
     if (typeof loc.path === 'string' && loc.path.trim() !== '') paths.add(loc.path)

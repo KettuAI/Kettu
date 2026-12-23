@@ -1,15 +1,15 @@
-// Holds what came from outside to the level it may run at now: a group's chat to its channel's, a
-// work session to what its work may do, and a call into a session that goes further to its own.
+// Lowers a Bot's session for good once it may not go as far as before: a group's chat whose channel
+// is on hold, and a work session whose work goes on at a lower level. What someone outside sends runs
+// at its own level instead, turn by turn: see `outside-turns.ts`.
 
 import { botModeAllowedByCeiling, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { grantLevelOfScope, grantLevelRank } from '@shared/bot-grants'
 import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
-import type { AgentId, ConfigOption, FromSession } from '@shared/thread'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
-import { turnOriginOf } from '../turn-origin'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 
@@ -53,21 +53,26 @@ function ownModeOf(live: Live): string | null {
   return typeof mode === 'string' ? mode : null
 }
 
+function ownScopeOf(live: Live): PermissionScope | null {
+  return live.outsideTurn ? live.outsideTurn.before : live.routineScope
+}
+
 export class BotLevels {
   constructor(private readonly host: BotLevelsHost) {}
 
-  /** Whether a group's chat goes further than its channel lets it now, in its mode or its scope. */
+  /** Whether a group's chat itself goes further than its channel lets it now, in mode or scope. */
   isChatAboveCeiling(live: Live): boolean {
     const { record } = live
     if (record.origin !== 'bot_main' || record.bot?.sourceKind !== 'channel') return false
     const { botId } = record.bot
     const ceiling = this.host.deps.botChatCeiling?.(botId, live.id) ?? 'read'
     if (ceiling === 'full') return false
-    const scope = live.routineScope && grantLevelOfScope(live.routineScope.level)
+    const own = ownScopeOf(live)
+    const scope = own && grantLevelOfScope(own.level)
     if (scope && grantLevelRank(scope) > grantLevelRank(ceiling)) return true
     const option = modeOptionOf(live)
-    const mode = option?.value
-    if (typeof mode !== 'string' || botModeAllowedByCeiling(record.agentId, mode, ceiling)) {
+    const mode = ownModeOf(live)
+    if (mode === null || botModeAllowedByCeiling(record.agentId, mode, ceiling)) {
       return false
     }
     // An agent without a mode for the level runs in its usual one, but never with full access.
@@ -151,11 +156,13 @@ export class BotLevels {
         fromBotLevel: true,
       })
     }
-    const held = live.routineScope
+    const held = ownScopeOf(live)
     const narrower =
       held !== null && grantLevelRank(grantLevelOfScope(held.level)) <= grantLevelRank(level)
     const chosen = within && record.botModeChosen === true
-    if (!narrower) live.routineScope = chosen && held === null ? null : scope
+    const kept = narrower ? held : chosen && held === null ? null : scope
+    if (live.outsideTurn) live.outsideTurn.before = kept
+    else live.routineScope = kept
     live.routineMode = null
     live.startedMode = null
     live.sessionAlwaysAllow = false
@@ -170,49 +177,5 @@ export class BotLevels {
     if (live.saved) this.host.save(live)
     this.host.touch(sessionId)
     return true
-  }
-
-  /**
-   * Whether the session's own mode goes further than `level` and has to be narrowed for it. An
-   * agent without a mode for the level runs in its usual one, as it did when the work began, but
-   * never with full access the user gave the session.
-   */
-  private isModeAbove(live: Live, level: BotGrantLevel): boolean {
-    const { record } = live
-    const mode = ownModeOf(live)
-    if (mode === null || botModeAllowedByCeiling(record.agentId, mode, level)) return false
-    if (record.botModeChosen && !botModeAllowedByCeiling(record.agentId, mode, 'commands')) {
-      return true
-    }
-    const { mode: wanted } = this.host.botChatLevelPlan(record.agentId, level)
-    return wanted !== mode && modeOptionOf(live)?.choices?.some((c) => c.value === wanted) === true
-  }
-
-  /**
-   * The level a call from outside is held to in a work session that goes further than it may: a
-   * webhook's own, once the owner has changed the session since it opened; what the channel the
-   * work came from allows now, once that is lower; or the call's, once the session's mode is wider.
-   * Kettu's word to go on after a restart is held as the call it carries on. Null when it may run
-   * like any prompt.
-   */
-  callLevel(live: Live, from: FromSession | undefined): BotGrantLevel | null {
-    const { record } = live
-    if (!from || record.origin !== 'bot_work') return null
-    if (from.event?.kind === 'resumed') {
-      if (turnOriginOf(record) !== 'outside') return null
-      const level = this.host.deps.botWorkCeiling?.(live.id, { webhooks: true }) ?? null
-      return level !== null && this.isModeAbove(live, level) ? level : null
-    }
-    const level = from.bot?.level
-    if (from.outside !== true || level === undefined) return null
-    if (record.bot?.sourceKind === 'webhook' && record.botOutsideOnly !== true) return level
-    const ceiling = this.host.deps.botWorkCeiling?.(live.id) ?? level
-    if (grantLevelRank(ceiling) < grantLevelRank(level)) return ceiling
-    return this.isModeAbove(live, level) ? level : null
-  }
-
-  /** Whether `from` is a call from outside that needs a turn of its own, at a lower level. */
-  isCallHeldLower(live: Live, from: FromSession | undefined): boolean {
-    return this.callLevel(live, from) !== null
   }
 }

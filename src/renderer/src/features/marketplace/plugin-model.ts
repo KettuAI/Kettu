@@ -14,21 +14,30 @@ import {
   UserSettings01Icon,
 } from '@hugeicons/core-free-icons'
 import type { ArtifactTypeName } from '@shared/artifact-types'
-import type { PublishAdds } from '@shared/market-publish'
+import type { MarketRuntimeTier, PublishAdds } from '@shared/market-publish'
+import { NATIVE_PERMISSION } from '@shared/plugin-native'
 import {
+  declaredSettings,
   describePermission,
+  effectiveSetting,
   pluginItem,
   pluginText,
   settingTitle,
   type InstalledKettuPlugin,
   type PermissionRisk,
+  type PluginAdded,
   type PluginContents,
+  type PluginItem,
   type PluginServer,
   type PluginSetting,
   type PluginTemplateSummary,
 } from '@shared/plugins'
+import { sameSettingValue } from '@shared/plugin-settings'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
-import { currentLocale } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
+
+// Bound to the namespace only: each call reads the language shown at the time.
+const tm = i18n.getFixedT(null, 'marketplace')
 
 /** The kinds of item a plugin holds, in the order its page lists them. */
 export const ITEM_KINDS = [
@@ -169,8 +178,23 @@ function serverRuns(server: PluginServer): PluginItemRow['runs'] {
   return { url: url?.host ?? server.runs }
 }
 
+/** The rows of what a plugin's script added while it ran. */
+export function addedRows(added: PluginAdded | undefined): PluginItemRow[] {
+  return added ? itemRows({ ...added, roles: [], workflows: [], themes: [], templates: [] }) : []
+}
+
 /** The rows of "In this plugin" for a package's contents. */
 export function contentsRows(contents: PluginContents): PluginItemRow[] {
+  return itemRows(contents)
+}
+
+type Holds = Pick<PluginContents, 'servers'> &
+  Record<
+    'skills' | 'commands' | 'roles' | 'workflows' | 'themes' | 'templates',
+    readonly Omit<PluginItem, 'path'>[]
+  >
+
+function itemRows(contents: Holds): PluginItemRow[] {
   const rows: PluginItemRow[] = []
   for (const skill of contents.skills) {
     rows.push({
@@ -258,6 +282,71 @@ export function addsRows(adds: PublishAdds[] | undefined): PluginItemRow[] {
   return rows
 }
 
+/** Lets a plugin do whatever the user can, outside the sandbox its script runs in. */
+export const RUNS_PROGRAMS = 'process.run'
+
+/** What a script may do, without the program of its own that is told of apart from it. */
+export function scriptPermissions(contents: PluginContents): string[] {
+  return contents.programs
+    ? contents.permissions.filter((permission) => permission !== NATIVE_PERMISSION)
+    : contents.permissions
+}
+
+/** Whether the plugin's own program stays down until the user starts it. */
+export function programDown({ enabled, program }: InstalledKettuPlugin): boolean {
+  return enabled && (program?.state === 'down' || program?.state === 'failed')
+}
+
+/** Whether a held update brings a program of its own that the user has not agreed to. */
+export function holdsProgram({ held, contents }: InstalledKettuPlugin): boolean {
+  const declared = held?.declared ?? contents.permissions
+  return held?.native === true && declared.includes(NATIVE_PERMISSION)
+}
+
+/** Whether that program is all a held update waits for: it asks for nothing more. */
+export function holdsProgramOnly(plugin: InstalledKettuPlugin): boolean {
+  const { held, contents } = plugin
+  return (
+    held !== null &&
+    holdsProgram(plugin) &&
+    held.permissions.length === 0 &&
+    !(held.script && contents.script === null) &&
+    !held.servers?.length
+  )
+}
+
+/** What a held update waits for: "1.2.0 asks for more", and the sentence under it. */
+export function heldWords(plugin: InstalledKettuPlugin): { title: string; note: string } {
+  const version = plugin.held?.version
+  if (holdsProgramOnly(plugin)) {
+    return {
+      title: version
+        ? tm('plugin.row.newProgram', { version })
+        : tm('plugin.row.newProgramNoVersion'),
+      note: tm('plugin.row.newProgramNote'),
+    }
+  }
+  return {
+    title: version
+      ? tm('plugin.row.asksForMore', { version })
+      : tm('plugin.row.asksForMoreNoVersion'),
+    note: tm('plugin.row.asksNote'),
+  }
+}
+
+/** Whether a listing's version brings a program of its own, which it does not need to install. */
+export function bringsProgram(adds: PublishAdds[] | undefined): boolean {
+  return adds?.some((group) => group.label === 'native' && group.items.length > 0) ?? false
+}
+
+/** Whether a listing is a native plugin of Kettu's own, which only the desktop app can run. */
+export function needsDesktopApp(item: {
+  runtimeTier?: MarketRuntimeTier
+  adds?: PublishAdds[]
+}): boolean {
+  return item.runtimeTier === 3 && !bringsProgram(item.adds)
+}
+
 /** The permissions a script declares, the ones that ask for most last. */
 const RISK_ORDER: Record<PermissionRisk, number> = { normal: 0, caution: 1, high: 2 }
 
@@ -285,7 +374,12 @@ export function permissionRows(permissions: readonly string[]): PermissionRow[] 
           ]
         : []
     })
-    .sort((a, b) => RISK_ORDER[a.risk] - RISK_ORDER[b.risk])
+    .sort(
+      (a, b) =>
+        // Read first: beside it the others add little.
+        Number(b.permission === RUNS_PROGRAMS) - Number(a.permission === RUNS_PROGRAMS) ||
+        RISK_ORDER[a.risk] - RISK_ORDER[b.risk],
+    )
 }
 
 /** The plugin an item of the skills or MCP servers kept came with, by its kept id. */
@@ -318,6 +412,24 @@ export function isGithubAddress(text: string): boolean {
 export function settingRow(key: string): string {
   return `setting-${key}`
 }
+
+/** The settings the user filled in: a secret that is set, and what is not as the plugin has it. */
+export function filledSettings(plugin: InstalledKettuPlugin): {
+  secrets: PluginSetting[]
+  others: PluginSetting[]
+} {
+  const settings = declaredSettings(plugin.contents)
+  return {
+    secrets: settings.filter((setting) => plugin.secretsSet?.includes(setting.key)),
+    others: settings.filter((setting) => {
+      const value = plugin.values?.[setting.key]
+      return value !== undefined && !sameSettingValue(value, effectiveSetting(setting, undefined))
+    }),
+  }
+}
+
+/** The row of the switch that lets a plugin's rules approve for the user. */
+export const APPROVES_ROW = 'control-approves'
 
 type Channel = NonNullable<PluginContents['channels']>[number]
 

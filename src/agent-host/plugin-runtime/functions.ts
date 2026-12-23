@@ -22,17 +22,17 @@ import {
   type BinaryHttpTransport,
   type HttpTransport,
 } from './network'
+import type { OutboundFiles } from './outbound-files'
 import { ownCalls, type PluginOwnDeps } from './own-api'
+import type { PluginProjectRefs } from './project-refs'
 import { projectCalls, type PluginProjectsDeps } from './projects-api'
 import { providersCalls, type PluginProvidersDeps } from './providers-api'
 import { quotaCalls, type PluginQuotaInvalidateDeps } from './quota-source'
 import { remoteCalls, type PluginRemoteDeps } from './remote-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
+import { networkUpload } from './upload'
 import { usageCalls, type PluginUsageDeps } from './usage-api'
 import { wsCalls, type PluginWebSockets } from './ws'
-
-/** The events delivered to the plugins that are loaded, each as its call's value changes. */
-export const PLUGIN_EVENTS = ['app.locale', 'app.colorMode', 'settings.changed'] as const
 
 export type ColorMode = 'light' | 'dark'
 
@@ -83,6 +83,8 @@ export interface PluginApiDeps {
   isSyncBackend?: (pluginId: string) => boolean
   /** Where `network.download` keeps what it fetched, until `bots.inbound` or `remote.inbox.send` takes it. */
   files?: PluginFiles
+  /** The files lent to a plugin with a message to send, which `network.upload` reads. */
+  outboundFiles?: OutboundFiles
   binaryTransport?: BinaryHttpTransport
   customBinaryTransport?: BinaryHttpTransport
   ws?: PluginWebSockets
@@ -98,6 +100,10 @@ export interface PluginApiDeps {
   quota?: PluginQuotaInvalidateDeps
   /** User-confirmed local folder project registration (`projects.add`). */
   projects?: PluginProjectsDeps
+  /** The key and name a plugin gets for a folder. */
+  projectRefs?: Pick<PluginProjectRefs, 'one'>
+  /** The calls of the parts in `domains/`, by name. */
+  domains?: Readonly<Record<string, PluginApiCall>>
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
@@ -159,6 +165,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
       customOrigins: deps.customOrigins,
       customTransport: deps.customTransport,
       isSyncBackend: deps.isSyncBackend,
+      files: deps.files,
     }),
     'network.download': deps.files
       ? networkDownload(deps.binaryTransport ?? createBinaryHttpsTransport(), {
@@ -167,6 +174,13 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
           customTransport: deps.customBinaryTransport,
         })
       : { permission: 'network', run: unavailable('network.download') },
+    'network.upload': deps.outboundFiles
+      ? networkUpload(deps.transport ?? httpsTransport, {
+          files: deps.outboundFiles,
+          customOrigins: deps.customOrigins,
+          customTransport: deps.customTransport,
+        })
+      : { permission: 'network', run: unavailable('network.upload') },
     ...socketCalls,
     ...ownCalls(deps.own),
     'requests.answer': relayCall(deps.channels),
@@ -177,6 +191,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...usageCalls(deps.usage),
     ...providersCalls(deps.providers),
     ...quotaCalls(deps.quota),
-    ...projectCalls(deps.projects),
+    ...projectCalls(deps.projects, deps.projectRefs),
+    ...deps.domains,
   })
 }

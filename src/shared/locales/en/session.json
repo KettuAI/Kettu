@@ -234,6 +234,9 @@
     "list_extensions": "List extensions",
     "install_extension": "Install extension",
     "switch_extension": "Switch extensions",
+    "create_plugin": "Start plugin",
+    "reload_plugin": "Reload plugin",
+    "check_plugin": "Check plugin",
     "list_workflows": "List workflows",
     "get_workflow": "Inspect workflow",
     "list_tasks": "List workflow tasks",
@@ -901,6 +904,11 @@
     "commandFromYours": "From Yours",
     "showSent": "Show what was sent",
     "hideSent": "Hide what was sent",
+    "changed": "Changed by {{plugins}}",
+    "showChanges": "Show what changed",
+    "hideChanges": "Hide what changed",
+    "changesLabel": "What you wrote, with what was taken out and added",
+    "sendOriginal": "Send as I wrote it",
     "attached": "Added by {{plugin}}",
     "attachedItems": "Added by {{plugin}}: {{items}}",
     "showAttached": "Show what was added",
@@ -916,6 +924,9 @@
       "invalid": "the plugin sent something Kettu can’t use",
       "too_large": "the message already holds as much as plugins may add"
     }
+  },
+  "pluginApproval": {
+    "text": "<plugin>{{plugin}}</plugin> approved <b>{{request}}</b> by its rules"
   },
   "pluginDenial": {
     "text": "<b>{{plugin}}</b> denied <b>{{request}}</b>: {{reason}}"
@@ -2222,6 +2233,10 @@
     "typing": "Type your answer",
     "separator": ", ",
     "of": "{{agent}} · question {{number}} of {{count}}",
+    "round_one": "{{count}} question for you",
+    "round_other": "{{count}} questions for you",
+    "roundHint": "Answer any of them, then send them together",
+    "recommended": "Recommended",
     "otherTell": "Something else? Tell {{agent}}",
     "reviewStep": "Review",
     "reviewAction": "Review",
@@ -2787,7 +2802,8 @@
       "roles": "Roles",
       "workflows": "Workflows",
       "themes": "Themes",
-      "templates": "Templates"
+      "templates": "Templates",
+      "native": "Its own program"
     },
     "workflowGroup": {
       "steps": "Steps",
@@ -3554,12 +3570,22 @@
     "sentEdited": "Sent to <b>{{place}}</b> · You changed and sent it at {{time}}",
     "kept": "Kept in Kettu, not sent to <b>{{place}}</b>",
     "failed": "Could not send it to <b>{{place}}</b>",
+    "files_one": "with {{count}} file",
+    "files_other": "with {{count}} files",
+    "filesNotSent_one": "{{count}} file not sent",
+    "filesNotSent_other": "{{count}} files not sent",
+    "fileProblem": {
+      "unsupported": "This channel cannot send files yet",
+      "missing": "Not found, will not be sent",
+      "changed": "Changed since, will not be sent"
+    },
     "ask": "{{sender}}: {{text}}"
   },
   "channelSource": {
     "direct": "From {{channel}} · {{time}}",
     "group": "From {{channel}} · {{chat}} · {{time}}",
-    "quoted": "Replying to {{author}}: {{text}}"
+    "quoted": "Replying to {{author}}: {{text}}",
+    "asks": "Asks you first"
   },
   "headerOverflow": {
     "trigger_one": "1 more session detail",

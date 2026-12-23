@@ -9,6 +9,7 @@ import { CONTEXT_REFRESH_MS } from '@shared/context'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { AttentionRequest, BusyCounts } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
+import type { PluginControls } from '@shared/plugin-controls'
 import type { PluginHookEvent } from '@shared/plugins'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
@@ -56,6 +57,7 @@ import type { CommandExpansion } from '../commands/service'
 import type { FoundRole } from '../roles/service'
 import type { applyTurnUndo } from '../turn-undo'
 import type { GitServiceApi } from '../git/api'
+import type { SessionWatch } from '../plugin-runtime/session-watch'
 import type { ProjectHooksAnswers } from '../project-hooks'
 import type { ProjectMcpAnswers } from '../project-mcp'
 import type { FolderDeclared, FolderServer } from '../project-settings'
@@ -68,9 +70,20 @@ import type { ModelRequestsReader } from '../model-requests/reader'
 import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import type { SessionStart } from '../turn-origin'
+import type { TurnSender } from './outside-turns'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { StepPathsGit } from '../workflow/step-paths'
-import type { PluginAttachment, PluginDenial, RequestFacts } from '../plugin-runtime/hooks'
+import type {
+  PluginApproval,
+  PluginAttachment,
+  PluginDenial,
+  PluginMessage,
+  PluginRewrite,
+  PluginRoute,
+  PluginVerdict,
+  RequestFacts,
+  RouteOffer,
+} from '../plugin-runtime/hooks'
 import type { ScratchFolders } from '../scratch'
 import type { WorktreeManager } from '../worktrees/manager'
 import type {
@@ -321,8 +334,12 @@ export interface SessionCommands {
   extra(agentId: AgentId, needs: CommandNeeds): CommandNeeds
 }
 
-/** Kettu's own events as plugins hear of them, and the two hooks that may act. */
+/** Kettu's own events as plugins hear of them, and the hooks that may act. */
 export interface SessionPlugins {
+  /** A plugin's title, as the thread names it; its id when it is gone. */
+  title(pluginId: string): string
+  /** What the user decided about a plugin on its page. */
+  controls(pluginId: string): Readonly<PluginControls>
   /** Whether a plugin would be sent the event, so nothing is worked out when none would. */
   wants(event: PluginHookEvent): boolean
   /** Tells the plugins that hold the event's permission; nothing waits for them. */
@@ -331,16 +348,47 @@ export interface SessionPlugins {
     session: SessionSummary,
     payload?: Record<string, unknown>,
     content?: Record<string, unknown>,
+    extra?: Readonly<Record<string, Record<string, unknown>>>,
   ): void
-  /** What plugins attach to a message about to be sent, within a deadline Kettu never exceeds. */
-  attachments(session: SessionSummary, text: string): Promise<PluginAttachment[]>
+  /** What is told as any session plugins may know of changes; absent where nothing listens. */
+  readonly watch?: Pick<
+    SessionWatch,
+    'wants' | 'wantsChanges' | 'created' | 'changed' | 'output' | 'removed'
+  >
+  /** What plugins make of a message before it goes: changed, held or left as it is. */
+  rewrite(session: SessionSummary, message: PluginMessage): Promise<PluginRewrite>
+  /**
+   * What plugins attach to a message about to be sent, within a deadline Kettu never exceeds;
+   * `asked` had their say while the message could still be changed.
+   */
+  attachments(
+    session: SessionSummary,
+    text: string,
+    asked?: ReadonlySet<string>,
+  ): Promise<PluginAttachment[]>
   /** What the items the user mentioned add to the message, or why one could not be added. */
   mentions(
     session: SessionSummary,
     mentioned: readonly PluginMentionRef[],
   ): Promise<PluginAttachment[]>
-  /** The plugin that denies a permission request, when one does within the deadline. */
-  check(session: SessionSummary, facts: RequestFacts): Promise<PluginDenial | null>
+  /**
+   * The plugin that denies a permission request within the deadline or, for one it `may`, that
+   * approves it by the rules the user turned on for it.
+   */
+  check(
+    session: SessionSummary,
+    facts: RequestFacts,
+    may: { approve: boolean },
+  ): Promise<PluginVerdict | null>
+  /** An approval was given in place of the user's answer. */
+  approved(approval: PluginApproval, facts: RequestFacts): void
+  /** The plugin that stops a tool before it runs, or wants the user asked about it. */
+  beforeTool(
+    session: SessionSummary,
+    facts: RequestFacts,
+  ): Promise<{ stop: PluginDenial } | { ask: PluginDenial } | null>
+  /** The account a plugin chose for a turn, among the ones it was offered. */
+  route(session: SessionSummary | null, offer: RouteOffer): Promise<PluginRoute | null>
 }
 
 /** Kettu's own roles, as sessions start as them. */
@@ -596,10 +644,10 @@ export interface SessionManagerDeps {
   /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
   botChatCeiling?(botId: string, sessionId: string): BotGrantLevel
   /**
-   * How far a Bot's local work from a channel may go now, and with `webhooks` also a webhook's;
-   * null for the user's own.
+   * How far what comes from outside may go in a Bot's local session now, against what it was sent
+   * with: by the sender's role, the entry and the grants of its work. Null when nothing says so.
    */
-  botWorkCeiling?(sessionId: string, options?: { webhooks?: boolean }): BotGrantLevel | null
+  botTurnCeiling?(sessionId: string, sender: TurnSender | null): BotGrantLevel | null
   /** The name the chat strip gives one of a Bot's chats; null for a work session. */
   botChatName?(
     botId: string,

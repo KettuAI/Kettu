@@ -7,6 +7,7 @@ import {
   type PullRequest,
 } from '@shared/git'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { useHeaderChip } from '@renderer/features/session/header-chip'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { longAgo } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -33,6 +34,7 @@ export function PrBarChip({
   sessionId?: string | null
 }) {
   const { t } = useTranslation('git')
+  const draw = useHeaderChip()
   const resolvedSessionId = useLinkSessionId(sessionId)
   const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
   if (!pr) return null
@@ -46,18 +48,27 @@ export function PrBarChip({
     state,
   })
   const reference = githubReferenceOf(pr.url)
-  const chip = (
+  const icon = (size = 14) => (
+    <PrIcon
+      state={pr.state}
+      kind={mr ? 'mr' : 'pr'}
+      size={size > 14 ? 16 : size > 13 ? 14 : size > 12 ? 13 : 12}
+    />
+  )
+  const chip = draw(
     <a
       {...sessionLinkProps(pr.url, resolvedSessionId)}
       aria-label={label}
       className="ks-chip ks-pr-chip app-region-no-drag"
     >
-      <PrIcon state={pr.state} kind={mr ? 'mr' : 'pr'} size={14} />
+      {icon()}
       <span className="ks-chip__num tabular">
         {prefix}
         {pr.number}
       </span>
-    </a>
+    </a>,
+    { id: 'pr', label, tone: pr.state, count: `${prefix}${pr.number}` },
+    icon,
   )
   if (reference) {
     return (

@@ -1811,6 +1811,33 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       unregisteredProjects: true,
     })
 
+    // A hand-off's card is a yes for once or a no: it grants no place, whatever the answer names.
+    const handoff = { botId: 'bot-2', name: 'Ops', handle: 'ops', text: 'Restart staging' }
+    const handoffAsked = sessions.botTargetAccessAsked(
+      unregSessionId,
+      { ...batchInspect.card, unregisterProjectOnly: undefined, handoff },
+      60_000,
+    )!
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        unregSessionId,
+        handoffAsked.entryId,
+        'allow_permanent',
+        'all_projects',
+      ),
+    ).toThrow(/once/i)
+    sessions.answerBotTargetAccess(
+      unregSessionId,
+      handoffAsked.entryId,
+      'allow_once',
+      'all_projects',
+    )
+    await expect(handoffAsked.answer).resolves.toEqual({
+      decision: 'allow_once',
+      projectMode: 'selected_projects',
+      projectPaths: [],
+    })
+
     // 5. End-to-end BotTools flow: even with canAutoApproveTargetAccess=true, ALWAYS asks!
     let pendingAnswer: ((answer: BotTargetAccessAnswer) => void) | null = null
     const asks: BotTargetAccessAsk[] = []
@@ -2546,6 +2573,48 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const autoEntry = await findToolEntry(reloaded.sessions, workId2, 'tool:8541-reloaded-auto')
     expect(autoEntry.permission).toBeNull()
     expect(autoEntry.permissionResult).toMatchObject({ kind: 'allow_once', by: 'bot' })
+
+    // A request the user's own agent rules want asked is not the grant's to answer.
+    const ruledPromise = workTarget2.requestPermission(
+      {
+        ...makeMcpPermissionRequest({
+          id: 'tool:9548-ruled',
+          server: 'localdb',
+          tool: 'query_tables',
+        }),
+        mustAsk: true,
+      },
+      new AbortController().signal,
+    )
+    const ruledEntry = await findToolEntry(reloaded.sessions, workId2, 'tool:9548-ruled')
+    expect(ruledEntry.permission).toMatchObject({ mustAsk: true })
+    expect(ruledEntry.permission!.options.map((option) => option.kind)).not.toContain(
+      'allow_always',
+    )
+    await reloaded.manager.onWorkPermissionRequested({
+      workSessionId: workId2,
+      botId: bot.id,
+      requestId: ruledEntry.permission!.requestId,
+      toolEntryId: ruledEntry.id,
+      toolTitle: ruledEntry.title,
+      toolKind: ruledEntry.toolKind,
+      agentId: 'claude-code',
+      hostId: null,
+      hostName: 'This computer',
+      projectPath: projectDir,
+      locations: [],
+      permission: ruledEntry.permission!,
+      mcpTool: { server: 'localdb', tool: 'query_tables' },
+      reason: 'above_grant',
+      requiresUser: true,
+    })
+    expect(
+      (await findToolEntry(reloaded.sessions, workId2, 'tool:9548-ruled')).permission,
+    ).not.toBeNull()
+    await reloaded.sessions.respond(workId2, ruledEntry.permission!.requestId, {
+      optionId: 'reject-once',
+    })
+    await expect(ruledPromise).resolves.toEqual({ optionId: 'reject-once' })
 
     // 5. Revoke via bots.update (exact Bot Settings revocation path) -> removes from BotView and
     //    bot.json AND immediately forces re-prompt in BOTH the already-open session and new sessions.

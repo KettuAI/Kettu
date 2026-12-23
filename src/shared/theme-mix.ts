@@ -1,7 +1,8 @@
 // Accessor for persisted theme mix overrides; defaults every slot to follow the chosen theme
 // and keeps theme-supplied app and tray icons opt-in.
 
-import { BUILTIN_THEME_ID, THEME_ID } from './themes'
+import type { ComponentId } from './theme-components/catalog'
+import { BUILTIN_THEME_ID, THEME_ID, type InstalledTheme } from './themes'
 
 export type ThemeMixSlot = 'backgrounds' | 'fileIcons' | 'sounds' | 'code'
 
@@ -15,6 +16,8 @@ export interface ThemeMixSettings {
   code: ThemeMixChoice
   appIcon: boolean
   trayIcon: boolean
+  /** The theme each part of the interface takes its drawing from, when not the chosen one. */
+  components: Readonly<Record<string, string>>
 }
 
 export const DEFAULT_THEME_MIX: ThemeMixSettings = {
@@ -24,6 +27,7 @@ export const DEFAULT_THEME_MIX: ThemeMixSettings = {
   code: 'theme',
   appIcon: false,
   trayIcon: false,
+  components: {},
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -60,6 +64,60 @@ export function readThemeMix(appearance: unknown): ThemeMixSettings {
     code: normalizeMixChoice(rawMix?.['code']),
     appIcon: appIconOptIn,
     trayIcon: trayIconOptIn,
+    components: readComponentPicks(appearance['themeComponents']),
+  }
+}
+
+/** The picked theme by component id; what does not read follows the chosen theme. */
+export function readComponentPicks(value: unknown): Readonly<Record<string, string>> {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string' && THEME_ID.test(entry[1]),
+    ),
+  )
+}
+
+/** A theme that brings components and nothing else: using it leaves the colors as they are. */
+export function isComponentPack({ theme, components, hasCss }: InstalledTheme): boolean {
+  const { light, dark, fonts, tokens, backgrounds, window, icons, sounds } = theme
+  return (
+    (components?.length ?? 0) > 0 &&
+    !hasCss &&
+    [light, dark, fonts, tokens, backgrounds, window, icons, sounds].every((part) => !part)
+  )
+}
+
+/** The parts a theme draws, without those whose template or style has a mistake. */
+export function workingComponents({
+  components = [],
+  componentProblems = [],
+}: InstalledTheme): ComponentId[] {
+  const wrong = new Set<string>(
+    componentProblems.map(({ file }) => file.replace(/^components\/|\.(?:html|css)$/g, '')),
+  )
+  return components.filter((id) => !wrong.has(id))
+}
+
+/** Whether every part a component pack draws is the one in use. */
+export function packInUse(item: InstalledTheme, picks: Readonly<Record<string, string>>): boolean {
+  const drawn = workingComponents(item)
+  return drawn.length > 0 && drawn.every((id) => picks[id] === item.id)
+}
+
+/** What using a theme changes: its own look, or for a component pack only the parts it draws. */
+export function themeChoice(
+  id: string,
+  installed: readonly InstalledTheme[],
+  picks: Readonly<Record<string, string>>,
+): { colorTheme: string } | { themeComponents: Record<string, string> } {
+  const item = installed.find((entry) => entry.id === id)
+  if (!item || !isComponentPack(item)) return { colorTheme: id }
+  return {
+    themeComponents: {
+      ...picks,
+      ...Object.fromEntries(workingComponents(item).map((component) => [component, id])),
+    },
   }
 }
 
@@ -136,5 +194,6 @@ export function collectAllowedThemeIds(
   addOwner(resolveMixOwner(chosenId, mix.fileIcons, installed))
   addOwner(resolveMixOwner(chosenId, mix.sounds, installed))
   addOwner(resolveMixOwner(chosenId, mix.code, installed))
+  for (const id of Object.values(mix.components)) if (installed.has(id)) allowed.add(id)
   return allowed
 }

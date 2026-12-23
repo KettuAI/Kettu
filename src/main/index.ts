@@ -62,6 +62,7 @@ import type {
   PluginRemoteHostSummary,
   PluginRemoteInboxStatus,
 } from '@shared/plugin-remote'
+import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PortRequestError } from '@shared/port-rpc'
 import { protocolBridgeFile } from '@shared/protocol-bridge'
@@ -93,7 +94,13 @@ import { AgentHost } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
-import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
+import {
+  GenUiFrames,
+  genUiHost,
+  genUiScheme,
+  guardGenUiFrames,
+  serveGenUiFrames,
+} from './genui/frames'
 import { renderDecisionHtmlPng } from './genui/render-png'
 import { appPageUrl, appScheme, serveAppPage } from './app-page'
 import { AppStateStore } from './app-state'
@@ -144,7 +151,7 @@ import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
-import type { HostEvent } from '@shared/agent-host'
+import { MAX_PINNED_MODELS, type HostEvent } from '@shared/agent-host'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
   PROTOCOL_BRIDGE_PLUGIN_ID,
@@ -164,6 +171,7 @@ import {
   type NativePluginFetchResponse,
 } from './native-plugins/manifest'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
+import { recallReader } from './native-plugins/recalls'
 import {
   RemoteDesktopHostService,
   type RemoteDesktopLanePortMessage,
@@ -276,6 +284,7 @@ import {
 import { hasPendingFrame, isRevoked, watchSubframes } from './subframes'
 import { DeviceHost } from './device-host'
 import { PluginHost } from './plugin-host'
+import { desktopPluginSystem } from './plugin-system-desktop'
 import { TerminalHost } from './terminal-host'
 import { serveThemeAssets, themeScheme } from './theme-protocol'
 import {
@@ -287,11 +296,18 @@ import {
 import {
   readPluginThemes,
   readThemeFolder,
+  setThemeAppVersion,
   readThemeSources,
   readThemeTweaksFolder,
   ThemeStore,
 } from './themes'
-import { collectAllowedThemeIds, readThemeMix, resolveMixOwner } from '@shared/theme-mix'
+import { watchThemeFolder } from './theme-watch'
+import {
+  collectAllowedThemeIds,
+  readThemeMix,
+  resolveMixOwner,
+  themeChoice,
+} from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, resolveThemeIcons } from '@shared/themes'
 import type { PowerState } from '@shared/ipc'
 import { KettuTray } from './tray'
@@ -355,12 +371,16 @@ const HIDDEN_LOCAL_PACE_MS = 2_000
 const log = createLogger('main')
 const actionLog = createLogger('action')
 
-// Chromium draws classic scrollbars with arrow buttons on Linux; overlay ones take no room and
-// fade when idle, as on macOS. Windows reads the feature before this code runs, so the renderer
-// draws its scrollbars there (globals.css).
-if (process.platform === 'linux') {
-  app.commandLine.appendSwitch('enable-features', 'OverlayScrollbar')
-}
+const chromiumFeatures = [
+  // Lets the app refuse a frame the keyboard by its `allow`, which this Chromium has off: a
+  // plugin's page may not take the focus from where the user types.
+  'BlockingFocusWithoutUserActivation',
+  // Chromium draws classic scrollbars with arrow buttons on Linux; overlay ones take no room and
+  // fade when idle, as on macOS. Windows reads the feature before this code runs, so the renderer
+  // draws its scrollbars there (globals.css).
+  ...(process.platform === 'linux' ? ['OverlayScrollbar'] : []),
+]
+app.commandLine.appendSwitch('enable-features', chromiumFeatures.join(','))
 
 // Set before anything reads the data folder and before the single-instance lock, which Electron
 // keys on it.
@@ -408,6 +428,7 @@ async function start(): Promise<void> {
   const themeSourcesFile = join(userDataPath, 'theme-sources.json')
   const pluginThemesFile = join(userDataPath, PLUGIN_THEMES_FILE)
   // Read while Electron starts, so the first window already has the right theme and bounds.
+  setThemeAppVersion(app.getVersion())
   const loading = Promise.all([
     SettingsStore.load(userDataPath),
     WindowStateStore.load(userDataPath),
@@ -669,6 +690,8 @@ async function start(): Promise<void> {
     })()
   }
   let trackedThemeId = settings.get().appearance.colorTheme
+  let configSyncRef: ConfigSyncService | null = null
+  let systemShuttingDown = false
   const themes = new ThemeStore(
     themeFolder,
     themeSources,
@@ -685,7 +708,10 @@ async function start(): Promise<void> {
         cloudEnabled: marketCatalogOn,
         signedIn: () => cloudOn() && accountRef?.status().state === 'signed-in',
       },
-      select: (id) => settings.update({ appearance: { colorTheme: id } }),
+      select: (id) => {
+        const { themeComponents } = settings.get().appearance
+        settings.update({ appearance: themeChoice(id, themes.state().installed, themeComponents) })
+      },
       changed: (state, chosen) => {
         if (!themes.isSafeMode() && state.chosen !== trackedThemeId) {
           trackedThemeId = state.chosen
@@ -700,6 +726,7 @@ async function start(): Promise<void> {
         applyWindowTheme(chosen)
         syncThemeDesktopIcons()
         broadcast('themes:changed', state)
+        configSyncRef?.localChanged()
         browserViewsRef.current?.lookChanged()
         computerOverlayRef.current?.settingsChanged()
         hostAdmin?.themesChanged(themes.hostThemes())
@@ -1178,13 +1205,19 @@ async function start(): Promise<void> {
     cipher: identityCipher,
     plainTextAllowed: false,
     servers: () => settings.get().marketplace.mcp,
-    changed: (contents) => hostRef.current?.pushMarketKeys(contents),
+    changed: (contents) => {
+      hostRef.current?.pushMarketKeys(contents)
+      configSyncRef?.localChanged()
+    },
     log: createLogger('market-keys'),
   })
   const sshSecrets = await SshSecretsStore.load({
     file: sshSecretsFile(userDataPath),
     cipher: identityCipher,
-    changed: (secrets) => hostRef.current?.pushSshSecrets(secrets),
+    changed: (secrets) => {
+      hostRef.current?.pushSshSecrets(secrets)
+      configSyncRef?.localChanged()
+    },
     log: createLogger('ssh-secrets'),
   })
   const sshVault = await SshVault.load({
@@ -1192,6 +1225,7 @@ async function start(): Promise<void> {
     secrets: sshSecrets,
     changed: (snapshot) => {
       hostRef.current?.pushSshVault(snapshot)
+      configSyncRef?.localChanged()
       broadcast('ssh-vault:changed', snapshot)
       hostAdmin?.sshVaultChanged(snapshot)
     },
@@ -1253,6 +1287,11 @@ async function start(): Promise<void> {
             : null,
     legacyDynamicIslandEnabled: () => settings.get().notifications.island,
     log: nativePluginsLog,
+    recalls: recallReader({
+      call: callMarket,
+      allowed: marketCatalogOn,
+      log: (level, message) => nativePluginsLog[level](message),
+    }),
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
   })
   // 防止 nativePlugins 与 settings.notifications.island 双向同步时产生重入循环。
@@ -1325,7 +1364,15 @@ async function start(): Promise<void> {
       )
     },
     updateStatus: () => updaterMade?.getStatus() ?? null,
+    pluginLines: () =>
+      Object.entries(settings.get().appearance.pluginSlots)
+        .filter(([, shown]) => shown)
+        .map(([key]) => key as PluginSlotKey),
     noticeAction: (action) => {
+      if (typeof action === 'object') {
+        openTrayTarget(action)
+        return
+      }
       if (action !== 'restart') {
         sendCommand({ kind: action === 'usage' ? 'open-usage' : 'open-updates' })
         return
@@ -1382,7 +1429,10 @@ async function start(): Promise<void> {
       await island.stopAndWait()
     },
   })
-  registerProtocolBridge(nativePlugins, { appVersion: app.getVersion() })
+  registerProtocolBridge(nativePlugins, {
+    appVersion: app.getVersion(),
+    stop: () => agentHost.stopProtocolBridge(),
+  })
   const remoteDesktopSupported = process.platform === 'darwin' || process.platform === 'win32'
   const remoteDesktop = new RemoteDesktopHostService({
     supported: remoteDesktopSupported,
@@ -1456,7 +1506,9 @@ async function start(): Promise<void> {
   nativePluginsUpdateInterval.unref?.()
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
+  const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
   app.on('will-quit', () => {
+    stopWatchingThemes()
     clearTimeout(nativePluginsUpdateTimer)
     clearInterval(nativePluginsUpdateInterval)
     island.quit()
@@ -1474,7 +1526,6 @@ async function start(): Promise<void> {
   })
   let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
-  let configSyncRef: ConfigSyncService | null = null
   let sharingRef: Sharing | null = null
   const ownRelayCaps = new OwnRelayCapabilities()
   let ownRelayKeysRef: () => Readonly<Record<string, string>> = () => ({})
@@ -1559,6 +1610,7 @@ async function start(): Promise<void> {
     sshSecrets: () => sshSecrets.pushPayload(),
     onSshAudit: (record) => void sshAudit.append(record),
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
+    onSyncedDataChanged: () => configSyncRef?.localChanged(),
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
     browserBoundSessions: () =>
@@ -1567,6 +1619,8 @@ async function start(): Promise<void> {
         .filter((id) => !isDraftBrowserSession(id) && browserSessionHostOf(id) === null),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     openBrowser: (url) => shell.openExternal(url),
+    pluginSystem: (tell) =>
+      desktopPluginSystem({ settings: () => settings.get(), showKettu: showMainWindow, tell }),
     focusWindow: () => {
       showMainWindow()
       if (process.platform === 'darwin') app.focus({ steal: true })
@@ -1603,6 +1657,7 @@ async function start(): Promise<void> {
       void themes.refresh({ rescan: true }).catch((error: unknown) => {
         log.error('Could not read the themes plugins bring', error)
       }),
+    onPluginRecalls: (list) => void nativePluginsReady.then(() => nativePlugins.applyRecalls(list)),
     onPluginStateChanged: () => {
       const snapshot = agentHost.pluginPermissionSnapshot()
       remoteHostRef?.pushPluginPermissions(snapshot.permissions, snapshot.titles)
@@ -2329,6 +2384,7 @@ async function start(): Promise<void> {
     broadcast('hosts:changed', hostsStatus())
     relayToken.update()
     configSyncRef?.onOnlinePeersChanged()
+    configSyncRef?.localChanged()
   }
   const readComputerModel = (): Promise<string> =>
     readSystemComputerModel(computerModelForRun, (model) => {
@@ -2796,9 +2852,18 @@ async function start(): Promise<void> {
     broadcast('config-sync:changed', state)
     hostAdmin?.syncChanged(state)
   })
-  void configSync.start().catch((error: unknown) => {
-    configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
-  })
+  void configSync
+    .start()
+    .then(() =>
+      configSync.startAutomatic({
+        hostReady: () => agentHost.state === 'ready',
+        online: () => net.isOnline(),
+      }),
+    )
+    .catch((error: unknown) => {
+      configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
+    })
+  const genUiFrames = new GenUiFrames()
   const artifacts = new Artifacts({
     content: (ref, version) => {
       const { hostId, id } = artifactOn(ref)
@@ -2823,6 +2888,7 @@ async function start(): Promise<void> {
     viewersDir: join(__dirname, '../viewers'),
     shortcuts: () => settings.get().shortcuts.overrides,
     captureArea: () => settings.get().shortcuts.captureArea,
+    passesKeys: (frame) => genUiFrames.isPluginFrame(frame),
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
@@ -2832,7 +2898,6 @@ async function start(): Promise<void> {
   })
   await artifacts.install(session.defaultSession)
   renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
-  const genUiFrames = new GenUiFrames()
   serveGenUiFrames(session.defaultSession, genUiFrames)
   artifactsAccountChanged = () => artifacts.accountChanged()
   // The window's page only: the menu bar panel's shows no media.
@@ -2969,6 +3034,8 @@ async function start(): Promise<void> {
       browserTabsReporter.dispose()
       clockJump?.stop()
       betaVerificationRef?.stop()
+      // While the hosts still run, and never when the system is what waits.
+      if (!systemShuttingDown) await configSync.flushAutomatic()
       configSync.stop()
       account.stop()
       relayToken.stop()
@@ -3193,6 +3260,7 @@ async function start(): Promise<void> {
         thumbnails: true,
         partThumbnails: true,
         pinnedModels: true,
+        maxPinnedModels: MAX_PINNED_MODELS,
         sessionImportV2: true,
         migration: true,
         drives: true,
@@ -3342,6 +3410,7 @@ async function start(): Promise<void> {
   syncCaptureShortcut(settings.get().shortcuts)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
+    configSync.localChanged()
     if (changed.has('appearance') || changed.has('general')) {
       browserViews.lookChanged()
       externalBrowser.lookChanged()
@@ -3593,7 +3662,6 @@ async function start(): Promise<void> {
   ipcReady = true
   installMenu(menuDeps)
 
-  let systemShuttingDown = false
   const handleQuerySessionEnd = (reasons?: readonly string[]): void => {
     markPendingSessionEnd(reasons)
   }
@@ -3726,6 +3794,7 @@ async function start(): Promise<void> {
     watchSubframes(contents, {
       isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(contents, url),
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(contents, url),
+      mayHoldFrames: (url) => genUiFrames.kindOf(genUiHost(url) ?? '') === 'plugin',
       onRevoked: () => {
         browserViews.hideWindow(window)
         agentHost.revoke(contents)
@@ -3807,6 +3876,7 @@ async function start(): Promise<void> {
     account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
+    configSync.resumed()
     externalBrowser.probeExtensionsOnResume()
   }
   clockJump = watchClockJump((jumpMs) => {

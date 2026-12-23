@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactElement, type ReactNode } from 'react'
 import { useSortable } from '@dnd-kit/react/sortable'
 import { ArrowReloadHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -12,6 +12,8 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { PlanPart } from '@renderer/features/session/composer/usage'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
+import { opensOnPress } from '@renderer/features/theme-components/opens-on-press'
+import { LimitsPart } from '@renderer/features/usage/limits-part'
 import { ringStroke } from '@renderer/features/usage/plan-cards'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
@@ -57,33 +59,100 @@ export function PlanLimitCard({
     transition: prefersReducedMotion() ? null : undefined,
   })
   const [detailsOpen, setDetailsOpen] = useState(false)
+  const element = {
+    ref,
+    'aria-describedby': sortHint,
+    'aria-keyshortcuts': sortHint && 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight',
+    'data-sortable': sortHint ? '' : undefined,
+    'data-dragging': isDragging ? '' : undefined,
+  }
   return (
     <HoverCard open={detailsOpen && !dragging} onOpenChange={setDetailsOpen}>
-      <HoverCardTrigger
-        delay={100}
-        closeDelay={100}
-        render={
-          <button
-            ref={ref}
-            type="button"
-            aria-describedby={sortHint}
-            aria-keyshortcuts={sortHint && 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight'}
-            data-sortable={sortHint ? '' : undefined}
-            data-dragging={isDragging ? '' : undefined}
-            onClick={onOpen}
-            className={cn(
-              'kettu-plan-card min-w-0 rounded-tile outline-none select-none',
-              fullWidth && 'col-span-2',
-            )}
+      <CardLimits
+        card={card}
+        place="account"
+        onOpen={onOpen}
+        root={
+          <HoverCardTrigger
+            delay={100}
+            closeDelay={100}
+            render={
+              <div
+                {...element}
+                {...opensOnPress(onOpen)}
+                className={cn('min-w-0', fullWidth && 'col-span-2')}
+              />
+            }
           />
         }
       >
-        <CardFace card={card} fullWidth={fullWidth} />
-      </HoverCardTrigger>
+        <HoverCardTrigger
+          delay={100}
+          closeDelay={100}
+          render={
+            <button
+              {...element}
+              type="button"
+              onClick={onOpen}
+              className={cn(
+                'kettu-plan-card min-w-0 rounded-tile outline-none select-none',
+                fullWidth && 'col-span-2',
+              )}
+            />
+          }
+        >
+          <CardFace card={card} fullWidth={fullWidth} />
+        </HoverCardTrigger>
+      </CardLimits>
       <HoverCardContent side="right" align="start" sideOffset={6} className="w-77 p-3">
         <PlanLimitCardDetails card={card} />
       </HoverCardContent>
     </HoverCard>
+  )
+}
+
+/** An account's limits as a theme may draw them, on its card and in the details beside it. */
+function CardLimits({
+  card,
+  ...part
+}: {
+  card: PlanCard
+  place: 'account' | 'details'
+  holding?: PlanLimit[]
+  onOpen?: () => void
+  root: ReactElement
+  children: ReactNode
+}) {
+  const hostName = useHostName()
+  const all = useWindowHost().kind === 'all'
+  const label = card.account?.label
+  const full = part.place === 'details'
+  return (
+    <LimitsPart
+      {...part}
+      name={full ? card.agentName : card.name}
+      agent={card.agentId}
+      plan={full && label ? joinPlanTier(label, card.account?.tier) : card.tier}
+      host={
+        !all
+          ? null
+          : full
+            ? card.hostIds.map(hostName).join(' · ')
+            : card.hostScoped
+              ? hostName(card.hostId)
+              : null
+      }
+      limits={card.limits}
+      balances={card.balances}
+      resets={card.resets}
+      mark={
+        card.externalSourceTitle ? (
+          <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={16} />
+        ) : (
+          <AgentMark agent={card.agentId} hostId={card.hostId} size={16} />
+        )
+      }
+    />
   )
 }
 
@@ -99,7 +168,7 @@ export function PlanLimitCardDetails({ card, holding }: { card: PlanCard; holdin
   const hasLimits = card.limits.length > 0
   const hasFooter = card.balances.length > 0 || Boolean(card.resets)
   return (
-    <>
+    <CardLimits card={card} place="details" holding={holding} root={<div />}>
       <div className={cn('flex flex-col gap-0.5', hasLimits && 'mb-2.5')}>
         <div className="flex min-w-0 items-center justify-between gap-2">
           <span
@@ -135,7 +204,7 @@ export function PlanLimitCardDetails({ card, holding }: { card: PlanCard; holdin
         />
       )}
       {hasFooter && <HoverFooter balances={card.balances} resets={card.resets} />}
-    </>
+    </CardLimits>
   )
 }
 

@@ -56,7 +56,18 @@
   align-items: center;
   gap: 4px;
 }
+/* Plugins may add more pages than a low window has room for: they scroll, and the foot stays. The
+   padding gives badges and shadows their room inside the scrolling part. */
+.kettu-ab-bar__top {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding-inline: var(--ab-pad);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
 .kettu-ab-bar__foot {
+  flex: none;
   margin-top: auto;
   padding-top: 8px;
   gap: 6px;
@@ -151,6 +162,9 @@
   font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 2px var(--bg-sidebar);
   pointer-events: none;
+}
+.kettu-ab-badge[data-tone='blue'] {
+  background: var(--shell-accent);
 }
 /* Placed from the button's middle, so it stays on the icon's corner: the icon does not scale. */
 .kettu-ab-dot {

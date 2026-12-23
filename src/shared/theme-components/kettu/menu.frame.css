@@ -1,0 +1,9 @@
+:scope {
+  border-radius: calc(var(--radius) * 1.6);
+  background: var(--popover);
+  box-shadow: var(--menu-ring);
+  color: var(--popover-foreground);
+}
+.k-part {
+  display: block;
+}

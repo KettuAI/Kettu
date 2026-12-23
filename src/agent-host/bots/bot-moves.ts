@@ -159,6 +159,10 @@ export class BotMoves {
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     const roleSnapshot = await this.host.refreshRole(bot.id)
     const latestBot = this.host.bots.get(bot.id) ?? bot
+    const older = await this.host.storage.records.allRequests(botId)
+    if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
+    const requests = new Map(older.map((request) => [request.id, request]))
+    for (const r of this.host.requests.values()) if (r.botId === botId) requests.set(r.id, r)
     const bundle: BotMoveBundle = {
       toHostId: hostId,
       // Chat sessions stay behind on this computer, so only the main chat goes along.
@@ -172,7 +176,7 @@ export class BotMoves {
       avatar,
       memory: memoryDir ? await collectMoveFiles(memoryDir, budget) : [],
       workspace: await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget),
-      requests: [...this.host.requests.values()].filter((r) => r.botId === botId),
+      requests: [...requests.values()],
     }
     const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)

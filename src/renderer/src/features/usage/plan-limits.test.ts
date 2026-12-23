@@ -88,6 +88,9 @@ function mountComponent<T>(renderFn: () => T) {
   }
 }
 
+// What reads the theme's templates also reads the platform as it loads, and there is no page here.
+vi.hoisted(() => vi.stubGlobal('window', { kettu: { platform: 'darwin' } }))
+
 vi.mock('react', async () => {
   const actual = await vi.importActual<typeof import('react')>('react')
   return {

@@ -1372,6 +1372,16 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       },
     })
 
+    // 0. A provider the agent was given by default never reaches its config.toml.
+    await manager.bindByDefault('codex~acct1', ['acct-a', 'acct-b'])
+    expect(persisted['codex~acct1']?.bindings).toEqual([
+      { providerId: 'acct-a', terminal: { enabled: false }, auto: true },
+      { providerId: 'acct-b', terminal: { enabled: false }, auto: true },
+    ])
+    await expect(readFile(path.join(addedDir, 'config.toml'), 'utf8')).rejects.toThrow()
+    await manager.setSelectedProviders('codex~acct1', [])
+    terminalEvents.length = 0
+
     // 1. Binding a provider to an added Codex agent injects config.toml into its configDir.
     await manager.setSelectedProviders('codex~acct1', [{ providerId: 'acct-a' }])
     const tomlA = await readFile(path.join(addedDir, 'config.toml'), 'utf8')

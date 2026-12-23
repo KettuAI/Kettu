@@ -25,6 +25,7 @@ import {
 } from '@shared/market-publish'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { bytes, count, monthDay } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -87,13 +88,14 @@ export function PublishedListingPage({ id, back }: { id: string; back: () => voi
         {loading || !published ? (
           <ListingSkeleton />
         ) : (
-          <div className="ui-as-empty">
-            <b className="ui-as-empty__title">{t('published.listing.missingTitle')}</b>
-            <p className="ui-as-empty__text">{t('published.listing.missingText')}</p>
+          <EmptyNote
+            title={t('published.listing.missingTitle')}
+            text={t('published.listing.missingText')}
+          >
             <Button size="md" variant="secondary" onClick={back}>
               {t('published.listing.backToPublished')}
             </Button>
-          </div>
+          </EmptyNote>
         )}
       </ListingFrame>
     )

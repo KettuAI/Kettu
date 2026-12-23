@@ -11,13 +11,6 @@ export function limitPercent(
   return limit.usedPercent === null ? null : shownPercent(Math.round(limit.usedPercent), view)
 }
 
-/** A limit bar's fill at each level. */
-export const LIMIT_FILL: Record<LimitLevel, string> = {
-  ok: 'bg-limit-ok',
-  warn: 'bg-limit-warn',
-  bad: 'bg-limit-bad',
-}
-
 /** A limit ring's color at each level, drawn with `currentColor`. */
 export const LIMIT_STROKE: Record<LimitLevel, string> = {
   ok: 'text-limit-ok',

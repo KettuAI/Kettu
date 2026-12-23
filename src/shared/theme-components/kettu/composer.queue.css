@@ -1,0 +1,86 @@
+:scope {
+  padding: 0 10px 0 12px;
+  border-radius: 14px 14px 0 0;
+  background: var(--composer-queue);
+  box-shadow: inset 0 0 0 0.5px var(--composer-line);
+  outline: none;
+}
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  white-space: nowrap;
+  transition: opacity var(--duration-base) var(--ease-standard);
+}
+:scope:hover .line {
+  opacity: 1 !important;
+}
+.number {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 18px;
+  height: calc(18px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--composer-card);
+  box-shadow: inset 0 0 0 0.5px var(--composer-line-strong);
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 500;
+}
+.text {
+  flex: 1 1 0;
+  overflow: hidden;
+  color: var(--composer-text);
+  text-overflow: ellipsis;
+}
+.dim {
+  color: var(--composer-faint);
+}
+.dim,
+.count {
+  font-size: var(--text-small);
+}
+.count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.actions {
+  display: none;
+  gap: 2px;
+}
+.actions[data-single='true'],
+:scope:hover .actions,
+:scope:focus-within .actions {
+  display: flex;
+}
+:scope:hover .count,
+:scope:focus-within .count {
+  display: none;
+}
+button {
+  border: 0;
+  background: none;
+  color: var(--composer-muted);
+  font: inherit;
+}
+.actions button {
+  display: grid;
+  place-items: center;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
+  padding: 0;
+  border-radius: 7px;
+}
+.actions button:hover {
+  background: var(--composer-hover-fill);
+  color: var(--composer-ink);
+}
+.resume {
+  padding: 0;
+  color: var(--composer-ink);
+  font-weight: 500;
+  text-decoration: underline;
+}

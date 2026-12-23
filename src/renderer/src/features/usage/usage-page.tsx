@@ -31,7 +31,6 @@ import {
   GridTableIcon,
   InformationCircleIcon,
   Layers01Icon,
-  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -46,9 +45,12 @@ import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useRefresh } from '@renderer/components/refresh'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { Trans } from '@renderer/components/trans'
+import { Bar } from '@renderer/components/ui/bar'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { chosenHost } from '@renderer/features/account/model'
 import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { Notice } from '@renderer/features/routines/kit'
@@ -57,6 +59,7 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PageHead } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { CardSlot } from '@renderer/features/slots/card-slot'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, bytes, clockTime, longAgo, tokens, usd } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -723,13 +726,12 @@ function QuotaRefreshControl({ quota, away }: { quota: PlanQuotaState; away: boo
               className="k-u-ibtn k-u__sync"
               aria-label={state ? `${t('quota.refresh')}: ${state}` : t('quota.refresh')}
               aria-busy={quota.reading || undefined}
-              data-turning={quota.reading || undefined}
               disabled={quota.reading || away}
               onClick={() => void quota.refreshAll()}
             />
           }
         >
-          <Icon icon={RefreshIcon} size={15} />
+          <RefreshMark phase={quota.reading ? 'turning' : 'idle'} className="size-[15px]" />
         </TooltipTrigger>
         <TooltipContent className="max-w-80 flex-col items-start">
           <b>{t('quota.refresh')}</b>
@@ -852,7 +854,6 @@ function UsageSyncControl({ away }: { away: boolean }) {
               className="k-u-ibtn k-u__sync"
               aria-label={state ? `${t('page.sync')}: ${state}` : t('page.sync')}
               aria-busy={scanning || undefined}
-              data-turning={scanning || undefined}
               data-failed={(failed && !scanning) || undefined}
               disabled={scanning || away}
               onClick={() => {
@@ -875,7 +876,7 @@ function UsageSyncControl({ away }: { away: boolean }) {
             />
           }
         >
-          <Icon icon={RefreshIcon} size={15} />
+          <RefreshMark phase={scanning ? 'turning' : 'idle'} className="size-[15px]" />
         </TooltipTrigger>
         <TooltipContent className="max-w-80 flex-col items-start">
           <b>{t('page.sync')}</b>
@@ -1479,10 +1480,14 @@ function DrillFilterBar({ away }: { away: boolean }) {
   const { t } = useTranslation('usage')
   const model = useUsageStore((s) => s.filters.model)
   const project = useUsageStore((s) => s.filters.project)
+  const plugin = useUsageStore(
+    (s) => s.page?.summary.projects.find((row) => row.plugin && row.project === project)?.plugin,
+  )
   if (model === null && project === null) return null
 
   const modelLabel = model === '' ? t('breakdown.unknownModel') : (model ?? '')
-  const projectLabel = project === '' ? t('breakdown.noProject') : project ? basename(project) : ''
+  const projectLabel =
+    project === '' ? t('breakdown.noProject') : (plugin ?? (project ? basename(project) : ''))
 
   return (
     <div
@@ -1512,7 +1517,7 @@ function DrillFilterBar({ away }: { away: boolean }) {
         <button
           type="button"
           className="k-u-chip"
-          title={project || undefined}
+          title={plugin ?? (project || undefined)}
           aria-label={t('drill.remove', { kind: t('drill.project'), name: projectLabel })}
           onClick={() => setUsageFilters({ project: null })}
         >
@@ -1684,16 +1689,7 @@ function ImportProgress({ alone }: { alone: boolean }) {
       <b className="k-num">
         {t('page.importing', { done: bytes(scanning.doneBytes), total: bytes(scanning.bytes) })}
       </b>
-      <span
-        className="k-u-import__bar"
-        role="progressbar"
-        aria-label={t('page.syncing')}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(share * 100)}
-      >
-        <i style={{ transform: `scaleX(${share})` }} />
-      </span>
+      <Bar className="k-u-import__bar" value={share * 100} label={t('page.syncing')} />
       {alone && (
         <p>
           {agents === null
@@ -1742,14 +1738,12 @@ function FirstRun() {
   const { hostId, useSettingsStore } = useHostScope()
   const fromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   return (
-    <div className="ui-as-empty" data-tall>
-      <span className="ui-as-empty__icon">
-        <Icon icon={ChartLineData01Icon} size={18} />
-      </span>
-      <b className="ui-as-empty__title">{t('empty.title')}</b>
-      <p className="ui-as-empty__text">
-        {fromComputer ? t('empty.waiting') : t('empty.description', onHost)}
-      </p>
+    <EmptyNote
+      tall
+      icon={<Icon icon={ChartLineData01Icon} size={18} />}
+      title={t('empty.title')}
+      text={fromComputer ? t('empty.waiting') : t('empty.description', onHost)}
+    >
       {!fromComputer && (
         <Button
           size="md"
@@ -1758,7 +1752,7 @@ function FirstRun() {
           {t('empty.openSettings')}
         </Button>
       )}
-    </div>
+    </EmptyNote>
   )
 }
 
@@ -1910,6 +1904,7 @@ function Body({
         scope={scope}
         rangeLabel={rangeText(shownDays.from, shownDays.to)}
       />
+      <CardSlot slot="usage.card" card="k-u-card" />
       <Footnote page={page} agent={agent} unpriced={facts.parts.unpricedTokens} />
     </div>
   )

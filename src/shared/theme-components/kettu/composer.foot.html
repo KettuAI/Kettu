@@ -1,0 +1,29 @@
+<div class="row">
+  <k-part name="place" />
+  <k-part name="branch" />
+  <span class="error" k-if="error" role="alert" title="{error}">{error}</span>
+  <k-space />
+  <k-part class="mode" name="mode" />
+  <button class="link" k-if="speed" k-action="speed" k-fold="2">
+    <k-icon name="DashboardSpeed02" size="13" />
+    <span>{speed.rate | round}<small> tok/s</small></span>
+  </button>
+  <button class="link" k-if="cache" k-action="cache" data-state="{cache.state}">
+    <k-icon name="Timer02" size="13" />
+    <span k-if="cache.state != 'expired'">{cache.left | clock}</span>
+  </button>
+  <button class="link" k-if="context || tightest" k-action="usage">
+    <span class="hit" k-if="hit" k-fold="1"
+      ><k-icon name="Database01" size="12" />{hit | percent}</span
+    >
+    <span class="limit" k-if="tightest" data-level="{tightest.level}" k-fold="4">
+      {tightest.label}
+      <k-bar value="{tightest.used / 100}" width="28" level="{tightest.level}" k-fold="3" />
+      {tightest.used | percent}
+    </span>
+    <span class="context" k-if="context" data-level="{context.level}">
+      <k-ring value="{context.percent / 100}" size="14" level="{context.level}" />
+      {context.percent | percent}
+    </span>
+  </button>
+</div>

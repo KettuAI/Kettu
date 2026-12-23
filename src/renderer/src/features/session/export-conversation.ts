@@ -3,6 +3,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { exportWith } from '@renderer/features/artifacts/menu-entries'
+import type { Exported } from '@renderer/features/slots/export-slot'
 import { fullTime } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -81,6 +82,12 @@ async function conversationOf(summary: SessionSummary, title: string): Promise<s
     i18n.t('sidebar:export.exportedAt', { date: fullTime(Date.now()) }),
   ]
   return conversationMarkdown({ title, facts, agent }, pages.reverse().flat())
+}
+
+/** The session's conversation for a plugin's format. */
+export function exportedConversation(summary: SessionSummary): Exported {
+  const title = sessionTitle(summary)
+  return { of: 'conversation', title, text: () => conversationOf(summary, title) }
 }
 
 /** Saves the session's conversation as a Markdown file, with a toast that says how it went. */

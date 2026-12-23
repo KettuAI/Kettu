@@ -18,6 +18,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { OverviewRow } from './overview-parts'
 import type { DoneBlockingItem } from './use-overview'
 
 const glideHistory = pageGlide('.k-ov-history-row')
@@ -129,86 +130,119 @@ export function ResolvedView({
                     : undefined
                   : entry.item.note
 
+                const mark = bot ? (
+                  <BotAvatar
+                    avatar={bot.avatar}
+                    name={bot.name}
+                    botId={bot.id}
+                    size={16}
+                    surface="sidebar"
+                  />
+                ) : agentId ? (
+                  <AgentMark agent={agentId} size={15} hostId={hostId} />
+                ) : (
+                  <Icon icon={Layers01Icon} size={15} />
+                )
                 const timeLabel = day === 'today' ? clockTime(entry.at) : monthDayTime(entry.at)
 
                 return (
-                  <div key={entry.key} className="k-ov-history-row">
-                    <div className="k-ov-history-row__left">
-                      <span className="k-ov-history-row__mark">
-                        {bot ? (
-                          <BotAvatar
-                            avatar={bot.avatar}
-                            name={bot.name}
-                            botId={bot.id}
-                            size={16}
-                            surface="sidebar"
-                          />
-                        ) : agentId ? (
-                          <AgentMark agent={agentId} size={15} hostId={hostId} />
-                        ) : (
-                          <Icon icon={Layers01Icon} size={15} />
-                        )}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="k-ov-history-row__title" dir="auto">
-                          {entry.item.title}
-                        </div>
-                        <div className="k-ov-history-row__meta">
-                          <span className="k-ov-check-item">
-                            <span
-                              className="k-ov-dot"
-                              data-tone={declined ? 'danger' : 'ok'}
-                              aria-hidden="true"
-                            />
-                            <span>{outcomeLabel}</span>
-                          </span>
-                          {agentLabel && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{agentLabel}</span>
-                            </>
-                          )}
-                          {projectLabel && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="truncate">{projectLabel}</span>
-                            </>
-                          )}
-                          {remoteLabel && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{remoteLabel}</span>
-                            </>
-                          )}
-                          <span aria-hidden="true">·</span>
-                          <span className="k-ov-mono">{timeLabel}</span>
-                        </div>
-                        {note && (
-                          <div className="k-ov-history-row__note" dir="auto">
-                            {t('workbench.history.notePrefix')}
-                            {note}
+                  <OverviewRow
+                    key={entry.key}
+                    place="done"
+                    kind={isMsg ? 'message' : 'approval'}
+                    title={entry.item.title}
+                    status={outcomeLabel}
+                    tone={declined ? 'danger' : 'ok'}
+                    who={agentLabel}
+                    project={projectLabel}
+                    host={remoteLabel}
+                    time={timeLabel}
+                    detail={note && `${t('workbench.history.notePrefix')}${note}`}
+                    buttons={[
+                      ...(isMsg
+                        ? [
+                            {
+                              id: 'reopen',
+                              label: t('home.actions.reopen'),
+                              run: () => onReopenMessage(entry.item),
+                              main: true,
+                              off: busyId === entry.item.id,
+                            },
+                          ]
+                        : []),
+                      {
+                        id: 'session',
+                        label: t('workbench.history.viewSession'),
+                        run: () => onOpenEntrySession(entry),
+                      },
+                    ]}
+                    onOpen={() => onOpenEntrySession(entry)}
+                    mark={mark}
+                  >
+                    <div className="k-ov-history-row">
+                      <div className="k-ov-history-row__left">
+                        <span className="k-ov-history-row__mark">{mark}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="k-ov-history-row__title" dir="auto">
+                            {entry.item.title}
                           </div>
+                          <div className="k-ov-history-row__meta">
+                            <span className="k-ov-check-item">
+                              <span
+                                className="k-ov-dot"
+                                data-tone={declined ? 'danger' : 'ok'}
+                                aria-hidden="true"
+                              />
+                              <span>{outcomeLabel}</span>
+                            </span>
+                            {agentLabel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{agentLabel}</span>
+                              </>
+                            )}
+                            {projectLabel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">{projectLabel}</span>
+                              </>
+                            )}
+                            {remoteLabel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{remoteLabel}</span>
+                              </>
+                            )}
+                            <span aria-hidden="true">·</span>
+                            <span className="k-ov-mono">{timeLabel}</span>
+                          </div>
+                          {note && (
+                            <div className="k-ov-history-row__note" dir="auto">
+                              {t('workbench.history.notePrefix')}
+                              {note}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="k-ov-history-row__actions">
+                        {isMsg && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={busyId === entry.item.id}
+                            onClick={() => onReopenMessage(entry.item)}
+                          >
+                            <Icon icon={ArrowTurnBackwardIcon} size={12} />
+                            <span>{t('home.actions.reopen')}</span>
+                          </Button>
                         )}
+                        <Button variant="ghost" size="xs" onClick={() => onOpenEntrySession(entry)}>
+                          <span>{t('workbench.history.viewSession')}</span>
+                        </Button>
                       </div>
                     </div>
-
-                    <div className="k-ov-history-row__actions">
-                      {isMsg && (
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          disabled={busyId === entry.item.id}
-                          onClick={() => onReopenMessage(entry.item)}
-                        >
-                          <Icon icon={ArrowTurnBackwardIcon} size={12} />
-                          <span>{t('home.actions.reopen')}</span>
-                        </Button>
-                      )}
-                      <Button variant="ghost" size="xs" onClick={() => onOpenEntrySession(entry)}>
-                        <span>{t('workbench.history.viewSession')}</span>
-                      </Button>
-                    </div>
-                  </div>
+                  </OverviewRow>
                 )
               })}
             </div>

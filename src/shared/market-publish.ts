@@ -4,6 +4,9 @@
 
 import type { MarketAvatarPackSummary } from './avatar-packs'
 import { LISTING_LINE_WIDTH, listingTextWidth } from './listing-locale'
+import type { PluginReportEntry } from './plugin-activity'
+import type { ListedNative } from './plugin-native'
+import type { PluginReportBody, PluginReportCategory } from './plugin-recalls'
 
 /** Listing kinds that can be published or installed in Kettu. */
 export const PUBLISHABLE_KINDS = [
@@ -216,8 +219,9 @@ export interface MarketPublisher {
  * One group of what an install adds, by a key the clients translate: `skills`, `commands`,
  * `agents`, `hooks` or `servers`; a workflow's are `steps`, `waits` and the `servers` and `skills`
  * its steps name; a plugin's are `skills`, `servers`, `commands`, `roles`, `workflows`, `themes`
- * and `templates`, each with the names of what it holds, and `script`, the permissions of a
- * script it runs, present only when it runs one.
+ * and `templates`, each with the names of what it holds, `native`, the systems it brings a program
+ * of its own for, such as `darwin arm64`, and `script`, the permissions of a script it runs, present
+ * only when it runs one.
  */
 export interface PublishAdds {
   label: string
@@ -509,6 +513,8 @@ export interface MarketListing {
   /** Summary for Bot avatar pack listings so cards preview sample characters before install. */
   avatarPack?: MarketAvatarPackSummary
   adds?: PublishAdds[]
+  /** The programs of its own a plugin brings, with the build each came from. */
+  native?: ListedNative
   server?: Record<string, unknown>
   installs: number
   updatedAt: string
@@ -644,7 +650,15 @@ export type MarketCall =
   | { kind: 'file'; id: string; version: string; path: string }
   | { kind: 'icon'; url: string; preview?: boolean; avatar?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
-  | { kind: 'report'; id: string; message: string }
+  | {
+      kind: 'report'
+      id: string
+      message: string
+      category?: PluginReportCategory
+      activity?: PluginReportEntry[]
+    }
+  | { kind: 'plugin-report'; report: PluginReportBody }
+  | { kind: 'recalls'; etag: string | null }
   | { kind: 'text'; id: string; locale: string; text: ListingTextWrite }
   | { kind: 'screenshot'; id: string; type: MarketIconType; data: string }
 
@@ -674,9 +688,15 @@ export interface MarketResults {
   icon: { data: string; sha256: string | null }
   install: null
   report: null
+  'plugin-report': null
+  recalls: MarketRecalls
   text: MineListing
   screenshot: MineListing
 }
+
+/** The list of recalls as the service gave it, unread, or that the one asked with is the latest. */
+export type MarketRecalls =
+  { changed: false } | { changed: true; list: unknown; etag: string | null }
 
 /**
  * One language's text of a listing as its publisher writes it, which takes effect at once with

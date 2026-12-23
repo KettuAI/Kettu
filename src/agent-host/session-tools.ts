@@ -22,7 +22,6 @@ import {
 } from '@shared/bots'
 import {
   summarizeReportPendingWork,
-  type AgentLimitWindows,
   type HostBridgeRef,
   type HostBridgeTarget,
   type RemoteAgentCatalogEntry,
@@ -51,7 +50,6 @@ import {
   remotePickedValues,
   unrankedModesOf,
   type OfferedModel,
-  type OfferedServiceTier,
   type StartPick,
 } from './started-options'
 import {
@@ -66,6 +64,7 @@ import {
   STARTED_MAX,
   startableModes,
   startedCeiling,
+  startedMode,
   unrankedCeiling,
   unrankedModeAllowed,
   type ModeRank,
@@ -79,7 +78,6 @@ import type {
   StartCandidate,
   ToolSession,
   ToolMode,
-  ToolAgentStatus,
   SessionActiveWork,
   ToolSessionPermission,
   ToolChoices,
@@ -141,11 +139,9 @@ import {
   formatStructuredTargetProject,
   formatTargetProjectText,
   result,
-  limitOutput,
-  modelsText,
-  limitText,
   sessionActiveWork,
   infoOf,
+  pinnedInfo,
   count,
   sessionLine,
   contextUsageOf,
@@ -160,6 +156,15 @@ import {
   basenameOf,
   range,
 } from './session-tools/text'
+import { agentListText } from './session-tools/agent-list'
+import {
+  callingPlugin,
+  pastCeiling,
+  pluginReaches,
+  pluginStanding,
+  type Standing,
+  type StandingTarget,
+} from './session-tools/plugin-caller'
 import { LIST_TARGETS_TOOL, LEVEL_NAMES } from './session-tools/schema'
 import {
   args,
@@ -571,9 +576,16 @@ export class SessionTools {
     return caller.external?.starterId ?? caller.sessionId
   }
 
-  /** 外部 MCP 严格归属校验：禁止操控（发消息/停止/改名/归档）用户已有的非外部会话。 */
+  /**
+   * 外部 MCP 严格归属校验：禁止操控（发消息/停止/改名/归档）用户已有的非外部会话。
+   * A plugin's call got here by the permission to control the user's sessions, so those it may.
+   */
   private ensureExternalOwnership(caller: Caller, session: ToolSession, action: string): void {
     if (!caller.external) return
+    if (callingPlugin(caller) !== null) {
+      if (!pluginReaches(this.deps.plugins?.(), session.id)) throw notFound(session.id)
+      return
+    }
     if (session.startedBy !== caller.external.starterId) {
       throw notAllowed(
         `External MCP can only ${action} sessions it started, not existing user sessions. ` +
@@ -589,7 +601,7 @@ export class SessionTools {
     targetId: string,
     action: string,
   ): void {
-    if (!caller.external) return
+    if (!caller.external || caller.external.transport === 'plugin') return
     if (!this.deps.dispatcher?.isRemoteStartedBy(caller.external.starterId, hostId, targetId)) {
       throw notAllowed(
         `External MCP can only ${action} remote sessions it started, not existing user sessions.`,
@@ -600,7 +612,7 @@ export class SessionTools {
   /** Finds a local target session in any project, not only the caller's. */
   private localTarget(caller: Caller, sessionId: string | undefined): ToolSession {
     if (sessionId === undefined && caller.external) {
-      throw invalid('id is required when calling from external MCP.')
+      throw invalid('id is required: this caller has no session of its own.')
     }
     const targetId = sessionId ?? caller.sessionId
     const direct = this.deps.info(targetId)
@@ -698,6 +710,10 @@ export class SessionTools {
       if (fallback) resolvedId = fallback
     }
     this.ensureExternalRemoteOwnership(caller, remoteHost.hostId!, resolvedId, action)
+    if (callingPlugin(caller) !== null) {
+      const { session } = await this.inspectForBot(remoteHost, resolvedId, caller)
+      if ((session.origin ?? 'user') !== 'user' || session.botId) throw notFound(resolvedId)
+    }
     return resolvedId
   }
 
@@ -1019,8 +1035,6 @@ export class SessionTools {
     }
 
     const own = this.deps.info(caller.sessionId)?.agentId
-    const starter = this.deps.starterRank(caller.sessionId)
-    const scope = this.scopeOf(caller)
     const listed = this.deps
       .agents()
       .filter((status) => only === undefined || status.id === only)
@@ -1057,7 +1071,7 @@ export class SessionTools {
           harness: status.harnessName,
           is_you: status.id === own,
           status: state,
-          modes: await this.modesOf(status.id, starter, caller, scope),
+          modes: await this.modesOf(status.id, caller, await this.standing(caller, status.id)),
           models: offer.models,
           efforts: offer.efforts,
           ...(offer.serviceTiers ? { service_tiers: offer.serviceTiers } : {}),
@@ -1070,7 +1084,7 @@ export class SessionTools {
       description: role.description,
       ...role.suggests,
     }))
-    return this.formatAgentList(agents, roles, {
+    return agentListText(agents, roles, {
       limits: withLimits ? this.deps.planLimits?.(only) : undefined,
       note: refused,
     })
@@ -1105,10 +1119,11 @@ export class SessionTools {
         `No agent ${only} can be started on "${remoteHost.name}". Call list_agents(host: "${remoteHost.hostId}") to inspect available agents.`,
       )
     }
-    const scope = this.scopeOf(caller, { hostId: remoteHost.hostId })
-    const starter = this.deps.starterRank(caller.sessionId)
-    const agents = filtered.map((entry: RemoteAgentCatalogEntry) => {
+    const agentOf = async (entry: RemoteAgentCatalogEntry) => {
       const harness = harnessOf(entry.id)
+      const { starter, scope } = await this.standing(caller, entry.id, {
+        hostId: remoteHost.hostId,
+      })
       const modes = this.isRankedTarget(harness, entry)
         ? startableModes(
             harness,
@@ -1133,86 +1148,15 @@ export class SessionTools {
         efforts: entry.efforts,
         ...(entry.serviceTiers ? { service_tiers: entry.serviceTiers } : {}),
       }
-    })
+    }
+    const agents = await Promise.all(filtered.map(agentOf))
     const old = withLimits && !catalog.limits
-    return this.formatAgentList(agents, catalog.roles, {
+    return agentListText(agents, catalog.roles, {
       hostLabel: remoteHost.name,
       limits: withLimits ? catalog.limits : undefined,
       note: old
         ? `"${remoteHost.name}" runs an older Kettu that does not share plan limits; update it there.`
         : refused,
-    })
-  }
-
-  private formatAgentList(
-    listed: {
-      id: AgentId
-      name: string
-      harness: string
-      is_you: boolean
-      status: ToolAgentStatus
-      modes: { id: string; name: string; description: string }[]
-      models: OfferedModel[] | null
-      efforts: string[] | null
-      service_tiers?: OfferedServiceTier[] | null
-    }[],
-    roles: {
-      id: string
-      name: string
-      description: string
-      agent?: string
-      model?: string
-      effort?: string
-    }[],
-    options: { hostLabel?: string; limits?: AgentLimitWindows; note: string | null },
-  ): CallToolResult {
-    const { hostLabel, note } = options
-    const agents = listed.map((item) => {
-      const windows = options.limits?.[item.id]
-      return windows ? { ...item, limits: windows.map(limitOutput) } : item
-    })
-    const roleLines = roles.map((role) => {
-      const details = [
-        role.description || null,
-        role.agent ? `agent: ${role.agent}` : null,
-        role.model ? `model: ${role.model}` : null,
-        role.effort ? `effort: ${role.effort}` : null,
-      ].filter((part): part is string => part !== null)
-      return details.length > 0
-        ? `${role.id}: ${role.name} (${details.join('; ')})`
-        : `${role.id}: ${role.name}`
-    })
-    const where = hostLabel ? ` on "${hostLabel}"` : ' here'
-    const text =
-      agents.length === 0
-        ? `No agent can be started${where}.`
-        : agents
-            .map(
-              (item) =>
-                `${item.id}: ${item.name} (${item.harness}), ${item.status}` +
-                (item.is_you ? ', current account (used when agent is omitted)' : '') +
-                (item.modes.length > 0 ? `; modes ${item.modes.map((m) => m.id).join(', ')}` : '') +
-                (item.models
-                  ? `; models ${modelsText(item.models)}`
-                  : item.efforts
-                    ? `; efforts ${item.efforts.join(', ')}`
-                    : '') +
-                (item.service_tiers && item.service_tiers.length > 0
-                  ? `; service_tiers ${item.service_tiers
-                      .map((tier) =>
-                        tier.name !== tier.id ? `${tier.id} (${tier.name})` : tier.id,
-                      )
-                      .join(', ')}`
-                  : '') +
-                ('limits' in item ? `; limits ${item.limits.map(limitText).join(', ')}` : ''),
-            )
-            .join('\n')
-    const header = hostLabel ? `Agents on "${hostLabel}":\n${text}` : text
-    const body = roleLines.length > 0 ? `${header}\nRoles:\n${roleLines.join('\n')}` : header
-    return result(note ? `${body}\n${note}` : body, {
-      agents,
-      roles,
-      ...(note ? { limits_note: note } : {}),
     })
   }
 
@@ -1297,6 +1241,23 @@ export class SessionTools {
     return 'cross-scope'
   }
 
+  /** How far a session the caller starts or switches may go. */
+  private async standing(
+    caller: Caller,
+    agentId: AgentId,
+    target?: StandingTarget,
+  ): Promise<Standing> {
+    const pluginId = callingPlugin(caller)
+    if (pluginId !== null) {
+      const at = target ?? { projectPath: caller.project }
+      return pluginStanding(this.deps.plugins?.(), pluginId, agentId, at)
+    }
+    return {
+      starter: this.deps.starterRank(caller.sessionId),
+      scope: this.scopeOf(caller, target),
+    }
+  }
+
   private allowsFullAccess(agentId: AgentId): boolean {
     if (this.deps.offersFullAccess) return this.deps.offersFullAccess(agentId)
     return harnessOf(agentId) === 'claude-code' ? allowsClaudeBypass() : true
@@ -1304,9 +1265,8 @@ export class SessionTools {
 
   private async modesOf(
     agentId: AgentId,
-    starter: ModeRank | null,
     caller: Caller,
-    scope: StartedScope,
+    { starter, scope }: Standing,
   ): Promise<{ id: string; name: string; description: string }[]> {
     const harness = harnessOf(agentId)
     if (!this.isRankedTarget(harness)) {
@@ -1335,14 +1295,20 @@ export class SessionTools {
     caller: Caller,
     agentId: AgentId,
     wanted: string,
-    scope: StartedScope,
+    { starter, scope }: Standing,
   ): Promise<string> {
     const harness = harnessOf(agentId)
     if (!this.isRankedTarget(harness)) return ' That is narrower than asked.'
     const asked = modeRank(harness, wanted) ?? 1
     const reasons: string[] = []
-    const starter = this.deps.starterRank(caller.sessionId)
-    if (starter !== null && starter < asked) reasons.push('your own mode allows no wider')
+    if (starter !== null && starter < asked) {
+      reasons.push(
+        callingPlugin(caller) === null
+          ? 'your own mode allows no wider'
+          : `the user lets this plugin set modes up to "${workflowPermissionForRank(starter)}", ` +
+              "which they can change on the plugin's page",
+      )
+    }
     const inherits = scope === 'same-scope'
     if (!inherits) {
       if (asked === FULL_ACCESS_RANK) {
@@ -1376,8 +1342,8 @@ export class SessionTools {
   private async resolveWantedMode(
     agentId: AgentId,
     value: string,
-    starter: ModeRank | null,
-    scope: StartedScope,
+    { starter, scope }: Standing,
+    caller: Caller,
   ): Promise<
     { kind: 'ranked'; mode: string } | { kind: 'unranked'; optionId: string; value: string }
   > {
@@ -1416,7 +1382,7 @@ export class SessionTools {
       if (!unrankedModeAllowed(matched.id, ceiling)) {
         throw new SessionToolError(
           'not_allowed',
-          `${name} mode ${matched.id} exceeds your session's permission ceiling. ` +
+          `${name} mode ${matched.id} ${pastCeiling(caller, ceiling)}. ` +
             'list_agents gives the modes you can choose.',
         )
       }
@@ -1545,8 +1511,8 @@ export class SessionTools {
         sessionActiveWork(session, remoteMeta ? undefined : this.localWork(session.id)),
       ]),
     )
-    const sessions = listed.map((session) =>
-      infoOf(
+    const sessions = listed.map((session) => ({
+      ...infoOf(
         session,
         ownerId,
         undefined,
@@ -1557,7 +1523,8 @@ export class SessionTools {
         undefined,
         activeWorkById.get(session.id),
       ),
-    )
+      ...pinnedInfo(session),
+    }))
     const scopeSuffix = remoteMeta
       ? ` on "${remoteMeta.hostName}"`
       : showProject
@@ -1688,7 +1655,7 @@ export class SessionTools {
         : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
-      `${toolStatus(session.status)}${waitSuffix}${session.archived ? ', archived' : ''}` +
+      `${toolStatus(session.status)}${waitSuffix}${session.pinned ? ', pinned' : ''}${session.archived ? ', archived' : ''}` +
       `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
       `${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
     let text = header
@@ -1724,6 +1691,7 @@ export class SessionTools {
         resolvedMode,
         activeWork,
       ),
+      ...pinnedInfo(session),
       ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null
         ? {
@@ -2956,7 +2924,11 @@ export class SessionTools {
         if (check.ok) replaceableLocalIds.add(check.session.id)
       }
     }
-    const startSlot = detach ? null : await this.reserveStartSlot(ownerId, replaceableLocalIds)
+    // How many sessions a plugin may have is set on its page, and counted before its call gets here.
+    const startSlot =
+      detach || callingPlugin(caller) !== null
+        ? null
+        : await this.reserveStartSlot(ownerId, replaceableLocalIds)
 
     if (remoteHost && remoteHost.hostId) {
       try {
@@ -3015,8 +2987,8 @@ export class SessionTools {
           targetProjectPath = caller.project
         } else {
           throw invalid(
-            'project is required when calling start_session from external MCP without a project ' +
-              'directory. Pass a registered project path or name from list_targets, or null for a ' +
+            'project is required when start_session is called without a project of its own. ' +
+              'Pass a registered project path or name from list_targets, or null for a ' +
               'no-project scratch session.',
           )
         }
@@ -3072,10 +3044,10 @@ export class SessionTools {
           : await this.resolveWantedMode(
               target,
               rawWantedMode,
-              this.deps.starterRank(caller.sessionId),
-              this.scopeOf(caller, {
+              await this.standing(caller, target, {
                 projectPath: targetProjectPath === undefined ? caller.project : targetProjectPath,
               }),
+              caller,
             )
       wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
       const carried = external ? {} : this.deps.carried(caller.sessionId, target)
@@ -3143,10 +3115,16 @@ export class SessionTools {
     if (!session) throw notFound(started)
     const current = await this.deps.mode(started)
     const choices = await this.deps.choices(started)
-    const scope = this.scopeOf(caller, { projectPath: session.projectPath })
     const lowered = wanted !== undefined && current !== null && current.id !== wanted
     const loweredNote =
-      lowered && wanted !== undefined ? await this.loweredText(caller, target, wanted, scope) : ''
+      lowered && wanted !== undefined
+        ? await this.loweredText(
+            caller,
+            target,
+            wanted,
+            await this.standing(caller, target, { projectPath: session.projectPath }),
+          )
+        : ''
     const held = this.deps.held(started)
     const replaced = await this.archiveReplacedSubsessions(caller, ownerId, replaces, started, null)
     const targetProject = session.projectOwner ?? session.projectPath
@@ -3691,8 +3669,9 @@ export class SessionTools {
     // Permission mode: honor explicit mode within caller ceiling and target capabilities;
     // when omitted, inherit the caller's effective permission tier (including Full access).
     let resolvedMode: ToolMode | null = null
-    const scope = this.scopeOf(caller, { hostId: remoteHost.hostId })
-    const starter = this.deps.starterRank(caller.sessionId)
+    const { starter, scope } = await this.standing(caller, chosenAgent.id, {
+      hostId: remoteHost.hostId,
+    })
     const rankedTarget = this.isRankedTarget(targetHarness, chosenAgent)
     const allowRemoteFull = scope === 'same-scope' && chosenAgent.offersFullAccess
     const remoteCeiling: ModeRank =
@@ -3724,7 +3703,7 @@ export class SessionTools {
         if (!unrankedModeAllowed(matched.id, unrankedCap)) {
           throw new SessionToolError(
             'not_allowed',
-            `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} exceeds your session's permission ceiling.`,
+            `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, unrankedCap)}.`,
           )
         }
         options.mode = matched.id
@@ -3755,9 +3734,16 @@ export class SessionTools {
         remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, effective) ?? 1)
       }
     } else if (rankedTarget && (starter !== null || params.detach)) {
-      const inherited = inheritedMode(targetHarness, remoteCeiling, {
-        allowFullAccess: allowRemoteFull,
-      })
+      // A plugin's session starts as the user's own would there; an agent's, as the agent works.
+      const inherited =
+        callingPlugin(caller) === null
+          ? inheritedMode(targetHarness, remoteCeiling, { allowFullAccess: allowRemoteFull })
+          : startedMode(
+              targetHarness,
+              chosenAgent.startMode ?? defaultMode(targetHarness),
+              remoteCeiling,
+              { allowFullAccess: allowRemoteFull },
+            )
       if (starter !== null) {
         options.mode = inherited
         resolvedMode = { id: inherited, name: modeLabel(targetHarness, inherited).name }
@@ -4446,8 +4432,10 @@ export class SessionTools {
       this.deps.agentLabel?.(targetAgentId) ??
       targetAgentId
 
-    const scope = this.scopeOf(caller, { projectPath: session.projectPath })
-    const callerStarter = this.deps.starterRank(caller.sessionId)
+    const { starter: callerStarter, scope } = await this.standing(caller, targetAgentId, {
+      projectPath: session.projectPath,
+      sessionId: session.id,
+    })
     const botGrantRank: ModeRank | null =
       effectiveBotGrant !== null ? ((grantLevelRank(effectiveBotGrant) + 1) as ModeRank) : null
     const baseCeiling: ModeRank = targetRanked
@@ -4474,29 +4462,35 @@ export class SessionTools {
       const resolved = await this.resolveWantedMode(
         targetAgentId,
         rawWantedMode,
-        botGrantRank !== null
-          ? callerStarter !== null
-            ? (Math.min(callerStarter, botGrantRank) as ModeRank)
-            : botGrantRank
-          : callerStarter,
-        scope,
+        {
+          starter:
+            botGrantRank !== null
+              ? callerStarter !== null
+                ? (Math.min(callerStarter, botGrantRank) as ModeRank)
+                : botGrantRank
+              : callerStarter,
+          scope,
+        },
+        caller,
       )
       if (resolved.kind === 'ranked') {
         const allowed = startableModes(targetHarness as RankedHarness, effectiveCeiling, {
           allowFullAccess,
         })
         if (!allowed.includes(resolved.mode)) {
+          const rank = modeRank(targetHarness as RankedHarness, resolved.mode) ?? 1
           const reason =
-            botGrantRank !== null &&
-            (modeRank(targetHarness as RankedHarness, resolved.mode) ?? 1) > botGrantRank
+            botGrantRank !== null && rank > botGrantRank
               ? `exceeds this Bot's ${LEVEL_NAMES[effectiveBotGrant!]} grant ceiling`
-              : scope !== 'same-scope' &&
-                  modeRank(targetHarness as RankedHarness, resolved.mode) === FULL_ACCESS_RANK
-                ? 'full access is not allowed across this scope'
-                : !allowFullAccess &&
+              : callingPlugin(caller) !== null && rank > effectiveCeiling
+                ? pastCeiling(caller, effectiveCeiling)
+                : scope !== 'same-scope' &&
                     modeRank(targetHarness as RankedHarness, resolved.mode) === FULL_ACCESS_RANK
-                  ? `${targetAgentName} does not offer full access in this environment`
-                  : "exceeds your session's permission ceiling"
+                  ? 'full access is not allowed across this scope'
+                  : !allowFullAccess &&
+                      modeRank(targetHarness as RankedHarness, resolved.mode) === FULL_ACCESS_RANK
+                    ? `${targetAgentName} does not offer full access in this environment`
+                    : "exceeds your session's permission ceiling"
           throw notAllowed(
             `${targetAgentName} mode ${resolved.mode} cannot be set here: ${reason}.`,
           )
@@ -4505,7 +4499,7 @@ export class SessionTools {
       } else {
         if (!unrankedModeAllowed(resolved.value, effectiveCeiling)) {
           throw notAllowed(
-            `${targetAgentName} mode ${resolved.value} exceeds your session's permission ceiling.`,
+            `${targetAgentName} mode ${resolved.value} ${pastCeiling(caller, effectiveCeiling)}.`,
           )
         }
         unrankedModeEntry = { optionId: resolved.optionId, value: resolved.value }
@@ -4764,11 +4758,10 @@ export class SessionTools {
     if ('error' in picked) throw invalid(picked.error)
     const options: Record<string, string | boolean> = { ...picked.options }
 
-    const scope = this.scopeOf(caller, {
+    const { starter: callerStarter, scope } = await this.standing(caller, chosenAgent.id, {
       projectPath: remoteSession.projectPath,
       hostId: remoteHost.hostId,
     })
-    const callerStarter = this.deps.starterRank(caller.sessionId)
     const botGrantRank: ModeRank | null =
       effectiveBotGrant !== null ? ((grantLevelRank(effectiveBotGrant) + 1) as ModeRank) : null
     const baseCeiling: ModeRank = targetRanked
@@ -4807,7 +4800,7 @@ export class SessionTools {
         }
         if (!unrankedModeAllowed(matched.id, effectiveCeiling)) {
           throw notAllowed(
-            `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} exceeds your session's permission ceiling.`,
+            `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, effectiveCeiling)}.`,
           )
         }
         options.mode = matched.id
@@ -4823,14 +4816,17 @@ export class SessionTools {
           allowFullAccess: allowRemoteFull,
         })
         if (!allowed.includes(normalized)) {
+          const rank = modeRank(targetHarness, normalized) ?? 1
           const reason =
-            botGrantRank !== null && (modeRank(targetHarness, normalized) ?? 1) > botGrantRank
+            botGrantRank !== null && rank > botGrantRank
               ? `exceeds this Bot's ${LEVEL_NAMES[effectiveBotGrant!]} grant ceiling`
-              : scope !== 'same-scope' && modeRank(targetHarness, normalized) === FULL_ACCESS_RANK
-                ? 'full access is not allowed across this scope'
-                : !allowRemoteFull && modeRank(targetHarness, normalized) === FULL_ACCESS_RANK
-                  ? `${chosenAgent.name} on "${remoteHost.name}" does not offer full access`
-                  : "exceeds your session's permission ceiling"
+              : callingPlugin(caller) !== null && rank > effectiveCeiling
+                ? pastCeiling(caller, effectiveCeiling)
+                : scope !== 'same-scope' && modeRank(targetHarness, normalized) === FULL_ACCESS_RANK
+                  ? 'full access is not allowed across this scope'
+                  : !allowRemoteFull && modeRank(targetHarness, normalized) === FULL_ACCESS_RANK
+                    ? `${chosenAgent.name} on "${remoteHost.name}" does not offer full access`
+                    : "exceeds your session's permission ceiling"
           throw notAllowed(
             `${chosenAgent.name} on "${remoteHost.name}" mode ${normalized} cannot be set here: ${reason}.`,
           )

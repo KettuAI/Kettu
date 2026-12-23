@@ -2,7 +2,7 @@
 "use client";
 
 import { createPortal } from "react-dom";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode, type RefObject } from "react";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   ArrowDown01Icon,
@@ -77,6 +77,10 @@ import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
 import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 import { useProtectedContainer, useProtectedHostMode } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
+import { EmptyNote } from "@renderer/components/ui/empty";
+import { markHighlight } from "@renderer/components/ui/menu-highlight";
+import { ThemedAnchoredFrame, ThemedAnchoredItem, type MenuEntryProps } from "@renderer/components/ui/themed-anchored-menu";
+import { useThemedSurface } from "@renderer/components/ui/themed-surface";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 
 /*
@@ -142,7 +146,7 @@ export const Flag = ({ code }: { code: "gb" | "de" | "fr" | "es" }) => (
   </svg>
 );
 
-export type ShellNavItem = { label: string; icon: IconSvgElement; /** Small number at the end, e.g. unread items */ count?: number; /** Your own mark at the row's end, in place of the count */ end?: ReactNode; /** The row's name for screen readers, when its end says more than the label */ ariaLabel?: string; /** Skip shell navigation click when `wrap` handles clicks (e.g. a dropdown menu trigger) */ noNavigate?: boolean; /** Your own element around the row's button, e.g. a context menu whose trigger renders it */ wrap?: (row: ReactElement) => ReactNode };
+export type ShellNavItem = { label: string; /** Names the row for `active` and `onNavigate`, when two rows could have the same label */ id?: string; icon: IconSvgElement; /** Small number at the end, e.g. unread items */ count?: number; /** Your own mark at the row's end, in place of the count */ end?: ReactNode; /** The row's name for screen readers, when its end says more than the label */ ariaLabel?: string; /** Skip shell navigation click when `wrap` handles clicks (e.g. a dropdown menu trigger) */ noNavigate?: boolean; /** Your own element around the row's button, e.g. a context menu whose trigger renders it */ wrap?: (row: ReactElement) => ReactNode };
 /** A labelled list under the menu – replaces Projects when given */
 export type ShellGroup = { label: string; items: ShellNavItem[]; /** Text shown while the list is empty */ empty?: string };
 
@@ -233,6 +237,8 @@ export type AppShellProps = {
     mark?: ReactNode;
     /** Subtle row highlight (e.g. while a browser sign-in is in progress) */
     highlighted?: boolean;
+    /** Draws the row in the app's own way; it keeps what a press on `row` does */
+    draw?: (row: ReactElement<ComponentProps<"button">>, state: { picture: ReactNode; open: boolean }) => ReactNode;
   };
   /** "mac": the window's traffic lights in the top left corner, the sidebar toggle, Back and Forward right after them, all
    * staying put whether the sidebar shows or not; the sidebar's head only leaves them room */
@@ -630,36 +636,42 @@ export function AppShell({
   const email = user.email ?? `${(words[0] ?? "you").toLowerCase().replace(/[^a-z0-9]/g, "") || "you"}@${workspace.toLowerCase().replace(/[^a-z0-9]/g, "") || "example"}.com`;
   const [language, setLanguage] = useState("English");
   const [appearance, setAppearance] = useState("System");
-  const userTrigger = ({ open, toggle }: { open: boolean; toggle: () => void }) => (
-    <button type="button" className="ui-as-user" data-hl={user.highlighted ? "" : undefined} aria-haspopup="menu" aria-expanded={open} title={rail ? userName || labels?.account || "Account" : undefined} onClick={toggle}>
-      {user.mark ?? (showAvatar ? (
+  const userTrigger = ({ open, toggle }: { open: boolean; toggle: () => void }) => {
+    const picture =
+      user.mark ??
+      (showAvatar ? (
         <img src={user.avatar} alt="" width={21} height={21} onError={() => setAvatarFailed(user.avatar ?? null)} />
       ) : (
         <span className="ui-as-user__initials">{initials || <Icon icon={UserIcon} size={12} />}</span>
-      ))}
-      {user.meta ? (
-        <span className="ui-as-user__text">
+      ));
+    const row = (
+      <button type="button" className="ui-as-user" data-hl={user.highlighted ? "" : undefined} aria-haspopup="menu" aria-expanded={open} title={rail ? userName || labels?.account || "Account" : undefined} onClick={toggle}>
+        {picture}
+        {user.meta ? (
+          <span className="ui-as-user__text">
+            <span className="ui-as-user__name" title={userName || undefined}>
+              {userName || labels?.account || "Account"}
+            </span>
+            {user.metaIcon || user.metaEnd ? (
+              <small className="ui-as-user__meta" title={user.metaTitle ?? user.meta}>
+                {user.metaIcon}
+                <span className="ui-as-user__meta-label">{user.meta}</span>
+                {user.metaEnd}
+              </small>
+            ) : (
+              <small title={user.metaTitle ?? user.meta}>{user.meta}</small>
+            )}
+          </span>
+        ) : (
           <span className="ui-as-user__name" title={userName || undefined}>
             {userName || labels?.account || "Account"}
           </span>
-          {user.metaIcon || user.metaEnd ? (
-            <small className="ui-as-user__meta" title={user.metaTitle ?? user.meta}>
-              {user.metaIcon}
-              <span className="ui-as-user__meta-label">{user.meta}</span>
-              {user.metaEnd}
-            </small>
-          ) : (
-            <small title={user.metaTitle ?? user.meta}>{user.meta}</small>
-          )}
-        </span>
-      ) : (
-        <span className="ui-as-user__name" title={userName || undefined}>
-          {userName || labels?.account || "Account"}
-        </span>
-      )}
-      {!userAction && <Icon icon={ArrowDown01Icon} size={13} />}
-    </button>
-  );
+        )}
+        {!userAction && <Icon icon={ArrowDown01Icon} size={13} />}
+      </button>
+    );
+    return user.draw ? user.draw(row, { picture, open }) : row;
+  };
 
   // The workspace switcher – in the sidebar's head, or with a header in the sidebar's part of it.
   // A settings sidebar shows a way back instead
@@ -878,10 +890,10 @@ export function AppShell({
                   type="button"
                   data-kettu-slot="sidebar-item"
                   className="ui-as-side__item"
-                  aria-current={active === item.label ? "page" : undefined}
+                  aria-current={active === (item.id ?? item.label) ? "page" : undefined}
                   aria-label={item.ariaLabel}
                   title={rail ? item.label : undefined}
-                  onClick={item.noNavigate ? undefined : () => go(item.label)}
+                  onClick={item.noNavigate ? undefined : () => go(item.id ?? item.label)}
                 >
                   <Icon icon={item.icon} size={16} />
                   <span className="ui-as-side__text" title={item.label}>
@@ -1735,20 +1747,29 @@ export function Popover({
       anchor?.removeEventListener("focusout", out);
     };
   }, [open, onClose]);
+  // A plain menu, or a card with something else in it; others bring a look of their own.
+  const menu = className === "ui-as-menu";
+  const themed = useThemedSurface(menu ? "menu.frame" : "popover.frame");
   if (!open) return null;
-  return (
-    <div
-      ref={ref}
-      popover={useTopLayer ? "manual" : undefined}
-      data-kettu-top-layer={useTopLayer ? "popover" : undefined}
-      data-overlay-layer=""
-      className={["ui-as-popover", className].filter(Boolean).join(" ")}
-      data-align={place.align}
-      data-side={place.side}
-      role="dialog"
-    >
+  const popup = {
+    ref,
+    popover: useTopLayer ? "manual" : undefined,
+    "data-kettu-top-layer": useTopLayer ? "popover" : undefined,
+    "data-overlay-layer": "",
+    "data-align": place.align,
+    "data-side": place.side,
+    role: "dialog",
+  } as const;
+  const own = (
+    <div {...popup} className={["ui-as-popover", className].filter(Boolean).join(" ")}>
       {children}
     </div>
+  );
+  if (!themed || !className?.startsWith("ui-as-menu")) return own;
+  return (
+    <ThemedAnchoredFrame of={themed} kind={menu ? "menu" : "popover"} popup={<div {...popup} className="ui-as-popover" />} className={className} fallback={own}>
+      {children}
+    </ThemedAnchoredFrame>
   );
 }
 
@@ -1810,9 +1831,7 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   const active = activeElementInRoot(menu) as HTMLElement | null;
   const at = active ? items.indexOf(active) : -1;
   const sub = active?.closest(".ui-as-menu__sub");
-  const parentSubpanel = menu.parentElement?.classList.contains("ui-as-menu__subpanel")
-    ? menu.parentElement
-    : null;
+  const parentSubpanel = menu.closest<HTMLElement>(".ui-as-menu__subpanel");
   const parentSide = parentSubpanel?.dataset.subSide === "left" ? "left" : "right";
   const childSubpanel =
     at >= 0 && sub?.parentElement === menu
@@ -1850,6 +1869,9 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   }
 }
 
+/** An entry of a menu, drawn by Kettu or by the theme. */
+const MENU_ENTRY = ':is(.ui-as-menu__item, [data-kc="menu.item"])';
+
 /** Finds the direct `.ui-as-menu__sub` child of `list` containing `target`, if any. */
 function directSubmenuOf(list: HTMLElement, target: Element): Element | null {
   let sub = target.closest(".ui-as-menu__sub");
@@ -1871,6 +1893,10 @@ export function MenuList({
   restOnChecked?: boolean;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  const themed = useThemedSurface("menu.item");
+  const themedFrame = useThemedSurface("menu.frame");
+  const marks = themed !== null;
+  useLayoutEffect(() => (marks && listRef.current ? markHighlight(listRef.current) : undefined), [marks]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -1881,10 +1907,10 @@ export function MenuList({
         if (sub) {
           // Keep the parent fill anchored on the submenu trigger while crossing the bridge or
           // browsing a nested MenuList, which manages its own independent glide fill.
-          const trigger = sub.querySelector(":scope > .ui-as-menu__item");
+          const trigger = sub.querySelector(`:scope > ${MENU_ENTRY}`);
           return trigger && !trigger.matches(":disabled") ? trigger : null;
         }
-        const row = target.closest(".ui-as-menu__item");
+        const row = target.closest(MENU_ENTRY);
         if (row && row.closest(".ui-as-menu__list") === list) {
           return row.matches(":disabled") ? null : row;
         }
@@ -1896,23 +1922,38 @@ export function MenuList({
         : (row) =>
             row.matches('[aria-checked="true"]') && Boolean(list.closest(".k-select-anchor--full")),
       rest: restOnChecked
-        ? () => list.querySelector(':scope > .ui-as-menu__item[aria-checked="true"]')
+        ? () => list.querySelector(`:scope > ${MENU_ENTRY}[aria-checked="true"]`)
         : undefined,
       followFocus: true,
     });
   }, [restOnChecked]);
 
+  const subpanel = (submenu: MenuItem[]) => (
+    <span className="ui-as-menu ui-as-menu__subpanel">
+      <MenuList items={submenu} onPick={onPick} />
+    </span>
+  );
   return (
-    <div ref={listRef} role="menu" className="ui-as-menu__list" onKeyDown={onMenuKey}>
+    <div ref={listRef} role="menu" className="ui-as-menu__list" data-themed={marks || undefined} onKeyDown={onMenuKey}>
       {items.length === 0 && <span className="ui-as-menu__empty">Nothing here yet</span>}
       {items.map((item, i) => {
+        const mark = item.logo ? <span className="ui-as-menu__logo" aria-hidden="true">{item.logo}</span> : item.icon && <Icon icon={item.icon} size={15} />;
+        const label = (
+          <span className="ui-as-menu__label" title={item.label}>
+            <span className="ui-as-menu__text">{item.label}</span>
+            {item.description && <small>{item.description}</small>}
+          </span>
+        );
+        const entry = (button: MenuEntryProps) => {
+          const own = <button {...button} className="ui-as-menu__item">{face}</button>;
+          if (!themed) return own;
+          const check = item.checked === undefined ? undefined : item.checked && <Icon icon={Tick02Icon} size={14} />;
+          return <ThemedAnchoredItem of={themed} button={button} icon={mark} label={label} keys={item.shortcut} check={check} submenu={Boolean(item.submenu)} fallback={own} />;
+        };
         const face = (
           <>
-            {item.logo ? <span className="ui-as-menu__logo" aria-hidden="true">{item.logo}</span> : item.icon && <Icon icon={item.icon} size={15} />}
-            <span className="ui-as-menu__label" title={item.label}>
-              <span className="ui-as-menu__text">{item.label}</span>
-              {item.description && <small>{item.description}</small>}
-            </span>
+            {mark}
+            {label}
             {item.shortcut && <kbd className="ui-as-menu__kbd">{item.shortcut}</kbd>}
             {item.submenu && <Icon icon={ArrowRight01Icon} size={14} />}
             {item.checked && <Icon icon={Tick02Icon} size={14} />}
@@ -1939,45 +1980,43 @@ export function MenuList({
                 onPointerEnter={(e) => applySubmenuLayout(e.currentTarget)}
                 onFocus={(e) => applySubmenuLayout(e.currentTarget)}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-kettu-slot="menu-item"
-                  aria-haspopup="menu"
-                  tabIndex={-1}
-                  className="ui-as-menu__item"
+                {entry({
+                  type: "button",
+                  role: "menuitem",
+                  "data-kettu-slot": "menu-item",
+                  "aria-haspopup": "menu",
+                  tabIndex: -1,
                   // A click (or tap – no hover on touch) opens it too and keeps it open
-                  onClick={(e) => {
+                  onClick: (e) => {
                     const sub = e.currentTarget.parentElement;
                     sub?.parentElement?.querySelectorAll(":scope > .ui-as-menu__sub[data-open]").forEach((other) => other !== sub && other.removeAttribute("data-open"));
                     sub?.toggleAttribute("data-open");
                     if (sub) applySubmenuLayout(sub);
-                  }}
-                >
-                  {face}
-                </button>
-                <span className="ui-as-menu ui-as-menu__subpanel">
-                  <MenuList items={item.submenu} onPick={onPick} />
-                </span>
+                  },
+                })}
+                {themedFrame ? (
+                  <ThemedAnchoredFrame of={themedFrame} kind="submenu" popup={<span className="ui-as-menu__subpanel" />} className="ui-as-menu" fallback={subpanel(item.submenu)}>
+                    <MenuList items={item.submenu} onPick={onPick} />
+                  </ThemedAnchoredFrame>
+                ) : (
+                  subpanel(item.submenu)
+                )}
               </span>
             ) : (
-              <button
-                type="button"
-                role={item.checked === undefined ? "menuitem" : "menuitemradio"}
-                data-kettu-slot="menu-item"
-                aria-checked={item.checked}
-                tabIndex={-1}
-                className="ui-as-menu__item"
-                data-danger={item.danger || undefined}
-                data-rich={item.description ? true : undefined}
-                disabled={item.disabled}
-                onClick={() => {
+              entry({
+                type: "button",
+                role: item.checked === undefined ? "menuitem" : "menuitemradio",
+                "data-kettu-slot": "menu-item",
+                "aria-checked": item.checked,
+                tabIndex: -1,
+                "data-danger": item.danger || undefined,
+                "data-rich": item.description ? true : undefined,
+                disabled: item.disabled,
+                onClick: () => {
                   item.onSelect?.();
                   onPick();
-                }}
-              >
-                {face}
-              </button>
+                },
+              })
             )}
           </Fragment>
         );
@@ -2161,14 +2200,9 @@ export function SectionHead({ title, count, left, right }: { title: string; coun
 /** `bare`: without the dashed frame – the page's only content, e.g. inside .ui-as-center */
 export function EmptyState({ title, text, action, tall, bare }: { title: string; text: string; action?: ReactNode; tall?: boolean; bare?: boolean }) {
   return (
-    <div className="ui-as-empty" data-tall={tall || undefined} data-bare={bare || undefined}>
-      <span className="ui-as-empty__icon">
-        <Icon icon={File02Icon} size={18} />
-      </span>
-      <b className="ui-as-empty__title">{title}</b>
-      <p className="ui-as-empty__text">{text}</p>
+    <EmptyNote icon={<Icon icon={File02Icon} size={18} />} title={title} text={text} tall={tall} bare={bare}>
       {action}
-    </div>
+    </EmptyNote>
   );
 }
 

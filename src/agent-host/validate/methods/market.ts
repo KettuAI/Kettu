@@ -13,6 +13,7 @@ import {
   PATH_CHARS,
   flag,
 } from '../fields'
+import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import {
   marketRead,
   mcpChoices,
@@ -30,15 +31,26 @@ import {
   listingTextWrite,
   sourceDraft,
   pluginSource,
+  pluginInstall,
   pluginToken,
   installedPlugin,
   pluginSettingKey,
+  pluginSettingValue,
   pluginChannelKinds,
+  pluginListenLan,
   pluginToolAgents,
-  pluginView,
-  viewParams,
+  pluginControls,
+  pluginViewData,
+  frameId,
+  pluginFrameOpen,
+  pluginFrameSay,
   pluginViewAction,
   pluginActionRun,
+  pluginSlotExport,
+  pluginSlotItems,
+  pluginSlotRun,
+  pluginSlotSearch,
+  pluginsPlaced,
   refId,
 } from '../marketplace'
 import { invalidParams } from '../../errors'
@@ -72,6 +84,7 @@ import {
 import { THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
 import { t } from '../../i18n'
 import { bundleToken } from '../../marketplace/bundles'
+import { acceptedRecall, reportActivityOf, reportCategory, reportText } from '../plugin-safety'
 import { sentBytes } from '@shared/attachments'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import {
@@ -79,7 +92,7 @@ import {
   isValidAvatarPackAvatarId,
   isAvatarPackImageMime,
 } from '@shared/avatar-packs'
-import { PLUGIN_SETTING_CHARS, PLUGIN_SECRET_BYTES } from '@shared/plugins'
+import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
@@ -93,9 +106,6 @@ const MARKET_QUERY_MAX = 100
 const BUNDLE_VALUES = 64
 const BUNDLE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 const BUNDLE_VALUE_CHARS = 16_384
-
-// What a report to the Kettu Marketplace says at most, as the service takes it.
-const REPORT_CHARS = 2_000
 
 /** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `plugins.*`, `star.*` methods. */
 export function marketValidators(
@@ -491,9 +501,12 @@ export function marketValidators(
     },
     'market.reportCommunity': (params) => {
       const o = fields(params)
-      const message = string(o, 'message', REPORT_CHARS).trim()
-      if (message === '') throw invalidParams('message must say what the problem is')
-      return { id: listingId(o), message }
+      return {
+        id: listingId(o),
+        message: reportText(o, 'message'),
+        ...(o.category === undefined ? {} : { category: reportCategory(o) }),
+        ...reportActivityOf(o),
+      }
     },
     'market.bundlePrepare': (params) => ({ id: listingId(fields(params)) }),
     'market.bundlePrepareLocal': (params) => ({
@@ -780,7 +793,7 @@ export function marketValidators(
     },
     'plugins.list': none,
     'plugins.inspect': (params) => ({ source: pluginSource(fields(params).source, platform) }),
-    'plugins.install': pluginToken,
+    'plugins.install': (params) => ({ ...pluginInstall(params), ...acceptedRecall(params) }),
     'plugins.discard': pluginToken,
     'plugins.uninstall': (params) => {
       const { pluginId } = installedPlugin(params)
@@ -794,16 +807,11 @@ export function marketValidators(
     'plugins.setEnabled': (params) => ({
       ...installedPlugin(params),
       enabled: flag(fields(params), 'enabled'),
+      ...acceptedRecall(params),
     }),
     'plugins.setSetting': (params) => {
       const o = fields(params)
-      const value = o.value
-      if (typeof value !== 'boolean' && typeof value !== 'string') {
-        throw invalidParams('value must be a text or true or false')
-      }
-      if (typeof value === 'string' && value.length > PLUGIN_SETTING_CHARS) {
-        throw invalidParams(t('validate.tooLong', { key: 'value', max: PLUGIN_SETTING_CHARS }))
-      }
+      const value = pluginSettingValue(o.value)
       return { ...installedPlugin(params), key: pluginSettingKey(o), value }
     },
     'plugins.setSecret': (params) => {
@@ -820,6 +828,8 @@ export function marketValidators(
     },
     'plugins.setChannelKinds': pluginChannelKinds,
     'plugins.setToolAgents': pluginToolAgents,
+    'plugins.setControls': pluginControls,
+    'plugins.setListenLan': pluginListenLan,
     'plugins.reload': installedPlugin,
     'plugins.checkUpdates': (params) =>
       params === undefined || params === null || fields(params).pluginId === undefined
@@ -829,9 +839,23 @@ export function marketValidators(
     'plugins.declineUpdate': installedPlugin,
     'plugins.restoreUpdate': installedPlugin,
     'plugins.rollBack': installedPlugin,
-    'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
-    'plugins.viewAction': pluginViewAction,
-    'plugins.actionRun': pluginActionRun,
+    'plugins.startProgram': installedPlugin,
+    'plugins.viewData': (params) => pluginViewData(params, platform),
+    'plugins.viewAction': (params) => pluginViewAction(params, platform),
+    'plugins.frameOpen': (params) => pluginFrameOpen(params, platform),
+    'plugins.frameSay': pluginFrameSay,
+    'plugins.frameLog': (params) => {
+      const o = fields(params)
+      return { frame: frameId(o), text: string(o, 'text', PLUGIN_FRAME_LIMITS.logChars) }
+    },
+    'plugins.frameClose': (params) => ({ frame: frameId(fields(params)) }),
+    'plugins.actionRun': (params) => pluginActionRun(params, platform),
+    'plugins.slotRun': (params) => pluginSlotRun(params, platform),
+    'plugins.slotItems': pluginSlotItems,
+    'plugins.placed': pluginsPlaced,
+    'plugins.slotSearch': pluginSlotSearch,
+    'plugins.slotExport': pluginSlotExport,
+    'plugins.badges': none,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
       const o = fields(params)
@@ -859,6 +883,17 @@ export function marketValidators(
     'plugins.templates': none,
     'plugins.logs': installedPlugin,
     'plugins.clearLogs': installedPlugin,
+    'plugins.activity': installedPlugin,
+    'plugins.clearActivity': installedPlugin,
+    'plugins.report': (params) => {
+      const o = fields(params)
+      return {
+        ...installedPlugin(params),
+        category: reportCategory(o),
+        reason: reportText(o, 'reason'),
+        ...reportActivityOf(o),
+      }
+    },
     'plugins.pendingProjectAdds': none,
     'plugins.answerProjectAdd': (params) => {
       const o = fields(params)

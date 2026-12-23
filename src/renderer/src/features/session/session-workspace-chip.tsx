@@ -58,6 +58,7 @@ import {
   type WorkspaceOpenTarget,
 } from '@renderer/lib/workspace-popover'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { useHeaderChip } from './header-chip'
 import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH } from './project-scripts'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useSessionWorkspaceModel, type SessionWorkspaceModel } from './session-header-hooks'
@@ -118,6 +119,7 @@ export function SessionWorkspaceChip({
   onOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('session')
+  const chip = useHeaderChip()
   const [ownOpen, setOwnOpen] = useState(false)
   const open = controlledOpen ?? ownOpen
   const setOpen = onOpenChange ?? setOwnOpen
@@ -152,7 +154,7 @@ export function SessionWorkspaceChip({
         <TooltipTrigger
           render={
             <PopoverTrigger
-              render={
+              render={chip(
                 <button
                   type="button"
                   data-session-workspace=""
@@ -162,8 +164,16 @@ export function SessionWorkspaceChip({
                     'ks-chip ks-chip--icon ks-workspace-chip app-region-no-drag',
                     model.limitedToCwd && 'ks-chip--warn',
                   )}
-                />
-              }
+                />,
+                {
+                  id: 'workspace',
+                  label: chipHint,
+                  tone: model.limitedToCwd ? 'warning' : undefined,
+                },
+                (size = 14) => (
+                  <Glyph icon={chipIcon} size={size} />
+                ),
+              )}
             />
           }
         >

@@ -880,21 +880,6 @@
 .ks-plan-chip {
   flex: none;
 }
-.ks-plan-ring {
-  flex: none;
-}
-.ks-plan-ring :is(path, circle) {
-  fill: none;
-  stroke: var(--shell-line-strong);
-  stroke-width: 2.4;
-  stroke-linecap: round;
-}
-.ks-plan-ring [data-status='completed'] {
-  stroke: var(--thread-trail);
-}
-.ks-plan-ring [data-status='in_progress'] {
-  stroke: color-mix(in srgb, var(--thread-trail) 45%, transparent);
-}
 /* The popover itself is invisible: the Agent Trail card is the panel, with its own surface, radius
    and hairline shadow. */
 .ks-plan-pop {

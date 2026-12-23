@@ -6,12 +6,16 @@ import { isArtifactTypeName } from '@shared/artifact-types'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
+  parsePluginControls,
+  PLUGIN_CONTROLS_DEFAULT,
+  type PluginControls,
+} from '@shared/plugin-controls'
+import {
   PLUGIN_FOLDERS,
   PLUGIN_ID,
   PLUGIN_ITEM_NAME,
   PLUGIN_NAME,
   PLUGIN_TOOL_NAME,
-  PLUGIN_SETTING_CHARS,
   isPluginHookEvent,
   isPluginPermission,
   pluginItem,
@@ -27,8 +31,19 @@ import {
   type PluginSource,
   type PluginTool,
 } from '@shared/plugins'
+import {
+  modelChoice,
+  PLUGIN_TEXT_SETTING_CHARS,
+  type PluginSettingSection,
+} from '@shared/plugin-settings'
+import {
+  MIN_WAKE_MS,
+  PLUGIN_SCHEDULE_NAME,
+  type PluginBackgroundDecl,
+} from '@shared/plugin-background'
 import { isAgentId, type AgentId } from '@shared/agents'
 import { SKILL_NAME } from '@shared/marketplace'
+import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
 import { JsonFile, type LogFn, type Migration } from '../storage'
 import {
@@ -44,7 +59,13 @@ import {
   parseTags,
   parseViews,
 } from './manifest'
+import { addedOf, type AddedExtensions } from './added'
+import { parsePrograms, type ProgramArchive } from './native-manifest'
+import { parseSlots, type SlotContext } from './slots'
 import { safePackagePath } from './package'
+import { parseRequires } from './manifest-background'
+import { parseProvides } from './manifest-tools'
+import { acceptedRecallsOf, heldRecallOf, type HeldRecall } from './recall-match'
 
 export const PLUGINS_VERSION = 1
 // No older formats exist yet; each future version adds its step here, with a test.
@@ -52,6 +73,8 @@ export const PLUGINS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 
 /** A folder of a plugin's own folder that holds one version of the package. */
 export const VERSION_DIR = /^v-[0-9a-f]{12}$/
+/** A folder of a plugin's own folder that holds its program. */
+export const PROGRAM_DIR = /^p-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const MAX_TEXT = 4_096
@@ -63,6 +86,18 @@ const MAX_ITEMS = 500
 export interface PluginAccessDigests {
   servers: Record<string, string>
   native: string | null
+}
+
+/** A plugin's program in its folder. */
+export interface KeptProgram {
+  dir: string
+  /** The SHA-256 of the file it was downloaded as; null for one copied from a folder. */
+  sha256: string | null
+  archive: ProgramArchive | null
+  /** `programHash` of what was unpacked from the checked file. */
+  hash: string
+  /** What macOS does the first time it is opened; null elsewhere and once it has run. */
+  firstStart: ProgramFirstStart | null
 }
 
 export interface PluginRecord {
@@ -79,9 +114,19 @@ export interface PluginRecord {
   /** The folder under the plugin's own that holds the package in place. */
   dir: string
   contents: PluginContents
+  /** The program of the version in place that runs on this computer; absent when it has none. */
+  program?: KeptProgram
   /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
   accessDigests?: PluginAccessDigests
+  /** `packageFingerprint` of the package in place; absent from older files until it is needed. */
+  fingerprint?: string
+  /** The recall that stopped it, and what it goes back to; absent while none does. */
+  recall?: HeldRecall
+  /** The recalls the user turned the plugin on in spite of, by id. */
+  recallsAccepted?: string[]
   kept: { skills: string[]; servers: string[]; workflows: string[] }
+  /** What its script added while it ran, whose ids are in `kept` too. */
+  added?: AddedExtensions
   /** Its skills left out of `kept`, since a skill from elsewhere has the name. */
   skipped: PluginSkippedSkill[]
   /** The skills and servers that were on when the plugin was turned off, turned on again with it. */
@@ -91,6 +136,7 @@ export interface PluginRecord {
     version: string | null
     revision: string | null
     automatic?: boolean
+    program?: KeptProgram
   } | null
   held: PluginHeldUpdate | null
   availableUpdate?: PluginAvailableUpdate | null
@@ -101,19 +147,66 @@ export interface PluginRecord {
   updateError: string | null
   /** What the user set for the plugin's settings but a secret, by key. */
   values: Record<string, PluginSettingValue>
+  /**
+   * Where each folder and file the user chose in a setting really is, by the setting's key; null
+   * for one that opens nothing to the plugin.
+   */
+  chosen?: Record<string, string | null>
   /** The notice kinds the user sends to each declared channel, by its id; none by default. */
   channelKinds: Record<string, PluginNoticeKind[]>
   /** The line its script last set about itself, kept so it shows before the script wakes again. */
   status: string | null
   /** The agents its tools go to; every agent by default. */
   toolAgents: 'all' | AgentId[]
+  /**
+   * What the user decided on its page. A plugin from before there was anything to decide has none,
+   * and keeps what it was installed with: see `controlsOf`.
+   */
+  controls?: PluginControls
+  /** The local network may reach what the plugin listens on; off while absent. */
+  listenLan?: boolean
+}
+
+/** The record of a plugin that is installed now, before anything of its version is in place. */
+export function newRecord(
+  id: string,
+  source: PluginSource,
+  dir: string,
+  contents: PluginContents,
+  now: number,
+): PluginRecord {
+  return {
+    id,
+    source,
+    development: source.kind === 'local',
+    enabled: true,
+    installedAt: now,
+    updatedAt: now,
+    revision: null,
+    origin: null,
+    dir,
+    contents,
+    kept: { skills: [], servers: [], workflows: [] },
+    skipped: [],
+    wasOn: [],
+    previous: null,
+    held: null,
+    availableUpdate: null,
+    declined: null,
+    updateError: null,
+    values: {},
+    channelKinds: {},
+    status: null,
+    toolAgents: 'all',
+    controls: { ...PLUGIN_CONTROLS_DEFAULT },
+  }
 }
 
 export interface PluginsFile {
   version: 1
   plugins: Record<string, PluginRecord>
   /**
-   * Uninstalled plugin ids (`<id>`) or stale version folders (`<id>/<versionDir>`) whose removal
+   * Uninstalled plugin ids (`<id>`) or stale version and program folders (`<id>/<dir>`) whose removal
    * failed (e.g. due to a file lock) and awaits retry cleanup.
    */
   pendingRemovals?: string[]
@@ -129,8 +222,16 @@ export function parsePendingRemoval(entry: string): PendingRemovalTarget | null 
   if (slash <= 0 || entry.indexOf('/', slash + 1) !== -1) return null
   const id = entry.slice(0, slash)
   const dir = entry.slice(slash + 1)
-  if (!PLUGIN_ID.test(id) || !VERSION_DIR.test(dir)) return null
+  if (!PLUGIN_ID.test(id) || !(VERSION_DIR.test(dir) || PROGRAM_DIR.test(dir))) return null
   return { kind: 'version', id, dir }
+}
+
+/** The folders a plugin needs: its version in place and the one before, each with its program. */
+export function foldersOf(record: PluginRecord): string[] {
+  const { previous } = record
+  return [record.dir, record.program?.dir, previous?.dir, previous?.program?.dir].filter(
+    (dir) => dir !== undefined,
+  )
 }
 
 /**
@@ -159,7 +260,7 @@ export function sanitizePendingRemovals(
     } else {
       if (wholePlugins.has(target.id)) continue
       const record = plugins[target.id]
-      if (record && (record.dir === target.dir || record.previous?.dir === target.dir)) continue
+      if (record && foldersOf(record).includes(target.dir)) continue
     }
     seen.add(item)
     out.push(item)
@@ -230,6 +331,28 @@ function viewsOf(value: unknown): PluginContents['views'] {
 function actionsOf(value: unknown): NonNullable<PluginContents['actions']> {
   try {
     return parseActions(value ?? undefined, 'actions', [])
+  } catch {
+    return []
+  }
+}
+
+function toolsOf(value: unknown): PluginTool[] {
+  return Array.isArray(value)
+    ? value.filter(
+        (item): item is PluginTool =>
+          isRecord(item) &&
+          typeof item.name === 'string' &&
+          PLUGIN_TOOL_NAME.test(item.name) &&
+          text(item.description) &&
+          isRecord(item.inputSchema),
+      )
+    : []
+}
+
+/** The slot entries a stored package declares; none when they no longer read. */
+function slotsOf(value: unknown, own: SlotContext): NonNullable<PluginContents['slots']> {
+  try {
+    return parseSlots(value ?? undefined, 'slots', own, [], true)
   } catch {
     return []
   }
@@ -307,6 +430,34 @@ function quotaSourceOf(value: unknown): PluginContents['quotaSource'] {
   }
 }
 
+/** The programs a stored package declares; none when they no longer read. */
+function programsOf(value: unknown): PluginContents['programs'] {
+  if (!isRecord(value) || !Array.isArray(value.programs)) return undefined
+  // Without a file inside an archive it is kept as null, which a manifest leaves out.
+  const programs = value.programs.map((program: unknown) =>
+    isRecord(program) && program.run === null ? { ...program, run: undefined } : program,
+  )
+  try {
+    return parsePrograms({ ...value, programs }, 'native', []) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+function keptProgramOf(value: unknown): KeptProgram | null {
+  if (!isRecord(value) || typeof value.dir !== 'string' || !PROGRAM_DIR.test(value.dir)) return null
+  const { sha256, archive, hash, firstStart } = value
+  if (typeof hash !== 'string' || !SHA256_HEX.test(hash)) return null
+  if (sha256 !== null && (typeof sha256 !== 'string' || !SHA256_HEX.test(sha256))) return null
+  return {
+    dir: value.dir,
+    sha256,
+    archive: archive === 'zip' || archive === 'tar.gz' ? archive : null,
+    hash,
+    firstStart: firstStart === 'asks' || firstStart === 'refuses' ? firstStart : null,
+  }
+}
+
 function tagsOf(value: unknown): string[] {
   try {
     return parseTags(value ?? undefined, 'tags')
@@ -321,6 +472,48 @@ function localesOf(value: unknown): PluginContents['locales'] {
     return Object.keys(parsed).length > 0 ? parsed : undefined
   } catch {
     return undefined
+  }
+}
+
+function backgroundOf(value: unknown): PluginBackgroundDecl | null {
+  if (!isRecord(value) || !Array.isArray(value.schedules)) return null
+  const schedules = value.schedules.filter(
+    (item): item is PluginBackgroundDecl['schedules'][number] =>
+      isRecord(item) &&
+      typeof item.name === 'string' &&
+      PLUGIN_SCHEDULE_NAME.test(item.name) &&
+      typeof item.every === 'number' &&
+      item.every >= MIN_WAKE_MS,
+  )
+  return { start: value.start === true, schedules }
+}
+
+/** What a stored package runs by itself, offers and needs; a part that no longer reads is left out. */
+function relationsOf(
+  value: Record<string, unknown>,
+  permissions: readonly string[],
+): Pick<PluginContents, 'background' | 'provides' | 'requires' | 'settingSections'> {
+  const read = <T>(parse: () => T): T | undefined => {
+    try {
+      return parse()
+    } catch {
+      return undefined
+    }
+  }
+  const background = permissions.includes('background') ? backgroundOf(value.background) : null
+  const provides = read(() => parseProvides(value.provides, 'provides')) ?? []
+  const requires = read(() => parseRequires(value.requires, 'requires')) ?? []
+  const sections = Array.isArray(value.settingSections)
+    ? value.settingSections.filter(
+        (item): item is PluginSettingSection =>
+          isRecord(item) && text(item.before, 64) && text(item.title),
+      )
+    : []
+  return {
+    ...(background ? { background } : {}),
+    ...(provides.length > 0 ? { provides } : {}),
+    ...(requires.length > 0 ? { requires } : {}),
+    ...(sections.length > 0 ? { settingSections: sections } : {}),
   }
 }
 
@@ -347,6 +540,9 @@ function contentsOf(value: unknown): PluginContents | null {
     text(value.category, 200) && value.category.trim() !== '' ? value.category.trim() : null
   const tags = tagsOf(value.tags)
   const locales = localesOf(value.locales)
+  const tools = toolsOf(value.tools)
+  const views = viewsOf(value.views)
+  const programs = programsOf(value.programs)
   return {
     name: value.name,
     title: text(value.title, 200) && value.title !== '' ? value.title : value.name,
@@ -362,6 +558,7 @@ function contentsOf(value: unknown): PluginContents | null {
     ...(tags.length > 0 ? { tags } : {}),
     ...(locales ? { locales } : {}),
     ...(value.native === true ? { native: true } : {}),
+    ...(programs ? { programs } : {}),
     kettu: nullableText(value.kettu),
     icon: text(value.icon, MAX_ICON) && value.icon.startsWith('data:image/') ? value.icon : null,
     skills: items(value.skills, SKILL_NAME).map(({ name, description, path: folder }) => ({
@@ -393,19 +590,12 @@ function contentsOf(value: unknown): PluginContents | null {
     settings: Array.isArray(value.settings)
       ? (value.settings.filter(isRecord) as unknown as PluginContents['settings'])
       : [],
-    tools: Array.isArray(value.tools)
-      ? value.tools.filter(
-          (item): item is PluginTool =>
-            isRecord(item) &&
-            typeof item.name === 'string' &&
-            PLUGIN_TOOL_NAME.test(item.name) &&
-            text(item.description) &&
-            isRecord(item.inputSchema),
-        )
-      : [],
-    views: viewsOf(value.views),
+    tools,
+    views,
     actions: actionsOf(value.actions),
+    slots: slotsOf(value.slots, { views, tools: tools.map((tool) => tool.name), permissions }),
     ...refsOf(value, permissions),
+    ...relationsOf(value, permissions),
     channels: channelsOf(value.channels),
     botChannels: botChannelsOf(value.botChannels, permissions),
     syncBackend: syncBackendOf(value.syncBackend),
@@ -421,10 +611,20 @@ function contentsOf(value: unknown): PluginContents | null {
 function valuesOf(value: unknown): Record<string, PluginSettingValue> {
   if (!isRecord(value)) return {}
   return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, PluginSettingValue] => {
+      const held = entry[1]
+      if (typeof held === 'string') return held.length <= PLUGIN_TEXT_SETTING_CHARS
+      if (Array.isArray(held)) return held.every((item) => typeof item === 'string')
+      return typeof held === 'boolean' || Number.isFinite(held) || modelChoice(held) !== null
+    }),
+  )
+}
+
+function chosenIn(value: Record<string, unknown>): Record<string, string | null> {
+  return Object.fromEntries(
     Object.entries(value).filter(
-      (entry): entry is [string, PluginSettingValue] =>
-        typeof entry[1] === 'boolean' ||
-        (typeof entry[1] === 'string' && entry[1].length <= PLUGIN_SETTING_CHARS),
+      (entry): entry is [string, string | null] =>
+        entry[1] === null || typeof entry[1] === 'string',
     ),
   )
 }
@@ -589,6 +789,8 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
     if (!source || !contents || typeof raw.dir !== 'string' || !VERSION_DIR.test(raw.dir)) continue
     if (typeof raw.installedAt !== 'number' || typeof raw.updatedAt !== 'number') continue
     const kept = isRecord(raw.kept) ? raw.kept : {}
+    const program = keptProgramOf(raw.program)
+    const previousProgram = keptProgramOf(isRecord(raw.previous) ? raw.previous.program : null)
     const previous =
       isRecord(raw.previous) &&
       typeof raw.previous.dir === 'string' &&
@@ -599,8 +801,11 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             version: nullableText(raw.previous.version),
             revision: nullableText(raw.previous.revision),
             ...(raw.previous.automatic === true ? { automatic: true } : {}),
+            ...(previousProgram ? { program: previousProgram } : {}),
           }
         : null
+    const recall = heldRecallOf(raw.recall)
+    const recallsAccepted = acceptedRecallsOf(raw.recallsAccepted)
     plugins[id] = {
       id,
       source,
@@ -612,9 +817,15 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       origin: nullableText(raw.origin),
       dir: raw.dir,
       contents,
+      ...(program ? { program } : {}),
       ...(accessDigestsOf(raw.accessDigests)
         ? { accessDigests: accessDigestsOf(raw.accessDigests) }
         : {}),
+      ...(typeof raw.fingerprint === 'string' && SHA256_HEX.test(raw.fingerprint)
+        ? { fingerprint: raw.fingerprint }
+        : {}),
+      ...(recall ? { recall } : {}),
+      ...(recallsAccepted.length > 0 ? { recallsAccepted } : {}),
       kept: {
         skills: ids(kept.skills, id),
         servers: ids(kept.servers, id),
@@ -624,6 +835,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             )
           : [],
       },
+      ...(addedOf(raw.added) ? { added: addedOf(raw.added) } : {}),
       skipped: skippedOf(raw.skipped, contents),
       wasOn: ids(raw.wasOn, id),
       previous,
@@ -633,9 +845,12 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       skippedUpdate: skippedUpdateOf(raw.skippedUpdate),
       updateError: nullableText(raw.updateError),
       values: valuesOf(raw.values),
+      ...(isRecord(raw.chosen) ? { chosen: chosenIn(raw.chosen) } : {}),
       channelKinds: channelKindsOf(raw.channelKinds, contents),
       status: statusOf(raw.status),
       toolAgents: toolAgentsOf(raw.toolAgents),
+      ...(raw.controls === undefined ? {} : { controls: parsePluginControls(raw.controls) }),
+      ...(raw.listenLan === true ? { listenLan: true } : {}),
     }
   }
   const pendingRemovals = Array.isArray(data.pendingRemovals)

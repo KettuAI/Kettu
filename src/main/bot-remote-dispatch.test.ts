@@ -8,6 +8,7 @@ import {
   type BotAccountContextData,
   type BotMoveBundle,
   type BotRemoteCall,
+  type BotWorkSessionState,
 } from '@shared/bots'
 import { PortRequestError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
@@ -25,6 +26,7 @@ import {
   dispatchRemoteBotSession,
   handleBotRemoteCall,
   listRemoteBotTargets,
+  readRemoteBotSessionState,
   REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
   stopRemoteBotSession,
   type BotDispatchRemoteCall,
@@ -1559,6 +1561,19 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       interrupted: { reason: 'restart', at: 4500 },
       deliveryAt: 6000,
     })
+  })
+
+  it('says a session runs each call at its own level only when its computer says so', async () => {
+    const read = async (more: Partial<SessionSummary>) => {
+      const work = { id: 'work-1', status: 'ready', permissionCount: 0, ...more }
+      const answer = await readRemoteBotSessionState({
+        call: { kind: 'session_state', hostId: HOST_ID, sessionId: 'work-1' },
+        callHost: async () => [work],
+      })
+      return answer.ok && (answer.data as BotWorkSessionState).outsideTurns
+    }
+    expect(await read({ botOutsideTurns: true })).toBe(true)
+    expect(await read({ botOutsideOnly: true })).toBeUndefined()
   })
 
   it('forwards now=true and returns ToolDelivery on sendRemoteBotSession (#6061)', async () => {

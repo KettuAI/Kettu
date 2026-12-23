@@ -1,0 +1,242 @@
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { botChats, type BotChat, type BotRequest } from '@shared/bots'
+import { tempFolder } from '../testing/temp'
+import { localBotRecords } from './bot-records'
+import type { BotRecordStore } from './records/calls'
+import { BotStorage } from './storage'
+
+const BOT = 'bot-aabbcc112233'
+const stores: BotStorage[] = []
+
+afterEach(async () => {
+  for (const store of stores.splice(0)) await store.close()
+})
+
+/** A store whose database takes no calls while `down` is set. */
+function flakyRecords(dir: string): BotRecordStore & { down: boolean } {
+  const real = localBotRecords(dir, () => {})
+  return {
+    down: false,
+    async call(name, params) {
+      if (this.down) throw new Error('disk full')
+      return real.call(name, params)
+    },
+    close: () => real.close!(),
+  }
+}
+
+function openStorage(dir: string, records?: BotRecordStore): BotStorage {
+  const store = new BotStorage(dir, () => {}, records ? { records } : undefined)
+  stores.push(store)
+  return store
+}
+
+const chat = (n: number, over: Partial<BotChat> = {}): BotChat => ({
+  id: `chat-${n}`,
+  kind: 'user',
+  sessionId: `s-${n}`,
+  title: `Chat ${n}`,
+  archived: false,
+  createdAt: n,
+  updatedAt: n,
+  ...over,
+})
+
+const botFile = (dir: string) => path.join(dir, 'bots', BOT, 'bot.json')
+const requestsFile = (dir: string) => path.join(dir, 'state', 'bots-requests.json')
+
+/** A Bot as a version from before the database saved it, with all its chats in its file. */
+function writeOlderBot(dir: string, chats: readonly BotChat[]): void {
+  mkdirSync(path.dirname(botFile(dir)), { recursive: true })
+  writeFileSync(
+    botFile(dir),
+    JSON.stringify({
+      id: BOT,
+      name: 'Dev',
+      handle: 'dev',
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      mainSessionId: null,
+      paused: false,
+      limits: {},
+      limitsVersion: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      chats,
+    }),
+  )
+}
+
+const request = (n: number, over: Partial<BotRequest> = {}): BotRequest =>
+  ({
+    id: `req-${n}`,
+    botId: BOT,
+    title: `Work ${n}`,
+    prompt: 'Do it',
+    source: { kind: 'main' },
+    agentId: 'claude-code',
+    model: null,
+    targetHostId: null,
+    targetHostName: 'This computer',
+    targetPlatform: 'darwin',
+    projectPath: '/work/app',
+    projectName: 'app',
+    sessionId: `w-${n}`,
+    status: 'delivered',
+    createdAt: n,
+    updatedAt: n,
+    startedAt: n,
+    endedAt: n,
+    archivedAt: null,
+    ...over,
+  }) as BotRequest
+
+function writeOlderRequests(dir: string, requests: readonly unknown[]): void {
+  mkdirSync(path.dirname(requestsFile(dir)), { recursive: true })
+  writeFileSync(requestsFile(dir), JSON.stringify({ version: 1, requests }))
+}
+
+const fileChats = (dir: string): string[] =>
+  (JSON.parse(readFileSync(botFile(dir), 'utf8')) as { chats: BotChat[] }).chats.map(({ id }) => id)
+
+describe('chats of a Bot saved before the database', () => {
+  const many = Array.from({ length: 600 }, (_, n) => chat(n + 1))
+
+  it('move over whole, and the file keeps only the latest from the next save on', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, many)
+    const [stored] = await openStorage(dir).loadAllBots()
+    expect(new Set(stored!.bot.chats!.map(({ id }) => id)).size).toBe(600)
+    expect(fileChats(dir)).toHaveLength(600)
+
+    await stores[0]!.saveBotConfig(stored!.bot)
+    expect(fileChats(dir).length).toBeLessThan(20)
+    const [again] = await openStorage(dir).loadAllBots()
+    expect(again!.bot.chats).toEqual(stored!.bot.chats)
+  })
+
+  it('stay in the file while the database fails, and move once it works', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, many)
+    const records = flakyRecords(dir)
+    records.down = true
+    const store = openStorage(dir, records)
+    const [stored] = await store.loadAllBots()
+    expect(stored!.bot.chats).toHaveLength(600)
+    await store.saveBotConfig(stored!.bot)
+    expect(fileChats(dir)).toHaveLength(600)
+
+    records.down = false
+    await store.saveBotConfig(stored!.bot)
+    expect(fileChats(dir).length).toBeLessThan(20)
+    const [again] = await openStorage(dir).loadAllBots()
+    expect(again!.bot.chats).toHaveLength(600)
+  })
+
+  it('leave out only the ones that do not read', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, [chat(1), { id: 7 } as unknown as BotChat, chat(2)])
+    const [stored] = await openStorage(dir).loadAllBots()
+    expect(
+      botChats(stored!.bot)
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('go on from what an older version did after a downgrade', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, many)
+    const store = openStorage(dir)
+    const [stored] = await store.loadAllBots()
+    await store.saveBotConfig(stored!.bot)
+    await store.leaveForOlder([stored!.bot], [], new Set())
+    const left = fileChats(dir)
+    expect(left).toHaveLength(500)
+    expect(left).toContain('chat-600')
+    expect(left).not.toContain('chat-50')
+
+    // The older version renames one chat and adds another; it knows nothing of the database.
+    const kept = many.slice(-500).map((item) => ({ ...item }))
+    kept[0] = { ...kept[0]!, title: 'Renamed', updatedAt: 9_000 }
+    writeOlderBot(dir, [...kept, chat(601, { updatedAt: 9_001 })])
+    const [back] = await openStorage(dir).loadAllBots()
+    expect(back!.bot.chats).toHaveLength(601)
+    expect(back!.bot.chats!.find(({ id }) => id === kept[0]!.id)?.title).toBe('Renamed')
+  })
+})
+
+describe('requests saved before the database', () => {
+  it('move over and their file goes', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), request(2, { status: 'running', endedAt: null })])
+    const loaded = await openStorage(dir).loadRequests()
+    expect(loaded.map(({ id }) => id).sort()).toEqual(['req-1', 'req-2'])
+    expect(existsSync(requestsFile(dir))).toBe(false)
+    const again = await openStorage(dir).loadRequests()
+    expect(again.map(({ id }) => id).sort()).toEqual(['req-1', 'req-2'])
+  })
+
+  it('keep their file aside when part of it does not read', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), { id: 'broken' }])
+    const loaded = await openStorage(dir).loadRequests()
+    expect(loaded.map(({ id }) => id)).toEqual(['req-1'])
+    expect(existsSync(requestsFile(dir))).toBe(false)
+    const aside = readdirSync(path.join(dir, 'state')).find((name) => name.includes('.unread-'))
+    expect(readFileSync(path.join(dir, 'state', aside!), 'utf8')).toContain('broken')
+  })
+
+  it('leave the file as it was when the move fails, and try again on the next start', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), request(2)])
+    const before = readFileSync(requestsFile(dir), 'utf8')
+    const records = flakyRecords(dir)
+    records.down = true
+    const loaded = await openStorage(dir, records).loadRequests()
+    expect(loaded).toHaveLength(2)
+    expect(readFileSync(requestsFile(dir), 'utf8')).toBe(before)
+
+    const again = await openStorage(dir).loadRequests()
+    expect(again).toHaveLength(2)
+    expect(existsSync(requestsFile(dir))).toBe(false)
+  })
+
+  it('repeat a move that stopped before the file went without losing a later change', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), request(2)])
+    const store = openStorage(dir)
+    await store.loadRequests()
+    await store.saveRequests([request(1, { title: 'Later', updatedAt: 50 })])
+    await store.close()
+
+    writeOlderRequests(dir, [request(1), request(2)])
+    const loaded = await openStorage(dir).loadRequests()
+    expect(loaded.find(({ id }) => id === 'req-1')?.title).toBe('Later')
+  })
+
+  it('leave the newest and the open ones for an older version, whose texts come back whole', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const prompt = 'long '.repeat(4_000)
+    const all = Array.from({ length: 700 }, (_, n) => request(n + 1, { prompt }))
+    all[0] = request(1, { prompt, status: 'running', endedAt: null })
+    const store = openStorage(dir)
+    await store.saveRequests(all)
+    await store.leaveForOlder([], [all[0]!], new Set())
+    const left = JSON.parse(readFileSync(requestsFile(dir), 'utf8')) as { requests: BotRequest[] }
+    expect(left.requests).toHaveLength(500)
+    expect(left.requests.some(({ id }) => id === 'req-1')).toBe(true)
+    await store.close()
+
+    const again = openStorage(dir)
+    await again.loadRequests()
+    const page = await again.requests.requestPage(BOT, null, 100)
+    expect(page!.requests.every((item) => item.prompt === prompt)).toBe(true)
+    expect((await again.records.allRequests(BOT))!).toHaveLength(700)
+  })
+})

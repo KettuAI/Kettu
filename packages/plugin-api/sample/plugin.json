@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "session-digest",
   "version": "1.0.0",
-  "description": "Counts the sessions that work, posts the count to a webhook, tells the agent the count, refuses a recursive delete and shows the count in views.",
+  "description": "Counts the sessions that work, posts the count to a webhook, tells the agent the count, refuses a recursive delete, shows the count in views and on a page of its own, and adds actions to messages, artifacts and web pages.",
   "extensions": {
     "sh.kettu": {
       "format": 1,
@@ -14,11 +14,14 @@
         "requests.check",
         "network:hooks.example.com"
       ],
-      "events": ["session.beforeSend", "session.permissionRequested"],
+      "events": ["session.beforeSend", "session.permissionRequested", "session.needsUser"],
       "mentions": [
         {
           "id": "states",
-          "title": { "en": "Session states", "zh-CN": "会话状态" },
+          "title": {
+            "en": "Session states",
+            "zh-CN": "会话状态"
+          },
           "icon": "list"
         }
       ],
@@ -30,6 +33,13 @@
         }
       ],
       "views": [
+        {
+          "id": "digest",
+          "kind": "page",
+          "title": { "en": "Digest", "zh-CN": "摘要" },
+          "icon": "chart",
+          "pane": true
+        },
         {
           "id": "states",
           "kind": "list",
@@ -68,6 +78,94 @@
           "id": "post-now",
           "title": "Post the digest now",
           "icon": "play"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "digest",
+          "title": {
+            "en": "Session digest",
+            "zh-CN": "会话摘要"
+          },
+          "icon": "./sh.kettu/digest.svg",
+          "view": "digest"
+        },
+        {
+          "slot": "message.action",
+          "id": "count-words",
+          "title": {
+            "en": "Count words",
+            "zh-CN": "统计字数"
+          },
+          "icon": "chart",
+          "when": {
+            "from": ["agent"]
+          }
+        },
+        {
+          "slot": "artifact.action",
+          "id": "post-artifact",
+          "title": {
+            "en": "Post to the webhook",
+            "zh-CN": "发到 webhook"
+          },
+          "icon": "rocket",
+          "when": {
+            "types": ["document", "page"]
+          }
+        },
+        {
+          "slot": "browser.action",
+          "id": "post-page",
+          "title": {
+            "en": "Post this page",
+            "zh-CN": "发送这个网页"
+          },
+          "icon": "link"
+        },
+        {
+          "slot": "composer.action",
+          "id": "insert-digest",
+          "title": {
+            "en": "Insert the digest",
+            "zh-CN": "插入会话摘要"
+          },
+          "icon": "list"
+        },
+        {
+          "slot": "statusbar.item",
+          "id": "waiting",
+          "title": {
+            "en": "Waiting sessions",
+            "zh-CN": "等待中的会话"
+          },
+          "icon": "bell",
+          "view": "states"
+        },
+        {
+          "slot": "search.source",
+          "id": "find-state",
+          "title": {
+            "en": "Session states",
+            "zh-CN": "会话状态"
+          },
+          "icon": "list"
+        },
+        {
+          "slot": "export.format",
+          "id": "outline",
+          "title": {
+            "en": "Outline",
+            "zh-CN": "提纲"
+          },
+          "description": {
+            "en": "Only the headings",
+            "zh-CN": "只保留标题"
+          },
+          "when": {
+            "of": ["conversation"]
+          }
         }
       ]
     }

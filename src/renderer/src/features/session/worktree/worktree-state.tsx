@@ -112,26 +112,36 @@ function PreparingRow({ sessionId, creating }: { sessionId: string; creating: bo
   return (
     <>
       <StateRow
+        kind="worktree-preparing"
         tone="neutral"
         live
         data-state="worktree-preparing"
         mark={<TurnDots phase="working" slower={1.5} className="ks-row__dots" />}
         title={title}
         note={last ? <span className="ks-row__mono">{last}</span> : undefined}
+        said={last}
+        busy
         error={skipError}
         hint={skipError ?? (last ? `${title} · ${last}` : title)}
         actions={
-          !creating && (
-            <>
-              <TrayButton variant="ghost" disabled={skipping} onClick={skip}>
-                {t('worktree.skip')}
-              </TrayButton>
-              <TrayButton variant="quiet" onClick={() => setOpen(true)}>
-                {t('worktree.showOutput')}
-                <Glyph icon={ArrowRight01Icon} size={12} />
-              </TrayButton>
-            </>
-          )
+          creating
+            ? undefined
+            : [
+                {
+                  id: 'skip',
+                  label: t('worktree.skip'),
+                  variant: 'ghost',
+                  disabled: skipping,
+                  onPress: skip,
+                },
+                {
+                  id: 'output',
+                  label: t('worktree.showOutput'),
+                  variant: 'quiet',
+                  onPress: () => setOpen(true),
+                  trail: <Glyph icon={ArrowRight01Icon} size={12} />,
+                },
+              ]
         }
       />
       <OutputDialog open={open} onOpenChange={setOpen} log={log} error={error} />
@@ -180,6 +190,7 @@ function SetupFailedRow({
   return (
     <>
       <StateRow
+        kind="worktree-failed"
         tone="danger"
         data-state="worktree-failed"
         mark={<Glyph icon={AlertCircleIcon} size={15} />}
@@ -187,17 +198,25 @@ function SetupFailedRow({
         note={note}
         error={error}
         hint={`${title} · ${error ?? note}`}
-        actions={
-          <>
-            <TrayButton variant="ghost" disabled={busy !== null} onClick={() => run('skip')}>
-              {t('worktree.skip')}
-            </TrayButton>
-            <TrayButton variant="ink" disabled={busy !== null} onClick={() => run('retry')}>
-              {busy === 'retry' && <TurnDots phase="working" className="ks-row__dots" />}
-              {t('worktree.retry')}
-            </TrayButton>
-          </>
-        }
+        busy={busy !== null}
+        actions={[
+          {
+            id: 'skip',
+            label: t('worktree.skip'),
+            variant: 'ghost',
+            disabled: busy !== null,
+            onPress: () => run('skip'),
+          },
+          {
+            id: 'retry',
+            label: t('worktree.retry'),
+            variant: 'ink',
+            main: true,
+            disabled: busy !== null,
+            onPress: () => run('retry'),
+            lead: busy === 'retry' && <TurnDots phase="working" className="ks-row__dots" />,
+          },
+        ]}
         details={
           <>
             {detail && <StateDetailText>{detail}</StateDetailText>}
@@ -228,8 +247,10 @@ function SetupFailedRow({
 function MissingRow({ branch, missing }: { branch: string; missing: boolean }) {
   const { t } = useTranslation('session')
   const title = t(missing ? 'worktree.missingTitle' : 'worktree.removedTitle')
+  const said = t('worktree.recreate', { branch }).replace('<branch/>', branch)
   return (
     <StateRow
+      kind="worktree-missing"
       tone="neutral"
       live
       data-state="worktree-missing"
@@ -242,7 +263,8 @@ function MissingRow({ branch, missing }: { branch: string; missing: boolean }) {
           components={{ branch: <span className="ks-row__mono ks-row__branch">{branch}</span> }}
         />
       }
-      hint={`${title} · ${t('worktree.recreate', { branch }).replace('<branch/>', branch)}`}
+      said={said}
+      hint={`${title} · ${said}`}
     />
   )
 }
@@ -253,6 +275,7 @@ function GoneRow() {
   const note = t('worktree.goneRecreate')
   return (
     <StateRow
+      kind="worktree-gone"
       tone="neutral"
       live
       data-state="worktree-gone"

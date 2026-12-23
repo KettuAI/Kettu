@@ -41,7 +41,7 @@ import {
   type MultiHostChannel,
 } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
-import { pluginTitle } from './plugin-model'
+import { pluginTitle, programDown } from './plugin-model'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import type { TileSubject } from './tile-art'
 import { listingOrigin, workflowName, workflowState } from './workflow-model'
@@ -242,7 +242,8 @@ function readHost(
           : (plugin.contents.author ?? tm('computers.thing.addedByYou'))
     let shaped: ThingState = plugin.enabled ? 'ok' : 'off'
     if (hasUpdate) shaped = plugin.held ? 'review' : 'update'
-    if (plugin.enabled && state === 'error') shaped = 'failed'
+    if (state === 'recalled') shaped = 'recalled'
+    else if ((plugin.enabled && state === 'error') || programDown(plugin)) shaped = 'failed'
     else if (plugin.enabled && missingSettings(plugin).length > 0) shaped = 'setup'
     reads.push({
       thing: {
@@ -316,7 +317,7 @@ function readHost(
           kind: 'plugins',
           name: text.title,
           meta: tm('computers.thing.desktopApp', { system: record.platformLabel }),
-          state: failed ? 'failed' : update ? 'update' : 'ok',
+          state: record.recall?.stopped ? 'recalled' : failed ? 'failed' : update ? 'update' : 'ok',
           version: record.installedVersion ?? record.manifest.version,
           latest: update ? (record.latestVersion ?? null) : null,
           portable: true,

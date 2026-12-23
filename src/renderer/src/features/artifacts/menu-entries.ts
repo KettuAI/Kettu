@@ -22,6 +22,7 @@ import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
 import { EXPORT_FORMATS, type ArtifactTypeName } from '@shared/artifact-types'
 import { copyText } from '@renderer/features/settings/remote-web-admin'
 import { basename } from '@renderer/lib/format'
+import { useArtifactFormats } from '@renderer/features/slots/export-slot'
 import { artifactHost, artifactRefOf, errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
@@ -187,6 +188,12 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
   const { onOpen, onReload, onVersionHistory, historyOpen, onDeleted, onDownloadPng, onShare } =
     options
 
+  const formats = useArtifactFormats(
+    target.deletedAt === null
+      ? { ...target, type: typed ?? (target.kind === 'web' ? 'page' : null) }
+      : null,
+  )
+
   if (target.deletedAt !== null) {
     return [
       {
@@ -250,6 +257,15 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
             ),
         },
       ]
+  for (const format of formats) {
+    exports.push({
+      key: `export-${format.key}`,
+      label: format.label,
+      note: format.plugin.title,
+      icon: format.icon,
+      run: format.open,
+    })
+  }
   const office = target.officeFile ?? null
   if (office) {
     exports.push(

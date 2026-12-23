@@ -1,0 +1,70 @@
+<div class="{place}" data-state="{state}">
+  <div class="head">
+    <k-part k-if="place != 'composer'" name="mark" size="16" />
+    <b class="name">{place == 'composer' ? title : name}</b>
+    <k-part name="view" />
+    <span class="plan" k-if="plan">{plan}</span>
+    <k-each of="tags" as="tag"><span class="plan">{tag}</span></k-each>
+    <k-space k-if="place != 'account'" />
+    <span class="quiet" k-if="host">{host}</span>
+    <span class="quiet" k-if="age">{age}</span>
+  </div>
+  <p k-if="status && windows.length == 0">{status}</p>
+  <div class="small" k-if="place == 'account'">
+    <k-ring
+      k-if="tightest"
+      value="{tightest.shown / 100}"
+      size="30"
+      width="3.5"
+      level="{tightest.level}"
+    />
+    <div class="figures">
+      <k-each of="windows" as="window">
+        <span>{window.short}<b data-level="{window.level}">{window.shown | percent}</b></span>
+      </k-each>
+    </div>
+  </div>
+  <k-each of="groups" as="group">
+    <div class="group" k-if="place != 'account'" data-current="{group.current}">
+      <span class="quiet" k-if="group.name">{group.name}</span>
+      <k-each of="group.windows" as="window">
+        <div class="limit" k-if="place == 'usage'" k-action="{window.id}" title="{window.forecast}">
+          <span>{window.label}</span>
+          <span class="bar">
+            <k-bar value="{window.shown / 100}" height="6" level="{window.level}" />
+            <i
+              class="gone"
+              k-if="window.passed"
+              style="left: {view == 'left' ? 100 - window.passed : window.passed}%"
+            ></i>
+          </span>
+          <b data-level="{window.level}">{window.shown | percent}</b>
+          <span class="when">{window.status}</span>
+        </div>
+        <div class="limit" k-if="place != 'usage'">
+          <span>{window.label}</span>
+          <k-bar value="{window.shown / 100}" height="6" level="{window.level}" />
+          <b data-level="{window.level}">{window.shown | percent}</b>
+          <span class="when">{window.amount ? window.amount : window.status}</span>
+        </div>
+      </k-each>
+    </div>
+  </k-each>
+  <div class="foot" k-if="balances.length > 0 || resets">
+    <k-each of="balances" as="balance">
+      <span title="{balance.note}"
+        >{balance.label}<b data-empty="{balance.empty}">{balance.value}</b></span
+      >
+    </k-each>
+    <span k-if="resets" title="{resets.until | join(' · ')}">{resets.label}</span>
+  </div>
+  <div class="foot" k-if="error">
+    <span class="error">{error}</span>
+    <k-part name="help" />
+  </div>
+  <div class="buttons" k-if="place == 'usage' && buttons.length > 0">
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}">{button.label}</button>
+    </k-each>
+  </div>
+</div>

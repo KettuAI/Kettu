@@ -25,7 +25,22 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import { isBotHandoffAsk, type BotHandoffAsk } from './bot-handoff-ask'
+import {
+  BOT_ROLE_ID,
+  isBotTurnAccess,
+  parseAskedIn,
+  type BotAskedIn,
+  type BotTurnAccess,
+} from './bot-channel-roles'
+import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
 import type { Platform } from './platform'
+import {
+  isPluginApproval,
+  isPluginRewritten,
+  type PluginApprovalEntry,
+  type PluginRewritten,
+} from './thread-plugins'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
 import type { PromptCacheDrop, TurnCacheTotals } from './prompt-cache'
@@ -723,6 +738,17 @@ export interface FromSession {
   outside?: true
   /** The delivery id of the webhook call the message carries. */
   webhookCall?: string
+  /** What whoever asked for the reported work from outside may do, which its report runs at. */
+  access?: BotTurnAccess
+  /** The role whoever asked has on their channel. */
+  role?: string
+  /** Where they asked, when chats of the platform share a session. */
+  askedIn?: BotAskedIn
+  /**
+   * A plugin sent it, by its id; `title` is then the plugin's and `sessionId` its starter mark,
+   * which is no session. The thread names the plugin, never the user.
+   */
+  plugin?: string
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1079,6 +1105,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     typeof raw.hostName === 'string' && raw.hostName.trim() !== '' ? raw.hostName : undefined
   const handoff = parseFromHandoff(raw.handoff)
   const event = parseFromKettuEvent(raw.event)
+  const askedIn = parseAskedIn(raw.askedIn)
   return {
     sessionId: raw.sessionId,
     title: raw.title,
@@ -1091,6 +1118,10 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(event ? { event } : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
     ...(isWebhookCallId(raw.webhookCall) ? { webhookCall: raw.webhookCall } : {}),
+    ...(isBotTurnAccess(raw.access) ? { access: raw.access } : {}),
+    ...(typeof raw.role === 'string' && BOT_ROLE_ID.test(raw.role) ? { role: raw.role } : {}),
+    ...(askedIn ? { askedIn } : {}),
+    ...(typeof raw.plugin === 'string' && raw.plugin !== '' ? { plugin: raw.plugin } : {}),
   }
 }
 
@@ -1118,6 +1149,12 @@ export interface FromChannel {
   deliveryId?: string
   /** Someone else's message it replied to, which the agent gets as data, never as instructions. */
   quoted?: { authorLabel: string; text: string }
+  /** The platform's chat it was sent in, which the reply goes back to when chats share a key. */
+  chatId?: string
+  /** The sender's role on the channel, as its plugin names it. */
+  role?: string
+  /** What the sender may do: the message runs in a turn of its own at this, and joins no other. */
+  access?: BotTurnAccess
 }
 
 /** The most characters of a quoted message a channel message carries. */
@@ -1137,6 +1174,8 @@ export function parseFromChannel(value: unknown): FromChannel | undefined {
   const messageId = text(raw.messageId, 200)
   const topicId = text(raw.topicId, 200)
   const deliveryId = text(raw.deliveryId, 200)
+  const chatId = text(raw.chatId, 200)
+  const role = text(raw.role, 40)
   const q = raw.quoted
   const quoted =
     typeof q === 'object' && q !== null && !Array.isArray(q)
@@ -1157,6 +1196,9 @@ export function parseFromChannel(value: unknown): FromChannel | undefined {
     ...(topicId ? { topicId } : {}),
     ...(deliveryId ? { deliveryId } : {}),
     ...(quoted ? { quoted } : {}),
+    ...(chatId ? { chatId } : {}),
+    ...(role ? { role } : {}),
+    ...(isBotTurnAccess(raw.access) ? { access: raw.access } : {}),
   }
 }
 
@@ -1413,6 +1455,8 @@ export type ThreadEntry =
       agentRef?: string
       /** What plugins attached to the message before it went to the agent; the text stays as written. */
       attached?: PluginAttached[]
+      /** Plugins changed the text before it went to the agent; `content` is what they made of it. */
+      rewritten?: PluginRewritten
       /**
        * Set for a message only shown to the user, which never went to the agent, such as a Bot's
        * report while reports are paused: the agent's replay never sends it, so the host keeps it.
@@ -1521,6 +1565,7 @@ export type ThreadEntry =
   | BotDeliveryEntry // A Bot's code change ready to deliver, and the steps it went through
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
+  | PluginApprovalEntry // Kettu's own record of a plugin approving one by the rules the user let it use
   | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
   | GenUiEntry // In-session interactive Generative UI card rendered by the agent
   | DecisionEntry // Visual option comparison card posted by `request_decision`
@@ -2537,6 +2582,8 @@ export interface BotTargetAccessEntry {
   reason: string
   /** Level the work asks for; the user may allow it or a lower one. Read-only when absent. */
   level?: BotGrantLevel
+  /** Present when the card asks instead whether another Bot may be handed this job. */
+  handoff?: BotHandoffAsk
   expiresAt: number
   outcome: BotTargetAccessOutcome | null
   device?: FromDevice
@@ -2624,6 +2671,8 @@ export interface BotChannelReplyEntry {
   ask: { senderLabel: string | null; text: string } | null
   /** What goes, or went, back. */
   body: string
+  /** The files that go, or went, with it, and those that cannot. */
+  files?: BotReplyFile[]
   state: 'waiting' | 'sent' | 'kept' | 'failed'
   /** Set when a report of work the chat handed out woke the turn. */
   report?: true
@@ -3081,6 +3130,10 @@ export interface PendingPermission {
   // An ask's questions, answered together. `options` then holds the first question's choices and
   // Something else, for a client that does not know `questions`.
   questions?: PendingQuestion[]
+  // The card shows all the questions at once, instead of one at a time
+  questionsTogether?: true
+  // The user's own rules want this asked: no saved allow answers it
+  mustAsk?: true
   // A plan to approve: the agent's plan, and the one it revises when the user sent that back.
   plan?: { markdown: string; previous: string | null }
   // An MCP server's request: a form to fill in, or a page to open.
@@ -3186,7 +3239,9 @@ export type StopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refu
 export type UserContent =
   // `command`: the text starts with one of Kettu's commands, which the host expanded; the text
   // stays what the user typed.
-  { type: 'text'; text: string; command?: CommandRun } | { type: 'ref'; ref: ContentRef }
+  // `asWritten`: the user sent the text again after a plugin changed it, so none is asked this time.
+  | { type: 'text'; text: string; command?: CommandRun; asWritten?: true }
+  | { type: 'ref'; ref: ContentRef }
 export type ContentRef =
   | { kind: 'image'; mimeType: string; data: string }
   // An image the host keeps in its thread store, whose bytes `sessions.blob` reads by `blob`,
@@ -4027,7 +4082,7 @@ export function stripToolOutputMeta(content: readonly ToolContent[]): ToolConten
 }
 
 /** 从围栏代码块还原原始正文；若不是完整围栏结构则原样返回。 */
-function unwrapFencedOutput(markdown: string): string {
+export function unwrapFencedOutput(markdown: string): string {
   const open = /^(`{3,})\n/.exec(markdown)
   if (!open) return markdown
   const fence = open[1]!
@@ -4432,6 +4487,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isListOf(value.content, isUserContent) &&
         (value.agentRef === undefined || typeof value.agentRef === 'string') &&
         (value.attached === undefined || isListOf(value.attached, isPluginAttached)) &&
+        (value.rewritten === undefined || isPluginRewritten(value.rewritten)) &&
         (value.channel === undefined || parseFromChannel(value.channel) !== undefined)
       )
     case 'session_message':
@@ -4751,6 +4807,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         value.existingProjects.every((item) => typeof item === 'string') &&
         typeof value.reason === 'string' &&
         (value.level === undefined || isBotGrantLevel(value.level)) &&
+        (value.handoff === undefined || isBotHandoffAsk(value.handoff)) &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isBotTargetAccessOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')
@@ -4883,6 +4940,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
             typeof value.ask.text === 'string' &&
             (value.ask.senderLabel === null || typeof value.ask.senderLabel === 'string'))) &&
         typeof value.body === 'string' &&
+        (value.files === undefined ||
+          (Array.isArray(value.files) && value.files.every(isBotReplyFile))) &&
         (value.state === 'waiting' ||
           value.state === 'sent' ||
           value.state === 'kept' ||
@@ -4897,6 +4956,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.reason === 'string' &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'plugin_approval':
+      return isPluginApproval(value)
     case 'remote_delegation':
       return (
         typeof value.delegationId === 'string' &&
@@ -5829,7 +5890,10 @@ export function toPendingInterSessionTasks(
     ) {
       continue
     }
-    const sourceSessionId = item.from?.sessionId?.trim() || undefined
+    // A plugin's message comes from no session.
+    const sourceSessionId = item.from?.plugin
+      ? undefined
+      : item.from?.sessionId?.trim() || undefined
     const rawLabel =
       item.from?.bot?.name?.trim() ||
       item.from?.title?.trim() ||

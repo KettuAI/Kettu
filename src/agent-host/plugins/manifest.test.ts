@@ -9,6 +9,15 @@ const manifest = (fields: Record<string, unknown>): string =>
 const kettu = (entry: Record<string, unknown>): string =>
   manifest({ extensions: { 'sh.kettu': { format: 1, ...entry } } })
 const read = (text: string) => parseManifest(text, '0.3.0')
+/** A page of the plugin's own, and the view that stands in for it. */
+const OWN = {
+  id: 'own',
+  kind: 'custom',
+  title: 'Own',
+  entry: './sh.kettu/ui/index.html',
+  fallback: 'plain',
+}
+const PLAIN = { id: 'plain', kind: 'list', title: 'Plain' }
 
 describe('plugin.json', () => {
   it('reads a minimal manifest, without an entry of Kettu', () => {
@@ -301,6 +310,14 @@ describe('the sh.kettu entry', () => {
     expect(settingDescription(list[2]!, 'zh-CN')).toBe('Plain string description.')
   })
 
+  it('reads a page of the plugin’s own and the view that stands in for it', () => {
+    const { views } = read(kettu({ script: './m.js', api: 1, views: [OWN, PLAIN] })).kettu!
+    expect(views).toEqual([
+      { ...OWN, title: { en: 'Own' } },
+      { ...PLAIN, title: { en: 'Plain' } },
+    ])
+  })
+
   it('reads which views are drawn on the plugin page alone', () => {
     const parsed = read(
       kettu({
@@ -406,10 +423,6 @@ describe('the sh.kettu entry', () => {
         'that requires an argument it does not have',
         { ...script, tools: [{ ...lookup, inputSchema: { type: 'object', required: ['x'] } }] },
       ],
-      [
-        'more than sixteen',
-        { ...script, tools: Array.from({ length: 17 }, (_, i) => ({ ...lookup, name: `t${i}` })) },
-      ],
     ])('are refused %s', (_, entry) => {
       expect(() => read(kettu(entry))).toThrowError(
         expect.objectContaining({ code: 'invalid_params' }),
@@ -471,8 +484,8 @@ describe('the sh.kettu entry', () => {
   it.each([
     ['no format', manifest({ extensions: { 'sh.kettu': {} } })],
     ['a range that is not semver', kettu({ kettu: 'soon' })],
-    ['a permission outside the list', kettu({ permissions: ['files.read'] })],
-    ['a network permission without a domain', kettu({ permissions: ['network:*'] })],
+    ['a permission outside the list', kettu({ permissions: ['files.everything'] })],
+    ['a network permission without a domain', kettu({ permissions: ['network:'] })],
     ['a network permission for an address', kettu({ permissions: ['network:http://a.b/c'] })],
     ['a script outside the package', kettu({ script: './../main.js', api: 1 })],
     ['a script by an absolute path', kettu({ script: '/tmp/main.js', api: 1 })],
@@ -512,6 +525,20 @@ describe('the sh.kettu entry', () => {
       'views without a script to give them data',
       kettu({ views: [{ id: 'a', kind: 'list', title: 'A' }] }),
     ],
+    ...(
+      [
+        ['without an entry', { entry: undefined }],
+        ['whose page is outside its folder', { entry: './sh.kettu/main.html' }],
+        ['whose page leaves its folder', { entry: './sh.kettu/ui/../x.html' }],
+        ['whose page is no HTML', { entry: './sh.kettu/ui/app.js' }],
+        ['without a view for the apps that do not draw it', { fallback: undefined }],
+        ['that names a view it does not have', { fallback: 'none' }],
+        ['that names itself', { fallback: 'own' }],
+      ] as const
+    ).map(([what, given]): [string, string] => [
+      `a page of its own ${what}`,
+      kettu({ script: './m.js', api: 1, views: [{ ...OWN, ...given }, PLAIN] }),
+    ]),
     [
       'a pane flag that is not a boolean',
       kettu({

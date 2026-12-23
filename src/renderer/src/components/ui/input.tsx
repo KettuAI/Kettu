@@ -1,8 +1,32 @@
 import * as React from 'react'
 import { Input as InputPrimitive } from '@base-ui/react/input'
 import { cn } from 'cn'
+import { BARE_FIELD, isFramed, ThemedField } from './themed-field'
+import { useUiPart } from './ui-part'
 
-function Input({ className, type, ...props }: React.ComponentProps<'input'>) {
+function Input(props: React.ComponentProps<'input'>) {
+  const of = useUiPart('ui.input')
+  // A file field is a button of the system's.
+  const framed = isFramed(props.className) && props.type !== 'file'
+  if (!of || !framed) return <KettuInput {...props} />
+  const { className, ...rest } = props
+  return (
+    <ThemedField
+      of={of}
+      field={{
+        disabled: props.disabled,
+        readOnly: props.readOnly,
+        invalid: props['aria-invalid'],
+      }}
+      className={cn('h-(--button-height) w-full', className)}
+      fallback={<KettuInput {...props} />}
+    >
+      <InputPrimitive data-slot="input" {...rest} className={BARE_FIELD} />
+    </ThemedField>
+  )
+}
+
+function KettuInput({ className, type, ...props }: React.ComponentProps<'input'>) {
   return (
     <InputPrimitive
       type={type}

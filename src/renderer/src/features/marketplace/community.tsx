@@ -7,6 +7,7 @@ import { McpInstalledHeaderActions, McpInstalledPage } from './mcp-server-page'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   ArrowLeft01Icon,
+  ComputerTerminal01Icon,
   File02Icon,
   Flag02Icon,
   InformationCircleIcon,
@@ -42,11 +43,13 @@ import { displayTitle, type CatalogServer } from '@shared/marketplace'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { thingKey } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
+import { listedSystems } from '@shared/plugin-native'
 import { ComputerRail } from './computer-rail'
 import { pluginListingKey, workflowListingKey } from './computer-things'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { backTo } from '@renderer/app/history'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -114,7 +117,9 @@ import { KeptSkillControls } from './skills'
 import { PluginListingAction, PluginControls } from './plugin-ui'
 import { usePluginInstall, usePluginOfListing } from './plugin-hooks'
 import { openPluginPage } from './plugin-landing'
-import { addsTags, pluginTitle } from './plugin-model'
+import { addsTags, bringsProgram, needsDesktopApp, pluginTitle } from './plugin-model'
+import { ProgramLine } from './plugin-install'
+import { listedProgram, programRows } from './plugin-program-rows'
 import { communitySubject } from './tile-art'
 import { ThemeListingPage } from './theme-listing'
 import { ItemTile } from './tiles'
@@ -356,12 +361,7 @@ function PreviewBar({ line, back }: { line: string | null; back: () => void }) {
 }
 
 function Gone({ title, text }: { title: string; text?: string }) {
-  return (
-    <div className="ui-as-empty">
-      <b className="ui-as-empty__title">{title}</b>
-      {text && <p className="ui-as-empty__text">{text}</p>}
-    </div>
-  )
+  return <EmptyNote title={title} text={text} />
 }
 
 /** Install as others would see it, drawn but off, since the owner previews and installs elsewhere. */
@@ -395,9 +395,7 @@ function ListingProblem({
 }) {
   const { t } = useTranslation('common')
   return (
-    <div className="ui-as-empty">
-      <b className="ui-as-empty__title">{title}</b>
-      <p className="ui-as-empty__text">{text}</p>
+    <EmptyNote title={title} text={text}>
       {retry && (
         <Button
           size="md"
@@ -408,7 +406,7 @@ function ListingProblem({
           {t('actions.retry')}
         </Button>
       )}
-    </div>
+    </EmptyNote>
   )
 }
 
@@ -540,6 +538,7 @@ function ListedOther({
   const [reporting, setReporting] = useState(false)
   const scope = useHostScope()
   const { hasMultipleComputers, selectHost } = useMarketplaceScopeInfo()
+  const computer = useChosenComputerFacts()
   const id = kettuId(listing.id)
   const keptMcp = scope.useSettingsStore((state) =>
     state.settings.marketplace.mcp.find((s) => s.id === id),
@@ -651,7 +650,9 @@ function ListedOther({
     tools: Wrench01Icon,
     servers: PlugSocketIcon,
     skills: SparklesIcon,
+    native: ComputerTerminal01Icon,
   }
+  const ownProgram = bringsProgram(listing.adds)
   const pluginAddRows: CardListRow[] = (listing.adds ?? [])
     .filter((group) => group.items.length > 0 && group.label !== 'script')
     .map((group) => {
@@ -669,14 +670,22 @@ function ListedOther({
         group.label === 'roles' ||
         group.label === 'workflows' ||
         group.label === 'themes' ||
-        group.label === 'templates'
+        group.label === 'templates' ||
+        group.label === 'native'
       return {
         key: group.label,
         icon: PLUGIN_ADD_ICONS[group.label] ?? SparklesIcon,
         title: known ? t(titleKey) : group.label,
-        detail: group.items.join(', '),
+        detail: (group.label === 'native' ? listedSystems(group.items) : group.items).join(', '),
       }
     })
+  const programLines = listing.native
+    ? programRows(t, {
+        ...listedProgram(listing.native, computer),
+        native: listing.native,
+        firstStart: 'both',
+      })
+    : []
   const hasBotChannels = ofAdds('botChannels').length > 0
   const hasPluginSettings = ofAdds('settings').length > 0
   const hasPluginChannels = ofAdds('channels').length > 0
@@ -738,9 +747,11 @@ function ListedOther({
               ? {
                   size: {
                     label: t('redesign.item.runs'),
-                    value: pluginHasScript
-                      ? t('itemPage.runs.sandbox')
-                      : t('itemPage.runs.noScript'),
+                    value: ownProgram
+                      ? t('itemPage.runs.program')
+                      : pluginHasScript
+                        ? t('itemPage.runs.sandbox')
+                        : t('itemPage.runs.noScript'),
                   },
                 }
               : undefined,
@@ -798,6 +809,7 @@ function ListedOther({
         ...pluginSandboxNeeds(pluginHasScript, pluginScriptPerms, t, {
           hasBotChannels,
           hasSettings: hasPluginSettings,
+          ownProgram,
         }),
       ]
     }
@@ -952,6 +964,7 @@ function ListedOther({
   return (
     <>
       <ItemHero
+        kind={kindKey}
         tile={<ItemTile subject={communitySubject({ ...listing, icon })} size="big" />}
         name={localizedName}
         publisher={publisherName}
@@ -1019,6 +1032,19 @@ function ListedOther({
         ) : listing.kind === 'skill' ? (
           <TryAskingSection prompts={skillExamplePrompts(localizedName, t)} />
         ) : null}
+
+        {programLines.length > 0 && (
+          <section>
+            <div className="mx-sec-head">
+              <h2>{t('plugin.program.heading')}</h2>
+            </div>
+            <div className="k-mkt-list">
+              {programLines.map((row) => (
+                <ProgramLine key={row.key} row={row} />
+              ))}
+            </div>
+          </section>
+        )}
 
         {listing.kind === 'agent-plugin' && pluginSetupSteps.length > 0 && (
           <ItemCardList heading={t('itemPage.plugin.setUpHeading')} items={pluginSetupSteps} />
@@ -1324,7 +1350,7 @@ function Actions({
 
   if (listing.kind === 'plugin' || listing.installable === false) return null
   if (listing.kind === 'agent-plugin') {
-    if (hasMultipleComputers && listing.runtimeTier === 3 && chosen.desktop === false) {
+    if (hasMultipleComputers && needsDesktopApp(listing) && chosen.desktop === false) {
       return (
         <span className="mk4-cant">
           {t('computers.notOnPlatform', { system: platformName(chosen.platform) })}

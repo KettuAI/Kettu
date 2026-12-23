@@ -25,6 +25,7 @@ import type { HistoryPage } from '../carried-context'
 import type { SessionDispatcher } from '../session-dispatcher'
 import type { ModeRank, StartedScope } from '../started-mode'
 import type { SessionToolErrorCode } from './errors'
+import type { PluginSessionReach } from './plugin-caller'
 
 /** A session's permission mode as the tools show it. */
 export interface ToolMode {
@@ -71,6 +72,8 @@ export interface ToolSession {
   startedBy: string | null
   /** Off the sidebar, its own archive or a parent's. */
   archived: boolean
+  /** Pinned by the user; absent when a paired computer's older version does not say. */
+  pinned?: boolean
   projectPath: string
   /** The project's own path when `projectPath` is one of its additional folders. */
   projectOwner?: string
@@ -275,6 +278,8 @@ export interface SessionToolsDeps {
     callerId: string,
     target?: { projectPath?: string | null; hostId?: string | null },
   ): StartedScope
+  /** What the user lets plugins do with sessions; without it one that calls has the least. */
+  plugins?(): PluginSessionReach
   /** Whether `agentId` currently supports Full access on this host. */
   offersFullAccess?(agentId: AgentId): boolean
   /** Whether Kettu-managed interactive permission modes are enabled for Pi (off by default). */

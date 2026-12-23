@@ -224,6 +224,19 @@ export function startedCeiling(
 }
 
 /**
+ * The ceiling of a session's start: a plugin's is the mode the user allowed it, or else the one
+ * the user's own new session of the agent starts in; any other starter's is `startedCeiling`.
+ */
+export function heldCeiling(
+  hold: { starter: ModeRank | null; scope: StartedScope; byPlugin?: true },
+  harness: RankedHarness,
+  agentMode: string,
+): ModeRank {
+  if (hold.byPlugin) return hold.starter ?? modeRank(harness, agentMode) ?? 1
+  return startedCeiling(hold.starter, harness, agentMode, hold.scope)
+}
+
+/**
  * The modes a started session may be given under `ceiling`, narrow to wide; never a plan mode.
  * Set `allowFullAccess: false` when the host environment cannot offer Full access for `harness`.
  */

@@ -2,6 +2,7 @@
 
 import path from 'node:path'
 import type { ArtifactCall } from '../artifacts/model'
+import { BotRecordsService } from '../bots/records/service'
 import { INDEX_FILE, SearchIndex } from '../search/index'
 import { Indexer, type IndexerOptions } from '../search/indexer'
 import { IndexReads } from '../search/reads'
@@ -71,7 +72,20 @@ export function startThreadService(
     }
   }
   let recoveries = db?.recoveries ?? 0
+  const bots = reader ? null : new BotRecordsService(path.dirname(file), log)
   return (request) => {
+    if (request.op === 'bots') {
+      reply(
+        bots?.answer(request.id, request.call) ?? {
+          type: 'error',
+          id: request.id,
+          message: 'The Bots database is read by the thread writer',
+          code: 'unavailable',
+        },
+      )
+      return
+    }
+    if (request.op === 'close') bots?.close()
     if (!db) {
       reply({
         type: 'error',
@@ -153,7 +167,7 @@ interface RunResult {
 
 function run(
   db: ThreadDb,
-  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' }>,
+  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' } | { op: 'bots' }>,
   indexer: Indexer | null,
   reads: IndexReads | null,
   diffCompactor: DiffCompactor | null,
@@ -203,7 +217,11 @@ function runPlain(
   db: ThreadDb,
   request: Exclude<
     ThreadRequest,
-    { op: 'load' } | { op: 'window' } | { op: 'blob' } | { op: 'rebuildSearchIndex' }
+    | { op: 'load' }
+    | { op: 'window' }
+    | { op: 'blob' }
+    | { op: 'rebuildSearchIndex' }
+    | { op: 'bots' }
   >,
   indexer: Indexer | null,
   reads: IndexReads | null,
@@ -250,10 +268,13 @@ function runPlain(
       )
       return null
     }
-    case 'remove':
-      db.remove(request.sessionIds)
+    case 'remove': {
+      const sent = db.remove(request.sessionIds)
       indexer?.removed(request.sessionIds)
-      return null
+      return sent
+    }
+    case 'sentRefs':
+      return db.sentRefs(request.after)
     case 'mentions':
       return db.mentions(request.sessionId, request.text)
     case 'outline':

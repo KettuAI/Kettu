@@ -56,7 +56,7 @@ import {
 import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
-import { unconfirmedKeyError } from './library'
+import { providerGoneError, unconfirmedKeyError } from './library'
 import type { ProviderLibraryPort } from './port'
 
 export interface AgentContextResolver {
@@ -1059,10 +1059,13 @@ export class AgentProviderManager {
       const provider = await this.port.getProvider(sel.providerId)
       if (!provider) continue
       // Verify the provider is reachable directly or via protocol conversion for this harness.
-      const routeWithConvert = resolveRequiredProviderRoute(ctx.harnessId, provider, {
-        convert: true,
-      })
+      // One that is bound already and cannot be reached any more does not block the others.
       const prev = byId.get(sel.providerId)
+      const routeWithConvert = (prev ? resolveProviderRoute : resolveRequiredProviderRoute)(
+        ctx.harnessId,
+        provider,
+        { convert: true },
+      )
       if (routeWithConvert.kind !== 'direct' && prev?.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, prev)
       }
@@ -1094,6 +1097,7 @@ export class AgentProviderManager {
           ? { terminal: prev.terminal }
           : {}),
         ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
+        ...(prev?.auto ? { auto: true } : {}),
       })
     }
 
@@ -1142,6 +1146,36 @@ export class AgentProviderManager {
     }
     await this.saveConfig(agentId, next)
     return next
+  }
+
+  /** Adds providers to an agent that the user has not decided about, leaving the rest as it is. */
+  bindByDefault(agentId: AgentId, providerIds: readonly string[]): Promise<void> {
+    return this.runConfigMutation(agentId, async () => {
+      const harnessId = this.deps.agents.harnessOf(agentId)
+      if (!harnessId || !supportsModelProviders(harnessId)) return
+      const current = this.getConfig(agentId)
+      const bound = new Set(current.bindings.map((binding) => binding.providerId))
+      const added = providerIds
+        .filter((providerId) => !bound.has(providerId))
+        .map((providerId): AgentProviderBinding => ({
+          providerId,
+          // Only the user's own choice goes into the file the agent's terminal reads.
+          ...(harnessId === 'codex' ? { terminal: { enabled: false } } : {}),
+          auto: true,
+        }))
+      if (added.length === 0) return
+      const bindings = [...current.bindings, ...added]
+      const needsDefault =
+        current.officialDisabled === true && current.defaultSelection?.kind !== 'provider'
+      const defaultSelection = needsDefault
+        ? await this.pickFirstUsableDefault(harnessId, bindings)
+        : current.defaultSelection
+      await this.saveConfig(agentId, {
+        ...current,
+        bindings,
+        ...(defaultSelection ? { defaultSelection } : {}),
+      })
+    })
   }
 
   /** Updates a single provider binding's model roles, context window, terminal write, and conversion toggle. */
@@ -1593,7 +1627,7 @@ export class AgentProviderManager {
       throw new Error(`Model providers are not supported for ${params.agentId}`)
     }
     const provider = await this.port.getProvider(params.providerId)
-    if (!provider) throw new Error(`Provider ${params.providerId} not found`)
+    if (!provider) throw providerGoneError(params.providerId)
     if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
 
     if (!params.model && providerModelsCleared(provider)) {
