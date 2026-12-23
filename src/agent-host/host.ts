@@ -1136,6 +1136,7 @@ export class AgentHost {
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
       customTransport: (request) => this.pluginNet.customText(request),
       isSyncBackend: (pluginId) => this.plugins.syncBackendOf(pluginId) !== null,
+      answered: (pluginId, status) => this.pluginSyncBackends.noteAnswer(pluginId, status),
       files: this.pluginFiles,
       outboundFiles: this.outboundFiles,
       binaryTransport: (request) => this.pluginNet.binary(request),
@@ -8287,7 +8288,8 @@ export class AgentHost {
 
   /** 向主进程上报当前已启用插件的同步后端列表与权限快照（带序列化去重）。 */
   private pushPluginState(): void {
-    const syncBackends = this.plugins.syncBackends(this.settings.locale)
+    const listed = this.plugins.syncBackends(this.settings.locale)
+    const syncBackends = this.pluginSyncBackends.withRevisions(listed)
     const { permissions, titles } = this.plugins.pluginPermissionSnapshot()
     const payload = { syncBackends, permissions, titles }
     const serialized = JSON.stringify(payload)
@@ -8537,6 +8539,7 @@ export class AgentHost {
 
   /** Tells a plugin whose script is loaded that one of its settings changed; a secret only by key. */
   private async pluginSettingEvent(pluginId: string, key: string, secret: boolean): Promise<void> {
+    if (this.pluginSyncBackends.noteSettings(pluginId)) this.pushPluginState()
     await this.pluginDomains.changed(pluginId, 'settings')
     if (this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state !== 'active') {
       return

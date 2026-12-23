@@ -2791,6 +2791,7 @@ async function start(): Promise<void> {
         name: backend.name,
         kind: 'plugin',
         pluginId: backend.pluginId,
+        settingsRevision: backend.settingsRevision,
         ...(backend.description ? { description: backend.description } : {}),
         requiresPro: false,
       })),

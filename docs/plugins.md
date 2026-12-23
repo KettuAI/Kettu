@@ -337,6 +337,8 @@ Handle six hooks (activated via `syncBackend:<id>`):
 - `sync.deleteItem` (`{ domain, itemId, generation, expectedEtag, deviceId? }`) -> `{ ok: true, revision, etag, tombstoneExpiresAt }` or conflict
 - `sync.resetVault` -> `{ generation, nextRevision, updatedAt }`
 
+To report a failure, throw an error from the handler. When the last answer to the script's `network.fetch` in that call was a `401`, Kettu takes it as a refused sign-in (from Kettu 0.1.99): automatic sync stops until the user changes a setting of the plugin or starts a sync. After any other failure it tries again at growing intervals.
+
 ### Memory Backend (`memoryBackend`)
 
 A plugin declaring `memoryBackend: { id, title, description?, layers, capabilities }` can back any subset of `global`, `project`, and `bot` memory layers in **Settings > Memory**. Project scopes carry portable `projectKey` + `projectName` identifiers (never local paths).

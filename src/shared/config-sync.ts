@@ -546,6 +546,8 @@ export interface ConfigSyncBackendOption {
   kind: 'official' | 'own-relay' | 'plugin'
   /** 当 `kind === 'plugin'` 时指向提供该存储后端的已安装插件 ID。 */
   pluginId?: string
+  /** Changes with the settings and secrets of the plugin. */
+  settingsRevision?: number
   description?: string
   requiresPro?: boolean
   /** 为 `true` 时在后端选择器中以禁用态展示，不可切换至该后端。 */
@@ -590,6 +592,7 @@ export interface ConfigSyncConflictItem {
   localUpdatedAt: number
   remoteUpdatedAt: number
   localDeviceName: string
+  /** Empty when the other computer has not told its name, as versions before 0.1.99. */
   remoteDeviceName: string
   localPreview: string
   remotePreview: string

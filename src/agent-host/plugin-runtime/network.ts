@@ -519,6 +519,8 @@ export interface NetworkFetchOptions {
   customTransport?: HttpTransport
   /** Whether a plugin declares `syncBackend` and receives expanded sync payload caps. */
   isSyncBackend?: (pluginId: string) => boolean
+  /** Told the status of each final answer. */
+  answered?: (pluginId: string, status: number) => void
   /** The downloads a request may send on. */
   files?: PluginFiles
 }
@@ -583,6 +585,7 @@ export function networkFetch(
           }
         },
       )
+      fetchOptions.answered?.(pluginId, answer.status)
       return redirected ? { ...answer, url: url.href } : answer
     },
   }
