@@ -36,7 +36,8 @@ const WORKBOOK =
   'workbook.json holds {"title": "Q4 budget", "styles": {...}, "sheets": [...]}. title is ' +
   'optional. styles names styles that cells and formats use by name (letters, digits, - and _). ' +
   `sheets lists 1 to ${SHEET_LIMITS.sheets} sheets; each is {"name", "cells", "columns", "rows", ` +
-  '"merges", "freeze", "formats", "filter", "charts"}, only name and cells required (filter and ' +
+  '"merges", "freeze", "formats", "filter", "charts", "hidden", "hiddenRows", "hiddenColumns", ' +
+  '"protection"}, only name and cells required (filter and ' +
   'charts have references of their own). name is 1 to ' +
   `${SHEET_LIMITS.name} characters without [ ] : * ? / \\ and unique in the workbook. cells holds ` +
   'each filled cell by its A1 address in capitals, such as "B4". columns gives widths in pixels ' +
@@ -45,7 +46,11 @@ const WORKBOOK =
   '["A1:D1"], which must not overlap; the top left cell holds the value. freeze is {"rows": 1, ' +
   '"columns": 1}, the rows at the top and columns at the left that stay in view. formats lists ' +
   '{"range": "B2:E9", "style": "money"} laid under the cells\' own styles, the way to format ' +
-  `whole columns or blocks. Limits: ${SHEET_LIMITS.rows} rows and ${SHEET_LIMITS.columns} ` +
+  `whole columns or blocks. hidden true gives the sheet no tab ("very" as in Excel); ` +
+  'hiddenRows lists rows out of sight, ["5", "8:12"], and hiddenColumns columns, ["C", "F:H"]. ' +
+  'What is hidden still counts in formulas and is left out of CSV and PDF exports; tell the user ' +
+  'before you show or hide anything. protection, on a sheet or the workbook, is how an Excel file ' +
+  `is protected: leave it as it is. Limits: ${SHEET_LIMITS.rows} rows and ${SHEET_LIMITS.columns} ` +
   `columns a sheet, ${SHEET_LIMITS.cells} filled cells a workbook. Example: {"styles": {"head": ` +
   '{"bold": true, "fill": "#f1f3f5", "border": {"bottom": {"style": "medium"}}}, "money": ' +
   '{"format": "$#,##0", "align": "right"}}, "sheets": [{"name": "Q4", "cells": {"A1": {"v": ' +
@@ -59,7 +64,8 @@ const CELLS =
   "sheet as Name!A1, quoted as 'Q4 plan'!A1 when the name has spaces). In the object form, v is " +
   'the value, f the formula with its = (v is then its last value, which Kettu fills in), and s ' +
   'the style, a name from styles or a style object. Write text that starts with = but is no ' +
-  'formula as {"v": "=..."}. Dates are numbers as Excel counts them (days since 1899-12-30) ' +
+  'formula as {"v": "=..."}. A number from a CSV file may have "text", how the file writes it, ' +
+  'such as {"v": 1.1, "text": "1.10"}; it no longer counts once v is another number. Dates are numbers as Excel counts them (days since 1899-12-30) ' +
   'with a format such as "yyyy-mm-dd". The usual Excel functions work: SUM, AVERAGE, MIN, MAX, ' +
   'COUNT, COUNTIF, SUMIF, IF, IFERROR, ROUND, VLOOKUP, XLOOKUP, INDEX, MATCH, TEXT, CONCAT, ' +
   `TODAY and more. Text is at most ${SHEET_LIMITS.text} characters, a formula ` +
@@ -73,7 +79,8 @@ const STYLES =
   'name; align is left, center or right (numbers align right on their own); valign top, middle ' +
   'or bottom; format an Excel number format such as "#,##0", "$#,##0.00", "0.0%" or ' +
   '"yyyy-mm-dd"; border is {"top", "right", "bottom", "left"}, each {"style", "color"} with ' +
-  `style one of ${BORDER_STYLES.join(', ')}. Keep it plain: a bold header row on a light fill, ` +
+  `style one of ${BORDER_STYLES.join(', ')}. unlocked and hideFormula come from a protected Excel ` +
+  `sheet and stay as they are. Keep it plain: a bold header row on a light fill, ` +
   'numbers formatted, a total row with a line above it.'
 
 const CHARTS =

@@ -33,7 +33,14 @@ import {
   type BookState,
   type BookTrack,
 } from '@shared/artifact-runtime/workbook-sheet'
-import { cellName, parseCell, parseRange, SHEET_FILLS, SHEET_LIMITS } from '@shared/artifact-sheet'
+import {
+  shownSheetIndex,
+  cellName,
+  parseCell,
+  parseRange,
+  SHEET_FILLS,
+  SHEET_LIMITS,
+} from '@shared/artifact-sheet'
 import { editedCellText, shownCellText } from '@shared/cell-edit'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import {
@@ -169,7 +176,7 @@ export function WorkbookSheet({
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
   const version = shown.version
-  const [sheet, setSheet] = useState(0)
+  const [askedSheet, setSheet] = useState(0)
   const [layout, setLayout] = useState<Layout | null>(null)
   const [save, setSave] = useState<Save | null>(null)
   const [select, setSelect] = useState<BookState['select']>(null)
@@ -189,6 +196,17 @@ export function WorkbookSheet({
     return s.pendingSheets[id] ?? null
   })
   const sheets = useMemo(() => layout?.sheets ?? book?.sheets ?? [], [layout?.sheets, book?.sheets])
+  const hidden = useMemo(
+    () => new Set(layout ? layout.hidden : book?.hidden),
+    [layout, book?.hidden],
+  )
+  // A hidden sheet has no tab: asking for it shows the nearest one that has.
+  const sheet = hidden.has(askedSheet)
+    ? shownSheetIndex(
+        sheets.map((_, i) => ({ hidden: hidden.has(i) })),
+        askedSheet,
+      )
+    : askedSheet
   const selectedRange = layout?.selection?.range ?? null
   const sheetName = sheets[sheet] ?? null
   useEffect(() => onSheet?.(sheet), [onSheet, sheet])
@@ -439,7 +457,7 @@ export function WorkbookSheet({
       ? sheets.findIndex((name) => name.toLowerCase() === landing.sheet!.toLowerCase())
       : 0
     showSheet(Math.max(0, index))
-    goTo(index >= 0 && landing.range ? landing.range : 'A1')
+    goTo(index >= 0 && !hidden.has(index) && landing.range ? landing.range : 'A1')
   }
   useEffect(() => {
     if (askedSeen > 0) onAsked(askedSeen)
@@ -703,25 +721,27 @@ export function WorkbookSheet({
               <Icon icon={Add01Icon} size={15} />
             </button>
           )}
-          {sheets.map((name, i) => (
-            <button
-              key={`${i}:${name}`}
-              type="button"
-              role="tab"
-              aria-selected={i === sheet}
-              className="awb-tab"
-              data-on={i === sheet || undefined}
-              data-changed={changedSheets.has(name.toLowerCase()) || undefined}
-              onClick={() => showSheet(i)}
-            >
-              {follow && i === agentSheet && i !== sheet && (
-                <span aria-hidden className="k-agf-tabmark">
-                  {follow.mark}
-                </span>
-              )}
-              {name}
-            </button>
-          ))}
+          {sheets.map((name, i) =>
+            hidden.has(i) ? null : (
+              <button
+                key={`${i}:${name}`}
+                type="button"
+                role="tab"
+                aria-selected={i === sheet}
+                className="awb-tab"
+                data-on={i === sheet || undefined}
+                data-changed={changedSheets.has(name.toLowerCase()) || undefined}
+                onClick={() => showSheet(i)}
+              >
+                {follow && i === agentSheet && i !== sheet && (
+                  <span aria-hidden className="k-agf-tabmark">
+                    {follow.mark}
+                  </span>
+                )}
+                {name}
+              </button>
+            ),
+          )}
           {follow?.writing.live && agentRange ? (
             <span className="awb-status k-agf-status" aria-live="polite">
               <TurnDots phase="working" />
@@ -766,9 +786,11 @@ export function WorkbookSheet({
           setDraft({ sheet, range: selection.range, box })
         }}
         onChanges={() => {
-          const first = changedRanges[0]
+          const place = (name: string) =>
+            sheets.findIndex((each) => each.toLowerCase() === name.toLowerCase())
+          const first = changedRanges.find((range) => !hidden.has(place(range.sheet)))
           if (!first) return
-          const index = sheets.findIndex((name) => name.toLowerCase() === first.sheet.toLowerCase())
+          const index = place(first.sheet)
           if (index >= 0) showSheet(index)
           goTo(first.range)
         }}
