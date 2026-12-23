@@ -1,3 +1,4 @@
+import { useListingText } from './use-item-text'
 import { McpInstalledHeaderActions, McpInstalledPage } from './mcp-server-page'
 // The Kettu Marketplace in the directory: what people published, at the Community trust level,
 // and the account's own Only me items. Their rows, install forms and listing, which install and
@@ -30,11 +31,8 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
-  communityDescription,
   communityName,
   kettuId,
-  mergeCommunityLocales,
-  pluginContentsLocales,
   type BundleRef,
   type CommunityWorkflow,
 } from '@shared/market-community'
@@ -128,7 +126,7 @@ import { ThemeListingPage } from './theme-listing'
 import { ItemTile } from './tiles'
 import { addCommunityWorkflow } from './workflow-actions'
 import { FlowSkeleton } from './workflow-flow'
-import { communityWorkflowDescription, communityWorkflowName, waitsForYou } from './workflow-model'
+import { waitsForYou } from './workflow-model'
 import { getSkill, listingSkillGet } from './skill-get'
 
 // Bound to the namespace only: each call reads the language shown at the time.
@@ -224,7 +222,7 @@ export function CommunityListingPage({
   tab: MarketplaceTab
   back: () => void
 }) {
-  const { t, i18n } = useTranslation('marketplace')
+  const { t } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
   const page = useCommunityListing(id, true)
   const backLabel = backLabelForTab(tab, t)
@@ -250,20 +248,22 @@ export function CommunityListingPage({
       </ListingFrame>
     )
   }
-  const itemTitle = communityName(page.listing.listing, i18n.language)
   return (
-    <ListingFrame back={back} label={backLabel} crumb={itemTitle} rise>
-      <Listed
-        listing={page.listing.listing}
-        server={page.listing.server}
-        bundle={page.listing.bundle}
-        icon={page.listing.icon ?? null}
-        themeImage={page.listing.themeImage ?? null}
-        screenshots={page.listing.screenshots}
-        tab={tab}
-        back={back}
-      />
-    </ListingFrame>
+    <Listed
+      listing={page.listing.listing}
+      server={page.listing.server}
+      bundle={page.listing.bundle}
+      icon={page.listing.icon ?? null}
+      themeImage={page.listing.themeImage ?? null}
+      screenshots={page.listing.screenshots}
+      tab={tab}
+      back={back}
+      frame={(name, children) => (
+        <ListingFrame back={back} label={backLabel} crumb={name} rise>
+          {children}
+        </ListingFrame>
+      )}
+    />
   )
 }
 
@@ -476,6 +476,7 @@ function Listed({
   tab,
   back,
   preview = false,
+  frame,
 }: {
   listing: MarketListing
   server: CatalogServer | null
@@ -490,9 +491,17 @@ function Listed({
   back: () => void
   /** As others see it: no sign of the owner, nothing installed here, Install and Report off. */
   preview?: boolean
+  /** The page around it, given the name the title shows. */
+  frame?: (name: string, children: ReactNode) => ReactNode
 }) {
-  if (listing.kind === 'theme') {
-    return (
+  // A workflow's own file has the author's names, its steps and its flow.
+  const workflowPreview = useListingFlow(listing, listing.kind === 'workflow')
+  const text = useListingText(listing, {
+    workflow: workflowPreview.flow?.workflow ?? null,
+    preview,
+  })
+  const page =
+    listing.kind === 'theme' ? (
       <ThemeListingPage
         listing={listing}
         themeImage={themeImage}
@@ -501,23 +510,26 @@ function Listed({
         back={back}
         preview={preview}
       />
+    ) : (
+      <ListedOther
+        text={text}
+        workflowPreview={workflowPreview}
+        listing={listing}
+        server={server}
+        bundle={bundle}
+        icon={icon}
+        screenshots={screenshots}
+        tab={tab}
+        back={back}
+        preview={preview}
+      />
     )
-  }
-  return (
-    <ListedOther
-      listing={listing}
-      server={server}
-      bundle={bundle}
-      icon={icon}
-      screenshots={screenshots}
-      tab={tab}
-      back={back}
-      preview={preview}
-    />
-  )
+  return frame ? frame(text.name, page) : page
 }
 
 function ListedOther({
+  text,
+  workflowPreview,
   listing,
   server,
   bundle,
@@ -527,6 +539,8 @@ function ListedOther({
   back,
   preview = false,
 }: {
+  text: ReturnType<typeof useListingText<MarketListing>>
+  workflowPreview: ReturnType<typeof useListingFlow>
   listing: MarketListing
   server: CatalogServer | null
   bundle: BundleRef | null
@@ -585,12 +599,6 @@ function ListedOther({
     showComputerRail && listing.kind === 'mcp-server',
   )
 
-  // Load workflow YAML preview when viewing a workflow listing so Facts & Flow stay in sync.
-  const workflowPreview = useListingFlow(listing, listing.kind === 'workflow')
-  const installedPlugin = usePluginOfListing(
-    !preview && listing.kind === 'agent-plugin' ? listing.id : null,
-  )
-
   if (keptPage) {
     const standing = {
       state: 'listed' as const,
@@ -610,8 +618,8 @@ function ListedOther({
       ) : undefined
     return (
       <McpInstalledPage
-        server={keptPage}
-        listing={fromKept(keptPage)}
+        server={{ ...keptPage, title: text.name }}
+        listing={{ ...fromKept(keptPage), title: text.name }}
         tile={<ItemTile subject={communitySubject({ ...listing, icon })} size="big" />}
         publisherLabel={formatPublisherLabel(listing.handle, listing.official)}
         verified={listing.official}
@@ -631,18 +639,7 @@ function ListedOther({
   const pluginScriptPerms = ofAdds('script')
 
   const wf = workflowPreview.flow?.workflow ?? null
-  const localizedListing =
-    !preview && listing.kind === 'agent-plugin'
-      ? mergeCommunityLocales(listing, pluginContentsLocales(installedPlugin?.contents))
-      : listing
-  const localizedName =
-    listing.kind === 'workflow'
-      ? communityWorkflowName(listing, wf, locale)
-      : communityName(localizedListing, locale)
-  const localizedDescription =
-    listing.kind === 'workflow'
-      ? communityWorkflowDescription(listing, wf, locale)
-      : communityDescription(localizedListing, locale)
+  const { name: localizedName, description: localizedDescription, listing: localizedListing } = text
   const readme = listingReadme(localizedListing)
   const examples = listingExamples(listing, locale)
   const wfStepCount = wf ? wf.steps.length : ofAdds('steps').length

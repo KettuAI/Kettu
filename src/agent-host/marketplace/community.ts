@@ -13,7 +13,7 @@ import type {
   MarketAvatarPackSummary,
 } from '@shared/avatar-packs'
 import {
-  hasCommunityLocaleText,
+  lacksAuthorText,
   mergeCommunityLocales,
   workflowLocalesToMarket,
   type BundleRef,
@@ -537,8 +537,8 @@ export class MarketCommunityService {
 
   /**
    * The rows, a plugin's with its icon, a theme's with its preview image as data URLs, and a
-   * workflow lacking cloud locales enriched from its cached `workflow.yaml` so uninstalled cards
-   * show localized titles and descriptions immediately.
+   * workflow whose listing has other text than its author's enriched from its cached
+   * `workflow.yaml`, so its card has the name its page has.
    */
   private async withIcons(
     rows: readonly (readonly [
@@ -566,7 +566,7 @@ export class MarketCommunityService {
       const item = enriched[i]!
       if (
         item.kind === 'workflow' &&
-        !hasCommunityLocaleText(item.locales) &&
+        lacksAuthorText(item.locales) &&
         item.version !== null &&
         VERSION.test(item.version)
       ) {
@@ -768,7 +768,7 @@ export class MarketCommunityService {
     let { listing } = found
     if (
       listing.kind === 'workflow' &&
-      !hasCommunityLocaleText(listing.locales) &&
+      lacksAuthorText(listing.locales) &&
       VERSION.test(listing.version)
     ) {
       const cached = this.workflowSummaries.get(listing.id)
