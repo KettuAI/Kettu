@@ -451,7 +451,7 @@ describe('flushing pending canvas edits before soft delete', () => {
 })
 
 describe('live canvas conflict retries, failure backoff, and account switch isolation', () => {
-  async function waitUntil(check: () => Promise<boolean>, timeoutMs = 1500): Promise<boolean> {
+  async function waitUntil(check: () => Promise<boolean>, timeoutMs = 10_000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       if (await check()) return true

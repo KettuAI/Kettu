@@ -615,6 +615,21 @@ describe('session mentions across hosts and equal titles', () => {
 })
 
 describe('filterMentionableSessions (regular chats)', () => {
+  it('lists what a host found for the query without matching it again (#9508)', () => {
+    const candidates = [
+      makeCandidate({ sessionId: 'by_branch', title: 'Old chat', archivedAt: 1 }),
+      makeCandidate({ sessionId: 'unmatched', title: 'Other chat', archivedAt: 1 }),
+      makeCandidate({ sessionId: 'by_title', title: 'Payments', archivedAt: 1 }),
+      makeCandidate({ sessionId: 'hidden', origin: 'bot_main', archivedAt: 1 }),
+    ]
+    const { all } = filterMentionableSessions(candidates, {
+      includeArchived: true,
+      query: 'payments',
+      matchedIds: new Set(['by_branch', 'hidden']),
+    })
+    expect(all.map((row) => row.sessionId).sort()).toEqual(['by_branch', 'by_title'])
+  })
+
   it('filters candidates, includes no-project and project-visible bot_work, and enforces exclusions', () => {
     const candidates: BotSessionMentionCandidate[] = [
       makeCandidate({ sessionId: 'current', title: 'Current chat', updatedAt: 900 }),

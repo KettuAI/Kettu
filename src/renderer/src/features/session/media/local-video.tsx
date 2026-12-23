@@ -14,7 +14,7 @@ import type { PlayedMedia } from './carried'
 import { playerFailure } from './failure'
 import { FRAME, FrameCaption, FrameRing, MEDIA_MAX_WIDTH } from './frame'
 import { createStableVideoSource, reconcileStableVideoSource } from './local-video-source'
-import { playOneAtATime } from './playback'
+import { playOneAtATime, playStopped } from './playback'
 
 /** The tallest a clip shows in the thread; the viewer shows it larger. */
 const MAX_HEIGHT = 480
@@ -94,8 +94,11 @@ export const LocalVideo = memo(function LocalVideo({
     const player = video.current
     if (!player) return
     player.muted = true
-    void player.play().catch(() => {})
-  }, [])
+    setError(null)
+    player.play().catch((e: unknown) => {
+      if (!playStopped(e)) setError(t('media.playFailed', { message: errorMessage(e) }))
+    })
+  }, [t])
   const nextRate = useCallback(() => {
     setRate((current) => {
       const next = RATES[(RATES.indexOf(current as (typeof RATES)[number]) + 1) % RATES.length]!

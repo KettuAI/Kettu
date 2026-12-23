@@ -419,6 +419,7 @@ import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import { PluginActivityStore } from './plugin-runtime/activity'
+import { botSshDeps } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
 import { pluginChoiceHandlers } from './host/plugin-choices'
 import { createPluginControl } from './host/plugin-control'
@@ -1593,27 +1594,7 @@ export class AgentHost {
       audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
       onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
       onForwardsChanged: (forwards) => this.hub.broadcast({ type: 'ssh.forwards', forwards }),
-      botGrants: (sessionId) => {
-        const ref = this.sessions.botRefOf(sessionId)
-        if (!ref) return null
-        const outside = this.sessions.turnOrigin(sessionId) === 'outside'
-        return this.bots.sshGrantsFor(ref, sessionId, outside)
-      },
-      askBotAccess: (sessionId, draft) => {
-        const ref = this.sessions.botRefOf(sessionId)
-        if (!ref) return null
-        const { botName } = this.bots.sshGrantsFor(ref, sessionId)
-        return this.sessions.botSshAccessAsked(
-          sessionId,
-          { ...draft, botId: ref.botId, botName },
-          this.bots.accessWaitMs(ref, sessionId),
-        )
-      },
-      grantBotAccess: async (sessionId, grant) => {
-        const ref = this.sessions.botRefOf(sessionId)
-        if (!ref) throw new HostError('forbidden', 'This session is not a Bot session.')
-        await this.bots.grantSsh(ref, sessionId, grant)
-      },
+      ...botSshDeps(() => ({ bots: this.bots, sessions: this.sessions })),
       tell: (sessionId, text) =>
         this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
           log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
@@ -4169,6 +4150,7 @@ export class AgentHost {
     const botRecords = this.threads
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      sshAccessChanged: () => this.sshTools.botAccess.changed(),
       ...(botRecords
         ? {
             records: {

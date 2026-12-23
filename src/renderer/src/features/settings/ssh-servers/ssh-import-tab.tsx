@@ -16,7 +16,9 @@ import { SSH_INPUT_CLASS } from './ssh-login-draft'
 import { SshSelect } from './ssh-select'
 
 export type SshConfigDiscovery =
-  { state: 'loading' } | { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed' }
+  | { state: 'loading' }
+  | { state: 'ok'; candidates: SshImportCandidate[]; nonAsciiHosts: string[] }
+  | { state: 'failed' }
 
 const NEW_GROUP = '\u0000new'
 
@@ -26,11 +28,14 @@ function selectable(c: SshImportCandidate): boolean {
 
 export function SshImportTab({
   candidates,
+  nonAsciiHosts,
   allGroups,
   onCancel,
   onImported,
 }: {
   candidates: SshImportCandidate[]
+  /** Hosts of the config that cannot be offered, as their name is not ASCII. */
+  nonAsciiHosts: string[]
   allGroups: string[]
   onCancel: () => void
   onImported: (ids: string[]) => void
@@ -142,6 +147,16 @@ export function SshImportTab({
           )
         })}
       </div>
+      {nonAsciiHosts.length > 0 && (
+        <small className="ss-field__hint">
+          {t('sshServers.importTab.nonAscii', {
+            count: nonAsciiHosts.length,
+            names:
+              nonAsciiHosts.slice(0, 3).join(t('sshServers.importTab.nameSeparator')) +
+              (nonAsciiHosts.length > 3 ? '\u2026' : ''),
+          })}
+        </small>
+      )}
       <div className="ss-import-opts">
         <div className="ss-field">
           <span>{t('sshServers.importTab.group')}</span>

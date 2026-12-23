@@ -939,6 +939,10 @@ test('a plugin wakes, notifies, opens something for a click and calls another pl
         ],
         background: { every: '15m' },
         provides: [{ name: 'latest', description: 'The last thing it saw' }],
+        slots: [
+          { slot: 'notice.kind', id: 'new', title: 'New' },
+          { slot: 'notice.kind', id: 'old', title: 'Old' },
+        ],
         settings: [
           { key: 'limit', type: 'number', title: 'Limit' },
           { key: 'labels', type: 'multiselect', title: 'Labels', options: [] },
@@ -960,10 +964,22 @@ test('a plugin wakes, notifies, opens something for a click and calls another pl
   `
   const plugin = loadPluginFromSource(
     { manifest, source },
-    { plugins: { 'acme/words': { pick: () => 'Hello' } }, takenShortcuts: ['Mod+Shift+T'] },
+    {
+      plugins: { 'acme/words': { pick: () => 'Hello' } },
+      takenShortcuts: ['Mod+Shift+T'],
+      kindsOff: ['old'],
+    },
   )
   assert.equal(await plugin.call('settings.get', 'limit'), null)
   assert.deepEqual(await plugin.call('settings.get', 'labels'), [])
+
+  const ofKind = (/** @type {string} */ kind) =>
+    plugin.call('system.notify', { id: 'k', title: 'Word', kind })
+  assert.deepEqual(await ofKind('new'), { id: 'k', shown: true })
+  assert.deepEqual(plugin.notices.splice(0), [{ title: 'Word', body: '', id: 'k', kind: 'new' }])
+  assert.deepEqual(await ofKind('old'), { id: 'k', shown: false })
+  assert.equal(plugin.notices.length, 0)
+  await assert.rejects(ofKind('other'), /not a kind of notification/)
 
   await plugin.advance(16 * 60_000)
   assert.deepEqual(await plugin.call('storage.get', 'wakes'), ['default'])

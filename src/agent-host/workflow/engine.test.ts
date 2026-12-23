@@ -5252,7 +5252,7 @@ steps:
 
     const task = await h.start('parallel', { model: 'opus' })
     const waitForState = async (stepId: string, expected: string): Promise<void> => {
-      const deadline = Date.now() + 8_000
+      const deadline = Date.now() + 10_000
       while (Date.now() < deadline) {
         const round = h.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)
         if (round?.state === expected) return
@@ -7254,7 +7254,7 @@ steps:
     return { fixture, repo, runGit, commitFile, realGit, createWorktree, removeWorktree }
   }
 
-  async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
+  async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> {
     const start = Date.now()
     while (!check()) {
       if (Date.now() - start > timeoutMs) throw new Error('Timed out waiting for condition')

@@ -568,7 +568,7 @@ export class AgyMetrics {
     // agy's own timing covers the thinking before the first token, which its streaming alone
     // leaves out while the output tokens count it; without both, time it from the ACP stream.
     const sample =
-      agentTimedRequest(step.output, nativeTtftMs, nativeStreamMs) ??
+      agentTimedRequest(step.output, nativeTtftMs, nativeStreamMs, step.thinking ?? null) ??
       timeRequest(step.output, sentAt, snapshot.firstOutputAt, snapshot.endedAt)
     const speed = sample && addSpeedSample(session.speed, sample, turnSince)
     const lastRequest: LastRequest = {

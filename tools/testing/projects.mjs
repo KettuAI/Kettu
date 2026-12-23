@@ -36,6 +36,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/plugin-runtime/network.test.ts',
   'src/agent-host/plugin-runtime/outbound-files.test.ts',
   'src/agent-host/plugin-runtime/remote-api.test.ts',
+  'src/agent-host/ssh/bot-access.test.ts',
   'src/agent-host/ssh/draft-probe.test.ts',
   'src/agent-host/ssh/sign-in.test.ts',
   'src/agent-host/ssh/ssh.test.ts',

@@ -426,13 +426,14 @@ describe('the thread database', () => {
   it('persists output speed and completed lastRequest across reopen and migrates older DB rows', () => {
     const speed: OutputSpeed = {
       basis: 'overall',
-      last: { tokens: 240, ms: 2_000, approx: false, firstTokenMs: 350 },
+      last: { tokens: 240, ms: 2_000, approx: false, firstTokenMs: 350, streamedTokens: 200 },
       recent: [
         { rate: 95.5, approx: false, tokens: 191 },
         { rate: 120, approx: false, tokens: 240 },
       ],
       turn: { since: 10_000, tokens: 240, ms: 2_000, requests: 1, approx: 0 },
       session: { tokens: 431, ms: 4_000, requests: 2, approx: 0 },
+      firstToken: { ms: 700, requests: 2 },
     }
     // Speed kept before readings were timed from sending: its averages mean something else.
     const earlierSpeed: OutputSpeed = { ...speed, basis: undefined }
@@ -491,6 +492,15 @@ describe('the thread database', () => {
       } as unknown as StoredSession,
       entries: [],
     })
+    db.write('damagedWait', {
+      head,
+      session: {
+        ...EMPTY_SESSION,
+        title: 'Damaged wait',
+        speed: { ...speed, firstToken: { ms: 700, requests: 0 } },
+      },
+      entries: [],
+    })
     db.write('earlier', {
       head,
       session: { ...EMPTY_SESSION, title: 'Earlier', speed: earlierSpeed },
@@ -503,6 +513,8 @@ describe('the thread database', () => {
     expect(restored.speed).toEqual(speed)
     expect(restored.lastRequest).toEqual(completed)
     expect(again.page('damaged', null)!.session).toEqual({ ...EMPTY_SESSION, title: 'Damaged' })
+    const damagedWait = { ...EMPTY_SESSION, title: 'Damaged wait' }
+    expect(again.page('damagedWait', null)!.session).toEqual(damagedWait)
     expect(again.page('earlier', null)!.session).toEqual({ ...EMPTY_SESSION, title: 'Earlier' })
     expect(logs.filter((entry) => entry.level !== 'info')).toEqual([])
     again.close()
