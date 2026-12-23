@@ -1097,6 +1097,7 @@ export class SessionImports {
     if (noProject) record.scratch = true
     // It keeps the times of its source, and one just imported is no session left without activity.
     record.unarchivedAt = this.host.now()
+    record.importTimeKept = true
     this.host.stampConfig(record)
     try {
       await seed?.()

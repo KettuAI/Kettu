@@ -580,6 +580,20 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
     }
   }
 
+  /**
+   * FAKE_AGENT_LOAD_NEWS=1: a loaded session's title and context size, without a time, as
+   * Antigravity sends them both during the load and after it.
+   */
+  const tellLoaded = async (client: AgentContext, session: FakeSession): Promise<void> => {
+    session.usedTokens += 5_000
+    for (const update of [
+      { sessionUpdate: 'session_info_update', title: session.title },
+      { sessionUpdate: 'usage_update', used: session.usedTokens, size: 200_000 },
+    ] satisfies SessionUpdate[]) {
+      await client.notify(methods.client.session.update, { sessionId: session.id, update })
+    }
+  }
+
   // FAKE_AGENT_WITHOUT leaves session capabilities out, such as `close`, prompt ones (`image`,
   // `embeddedContext`) or `steering`.
   const without = new Set((env.FAKE_AGENT_WITHOUT ?? '').split(',').map((name) => name.trim()))
@@ -744,6 +758,10 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
       }
       await replay(ctx.client, session)
       announceCommands(ctx.client, session.id)
+      if (env.FAKE_AGENT_LOAD_NEWS === '1') {
+        await tellLoaded(ctx.client, session)
+        setTimeout(() => void tellLoaded(ctx.client, session).catch(() => {}), 0)
+      }
       reopened(session, ctx.params.mcpServers)
       return sessionSetup(session)
     })

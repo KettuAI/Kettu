@@ -837,6 +837,8 @@ export interface SessionRecord {
   branchLeafId?: string | null
   /** Brought into Kettu via `sessions.import`, so its history comes from the agent on first open. */
   imported?: true
+  /** Its time is its source's: no load counted as activity, or that was put right. */
+  importTimeKept?: true
   /** Explicit marker persisted on imported external worktree sessions; never auto-cleaned. */
   externalWorktree?: true
   /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
@@ -2248,6 +2250,7 @@ export function parseSessionsFile(
         ? { branchLeafId: item.branchLeafId }
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
+      ...(item.importTimeKept === true ? { importTimeKept: true as const } : {}),
       ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
       ...importInfoOf(item.importInfo),
       ...waitingDecisionsOf(item.waitingDecisions),
