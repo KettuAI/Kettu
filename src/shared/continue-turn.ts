@@ -1,5 +1,5 @@
-// Whether a session's last turn stopped early, so that one click can carry it on: the end of the
-// thread and the empty composer both ask here.
+// Whether a session's last turn stopped early, so that one click in the empty composer can carry
+// it on.
 
 import type { LastTurn, SessionSummary } from './agent-host'
 import {
