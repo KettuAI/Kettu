@@ -1985,6 +1985,7 @@
       "progressBody": "Running sessions keep going.",
       "failedTitle": "Update failed",
       "failedBody": "The current version still works. Check Advanced › Proxy if the network is the problem, then retry.",
+      "failedBroken": "The update did not finish and {{name}} cannot run now. Reinstall it as this page offers, or retry the update.",
       "doneTitle": "{{name}} is updated",
       "doneBody": "{{name}} uses the new version from its next start."
     },
@@ -4870,6 +4871,14 @@
     "cleared": "Kettu’s record is cleared"
   },
   "harnesses": {
+    "broken": {
+      "reinstall": "Reinstall",
+      "tryAgain": "Try again",
+      "output": "Full output",
+      "copyOutput": "Copy the full output",
+      "incomplete": "Files of this install of {{name}} are missing. Reinstall it, then try again.",
+      "node": "{{name}} may not run on this version of Node.js. Install the version it asks for, or reinstall {{name}}, then try again."
+    },
     "groups": {
       "installed": "Installed",
       "notInstalled": "Not installed"

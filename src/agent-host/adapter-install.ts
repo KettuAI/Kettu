@@ -7,6 +7,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { spawnArguments, type SpawnImpl } from './agent-process'
+import { failureLine } from './failure-output'
 import { needsShell, type Env } from './find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
@@ -445,11 +446,14 @@ export function runNpm(options: NpmOptions): Promise<NpmRun> {
   return runProgram({ ...rest, program: npm })
 }
 
-/** npm's own error lines, else the last lines of any tool's output. */
+/** npm's own error lines, else the line that names the error, else the last lines of the output. */
 export function npmFailure(output: TextRing): string {
   const lines = output.lastLines(40)
   const errors = lines.filter((line) => /^npm (error|ERR!)/.test(line))
-  return redactCredentialsInText((errors.length > 0 ? errors.slice(-3) : lines.slice(-3)).join(' '))
+  if (errors.length > 0) return redactCredentialsInText(errors.slice(-3).join(' '))
+  return redactCredentialsInText(
+    failureLine(output.lastLines(Infinity)) ?? lines.slice(-3).join(' '),
+  )
 }
 
 /** Why a run did not succeed, or null when it exited with 0; the tool's part stays in English. */

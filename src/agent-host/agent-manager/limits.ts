@@ -134,6 +134,7 @@ import {
   SHARED_ACCOUNT_READ_MS,
 } from './timings'
 import { agentError, limitsErrorActionOf } from './errors'
+import { OWN_EXTRA_USAGE } from './observed-limits'
 
 /** What it needs of the agent manager. */
 export interface UsageLimitsHost {
@@ -2776,11 +2777,9 @@ export class UsageLimits {
       options?.dropLimits === true ||
       gateway ||
       (usage.account?.kind === 'api_key' && usage.limits.length === 0)
-    // Qoder usage snapshots authoritatively report resource-pack extraUsage coverage each read,
-    // so do not carry forward stale extraUsage flags from an earlier snapshot once packs run out.
     const nextLimits = dropLimits
       ? []
-      : (slot.def.id === 'qoder' || slot.def.id === 'qoder-cn') && usage.limits.length > 0
+      : OWN_EXTRA_USAGE.has(slot.def.id) && usage.limits.length > 0
         ? usage.limits
         : mergeReadLimits([...slot.limits.values()], usage.limits, now)
     slot.limits = new Map(nextLimits.map((item) => [item.window, item]))

@@ -340,6 +340,15 @@
       "description": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。\n{{detail}}",
       "descriptionNoDetail": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。"
     },
+    "providerChanged": {
+      "provider": "从这里起使用 {{provider}}",
+      "own": "从这里起使用 {{agent}} 自己的登录"
+    },
+    "choiceRefused": {
+      "title": "未能把{{option}}切换为 {{value}}",
+      "description": "{{reason}} 会话继续使用 {{current}}。",
+      "notOffered": "智能体不提供这个选项。"
+    },
     "pendingModelSwitchFailed": {
       "title": "未能切换到预约的模型",
       "description": "{{detail}}。为避免按旧模型继续发送，排队消息已暂停。"
@@ -446,6 +455,7 @@
       "title": "已批准工作流「{{name}}」{{version}}",
       "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
     },
+    "backgroundEnded": "后台任务结束",
     "restarted": {
       "title": "会话已重启",
       "fewer_other": "少了 {{count}} 个工具",
@@ -1886,6 +1896,7 @@
     "fileTooLarge": "文件太大",
     "noArtifact": "没有产物 {{id}}",
     "noVersion": "{{id}} 没有版本 {{version}}",
+    "newerType": "{{id}} 由更新版本的 Kettu 制作，更新 Kettu 后才能打开。",
     "notDeleted": "{{id}} 不在最近删除中",
     "noThread": "{{id}} 里没有评论 {{thread}}",
     "noComment": "评论 {{thread}} 里没有第 {{comment}} 条消息",
@@ -2710,6 +2721,11 @@
       "exited": "Kilo 服务在读取资料前就退出了",
       "refused": "读取 Kilo 资料时返回了 {{status}}",
       "timedOut": "读取 Kilo 资料超时"
+    },
+    "kiro": {
+      "notSignedIn": "没有找到 Kiro CLI 的登录。请先运行一次 Kiro CLI 完成登录，再重新读取",
+      "expired": "Kiro CLI 的登录已过期。请先运行一次 Kiro CLI 更新登录，再重新读取",
+      "refused": "Kiro 没有接受这个登录。请先运行一次 Kiro CLI 更新登录，再重新读取"
     },
     "auggieFailed": "读取 Auggie 账号状态失败",
     "rpc": {

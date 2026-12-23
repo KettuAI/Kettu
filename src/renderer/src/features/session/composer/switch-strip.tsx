@@ -63,6 +63,8 @@ export function SwitchStrip({
   pending,
   provider = null,
   providers = [],
+  leftProvider = null,
+  leftUsable = false,
   effortOption,
   currentRoleTitle,
   onSummarize,
@@ -77,6 +79,9 @@ export function SwitchStrip({
   provider?: SessionProviderView | null
   /** Host model providers used to resolve the staged provider and model display names. */
   providers?: readonly ModelProvider[]
+  /** The session's provider the agent does not go on with, and whether it could. */
+  leftProvider?: string | null
+  leftUsable?: boolean
   /** Resolved effort option for the staged agent/provider (null when unsupported). */
   effortOption?: SelectOption | null
   /** Active role title on the session before this switch, if any. */
@@ -113,6 +118,13 @@ export function SwitchStrip({
         ? t('switchAgent.stripKeepRole', { agent: agentName, role: currentRoleTitle })
         : t('switchAgent.strip', { agent: agentName })
 
+  const left = leftProvider
+    ? t(leftUsable ? 'switchAgent.leavesProvider' : 'switchAgent.cannotUseProvider', {
+        agent: agentName,
+        provider: leftProvider,
+      })
+    : null
+
   const icon =
     roleChanged && !agentChanged ? (
       <Glyph icon={UserStar01Icon} className="size-4 shrink-0 text-accent-foreground" />
@@ -141,6 +153,7 @@ export function SwitchStrip({
       note={[
         ...(roleChanged ? [t('switchAgent.carryoverNote'), t('switchAgent.cacheRebuildNote')] : []),
         settings,
+        left,
       ]
         .filter(Boolean)
         .join(' · ')}
@@ -167,6 +180,7 @@ export function SwitchStrip({
               {settings}
             </p>
           )}
+          {left && <p className="text-xs text-warning">{left}</p>}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2.5">
           {summarize}

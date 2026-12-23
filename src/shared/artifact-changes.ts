@@ -1,6 +1,6 @@
 // What changed between two versions of an artifact, worked out from their content alike by the
 // host and by every client: a canvas's frames, a web page's files, a document's sections and the
-// passages in them, a deck's slides, a workbook's cells. Nothing here trusts a writer's own
+// passages in them, a deck's slides, a workbook's cells, a diagram's nodes. Nothing here trusts a writer's own
 // account of its change.
 
 import { markdownBlocks } from './artifact-document'
@@ -11,6 +11,7 @@ import { compareWorkbooks, parseWorkbook, type ChangedRange } from './artifact-s
 import { parseDeck, slideTitleText, type Slide } from './artifact-slides'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from './artifact-types'
 import { CANVAS_FILE, parseCanvasDoc } from './canvas-doc'
+import { compareDiagrams, type ChangedNode } from './diagram/changes'
 
 export interface ChangedFrame {
   /** The frame's id in the canvas document, which stays the same across versions. */
@@ -71,6 +72,8 @@ export type ArtifactChanges =
   | { kind: 'slides'; slides: ChangedSlide[] }
   /** A workbook's changed cells, by sheet and range. */
   | { kind: 'ranges'; ranges: ChangedRange[] }
+  /** A diagram's changed nodes, page by page. */
+  | { kind: 'nodes'; nodes: ChangedNode[] }
 
 /** A version as a comparison needs it: its files with their hashes, and its type. */
 export interface ComparedVersion {
@@ -119,6 +122,13 @@ export async function compareVersions(
       await read(after.version, entry),
     )
     if (ranges && ranges.length > 0) return { kind: 'ranges', ranges }
+  }
+  if (type === 'diagram' && entry && changed.has(entry) && has(before, entry)) {
+    const nodes = compareDiagrams(
+      await read(before.version, entry),
+      await read(after.version, entry),
+    )
+    if (nodes && nodes.length > 0) return { kind: 'nodes', nodes }
   }
   return { kind: 'files', paths }
 }

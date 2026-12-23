@@ -19,6 +19,7 @@ import { sendEvent } from './events'
 import { t } from './i18n'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
+import { onPageGone } from './page-cleanup'
 import type { BusyQueryResult } from './utility-host-core'
 import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'
 
@@ -386,7 +387,7 @@ export class QuitFlow {
   /** A page's files with unsaved edits; they count until it changes them or goes away. */
   setUnsaved(webContents: WebContents, files: UnsavedFile[]): void {
     if (!this.unsaved.has(webContents.id)) {
-      webContents.once('destroyed', () => this.unsaved.delete(webContents.id))
+      onPageGone(webContents, () => this.unsaved.delete(webContents.id))
     }
     this.unsaved.set(webContents.id, files)
   }
@@ -394,7 +395,7 @@ export class QuitFlow {
   /** A page's dirty shared unsaved-guard editor names; they count until cleared or the page goes away. */
   setUnsavedGuards(webContents: WebContents, names: string[]): void {
     if (!this.unsavedGuards.has(webContents.id)) {
-      webContents.once('destroyed', () => this.unsavedGuards.delete(webContents.id))
+      onPageGone(webContents, () => this.unsavedGuards.delete(webContents.id))
     }
     this.unsavedGuards.set(webContents.id, names)
   }
@@ -795,6 +796,7 @@ export class QuitFlow {
         }
         void this.askNatively(pending)
       }
+      let leavePage = (): void => {}
       const onNavigation = (
         details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
       ): void => {
@@ -808,8 +810,8 @@ export class QuitFlow {
         resolve: (resolution) => {
           if (this.pending !== pending) return
           this.pending = null
+          leavePage()
           if (webContents && !webContents.isDestroyed()) {
-            webContents.off('destroyed', fallBack)
             webContents.off('did-start-navigation', onNavigation)
           }
           resolve(resolution)
@@ -820,7 +822,7 @@ export class QuitFlow {
         if (!remoteInitiated) void this.askNatively(pending)
         return
       }
-      webContents.once('destroyed', fallBack)
+      leavePage = onPageGone(webContents, fallBack)
       webContents.on('did-start-navigation', onNavigation)
       if (!remoteInitiated) {
         if (window.isMinimized()) window.restore()

@@ -4339,6 +4339,40 @@ describe('agent-given session titles', () => {
       await reloaded.sessions.flush()
     })
 
+    it("corrects a title an earlier version took for the user's when it is opened (#9861)", async () => {
+      for (const renamed of [false, true, null]) {
+        const first = await start({}, { sessionTitleConstraints: '' })
+        await vi.waitFor(() => expect(first.sessions.summary(first.id).title).toBe(upstream))
+        await first.sessions.flush()
+
+        const again = titleAgent({ ownTitles: 'sent', writtenTitle: rewritten })
+        const titleRenamed = vi.fn(async () => renamed)
+        Object.assign(again.agents.runtime().connection, { titleRenamed })
+        const { sessions } = manager(
+          {},
+          {
+            agents: again.agents,
+            settings: { ...titleSettings, locale: 'zh-CN', sessionTitleConstraints: constraint },
+          },
+        )
+        const stored = JSON.parse(await readFile(path.join(dir, 'state', 'sessions.json'), 'utf8'))
+        const entry = stored.sessions.find((item: { id: string }) => item.id === first.id)
+        expect(entry.titleSource).toBe('agent')
+        entry.titleConstrained = true
+        await writeFile(path.join(dir, 'state', 'sessions.json'), JSON.stringify(stored))
+        await sessions.load()
+        await sessions.open(first.id)
+        await sessions.prompt(first.id, [{ type: 'text', text: '继续' }])
+        await vi.waitFor(() => expect(titleRenamed).toHaveBeenCalledWith('acp-1', upstream))
+        await vi.waitFor(() =>
+          expect(sessions.summary(first.id).title).toBe(renamed === false ? rewritten : upstream),
+        )
+        await settle()
+        expect(again.collect).toHaveBeenCalledTimes(renamed === false ? 1 : 0)
+        await sessions.flush()
+      }
+    })
+
     it('leaves a title the user gave, in Kettu or in the agent, over a rewrite under way', async () => {
       for (const where of ['kettu', 'agent'] as const) {
         let release!: (title: string) => void
@@ -20283,6 +20317,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
               },
             },
           ],
+          effects: [],
         })
         return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
       },
@@ -42135,11 +42170,12 @@ describe('detached Codex model catalog sync and shared refresh (#5520)', () => {
     expect(effortB?.value).toBe('high')
     expect(readConfig).not.toHaveBeenCalled()
 
-    // Selecting the new model in B succeeds immediately without a prior per-session refresh.
+    // Selecting the new model in B succeeds immediately without a prior per-session refresh. The
+    // agent gets it as the next message opens the session (#10157).
     await sessions.setConfigOption('codex-b', 'model', 'gpt-5-new')
-    expect(setConfigCalls).toEqual([
-      { acpId: 'acp-codex-b', optionId: 'model', value: 'gpt-5-new' },
-    ])
+    const pickedB = await sessions.open('codex-b')
+    expect(pickedB.session.config.find((o) => o.category === 'model')?.value).toBe('gpt-5-new')
+    expect(setConfigCalls).toEqual([])
 
     // Custom-provider session keeps its own model list untouched.
     const snapCustom = await sessions.open('codex-custom')
@@ -46761,18 +46797,20 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
         ).toBe(true)
         expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(false)
 
-        // 2. Picking another active model while detached (in both load and resume modes) passes
-        //    allowDetachedModelFallback: true + fallbackModel and renews on the chosen model
-        //    with carried history instead of failing with "Could not restore model" (#6530).
+        // 2. Picking another active model while detached (in both load and resume modes) is kept
+        //    (#10157). The next message passes allowDetachedModelFallback: true + fallbackModel and
+        //    renews on the chosen model with carried history instead of failing with
+        //    "Could not restore model" (#6530).
         await sessions.setConfigOption(sessionId, 'model', altModel)
+        expect(resumeOptionsSeen).toEqual([])
+        await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
+        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 10_000 })
         if (mode === 'resume') {
-          expect(resumeOptionsSeen.at(-1)).toMatchObject({
+          expect(resumeOptionsSeen[0]).toMatchObject({
             allowDetachedModelFallback: true,
             fallbackModel: altModel,
           })
         }
-        await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
-        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 10_000 })
         await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'), {
           timeout: 10_000,
         })

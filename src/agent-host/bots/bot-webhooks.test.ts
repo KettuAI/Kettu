@@ -1027,6 +1027,7 @@ describe('Bot webhook entries', () => {
     expect(sessions.bridge.upsertRequestCard).not.toHaveBeenCalled()
     expect(sessions.bridge.addBotWorkRequestEntry).not.toHaveBeenCalled()
     expect(sessions.sent).toEqual([])
-    expect((await viewOf(bot.id)).unread).toBe(false)
+    // The failed one marks the Bot until the owner looks (#10093).
+    expect(await viewOf(bot.id)).toMatchObject({ workFailed: true, unread: true })
   })
 })

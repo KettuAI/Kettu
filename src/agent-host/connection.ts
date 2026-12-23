@@ -929,6 +929,11 @@ export interface AgentConnection {
    * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
    */
   ownTitlesFor?(sessionId: string): OwnTitles | null | undefined
+  /**
+   * Whether the user gave an open session this title in the agent itself, for an agent that stores
+   * its own titles and the user's alike; null when that cannot be read now.
+   */
+  titleRenamed?(sessionId: string, title: string): Promise<boolean | null>
 
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */

@@ -416,3 +416,25 @@ describe('SSH commands (#9295)', () => {
     expect(rows([user('u'), ...entries])).toEqual(['K:t1', 'k:t2'])
   })
 })
+
+describe('rounds that background work sets off (#10219)', () => {
+  it('keeps the reply before the line out of the folded steps, with or without a turn end', () => {
+    for (const signature of ['utabtae', 'utaebtae']) {
+      const order = [...signature].map((char, i) => `${char}${i}`)
+      const second = signature.indexOf('b')
+      const items = buildItems(order, signature, false, true)
+      expect(items.map((item) => (item.type === 'entry' ? item.id : item.type))).toEqual([
+        'u0',
+        'turn_steps',
+        'a2',
+        'reply',
+        `b${second}`,
+        'turn_steps',
+        `a${second + 2}`,
+        'reply',
+      ])
+      const replies = items.flatMap((item) => (item.type === 'reply' ? [item.agentIds] : []))
+      expect(replies).toEqual([['a2'], [`a${second + 2}`]])
+    }
+  })
+})

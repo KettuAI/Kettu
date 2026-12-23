@@ -71,6 +71,7 @@ import {
   type AgentInfo,
   type CommandInfo,
   type EventData,
+  reportsBackground,
   type EventType,
   type FormAnswer,
   type FormFieldInfo,
@@ -195,6 +196,8 @@ interface Session {
   eventEpoch: number
   /** 运行中收到的尚未收到 `session.inbox.delivered` 的入队项 ID。 */
   midTurnInbox: Set<string>
+  /** The inbox items not yet delivered that report the end of background work. */
+  reports: Set<string>
   /** 已结束但尚未在父会话观测到对应 `<subagent>` 入队的子代理 ID。 */
   awaitingSubagents: Set<string>
   /** 先于子代理结束事件到达父会话的 `<subagent>` 入队子代理 ID（容忍乱序）。 */
@@ -1188,6 +1191,7 @@ export class OpenCodeConnection implements AgentConnection {
       counted: new Set(),
       eventEpoch: 0,
       midTurnInbox: new Set(),
+      reports: new Set(),
       awaitingSubagents: new Set(),
       reportedSubagents: new Set(),
       handoff: false,
@@ -2481,6 +2485,12 @@ export class OpenCodeConnection implements AgentConnection {
         session.eventEpoch++
         const { inboxID } = data<'session.inbox.delivered'>()
         if (typeof inboxID === 'string') session.midTurnInbox.delete(inboxID)
+        if (session.reports.delete(inboxID)) {
+          this.deliver(session.id, {
+            patches: [],
+            effects: [{ kind: 'roundResumed', background: true }],
+          })
+        }
         return
       }
       case 'session.execution.started':
@@ -2644,6 +2654,9 @@ export class OpenCodeConnection implements AgentConnection {
    */
   private enqueued(session: Session, data: EventData['session.inbox.enqueued']): void {
     if (session.parentId || session.hidden) return
+    if (reportsBackground(data.item?.type, data.item?.payload?.metadata)) {
+      session.reports.add(data.inboxID)
+    }
     const childId = data.item?.payload?.metadata?.childID
     if (typeof childId === 'string' && childId !== '') {
       if (session.awaitingSubagents.has(childId)) {

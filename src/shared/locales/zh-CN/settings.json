@@ -1974,6 +1974,7 @@
       "progressBody": "正在运行的会话不受影响。",
       "failedTitle": "更新失败",
       "failedBody": "现在的版本照常可用。如果是网络问题，可以先看看 高级 › 代理，再重试。",
+      "failedBroken": "更新没有完成，{{name}} 现在无法运行。可以按页面上的办法重新安装，或重试更新。",
       "doneTitle": "{{name}} 已更新",
       "doneBody": "{{name}} 下次启动时使用新版本。"
     },
@@ -4785,6 +4786,14 @@
     "cleared": "已清除 Kettu 的记录"
   },
   "harnesses": {
+    "broken": {
+      "reinstall": "重新安装",
+      "tryAgain": "再试一次",
+      "output": "完整输出",
+      "copyOutput": "复制完整输出",
+      "incomplete": "这份 {{name}} 没有装完整，缺少文件。重新安装后再试一次。",
+      "node": "当前的 Node.js 版本可能不适合 {{name}}。换成它要求的版本，或重新安装 {{name}}，再试一次。"
+    },
     "groups": {
       "installed": "已安装",
       "notInstalled": "未安装"

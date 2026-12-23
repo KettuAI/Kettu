@@ -227,6 +227,13 @@ body[data-sidebar-sorting]
 .kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pg-head__arrow {
   color: var(--muted);
 }
+/* The count is smaller than the name, so the two share a baseline rather than a middle. */
+.kettu-pg-head__label {
+  display: flex;
+  align-items: baseline;
+  gap: calc(5px * var(--spacing-scale));
+  min-width: 0;
+}
 .kettu-pg-head__name {
   min-width: 0;
   overflow: hidden;

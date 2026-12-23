@@ -990,7 +990,8 @@
       "templateType": {
         "document": "文档",
         "slides": "幻灯片",
-        "sheet": "表格"
+        "sheet": "表格",
+        "diagram": "图"
       },
       "templateFiles_other": "{{count}} 个起始文件",
       "templateSummaryFiles": "{{summary}} · {{files}}",

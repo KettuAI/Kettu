@@ -29,7 +29,7 @@ const NONE: readonly AttachedArtifact[] = []
 
 const { one: ATTACHED_SINGLE_HEADER, many: ATTACHED_PLURAL_HEADER } = ATTACHED_ARTIFACT_HEADERS
 const ATTACHED_LINE =
-  /^- \[(.+)\]\((kettu:\/\/artifact\/art_[0-9A-HJKMNP-TV-Z]{26})\) \(`(art_[0-9A-HJKMNP-TV-Z]{26})`, (document|slides|sheet|web|canvas)\)$/
+  /^- \[(.+)\]\((kettu:\/\/artifact\/art_[0-9A-HJKMNP-TV-Z]{26})\) \(`(art_[0-9A-HJKMNP-TV-Z]{26})`, (document|slides|sheet|diagram|web|canvas)\)$/
 
 /** The drag data of an artifact dragged from a list into a composer: its id. */
 export const ARTIFACT_DRAG_TYPE = 'application/x-kettu-artifact'
