@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { OnBeforeRequestListenerDetails, Session, WebContents, WebFrameMain } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { GENUI_FRAME_MAX_HTML_BYTES } from '@shared/genui'
+import { PLUGIN_FRAME_HEADER_CSP } from '@shared/plugin-frame/policy'
 import { mayOpenWindow } from '../artifacts/guards'
 import { isPermissionAllowed } from '../permissions'
 import { isRevoked, watchSubframes } from '../subframes'
@@ -95,6 +96,20 @@ class FakeContents extends EventEmitter {
 
 const asContents = (c: FakeContents) => c as unknown as WebContents
 const asFrame = (f: FakeFrame) => f as unknown as WebFrameMain
+
+describe('a plugin’s own page', () => {
+  it('is served under its own policy, with every connection refused', () => {
+    const frames = new GenUiFrames()
+    const win = asContents(new FakeContents(1))
+    const { headers } = respondGenUi(new Request(frames.open(win, '<p>', 'plugin')), frames)
+    expect(headers.get('Content-Security-Policy')).toBe(PLUGIN_FRAME_HEADER_CSP)
+    expect(headers.get('Connection-Allowlist')).toBe('()')
+    const card = respondGenUi(new Request(frames.open(win, '<p>')), frames)
+    expect(card.headers.get('Content-Security-Policy')).toBe(GENUI_FRAME_CSP)
+    expect(() => frames.open(win, 'x'.repeat(600 * 1024))).toThrow('exceeds')
+    expect(() => frames.open(win, 'x'.repeat(600 * 1024), 'plugin')).not.toThrow()
+  })
+})
 
 describe('GenUiFrames registry and protocol', () => {
   it('issues unique per-window isolated URLs and serves them with strict offline CSP headers', async () => {

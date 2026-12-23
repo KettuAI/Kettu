@@ -606,6 +606,8 @@ async function createDesktopDevice(params: {
       cancel: async () => {},
       delete: async () => {},
       has: () => false,
+      runHold: () => null,
+      settledRunHold: async () => null,
       summary: () => null,
     },
     agents: {
@@ -5680,6 +5682,8 @@ describe('DesktopLocalSyncAdapter remote delete failure reporting and anti-resur
               body: entry.body,
             })
           },
+          deletions: async (scope) =>
+            scope.layer === 'global' && !store.has('rule-1') ? [{ id: 'rule-1', content: '' }] : [],
           syncDelete: async (_scope, id) => {
             if (shouldFailDelete()) throw new Error('memory store EBUSY')
             store.delete(id)

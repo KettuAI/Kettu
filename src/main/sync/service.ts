@@ -57,6 +57,7 @@ import { readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import { AutoSync, type AutoSyncEnvironment, type AutoSyncOutcome } from './auto-sync'
 import { KettuCloudSyncBackend } from './cloud-backend'
+import { canKeepBoth } from './conflict-copy'
 import {
   encodeRecoveryCode,
   masterKeyFingerprint,
@@ -1704,6 +1705,7 @@ export class ConfigSyncService {
       domain: c.domain,
       itemId: c.itemId,
       ...(c.entry ? { entry: c.entry } : {}),
+      canKeepBoth: canKeepBoth(c),
       title: conflictTitleOf(c),
       detectedAt: c.detectedAt,
       localUpdatedAt: c.localUpdatedAt,

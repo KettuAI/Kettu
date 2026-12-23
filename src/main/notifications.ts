@@ -16,6 +16,7 @@ import {
   type NotificationSoundPreset,
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
+import { pluginNoticeShown } from '@shared/plugin-notice-choices'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { sendCommand, sendEvent } from './events'
@@ -23,6 +24,7 @@ import { t } from './i18n'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { notificationSoundPlayer } from './notification-sound'
+import type { PluginNoticeWords } from './plugin-system'
 import { appFocused, currentWindow } from './window'
 
 const log = createLogger('notifications')
@@ -73,6 +75,18 @@ export function playScenarioSound(
     .catch(() => {
       void notificationSoundPlayer.play(preset)
     })
+}
+
+/** Plays a sound picked for one kind of notice, when Kettu's sounds are on and it is time for one. */
+function playOwnSound(
+  sound: NotificationSoundPreset,
+  settings: SettingsFile,
+  focused: boolean,
+): void {
+  const { sounds, ...rest } = settings.notifications
+  const own = { ...rest, sounds: { ...sounds, turnEnded: sound } }
+  const preset = resolveNotificationSound(own, 'turnEnded', { focused })
+  if (preset) void notificationSoundPlayer.play(preset)
 }
 
 /**
@@ -343,6 +357,36 @@ export function notifyNotice(
   })
   shown.set(key, notification)
   notification.show()
+}
+
+/**
+ * A plugin's notification, under its name, shown focused or not since nothing in the window says
+ * it; null while the user keeps plugins' notifications, or those of its kind, away.
+ */
+export function notifyPlugin(
+  words: PluginNoticeWords,
+  settings: SettingsFile,
+  done: { clicked(): void; closed(): void },
+): Notification | null {
+  const focused = appFocused()
+  const how = pluginNoticeShown(settings, words.kind, focused)
+  if (!how) return null
+  if (how.sound === undefined) playScenarioSound('turnEnded', settings, { focused })
+  else playOwnSound(how.sound, settings, focused)
+  const { plugin, title, body } = words
+  const notification = new Notification({
+    title: t('notifications.fromPlugin', { plugin, title }),
+    body,
+    silent: true,
+  })
+  notification.on('click', done.clicked)
+  notification.on('close', done.closed)
+  notification.on('failed', (_, error) => {
+    done.closed()
+    log.warn(`Notification failed: ${error}`)
+  })
+  notification.show()
+  return notification
 }
 
 /** How long a plan limit notice another host also says counts as the same one. */

@@ -53,6 +53,7 @@ interface Options {
   used?: number
   ttl?: number | null
   memory?: () => MemoryReading
+  runsHeld?: () => string | null
   commands?: SlashCommand[]
   onCompact?: (target: SessionTarget | undefined) => Promise<PromptResult>
   onTurn?: (text: string) => Promise<PromptResult>
@@ -226,6 +227,7 @@ function setup(options: Options = {}) {
         startedSessions: { working: null, reports: null, unarchived: null },
       }) as never,
     idleRelease,
+    runsHeld: options.runsHeld,
   })
   changed = () => sessions.idleRulesChanged()
   idleRelease.start()
@@ -317,6 +319,15 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
     await h.start()
     await pass(3 * HOUR)
     expect(h.prompts).toEqual(['turn 1'])
+  })
+
+  it('starts nothing while a project gets another folder', async () => {
+    let held: string | null = null
+    const h = setup({ runsHeld: () => held })
+    await h.start()
+    held = 'a folder is changed'
+    await pass(3 * HOUR)
+    expect(h.compacts()).toBe(0)
   })
 
   it('compacts once in one idle stretch and says in the thread that it did', async () => {

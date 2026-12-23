@@ -58,6 +58,7 @@ import { newSession } from '@renderer/app/actions'
 import { opens } from '@renderer/features/theme-components/active'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
+import { SidebarFold } from './sidebar-fold'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { retryHostState } from '@renderer/app/bootstrap'
@@ -211,6 +212,7 @@ import {
   useHasNoProjectDraft,
   useHasNoProjectRow,
 } from './sidebar-group-actions'
+import { ProjectFolderState } from './project-folder-state'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -1509,7 +1511,7 @@ export const HostSection = memo(function HostSection({
       disabled={Boolean(statusMatches)}
       as="section"
       label={label}
-      className="ui-as-side__group kettu-host-section"
+      className={cn('ui-as-side__group kettu-host-section', open && 'kettu-host-section--open')}
     >
       {(handleRef) => (
         <>
@@ -1525,8 +1527,8 @@ export const HostSection = memo(function HostSection({
             menu={menu}
             addMenu={away ? undefined : addMenu}
           />
-          {open &&
-            (botCount > 0 || hasShownPins || hasProjects || (!statusMatches && !hasPins)) && (
+          <SidebarFold open={open}>
+            {(botCount > 0 || hasShownPins || hasProjects || (!statusMatches && !hasPins)) && (
               <div className="kettu-host-body" data-row-host={key}>
                 <HostBots hostId={hostId} away={away} />
                 <PinnedGroup
@@ -1565,6 +1567,7 @@ export const HostSection = memo(function HostSection({
                 {!statusMatches && botCount === 0 && !hasPins && !hasProjects && <HostEmpty />}
               </div>
             )}
+          </SidebarFold>
           {projectDialog}
         </>
       )}
@@ -2070,7 +2073,7 @@ const ProjectGroup = memo(function ProjectGroup({
   const listRef = useRef<HTMLUListElement>(null)
   useEffect(() => {
     const element = listRef.current
-    if (!canSort || hasStatusFilters || !element || rows.length < 2) {
+    if (!open || !canSort || hasStatusFilters || !element || rows.length < 2) {
       registerSidebarSortGroup(key, null)
       return
     }
@@ -2240,11 +2243,6 @@ const ProjectGroup = memo(function ProjectGroup({
           hint && <span className="ml-1.5 text-(--faint)">{hint}</span>
         )}
       </span>
-      {project?.missing && (
-        <span className="shrink-0 text-[calc(12px*var(--ui-scale))] text-(--faint)">
-          {t('project.missing')}
-        </span>
-      )}
       {/* On hover a small arrow after the name: right when closed, down when open. */}
       <span className="ui-as-chat-folder__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={13} />
@@ -2474,7 +2472,8 @@ const ProjectGroup = memo(function ProjectGroup({
           </span>
         )}
       </div>
-      {open && rows.length > 0 && (
+      {project && <ProjectFolderState project={project} away={away} />}
+      <SidebarFold open={open}>
         <ul ref={listRef} className="ui-as-chat-folder__chats">
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
@@ -2509,7 +2508,7 @@ const ProjectGroup = memo(function ProjectGroup({
           )}
           <GroupRenameHints scope={key} />
         </ul>
-      )}
+      </SidebarFold>
     </>
   )
 })

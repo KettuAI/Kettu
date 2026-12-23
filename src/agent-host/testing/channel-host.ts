@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import type { BotChannelBindingPatch, BotView } from '@shared/bots'
 import type { HttpRequest, HttpResponse, HttpTransport } from '../plugin-runtime/network'
+import type { PluginTransports } from '../plugin-runtime/transports'
 import {
   inProcessLauncher,
   loadFakeAgent,
@@ -158,14 +159,13 @@ export async function startChannelHost(options: {
     const text = typeof answer === 'string' ? answer : JSON.stringify(answer)
     return { status, headers, body: text }
   }
-  const network = host.host as unknown as {
-    pluginTransport: HttpTransport
-    pluginCustomTransport: HttpTransport
+  const { pluginNet, pluginWebSockets } = host.host as unknown as {
+    pluginNet: PluginTransports
     pluginWebSockets: { deps: { createSocket?: (url: string) => WebSocket } }
   }
-  network.pluginTransport = transport
-  network.pluginCustomTransport = transport
-  network.pluginWebSockets.deps.createSocket = (url) => {
+  pluginNet.text = transport
+  pluginNet.customText = transport
+  pluginWebSockets.deps.createSocket = (url) => {
     const socket = new ServiceSocket(url)
     sockets.push(socket)
     options.onSocket?.(socket)

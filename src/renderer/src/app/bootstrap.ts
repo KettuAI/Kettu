@@ -20,7 +20,9 @@ import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
+import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
+import { frameTold } from '@renderer/lib/plugin-frame/told'
 import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
 import {
   botHost,
@@ -149,6 +151,12 @@ import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import {
+  explainStoppedHost,
+  receiveFolderChange,
+  resumeFolderChange,
+} from '@renderer/stores/project-folder'
+import { followProjectMoves } from '@renderer/lib/project-moves'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { loadSiteDomains } from '@renderer/lib/site-domain'
 import { whenIdle } from '@renderer/lib/when-idle'
@@ -373,6 +381,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       }
       scheduleArchivedStatsRefresh(hostId)
       return
+    case 'projects.folderChangeChanged':
+      receiveFolderChange(hostId, event.change)
+      return
     case 'projects.deepScanProgress':
       receiveProjectDeepScanProgress(event.progress)
       return
@@ -492,6 +503,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'ssh.signInEnded':
       receiveSshSignInEnded(hostId, event.askId, event.reason)
       return
+    case 'plugins.frameTold':
+      frameTold(event.frames, event.message)
+      return
     case 'plugins.viewChanged':
       pluginViewChanged(hostId, event.pluginId, event.views)
       return
@@ -503,6 +517,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
+  if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
     memoryChanged(hostId)
@@ -968,9 +983,12 @@ export function bootstrap(): Promise<unknown> {
   })
   const agents = window.kettu.agents
   agents.onEvent((event) => onHostEvent(event))
+  followProjectMoves()
+  resumeFolderChange()
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
+    if (state === 'failed') void explainStoppedHost()
     // The host keeps the session through the drop: nothing is read again.
     if (state === 'resuming') return
     if (state !== 'connected') {

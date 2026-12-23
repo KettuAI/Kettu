@@ -155,6 +155,13 @@ describe('merging synced settings (#8680)', () => {
       { defaultBackend: 'x', layerOverrides: { bot: 'y' } },
     ],
     [
+      'notifications.pluginKinds',
+      { a: { sound: 'pop' } },
+      { a: { sound: 'pop' }, b: { when: 'background' } },
+      { a: { sound: 'none' } },
+      { a: { sound: 'none' }, b: { when: 'background' } },
+    ],
+    [
       'appearance.trayWidgets',
       [
         { kind: 'usage', size: '4x2' },

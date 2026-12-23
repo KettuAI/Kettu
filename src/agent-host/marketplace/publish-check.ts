@@ -13,6 +13,7 @@ import {
   AVATAR_PACK_MANIFEST,
   AVATAR_PACK_MAX_BYTES,
   AVATAR_PACK_MAX_FILES,
+  missingAvatarStates,
   validateAvatarPackFiles,
 } from '@shared/avatar-packs'
 import {
@@ -40,6 +41,7 @@ import {
   type ListingFacts,
 } from '@shared/listing-manifest'
 import type { ConvertFrom } from '@shared/plugin-convert'
+import { isFolderProgram, programName } from '@shared/plugin-native'
 import {
   PLUGIN_NAMESPACE,
   type PluginContents,
@@ -597,6 +599,10 @@ function pluginAdds(contents: PluginContents): PublishAdds[] {
     label,
     items: contents[key].map((item) => item.name),
   })).filter((group) => group.items.length > 0)
+  if (contents.programs) {
+    const items = contents.programs.programs.map(({ platform, arch }) => `${platform} ${arch}`)
+    adds.push({ label: 'native', items })
+  }
   if (contents.script) adds.push({ label: 'script', items: contents.permissions })
   return adds
 }
@@ -657,6 +663,9 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
       problem(MANIFEST_FILE, 'marketPublish.check.badVersion', { version: contents.version }),
     )
   } else check.version = contents.version
+  if (contents.programs?.programs.some(isFolderProgram)) {
+    check.problems.push(problem(MANIFEST_FILE, 'marketPublish.check.nativePath'))
+  }
   const skills = new Set(contents.skills.map((skill) => skill.path))
   for (const file of check.files) {
     const folder = /^(skills\/[^/]+)\/SKILL\.md$/.exec(file.path)?.[1]
@@ -671,7 +680,10 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
     }
   }
   check.adds = pluginAdds(contents)
-  check.runs = contents.servers.map((server) => server.runs)
+  check.runs = [
+    ...contents.servers.map((server) => server.runs),
+    ...new Set((contents.programs?.programs ?? []).map(programName)),
+  ]
   check.icon = iconNote(check.files)
 }
 
@@ -987,6 +999,17 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
             items: validated.manifest.avatars.map((a) => a.name),
           },
         ]
+        for (const avatar of validated.manifest.avatars) {
+          const missing = missingAvatarStates(avatar)
+          if (missing.length === 0) continue
+          check.problems.push(
+            problem(AVATAR_PACK_MANIFEST, 'marketPublish.check.avatarStates', {
+              name: avatar.name,
+              id: avatar.id,
+              states: missing.join(', '),
+            }),
+          )
+        }
       }
     }
     return finish(check)

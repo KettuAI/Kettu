@@ -22,8 +22,8 @@ import {
   type PluginViewAction,
   type PluginViewActionResult,
   type PluginViewBadge,
-  type PluginViewContent,
-  type PluginViewKind,
+  type PluginDrawnContent,
+  type PluginDrawnKind,
   type PluginViewParams,
   type PluginViewRow,
   type PluginViewTone,
@@ -520,10 +520,10 @@ function parseActionsView(o: Raw, check: ViewCheck): PluginActionsContent {
  * checked block by block, in `page-data.ts`.
  */
 export function parseViewContent(
-  kind: Exclude<PluginViewKind, 'page'>,
+  kind: Exclude<PluginDrawnKind, 'page'>,
   value: unknown,
   check: ViewCheck,
-): PluginViewContent {
+): PluginDrawnContent {
   if (!isRecord(value)) return bad('The answer', 'must be an object')
   switch (kind) {
     case 'list':

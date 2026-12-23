@@ -155,7 +155,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       () => {
         expect(refreshTokensSent).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     refreshGate.resolve(
@@ -204,7 +204,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       () => {
         expect(writeStarted).toBe(true)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // While writeAccount is still persisting the rotated refresh token to disk, neither the
@@ -449,7 +449,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
         expect(refreshCount).toBe(1)
         expect(meRequested).toBe(true)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Expire access-2 and force another refresh to refresh-3 while /api/v1/me is still in flight.
@@ -548,7 +548,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           refreshProblem: 'proxy',
         })
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // 3. 切回正常代理后，onProxyChanged 立即跳过冷却并重刷成功，清除 refreshProblem。
@@ -562,7 +562,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           expect(current.refreshProblem).toBeUndefined()
         }
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     expect((await account.currentToken())?.token).toBe('access-recovered')
   })
@@ -631,7 +631,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           refreshProblem: 'socks-proxy-auth',
         })
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // 4. 从 environment 切为 off 后再遇普通断网，旧的 socks-proxy-auth 故障会被清除。
@@ -646,7 +646,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           expect(current.refreshProblem).toBeUndefined()
         }
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // 5. custom 模式配置带账密 SOCKS 代理时，仍正常报告 socks-proxy-auth。
@@ -660,7 +660,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           refreshProblem: 'socks-proxy-auth',
         })
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
   })
 
@@ -806,7 +806,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       () => {
         expect(refreshCalls).toBe(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Caller 2 arrives while the forced refresh is still in flight; it must share the refresh

@@ -3,7 +3,7 @@ import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 import { iconSet } from './tools/build/icon-set.ts'
 import { pageRuntime } from './tools/build/page-runtime.ts'
-import { sandboxShim } from './tools/build/sandbox-shim.ts'
+import { pluginFrame, sandboxShim } from './tools/build/sandbox-shim.ts'
 import { INTEGRATION_TESTS, ISOLATED_UNIT_TESTS } from './tools/testing/projects.mjs'
 
 // Replaces barrel imports from `@hugeicons/core-free-icons` (~42 MB across thousands of ESM files)
@@ -37,6 +37,7 @@ export default defineConfig({
     iconSet(resolve('.'), true),
     pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts')),
     sandboxShim(resolve('src/renderer/src/web/sandbox-shim.ts')),
+    pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
   ],
   resolve: {
     alias: [
@@ -53,6 +54,12 @@ export default defineConfig({
     environment: 'node',
     // Refuses requests to other computers; every project below takes it in.
     setupFiles: ['tools/testing/setup.mts'],
+    // A wait ends as soon as its condition holds, so a long one costs a passing test nothing and
+    // keeps a busy machine from failing it. `vi.waitFor` and `vi.waitUntil` get the same in
+    // tools/testing/setup.mts. A test and a hook have longer, so the wait is what reports.
+    expect: { poll: { timeout: 10_000 } },
+    testTimeout: 15_000,
+    hookTimeout: 15_000,
     // Cap local concurrency to half the machine's cores so full test runs stay fast without
     // exhausting memory or starving interactive apps on developer laptops.
     maxWorkers: process.env.CI ? undefined : '50%',

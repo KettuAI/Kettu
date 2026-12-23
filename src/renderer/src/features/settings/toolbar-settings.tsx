@@ -5,14 +5,18 @@ import {
   Bug01Icon,
   DragDropVerticalIcon,
   MoreHorizontalIcon,
+  PuzzleIcon,
   SidebarLeftIcon,
 } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { isPluginSlotKey } from '@shared/plugin-slot-key'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
   DEFAULT_TOOLBAR_LEFT,
   DEFAULT_TOOLBAR_RIGHT,
   isDefaultToolbar,
+  isKettuToolbarItem,
   type ToolbarHideableItem,
   type ToolbarItem,
 } from '@shared/settings'
@@ -21,6 +25,7 @@ import {
   activityDotToneClass,
   canCustomizeToolbarPin,
   TOOLBAR_ITEM_ICON,
+  toolbarItemThere,
   toolbarRow,
   useToolbarStore,
 } from '@renderer/features/shell/toolbar-model'
@@ -30,6 +35,8 @@ import {
 } from '@renderer/features/sidebar/activity-sessions'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { useActivityCounts } from '@renderer/features/sidebar/use-activity-sessions'
+import type { PluginEntry } from '@renderer/features/slots/entry'
+import { useToolbarEntries, withOffered } from '@renderer/features/slots/toolbar-slot'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import {
   computeToolbarFold,
@@ -46,6 +53,8 @@ import { ControlError, SetButton, SettingSwitch } from './controls'
 import { rowText, type RowDef } from './model'
 import { RowGroup, RowShell } from './rows'
 import { useApply } from './use-apply'
+
+type Plugins = ReadonlyMap<ToolbarItem, PluginEntry>
 
 const useAppearance = () => useHostScope().useSettingsStore((s) => s.settings.appearance)
 
@@ -64,41 +73,44 @@ function outerWidth(el: HTMLElement): number {
  */
 export function ToolbarCard({ rows }: { rows: RowDef[] }) {
   const { t } = useTranslation('settings')
-  const { toolbarLeft, toolbarRight, toolbarHidden } = useAppearance()
+  const appearance = useAppearance()
+  const plugins = useToolbarEntries()
+  const { toolbarLeft, toolbarRight, toolbarHidden } = withOffered(appearance, plugins)
   const [apply, error] = useApply()
   const [dragPreview, setDragPreview] = useState<{ from: number; to: number } | null>(null)
 
   const rowById = new Map(rows.map((row) => [row.id, row]))
   const labelOf = (id: 'toggle' | ToolbarHideableItem): string => {
     const row = rowById.get(toolbarRow(id))
-    return row ? rowText(row).name : t(`appearance.toolbar.items.${id}`)
+    if (row) return rowText(row).name
+    return isPluginSlotKey(id) ? id : t(`appearance.toolbar.items.${id}`)
   }
 
-  const keep = (item: ToolbarItem): boolean => canCustomizeToolbarPin || item !== 'pin'
+  const keep = (item: ToolbarItem): boolean => toolbarItemThere(item, plugins)
   const visibleLeft = toolbarLeft.filter(keep)
   const visibleRight = toolbarRight.filter(keep)
   const entries: ToolbarSortEntry[] = [...visibleLeft, TOOLBAR_RIGHT_DIVIDER, ...visibleRight]
 
   const previewSides = dragPreview
-    ? reorderToolbarLists(toolbarLeft, toolbarRight, dragPreview.from, dragPreview.to, {
-        includePin: canCustomizeToolbarPin,
-      })
+    ? reorderToolbarLists(toolbarLeft, toolbarRight, dragPreview.from, dragPreview.to, keep)
     : { toolbarLeft, toolbarRight }
 
   const move = (from: number, to: number) => {
-    const next = reorderToolbarLists(toolbarLeft, toolbarRight, from, to, {
-      includePin: canCustomizeToolbarPin,
-    })
-    apply({ appearance: next })
+    const next = reorderToolbarLists(toolbarLeft, toolbarRight, from, to, keep)
+    apply({ appearance: { ...next, toolbarHidden } })
   }
 
   const toggleItem = (id: ToolbarHideableItem, shown: boolean) => {
-    const nextHidden = shown
-      ? toolbarHidden.filter((entry) => entry !== id)
-      : toolbarHidden.includes(id)
-        ? toolbarHidden
-        : [...toolbarHidden, id]
-    apply({ appearance: { toolbarHidden: nextHidden } })
+    // The first choice about a plugin's button puts it into the lists.
+    const now = isPluginSlotKey(id) ? { toolbarLeft, toolbarRight, toolbarHidden } : appearance
+    const others = now.toolbarHidden.filter((entry) => entry !== id)
+    apply({
+      appearance: {
+        toolbarLeft: now.toolbarLeft,
+        toolbarRight: now.toolbarRight,
+        toolbarHidden: shown ? others : [...others, id],
+      },
+    })
   }
 
   const restore = () => {
@@ -125,6 +137,7 @@ export function ToolbarCard({ rows }: { rows: RowDef[] }) {
             left={previewSides.toolbarLeft}
             right={previewSides.toolbarRight}
             hidden={toolbarHidden}
+            plugins={plugins}
           />
           <span className="k-tb-preview-note">{t('appearance.toolbar.previewNote')}</span>
         </div>
@@ -212,8 +225,9 @@ export function ToolbarCard({ rows }: { rows: RowDef[] }) {
               {(handleRef) => (
                 <RowShell id={toolbarRow(entry)}>
                   <ToolbarItemLine
-                    item={entry}
+                    icon={toolbarIcon(entry, plugins)}
                     name={name}
+                    from={plugins.get(entry)?.plugin.title}
                     shown={!toolbarHidden.includes(entry)}
                     handleRef={handleRef}
                     onShow={(shown) => toggleItem(entry, shown)}
@@ -227,10 +241,7 @@ export function ToolbarCard({ rows }: { rows: RowDef[] }) {
       <RowShell>
         <div className="ui-sg-row k-sort-restore">
           <SetButton
-            disabled={isDefaultToolbar(
-              { toolbarLeft, toolbarRight, toolbarHidden },
-              { includePin: canCustomizeToolbarPin },
-            )}
+            disabled={isDefaultToolbar(appearance, { includePin: canCustomizeToolbarPin })}
             onClick={restore}
           >
             {t('appearance.toolbar.restore')}
@@ -242,15 +253,21 @@ export function ToolbarCard({ rows }: { rows: RowDef[] }) {
   )
 }
 
+const toolbarIcon = (item: ToolbarItem, plugins: Plugins): IconSvgElement =>
+  isKettuToolbarItem(item) ? TOOLBAR_ITEM_ICON[item] : (plugins.get(item)?.icon ?? PuzzleIcon)
+
 function ToolbarItemLine({
-  item,
+  icon,
   name,
+  from,
   shown,
   handleRef,
   onShow,
 }: {
-  item: ToolbarItem
+  icon: IconSvgElement
   name: string
+  /** The plugin whose button it is. */
+  from?: string
   shown: boolean
   handleRef: (element: Element | null) => void
   onShow: (shown: boolean) => void
@@ -269,10 +286,11 @@ function ToolbarItemLine({
         <Icon icon={DragDropVerticalIcon} size={16} />
       </button>
       <span className="k-sort-icon" aria-hidden>
-        <Icon icon={TOOLBAR_ITEM_ICON[item]} size={16} />
+        <Icon icon={icon} size={16} />
       </span>
       <span className="ui-sg-label">
         <b>{name}</b>
+        {from && <small>{from}</small>}
       </span>
       <span className="ui-sg-control">
         <SettingSwitch label={name} checked={shown} onChange={onShow} />
@@ -289,10 +307,12 @@ function ToolbarPreview({
   left,
   right,
   hidden,
+  plugins,
 }: {
   left: readonly ToolbarItem[]
   right: readonly ToolbarItem[]
   hidden: readonly ToolbarHideableItem[]
+  plugins: Plugins
 }) {
   const sidebarWidth = useToolbarStore((s) => s.sidebarWidth)
   const pinned = useAppearance().alwaysOnTop
@@ -304,12 +324,9 @@ function ToolbarPreview({
 
   const hiddenSet = new Set<ToolbarHideableItem>(hidden)
   const showHistory = !hiddenSet.has('history')
-  const activeLeft = left.filter(
-    (id) => (canCustomizeToolbarPin || id !== 'pin') && !hiddenSet.has(id),
-  )
-  const activeRight = right.filter(
-    (id) => (canCustomizeToolbarPin || id !== 'pin') && !hiddenSet.has(id),
-  )
+  const shows = (id: ToolbarItem) => toolbarItemThere(id, plugins) && !hiddenSet.has(id)
+  const activeLeft = left.filter(shows)
+  const activeRight = right.filter(shows)
   const leftKey = activeLeft.join(',')
   const rightKey = activeRight.join(',')
 
@@ -451,7 +468,13 @@ function ToolbarPreview({
               </>
             )}
             {shownLeft.map((item) => (
-              <PreviewGlyph key={item} item={item} pinned={pinned} activityTone={activityTone} />
+              <PreviewGlyph
+                key={item}
+                item={item}
+                icon={toolbarIcon(item, plugins)}
+                pinned={pinned}
+                activityTone={activityTone}
+              />
             ))}
             {debug && (
               <span data-debug-marker="" className="ui-as-icon-btn">
@@ -477,7 +500,13 @@ function ToolbarPreview({
               </span>
             )}
             {shownRight.map((item) => (
-              <PreviewGlyph key={item} item={item} pinned={pinned} activityTone={activityTone} />
+              <PreviewGlyph
+                key={item}
+                item={item}
+                icon={toolbarIcon(item, plugins)}
+                pinned={pinned}
+                activityTone={activityTone}
+              />
             ))}
           </div>
         </div>
@@ -491,10 +520,12 @@ function ToolbarPreview({
 
 function PreviewGlyph({
   item,
+  icon,
   pinned,
   activityTone,
 }: {
   item: ToolbarItem
+  icon: IconSvgElement
   pinned: boolean
   activityTone: ActivityBucket | null
 }) {
@@ -505,7 +536,7 @@ function PreviewGlyph({
       aria-pressed={item === 'pin' ? pinned : undefined}
       className="ui-as-icon-btn relative"
     >
-      <Icon icon={TOOLBAR_ITEM_ICON[item]} size={16} />
+      <Icon icon={icon} size={16} />
       {item === 'activity' && activityTone && (
         <span
           data-activity-dot={activityTone}

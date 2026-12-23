@@ -333,6 +333,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     usageHistory: SUPPORTED,
     sideChat: SUPPORTED,
   }),
+  plugin: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,
     contextBreakdown: SUPPORTED,

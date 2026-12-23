@@ -250,6 +250,8 @@ export interface SyncConflictCopy {
   remoteValue: unknown
   localChecksum: string
   remoteChecksum: string
+  /** The item the other version came as, when that is the same memory under another project name. */
+  fromItemId?: string
   resolved: boolean
 }
 
@@ -579,8 +581,10 @@ export interface ConfigSyncConflictItem {
   id: string
   domain: ConfigSyncDomain
   itemId: string
-  /** Set when one entry of a setting is in conflict, of which only one side can be kept. */
+  /** Set when only one entry of a setting is in conflict. */
   entry?: string[]
+  /** Whether both versions can be kept; otherwise the strategy `both` is refused. */
+  canKeepBoth: boolean
   title: string
   detectedAt: number
   localUpdatedAt: number

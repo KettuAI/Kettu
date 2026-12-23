@@ -37,6 +37,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { toggleSidePane, useViewStore } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { SwarmMemberAvatar } from './swarm-avatar'
 import { resolveSwarmModelLabel, type ResolvedSwarmModelLabel } from './swarm-model'
 import { useSwarmContext } from './use-swarm'
@@ -137,12 +138,13 @@ export function SwarmWorkerModelControl({
   hostId: string | null
   model: ResolvedSwarmModelLabel | null
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const ctx = useSwarmContext(session.id)
   const agentDot = useAgentDot(session.agentId, hostId)
   const rawModel = swarmMember.model ?? session.subagent?.model ?? null
   const displayName = model?.name ?? rawModel ?? t('swarm.workerBar.defaultModel')
-  const displayDetail = model?.detail ?? null
+  const displayDetail = model?.detail ? levelName(model.detail) : null
   const fullLabel = displayDetail ? `${displayName} · ${displayDetail}` : displayName
 
   return (
@@ -214,6 +216,7 @@ export function SwarmWorkerKilledBar({
   session: SessionView | undefined
   swarmMember: SwarmMemberInfo
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const { coordinator, goCoordinator } = useGoCoordinator(
     summary.id,
@@ -225,7 +228,7 @@ export function SwarmWorkerKilledBar({
   const resolved = resolveSwarmModelLabel(parentConfig, ownModel)
   const modelLabel = resolved
     ? resolved.detail
-      ? `${resolved.name} · ${resolved.detail}`
+      ? `${resolved.name} · ${levelName(resolved.detail)}`
       : resolved.name
     : null
   const usage = session?.usage && session.usage.size > 0 ? session.usage : null

@@ -156,6 +156,24 @@ export class UnreadableEntries {
     }
   }
 
+  /**
+   * `settle` for a file whose store writes what read with `write`, which says whether it reached
+   * the disk. False when the original could not be kept, so nothing may be written over it.
+   */
+  async settleWith(
+    left: readonly UnreadableEntry[],
+    write: () => Promise<boolean>,
+  ): Promise<boolean> {
+    try {
+      const { changed, finish } = await this.settle(left)
+      if (changed && (await write())) await finish()
+      return true
+    } catch (error) {
+      this.log('error', `${this.file} could not be kept, so it is not written: ${String(error)}`)
+      return false
+    }
+  }
+
   /** Nothing of the file read: copies it and returns the copy's path. */
   async lose(): Promise<string> {
     const copy = await this.keep(null)

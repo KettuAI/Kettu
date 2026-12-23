@@ -66,6 +66,7 @@ import {
   readText,
   sha256,
   type BuiltinLayer,
+  type DeletedEntry,
 } from './builtin-driver'
 import {
   ClaudeMemoryCache,
@@ -1001,14 +1002,22 @@ export class MemoryService {
       }
 
       const projectRoute = this.resolveLayerRoute('project')
+      let countFailed = false
       const readProjects = (): Promise<MemoryProject[]> =>
         Promise.all(
           this.deps.projects().map(async (project): Promise<MemoryProject> => {
             if (projectRoute.backendId === BUILTIN_MEMORY_BACKEND_ID) {
-              return {
-                path: project.path,
-                name: project.name,
-                count: (await this.builtin.ids(this.builtin.projectLayer(project))).length,
+              try {
+                const ids = await this.builtin.ids(this.builtin.projectLayer(project))
+                return { path: project.path, name: project.name, count: ids.length }
+              } catch (error) {
+                // One unreadable folder must not hide the memory of every other project.
+                countFailed = true
+                this.deps.log(
+                  'warn',
+                  `Could not count the memory of ${project.path}: ${(error as Error).message}`,
+                )
+                return { path: project.path, name: project.name, count: 0, countUnknown: true }
               }
             }
             // Avoid N fan-out HTTP calls to external backends when rendering overview.
@@ -1052,7 +1061,7 @@ export class MemoryService {
         availableBackends,
         layers,
       }
-      if (this.overviewVersion === startVersion) {
+      if (this.overviewVersion === startVersion && !countFailed) {
         this.overviewCache = { at: this.now(), key, value }
       }
       return value
@@ -1073,6 +1082,11 @@ export class MemoryService {
   /** The scope's entries, newest updated first (or matching `options` when supplied). */
   async list(scope: MemoryScope, options?: MemoryListOptions): Promise<MemoryEntry[]> {
     return (await this.listPage(scope, options)).items
+  }
+
+  /** The scope's builtin entries that were deleted here, which cloud sync may delete elsewhere. */
+  async deletions(scope: MemoryScope): Promise<DeletedEntry[]> {
+    return this.builtin.deletions(this.builtin.layerFor(await this.toDriverScope(scope, false)))
   }
 
   async get(scope: MemoryScope, id: string): Promise<MemoryEntry | null> {

@@ -127,6 +127,7 @@ import { readSettings } from '../settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
+import { RESOURCE_NOT_FOUND, startsAsNew } from './no-history'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
 import { declaredServers } from './project-mcp'
 import {
@@ -229,8 +230,6 @@ const AUTH_STATUS_MS = 10_000
 /** How long a context read waits for a query it just opened to connect its MCP servers. */
 const MCP_CONNECT_MS = 10_000
 const MCP_POLL_MS = 100
-/** JSON-RPC's code for a session the agent does not have, which the host reads. */
-const RESOURCE_NOT_FOUND = -32002
 const INVALID_PARAMS = -32602
 const USER_SOURCES: SettingSource[] = ['user', 'project', 'local']
 /** Minimal system prompt for hidden lightweight utility sessions (`titles`, summaries, drafts). */
@@ -1951,6 +1950,15 @@ export class ClaudeConnection implements AgentConnection {
         ],
       })
     }
+    // Every tool goes past the plugins that may stop one, whatever its permission says.
+    if (!bare) {
+      preToolUseHooks.push({
+        hooks: [
+          (hookInput, toolUseId, { signal }) =>
+            this.showToPlugins(session, hookInput, toolUseId, signal),
+        ],
+      })
+    }
     const plugins = bare
       ? []
       : (options.localPlugins ?? []).map((folder) => ({ type: 'local' as const, path: folder }))
@@ -3020,6 +3028,7 @@ export class ClaudeConnection implements AgentConnection {
       turn.reject(turn.error)
       return
     }
+    if (!turn.cancelled) session.options = { ...session.options, folderMoved: false }
     turn.resolve(this.turnResult(turn, turn.cancelled ? 'cancelled' : turn.stopReason))
     if (!turn.texts && !session.options.hidden) void this.title(session)
   }
@@ -3262,8 +3271,7 @@ export class ClaudeConnection implements AgentConnection {
     try {
       reopened = await this.open(sessionId, session.cwd, session.options, { resume: true })
     } catch (error) {
-      // Claude Code keeps no history for a session never prompted, so it starts again as new.
-      if (!(error instanceof AgentRequestError) || error.code !== RESOURCE_NOT_FOUND) throw error
+      if (!startsAsNew(error, session.options)) throw error
       if (this.done) throw this.closedError()
       if (!isCurrent()) {
         throw new AgentRequestError(
@@ -4178,6 +4186,70 @@ export class ClaudeConnection implements AgentConnection {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
         permissionDecisionReason: result.message || REJECTED,
+      },
+    }
+  }
+
+  /**
+   * Shows a tool to the plugins that may stop it before it runs. Claude Code takes the strictest
+   * answer of its hooks, so what another one allowed still stops here. A question and a plan are
+   * the user's to answer already.
+   */
+  private async showToPlugins(
+    session: Session,
+    hookInput: PreToolUseHookInput,
+    toolUseId: string | undefined,
+    signal: AbortSignal,
+  ): Promise<PreToolUseHookOutput> {
+    const toolName = hookInput.tool_name
+    const own = hookInput.agent_id && this.children.get(hookInput.agent_id) === session.id
+    const targetId = own ? hookInput.agent_id! : session.id
+    const target = this.targets.get(targetId)
+    if (
+      !target?.beforeTool ||
+      !target.hasToolPlugins?.() ||
+      toolName === 'AskUserQuestion' ||
+      toolName === 'ExitPlanMode' ||
+      isClaudeRowlessCall(toolName)
+    ) {
+      return {}
+    }
+    const input = toolInputRecord(hookInput.tool_input)
+    const id = toolUseId ?? hookInput.tool_use_id
+    const ctx = target.context()
+    const mcp = mcpCallOf(toolName)
+    const answer = await target
+      .beforeTool(
+        {
+          toolCallId: id,
+          toolEntryId: toolEntryId(ctx, id),
+          output: session.mapper.permissionTool(
+            ctx,
+            { type: 'tool_use', id, name: toolName, input },
+            targetId,
+          ),
+          options: permissionOptions(toolName, {}, session.modes),
+          ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+          ...(mcp?.direct
+            ? { mcpTool: { server: mcp.server, tool: mcp.tool, rawInput: input } }
+            : {}),
+        },
+        signal,
+      )
+      .catch(() => ({ stop: CANCELLED }))
+    // Plan mode keeps its own rules: the user's yes to a plugin does not let a tool past them.
+    if (!answer || ('approved' in answer && session.choices.mode === 'plan')) return {}
+    if ('approved' in answer) {
+      this.rememberStepApproved(session, id)
+      return {
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+      }
+    }
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: answer.stop,
       },
     }
   }

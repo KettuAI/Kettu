@@ -3095,7 +3095,7 @@ export function createGitService(
       const active = resolveState(state)
       if (!status.repo) throw new Error(t('git.notRepository'))
       const normalized = normalizeBranchGraphOptions(options)
-      const pageKey = `${normalized.limit}:${normalized.skip}`
+      const pageKey = `${normalized.limit}:${normalized.skip}:${normalized.head ? 'head' : 'all'}`
       const epoch = active.refsEpoch
       if (active.watcher?.alive === true && active.graphCache.refsEpoch === epoch) {
         const cached = lruGet(active.graphCache.pages, pageKey)

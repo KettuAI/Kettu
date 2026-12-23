@@ -15,11 +15,15 @@ import {
   type HostSyncApplyRequest,
   type HostSyncApplyResult,
   type HostSyncMemoryEntry,
+  type HostSyncDeletedMemory,
+  type HostSyncMemoryProject,
   type HostSyncProjectMetaItem,
   type HostSyncSnapshot,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
-import type { MemoryLayer } from '@shared/memory'
+import type { MemoryLayer, MemoryScope } from '@shared/memory'
+import { pluginProvider } from '@shared/plugin-additions'
+import type { DeletedEntry } from './memory/builtin-driver'
 import type { ProjectIcon } from '@shared/project-icon'
 import type { ProjectScript } from '@shared/project-scripts'
 import type { BotManager } from './bots/manager'
@@ -27,6 +31,8 @@ import type { MarketSkillsService } from './marketplace/skills'
 import type { MemoryService } from './memory/service'
 import {
   buildPortableProjectIdentities,
+  matchLocalProject,
+  matchLocalProjectByName,
   readGitOriginRepoId,
   type PortableProjectIdentity,
 } from './portable-project-key'
@@ -49,7 +55,9 @@ export interface AgentHostSyncBridgeDeps {
   workflows?: Pick<WorkflowLibrary, 'pluginWorkflowIds' | 'syncRefresh'>
   /** Optional memory service: builtin layers sync under `memory`; routing config syncs under `settings`. */
   memory?: Pick<MemoryService, 'list' | 'syncUpsert' | 'syncDelete'> &
-    Partial<Pick<MemoryService, 'isBuiltinLayer' | 'providersConfig' | 'syncApplyProviders'>>
+    Partial<
+      Pick<MemoryService, 'isBuiltinLayer' | 'providersConfig' | 'syncApplyProviders' | 'deletions'>
+    >
   /** 返回当前本机已打开/登记的项目列表，用于 Routine、Memory 与项目元数据按项目名自动关联。 */
   listProjects: () => readonly Pick<
     Project,
@@ -140,7 +148,8 @@ export class AgentHostSyncBridge {
         return []
       }),
       Promise.resolve()
-        .then(() => this.deps.providers.list())
+        // What a plugin added comes and goes with it, on the computer it is installed on.
+        .then(() => this.deps.providers.list().filter(({ id }) => pluginProvider(id) === null))
         .catch((error: unknown) => {
           unavailableScopes.push('optional.modelProviders')
           const msg = `Failed to read model providers for sync: ${errorMessage(error)}`
@@ -161,6 +170,10 @@ export class AgentHostSyncBridge {
     // 6. Export builtin-routed memory layers only (Global / Project / Bot); mark externally routed layers
     // unavailable so switching backends never tombstones synced builtin memories on other devices.
     const memories: HostSyncMemoryEntry[] = []
+    const deletedMemories: HostSyncDeletedMemory[] = []
+    let memoryProjects: HostSyncMemoryProject[] = []
+    const deletedIn = async (scope: MemoryScope): Promise<DeletedEntry[]> =>
+      (await this.deps.memory?.deletions?.(scope)) ?? []
     const isBuiltinMemoryLayer = (layer: MemoryLayer): boolean =>
       this.deps.memory?.isBuiltinLayer ? this.deps.memory.isBuiltinLayer(layer) : true
     const memoryProviders = this.deps.memory?.providersConfig?.()
@@ -180,18 +193,36 @@ export class AgentHostSyncBridge {
               updatedAt: entry.updatedAt,
             })
           }
+          for (const entry of await deletedIn({ layer: 'global' })) {
+            deletedMemories.push({ layer: 'global', ...entry })
+          }
         } else {
           unavailableScopes.push('memory.global')
         }
         if (isBuiltinMemoryLayer('project')) {
           const identities = await getProjectIdentities()
+          memoryProjects = identities.map((identity) => ({
+            rawName: identity.rawName,
+            normalizedFolder: identity.normalizedFolder,
+            normalizedName: identity.normalizedName,
+            baseKey: identity.baseKey,
+            repoId: identity.repoId,
+            activeKey: identity.activeKey,
+            disambiguatedKeys: [...identity.disambiguatedKeys],
+          }))
           for (const identity of identities) {
             const projectKey = identity.activeKey
             if (!projectKey) continue
-            const projEntries = await this.deps.memory.list({
-              layer: 'project',
-              project: identity.project.path,
-            })
+            const scope: MemoryScope = { layer: 'project', project: identity.project.path }
+            const projEntries = await this.deps.memory.list(scope)
+            for (const entry of await deletedIn(scope)) {
+              deletedMemories.push({
+                layer: 'project',
+                ...entry,
+                projectKey,
+                ...(identity.repoId ? { repoId: identity.repoId } : {}),
+              })
+            }
             for (const entry of projEntries) {
               memories.push({
                 kind: 'memory',
@@ -216,10 +247,11 @@ export class AgentHostSyncBridge {
           unavailableScopes.push('memory.bot')
         } else {
           for (const persona of botPersonas) {
-            const botEntries = await this.deps.memory.list({
-              layer: 'bot',
-              botId: persona.bot.id,
-            })
+            const scope: MemoryScope = { layer: 'bot', botId: persona.bot.id }
+            const botEntries = await this.deps.memory.list(scope)
+            for (const entry of await deletedIn(scope)) {
+              deletedMemories.push({ layer: 'bot', ...entry, botId: persona.bot.id })
+            }
             for (const entry of botEntries) {
               memories.push({
                 kind: 'memory',
@@ -301,6 +333,8 @@ export class AgentHostSyncBridge {
       routines,
       modelProviders,
       memories,
+      deletedMemories,
+      memoryProjects,
       ...(memoryProviders ? { memoryProviders } : {}),
       projectMetas,
       ...(pluginWorkflowIds && pluginWorkflowIds.length > 0 ? { pluginWorkflowIds } : {}),
@@ -485,7 +519,7 @@ export class AgentHostSyncBridge {
 
     // 4. Routines 定时任务模板更新、新建与删除
     const resolveProjectByName = (projectName: string): string | null =>
-      this.matchLocalProjectByName(projectName, projectIdentities)
+      matchLocalProjectByName(projectName, projectIdentities)
 
     if (request.routineUpserts && request.routineUpserts.length > 0) {
       const routineOutcomes: HostSyncApplyItemOutcome[] = []
@@ -530,6 +564,7 @@ export class AgentHostSyncBridge {
       const providerOutcomes: HostSyncApplyItemOutcome[] = []
       for (const provider of request.providerUpserts) {
         try {
+          if (pluginProvider(provider.id)) throw new Error('It belongs to a plugin')
           const res = await this.deps.providers.syncUpsertStructure(provider)
           if (res.warning) warnings.push(res.warning)
           if (res.status === 'skipped') {
@@ -551,6 +586,7 @@ export class AgentHostSyncBridge {
       const providerDeleteOutcomes: HostSyncApplyItemOutcome[] = []
       for (const providerId of request.providerDeletes) {
         try {
+          if (pluginProvider(providerId)) throw new Error('It belongs to a plugin')
           await this.deps.providers.syncRemoveStructure(providerId)
         } catch (error) {
           const reason = errorMessage(error)
@@ -702,7 +738,7 @@ export class AgentHostSyncBridge {
         }
       } else {
         for (const meta of request.projectMetaUpserts) {
-          const matchedPath = this.matchLocalProject(
+          const matchedPath = matchLocalProject(
             {
               folderName: meta.folderName,
               projectName: meta.name,
@@ -793,7 +829,7 @@ export class AgentHostSyncBridge {
     if (ref.layer === 'bot') {
       return ref.botId ? { layer: 'bot', botId: ref.botId } : null
     }
-    const matchedPath = this.matchLocalProject(
+    const matchedPath = matchLocalProject(
       {
         folderName: ref.folderName,
         projectName: ref.projectName,
@@ -803,160 +839,5 @@ export class AgentHostSyncBridge {
       identities,
     )
     return matchedPath ? { layer: 'project', project: matchedPath } : null
-  }
-
-  /**
-   * Resolves a portable project reference to a unique local unarchived project path.
-   * Disambiguates shared folder basenames via Git repo identity, disambiguated projectKey, and
-   * display name; returns `null` (deferring safely) whenever multiple candidates remain ambiguous.
-   */
-  private matchLocalProject(
-    ref: {
-      folderName?: string | null
-      projectName?: string | null
-      projectKey?: string | null
-      repoId?: string | null
-    },
-    identities: readonly ProjectIdentity[],
-  ): string | null {
-    if (identities.length === 0) return null
-
-    const normalizedRepo = ref.repoId ? normalizePortableRepoId(ref.repoId) : null
-    const normalizedFolder = ref.folderName ? normalizePortableProjectLabel(ref.folderName) : ''
-    const normalizedName = ref.projectName ? normalizePortableProjectLabel(ref.projectName) : ''
-    const normalizedKey = ref.projectKey ? normalizePortableProjectLabel(ref.projectKey) : ''
-    const refFolderBaseKey = normalizedFolder ? portableProjectKeyForLabel(normalizedFolder) : ''
-
-    const compatible = normalizedRepo
-      ? identities.filter((item) => !item.repoId || item.repoId === normalizedRepo)
-      : identities
-    if (compatible.length === 0) return null
-
-    const pickUnique = (initial: readonly ProjectIdentity[]): string | null => {
-      let candidates = initial
-      if (candidates.length === 1) return candidates[0]!.project.path
-      if (candidates.length === 0) return null
-      if (normalizedRepo) {
-        const byRepo = candidates.filter((item) => item.repoId === normalizedRepo)
-        if (byRepo.length === 1) return byRepo[0]!.project.path
-        if (byRepo.length > 1) candidates = byRepo
-      }
-      if (normalizedKey) {
-        const byDisambig = candidates.filter((item) => item.disambiguatedKeys.has(normalizedKey))
-        if (byDisambig.length === 1) return byDisambig[0]!.project.path
-        if (byDisambig.length > 1) candidates = byDisambig
-      }
-      if (normalizedName) {
-        const byName = candidates.filter((item) => item.normalizedName === normalizedName)
-        if (byName.length === 1) return byName[0]!.project.path
-      }
-      return null
-    }
-
-    if (normalizedRepo) {
-      const byRepo = compatible.filter((item) => item.repoId === normalizedRepo)
-      if (byRepo.length > 0) {
-        return pickUnique(byRepo)
-      }
-    }
-
-    if (normalizedKey) {
-      const byDisambiguated = compatible.filter((item) => item.disambiguatedKeys.has(normalizedKey))
-      if (byDisambiguated.length > 0) {
-        return pickUnique(byDisambiguated)
-      }
-    }
-
-    const isDisambiguatedKey = Boolean(
-      normalizedKey && refFolderBaseKey && normalizedKey !== refFolderBaseKey,
-    )
-    if (isDisambiguatedKey) {
-      if (normalizedFolder && normalizedName && normalizedName !== normalizedFolder) {
-        const byFolderAndName = compatible.filter(
-          (item) =>
-            item.normalizedFolder === normalizedFolder && item.normalizedName === normalizedName,
-        )
-        if (byFolderAndName.length === 1) return byFolderAndName[0]!.project.path
-      }
-      return null
-    }
-
-    if (normalizedFolder) {
-      const byFolder = compatible.filter((item) => item.normalizedFolder === normalizedFolder)
-      if (byFolder.length > 0) {
-        return pickUnique(byFolder)
-      }
-    }
-
-    if (normalizedKey) {
-      const byKey = compatible.filter(
-        (item) =>
-          item.normalizedFolder === normalizedKey ||
-          item.baseKey === normalizedKey ||
-          item.activeKey === normalizedKey,
-      )
-      if (byKey.length > 0) {
-        return pickUnique(byKey)
-      }
-    }
-
-    if (normalizedName) {
-      const byName = compatible.filter((item) => item.normalizedName === normalizedName)
-      if (byName.length > 0) {
-        return pickUnique(byName)
-      }
-    }
-
-    for (const candidate of [normalizedFolder, normalizedName, normalizedKey]) {
-      if (!candidate) continue
-      const cross = compatible.filter(
-        (item) => item.normalizedName === candidate || item.normalizedFolder === candidate,
-      )
-      if (cross.length > 0) {
-        return pickUnique(cross)
-      }
-    }
-
-    for (const candidate of [normalizedKey, normalizedFolder, normalizedName]) {
-      if (!candidate) continue
-      const matched = this.matchLocalProjectByName(candidate, compatible)
-      if (matched) return matched
-    }
-
-    return null
-  }
-
-  /** Matches a portable project name or key to a unique local unarchived project, returning `null` if missing or ambiguous. */
-  private matchLocalProjectByName(
-    projectName: string,
-    identities: readonly ProjectIdentity[],
-  ): string | null {
-    const target = normalizePortableProjectLabel(projectName)
-    if (!target) return null
-
-    const byName = identities.filter((item) => item.normalizedName === target)
-    if (byName.length === 1) return byName[0]!.project.path
-    if (byName.length > 1) return null
-
-    const byFolder = identities.filter((item) => item.normalizedFolder === target)
-    if (byFolder.length === 1) return byFolder[0]!.project.path
-    if (byFolder.length > 1) return null
-
-    const targetKey = portableProjectKeyForLabel(target)
-    const byKey = identities.filter(
-      (item) =>
-        (item.activeKey.length > 0 &&
-          (item.activeKey === target || item.activeKey === targetKey)) ||
-        (item.baseKey.length > 0 && (item.baseKey === target || item.baseKey === targetKey)) ||
-        item.disambiguatedKeys.has(target),
-    )
-    if (byKey.length === 1) return byKey[0]!.project.path
-    if (byKey.length > 1) return null
-
-    const byNameKey = identities.filter((item) => {
-      const nameKey = portableProjectKeyForLabel(item.rawName)
-      return nameKey.length > 0 && (nameKey === target || nameKey === targetKey)
-    })
-    return byNameKey.length === 1 ? byNameKey[0]!.project.path : null
   }
 }

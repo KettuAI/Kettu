@@ -856,10 +856,85 @@ describe('createValidators', () => {
     }
     rejects(() => run({ kind: 'text', text: 'x'.repeat(150_001) }))
     rejects(() => run({ kind: 'artifact' }))
-    rejects(() => run({ kind: 'session', id: 's1' }))
+    rejects(() => run({ kind: 'terminal', id: 's1' }))
     rejects(() => run(null))
     rejects(() => run({ kind: 'text', text: 'a' }, { entryId: 'A b' }))
     rejects(() => run({ kind: 'text', text: 'a' }, { pluginId: 'x' }))
+  })
+
+  it('takes only what each entry of a plugin is clicked on', () => {
+    const entry = { pluginId: 'p0123456789ab', entryId: 'sum' }
+    const run = (subject: unknown) => posix['plugins.slotRun']({ ...entry, subject }).subject
+    for (const subject of [
+      { kind: 'draft', text: '' },
+      { kind: 'draft', text: 'a', cut: true },
+      { kind: 'session', id: 's1' },
+      { kind: 'project', path: '/home/me/notes' },
+      { kind: 'item' },
+      { kind: 'item', id: 'tests' },
+      { kind: 'result', id: 'r1' },
+      { kind: 'window' },
+    ]) {
+      expect(run({ ...subject, junk: 1 })).toEqual(subject)
+    }
+    rejects(() => run({ kind: 'draft', text: 'x'.repeat(150_001) }))
+    rejects(() => run({ kind: 'draft' }))
+    rejects(() => run({ kind: 'session' }))
+    rejects(() => run({ kind: 'project', path: 'notes' }))
+    rejects(() => run({ kind: 'item', id: 'x'.repeat(101) }))
+    rejects(() => run({ kind: 'result' }))
+  })
+
+  it('checks what a view of a plugin is shown for', () => {
+    const view = { pluginId: 'p0123456789ab', viewId: 'table' }
+    const about = (given: unknown) => posix['plugins.viewData']({ ...view, about: given }).about
+    for (const given of [
+      { kind: 'card', entry: 'minutes' },
+      { kind: 'file', entry: 'csv', projectPath: '/home/me/notes', path: 'a/b.csv' },
+      { kind: 'file', entry: 'csv', projectPath: '/home/me/notes', path: 'b.csv', sessionId: 's1' },
+      { kind: 'code', entry: 'csv', language: 'csv', code: 'a,b' },
+      { kind: 'tool', entry: 'look', sessionId: 's1', callId: 'c1' },
+    ]) {
+      expect(about({ ...given, junk: 1 })).toEqual(given)
+    }
+    rejects(() => about({ kind: 'page', entry: 'csv' }))
+    rejects(() => about({ kind: 'card' }))
+    rejects(() => about({ kind: 'card', entry: 'A b' }))
+    rejects(() => about({ kind: 'file', entry: 'csv', projectPath: 'notes', path: 'b.csv' }))
+    const file = { kind: 'file', entry: 'csv', projectPath: '/home/me/notes' }
+    rejects(() => about(file))
+    rejects(() => about({ ...file, path: '/etc/passwd' }))
+    const code = 'x'.repeat(200_001)
+    rejects(() => about({ kind: 'code', entry: 'csv', language: 'csv', code }))
+    rejects(() => about({ kind: 'tool', entry: 'look', sessionId: 's1' }))
+  })
+
+  it('checks what the entries of plugins are asked for', () => {
+    const entry = { pluginId: 'p0123456789ab', entryId: 'sum' }
+    const items = posix['plugins.slotItems']
+    expect(items({ ...entry, sessionId: 's1', fresh: true, junk: 1 })).toEqual({
+      ...entry,
+      sessionId: 's1',
+      fresh: true,
+    })
+    rejects(() => items({ ...entry, entryId: 'A b' }))
+    rejects(() => items({ ...entry, fresh: 'yes' }))
+
+    expect(posix['plugins.placed']({ slot: 'tray.widget', junk: 1 })).toEqual({
+      slot: 'tray.widget',
+    })
+    rejects(() => posix['plugins.placed']({ slot: 'board.status' }))
+
+    const search = posix['plugins.slotSearch']
+    expect(search({ ...entry, query: 'a', junk: 1 })).toEqual({ ...entry, query: 'a' })
+    rejects(() => search({ ...entry, query: 'x'.repeat(501) }))
+
+    const save = posix['plugins.slotExport']
+    const given = { ...entry, of: 'artifact', title: 'A', type: 'document', text: '# A' }
+    expect(save({ ...given, junk: 1 })).toEqual(given)
+    expect(save({ ...given, title: 'x'.repeat(400) }).title).toHaveLength(300)
+    rejects(() => save({ ...given, of: 'file' }))
+    rejects(() => save({ ...given, text: 7 }))
   })
 
   it('checks where a skill to add comes from', () => {
@@ -1684,6 +1759,14 @@ describe('createValidators', () => {
     ).toEqual({ path: '/a', repositoryPath: '/a/packages/nested/repo' })
     rejects(() => posix['projects.addRepository']({ path: '/a', repositoryPath: 'relative' }))
     rejects(() => windows['projects.addRepository']({ path: 'C:\\a', repositoryPath: '/posix' }))
+
+    for (const method of ['projects.checkFolder', 'projects.changeFolder'] as const) {
+      expect(posix[method]({ path: '/a', to: '/b' })).toEqual({ path: '/a', to: '/b' })
+      rejects(() => posix[method]({ path: '/a' }))
+      rejects(() => posix[method]({ path: '/a', to: 'relative' }))
+      rejects(() => posix[method]({ path: 'relative', to: '/b' }))
+      rejects(() => windows[method]({ path: 'C:\\a', to: '/posix' }))
+    }
   })
 
   it('keeps optional fields out when absent', () => {
@@ -1868,6 +1951,8 @@ describe('createValidators', () => {
   it('checks sessions.retry with and without optional switchAgent', () => {
     const retry = posix['sessions.retry']
     expect(retry({ sessionId: 's', extra: 1 })).toEqual({ sessionId: 's' })
+    expect(retry({ sessionId: 's', startOver: true })).toEqual({ sessionId: 's', startOver: true })
+    expect(() => retry({ sessionId: 's', startOver: 'yes' })).toThrow()
     expect(
       retry({
         sessionId: 's',
@@ -2292,6 +2377,24 @@ describe('routine requests', () => {
     })
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 0 } }))
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 1000 } }))
+  })
+
+  it('takes the mark to keep all only as a boolean, and counts for one of the choices', () => {
+    const routineId = 'r-0123456789ab'
+    const all = { keptRunSessions: 200, keepAllRunSessions: true }
+    expect(posix['routines.create']({ ...draft, ...all })).toMatchObject(all)
+    expect(posix['routines.update']({ routineId, changes: all })).toEqual({
+      routineId,
+      changes: all,
+    })
+    rejects(() => posix['routines.create']({ ...draft, keepAllRunSessions: 'yes' }))
+    rejects(() => posix['routines.update']({ routineId, changes: { keepAllRunSessions: 1 } }))
+    expect(posix['routines.countRemoved']({ routineId, keptRunSessions: 10 })).toEqual({
+      routineId,
+      keptRunSessions: 10,
+    })
+    rejects(() => posix['routines.countRemoved']({ routineId, keptRunSessions: 30 }))
+    rejects(() => posix['routines.countRemoved']({ keptRunSessions: 10 }))
   })
 
   it('validates botId on routine create and update', () => {
@@ -6707,6 +6810,15 @@ describe('static model provider requests', () => {
     rejects(() => posix['agentInbox.list']({ limit: 0 }))
     rejects(() => posix['agentInbox.list']({ limit: 501 }))
     rejects(() => posix['agentInbox.list']({ limit: 1.5 }))
+    expect(posix['agentInbox.list']({ page: 200, cursor: 'open:5:ibx-1' })).toEqual({
+      page: 200,
+      cursor: 'open:5:ibx-1',
+    })
+    rejects(() => posix['agentInbox.list']({ page: 0 }))
+    rejects(() => posix['agentInbox.list']({ page: 501 }))
+    rejects(() => posix['agentInbox.list']({ page: '200' }))
+    rejects(() => posix['agentInbox.list']({ cursor: 'open:5:ibx-1' }))
+    rejects(() => posix['agentInbox.list']({ page: 200, cursor: 'x'.repeat(201) }))
 
     // agentInbox.answer
     expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: 'approve' })).toEqual({

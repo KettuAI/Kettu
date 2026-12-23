@@ -102,8 +102,12 @@ export const CODEBUDDY_CLIENT_META = { 'codebuddy.ai': { modelCallMetrics: true 
  * The model call a `usage_update` settles, timed by CodeBuddy from sending it to its end. The list
  * holds one entry per attempt, so a retried call counts only the attempt that succeeded, without
  * the failed ones and the waits between them. Null when its tokens or its time are missing.
+ * Reasoning text counts as its first token, so only reasoning it did not show came before that.
  */
-export function codebuddyCallSpeed(update: { _meta?: unknown }): SpeedSample | null {
+export function codebuddyCallSpeed(
+  update: { _meta?: unknown },
+  showedThought: boolean,
+): SpeedSample | null {
   const usage = isRecord(update._meta) ? update._meta.usage : null
   const attempts = isRecord(usage) ? usage.model_calls : null
   if (!Array.isArray(attempts)) return null
@@ -112,7 +116,12 @@ export function codebuddyCallSpeed(update: { _meta?: unknown }): SpeedSample | n
   const tokens = nonNegativeInt(call.output_tokens)
   const ms = nonNegativeInt(call.duration_ms)
   if (!tokens || !ms) return null
-  return timeRequest(tokens, 0, nonNegativeInt(call.time_to_first_token_ms), ms)
+  const details = isRecord(usage) ? usage.completion_tokens_details : null
+  const reasoning =
+    nonNegativeInt(isRecord(usage) ? usage.completion_thinking_tokens : null) ??
+    nonNegativeInt(isRecord(details) ? details.reasoning_tokens : null)
+  const hidden = showedThought ? 0 : reasoning
+  return timeRequest(tokens, 0, nonNegativeInt(call.time_to_first_token_ms), ms, hidden)
 }
 
 function shareOf(tokens: number, size: number): number | null {

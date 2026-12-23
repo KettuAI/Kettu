@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import type WebSocket from 'ws'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { redactLogText } from '@shared/log/process-log'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
@@ -15,6 +16,7 @@ import {
   type PluginHostToAgent,
 } from '@shared/plugin-host'
 import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
+import type { PluginClickContract } from '@shared/plugin-slot-content'
 import type { PluginViewDecl } from '@shared/plugin-views'
 import { PLUGIN_PERMISSIONS } from '@shared/plugins'
 import { PLUGIN_SYNC_LIMITS, pluginSyncBackendId, syncBackendTrigger } from '@shared/plugin-sync'
@@ -641,6 +643,9 @@ function apiDeps() {
     project: vi.fn(),
     start: vi.fn(async () => 'new'),
     send: vi.fn(async () => ({ delivered: 'sent' as const })),
+    fork: vi.fn(async () => 'fork'),
+    limits: () => ({ atOnce: null, perDay: null }),
+    widestMode: () => 'default' as const,
     now: () => 0,
   }
   const transport = vi.fn<HttpTransport>(async () => ({
@@ -675,11 +680,18 @@ describe('the plugin API', () => {
     for (const [name, call] of Object.entries(api)) {
       if (call.permission === null) continue
       gated++
-      const needs = call.permission === 'network' ? 'network:<domain>' : call.permission
+      // A call that takes any of several names them all.
+      const needs =
+        call.permission === 'network'
+          ? '"network:<domain>"'
+          : [call.permission]
+              .flat()
+              .map((permission) => `"${permission}"`)
+              .join(' or ')
       expect(
         await client.call('bare', 'call', [name, 'https://api.example.com/', {}]),
         name,
-      ).toEqual({ error: expect.stringContaining(`"${needs}"`) })
+      ).toEqual({ error: expect.stringContaining(needs) })
     }
     expect(gated).toBeGreaterThan(0)
     expect(transport).not.toHaveBeenCalled()
@@ -692,13 +704,16 @@ describe('the plugin API', () => {
     const { deps } = apiDeps()
     const api = createPluginApi(deps)
     const { client, add } = setup(api)
-    for (const permission of PLUGIN_PERMISSIONS) {
-      add(`only-${permission}`, RELAY, ['command:run'], [permission])
-      await client.activate(`only-${permission}`, 'command:run')
+    const network = ['network.custom', 'network:*']
+    for (const [index, permission] of PLUGIN_PERMISSIONS.entries()) {
+      const id = `only-${index}`
+      add(id, RELAY, ['command:run'], [permission])
+      await client.activate(id, 'command:run')
       for (const [name, call] of Object.entries(api)) {
-        if (call.permission === null || call.permission === permission) continue
-        if (permission === 'network.custom' && call.permission === 'network') continue
-        const answer = (await client.call(`only-${permission}`, 'call', [name, {}])) as {
+        if (call.permission === null) continue
+        if ([call.permission].flat().includes(permission)) continue
+        if (network.includes(permission) && call.permission === 'network') continue
+        const answer = (await client.call(id, 'call', [name, {}])) as {
           error?: string
         }
         expect(answer.error, `${permission} for ${name}`).toContain('needs the permission')
@@ -707,7 +722,9 @@ describe('the plugin API', () => {
     // Every call asks for a permission a plugin can declare.
     for (const call of Object.values(api)) {
       if (call.permission === null || call.permission === 'network') continue
-      expect(PLUGIN_PERMISSIONS as readonly string[]).toContain(call.permission)
+      for (const permission of [call.permission].flat()) {
+        expect(PLUGIN_PERMISSIONS as readonly string[]).toContain(permission)
+      }
     }
   })
 
@@ -833,7 +850,8 @@ describe('the plugin API', () => {
   })
 
   it('only adds calls within a version', () => {
-    // The calls version 1 shipped with; one that goes missing or changes its permission breaks plugins.
+    // The calls version 1 shipped with; one that goes missing or no longer takes its permission
+    // breaks plugins.
     const shipped: Record<string, string | null> = {
       'api.version': null,
       'app.locale': null,
@@ -853,7 +871,7 @@ describe('the plugin API', () => {
     }
     const api = createPluginApi(apiDeps().deps)
     for (const [name, permission] of Object.entries(shipped)) {
-      expect(api[name]?.permission, name).toBe(permission)
+      expect([api[name]?.permission].flat(), name).toContain(permission)
     }
     expect(api['crypto.sha256']?.permission).toBeNull()
     expect(api['crypto.hmacSha256']?.permission).toBeNull()
@@ -871,6 +889,7 @@ describe('the sample plugin and the published types', () => {
       'sessions.summary',
       'prompt.attach',
       'requests.check',
+      'system.notify',
       'network:hooks.example.com',
     ])
     expect(pkg.contents.events).toEqual([
@@ -883,6 +902,11 @@ describe('the sample plugin and the published types', () => {
       { slot: 'message.action', id: 'count-words', icon: 'chart' },
       { slot: 'artifact.action', id: 'post-artifact' },
       { slot: 'browser.action', id: 'post-page' },
+      { slot: 'composer.action', id: 'insert-digest' },
+      { slot: 'statusbar.item', id: 'waiting', view: 'states' },
+      { slot: 'search.source', id: 'find-state' },
+      { slot: 'export.format', id: 'outline', when: { of: ['conversation'] } },
+      { slot: 'notice.kind', id: 'post-failed' },
     ])
     expect(pkg.contents.warnings).toEqual([])
     expect(pkg.contents.mentions).toMatchObject([{ id: 'states' }])
@@ -995,18 +1019,10 @@ describe('the sample plugin and the published types', () => {
     ])
   })
 
-  it('answers a click on its entry with only what was clicked, and may then take the user on', async () => {
+  /** The sample as a window reaches it, with more of a script after its own. */
+  const shown = async (more: string, permissions: string[] = []) => {
     const pkg = readPackage(await readPackageFolder(path.join(folder, 'sample')), '0.0.0')
     const own = await readFile(path.join(folder, 'sample/sh.kettu/main.js'), 'utf8')
-    const source = `${own}
-      const told = []
-      exports.told = () => told
-      exports.jump = () => kettu.call('ui.focusSession', 's1').then(() => 'went', (e) => e.message)
-      kettu.on('slot.run', async (asked) => {
-        told.push(asked)
-        await kettu.call('ui.setBadge', 'digest', told.length)
-        if (asked.text === 'go') await kettu.call('ui.focusSession', 's1')
-      })`
     const sent: { ports: readonly string[]; event: unknown }[] = []
     const broadcast = vi.fn()
     const session = { id: 's1', title: 'Plan', projectPath: '/work', status: 'ready' }
@@ -1029,14 +1045,10 @@ describe('the sample plugin and the published types', () => {
       log: () => {},
     } as unknown as PluginHostParts
     const hold: { ui?: PluginInterface } = {}
-    const { deps } = apiDeps()
-    const domains = createPluginDomains(() => ({
-      ...parts,
-      userActions: hold.ui!.userActions,
-      badges: hold.ui!.badges,
-    }))
+    const { deps, sessions } = apiDeps()
+    const domains = createPluginDomains(() => ({ ...parts, ...hold.ui!.shown }))
     const { client, add } = setup(createPluginApi({ ...deps, domains: domains.calls }))
-    hold.ui = new PluginInterface(
+    const ui = new PluginInterface(
       () => parts,
       new PluginViews({
         client,
@@ -1046,13 +1058,30 @@ describe('the sample plugin and the published types', () => {
         log: () => {},
         note: () => {},
         context: async () => null,
+        subjects: { of: async () => null },
         images: {} as never,
+        page: async () => '',
         refreshes: {} as never,
       }),
     )
-    add('sample', source, ['slot:count-words', 'slot:post-page'], [])
+    hold.ui = ui
+    const wakes = pkg.contents.slots!.map(({ id }) => `slot:${id}`)
+    add('sample', `${own}\n${more}`, wakes, permissions)
+    return { ui, client, sessions, sent, broadcast }
+  }
+
+  it('answers a click on its entry with only what was clicked, and may then take the user on', async () => {
+    const { ui, client, sent, broadcast } = await shown(`
+      const told = []
+      exports.told = () => told
+      exports.jump = () => kettu.call('ui.focusSession', 's1').then(() => 'went', (e) => e.message)
+      kettu.on('slot.run', async (asked) => {
+        told.push(asked)
+        await kettu.call('ui.setBadge', 'digest', told.length)
+        if (asked.text === 'go') await kettu.call('ui.focusSession', 's1')
+      })`)
     const click = (text: string, port = 'window') =>
-      hold.ui!.run(
+      ui.run(
         {
           pluginId: 'sample',
           entryId: 'count-words',
@@ -1093,6 +1122,56 @@ describe('the sample plugin and the published types', () => {
     expect(sent).toHaveLength(2)
   })
 
+  it('shows the line it set, lists its results and makes a file of a long text, part by part', async () => {
+    const { ui, client, sessions, broadcast } = await shown(
+      `exports.count = () => kettu.call('sessions.list', {}).then(({ sessions }) =>
+        kettu.call('ui.setItem', 'waiting', { text: 'Now', value: String(sessions.length) }))`,
+      ['sessions.summary'],
+    )
+    const waiting = { status: 'awaiting_permission', origin: 'user', archivedAt: null }
+    sessions.list.mockReturnValue([{ id: 'a', ...waiting }] as never)
+    const ask = <M extends keyof PluginClickContract>(
+      method: M,
+      params: PluginClickContract[M]['params'],
+    ) => ui.handlers[method](params as never, { portId: 'window' } as never)
+    const line = { pluginId: 'sample', entryId: 'waiting' }
+    expect(await ask('plugins.slotItems', line)).toEqual({
+      ok: true,
+      items: [{ text: 'Waiting', value: '1', tone: 'warning' }],
+    })
+    sessions.list.mockReturnValue(['a', 'b'].map((id) => ({ id, ...waiting })) as never)
+    await client.call('sample', 'count', [])
+    const items = [{ text: 'Now', value: '2' }]
+    expect(await ask('plugins.slotItems', line)).toEqual({ ok: true, items })
+    await vi.waitFor(() =>
+      expect(broadcast).toHaveBeenLastCalledWith({
+        type: 'plugins.items',
+        ...line,
+        sessionId: null,
+        shows: { items },
+      }),
+    )
+
+    const found = { pluginId: 'sample', entryId: 'find-state', query: 'await' }
+    expect(await ask('plugins.slotSearch', found)).toMatchObject({
+      ok: true,
+      rows: [{ id: 'awaiting_permission', subtitle: '2 sessions', open: { view: 'state' } }],
+    })
+    const text = `# One\n${`${'words '.repeat(20)}\n`.repeat(4_000)}## Two\n`
+    const made = await ask('plugins.slotExport', {
+      pluginId: 'sample',
+      entryId: 'outline',
+      of: 'conversation',
+      title: 'Plan',
+      text,
+    })
+    expect(made).toEqual({
+      ok: true,
+      name: 'Plan.md',
+      content: [{ text: '# One\n' }, { text: '## Two\n' }],
+    })
+  })
+
   it('gives a page of blocks and has it read again once it changed, through the hooks', async () => {
     const source = await readFile(path.join(folder, 'sample/sh.kettu/main.js'), 'utf8')
     const manifest = JSON.parse(
@@ -1120,10 +1199,12 @@ describe('the sample plugin and the published types', () => {
       log: () => {},
       note,
       context: async () => null,
+      subjects: { of: async () => null },
       images: { fill: async () => {} } as never,
+      page: async () => '',
       refreshes,
     })
-    const window = { portId: 'window', drawsPages: true }
+    const window = { portId: 'window', drawsPages: true, drawsFrames: true }
     const read = () => views.data('sample', 'digest', {}, {}, window)
     expect(await read()).toMatchObject({
       ok: true,
@@ -1229,6 +1310,37 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     expect(joined).not.toContain('/Users/alice')
     expect(joined).toContain(REDACTED)
     expect(joined).toContain('~/work')
+  })
+
+  it('masks in the plugin host’s own log the secrets a script was given', async () => {
+    const key = 'entered-by-the-user-0123'
+    const secret = 'Zq3v'.repeat(8)
+    const { client, add, logs } = setup({
+      'settings.secret': { permission: null, run: () => key },
+      'network.listen': {
+        permission: null,
+        run: () => ({
+          handle: 'h1',
+          name: 'Hook',
+          port: 4100,
+          url: `http://127.0.0.1:4100/${secret}`,
+        }),
+      },
+    })
+    add(
+      'talker',
+      `exports.talk = async () => {
+        console.log('key', await kettu.call('settings.secret', 'key'))
+        const { url } = await kettu.call('network.listen', { name: 'Hook' })
+        console.log('listening on ' + url)
+      }`,
+    )
+    await client.activate('talker', 'command:run')
+    await client.call('talker', 'talk', [])
+    const written = redactLogText(logs.join('\n'))
+    expect(written).toContain(`key ${REDACTED}`)
+    expect(written).toContain(`listening on http://127.0.0.1:4100/${REDACTED}`)
+    expect(written).not.toContain(key)
   })
 
   it('records crash and circuit breaker disable events and retains them across host idle stop', async () => {

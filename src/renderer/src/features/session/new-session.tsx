@@ -85,6 +85,7 @@ import { openInstall } from '@renderer/features/settings/harness-install'
 import { OptionMenu } from '@renderer/features/session/composer/control-row'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
+import { NewSessionModeEffect } from '@renderer/features/permissions/mode-effects'
 import { pickScopeKey } from '@renderer/features/session/composer/use-pick'
 import { nextChoice } from '@renderer/features/session/composer/modes'
 import {
@@ -109,6 +110,7 @@ import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
 import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { ComposerSlot } from '@renderer/features/slots/composer-slot'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
@@ -2008,7 +2010,19 @@ function DraftComposer({
       rawEffort?.id,
     ],
   )
-  const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
+  const modeControl = useModeControl(mode, pickMode, {
+    scopeKey: modeScopeKey,
+    explain: (value) =>
+      agentId && (
+        <NewSessionModeEffect
+          hostId={hostId}
+          agentId={agentId}
+          mode={value}
+          config={config}
+          workflow={startingTask}
+        />
+      ),
+  })
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string
@@ -2269,6 +2283,7 @@ function DraftComposer({
           models={[]}
           extra={
             <>
+              <ComposerSlot box={box} />
               <PromptStashTrigger
                 visible={stash.canStash && !stash.disabled}
                 onStash={stash.stashCurrent}

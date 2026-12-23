@@ -338,6 +338,10 @@ export interface TestHostOptions {
   hostBridge?: HostOptions['hostBridge']
   /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
+  /** Called when the host ends itself for its parent to start another. */
+  onExit?: () => void
+  /** Hears every message to the main process, also of a host whose start fails. */
+  onSent?: (message: HostToMain) => void
   /** The recalls the Marketplace lists, read at each request; none unless given. */
   recalls?: () => PluginRecall[]
 }
@@ -445,6 +449,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       : {}),
     send: (message) => {
       sent.push(structuredClone(message))
+      options.onSent?.(message)
       if (message.type === 'host:plugin-host') plugins?.want(message.run)
       // The key store main keeps the secrets of plugins in, as it answers the host.
       if (message.type === 'host:plugin-secret') {
@@ -462,6 +467,10 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         if (values) channelSecrets[connectionId] = values
         else delete channelSecrets[connectionId]
         queueMicrotask(() => started?.botChannelSecretResult(callId, null))
+      }
+      if (message.type === 'host:provider-key') {
+        const { callId } = message
+        queueMicrotask(() => started?.providerKeyResult(callId, null))
       }
       // The settings a plugin install reads are the defaults; also supports registering isolated config dirs.
       if (message.type === 'host:settings-call') {
@@ -544,6 +553,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         })
       }
     },
+    ...(options.onExit ? { exit: options.onExit } : {}),
     git: options.git ?? null,
     launcher,
     resolveEnv:

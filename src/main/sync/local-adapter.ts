@@ -844,6 +844,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           : {}),
       },
       ...(hostSnapshot?.memories ? { memories: hostSnapshot.memories } : {}),
+      ...(hostSnapshot?.deletedMemories ? { deletedMemories: hostSnapshot.deletedMemories } : {}),
+      ...(hostSnapshot?.memoryProjects ? { memoryProjects: hostSnapshot.memoryProjects } : {}),
       ...(hostSnapshot?.memoryProviders ? { memoryProviders: hostSnapshot.memoryProviders } : {}),
       ...(secretsVault ? { secretsVault } : {}),
       hostsNetwork,

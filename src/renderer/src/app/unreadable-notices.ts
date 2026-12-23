@@ -39,6 +39,6 @@ export async function showUnreadableNotices(hostId: string | null): Promise<void
     for (const notice of notices) show(hostId, notice)
     await hostAt(hostId, 'sessions.unreadable', { seen: notices.map((notice) => notice.id) })
   } catch {
-    // A host before 0.1.99 has none; any other is asked again with the next connection.
+    // A host before 0.1.98 has none; any other is asked again with the next connection.
   }
 }

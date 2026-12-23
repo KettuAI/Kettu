@@ -10,6 +10,9 @@ import type {
   PlanLimit,
 } from './agent-host'
 import type { IpcEventChannel, KettuApi } from './ipc'
+import { PLACED_EVENTS, PLACED_METHODS } from './plugin-placed'
+import { PLUGIN_ITEM_LIMITS } from './plugin-slot-content'
+import { isPluginSlotKey, type PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
 import type { TrayWidgetItem } from './tray-widgets'
 
@@ -36,15 +39,22 @@ export type TrayTarget =
   /** The Settings row of a switch's tile. */
   | { kind: 'setting'; row: TraySwitch }
   | { kind: 'page'; page: TrayPage }
+  /** What a plugin's tile leads to, by its entry and the id its script gave the line. */
+  | { kind: 'plugin'; entry: PluginSlotKey; item?: string }
 
 const isOneOf = <T extends string>(list: readonly T[], value: unknown): value is T =>
   (list as readonly unknown[]).includes(value)
 
 export function isTrayTarget(value: unknown): value is TrayTarget {
   if (typeof value !== 'object' || value === null) return false
-  const { kind, row, page } = value as Record<string, unknown>
+  const { kind, row, page, entry, item } = value as Record<string, unknown>
   if (kind === 'setting') return isOneOf(TRAY_SWITCHES, row)
   if (kind === 'page') return isOneOf(TRAY_PAGES, page)
+  if (kind === 'plugin') {
+    const named =
+      item === undefined || (typeof item === 'string' && item.length <= PLUGIN_ITEM_LIMITS.id)
+    return isPluginSlotKey(entry) && named
+  }
   return kind === 'app' || kind === 'new-session' || kind === 'settings'
 }
 
@@ -67,8 +77,8 @@ export const TRAY_LIMIT_KEYS = { max: 64, chars: 1024 }
 
 /**
  * The agent host's methods the panel may call: its agents with their plan limits, a read of an
- * account's limits, and the routines whose mark the Routines page carries. The panel's preload
- * refuses every other method.
+ * account's limits, the routines whose mark the Routines page carries, and what plugins' tiles
+ * show. The panel's preload refuses every other method.
  */
 export const TRAY_HOST_METHODS = [
   'agents.list',
@@ -76,6 +86,7 @@ export const TRAY_HOST_METHODS = [
   'routines.list',
   'usage.summary',
   'usage.status',
+  ...PLACED_METHODS,
 ] as const satisfies readonly HostMethod[]
 
 export type TrayHostMethod = (typeof TRAY_HOST_METHODS)[number]
@@ -91,6 +102,7 @@ export const TRAY_HOST_EVENTS = [
   'routine.removed',
   'routine.run',
   'usage.status',
+  ...PLACED_EVENTS,
 ] as const satisfies readonly HostEvent['type'][]
 
 /** The broadcasts the panel's page takes while it shows; none while it is hidden. */

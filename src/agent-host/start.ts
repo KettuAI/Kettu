@@ -102,6 +102,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         ? { liveActivityEnabled: message.liveActivityEnabled }
         : {}),
       send,
+      exit: () => setImmediate(() => process.exit(0)),
       onCreated: (created) => {
         createdHost = created
       },
@@ -115,7 +116,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     host.catch((error: unknown) => {
       // Without its state the host cannot run; main restarts it with backoff.
       console.error('Agent host failed to start:', error)
-      process.exit(1)
+      // What it sent about the failure leaves first.
+      setTimeout(() => process.exit(1), 100)
     })
   }
 
@@ -287,6 +289,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         if (Number.isSafeInteger(message.callId) && typeof message.ok === 'boolean') {
           withCreatedHost((h) => h.openBrowserResult(message.callId, message.ok))
         }
+        break
+      case 'plugin-system-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) => h.pluginSystem.answered(message.callId, message.answer))
+        }
+        break
+      case 'plugin-system-event':
+        withCreatedHost((h) => h.pluginSystem.happened(message.event))
         break
       case 'decision-render-result':
         if (

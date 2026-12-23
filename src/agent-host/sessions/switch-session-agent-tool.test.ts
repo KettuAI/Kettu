@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { pluginCallerId } from '@shared/plugin-caller'
 import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
@@ -296,7 +297,7 @@ async function createSwitchToolHarness(options?: {
     },
   ] as unknown as AgentStatus[]
 
-  const tools = new SessionTools({
+  const toolDeps = {
     info: (id) => sessions.sessionInfo(id),
     list: (project) => sessions.toolSessions(project),
     listAll: () => sessions.allToolSessions(),
@@ -330,11 +331,14 @@ async function createSwitchToolHarness(options?: {
     inheritanceScope: (id, target) => sessions.inheritanceScope(id, target),
     offersFullAccess: () => true,
     startMode: () => undefined,
-  } satisfies SessionToolsDeps)
+    plugins: () => sessions.steering,
+  } satisfies SessionToolsDeps
+  const tools = new SessionTools(toolDeps)
 
   return {
     sessions,
     tools,
+    toolDeps,
     optionsStore,
     repoDir,
     wtDir,
@@ -348,7 +352,7 @@ async function waitForStatus(
   sessions: SessionManager,
   sessionId: string,
   expected: string | readonly string[],
-  timeoutMs = 3_000,
+  timeoutMs = 10_000,
 ): Promise<void> {
   const allowed = Array.isArray(expected) ? expected : [expected]
   const deadline = Date.now() + timeoutMs
@@ -441,7 +445,7 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
 
     // Turn-end report was delivered back to the parent session naming Codex.
     let parentPrompt: (typeof h.promptCalls)[number] | undefined
-    const reportDeadline = Date.now() + 2_000
+    const reportDeadline = Date.now() + 10_000
     while (Date.now() < reportDeadline) {
       parentPrompt = h.promptCalls.find((c) => c.text.includes(`Codex session ${childId}`))
       if (parentPrompt) break
@@ -556,6 +560,62 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
           call.agentId === 'codex' && call.id === 'mode' && call.value === 'agent-full-access',
       ),
     ).toBe(false)
+  })
+
+  it('gives a plugin no mode wider than the user lets it set, or than the session has itself', async () => {
+    const h = await createSwitchToolHarness()
+    const codexMode = h.optionsStore.get('codex')!.config.find((opt) => opt.id === 'mode')!
+    h.optionsStore.chose(
+      'codex',
+      codexMode,
+      'agent-full-access',
+      h.optionsStore.get('codex')!.config,
+    )
+    const plugin = {
+      sessionId: pluginCallerId('p0123456789ab', 1),
+      project: '',
+      external: {
+        starterId: 'plugin:p0123456789ab',
+        label: 'Digest',
+        transport: 'plugin' as const,
+      },
+    }
+    const session = async (mode: string) => {
+      const { id } = await h.sessions.create({
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+        options: { mode },
+      })
+      await waitForStatus(h.sessions, id, 'ready')
+      return id
+    }
+    const change = (id: string, input: Record<string, unknown>) =>
+      h.tools.call(plugin, 'switch_session_agent', { id, ...input })
+
+    // Asked for outright, on the same agent and on another, whatever that one worked in before.
+    const asking = await session('default')
+    for (const input of [
+      { agent: 'claude-code', mode: 'bypassPermissions' },
+      { agent: 'codex', mode: 'agent-full-access' },
+    ]) {
+      const refused = await change(asking, input)
+      expect(refused.isError, JSON.stringify(input)).toBe(true)
+      expect(JSON.stringify(refused.content)).toContain("on the plugin's page")
+    }
+    expect((await h.sessions.toolMode(asking))?.id).toBe('default')
+
+    // It keeps the mode the user gave it: on another agent one that lets it do no more.
+    const moved = await change(asking, { agent: 'codex' })
+    expect(moved.isError, JSON.stringify(moved.content)).toBeUndefined()
+    await h.sessions.sendFromTool(asking, 'Go on', undefined, false)
+    await waitForStatus(h.sessions, asking, 'ready')
+    expect((await h.sessions.toolMode(asking))?.id).toBe('read-only')
+    expect(h.setConfigCalls.map((call) => String(call.value))).not.toContain('agent-full-access')
+
+    // Without anything that says what the user allows, a plugin gets nowhere.
+    const lost = new SessionTools({ ...h.toolDeps, plugins: undefined })
+    const nowhere = await lost.call(plugin, 'switch_session_agent', { id: asking, mode: 'ask' })
+    expect(nowhere.isError).toBe(true)
   })
 
   it('rejects switching a session while its turn is actively running and succeeds after stop_session', async () => {

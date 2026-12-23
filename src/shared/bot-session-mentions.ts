@@ -36,12 +36,14 @@ const LEGACY_SINGLE_HEADER =
 const LEGACY_PLURAL_HEADER =
   'Referenced project sessions (use `get_session`, `read_session_history`, or `send_message` with exact `id`):'
 
-const KNOWN_HEADERS = new Set([
+/** The lines a block of referenced sessions starts with. */
+export const SESSION_MENTION_HEADERS: readonly string[] = [
   GENERAL_HEADER,
   GENERAL_HEADER_BACKTICKED,
   LEGACY_SINGLE_HEADER,
   LEGACY_PLURAL_HEADER,
-])
+]
+const KNOWN_HEADERS = new Set(SESSION_MENTION_HEADERS)
 
 const SESSION_LINE_RE =
   /^- \[(.+)\]\(kettu:\/\/session\/([^)\s]+)\) \(`sessionId`: `([^`\r\n]+)`, `project`: `([^`\r\n]+)`(?:, `host`: `([^`\r\n]+)`)?(?:, `hostName`: `([^`\r\n]+)`)?(?:, `status`: `([^`\r\n]+)`)?\)$/
@@ -741,6 +743,8 @@ export interface FilterMentionableSessionsOptions {
   includeArchived?: boolean
   /** Optional free-text filter matched against session title and project name. */
   query?: string
+  /** Sessions their host found for `query`, which it matches on more than is read here. */
+  matchedIds?: ReadonlySet<string>
   /** Fallback title when a session has no title yet. */
   untitledLabel?: string
   /** Fallback project label for no-project sessions. */
@@ -773,6 +777,7 @@ export function filterMentionableSessions(
     currentProjectPlatform = 'linux',
     includeArchived = false,
     query = '',
+    matchedIds,
     untitledLabel = 'Untitled session',
     noProjectLabel = 'No project',
   } = options
@@ -798,7 +803,7 @@ export function filterMentionableSessions(
         noProjectLabel
     const hostName = candidate.hostName ? singleLineText(candidate.hostName) || null : null
 
-    if (needle !== '') {
+    if (needle !== '' && !matchedIds?.has(candidate.sessionId)) {
       const hay = `${title}\n${projectName}`.toLowerCase()
       if (!hay.includes(needle)) continue
     }

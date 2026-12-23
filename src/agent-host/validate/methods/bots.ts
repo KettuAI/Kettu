@@ -172,6 +172,23 @@ export function botsValidators(
         }
         result.limit = o.limit
       }
+      if (o.page !== undefined) {
+        if (
+          typeof o.page !== 'number' ||
+          !Number.isSafeInteger(o.page) ||
+          o.page < 1 ||
+          o.page > AGENT_INBOX_LIMITS.maxListLimit
+        ) {
+          throw invalidParams(
+            `page must be an integer between 1 and ${AGENT_INBOX_LIMITS.maxListLimit}`,
+          )
+        }
+        result.page = o.page
+      }
+      if (o.cursor !== undefined) {
+        if (result.page === undefined) throw invalidParams('cursor needs page')
+        result.cursor = string(o, 'cursor', AGENT_INBOX_LIMITS.maxCursorChars)
+      }
       return result
     },
     'agentInbox.answer': (params) => {

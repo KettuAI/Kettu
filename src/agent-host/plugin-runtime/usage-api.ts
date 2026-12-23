@@ -210,6 +210,16 @@ function sanitizeWindow(limit: PlanLimit): PluginUsageLimitWindow {
   }
 }
 
+/** An account's cached windows as plugins see them. */
+export function limitWindows(limits: readonly PlanLimit[]): PluginUsageLimitWindow[] {
+  return limits.map(sanitizeWindow)
+}
+
+/** An account's name as plugins see it; null when it is an address or a credential. */
+export function accountLabel(name: string | undefined): string | null {
+  return sanitizeOptionalText(name)
+}
+
 /** What `list_agents` tells of the cached windows: nothing of the account, plan or sign-in. */
 export function agentLimitWindows(
   snapshots: readonly CachedAgentUsageSnapshot[],

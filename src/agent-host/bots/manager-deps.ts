@@ -259,6 +259,8 @@ export interface BotSessionBridge {
   markBotContextDirty?(sessionId: string): void
   /** How far a session goes without asking, for the ceiling of work it hands to a Bot. */
   starterRank?(sessionId: string): ModeRank | null
+  /** How far the user lets a plugin's sessions with the agent go, for a job it hands to a Bot. */
+  pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Bot ownership metadata for a local session, if it belongs to a Bot. */
   botRefOf?(sessionId: string): BotSessionRef | null
   /** Applies updated Bot `model` / `effort` settings to an already-live idle main session. */
@@ -460,6 +462,8 @@ export interface BotWebhookDeps {
 }
 
 export interface BotManagerDeps {
+  /** Whether no work may start now, as while a project's folder is changed; it then queues. */
+  runsHeld?(): boolean
   userDataPath: string
   /** The Bots' database in the thread worker; one in this process when absent. */
   records?: BotRecordStore
@@ -485,6 +489,8 @@ export interface BotManagerDeps {
   /** True when `agentId` currently binds the given third-party model provider id. */
   hasProviderBinding?(agentId: AgentId, providerId: string): boolean
   sessions: BotSessionBridge
+  /** What some Bot's sessions may use over SSH may have changed. */
+  sshAccessChanged?(): void
   channelPlugins?: BotChannelPluginTransport
   /** Each Bot channel connection's credentials in the home computer's key store. */
   channelCredentials?: BotChannelCredentials

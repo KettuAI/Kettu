@@ -36,6 +36,8 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
+import { readPluginNoticeChoices } from '@shared/plugin-notice-choices'
+import { readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { readTrayWidgets } from '@shared/tray-widgets'
 import { sanitizeShortcutOverrides, sanitizeToggleWindowShortcut } from '@shared/shortcuts'
 import type { LinkState } from '@shared/remote/link'
@@ -59,6 +61,7 @@ type Section = Exclude<
   | 'remoteDirectVersion'
   | 'startedSessionsLimitsVersion'
   | 'usageLogsVersion'
+  | 'projectMoves'
 >
 
 /** The keys this browser keeps, by section: every key the host does not take. */
@@ -70,6 +73,7 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
       section === 'remoteDirectVersion' ||
       section === 'startedSessionsLimitsVersion' ||
       section === 'usageLogsVersion' ||
+      section === 'projectMoves' ||
       section === 'hostWorkspaces'
     ) {
       return []
@@ -318,6 +322,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
+    pluginSlots: readPluginSlotChoices(next.appearance.pluginSlots),
     ...toolbar,
     trayWidgets: readTrayWidgets(next.appearance.trayWidgets),
   }
@@ -345,6 +350,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     soundTiming: isNotificationSoundTiming(next.notifications.soundTiming)
       ? next.notifications.soundTiming
       : DEFAULT_SETTINGS.notifications.soundTiming,
+    pluginKinds: readPluginNoticeChoices(next.notifications.pluginKinds),
     sounds: normalizeNotificationSounds(
       givenSounds
         ? { ...settings.notifications.sounds, ...givenSounds }

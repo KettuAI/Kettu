@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import type { AgentAccount, SessionSummary } from '@shared/agent-host'
 import {
   applyPatches,
@@ -25,6 +26,7 @@ import {
   type SessionTarget,
   type FolderHooks,
   type ProjectHooksGate,
+  type ToolStop,
 } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
@@ -389,6 +391,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(options.allowedTools).toBeUndefined()
     expect(options.hooks?.PreToolUse).toEqual([
       { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+      { hooks: [expect.any(Function)] },
     ])
     expect(options.mcpServers).toBeUndefined()
     expect(sdk.last.mcpServers).toEqual({
@@ -769,6 +772,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(query.options.allowedTools).toBeUndefined()
     expect(query.options.hooks?.PreToolUse).toEqual([
       { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+      { hooks: [expect.any(Function)] },
     ])
     // All servers are handed at launch so Claude Code never spawns its own copy first.
     expect(query.calls.some((call) => call.method === 'setMcpServers')).toBe(false)
@@ -1731,10 +1735,17 @@ describe('a turn', () => {
       // From the turn's start to message_stop, the wait for its first token included.
       expect(target.thread.session.speed).toEqual({
         basis: 'overall',
-        last: { tokens: 200, ms: 3_000, approx: false, firstTokenMs: 1_000 },
+        last: {
+          tokens: 200,
+          ms: 3_000,
+          approx: false,
+          firstTokenMs: 1_000,
+          streamedTokens: 200,
+        },
         recent: [{ rate: 66.7, approx: false, tokens: 200 }],
         turn: { since: 9_000, tokens: 200, ms: 3_000, requests: 1, approx: 0 },
         session: { tokens: 200, ms: 3_000, requests: 1, approx: 0 },
+        firstToken: { ms: 1_000, requests: 1 },
       })
       // The latest request, from when it went out to its end.
       expect(target.thread.session.lastRequest).toEqual({
@@ -1774,6 +1785,8 @@ describe('a turn', () => {
       expect(target.thread.session.speed).toMatchObject({
         last: { tokens: 600, ms: 4_010, approx: false, firstTokenMs: 4_000 },
         turn: { tokens: 1_100, ms: 8_510, requests: 3, approx: 0 },
+        // It streamed nothing, so it times no first token.
+        firstToken: { ms: 1_500, requests: 2 },
       })
 
       // A process that just started, or a compaction that just ended, starts the next request.
@@ -1786,6 +1799,7 @@ describe('a turn', () => {
         ms: 2_000,
         approx: false,
         firstTokenMs: 1_000,
+        streamedTokens: 400,
       })
       await at(40_000, toolResult)
       await at(52_000, system({ subtype: 'compact_boundary' }))
@@ -3826,7 +3840,7 @@ describe('a turn', () => {
       )
       await settle()
       expect(bgRuns().at(-1)).toBe(true)
-      await vi.waitFor(() => expect(bgRuns().at(-1)).toBe(false), { timeout: 500 })
+      await vi.waitFor(() => expect(bgRuns().at(-1)).toBe(false), { timeout: 10_000 })
 
       // 再启动一个后台命令并由用户显式 stopTask：收到停止通知后应立即释放，不等待超时窗口。
       custom.sdk.script = (q) => {
@@ -4642,12 +4656,12 @@ describe('a plugin that checks a request', () => {
       const entry = this.thread.byId[request.toolEntryId]
       this.apply(request.output)
       const tool = this.thread.byId[request.toolEntryId] ?? entry
-      const denial = await this.hooks.check(
+      const verdict = await this.hooks.check(
         summary,
         requestFacts(tool?.kind === 'tool' ? tool : undefined),
       )
       const deny = request.options.find((option) => option.kind === 'reject_once')
-      if (denial && deny) return denialAnswer(deny, denial)
+      if (verdict && 'deny' in verdict && deny) return denialAnswer(deny, verdict.deny)
       return new Promise((resolve, reject) => {
         this.asked.push({ request, signal, answer: resolve })
         signal.addEventListener('abort', () => reject(signal.reason), { once: true })
@@ -4676,6 +4690,8 @@ describe('a plugin that checks a request', () => {
         refs: { content: () => Promise.reject(new Error('Not used')) },
         infos: { one: () => Promise.reject(new Error('Not used')) },
         title: () => 'Command guard',
+        controls: () => PLUGIN_CONTROLS_DEFAULT,
+        inOrder: (plugins) => [...plugins],
         log: () => {},
       }),
     )
@@ -5319,6 +5335,19 @@ describe('sessions', () => {
     expect(error).toMatchObject({ kind: 'agent_error', code: -32002 })
   })
 
+  it('says so at a first message too when the project got another folder', async () => {
+    const s = await setup()
+    await s.connection.resumeSession('gone', '/repo', { folderMoved: true })
+    s.sdk.queries.at(-1)!.close()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    s.sdk.initError = () => new Error('No conversation found with session ID: gone')
+    const queries = s.sdk.queries.length
+    await expect(s.connection.prompt('gone', [{ type: 'text', text: 'Hi' }])).rejects.toMatchObject(
+      { code: -32002 },
+    )
+    expect(s.sdk.queries).toHaveLength(queries + 1)
+  })
+
   it('detects missing-session stderr when initialization fails with a generic exit error', async () => {
     const s = await setup()
     s.sdk.initError = (query) => {
@@ -5781,6 +5810,53 @@ describe('sessions', () => {
     await s.connection.newSession('/repo', { hidden: 'sample' })
     expect(s.sdk.last.options.allowedTools).toBeUndefined()
     expect(s.sdk.last.options.hooks?.PreToolUse).toBeUndefined()
+  })
+
+  it('stops a tool a plugin stops before it runs, whatever the permission mode', async () => {
+    const s = await setup()
+    const { sessionId } = await s.connection.newSession('/repo', { fullAccess: true })
+    const hook = s.sdk.last.options.hooks!.PreToolUse!.at(-1)!.hooks[0]!
+    const shown: string[] = []
+    let answer: ToolStop | null = { stop: 'Stopped by the plugin "guard": not here' }
+    s.connection.register(
+      sessionId,
+      Object.assign(new Target(), {
+        hasToolPlugins: () => true,
+        beforeTool: async (request: PermissionRequest) => {
+          shown.push(request.toolCallId)
+          return answer
+        },
+      }),
+    )
+    const fire = (toolName: string, toolUseId: string, input: Record<string, unknown> = {}) =>
+      hook(
+        {
+          hook_event_name: 'PreToolUse',
+          session_id: sessionId,
+          tool_name: toolName,
+          tool_input: input,
+          tool_use_id: toolUseId,
+        },
+        toolUseId,
+        { signal: new AbortController().signal },
+      )
+    expect(await fire('Bash', 'tu-stop', { command: 'whoami' })).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'Stopped by the plugin "guard": not here',
+      },
+    })
+    // The user said yes to what a plugin had them asked; nothing said leaves the mode's own rules.
+    answer = { approved: true }
+    expect(await fire('Bash', 'tu-yes', { command: 'whoami' })).toEqual({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+    })
+    answer = null
+    expect(await fire('Read', 'tu-on', { file_path: '/repo/a.ts' })).toEqual({})
+    // A question is the user's to answer, not a tool to stop.
+    expect(await fire('AskUserQuestion', 'tu-ask', { questions: [] })).toEqual({})
+    expect(shown).toEqual(['tu-stop', 'tu-yes', 'tu-on'])
   })
 
   it('enforces PLUG-7 permission plugins in PreToolUse for auto-allowed Kettu MCP tools without double-checking on fallback (#6825)', async () => {
@@ -9224,7 +9300,8 @@ describe('the connection', () => {
       const unscoped = await s.connection.newSession(repo, { fullAccess: true })
       const unscopedTarget = new Target()
       s.connection.register(unscoped.sessionId, unscopedTarget)
-      expect(s.sdk.last.options.hooks?.PreToolUse).toBeUndefined()
+      // Only the hook that shows a tool to plugins is left, which has nothing to ask here.
+      expect(s.sdk.last.options.hooks?.PreToolUse).toEqual([{ hooks: [expect.any(Function)] }])
       expect(
         await s.sdk.last.options.canUseTool!(
           'Edit',

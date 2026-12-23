@@ -26,6 +26,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
+import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
 import {
   optionsFailed,
   optionsLoaded,
@@ -134,24 +135,42 @@ export function EnableGroup({ status }: { status: AgentStatus }) {
 
 /** Settings › Agents › [Agent] › Run: harness link, start mode, proxy, and harness runtime options. */
 export function RunGroup({ status }: { status: AgentStatus }) {
-  const { useSettingsStore } = useHostScope()
+  const { hostId, useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const piModesEnabled = useSettingsStore((s) => piPermissionModesEnabled(s.settings))
   const version = harnessVersion(status)
+  const { plugin } = status
+  const pluginName = usePluginName(plugin?.id ?? '', plugin?.name ?? '')
   const optionalModes = takesOptionalPermissionModes(status.id)
   const showStartMode = takesStartMode(status.id) && (!optionalModes || piModesEnabled)
   return (
     <section className="k-group" aria-label={t('agents.runGroup')}>
       <GroupLabel group={{ id: 'run', label: t('agents.runGroup') }} />
       <RowGroup>
-        <RowFrame text={<RowText name={t('agents.harness')} />}>
-          <span className="k-fact">
-            {version ? `${status.harnessName} ${version}` : status.harnessName}
-          </span>
-          <SetButton variant="ghost" onClick={() => openHarnessSettings(status.harnessId)}>
-            {t('agents.openHarnessButton')}
-          </SetButton>
-        </RowFrame>
+        {plugin ? (
+          <RowFrame
+            text={<RowText name={t('agents.plugin')} description={t('agents.pluginNote')} />}
+          >
+            <span className="k-fact">{pluginName}</span>
+            <SetButton
+              variant="ghost"
+              onClick={() =>
+                openMarketplace({ item: `plugin:${plugin.id}`, tab: 'installed', hostId })
+              }
+            >
+              {t('agents.openPlugin')}
+            </SetButton>
+          </RowFrame>
+        ) : (
+          <RowFrame text={<RowText name={t('agents.harness')} />}>
+            <span className="k-fact">
+              {version ? `${status.harnessName} ${version}` : status.harnessName}
+            </span>
+            <SetButton variant="ghost" onClick={() => openHarnessSettings(status.harnessId)}>
+              {t('agents.openHarnessButton')}
+            </SetButton>
+          </RowFrame>
+        )}
         {optionalModes && (
           <PiPermissionModesRow key={`pi-permission-modes-${status.id}`} status={status} />
         )}

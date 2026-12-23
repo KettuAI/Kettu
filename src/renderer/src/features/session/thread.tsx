@@ -260,6 +260,7 @@ interface ThreadItemProps {
   isTail: boolean
   isLatestRun: boolean
   isReturnTarget: boolean
+  isFindTarget: boolean
   onLoadGap: (direction: HistoryGapDirection) => void
 }
 
@@ -276,6 +277,7 @@ function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
     a.isTail === b.isTail &&
     a.isLatestRun === b.isLatestRun &&
     a.isReturnTarget === b.isReturnTarget &&
+    a.isFindTarget === b.isFindTarget &&
     a.onLoadGap === b.onLoadGap &&
     sameItem(a.item, b.item)
   )
@@ -294,6 +296,7 @@ const ThreadItem = memo(function ThreadItem({
   isTail,
   isLatestRun,
   isReturnTarget,
+  isFindTarget,
   onLoadGap,
 }: ThreadItemProps) {
   if (item.type === 'history_gap') {
@@ -330,6 +333,7 @@ const ThreadItem = memo(function ThreadItem({
       messageId={item.key}
       data-reply-key={replyKey ?? undefined}
       data-return-item={isReturnTarget ? '' : undefined}
+      data-find-active={isFindTarget ? '' : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
         // content-visibility's paint containment clips at the item's edge, but fold
@@ -1108,7 +1112,13 @@ export const Thread = memo(function Thread({
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
-  const findActive = useFindStore((s) => Boolean(s.shown[sessionId]))
+  const findEntry = useFindStore((s) => s.shown[sessionId]?.currentId ?? null)
+  // Only the message a find is at lifts its chunks' containment, for its ranges to be measured:
+  // lifted from the whole thread, a long reply being written would be drawn in full every frame.
+  const findAt = useMemo(
+    () => (findEntry === null ? -1 : findItemForEntry(items, findEntry)),
+    [items, findEntry],
+  )
   // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
   const paneCount = useViewStore((s) => allPanes(s.layout).length)
   const windowConfig = windowConfigForPanes(paneCount, isWebClient())
@@ -2217,7 +2227,6 @@ export const Thread = memo(function Thread({
           <div className="ks-thread__slot min-h-full w-full">
             <MessageScrollerContent
               ref={content}
-              data-find-active={findActive ? '' : undefined}
               className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
               onPointerOver={onContentPointerOver}
               onPointerLeave={onContentPointerLeave}
@@ -2261,6 +2270,7 @@ export const Thread = memo(function Thread({
                     isTail={isTail}
                     isLatestRun={isLatestRun}
                     isReturnTarget={isReturnTarget}
+                    isFindTarget={index === findAt}
                     onLoadGap={onGapRowLoad}
                   />
                 )

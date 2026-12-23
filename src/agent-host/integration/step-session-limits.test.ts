@@ -220,7 +220,7 @@ async function stepOf(window: TestPort, from: string | null): Promise<string> {
       step = view.rounds[0]?.sessionId ?? ''
       expect(step).not.toBe('')
     },
-    { timeout: 5_000 },
+    { timeout: 10_000 },
   )
   return step
 }

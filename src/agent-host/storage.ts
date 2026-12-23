@@ -421,16 +421,11 @@ export class JsonFile<T> {
       log('info', `Migrated ${path.basename(file)} from version ${migrated.from}`)
       this.save(parsed)
     }
-    if (unreadable) {
-      try {
-        const { changed, finish } = await unreadable.settle(left)
-        if (changed) this.save(parsed)
-        if (changed && (await this.flushWritten())) await finish()
-      } catch (error) {
-        this.readOnly = true
-        log('error', `${file} could not be kept, so it is not written: ${String(error)}`)
-      }
+    const write = (): Promise<boolean> => {
+      this.save(parsed)
+      return this.flushWritten()
     }
+    if (unreadable && !(await unreadable.settleWith(left, write))) this.readOnly = true
     return parsed
   }
 
@@ -622,6 +617,8 @@ export interface ProjectsFile {
   pinnedSessionSort?: PinnedSessionSortMode
   pinnedSessionOrder?: string[]
   pinnedProjectOrder?: string[]
+  /** The moves on other hosts that `pinnedProjectOrder` has followed, by id. */
+  followedMoves?: string[]
 }
 
 /** How many opened pull requests a session keeps; the oldest go first. */
@@ -756,6 +753,8 @@ export interface SessionRecord {
   worktree?: WorktreeRecord
   /** A worktree its agent made for a subagent, which Kettu shows and never removes. */
   agentWorktree?: { path: string; branch: string | null }
+  /** Its project was given another folder, and its agent has not taken the session up there yet. */
+  folderMoved?: true
   /**
    * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
    * takes them no other way; cleared when that session's context is compacted, so the next prompt
@@ -1138,6 +1137,10 @@ function routineOf(value: unknown): Routine | null {
       : {}),
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
+    ...(value.keepAllRunSessions === true ? { keepAllRunSessions: true } : {}),
+    ...(isKeptRunSessions(value.waitingKeptRunSessions)
+      ? { waitingKeptRunSessions: value.waitingKeptRunSessions }
+      : {}),
     enabled: value.enabled,
     ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
     createdAt: value.createdAt,
@@ -1384,6 +1387,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
   const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
   const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
+  const followedMoves = Array.isArray(data.followedMoves) ? data.followedMoves.filter(isString) : []
   return {
     version: 1,
     projects,
@@ -1398,6 +1402,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       : {}),
     ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
     ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
+    ...(followedMoves.length > 0 ? { followedMoves } : {}),
   }
 }
 
@@ -2220,6 +2225,7 @@ export function parseSessionsFile(
       ...carryOf(item.carry),
       ...worktreeOf(item.worktree),
       ...agentWorktreeOf(item.agentWorktree),
+      ...(item.folderMoved === true ? { folderMoved: true as const } : {}),
       ...(isString(item.memorySentTo) && item.memorySentTo !== ''
         ? { memorySentTo: item.memorySentTo }
         : {}),

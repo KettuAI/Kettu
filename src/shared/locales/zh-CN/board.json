@@ -25,6 +25,7 @@
     "drawerTitleFailed_other": "还有 {{count}} 条未展开的{{section}}（含失败项）",
     "hasFailed": "包含失败项",
     "moreEnded": "已结束",
+    "more": "更多",
     "moreArchived": "已归档",
     "moreArtifacts": "展开其余产物",
     "rollupNeeds_other": "{{count}} 待答",

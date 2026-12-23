@@ -867,6 +867,11 @@
     "commandFromYours": "来自你的命令",
     "showSent": "查看发出的内容",
     "hideSent": "收起发出的内容",
+    "changed": "已由 {{plugins}} 改写",
+    "showChanges": "查看改动",
+    "hideChanges": "收起改动",
+    "changesLabel": "你写的原文，标出删去和加上的部分",
+    "sendOriginal": "按原文重发",
     "attached": "{{plugin}} 添加了内容",
     "attachedItems": "{{plugin}} 添加了：{{items}}",
     "showAttached": "查看添加的内容",
@@ -882,6 +887,9 @@
       "invalid": "插件返回了 Kettu 无法使用的内容",
       "too_large": "这条消息里插件添加的内容已经达到上限"
     }
+  },
+  "pluginApproval": {
+    "text": "<plugin>{{plugin}}</plugin> 按它的规则批准了 <b>{{request}}</b>"
   },
   "pluginDenial": {
     "text": "<b>{{plugin}}</b> 拒绝了 <b>{{request}}</b>：{{reason}}"
@@ -1261,6 +1269,8 @@
     "loading": "正在加载对话…"
   },
   "failed": {
+    "startOver": "用新对话继续",
+    "startOverHint": "智能体会开始新对话，并带上已保存的记录。建议先点“重试”，这样能保留智能体自己的上下文。",
     "reportProblem": "报告问题",
     "install": "安装…",
     "installing": "正在安装…",
@@ -2080,6 +2090,7 @@
     "inProject": "已写入项目文件夹",
     "download": "下载",
     "play": "播放 {{name}}",
+    "playFailed": "没能播放这个视频。{{message}}",
     "speed": "播放速度 {{rate}}×",
     "rate": "{{rate}}×",
     "openLarger": "放大查看",
@@ -2109,6 +2120,7 @@
     "positionOf": "第 {{number}} 个，共 {{count}} 个",
     "saved": "已保存",
     "copyFailed": "没能复制图片。",
+    "playFailed": "没能播放这个视频。",
     "saveFailed": "没能保存文件。",
     "showFailed": "没能显示文件。",
     "unavailable": "这张图片无法显示",
@@ -2690,7 +2702,8 @@
       "roles": "角色",
       "workflows": "工作流",
       "themes": "主题",
-      "templates": "模板"
+      "templates": "模板",
+      "native": "自己的程序"
     },
     "workflowGroup": {
       "steps": "步骤",

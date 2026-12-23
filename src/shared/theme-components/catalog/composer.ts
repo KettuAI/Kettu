@@ -90,6 +90,7 @@ export const COMPOSER_COMPONENTS = {
       place: 'Computer and project, with their menus',
       branch: 'Branch or worktree, with its menu',
       agent: 'Mark of the agent',
+      plugins: 'What plugins say about the session; left out, it does not show',
       mode: 'Chat or workflow, on the New session page. Without a place of its own it follows the branch',
     },
     layout: { at: ['composer', 'window.bottom'], hideable: true },

@@ -6,6 +6,8 @@ export interface DownloadInit {
   headers?: Record<string, string>
   /** Request timeout in milliseconds (1,000 to 60,000; default 60,000). */
   timeoutMs?: number
+  /** As in `FetchInit`: `follow` by default with `network:*`, else `manual`. */
+  redirect?: 'follow' | 'manual'
 }
 
 /**

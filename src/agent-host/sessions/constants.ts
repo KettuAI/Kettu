@@ -6,7 +6,10 @@ import type { PermissionScope } from '@shared/routines'
 import type { SessionStatus, RoutineAction } from '@shared/thread'
 import type { HostKey } from '../i18n'
 
-/** Harnesses that keep one full CLI process per live session and share the idle process budget. */
+/**
+ * Harnesses that keep one full CLI process per live session and share the idle process budget.
+ * `agents.idle.release.description` names them to the user.
+ */
 export const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
   'claude-code',
   'antigravity',
@@ -58,6 +61,8 @@ export const ACCOUNT_CHANGED_REASON = 'account changed'
 export const BRIDGE_ORIGIN_CHANGED_REASON = 'protocol bridge origin changed'
 
 export const PI_PERMISSION_MODES_CHANGED_REASON = 'pi permission modes changed'
+
+export const TOOL_PLUGINS_CHANGED_REASON = 'a plugin looks at tools before they run'
 
 export const PROJECT_ALLOWED_REASON = "the folder's own settings allowed"
 

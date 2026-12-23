@@ -25,6 +25,14 @@ exports.post = async (what) => {
     body,
   })
   postedAt = Date.now()
+  // The user can turn this kind off in Settings; the call then answers `shown: false`.
+  if (status >= 400 && (await kettu.call('system.available')).notify) {
+    await kettu.call('system.notify', {
+      kind: 'post-failed',
+      id: 'post',
+      title: `The webhook answered ${status}`,
+    })
+  }
   // The page says when it was last posted, so where it is open it is read again.
   await kettu.call('views.refresh', { view: 'digest' })
   return status
@@ -125,8 +133,12 @@ kettu.on('action.run', async ({ action }) => {
 })
 
 // Slots: `slot.run` tells which entry was clicked and only what it was clicked on. The answer is one
-// of an action of a view: a notice, an error, or a view to open.
+// of an action of a view: a notice, an error, or a view to open; in the composer also a text.
 kettu.on('slot.run', async ({ id, text, artifact, page }) => {
+  if (id === 'insert-digest') {
+    const rows = Object.entries(await exports.digest())
+    return { insert: rows.map(([state, count]) => `${state}: ${count}`).join(', ') }
+  }
   if (id === 'count-words') {
     const words = (text ?? '').split(/\s+/).filter(Boolean).length
     return { notice: words === 1 ? '1 word' : `${words} words` }
@@ -137,12 +149,47 @@ kettu.on('slot.run', async ({ id, text, artifact, page }) => {
   return { error: `No action ${id}` }
 })
 
-// The badge of the sidebar's page: the sessions that wait for the user. It is gone when the script
-// stops, so the script sets it whenever it counts.
+/**
+ * The line under the composer: how many sessions wait for the user, or nothing when none does.
+ * @param {Record<string, number>} byState
+ * @returns {import('../../index').SlotItem | null}
+ */
+const waitingLine = ({ awaiting_permission: waiting = 0 }) =>
+  waiting === 0 ? null : { text: 'Waiting', value: String(waiting), tone: 'warning' }
+
+// `slot.item` gives the line when it comes on screen and none was set.
+kettu.on('slot.item', async () => waitingLine(await exports.digest()))
+
+// The badge of the sidebar's page, and the line from now on. Both are gone when the script stops, so
+// the script sets them whenever it counts.
 kettu.on('session.needsUser', async () => {
   const byState = await exports.digest()
   await kettu.call('ui.setBadge', 'digest', byState.awaiting_permission ?? 0)
+  await kettu.call('ui.setItem', 'waiting', waitingLine(byState))
 })
+
+// Search asks each source once the user pauses. A result opens its view, or is clicked: `slot.run`.
+kettu.on('slot.search', async ({ query }) => {
+  const wanted = query.trim().toLowerCase()
+  return Object.entries(await exports.digest())
+    .filter(([state]) => state.includes(wanted))
+    .map(([state, count]) => ({
+      id: state,
+      title: state,
+      subtitle: `${count} sessions`,
+      open: { view: 'state', params: { state } },
+    }))
+})
+
+// A long text comes in several parts, and what each gives is one piece of the file.
+kettu.on('slot.export', ({ title, text }) => ({
+  name: `${title}.md`,
+  text: text
+    .split('\n')
+    .filter((line) => /^#{1,6} /.test(line))
+    .map((line) => `${line}\n`)
+    .join(''),
+}))
 
 // Mentions: `mention.search` lists what an `@` offers, and `mention.content` gives what the item
 // the user chose adds to the message.

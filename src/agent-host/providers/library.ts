@@ -7,6 +7,7 @@ import path from 'node:path'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import { pluginProvider } from '@shared/plugin-additions'
 import { providerNewModels } from '@shared/provider-new-models'
 import {
   PROVIDER_ID_RE,
@@ -62,6 +63,7 @@ import type { ProviderLibraryService } from './index'
 import {
   PROVIDERS_MANIFEST_KEYS,
   PROVIDERS_MANIFEST_URL,
+  cachedManifestWins,
   endpointsMatchRoute,
   fetchProviderManifest,
   hasLegacyYuyuEndpoints,
@@ -347,6 +349,13 @@ function headersReentered(current: Record<string, string>, next: Record<string, 
   return kept.length > 0 && kept.every(([name, value]) => current[name] !== value)
 }
 
+/** Why a provider that is not there any more cannot be used. */
+export function providerGoneError(providerId: string): Error {
+  return pluginProvider(providerId)
+    ? new HostError('unavailable', t('modelProviders.pluginGone'))
+    : new Error(`Provider ${providerId} not found`)
+}
+
 export function unconfirmedKeyError(name: string): HostError {
   return new HostError('unavailable', t('modelProviders.keyUnconfirmed', { name }))
 }
@@ -527,7 +536,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       const verified = verifyProviderManifest(
         { payload: parsed.payload, signature: parsed.signature },
-        this.bundledManifest.sequence,
+        0, // Kept even when the bundled list is newer: served lists must not go back behind it.
         this.manifestKeys,
       )
       if (!verified.ok) {
@@ -803,10 +812,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private activeManifest(): { manifest: ProviderPresetManifest; source: 'bundled' | 'cached' } {
-    if (this.cachedManifest && this.cachedManifest.sequence >= this.bundledManifest.sequence) {
-      return { manifest: this.cachedManifest, source: 'cached' }
-    }
-    return { manifest: this.bundledManifest, source: 'bundled' }
+    const { cachedManifest: cached, bundledManifest: bundled } = this
+    return cached && cachedManifestWins(cached, bundled)
+      ? { manifest: cached, source: 'cached' }
+      : { manifest: bundled, source: 'bundled' }
   }
 
   private findPreset(presetId: string): ProviderPreset | null {
@@ -926,16 +935,19 @@ export class ProviderLibrary implements ProviderLibraryService {
         userAgent: this.deps.userAgent,
         fetch: this.fetchFn,
       })
-      const currentSequence = this.activeManifest().manifest.sequence
-      const verified = parseProviderManifest(body, currentSequence, this.manifestKeys)
+      const before = this.activeManifest()
+      const servedSequence = this.cachedManifest?.sequence ?? 0
+      const verified = parseProviderManifest(body, servedSequence, this.manifestKeys)
       if (!verified.ok) {
         this.log('warn', `Rejected fetched provider manifest: ${verified.reason}`)
         return false
       }
       await this.saveManifestCache(verified.signed)
       this.cachedManifest = verified.manifest
-      const entriesChanged = await this.applyPresetUpdates(verified.manifest, { notify: false })
-      if (entriesChanged || verified.manifest.sequence > currentSequence) {
+      const { manifest, source } = this.activeManifest()
+      const entriesChanged = await this.applyPresetUpdates(manifest, { notify: false })
+      const { sequence } = before.manifest
+      if (entriesChanged || source !== before.source || manifest.sequence !== sequence) {
         this.notify()
       }
       return true
@@ -1140,7 +1152,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       id,
       name: input.name,
       icon: input.icon ?? preset?.icon ?? (isLocal ? 'local' : 'custom'),
-      kind: isLocal ? 'local' : preset ? 'preset' : 'custom',
+      kind: pluginProvider(id) ? 'plugin' : isLocal ? 'local' : preset ? 'preset' : 'custom',
       presetId: preset ? preset.id : (input.presetId ?? null),
       ...(resolvedRoute
         ? { routeId: resolvedRoute.id }

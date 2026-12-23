@@ -189,6 +189,8 @@ export interface HostSyncRoutineItem {
   reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
+  /** Sent beside 200 only; versions before 0.1.98 omit it. */
+  keepAllRunSessions?: boolean
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: boolean
 }
@@ -269,6 +271,27 @@ export interface HostSyncProjectMetaItem {
   groupName?: string | null
 }
 
+/** A memory the user deleted here, by the names its entry had in the snapshot. */
+export interface HostSyncDeletedMemory extends Pick<
+  HostSyncMemoryEntry,
+  'layer' | 'id' | 'projectKey' | 'repoId' | 'botId'
+> {
+  /** The SHA-256 of its title and text. */
+  content: string
+}
+
+/** The names of an open project, which find it for a memory from another computer. */
+export interface HostSyncMemoryProject {
+  rawName: string
+  normalizedFolder: string
+  normalizedName: string
+  baseKey: string
+  repoId: string | null
+  /** The `projectKey` its memories have in the snapshot. */
+  activeKey: string
+  disambiguatedKeys: string[]
+}
+
 /** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
@@ -277,6 +300,9 @@ export interface HostSyncSnapshot {
   routines: Routine[]
   modelProviders: ModelProvider[]
   memories?: HostSyncMemoryEntry[]
+  /** The memories that are gone because they were deleted; any other may still exist. */
+  deletedMemories?: HostSyncDeletedMemory[]
+  memoryProjects?: HostSyncMemoryProject[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   projectMetas?: HostSyncProjectMetaItem[]

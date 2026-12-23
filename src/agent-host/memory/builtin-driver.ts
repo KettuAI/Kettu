@@ -4,6 +4,8 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { SYNC_TOMBSTONE_TTL_MS } from '@shared/config-sync'
 import {
   MEMORY_ENTRIES_PER_LAYER,
   type MemoryDraft,
@@ -119,6 +121,37 @@ export interface BuiltinMarkdownDriverDeps {
   removeFile?(file: string): Promise<void>
   /** Overrides `writeFileAtomicExclusive` for tests that inject concurrent create collisions. */
   writeNewFile?(file: string, contents: string): Promise<void>
+}
+
+/** In each layer's folder, so it goes wherever the folder goes. */
+export const DELETIONS_FILE = 'deleted.json'
+
+export type Deletions = Record<string, { at: number; content: string }>
+
+/** The deleted entries a layer's file lists; none when it is damaged. */
+export function parseDeletions(text: string): Deletions {
+  try {
+    const { deleted } = JSON.parse(text) as { deleted?: Record<string, unknown> }
+    return Object.fromEntries(
+      Object.entries(deleted ?? {}).filter((item): item is [string, Deletions[string]] => {
+        const { at, content } = (item[1] ?? {}) as Partial<Deletions[string]>
+        return (
+          isValidBuiltinMemoryId(item[0]) && typeof at === 'number' && typeof content === 'string'
+        )
+      }),
+    )
+  } catch {
+    return {}
+  }
+}
+
+export const deletionsText = (deleted: Deletions): string =>
+  `${JSON.stringify({ version: 1, deleted }, null, 2)}\n`
+
+/** An entry deleted here, with a checksum of its title and text. */
+export interface DeletedEntry {
+  id: string
+  content: string
 }
 
 export class BuiltinMarkdownDriver implements MemoryBackendDriver {
@@ -261,6 +294,42 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       }),
     ]
     await writeFileAtomic(path.join(layer.dir, MEMORY_INDEX_FILE), `${lines.join('\n')}\n`)
+    await this.noteDeletions(layer, (noted) => {
+      for (const { id } of entries) delete noted[id]
+    })
+  }
+
+  /**
+   * The entries that were deleted here through Kettu. One that is missing for any other reason,
+   * such as a folder that is gone or a file that was moved, is not among them.
+   */
+  async deletions(layer: BuiltinLayer): Promise<DeletedEntry[]> {
+    const present = new Set(await this.ids(layer))
+    return Object.entries(await this.readDeletions(layer)).flatMap(([id, { content }]) =>
+      present.has(id) ? [] : [{ id, content }],
+    )
+  }
+
+  private async readDeletions(layer: BuiltinLayer): Promise<Deletions> {
+    const text = await readText(path.join(layer.dir, DELETIONS_FILE))
+    return text === null ? {} : parseDeletions(text)
+  }
+
+  /** Changes the list of deleted entries. Failing only means that other computers keep them. */
+  private async noteDeletions(
+    layer: BuiltinLayer,
+    change: (noted: Deletions) => void,
+  ): Promise<void> {
+    try {
+      const before = await this.readDeletions(layer)
+      const since = this.deps.now() - SYNC_TOMBSTONE_TTL_MS
+      const noted = Object.fromEntries(Object.entries(before).filter(([, { at }]) => at > since))
+      change(noted)
+      if (isDeepStrictEqual(noted, before)) return
+      await writeFileAtomic(path.join(layer.dir, DELETIONS_FILE), deletionsText(noted))
+    } catch (error) {
+      this.deps.log('warn', `Could not note deleted memories: ${(error as Error).message}`)
+    }
   }
 
   async prepare(layer: BuiltinLayer): Promise<void> {
@@ -435,6 +504,11 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       })
       throw error
     }
+    const gone = entries.find((entry) => entry.id === id)
+    if (!gone) return
+    await this.noteDeletions(layer, (noted) => {
+      noted[id] = { at: this.deps.now(), content: sha256(contentKey(gone)) }
+    })
   }
 
   /** Removes an entry and returns its raw pre-delete Markdown text for v1 undo. */

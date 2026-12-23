@@ -2887,6 +2887,21 @@ describe('structured-diff hello negotiation', () => {
   })
 })
 
+describe('plugin-agents hello negotiation', () => {
+  it('forwards pluginAgents to openAgentPort only when hello advertises plugin-agents', async () => {
+    const t = await setup()
+    const older = await t.connect(undefined, { features: ['image-refs', 'plugin-pages'] })
+    await older.first
+    expect(t.agentPorts[0]!.device.pluginAgents).toBeUndefined()
+    await older.close()
+
+    const current = await t.connect(undefined, { features: ['plugin-agents'] })
+    await current.first
+    expect(t.agentPorts[1]!.device.pluginAgents).toBe(true)
+    await current.close()
+  })
+})
+
 describe('device-list-watch negotiation and watch lifecycle', () => {
   it('forwards deviceListWatch to openDevicePort only when hello advertises device-list-watch', async () => {
     const t = await setup({ withDevices: true })

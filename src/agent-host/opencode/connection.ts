@@ -1331,6 +1331,9 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions,
   ): Promise<Session> {
     const info = await this.call<{ data: SessionInfo }>('GET', `/api/session/${sessionId}`)
+    if (options.folderMoved && !this.sameFolder(info.data.location.directory, cwd)) {
+      await this.call('POST', `/api/session/${sessionId}/move`, { directory: cwd })
+    }
     const session = this.open(sessionId, cwd, options, null)
     session.hidden = options.hidden !== undefined
     this.choose(session, info.data)

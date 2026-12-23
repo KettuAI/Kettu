@@ -928,9 +928,10 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   it('refreshes and caches signed remote preset manifests and reloads them on restart', async () => {
     const dir = await makeTempDir()
     const signer = makeSigningPair()
-    // Newer than the bundled catalog, so the remote one takes over.
-    const sequence = loadBundledProviderManifest().sequence + 1
-    const signed = signer.signDocument({ ...SAMPLE_MANIFEST, sequence })
+    // As new as the bundled catalog, so the remote one takes over.
+    const { sequence: bundledSequence, updatedAt } = loadBundledProviderManifest()
+    const sequence = bundledSequence + 1
+    const signed = signer.signDocument({ ...SAMPLE_MANIFEST, sequence, updatedAt })
 
     const library = new ProviderLibrary({
       userDataPath: dir,
@@ -955,6 +956,145 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     const offline = await reloaded.presets()
     expect(offline.source).toBe('cached')
     expect(offline.sequence).toBe(sequence)
+  })
+})
+
+describe('the cached provider list and the bundled one (#9872)', () => {
+  // Served lists are numbered by the second they were published, bundled ones count up by one.
+  const SERVED = 1_797_000_000
+  const signer = makeSigningPair()
+
+  function list(sequence: number, updatedAt: unknown, name = 'DeepSeek') {
+    const presets = SAMPLE_MANIFEST.presets.map((preset) => ({ ...preset, name }))
+    return { ...SAMPLE_MANIFEST, sequence, updatedAt, presets } as ProviderPresetManifest
+  }
+
+  /** Kettu as started with `bundled` inside it; `served` is what the service answers, if it does. */
+  async function start(
+    dir: string,
+    bundled: ProviderPresetManifest,
+    options: { served?: ProviderPresetManifest; githubOnly?: boolean } = {},
+  ) {
+    const service = { served: options.served, requests: 0 }
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      bundledManifest: bundled,
+      manifestKeys: [signer.publicKeyBase64],
+      manifestUrl: 'https://example.test/providers.json',
+      canUseDownloadService: () => !options.githubOnly,
+      fetch: async () => {
+        service.requests++
+        if (!service.served) throw new Error('offline')
+        return new Response(JSON.stringify(signer.signDocument(service.served)))
+      },
+    })
+    await library.load()
+    return { library, service }
+  }
+
+  /** A data folder whose cache holds `cached`, as an earlier run left it. */
+  async function cacheOf(cached: ProviderPresetManifest): Promise<string> {
+    const dir = await makeTempDir()
+    await mkdir(path.join(dir, 'state'), { recursive: true })
+    await writeFile(
+      path.join(dir, 'state', 'providers-manifest.json'),
+      JSON.stringify({ version: 1, readAt: 1, ...signer.signDocument(cached) }),
+    )
+    return dir
+  }
+
+  it.each([
+    ['with GitHub only', true],
+    ['with Automatic while offline', false],
+  ])('an update brings its newer list over an older cached one %s', async (_name, githubOnly) => {
+    const dir = await makeTempDir()
+    const old = await start(dir, list(12, '2026-12-14T00:00:00Z'), {
+      served: list(SERVED, '2026-12-18T09:00:00Z', 'Cached'),
+    })
+    expect(await old.library.refreshManifest()).toBe(true)
+    expect(await old.library.presets()).toMatchObject({ source: 'cached', sequence: SERVED })
+
+    const updated = await start(dir, list(13, '2026-12-23T00:00:00Z', 'Bundled'), { githubOnly })
+    for (const refresh of [false, true]) {
+      const presets = await updated.library.presets({ refresh })
+      expect(presets).toMatchObject({ source: 'bundled', sequence: 13 })
+      expect(presets.presets[0]?.name).toBe('Bundled')
+    }
+    expect(updated.service.requests).toBe(githubOnly ? 0 : 1)
+  })
+
+  it.each([
+    ['newer', SERVED, '2026-12-23T00:00:01Z'],
+    ['newer, whatever its sequence', 3, '2026-12-24'],
+    ['of the same date', SERVED, '2026-12-23T00:00:00Z'],
+    ['of the same moment in another form', SERVED, '2026-12-23T08:00:00.000+08:00'],
+  ])('a cached list that is %s wins', async (_name, sequence, updatedAt) => {
+    const dir = await cacheOf(list(sequence, updatedAt))
+    const { library } = await start(dir, list(13, '2026-12-23T00:00:00Z'), { githubOnly: true })
+    expect(await library.presets()).toMatchObject({ source: 'cached', sequence })
+  })
+
+  it.each([undefined, null, 1_900_000_000, '', 'tomorrow', '2099', '12/24/2099', '2099-13-45'])(
+    'a cached list dated %j gives way to the bundled one',
+    async (updatedAt) => {
+      const dir = await cacheOf(list(SERVED, updatedAt))
+      for (const bundledAt of ['2026-12-23T00:00:00Z', '']) {
+        const { library } = await start(dir, list(13, bundledAt), { githubOnly: true })
+        expect(await library.presets()).toMatchObject({ source: 'bundled', sequence: 13 })
+      }
+    },
+  )
+
+  it('a dated cached list wins over a bundled one without a date', async () => {
+    const dir = await cacheOf(list(SERVED, '2026-12-18T09:00:00Z'))
+    const { library } = await start(dir, list(13, ''), { githubOnly: true })
+    expect(await library.presets()).toMatchObject({ source: 'cached', sequence: SERVED })
+  })
+
+  it('refuses a served list older than the last served one, also while the bundled is used', async () => {
+    const dir = await cacheOf(list(SERVED, '2026-12-18T09:00:00Z'))
+    const { library, service } = await start(dir, list(13, '2026-12-23T00:00:00Z'), {
+      served: list(SERVED - 1, '2026-12-30T00:00:00Z'),
+    })
+    expect(await library.refreshManifest()).toBe(false)
+    expect(await library.presets()).toMatchObject({ source: 'bundled', sequence: 13 })
+
+    service.served = list(SERVED + 2, '2026-12-24T00:00:00Z')
+    expect(await library.refreshManifest()).toBe(true)
+    expect(await library.presets()).toMatchObject({ source: 'cached', sequence: SERVED + 2 })
+    service.served = list(SERVED + 1, '2026-12-30T00:00:00Z')
+    expect(await library.refreshManifest()).toBe(false)
+    expect(await library.presets()).toMatchObject({ source: 'cached', sequence: SERVED + 2 })
+  })
+
+  it('applies the list in use, not a served one that is older than the bundled', async () => {
+    const dir = await makeTempDir()
+    const at = (host: string, manifest: ProviderPresetManifest) => ({
+      ...manifest,
+      presets: manifest.presets.map((preset) => ({
+        ...preset,
+        endpoints: { chat: `https://${host}.example.com/v1` },
+      })),
+    })
+    const { library, service } = await start(dir, at('new', list(13, '2026-12-23T00:00:00Z')), {
+      served: at('old', list(SERVED, '2026-12-18T09:00:00Z')),
+    })
+    const { id } = await library.create({
+      name: 'DeepSeek',
+      presetId: 'deepseek',
+      endpoints: { chat: 'https://new.example.com/v1' },
+    })
+    let changes = 0
+    library.onChange(() => changes++)
+    expect(await library.refreshManifest()).toBe(true)
+    expect(library.get(id)?.endpoints.chat).toBe('https://new.example.com/v1')
+    expect(changes).toBe(0)
+
+    service.served = at('newest', list(SERVED + 1, '2026-12-24T00:00:00Z'))
+    expect(await library.refreshManifest()).toBe(true)
+    expect(library.get(id)?.endpoints.chat).toBe('https://newest.example.com/v1')
+    expect(changes).toBe(1)
   })
 })
 
@@ -1195,8 +1335,8 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     })
     const apophiscode = manifest.presets.find((p) => p.id === 'apophiscode')
     expect(apophiscode?.category).toBe('partner')
-    expect(apophiscode?.badge).toBe('¥3 bonus')
-    expect(apophiscode?.zhBadge).toBe('送 ¥3')
+    expect(apophiscode?.badge).toBe('Free for OSS')
+    expect(apophiscode?.zhBadge).toBe('开源项目领Token')
     expect(apophiscode?.currency).toBe('USD')
     expect(apophiscode?.balance).toEqual({ reader: 'new-api' })
     expect(apophiscode?.keyUrl).toBe('https://www.kettu.sh/go/apophiscode/app-provider')
@@ -1772,7 +1912,6 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     const remoteManifest = {
       ...loadBundledProviderManifest(),
       sequence: nextSequence,
-      updatedAt: '2026-12-14T00:00:00Z',
     }
     const signedRemote = signer.signDocument(remoteManifest)
 

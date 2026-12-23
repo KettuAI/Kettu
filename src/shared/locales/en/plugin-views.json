@@ -36,6 +36,27 @@
   },
   "image": "Picture not available",
   "newerKettu": "This view needs a newer Kettu to show.",
+  "custom": {
+    "by": "Page by the plugin {{plugin}}",
+    "frame": "{{view}}, a page by {{plugin}}",
+    "standsIn": "The plugin’s own page can’t be shown here, so this is its plain view. The Kettu app shows the page itself.",
+    "reload": "Reload page",
+    "noAnswer": "The plugin couldn’t handle that",
+    "stopped": {
+      "failed": "The page didn’t open",
+      "hung": "The page stopped answering",
+      "flood": "The page was stopped",
+      "focus": "The page was stopped",
+      "left": "The page was stopped"
+    },
+    "stoppedText": {
+      "failed": "It may be too large for this computer, or something blocked it.",
+      "hung": "It was closed so it can’t slow Kettu down.",
+      "flood": "It sent the plugin more messages than Kettu allows.",
+      "focus": "It kept taking the keyboard while you typed somewhere else.",
+      "left": "A plugin’s page can’t open another address or load itself again."
+    }
+  },
   "confirm": {
     "default": "",
     "title": "{{label}}?"
@@ -72,7 +93,19 @@
       "computer": "Computer",
       "gone": "This page isn’t available",
       "goneText": "Its plugin was turned off or removed, or no longer has this page."
-    }
+    },
+    "hide": "Hide",
+    "failed": "{{plugin}} didn’t answer",
+    "lines_one": "{{count}} line from plugins",
+    "lines_other": "{{count}} lines from plugins",
+    "exportAs": "Export as",
+    "drawnBy": "Drawn by {{plugin}}",
+    "setUp": "Set up {{plugin}}",
+    "fromPlugins": "From plugins",
+    "showCall": "Show the call",
+    "showCard": "Show the card",
+    "ownPreview": "Kettu",
+    "previewWith": "Show with"
   },
   "projectAdd": {
     "confirm": "Add as project",

@@ -44,6 +44,7 @@ import * as nova from './nova'
 import * as omp from './omp'
 import * as opencode from './opencode'
 import * as pi from './pi'
+import * as plugin from './plugin'
 import * as poolside from './poolside'
 import * as qoder from './qoder'
 import * as qwen from './qwen'
@@ -117,5 +118,6 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   kiro,
   trae,
   deveco,
+  plugin,
   'fake-agent': fakeAgent,
 }

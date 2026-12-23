@@ -319,20 +319,21 @@ export class PluginHostClient {
   }
 
   /**
-   * The plugins an event may be sent to: those whose manifests name it and that hold the
-   * permission it needs, but for one that crashed too often.
+   * The plugins an event may be sent to: those whose manifests name it and that hold one of the
+   * permissions it needs, but for one that crashed too often.
    */
   subscribers(
     event: string,
-    permission: string,
+    needed: readonly string[],
   ): readonly { id: string; permissions: readonly string[] }[] {
-    const key = `${event} ${permission}`
+    const key = `${event} ${needed.join(' ')}`
     const known = this.heard.get(key)
     if (known) return known
     const out: { id: string; permissions: readonly string[] }[] = []
     for (const [id, plugin] of this.plugins) {
       const permissions = this.grants.get(id) ?? []
-      if (!plugin.activation.includes(event) || !permissions.includes(permission)) continue
+      if (!plugin.activation.includes(event)) continue
+      if (!needed.some((permission) => permissions.includes(permission))) continue
       if (this.statuses.get(id)?.state === 'disabled') continue
       out.push({ id, permissions })
     }
@@ -407,6 +408,23 @@ export class PluginHostClient {
   /** Every plugin that was woken since the agent host started, with why one is disabled. */
   status(): PluginStatus[] {
     return [...this.statuses.values()]
+  }
+
+  /** Whether the plugin's script is loaded. */
+  loaded(pluginId: string): boolean {
+    return this.statuses.get(pluginId)?.state === 'active'
+  }
+
+  /** Whether the plugin's script is being loaded, and already makes calls. */
+  loading(pluginId: string): boolean {
+    return (this.inFlightActivations.get(pluginId) ?? 0) > 0
+  }
+
+  /** The plugins whose script is loaded and that hold the permission. */
+  holders(permission: string): string[] {
+    return [...this.statuses.values()]
+      .filter(({ id, state }) => state === 'active' && this.grants.get(id)?.includes(permission))
+      .map(({ id }) => id)
   }
 
   /** The plugin host's port, when the process is ready; it replaces the one before it. */

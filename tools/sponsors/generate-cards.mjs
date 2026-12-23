@@ -133,14 +133,14 @@ const SPONSORS = [
   {
     slug: 'apophiscode',
     name: { zh: 'ApophisCode', en: 'ApophisCode' },
-    tag: { zh: '送 ¥3 · 可开票', en: '¥3 · Invoices' },
+    tag: { zh: '开源项目领Token', en: 'Free for OSS' },
     line1: {
-      zh: '多模型统一接入 · 开源项目可申免费订阅',
-      en: 'Unified access to all major models',
+      zh: '多协议模型统一接入',
+      en: 'Unified multi-protocol model access',
     },
     line2: {
-      zh: '注册绑定送 ¥3 · 可开票 · 企业对接有优惠',
-      en: 'OSS free tier · ¥3 bonus · Biz pricing',
+      zh: '开源项目可申请免费订阅 · 企业级可开票',
+      en: 'Free plans for OSS · Business invoices',
     },
     icon: (idSuffix) =>
       [

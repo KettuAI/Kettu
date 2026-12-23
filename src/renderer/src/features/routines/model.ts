@@ -3,6 +3,7 @@
 import type { AgentOptions, Project } from '@shared/agent-host'
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
+import { keptRunsFields, keptRunsOf } from '@shared/kept-runs'
 import { markdownFirstLine } from '@shared/markdown-line'
 import {
   FAILED_RUN_STATUSES,
@@ -679,7 +680,7 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
       : {}),
     ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
-    keptRunSessions: routine.keptRunSessions,
+    ...keptRunsFields(keptRunsOf(routine)),
   }
 }
 

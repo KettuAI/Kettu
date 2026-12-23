@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -10,6 +10,7 @@ import {
   PlugSocketIcon,
   RoboticIcon,
   Search01Icon,
+  PuzzleIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
@@ -54,7 +55,7 @@ import {
   SettingSwitch,
   Skel,
 } from './controls'
-import { useImportScan, writerName } from './memory-data'
+import { useImportScan, useWriter, type FailedProjectRead } from './memory-data'
 import { memoryItemKey, NEW_MEMORY } from './memory-items'
 import {
   backendDisplayName,
@@ -611,7 +612,7 @@ export function EntryRow({
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const now = useNow()
-  const who = writerName(entry, hostId) ?? t('memory.you')
+  const who = useWriter(entry, hostId)
   const projectLabel = project ? project.name || basename(project.path) : null
   return (
     <div className="ui-sg-row k-item k-mem-row">
@@ -643,11 +644,7 @@ export function EntryRow({
           </button>
         )}
         <span className="k-mem-row__who" title={who}>
-          {entry.source.agentId !== null ? (
-            <AgentMark agent={entry.source.agentId} size={14} hostId={hostId} mono />
-          ) : (
-            <Icon icon={UserIcon} size={14} />
-          )}
+          <WriterMark entry={entry} hostId={hostId} mono />
         </span>
         <span className="k-num">{mediumAgo(entry.updatedAt, now)}</span>
         <span className="k-chevron">
@@ -656,6 +653,21 @@ export function EntryRow({
       </span>
     </div>
   )
+}
+
+/** Whose mark an entry carries: its agent's, a plugin's or the user's. */
+export function WriterMark({
+  entry,
+  hostId,
+  mono,
+}: {
+  entry: MemoryEntry
+  hostId: string | null
+  mono?: boolean
+}) {
+  const { agentId, sessionId } = entry.source
+  if (agentId !== null) return <AgentMark agent={agentId} size={14} hostId={hostId} mono={mono} />
+  return <Icon icon={sessionId === null ? UserIcon : PuzzleIcon} size={14} />
 }
 
 const add = (scope: MemoryScope) => openSettingsItem('memory', memoryItemKey(scope, NEW_MEMORY))
@@ -940,15 +952,69 @@ export function MemoryPending() {
   )
 }
 
-export function ListFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
+/** What went wrong, in a row of the list it belongs to, and Try again. */
+function FailedRow({
+  text,
+  onRetry,
+  children,
+}: {
+  text: string
+  onRetry: () => void
+  children?: ReactNode
+}) {
   const { t } = useTranslation('settings')
   return (
     <div className="ui-sg-row">
-      <ControlError error={t('memory.loadFailed', { error })} wrap />
+      <div className="k-mem-failed">
+        <ControlError error={text} wrap />
+        {children}
+      </div>
       <span className="ui-sg-control">
         <SetButton onClick={onRetry}>{t('memory.retry')}</SetButton>
       </span>
     </div>
+  )
+}
+
+/** A list, or the next page of one, that could not be read; `stale` when an older one shows. */
+export function ListFailed({
+  error,
+  stale,
+  onRetry,
+}: {
+  error: string
+  stale?: boolean
+  onRetry: () => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <FailedRow
+      text={t(stale ? 'memory.refreshFailed' : 'memory.loadFailed', { error })}
+      onRetry={onRetry}
+    />
+  )
+}
+
+/** The projects an all-projects list could not read, each with why. */
+export function ProjectsFailed({
+  failed,
+  onRetry,
+}: {
+  failed: readonly FailedProjectRead[]
+  onRetry: () => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <FailedRow text={t('memory.project.failed', { count: failed.length })} onRetry={onRetry}>
+      <ul className="k-mem-failed__list">
+        {failed.map(({ project, error }) => (
+          <li key={project.path} title={`${project.path}\n${error}`}>
+            <b>{project.name || basename(project.path)}</b>
+            <span>{error}</span>
+          </li>
+        ))}
+      </ul>
+    </FailedRow>
   )
 }
 

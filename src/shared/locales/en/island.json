@@ -162,7 +162,8 @@
     "view": "View",
     "left": "{{percent}}% left",
     "usedUp": "Used up",
-    "resets": "Resets {{time}}"
+    "resets": "Resets {{time}}",
+    "pluginFailed": "Didn't answer"
   },
   "pop": {
     "appReady": "Kettu {{version}} is ready",

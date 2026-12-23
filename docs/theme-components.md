@@ -142,6 +142,7 @@ The row under the composer: place, branch, speed, cache, limits and context. On 
 | `place` | Computer and project, with their menus |
 | `branch` | Branch or worktree, with its menu |
 | `agent` | Mark of the agent |
+| `plugins` | What plugins say about the session; left out, it does not show |
 | `mode` | Chat or workflow, on the New session page. Without a place of its own it follows the branch |
 
 | Layout | Values |
@@ -1397,7 +1398,7 @@ One icon button of the title row: the sidebar's, Back and Forward, the user's ow
 | Field | Type | What it is |
 | --- | --- | --- |
 | `id` | text | `sidebar`, `back`, `forward`, `more`, one of the entries of `layout`, or on the page `session`, `swarm`, `board`, `files`, `close` or `panel` |
-| `place` | text | `left` by the window corner, `right` in the sidebar, or `page` |
+| `place` | text | `left` by the window corner, `right` at the sidebar’s right edge, or `page` |
 | `label` | text | Its name |
 | `pressed` | flag | Whether what it switches is on |
 | `disabled` | flag | Whether it does nothing now |

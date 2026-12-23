@@ -1969,7 +1969,7 @@ describe('inter-session directive vs passive notification framing (#8045)', () =
       expect((await sessions.open(remoteDelegated.id)).session.status).toBe('ready'),
     )
 
-    const pluginSessionId = await sessions.startFromPlugin('demo-plugin', {
+    const pluginSessionId = await sessions.steering.start('demo-plugin', {
       agentId: 'codex',
       projectPath: '/repo',
       prompt: 'Plugin automated task',
