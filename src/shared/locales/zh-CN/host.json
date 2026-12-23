@@ -856,6 +856,8 @@
     "draftFailed": "{{agent}} 没能写出草稿：{{reason}}",
     "merge": {
       "stale": "PR 在你查看之后有变化，请看过后重新合并",
+      "newCommits": "你查看之后又有新提交，因此没有合并。请看过后重新合并",
+      "otherRequest": "服务器返回的是 {{found}}，而不是 {{expected}}，因此没有合并",
       "blocked": "PR 现在不能合并",
       "method": "此仓库不允许这种合并方式",
       "permission": "你的账号没有合并权限：{{reason}}",
@@ -2375,6 +2377,7 @@
     "notHttps": "不是 https 连接"
   },
   "marketSkills": {
+    "cancelled": "下载已取消，什么都没有安装。",
     "nameTaken": "已经添加过名为 {{name}} 的技能，来自 {{from}}。先移除那一个：同名的两个技能，智能体只会保留一个。",
     "badName": "“{{name}}”不能做技能名：只能用小写字母、数字和连字符",
     "needsName": "“{{name}}”和它的文件夹名都转换不出技能标识。请在市场里添加，那里可以自己填写。",

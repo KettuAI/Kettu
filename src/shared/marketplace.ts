@@ -321,6 +321,9 @@ export const SKILL_CATEGORIES = [
 ] as const
 export type SkillCategory = (typeof SKILL_CATEGORIES)[number]
 
+/** The `reason` in the data of the error an install the user cancelled fails with. */
+export const ADD_CANCELLED = 'add_cancelled'
+
 /** A skill the catalog lists, from a repository the app knows. */
 export interface CatalogSkill {
   id: string // <owner>/<repo>:<name>
@@ -338,6 +341,7 @@ export interface CatalogSkill {
   // holds terms Kettu does not know; null when nothing says. Absent from older hosts.
   license?: string | null
   allowedTools?: string[] // its `allowed-tools`, used without asking; absent from older hosts
+  blocked?: string // why the host cannot install it, in the user's language; absent when it can
 }
 
 /** A repository of the skills catalog, as the host last read it. */

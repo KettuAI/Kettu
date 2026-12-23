@@ -358,6 +358,12 @@ hosts:
       '--repo=http://gitlab.corp.internal:8080/org/sub1/sub2/repo',
     )
 
+    // Another port the remote names itself is another server.
+    const otherPort = parseGitlabRemote('https://gitlab.corp.internal:9443/org/repo.git')!
+    expect(gitlabEnvForRemote(otherPort, sameHostEnv)).toEqual({
+      GITLAB_HOST: 'https://gitlab.corp.internal:9443',
+    })
+
     // Overrides GITLAB_HOST when user's env points at a different instance.
     const otherHostEnv = { GITLAB_HOST: 'gitlab.other.example' }
     expect(gitlabEnvForRemote(remote, otherHostEnv)).toEqual({

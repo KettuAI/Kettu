@@ -24,6 +24,7 @@ import {
   type PluginSyncBackendAnswer,
   type PluginSyncBackendCall,
   type PluginSyncBackendInfo,
+  type PluginSyncGetItemResult,
   type PluginSyncListItem,
 } from '@shared/plugin-sync'
 import { SyncBackendError } from './cloud-backend'
@@ -60,6 +61,10 @@ export function createInstalledPluginSyncBackend(
     ...(options.deviceId !== undefined ? { deviceId: options.deviceId } : {}),
     invoke: options.invoke,
   })
+}
+
+function mismatch(currentEtag: string | undefined) {
+  return { ok: false, reason: 'etag_mismatch', currentEtag: currentEtag || null } as const
 }
 
 export class PluginSyncStorageBackend implements SyncStorageBackend {
@@ -162,13 +167,20 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
     }
   }
 
-  async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
+  private async readItem(
+    domain: ConfigSyncDomain,
+    itemId: string,
+  ): Promise<PluginSyncGetItemResult> {
     const raw = await this.callPlugin({
       backendId: this.id,
       action: 'getItem',
       payload: { domain, itemId },
     })
-    const parsed = parsePluginSyncGetItem(raw, { domain, itemId })
+    return parsePluginSyncGetItem(raw, { domain, itemId })
+  }
+
+  async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
+    const parsed = await this.readItem(domain, itemId)
     if (parsed === null) return null
     if (parsed.deleted) {
       return {
@@ -211,6 +223,14 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
         message: 'Encrypted item exceeds plugin sync backend size limit',
       }
     }
+    // A plugin may not know `ifNoneMatch` or not be able to keep it, so what is there is looked at
+    // before and after. Only another write right after the last look can still go unnoticed.
+    const { domain, itemId } = params
+    const creates = params.ifNoneMatch === '*'
+    if (creates) {
+      const existing = await this.readItem(domain, itemId)
+      if (existing && !existing.deleted) return mismatch(existing.etag)
+    }
     const deviceId = params.deviceId ?? this.options.deviceId
     const raw = await this.callPlugin({
       backendId: this.id,
@@ -220,17 +240,19 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
         itemId: params.itemId,
         generation: params.vaultGeneration,
         expectedEtag: params.ifMatch ?? null,
+        ...(creates ? { ifNoneMatch: '*' as const } : {}),
         schemaVersion: params.schemaVersion,
         ciphertextBase64,
         ...(deviceId ? { deviceId } : {}),
       },
     })
     const parsed = parsePluginSyncPutItem(raw)
-    if (!parsed.ok) {
-      return {
-        ok: false,
-        reason: 'etag_mismatch',
-        currentEtag: parsed.currentEtag || null,
+    if (!parsed.ok) return mismatch(parsed.currentEtag)
+    if (creates) {
+      const stored = await this.readItem(domain, itemId)
+      // Every encryption has a nonce of its own, so the same ciphertext is this very upload.
+      if (!stored || stored.deleted || stored.ciphertextBase64 !== ciphertextBase64) {
+        return mismatch(stored?.etag)
       }
     }
     if (params.vaultGeneration > 0) this.lastKnownGeneration = params.vaultGeneration
@@ -249,24 +271,41 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
     vaultGeneration: number
     ifMatch?: string
   }): Promise<SyncDeleteResult> {
-    const raw = await this.callPlugin({
-      backendId: this.id,
-      action: 'deleteItem',
-      payload: {
-        domain: params.domain,
-        itemId: params.itemId,
-        generation: params.vaultGeneration,
-        expectedEtag: params.ifMatch ?? null,
-        ...(this.options.deviceId ? { deviceId: this.options.deviceId } : {}),
-      },
-    })
+    if (params.ifMatch) {
+      // The plugin may not compare the ETag, and a deletion must not hit a version not seen here.
+      const refused = await this.whyNotDeleted(params)
+      if (refused) return refused
+    }
+    let raw: unknown
+    try {
+      raw = await this.callPlugin({
+        backendId: this.id,
+        action: 'deleteItem',
+        payload: {
+          domain: params.domain,
+          itemId: params.itemId,
+          generation: params.vaultGeneration,
+          expectedEtag: params.ifMatch ?? null,
+          ...(this.options.deviceId ? { deviceId: this.options.deviceId } : {}),
+        },
+      })
+    } catch (error) {
+      // Plugins that give no reason throw for a vault that was reset.
+      const reset = await this.resetSince(params.vaultGeneration).catch(() => null)
+      if (reset) return reset
+      throw error
+    }
     const parsed = parsePluginSyncDeleteItem(raw)
     if (!parsed.ok) {
-      return {
-        ok: false,
-        reason: 'etag_mismatch',
-        currentEtag: parsed.currentEtag || null,
+      const { reason, currentEtag, currentGeneration } = parsed
+      if (reason === 'not_found') return { ok: false, reason }
+      if (reason === 'vault_generation_mismatch' && currentGeneration !== undefined) {
+        return { ok: false, reason, serverGeneration: currentGeneration }
       }
+      return (
+        (reason === 'etag_mismatch' ? null : await this.whyNotDeleted(params)) ??
+        mismatch(currentEtag)
+      )
     }
     return {
       ok: true,
@@ -274,6 +313,27 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
       updatedAt: Date.now(),
       vaultGeneration: params.vaultGeneration,
     }
+  }
+
+  /** Why the item cannot be deleted as asked, or null when nothing speaks against it. */
+  private async whyNotDeleted(params: {
+    domain: ConfigSyncDomain
+    itemId: string
+    vaultGeneration: number
+    ifMatch?: string
+  }): Promise<SyncDeleteResult | null> {
+    const current = await this.readItem(params.domain, params.itemId)
+    if (current && !current.deleted && current.etag === params.ifMatch) return null
+    const reset = await this.resetSince(params.vaultGeneration)
+    if (reset) return reset
+    if (!current || current.deleted) return { ok: false, reason: 'not_found' }
+    return params.ifMatch ? mismatch(current.etag) : null
+  }
+
+  private async resetSince(generation: number): Promise<SyncDeleteResult | null> {
+    const { vaultGeneration } = await this.status()
+    if (vaultGeneration <= 0 || vaultGeneration === generation) return null
+    return { ok: false, reason: 'vault_generation_mismatch', serverGeneration: vaultGeneration }
   }
 
   async reset(): Promise<{ vaultGeneration: number; usedBytes: number }> {

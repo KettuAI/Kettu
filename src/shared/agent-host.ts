@@ -2636,6 +2636,8 @@ export interface HostContract extends PluginContract {
   }
   // Copies a skill's files onto the host; the caller then adds the entry to settings.marketplace.skills.
   'market.addSkill': { params: { source: SkillSource }; result: MarketSkill }
+  // Stops the download a catalog skill's market.addSkill waits on, which then fails as cancelled.
+  'market.cancelAddSkill': { params: { id: string }; result: void }
   // 读取已安装、内置或本地技能的 SKILL.md 正文与文件树（限大小并防路径穿越）。
   'market.skillFiles': {
     params: { id: string; kind?: 'installed' | 'builtin' | 'local'; path?: string }
@@ -5432,6 +5434,7 @@ export const HOST_METHODS = [
   'market.skills',
   'market.skillRepository',
   'market.addSkill',
+  'market.cancelAddSkill',
   'market.skillFiles',
   'market.reloadSkill',
   'market.localSkillSources',
@@ -6125,6 +6128,8 @@ export type HostEvent =
   | { type: 'usage.externalQuotasChanged' } // external quota sources or cached cards changed
   | { type: 'market.discoveryChanged' }
   | { type: 'market.skillTerminalChanged' }
+  // How many files of a catalog skill the host has read, a few times a second while it reads them.
+  | { type: 'market.skillProgress'; id: string; done: number; total: number }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again

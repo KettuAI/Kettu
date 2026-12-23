@@ -64,6 +64,7 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  skillProgressed,
   marketPluginsChanged,
   useMarketplaceStore,
   type MarketplaceStoreHook,
@@ -572,6 +573,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
         void other.scope.useMarketplaceStore.getState().loadDiscovery()
       if (other.scope.useMarketplaceStore.getState().terminal)
         void other.scope.useMarketplaceStore.getState().loadTerminal()
+      break
+    case 'market.skillProgress':
+      skillProgressed(event, other.scope.useMarketplaceStore)
       break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)
