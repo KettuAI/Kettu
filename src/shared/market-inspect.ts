@@ -1,7 +1,7 @@
 // Shared types for smart local/GitHub asset inspection, multi-package discovery,
 // and publish staging (GitHub snapshots, local themes, and .zip archives).
 
-import type { PublishableKind } from './market-publish'
+import type { MarketProblem, PublishableKind } from './market-publish'
 import type { ThemeGithubSource, ThemeMode } from './themes'
 
 /** Structured facts attached to an inspected package so UI rows can show concise metadata. */
@@ -126,6 +126,8 @@ export interface PublishThemeCheckSummary {
   imageCount: number
   hasCss: boolean
   contrastIssues: number
+  /** Advice on the parts it draws, which never keeps it from being published. */
+  hints?: MarketProblem[]
   modes: ThemeMode[]
   swatch?: { bg?: string; fg?: string }
 }

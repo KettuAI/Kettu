@@ -131,7 +131,7 @@ import {
 import { languageName } from './publish-language'
 import { PublishPanel } from './publish-panel'
 import { FlowError, PickCard, ProblemList } from './publish-parts'
-import { checkRows, failedCount } from './publish-review-model'
+import { checkRows, failedCount, problemLine } from './publish-review-model'
 import { useKindName } from './publish-sources'
 import { usePublishedIcon, usePublishedStore } from './published-hooks'
 import { publishedItem } from './published-keys'
@@ -163,7 +163,7 @@ function ThemeCheckGrid({ theme }: { theme: PublishThemeCheckSummary }) {
       ? t('redesign.publish.themeCheck.contrastOk')
       : t('redesign.publish.themeCheck.contrastWarn', { count: theme.contrastIssues }),
   ]
-  const cells = [
+  const cells: { title: string; text: ReactNode; wide?: boolean }[] = [
     {
       title: t('redesign.publish.themeCheck.manifestTitle'),
       text: theme.hasCss
@@ -185,11 +185,20 @@ function ThemeCheckGrid({ theme }: { theme: PublishThemeCheckSummary }) {
       title: t('redesign.publish.themeCheck.channelTitle'),
       text: t('redesign.publish.themeCheck.channelDirect'),
     },
+    ...(theme.hints
+      ? [
+          {
+            title: t('redesign.publish.themeCheck.hintsTitle'),
+            text: theme.hints.map((hint, at) => <span key={at}>{problemLine(hint)}</span>),
+            wide: true,
+          },
+        ]
+      : []),
   ]
   return (
     <div className="pf-cells">
       {cells.map((cell) => (
-        <div key={cell.title}>
+        <div key={cell.title} data-wide={cell.wide || undefined}>
           <b>{cell.title}</b>
           <small>{cell.text}</small>
         </div>

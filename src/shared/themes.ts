@@ -3,7 +3,7 @@
 
 import type { ComponentId } from './theme-components/catalog'
 import { parseThemeLayout, type ThemeLayout } from './theme-components/layout'
-import type { ThemeComponentProblem } from './theme-components/files'
+import type { ThemeComponentNote, ThemeComponentProblem } from './theme-components/files'
 import {
   findNodeAtLocation,
   parse as parseJsonc,
@@ -1018,6 +1018,8 @@ export interface InstalledTheme {
   components?: ComponentId[]
   /** Components that do not read, so Kettu draws them itself. */
   componentProblems?: ThemeComponentProblem[]
+  /** What its author should put right in components that Kettu draws all the same. */
+  componentNotes?: ThemeComponentNote[]
   /** Validated relative paths of assets in `assets/`. */
   assets?: string[]
   /** How often its files changed on disk since Kettu first read them; clients then read them anew. */

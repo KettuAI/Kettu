@@ -352,6 +352,34 @@ describe('whole-package validation security boundaries', () => {
     ])
   })
 
+  it('notes what a later check finds in a component, and keeps the component', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><filter id="glass"/></svg>'
+    const css = 'b { filter: url("assets/a.svg#glass") }\ni { filter: url("assets/a.svg#gone") }'
+    const files = [
+      file('theme.json', { kettuTheme: 2, name: 'Test', dark: { colors: {} } }),
+      file('assets/a.svg', svg),
+      file(
+        'components/composer.foot.html',
+        '<k-each of="limits" as="l" k-if="limits">{l.label}</k-each>\n' +
+          '<k-each of="limits" class="{nope}" title="a" k-action="usage" k-fold="1">a</k-each>',
+      ),
+      file('components/composer.foot.css', css),
+    ]
+    const result = validateThemePackage(files)
+    if (!result.ok) throw new Error(result.error.code)
+    expect(result.pkg.componentProblems).toEqual([])
+    const each = { file: 'components/composer.foot.html', line: 2, code: 'each-attribute' }
+    expect(result.pkg.componentNotes).toEqual([
+      ...['class', 'title', 'k-action', 'k-fold'].map((detail) => ({ ...each, detail })),
+      { file: 'components/composer.foot.css', line: 2, code: 'css-url', detail: '' },
+    ])
+    // `theme.css` is held to the same rule, and refused by it.
+    expect(validateThemePackage([...files, file('theme.css', css)])).toEqual({
+      ok: false,
+      error: { code: 'css-url', file: 'theme.css', line: 2 },
+    })
+  })
+
   it('rejects unsafe paths and case-insensitive path collisions', () => {
     const manifest = { kettuTheme: 2, name: 'Test', dark: { colors: {} } }
     expect(

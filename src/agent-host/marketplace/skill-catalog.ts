@@ -5,6 +5,7 @@
 import {
   SKILL_NAME,
   resolveSkillName,
+  skillNameProblem,
   type ResolvedSkillName,
   type SkillCategory,
   type SkillTrust,
@@ -129,7 +130,11 @@ export const SKILL_REPOSITORIES: readonly SkillRepositorySpec[] = [
   repo('vercel-labs/agent-browser', 'Vercel Labs', 'official', 'automation', ['skills'], {
     byFolder: true,
   }),
-  repo('Leonxlnx/taste-skill', 'Leonxlnx', 'community', 'design', ['skills'], { byFolder: true }),
+  // Its main skill alone holds over 3,500 files and 110 MB, far past what a skill may have.
+  repo('Leonxlnx/taste-skill', 'Leonxlnx', 'community', 'design', ['skills'], {
+    byFolder: true,
+    skip: ['skills/taste-skill'],
+  }),
   repo('tt-a1i/archify', 'tt-a1i', 'community', 'design', [''], { byFolder: true }),
   repo('pbakaus/impeccable', 'Paul Bakaus', 'community', 'design', ['plugin/skills'], {
     byFolder: true,
@@ -283,8 +288,8 @@ export function listedSkillDirs(
 
 /**
  * A skill's name and description from its SKILL.md, or why it is not one Kettu keeps. The name has
- * to be valid as it stands, as in the catalog, a plugin and a listing; a skill the user adds goes
- * through `importedSkillFields`.
+ * to be valid as it stands, as in a plugin and a listing; a skill the user adds goes through
+ * `importedSkillFields`, and the catalog's through `namedSkills`.
  */
 export function skillFields(text: string, fallback: string): { name: string; description: string } {
   const fields = frontmatter(text)
@@ -433,57 +438,111 @@ export interface RepositorySkills {
   left: { path: string; reason: string }[]
 }
 
-/** Adds the skill a folder's files make, unless one before it has its name. */
-function addSkill(
-  skills: RepositorySkill[],
-  dir: string,
-  files: TarFile[],
+/** A skill's folder in a repository, before it has its name. */
+interface FoundSkill {
+  dir: string
+  files: TarFile[]
+  pending?: TreeFile[]
+}
+
+/** The names the skills of a repository's copy before had, by their folders. */
+export type NamesBefore = ReadonlyMap<string, string>
+
+/**
+ * Names the skills found in a repository. A valid name in a SKILL.md stays, for the first by path
+ * of any two with it. Of any other the part after its `namespace::` is taken, or the folder's name
+ * when that part is not valid or not the only one; what such a skill was named before stays, since
+ * installed skills are known by it. The SKILL.md itself is not changed.
+ */
+function namedSkills(
+  found: readonly FoundSkill[],
   repository: string | null,
   spec: SkillRepositorySpec,
-  pending?: TreeFile[],
-): void {
-  const text = files
-    .find((file) => file.path === SKILL_FILE)!
-    .data.subarray(0, SKILL_MD_BYTES)
-    .toString('utf8')
-  const { name, description } = skillFields(text, dir.split('/').pop() || spec.repo)
-  const same = skills.find((skill) => skill.entry.name === name)
-  if (same) {
-    throw new LocalizedError({
-      key: 'marketSkills.sameName',
-      params: { path: same.entry.path, name },
-    })
+  before: NamesBefore,
+): RepositorySkills {
+  const left: RepositorySkills['left'] = []
+  const read = found.flatMap((item) => {
+    const text = item.files
+      .find((file) => file.path === SKILL_FILE)!
+      .data.subarray(0, SKILL_MD_BYTES)
+      .toString('utf8')
+    const fields = frontmatter(text)
+    const folder = item.dir.split('/').pop() || spec.repo
+    const declared = (fields.name ?? folder).trim()
+    const own = SKILL_NAME.test(declared)
+    const short = declared.includes('::') ? declared.split('::').pop()!.trim() : ''
+    const names = own ? [declared] : [short, folder].filter((name) => !skillNameProblem(name))
+    try {
+      const description = skillDescription(fields.description, declared)
+      if (names.length === 0) {
+        throw new LocalizedError({ key: 'marketSkills.badName', params: { name: declared } })
+      }
+      return [{ ...item, text, description, own, short, names }]
+    } catch (error) {
+      left.push({ path: item.dir, reason: logText(error) })
+      return []
+    }
+  })
+  type Read = (typeof read)[number]
+  const named = new Map<string, Read>()
+  const take = (item: Read, name: string | undefined): void => {
+    if (name === undefined || !item.names.includes(name) || named.has(name)) return
+    if (![...named.values()].includes(item)) named.set(name, item)
   }
-  const entry: CatalogEntry = {
-    name,
-    description,
-    path: dir,
-    license: skillLicense(text, files, repository),
-    allowedTools: allowedTools(text),
-  }
-  skills.push({ entry, files, ...(pending && { pending }) })
+  const shared = (item: Read) =>
+    read.some((other) => other !== item && !other.own && other.short === item.short)
+  const others = read.filter((item) => !item.own)
+  for (const item of read) if (item.own) take(item, item.names[0])
+  for (const item of others) take(item, before.get(item.dir))
+  for (const item of others) if (!shared(item)) take(item, item.short)
+  for (const item of others) for (const name of item.names.toReversed()) take(item, name)
+
+  const nameOf = new Map([...named].map(([name, item]) => [item, name]))
+  const skills = read.flatMap((item): RepositorySkill[] => {
+    const { dir, files, pending, text, description } = item
+    const name = nameOf.get(item)
+    if (name === undefined) {
+      const taken = item.names[0]!
+      const same = new LocalizedError({
+        key: 'marketSkills.sameName',
+        params: { path: named.get(taken)!.dir, name: taken },
+      })
+      left.push({ path: dir, reason: logText(same) })
+      return []
+    }
+    const entry: CatalogEntry = {
+      name,
+      description,
+      path: dir,
+      license: skillLicense(text, files, repository),
+      allowedTools: allowedTools(text),
+    }
+    return [{ entry, files, ...(pending && { pending }) }]
+  })
+  return { skills, left }
 }
 
 /**
- * The skills of a repository's tarball: one for each SKILL.md under its listed folders, the first
- * by path of any two with one name.
+ * The skills of a repository's tarball: one for each SKILL.md under its listed folders, named as
+ * `namedSkills` says.
  */
 export function repositorySkills(
   tarball: Tarball,
   spec: SkillRepositorySpec,
   limits: FolderLimits,
+  before: NamesBefore = new Map(),
 ): RepositorySkills {
-  const repository = repositoryLicense(tarball, spec)
-  const skills: RepositorySkill[] = []
+  const found: FoundSkill[] = []
   const left: RepositorySkills['left'] = []
   for (const dir of listedSkillDirs(tarball, spec)) {
     try {
-      addSkill(skills, dir, folderFiles(tarball, dir, limits), repository, spec)
+      found.push({ dir, files: folderFiles(tarball, dir, limits) })
     } catch (error) {
       left.push({ path: dir, reason: logText(error) })
     }
   }
-  return { skills, left }
+  const named = namedSkills(found, repositoryLicense(tarball, spec), spec, before)
+  return { skills: named.skills, left: [...left, ...named.left] }
 }
 
 /** The files of one folder of a repository's tree, refused as `folderFiles` refuses an archive's. */
@@ -504,6 +563,7 @@ export async function treeSkills(
   spec: SkillRepositorySpec,
   limits: FolderLimits,
   read: (files: TreeFile[]) => Promise<Map<string, Buffer>>,
+  before: NamesBefore = new Map(),
 ): Promise<RepositorySkills> {
   const left: RepositorySkills['left'] = []
   const folders: { dir: string; files: TreeFile[]; first: TreeFile[] }[] = []
@@ -523,14 +583,11 @@ export async function treeSkills(
   const withData = (files: TreeFile[]): TarFile[] =>
     files.map(({ path, sha, mode }) => ({ path, mode, data: data.get(sha)! }))
   const repository = licenseFile(withData(top)) ?? spec.license ?? null
-  const skills: RepositorySkill[] = []
-  for (const { dir, files, first } of folders) {
-    try {
-      const pending = first.length < files.length ? files : undefined
-      addSkill(skills, dir, withData(first), repository, spec, pending)
-    } catch (error) {
-      left.push({ path: dir, reason: logText(error) })
-    }
-  }
-  return { skills, left }
+  const found = folders.map(({ dir, files, first }) => ({
+    dir,
+    files: withData(first),
+    ...(first.length < files.length && { pending: files }),
+  }))
+  const named = namedSkills(found, repository, spec, before)
+  return { skills: named.skills, left: [...left, ...named.left] }
 }

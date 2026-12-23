@@ -3157,6 +3157,7 @@
         "optionsTitle": "可配置选项（options）",
         "optionsCount": "{{count}} 项声明式选项 · 桌面与移动端已校验",
         "optionsNone": "未声明自定义选项",
+        "hintsTitle": "建议看一下",
         "channelTitle": "上架通道",
         "channelDirect": "纯样式内容 · 自动校验通过后立即公开上架"
       }

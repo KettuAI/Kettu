@@ -97,9 +97,11 @@ import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effort-control'
 import { effortGlowRank } from '@renderer/features/agents/effort-rank'
+import { ModelRefreshButton } from '@renderer/features/agents/model-refresh'
+import { useModelNotes } from '@renderer/features/agents/use-model-notes'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-picker-head'
-import { MoreModelsFoot, NoModelFound } from '@renderer/features/agents/provider-menu'
+import { NoModelFound } from '@renderer/features/agents/provider-menu'
 import {
   LEADING_NEW_MODELS,
   byMaker,
@@ -437,6 +439,7 @@ function overlayConfig(
   return base.map((opt) => (opt.id in overrides ? { ...opt, value: overrides[opt.id]! } : opt))
 }
 
+const NO_PROVIDERS: readonly ModelProvider[] = []
 const EMPTY_AGENT_IDS: readonly AgentId[] = []
 const EMPTY_TAGS: ReadonlyMap<AgentId, AgentTag | null> = new Map()
 // Matches ModelPicker's 240 ms close transition so rail dots and badges stay steady while fading out.
@@ -1727,13 +1730,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         : [],
     [isOpen, useGroupedMenu, shownId, boundItems, clearedProviders, t, tSettings],
   )
-  const moreNote = useMemo(
-    () =>
-      useGroupedMenu && boundItems.length > 0 ? (
-        <MoreModelsFoot hostId={hostId} providers={boundItems} />
-      ) : undefined,
-    [useGroupedMenu, boundItems, hostId],
-  )
+  const { moreNote, newerNote } = useModelNotes({
+    hostId,
+    status: shownOfficialDisabled ? undefined : shownStatus,
+    providers: useGroupedMenu ? boundItems : NO_PROVIDERS,
+    changeOpen,
+  })
 
   const groupedModels = groupedSplit.direct
   const groupedMore = groupedSplit.more
@@ -1923,6 +1925,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       onLeave={() => changeOpen(false)}
       className="mx-0.5 my-1 self-stretch"
     />
+  )
+  const listFooter = (hasMore: boolean) => (
+    <>
+      {!hasMore && newerNote('mx-0.5 my-1 h-7 self-stretch px-2 text-small')}
+      {chooseModels}
+    </>
   )
 
   // Non-ready or 0-model state card body.
@@ -2648,6 +2656,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               aboutRow={pointing}
               hasProvider={hasBoundProviders}
               officialDisabled={shownOfficialDisabled}
+              refresh={
+                shownStatus && !isRolesView && !cardBody && !shownOfficialDisabled ? (
+                  <ModelRefreshButton key={shownStatus.id} hostId={hostId} status={shownStatus} />
+                ) : undefined
+              }
             />
           )}
           busy={busyText}
@@ -2673,7 +2686,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 )
               : undefined
           }
-          listFooter={isRolesView ? undefined : chooseModels}
+          listFooter={isRolesView ? undefined : listFooter}
           moreFilter={(m, query) => {
             const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
             if (words.length === 0) return true

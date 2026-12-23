@@ -90,6 +90,10 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
   const served = new Map(releases.map((item) => [item.url, item.data]))
   const asked: string[] = []
   const gate: { wait: Promise<void> | null } = { wait: null }
+  /** Whether writing the plugins' file fails. */
+  const broken = { file: false }
+  /** The program folders there were each time the file had reached the disk. */
+  const written: string[][] = []
   const recalls: PluginRecall[] = []
   const counted: string[] = []
   const listing = (id = LISTING): MarketListing => ({
@@ -119,6 +123,10 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
         saved = structuredClone(value)
       },
       flush: async () => {},
+      flushWritten: async () => {
+        written.push(await programs(path.join(root, 'marketplace', 'kettu-plugins', ID)))
+        return !broken.file
+      },
     },
     log: () => {},
     appVersion: '0.3.0',
@@ -173,6 +181,8 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
     served,
     asked,
     gate,
+    broken,
+    written,
     recalls,
     saved: () => saved,
     install: async () => plugins.install((await plugins.inspect(fromMarket)).token),
@@ -395,6 +405,69 @@ describe('starting the program of a plugin', () => {
     expect((await h.plugins.view(ID)).enabled).toBe(false)
     h.served.set(one.url, one.data)
     expect((await h.plugins.setEnabled(ID, true)).enabled).toBe(true)
+    expect(await h.says()).toBe('1.0.0')
+  })
+})
+
+describe('a program that is replaced as its plugin is turned on', () => {
+  async function damaged(enabled: boolean) {
+    const one = release('1.0.0')
+    const h = await host([one])
+    h.publish('1.0.0', manifest('1.0.0', [program(one)]))
+    await h.install()
+    if (!enabled) await h.plugins.setEnabled(ID, false)
+    const [dir] = await programs(h.folder)
+    await appendFile(path.join(h.folder, dir!, 'pulse', 'data.txt'), 'damaged')
+    return { h, dir: dir!, record: structuredClone(h.saved().plugins[ID]!) }
+  }
+
+  it('is saved before the one it replaces goes, also when the plugin was on already', async () => {
+    const { h, dir } = await damaged(true)
+    await h.plugins.setEnabled(ID, true)
+    const [now, ...others] = await programs(h.folder)
+    expect(others).toEqual([])
+    expect(now).not.toBe(dir)
+    expect(h.saved().plugins[ID]!.program!.dir).toBe(now)
+    expect(h.written).toEqual([expect.arrayContaining([dir, now])])
+    expect(await h.says()).toBe('1.0.0')
+  })
+
+  it.each([true, false])('is let go of when that is not saved (on before: %s)', async (enabled) => {
+    const { h, dir, record } = await damaged(enabled)
+    h.broken.file = true
+    await expect(h.plugins.setEnabled(ID, true)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(await programs(h.folder)).toEqual([dir])
+    const before = { ...record, updatedAt: expect.any(Number) }
+    expect(h.saved().plugins[ID]).toMatchObject(before)
+
+    h.broken.file = false
+    expect(await h.plugins.setEnabled(ID, true)).toMatchObject({ enabled: true })
+    expect(await h.says()).toBe('1.0.0')
+    expect(await programs(h.folder)).toHaveLength(1)
+  })
+
+  it('is let go of when the items cannot be switched, and the recall stays', async () => {
+    const { h, dir, record } = await damaged(false)
+    h.recalls.push({
+      id: 'r-1',
+      listingId: LISTING,
+      reason: { en: 'It reads your keys.', 'zh-CN': '它读你的密钥。' },
+      recalledAt: 1_000,
+    })
+    await h.plugins.applyRecalls()
+    const { recall } = structuredClone(h.saved().plugins[ID]!)
+    const items = vi.spyOn(
+      h.plugins as unknown as { switchItems(): Promise<boolean> },
+      'switchItems',
+    )
+    items.mockRejectedValueOnce(new Error('no answer'))
+    await expect(h.plugins.setEnabled(ID, true, 'r-1')).rejects.toThrow('no answer')
+    expect(await programs(h.folder)).toEqual([dir])
+    expect(await h.plugins.view(ID)).toMatchObject({ enabled: false, recall: { stopped: true } })
+    await h.plugins.flush()
+    expect(h.saved().plugins[ID]).toMatchObject({ program: record.program, recall })
+
+    expect(await h.plugins.setEnabled(ID, true, 'r-1')).toMatchObject({ enabled: true })
     expect(await h.says()).toBe('1.0.0')
   })
 })
