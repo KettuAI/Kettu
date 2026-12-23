@@ -7569,7 +7569,7 @@ export class AgentManager {
             ...provider,
             accounts,
             // The numbers stay with what they are of and when they were read.
-            usage: { ...previous.usage, state: 'error', error: provider.usage.error },
+            usage: { ...previous.usage, state: 'error' as const, error: provider.usage.error },
           }
         }
         // On cold start, `slot.providers` is empty while persisted limits are already restored in

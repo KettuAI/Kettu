@@ -25,11 +25,11 @@ const SIGNED_IN: Extract<AccountStatus, { state: 'signed-in' }> = {
 
 // Each state with how many rows the arrow keys walk.
 const STATES: [string, AccountStatus, boolean, number][] = [
-  ['signed in', SIGNED_IN, true, 8],
-  ['signed in, not read yet', { ...SIGNED_IN, plan: null, usage: null, points: null }, true, 8],
-  ['signed out', SIGNED_OUT, true, 5],
-  ['signing in', { state: 'signing-in' }, true, 5],
-  ['Local mode', SIGNED_IN, false, 4],
+  ['signed in', SIGNED_IN, true, 9],
+  ['signed in, not read yet', { ...SIGNED_IN, plan: null, usage: null, points: null }, true, 9],
+  ['signed out', SIGNED_OUT, true, 6],
+  ['signing in', { state: 'signing-in' }, true, 6],
+  ['Local mode', SIGNED_IN, false, 5],
 ]
 
 async function open(status: AccountStatus, cloud: boolean) {
