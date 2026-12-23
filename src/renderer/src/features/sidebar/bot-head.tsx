@@ -21,6 +21,7 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
@@ -35,8 +36,12 @@ import {
   foldStateRank,
   useBotFoldStates,
   useHostBots,
+  useInGroupOrder,
+  useNewBotGroupHost,
   type BotFoldState,
 } from './bot-group-hooks'
+import { openNewBotGroup } from './bot-group-actions'
+import { NewBotGroupItem } from './bot-group-menu'
 import type { RowStatus } from './row-status'
 import { SessionIndicator } from './session-indicator'
 
@@ -98,18 +103,35 @@ function openBotPage(botIds: readonly string[]): void {
   if (id) openBot(id)
 }
 
-/** A Bot heading's More menu, which its context menu is too: Import Bot…, Open Bot page. */
+/** A Bot heading's More menu, which its context menu is too. */
 export function BotHeadMenuItems({
   importHost,
   botIds,
+  hosts,
+  merged,
 }: {
   /** Where an imported Bot goes; undefined hides Import Bot… while no computer is online. */
   importHost: string | null | undefined
   botIds: readonly string[]
+  /** The computers whose Bots are under the heading, in one list with `merged`. */
+  hosts: readonly (string | null)[]
+  merged: boolean
 }) {
   const { t } = useTranslation('bots')
+  const groupHost = useNewBotGroupHost(hosts)
   return (
     <DropdownMenuGroup>
+      {groupHost !== undefined && (
+        <>
+          <NewBotGroupItem
+            supported={groupHost !== null}
+            onClick={() =>
+              openNewBotGroup({ hostId: groupHost?.hostId ?? null, bot: null, merged })
+            }
+          />
+          <DropdownMenuSeparator />
+        </>
+      )}
       {importHost !== undefined && (
         <DropdownMenuItem onClick={() => openImportBotDialog(importHost)}>
           <MenuGlyph icon={InboxDownloadIcon} />
@@ -337,13 +359,26 @@ function BotStrongestState({ state }: { state: BotFoldState }) {
 
 function useHostFoldEntries(hostId: string | null, away: boolean): readonly FoldEntry[] {
   const bots = useHostBots(hostId, away)
-  return useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
+  const hosts = useMemo(() => [hostId], [hostId])
+  const entries = useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
+  return useInGroupOrder(entries, hosts, false)
 }
 
 /** A folded computer heading's Bots: small avatars that open their Bot, in the room its name leaves. */
 export function HostFoldAvatars({ hostId, away }: { hostId: string | null; away: boolean }) {
   const entries = useHostFoldEntries(hostId, away)
   return <BotFoldAvatars entries={entries} size={18} max={HOST_FOLD_MAX} fit interactive />
+}
+
+/** The one state of a folded group of Bots, nothing when none of them has any. */
+export function BotsFoldState({
+  entries,
+}: {
+  entries: readonly { bot: BotView; away: boolean }[]
+}) {
+  const states = useBotFoldStates(entries)
+  const strongest = BOT_FOLD_ORDER.find((state) => states.includes(state))
+  return strongest ? <BotStrongestState state={strongest} /> : null
 }
 
 /**

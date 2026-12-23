@@ -82,6 +82,7 @@ import {
   relinkBotWork,
 } from '@renderer/lib/host'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
+import { loadBotGroups } from './bot-groups'
 import { botChatsBefore, keepShownBotChat, shownBotChatAfter } from './bot-chat-views'
 import {
   migratePromptStashScope,
@@ -968,7 +969,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       )
     }
     try {
-      const list = await hostAt(hostId, 'bots.list', undefined)
+      // Together, so the Bots come up in their groups rather than move into them.
+      const [list] = await Promise.all([
+        hostAt(hostId, 'bots.list', undefined),
+        loadBotGroups(hostId),
+      ])
       get().receiveBotList(list, hostId)
       return { ok: true }
     } catch (error) {

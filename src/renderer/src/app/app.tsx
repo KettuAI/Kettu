@@ -83,6 +83,7 @@ import { useGitStore } from '@renderer/stores/git'
 import { isBotOnlyMigrationPlan } from '@shared/migration-contract'
 import { registerOfflineBotPackageHandler } from '@renderer/features/migration/offline-hook'
 import { hostAt } from '@renderer/lib/host'
+import { useNewBotGroup } from '@renderer/features/sidebar/bot-group-actions'
 import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-bot'
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -176,6 +177,11 @@ const MigrationWizardHost = lazyPart(() =>
 const ImportBotDialogHost = lazyPart(() =>
   import('@renderer/features/migration/import-bot-dialog').then((m) => ({
     default: m.ImportBotDialogHost,
+  })),
+)
+const NewBotGroupDialog = lazyPart(() =>
+  import('@renderer/features/sidebar/bot-group-dialog').then((m) => ({
+    default: m.NewBotGroupDialog,
   })),
 )
 const SignInTerminalDialog = lazyPart(() =>
@@ -318,6 +324,7 @@ export function App() {
   const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
   const signInTerminalMounted = useMountedOnce(useSignInTerminalStore((s) => s.signIn !== null))
   const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
+  const newBotGroupMounted = useMountedOnce(useNewBotGroup((s) => s.open))
 
   useEffect(() => {
     return registerOfflineBotPackageHandler(async ({ hostId: targetHostId, targetPath }) => {
@@ -577,6 +584,11 @@ export function App() {
         {importBotMounted && (
           <PartBoundary>
             <ImportBotDialogHost />
+          </PartBoundary>
+        )}
+        {newBotGroupMounted && (
+          <PartBoundary>
+            <NewBotGroupDialog />
           </PartBoundary>
         )}
         <LinkConfirmHost />

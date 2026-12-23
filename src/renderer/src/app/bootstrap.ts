@@ -160,6 +160,7 @@ import { followProjectMoves } from '@renderer/lib/project-moves'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { loadSiteDomains } from '@renderer/lib/site-domain'
 import { whenIdle } from '@renderer/lib/when-idle'
+import { receiveBotGroups } from '@renderer/stores/bot-groups'
 import {
   botsHostClosed,
   botsHostOpened,
@@ -440,6 +441,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'bot.removed':
       useBotsStore.getState().receiveRemoved(event.botId, hostId)
+      return
+    case 'bot.groupsChanged':
+      receiveBotGroups(hostId, event.state)
       return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
