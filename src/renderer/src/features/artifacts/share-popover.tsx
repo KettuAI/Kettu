@@ -62,7 +62,8 @@ function ShareButtonBody({
   return (
     <span className="ui-as-anchor k-share">
       {asked === undefined && (
-        <Tooltip>
+        // A button of its own with and without the word: one that changed would glide to its width.
+        <Tooltip key={compact ? 'icon' : 'word'}>
           <TooltipTrigger
             render={
               <Button

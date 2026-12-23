@@ -67,6 +67,8 @@ export function ContentsFoot() {
 export interface ContentsRow {
   id: string
   name: string
+  /** Quietly after the name: a file's page title. */
+  note?: string
   /** It changed, whether or not it is still marked. */
   changed: boolean
   /** Which version changed it, in words, while it is marked. */
@@ -102,6 +104,7 @@ export function ListCard({
         .map((row) => ({
           id: row.id,
           label: row.name,
+          note: row.note,
           meta: <RowMarks writer={row.writer} comments={row.comments} changed={row.mark} />,
         })),
     [rows, filter],

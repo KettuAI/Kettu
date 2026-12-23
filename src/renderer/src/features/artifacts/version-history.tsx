@@ -3,7 +3,6 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
-  Clock01Icon,
   Globe02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -127,16 +126,12 @@ export function VersionHistory({
     )
   }
 
-  const sub = versions
-    ? [
-        t('history.count', { count: versions.length }),
-        ...(published !== null ? [t('history.published')] : []),
-      ].join(' · ')
-    : undefined
-
   return (
     <aside aria-label={t('history.title')} className="k-av-side k-vt-card">
-      <CardHead icon={Clock01Icon} title={t('history.title')} sub={sub} />
+      <CardHead
+        title={t('history.title')}
+        count={versions ? t('history.count', { count: versions.length }) : undefined}
+      />
       <div ref={list} role="list" className="k-vt-list k-vt-hist" onKeyDown={onKeyDown}>
         {error && !versions && <p className="k-av-error k-vt-pad">{error}</p>}
         {!versions && !error && (

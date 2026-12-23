@@ -27,6 +27,8 @@ export interface DockTool {
   /** Tools of one group stand together; a hairline parts it from the next. */
   group: string
   node: ReactNode
+  /** One button in its place, tried before anything folds away. */
+  compact?: ReactNode
   /** The same as items of the menu it folds into; a tool without them always stays. */
   more?: MenuItem[]
 }
@@ -58,9 +60,12 @@ export function ViewerDock({
   const row = useRef<HTMLDivElement>(null)
   const widths = useRef(new Map<string, number>())
   const [folded, setFolded] = useState<readonly string[]>([])
+  const [compact, setCompact] = useState(false)
   const zoom = targets.zoom
   const groups = new Set(all.map((tool) => tool.group)).size
-  const ids = all.map((tool) => `${tool.id}${tool.more ? '' : '!'}`).join(' ')
+  const ids = all
+    .map((tool) => `${tool.id}${tool.compact ? '~' : ''}${tool.more ? '' : '!'}`)
+    .join(' ')
 
   useLayoutEffect(() => {
     const el = row.current
@@ -72,23 +77,36 @@ export function ViewerDock({
         const piece = child as HTMLElement
         const id = piece.dataset.tool
         if (piece.offsetWidth === 0) continue
-        if (id) widths.current.set(id, piece.offsetWidth)
+        if (id) widths.current.set(piece.dataset.compact ? `${id}~` : id, piece.offsetWidth)
         else if (piece.dataset.fixed !== undefined) rest += piece.offsetWidth
       }
       const side = zoom && zoom.offsetWidth > 0 ? zoom.offsetWidth + ZOOM_GAP : 0
-      const next = fitTools({
-        tools: ids
-          .split(' ')
-          .filter(Boolean)
-          .map((key) => {
-            const stays = key.endsWith('!')
-            const id = stays ? key.slice(0, -1) : key
-            return { id, width: widths.current.get(id) ?? 0, stays }
-          }),
-        room: width - 2 * (EDGE + side),
-        rest: rest + groups * RULE + 8,
-        more: el.offsetHeight + 16,
-      })
+      const button = el.offsetHeight - 8
+      const fold = (small: boolean): string[] =>
+        fitTools({
+          tools: ids
+            .split(' ')
+            .filter(Boolean)
+            .map((key) => {
+              const id = key.replace(/[~!]/g, '')
+              const known = widths.current
+              return {
+                id,
+                width:
+                  small && key.includes('~')
+                    ? (known.get(`${id}~`) ?? button)
+                    : (known.get(id) ?? 0),
+                stays: key.endsWith('!'),
+              }
+            }),
+          room: width - 2 * (EDGE + side),
+          rest: rest + groups * RULE + 8,
+          more: el.offsetHeight + 16,
+        })
+      const whole = fold(false)
+      const small = whole.length > 0 && ids.includes('~')
+      const next = small ? fold(true) : whole
+      setCompact(small)
       setFolded((was) => (was.join(' ') === next.join(' ') ? was : next))
     }
     fit()
@@ -126,8 +144,13 @@ export function ViewerDock({
           return (
             <Fragment key={tool.id}>
               {rule && <DockRule />}
-              <span data-tool={tool.id} className="avs-dock__tool" hidden={hidden}>
-                {tool.node}
+              <span
+                data-tool={tool.id}
+                data-compact={(compact && !!tool.compact) || undefined}
+                className="avs-dock__tool"
+                hidden={hidden}
+              >
+                {compact && tool.compact ? tool.compact : tool.node}
               </span>
             </Fragment>
           )
@@ -240,6 +263,7 @@ export function ViewerZoom({
 /** A tool: an icon, with its words in a tooltip, or its words beside it. */
 export function DockButton({
   label,
+  hint,
   icon,
   pressed,
   disabled,
@@ -247,6 +271,8 @@ export function DockButton({
   onClick,
 }: {
   label: string
+  /** More than the label in its tooltip, such as how far it is scaled down. */
+  hint?: string
   icon?: IconSvgElement
   pressed?: boolean
   disabled?: boolean
@@ -258,7 +284,7 @@ export function DockButton({
     <button
       type="button"
       aria-label={children ? undefined : label}
-      title={label}
+      title={hint ?? label}
       aria-pressed={pressed}
       disabled={disabled}
       onClick={onClick}

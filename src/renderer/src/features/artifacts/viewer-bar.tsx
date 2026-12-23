@@ -11,7 +11,6 @@ import {
   Comment01Icon,
   Download04Icon,
   LeftToRightListDashIcon,
-  Message01Icon,
   MoreHorizontalIcon,
   PlayIcon,
   Search01Icon,
@@ -41,15 +40,20 @@ import { longAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { useBarFit, type BarFit, type RulerKey } from './bar-fit'
 import { ExportButton } from './export-button'
 import { useExportItems, type ExportProps } from './use-export-items'
 import { KIND_ICON } from './kinds'
 import { useArtifactMenu, type MenuOptions, type MenuTarget } from './menu-entries'
 import { ModeSegment, type OpenComments } from './mode-segment'
 import type { ArtifactKind } from './model'
+import { VIEWER_MODES } from './viewer-modes'
 import { ShareButton, type SharedWith } from './share-popover'
 import { useShell, type FoldedZoom } from './viewer-shell-context'
 import './viewer-bar.css'
+
+/** What Share may say, by its keys in the catalog. */
+const SHARE_WORDS = ['share.button', 'share.access.code', 'share.access.public'] as const
 
 /** How long the place stays lit after it changed by itself. */
 const FLASH_MS = 900
@@ -110,7 +114,7 @@ export interface BarProps {
   /** Who is here, and the same as menu items for a bar too narrow for faces. */
   presence: ReactNode
   presenceItems: MenuItem[]
-  /** Goes to the session it is from, in the main area only; an item of More. */
+  /** Goes to the session it is from, for a theme's own bar; More has it among its items. */
   onChat: (() => void) | null
   onPresent: (() => void) | null
   /** Shows it in the main area's viewer, from the side panel only. */
@@ -144,10 +148,16 @@ function slotItems(actions: readonly SlotAction[], divider: boolean): MenuItem[]
 export function ViewerBar(props: BarProps) {
   const { full } = useShell()
   const bar = <Bar {...props} />
-  if (props.where === 'main') return <TopBar className="avs-top">{bar}</TopBar>
+  if (props.where === 'main') {
+    return (
+      <TopBar className="avs-top">
+        <div className="avs-room">{bar}</div>
+      </TopBar>
+    )
+  }
   return (
     <div className="avs-top" data-full={full || undefined}>
-      {bar}
+      <div className="avs-room">{bar}</div>
     </div>
   )
 }
@@ -156,12 +166,27 @@ function Bar(props: BarProps) {
   const { where, kind, title, switcher, onBack, place, version, historyOpen, onVersion } = props
   const { presence, presenceItems, onChat, onPresent, onOpenMain, share, exporting, menu } = props
   const { t } = useTranslation(['artifacts', 'common'])
-  const { tier, tight, labelled, full, leftCard, foldedZoom } = useShell()
+  const { tier, tight: narrow, leftCard, foldedZoom } = useShell()
   const actions = useSlotActions('artifact.action', props.slot)
   const now = useNow()
   const [sharing, setSharing] = useState(false)
   const [sharedWith, setSharedWith] = useState<SharedWith>(null)
-  const words = full && labelled
+  const wide = tier === 'wide'
+  const { fit, tight, bar, ruler } = useBarFit({
+    wide,
+    tight: narrow,
+    mode: props.mode,
+    menu: !!switcher?.length,
+    writer: !!place?.writer,
+    has: {
+      back: !!onBack,
+      title: where === 'main',
+      contents: !!leftCard,
+      place: !!place,
+      faces: tier === 'middle' && !!presence,
+    },
+  })
+  const words = fit.words
   // Faces and plugins' buttons need the room of a bar at least as wide as the middle tier.
   const roomy = tier !== 'narrow'
   const backLabel = props.backLabel ?? t('page.backToArtifacts')
@@ -179,23 +204,45 @@ function Bar(props: BarProps) {
       : []),
     ...(roomy ? [] : presenceItems),
     ...(roomy ? [] : slotItems(actions, presenceItems.length > 0)),
-    ...(onChat ? [{ label: t('viewer.chat'), icon: Message01Icon, onSelect: onChat }] : []),
     ...(onOpenMain
       ? [{ label: t('viewer.openInMain'), icon: SquareArrowExpand01Icon, onSelect: onOpenMain }]
       : []),
   ]
-  const versionWords = version
+  const versionShort = version
     ? version.of !== null
       ? t('viewer.versionEarlier', { version: version.number, head: version.of })
-      : labelled && version.at !== null
-        ? `${t('viewer.version', { version: version.number })} · ${longAgo(version.at, now)}`
-        : t('viewer.version', { version: version.number })
+      : t('viewer.version', { version: version.number })
     : null
+  const versionOnly =
+    version && version.of !== null ? t('viewer.version', { version: version.number }) : null
+  const versionTimed =
+    version && version.of === null && version.at !== null
+      ? `${versionShort} · ${longAgo(version.at, now)}`
+      : null
+  const versionWords =
+    fit.time && versionTimed ? versionTimed : !fit.of && versionOnly ? versionOnly : versionShort
   const versionTone = version?.of != null ? 'earlier' : version?.unseen ? 'new' : null
+
+  const said: Array<readonly [RulerKey, string | null | undefined]> = [
+    ['title', where === 'main' ? title : null],
+    ['place', place?.name],
+    ['sub', place?.sub],
+    ['count', roomy ? place?.count : null],
+    ['version', versionShort],
+    ['versionOnly', versionOnly],
+    ['timed', versionTimed],
+    ['present', t('viewer.present')],
+    ['export', t('doc.export.button')],
+    // The word on Share changes with who can open the page: the longest one sets its room.
+    ...SHARE_WORDS.map((key) => [`share-${key}`, t(key)] as const),
+    ...VIEWER_MODES.map((mode) => [`mode-${mode}`, t(`viewer.modes.${mode}`)] as const),
+  ]
 
   const name = (
     <>
-      {where === 'main' && <Switcher kind={kind} title={title} items={switcher} />}
+      {where === 'main' && fit.mark && (
+        <Switcher kind={kind} title={title} items={switcher} said={fit.title} arrow={fit.arrow} />
+      )}
       {leftCard && (
         <BarButton
           icon={LeftToRightListDashIcon}
@@ -204,7 +251,9 @@ function Bar(props: BarProps) {
           onClick={() => leftCard.setShown(!leftCard.shown)}
         />
       )}
-      {place && <PlaceChip key={props.title} place={place} counted={roomy} />}
+      {place && fit.place && (
+        <PlaceChip key={props.title} place={place} counted={roomy && fit.count} />
+      )}
     </>
   )
   const segment = (
@@ -216,11 +265,12 @@ function Bar(props: BarProps) {
       list={props.onComments && { open: props.commentsOpen, toggle: props.onComments }}
       off={props.modesOff}
       editOff={props.editOff}
-      words={full && roomy}
+      words={wide}
+      word={fit.mode}
     />
   )
   const shareButton = share && (
-    <span className="avs-share" data-folded={tight || undefined}>
+    <span className="avs-share" data-word="share" data-folded={tight || undefined}>
       <ShareButton
         {...share}
         compact={!words}
@@ -235,7 +285,7 @@ function Bar(props: BarProps) {
     onPresent: tight ? onPresent : null,
     onShare: tight && share ? () => setSharing(true) : null,
     sharedWith,
-    zoom: tight ? foldedZoom : null,
+    zoom: narrow ? foldedZoom : null,
   }
   const more =
     moreProps &&
@@ -287,9 +337,18 @@ function Bar(props: BarProps) {
         root: { render: <div className="app-region-no-drag" /> },
       })}
     >
-      <div className="avs-bar">
-        <div className="avs-bar__left">
-          {onBack && <BarButton icon={ArrowLeft01Icon} label={backLabel} onClick={onBack} />}
+      <div ref={bar} className="avs-bar" data-tight={tight || undefined}>
+        <span ref={ruler} aria-hidden className="avs-ruler">
+          <span>
+            <i data-key="control" />
+            <i data-key="cap" />
+            {said.map(([key, text]) => text && <i key={key} data-key={key} data-said={text} />)}
+          </span>
+        </span>
+        <div className="avs-bar__left" data-bar="left">
+          {onBack && fit.back && (
+            <BarButton icon={ArrowLeft01Icon} label={backLabel} onClick={onBack} />
+          )}
           {name}
           {version && versionWords && (
             <Tooltip>
@@ -314,7 +373,7 @@ function Bar(props: BarProps) {
               </TooltipTrigger>
               <TooltipContent>
                 {version.unseen ??
-                  (version.at !== null && !labelled
+                  (version.at !== null && !fit.time
                     ? `${t('viewer.history')} · ${longAgo(version.at, now)}`
                     : t('viewer.history'))}
               </TooltipContent>
@@ -325,12 +384,13 @@ function Bar(props: BarProps) {
           {tier !== 'wide' && faces && <span className="avs-bar__faces">{faces}</span>}
         </div>
         {segment}
-        <div className="avs-bar__right">
+        <div className="avs-bar__right" data-bar="right">
           {tier === 'wide' && faces}
           {onPresent && !tight && (
             <BarButton
               icon={PlayIcon}
               label={t('viewer.present')}
+              word="present"
               words={words}
               onClick={onPresent}
             />
@@ -350,6 +410,7 @@ function BarButton({
   icon,
   label,
   shortcut,
+  word,
   words = false,
   pressed,
   onClick,
@@ -357,6 +418,8 @@ function BarButton({
   icon: IconSvgElement
   label: string
   shortcut?: string
+  /** Which of the ruler's words it takes where there is room. */
+  word?: RulerKey
   words?: boolean
   pressed?: boolean
   onClick: () => void
@@ -368,6 +431,7 @@ function BarButton({
       aria-pressed={pressed}
       onClick={onClick}
       className="avs-btn"
+      data-word={word}
       data-words={words || undefined}
     >
       <Icon icon={icon} size={16} />
@@ -443,10 +507,15 @@ function Switcher({
   kind,
   title,
   items,
+  said,
+  arrow,
 }: {
   kind: ArtifactKind | null
   title: string
   items: MenuItem[] | null
+  /** How much of the title there is room for. */
+  said: BarFit['title']
+  arrow: boolean
 }) {
   const { t } = useTranslation('artifacts')
   const face = (
@@ -456,12 +525,19 @@ function Switcher({
           <Icon icon={KIND_ICON[kind]} size={16} />
         </span>
       )}
-      <h1 className="avs-bar__title" title={title}>
+      <h1 className={said === 'none' ? 'sr-only' : 'avs-bar__title'} title={title}>
         {title}
       </h1>
     </>
   )
-  if (!items || items.length === 0) return <span className="avs-bar__switch">{face}</span>
+  const bare = said === 'none' || undefined
+  if (!items || items.length === 0) {
+    return (
+      <span className="avs-bar__switch" data-bare={bare}>
+        {face}
+      </span>
+    )
+  }
   return (
     <Dropdown
       align="start"
@@ -472,13 +548,15 @@ function Switcher({
         <button
           type="button"
           className="avs-bar__switch"
+          data-bare={bare}
+          title={bare && title}
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label={`${t('viewer.switcher.label')}: ${title}`}
           onClick={toggle}
         >
           {face}
-          <Icon icon={ArrowDown01Icon} size={12} />
+          {(arrow || !bare) && <Icon icon={ArrowDown01Icon} size={12} />}
         </button>
       )}
     />

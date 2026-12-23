@@ -154,10 +154,11 @@ import { ViewerDock } from './viewer-dock'
 import { DaysLeft, DeletedAgo, EarlierRest, Notice } from './viewer-notice'
 import { writingLead } from './writing-lead'
 import { LegacyCanvasTools, OpeningTools } from './viewer-tools-other'
+import { usePageTitles } from './page-titles'
 import { useSwitcher } from './use-switcher'
 import { ArtifactSurface, ViewerEmpty } from './viewer-parts'
 import { ArtifactShell, ViewerSlot, type LeftCard, type RightContent } from './viewer-shell'
-import { tierOf } from './viewer-shell-context'
+import { LEFT_W, tierOf } from './viewer-shell-context'
 import { SkeletonRows, StageNote } from './viewer-states'
 import './viewer.css'
 
@@ -1441,9 +1442,16 @@ export default function ArtifactViewer(place: ViewerPlace) {
       : []
   const changedFiles = new Set(walk?.changes.kind === 'files' ? walk.changes.paths : [])
   const writingFile = writing?.live && writing.place?.kind === 'file' ? writing.place.path : null
+  // Read for the list alone, while it can be open.
+  const pageTitles = usePageTitles(
+    id,
+    shown?.version ?? null,
+    state.left && htmlFiles.length > 1 ? htmlFiles : [],
+  )
   const fileRows = htmlFiles.map((file): ContentsRow => ({
     id: file,
     name: file,
+    note: pageTitles.get(file) || undefined,
     changed: changedFiles.has(file),
     mark:
       marking && changedFiles.has(file)
@@ -1750,14 +1758,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
             stopped={artifact.stopped}
             onRestart={artifact.restart}
             onReload={artifact.reload}
-            onBrowser={
-              isWeb
-                ? null
-                : () =>
-                    void window.kettu.artifacts
-                      .openExternal(artifactRefOf(id), shown.version)
-                      .catch((error: unknown) => console.error(`Could not open ${id}`, error))
-            }
             compare={
               pageCompare && compareView.showCompareSwitch
                 ? {
@@ -1933,7 +1933,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   // Waiting for the content: the shell shows, its cards hold placeholder rows.
   const opening = !showing && !states.error && !artifact.stopped
-  const tocWidth = useTocWidth((s) => s.width)
+  const tocWidth = useTocWidth((s) => (s.own ? s.width : LEFT_W))
   const contents: { title: string; count: string | null } | null =
     opening && summary && kind !== null && kind !== 'web'
       ? { title: contentsTitle(kind, t), count: null }

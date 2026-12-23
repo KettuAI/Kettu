@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Cancel01Icon, RotateLeft01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -7,7 +7,22 @@ import { longAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { daysLeft } from './model'
 import { versionNote } from './use-versions'
-import { NOTICE_CLEAR, NOTICE_WORDS_PX, useShell } from './viewer-shell-context'
+import { useShell } from './viewer-shell-context'
+
+/** The least a notice gives up to fit: the time and the rest, then the long words. */
+function fitNotice(el: HTMLElement): void {
+  const text = el.querySelector<HTMLElement>('.avs-pill__text')
+  const lead = text?.querySelector<HTMLElement>('b')
+  if (!text || !lead) return
+  for (const level of ['0', '1', '2', '3']) {
+    el.dataset.level = level
+    if (el.scrollWidth > el.clientWidth) continue
+    // A long note after the time may be cut short; the time itself never is.
+    const time = text.querySelector<HTMLElement>('[data-time]')
+    const least = level === '0' && time ? lead.offsetWidth + time.offsetWidth : text.scrollWidth
+    if (text.clientWidth >= Math.floor(least) || level === '2') return
+  }
+}
 
 /**
  * The notice at the content's top, only while something goes on: what shows instead of the latest version, or what happens to the
@@ -39,10 +54,22 @@ export function Notice({
   onClose?: () => void
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier, width } = useShell()
-  const snug = width > 0 && width - NOTICE_CLEAR[tier] < NOTICE_WORDS_PX
+  const { width } = useShell()
+  const root = useRef<HTMLDivElement>(null)
+  // Set on the element itself: each step is laid out to be judged, before anything is painted.
+  useLayoutEffect(() => {
+    if (root.current) fitNotice(root.current)
+  })
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el) return
+    const observer = new ResizeObserver(() => fitNotice(el))
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [width])
   return (
     <div
+      ref={root}
       role="status"
       className="avs-pill__in"
       data-actions={actions.length > 0 || !!onClose || undefined}
@@ -50,19 +77,29 @@ export function Notice({
       {mark ?? <span className="avs-pill__dot" aria-hidden />}
       <span className="avs-pill__text">
         <b>{lead}</b>
-        {(keepRest || (tier !== 'narrow' && !snug)) && rest}
+        <span className="avs-pill__rest" data-keep={keepRest || undefined}>
+          {rest}
+        </span>
       </span>
       {actions.map((action, i) => (
         <Button
           key={action.label}
           variant={i === 0 && !action.quiet ? 'secondary' : 'ghost'}
           size="sm"
-          icon={action.restores && !snug ? <Icon icon={RotateLeft01Icon} size={16} /> : undefined}
+          icon={action.restores ? <Icon icon={RotateLeft01Icon} size={16} /> : undefined}
           loading={action.busy}
-          aria-label={snug && action.short ? action.label : undefined}
+          aria-label={action.short ? action.label : undefined}
+          className={i > 0 ? 'avs-pill__second' : undefined}
           onClick={action.run}
         >
-          {(snug && action.short) || action.label}
+          {action.short ? (
+            <>
+              <span className="avs-pill__long">{action.label}</span>
+              <span className="avs-pill__short">{action.short}</span>
+            </>
+          ) : (
+            action.label
+          )}
         </Button>
       ))}
       {onClose && (
@@ -85,7 +122,12 @@ export function EarlierRest({ createdAt, note }: { createdAt: number; note: stri
   const { t } = useTranslation('artifacts')
   const now = useNow()
   const said = versionNote(note, t)
-  return <span>{` · ${longAgo(createdAt, now)}${said ? ` · ${said}` : ''}`}</span>
+  return (
+    <>
+      <span data-time="">{` · ${longAgo(createdAt, now)}`}</span>
+      {said && ` · ${said}`}
+    </>
+  )
 }
 
 /** " · just now", after "Deleted". */

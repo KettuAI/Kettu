@@ -85,9 +85,6 @@
 
 /* ---------- The dock ---------- */
 
-.aps-width__label {
-  font-variant-numeric: tabular-nums;
-}
 .aps-ask__mark {
   display: inline-flex;
   flex: none;

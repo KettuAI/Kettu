@@ -152,7 +152,6 @@ export function CommentsCard({
   onDeleteBatch = null,
   selecting: selectingProp,
   onSelectingChange,
-  hint,
   emptyText,
 }: {
   artifact: CommentsArtifact
@@ -191,8 +190,6 @@ export function CommentsCard({
   selecting?: boolean
   /** Called whenever multi-select mode enters or exits. */
   onSelectingChange?: (selecting: boolean) => void
-  /** What a click on the content does, under the title. */
-  hint: string
   /** What the empty card says, for the kind shown. */
   emptyText: string
 }) {
@@ -618,7 +615,7 @@ export function CommentsCard({
         exitSelectMode()
       }}
     >
-      <CardHead icon={Comment01Icon} title={t('comments.title')} sub={hint} />
+      <CardHead title={t('comments.title')} />
       {all.length > 0 && (
         <div className="k-vt-bar">
           <SegmentedControl<Tab>

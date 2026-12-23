@@ -235,30 +235,31 @@
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
+  /* The pictures' height follows their width, so the bar keeps its room whether it shows or not. */
+  scrollbar-gutter: stable;
   scrollbar-width: var(--scrollbar-width);
 }
 .adk-rail {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 0 6px 8px;
+  /* With the bar's room after it, as much as the title has before it. */
+  padding: 0 4px 8px 6px;
 }
 .adk-rail__item {
   display: grid;
   flex: none;
-  /* The picture's width is its own: one that gave way to a scrollbar would keep the bar there. */
-  grid-template-columns: 18px 128px minmax(0, 1fr);
+  grid-template-columns: round(18px * var(--ui-scale), 1px) minmax(0, 1fr);
   gap: 8px;
-  align-items: center;
-  padding: 6px 8px 6px 4px;
+  align-items: start;
+  padding: 6px 0;
   border-radius: var(--radius);
-  transition: background-color var(--duration-fast) ease;
 }
-.adk-rail__item:hover {
-  background: var(--bg-hover);
+.adk-rail__item:hover:not([aria-selected='true']) .adk-rail__th {
+  box-shadow: 0 0 0 1.5px var(--border-strong);
 }
-.adk-rail__item[aria-selected='true'] {
-  background: var(--select);
+.adk-rail__item[aria-selected='true'] .adk-rail__th {
+  box-shadow: 0 0 0 2px var(--control-on);
 }
 .adk-rail__item:focus-visible {
   outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
@@ -266,6 +267,7 @@
 }
 .adk-rail__n {
   font-size: var(--text-small);
+  line-height: 1;
   text-align: right;
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
@@ -273,14 +275,38 @@
 .adk-rail__item[aria-selected='true'] .adk-rail__n {
   color: var(--text-primary);
 }
-.adk-rail__item > .k-marks {
-  justify-self: end;
+/* The picture fills the card beside the numbers, and what is said of the slide lies on its corner. */
+.adk-rail__pic {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.adk-rail__pic > .k-marks {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  gap: 4px;
+}
+.adk-rail__pic > .k-marks > :is(.k-marks__writer, .k-marks__cm) {
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: 0 0 0 0.5px var(--line-strong);
+}
+.adk-rail__pic .k-marks__writer {
+  width: auto;
+  align-items: center;
+}
+.adk-rail__pic .k-marks__dot {
+  box-shadow: 0 0 0 2px var(--card);
 }
 .adk-rail__th {
   display: block;
   aspect-ratio: var(--adk-ratio, 16 / 9);
   overflow: hidden;
-  border-radius: calc(var(--radius) * 2 / 3);
+  border-radius: var(--radius);
   box-shadow: 0 0 0 1px var(--border-default);
 }
 

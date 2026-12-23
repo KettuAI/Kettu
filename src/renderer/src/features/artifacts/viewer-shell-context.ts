@@ -13,15 +13,8 @@ export function tierOf(width: number): Tier {
 
 /** Under this width the bar folds Present, Share, Export and the zoom into More. */
 export const TIGHT_PX = 480
-/**
- * From this width the tools on the bar's right take their words too: below it, with the modes'
- * words and who is here, they would meet the centred modes.
- */
-export const LABELLED_PX = 1200
-/** With less room than this a notice says only the main thing, its actions in short words. */
-export const NOTICE_WORDS_PX = 464
-/** What a notice leaves free beside it, open cards or not; viewer-shell.css has the same. */
-export const NOTICE_CLEAR: Record<Tier, number> = { wide: 680, middle: 356, narrow: 24 }
+/** Under this width the bar no longer shares the window's corner with the window's own buttons. */
+export const STACK_PX = 560
 /** The cards' widths and the gap they and the tools keep from the edges, in pixels. */
 export const LEFT_W = 264
 export const RIGHT_W = 320
@@ -53,8 +46,6 @@ export interface ShellValue {
   /** The viewer's own width in pixels; 0 until it is measured. */
   width: number
   tight: boolean
-  /** Whether the bar has room for the words of the tools on its right. */
-  labelled: boolean
   insets: Insets
   /** Active side-card containers (left or right); null when closed or docked at the bottom. */
   cards: { left: HTMLElement | null; right: HTMLElement | null }
@@ -74,7 +65,6 @@ export const NO_SHELL: ShellValue = {
   tier: 'wide',
   width: 0,
   tight: false,
-  labelled: true,
   insets: { left: 0, right: 0 },
   cards: { left: null, right: null },
   targets: { left: null, leftHead: null, right: null, dock: null, zoom: null, pill: null },

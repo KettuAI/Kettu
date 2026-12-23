@@ -1,10 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import {
-  ArrowReloadHorizontalIcon,
-  Copy01Icon,
-  LinkSquare02Icon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { RefreshIcon, Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
@@ -14,7 +9,12 @@ import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { errorMessage } from '@renderer/lib/host'
-import { usePageWidth, type PageWidth } from '@renderer/stores/artifact-page-width'
+import {
+  PAGE_WIDTHS,
+  setPageWidth,
+  usePageWidth,
+  type PageWidth,
+} from '@renderer/stores/artifact-page-width'
 import { normalizeWebPageFile, resolveWebPageFile } from './change-walk'
 import { compareTool, type CompareSwitch } from './compare-dock'
 import { ListCard, type ContentsRow } from './contents-parts'
@@ -80,7 +80,6 @@ export function PageSheet({
   stopped,
   onRestart,
   onReload,
-  onBrowser,
   compare,
   agent,
   ask,
@@ -105,7 +104,6 @@ export function PageSheet({
   stopped: boolean
   onRestart: () => void
   onReload: () => void
-  onBrowser: (() => void) | null
   compare: CompareSwitch | null
   agent: SheetAgent | null
   /** Asking an agent about the page, last among the tools. */
@@ -230,11 +228,7 @@ export function PageSheet({
               <div role="alert" className="aps-stopped">
                 <b>{t('viewer.stoppedTitle')}</b>
                 <span>{t('viewer.stoppedDescription')}</span>
-                <Button
-                  size="sm"
-                  icon={<Icon icon={ArrowReloadHorizontalIcon} size={14} />}
-                  onClick={onRestart}
-                >
+                <Button size="sm" icon={<Icon icon={RefreshIcon} size={14} />} onClick={onRestart}>
                   {t('viewer.reload')}
                 </Button>
               </div>
@@ -301,7 +295,8 @@ export function PageSheet({
           {
             id: 'width',
             group: 'page',
-            node: <WidthMenu id={id} width={width} scale={g.scale / zoom} />,
+            node: <WidthButtons id={id} width={width} scale={g.scale / zoom} />,
+            compact: <WidthMenu id={id} width={width} scale={g.scale / zoom} />,
             more: [
               {
                 label: t('sheet.width.label'),
@@ -316,30 +311,16 @@ export function PageSheet({
             node: (
               <DockButton
                 label={t('viewer.reload')}
-                icon={ArrowReloadHorizontalIcon}
+                icon={RefreshIcon}
                 onClick={stopped ? onRestart : onReload}
               />
             ),
             more: [
               {
                 label: t('viewer.reload'),
-                icon: ArrowReloadHorizontalIcon,
+                icon: RefreshIcon,
                 onSelect: stopped ? onRestart : onReload,
               },
-            ],
-          },
-          onBrowser && {
-            id: 'browser',
-            group: 'page',
-            node: (
-              <DockButton
-                label={t('viewer.openInBrowser')}
-                icon={LinkSquare02Icon}
-                onClick={onBrowser}
-              />
-            ),
-            more: [
-              { label: t('viewer.openInBrowser'), icon: LinkSquare02Icon, onSelect: onBrowser },
             ],
           },
           compare && compareTool(compare, t),
@@ -373,10 +354,24 @@ export function PageSheet({
 /** How long "Sent to" stays before the error popover closes. */
 const SENT_MS = 2_400
 
-/** Fill, or a device's width: "1280 · 78%" on the button while that width is scaled down. */
+/** Fill and each device's width, one press each; the chosen one says when it is scaled down. */
+function WidthButtons({ id, width, scale }: { id: string; width: PageWidth; scale: number }) {
+  const { t } = useTranslation('artifacts')
+  return (['fill', ...PAGE_WIDTHS] as const).map((each) => (
+    <DockButton
+      key={each}
+      label={pageWidthLabel(each, 1, t)}
+      hint={each === width ? pageWidthLabel(width, scale, t) : undefined}
+      icon={pageWidthIcon(each)}
+      pressed={each === width}
+      onClick={() => setPageWidth(id, each)}
+    />
+  ))
+}
+
+/** The same as one menu, where the four have no room. */
 function WidthMenu({ id, width, scale }: { id: string; width: PageWidth; scale: number }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
   const label = pageWidthLabel(width, scale, t)
   return (
     <DockMenu
@@ -384,9 +379,7 @@ function WidthMenu({ id, width, scale }: { id: string; width: PageWidth; scale: 
       title={t('sheet.width.label')}
       icon={pageWidthIcon(width)}
       items={pageWidthItems(id, width, t)}
-    >
-      {tier === 'narrow' ? null : <span className="aps-width__label">{label}</span>}
-    </DockMenu>
+    />
   )
 }
 

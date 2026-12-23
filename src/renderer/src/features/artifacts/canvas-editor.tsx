@@ -1815,6 +1815,18 @@ export const CanvasEditor = memo(function CanvasEditor({
               }
             : null
         }
+        frames={
+          !focusedPage && pages.length > 1
+            ? {
+                count: pages.length,
+                at:
+                  shownSelection.length === 1
+                    ? pages.findIndex((p) => p.id === shownSelection[0])
+                    : null,
+                onStep: stepSelection,
+              }
+            : null
+        }
         tweaks={
           !readOnly && (!focusedPage || frameParams.has(focusedPage.id))
             ? { open: tweaksOpen, toggle: () => toggleTweaks(!tweaksOpen) }
@@ -2270,6 +2282,7 @@ function BarAct({
 /** The tools under a canvas: the opened frame's neighbours and the way back, then the tweaks. */
 function CanvasTools({
   opened,
+  frames,
   tweaks,
   compare,
   ask,
@@ -2281,6 +2294,8 @@ function CanvasTools({
     onStep: (step: 1 | -1) => void
     onBack: () => void
   } | null
+  /** The whole page's frames, walked one by one; `at` is the only one selected, from 0. */
+  frames: { count: number; at: number | null; onStep: (step: 1 | -1) => void } | null
   tweaks: { open: boolean; toggle: () => void } | null
   compare: CompareSwitch | null
   ask: DockAsk | null
@@ -2291,6 +2306,35 @@ function CanvasTools({
     <ViewerDock
       ask={ask}
       tools={[
+        frames && {
+          id: 'frames',
+          group: 'pager',
+          node: (
+            <>
+              <DockButton
+                label={t('canvas.previousFrame')}
+                icon={ArrowLeft01Icon}
+                disabled={frames.at === 0}
+                onClick={() => frames.onStep(-1)}
+              />
+              {/* As wide as the longer of the two, so walking the frames moves nothing. */}
+              <span className="avs-dock__count avs-dock__either" aria-live="polite">
+                <span hidden={frames.at !== null}>
+                  {t('pages.frames', { count: frames.count })}
+                </span>
+                <span hidden={frames.at === null}>
+                  {t('canvas.counter', { number: (frames.at ?? 0) + 1, count: frames.count })}
+                </span>
+              </span>
+              <DockButton
+                label={t('canvas.nextFrame')}
+                icon={ArrowRight01Icon}
+                disabled={frames.at === frames.count - 1}
+                onClick={() => frames.onStep(1)}
+              />
+            </>
+          ),
+        },
         opened && {
           id: 'pager',
           group: 'pager',

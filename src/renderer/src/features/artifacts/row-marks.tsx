@@ -5,8 +5,8 @@ import { Icon } from '@renderer/components/affect/app-shell'
 
 /**
  * What stands at the end of a row of the contents, the same in every kind: who writes it or that it
- * cannot show, its open comments, whether it changed and what it holds. Each has its own column, so
- * they line up from row to row, there or not.
+ * cannot show, its open comments, whether it changed and what it holds. The list keeps
+ * a column for each that any of its rows has, so they line up from row to row.
  */
 export function RowMarks({
   writer,
@@ -26,7 +26,7 @@ export function RowMarks({
 }) {
   const { t } = useTranslation('artifacts')
   return (
-    <span className="k-marks" data-counted={count !== undefined || undefined}>
+    <span className="k-marks">
       {writer ? (
         <span className="k-marks__writer" title={t('viewer.writing.row')}>
           {writer}

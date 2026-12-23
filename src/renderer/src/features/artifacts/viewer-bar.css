@@ -25,9 +25,41 @@
 .avs-top:has(> :is([data-corner-space], [data-caption-space])) {
   height: max(var(--avs-bar), var(--top-bar));
 }
+.avs-top:has(> [data-corner-space]) {
+  column-gap: 10px;
+  padding-left: round(up, var(--corner-inset), 1px);
+}
+/* Their width follows the interface size as it comes; the bar after them starts on a whole pixel. */
+.avs-top > [data-corner-space] {
+  width: calc-size(max-content, round(up, size, 1px));
+}
+/* Too narrow to share a row with the window's buttons: the bar has the one under them. */
+.avs[data-stacked] .avs-top:has(> [data-corner-space]) {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  row-gap: 0;
+  height: calc(var(--top-bar) + var(--avs-bar));
+  padding-left: calc((var(--avs-bar) - var(--avs-ctl)) / 2);
+}
+.avs[data-stacked] .avs-top > [data-corner-space] {
+  flex-basis: 100%;
+  height: var(--top-bar);
+}
+.avs[data-stacked] .avs-top > [data-corner-space] ~ [data-caption-space] {
+  display: none;
+}
+.avs[data-stacked] .avs-top > [data-corner-space] ~ .avs-room {
+  flex-basis: 100%;
+  height: var(--avs-bar);
+}
+/* What the window's own buttons leave; the bar takes an even part of it, so its halves are whole. */
+.avs-room {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
 .avs-bar {
   display: grid;
-  flex: 1;
   grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
   align-items: center;
   gap: 8px;
@@ -36,7 +68,7 @@
   height: 100%;
 }
 /* Under 480 px the place needs the room more than the modes need the middle. */
-.avs[data-tight] .avs-bar {
+.avs-bar[data-tight] {
   grid-template-columns: minmax(0, 1fr) auto auto;
 }
 .avs[data-tier='wide'] .avs-bar {
@@ -56,6 +88,50 @@
   display: flex;
   flex: none;
   margin-left: auto;
+}
+
+/* Every word the bar may show, laid out unseen, so what fits is measured and not guessed. */
+.avs-ruler {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.avs-ruler > span {
+  display: flex;
+  width: max-content;
+}
+.avs-ruler i {
+  flex: none;
+  font: var(--weight-medium) var(--text-small) / 1 var(--font-sans);
+  white-space: nowrap;
+}
+.avs[data-full] .avs-ruler i {
+  font-size: var(--ui-size);
+}
+.avs-ruler i::before {
+  content: attr(data-said);
+}
+.avs-ruler i[data-key='control'] {
+  width: var(--avs-ctl);
+}
+.avs-ruler i:is([data-key='count'], [data-key^='version'], [data-key='timed'], [data-key='sub']) {
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+}
+.avs .avs-ruler i:is([data-key='count'], [data-key^='version'], [data-key='timed']) {
+  font-size: var(--text-small);
+}
+.avs-ruler i[data-key='cap'] {
+  width: round(down, 280px * var(--ui-scale), 2px);
+}
+.avs[data-where='main'] .avs-ruler i[data-key='cap'] {
+  width: round(down, 200px * var(--ui-scale), 2px);
+}
+.avs-ruler i[data-key='title'] {
+  font: var(--weight-semibold) var(--ui-size) / 1.2 var(--font-sans);
 }
 
 /* ---------- Its buttons ---------- */
@@ -132,6 +208,10 @@
   box-shadow: none;
   font: var(--weight-medium) var(--text-small) / 1 var(--font-sans);
   color: var(--text-secondary);
+  /* Not its size: it takes its word or not with the buttons beside it. */
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
 }
 .avs[data-full] .avs-share .k-share > .ui-buttonc {
   font-size: var(--ui-size);
@@ -165,8 +245,16 @@
   flex: 0 1 auto;
   min-width: 0;
 }
+.avs-switcher:has(> [data-bare]) {
+  flex: none;
+}
 .avs-switcher .ui-as-menu {
   width: 320px;
+}
+/* The kind's mark is larger than a menu's own icons: the row centres its whole box. */
+.avs-switcher .ui-as-menu__logo {
+  width: 22px;
+  height: 22px;
 }
 .avs-bar__switch {
   display: inline-flex;
@@ -181,6 +269,11 @@
   color: var(--text-primary);
   -webkit-app-region: no-drag;
   transition: background-color var(--duration-fast) ease;
+}
+.avs-bar__switch[data-bare] {
+  flex: none;
+  gap: 4px;
+  padding: 0 4px;
 }
 button.avs-bar__switch:hover,
 .avs-bar__switch[aria-expanded='true'] {
@@ -231,14 +324,15 @@ button.avs-bar__switch:hover,
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* One of the left group gives way, so the ones after it stay on whole pixels: the title in the
-   main area, the place beside a conversation. */
+/* One of the left group gives way at a time, so the ones after it stay on whole pixels: the title,
+   and once only its mark is left (bar-fit.ts), or beside a conversation, the place. */
 .avs-place {
   display: flex;
   flex: none;
   min-width: 0;
 }
-.avs[data-where='panel'] .avs-place {
+:is(.avs[data-where='panel'] .avs-place, .avs-switcher:has(> [data-bare]) ~ .avs-place),
+.avs-bar__switch[data-bare] ~ .avs-place {
   flex: 0 1 auto;
 }
 .avs-btn.avs-place__btn {
@@ -251,9 +345,6 @@ button.avs-bar__switch:hover,
 }
 .avs[data-where='main'] .avs-btn.avs-place__btn {
   max-width: round(down, 200px * var(--ui-scale), 2px);
-}
-.avs[data-where='main'][data-tier='narrow'] .avs-btn.avs-place__btn {
-  max-width: round(down, 96px * var(--ui-scale), 2px);
 }
 .avs-place__btn[data-flash] {
   background: color-mix(in srgb, var(--control-on) 8%, transparent);
@@ -350,7 +441,7 @@ button.avs-bar__switch:hover,
   padding: 0 10px;
   font-size: var(--ui-size);
 }
-.avs[data-tight] .avs-seg__in {
+.avs-bar[data-tight] .avs-seg__in {
   padding: 0 6px;
 }
 /* The count's room is there while there is none, so one that comes or goes moves nothing. */

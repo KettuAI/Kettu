@@ -1,5 +1,5 @@
 import type { IconSvgElement } from '@hugeicons/react'
-import { Comment01Icon, PencilEdit02Icon, ViewIcon } from '@hugeicons/core-free-icons'
+import { Comment02Icon, PencilEdit01Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { useRef, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -11,8 +11,8 @@ import { VIEWER_MODES } from './viewer-modes'
 
 const ICONS: Record<ViewerMode, IconSvgElement> = {
   view: ViewIcon,
-  comment: Comment01Icon,
-  edit: PencilEdit02Icon,
+  comment: Comment02Icon,
+  edit: PencilEdit01Icon,
 }
 const KEYS: Record<ViewerMode, string> = { view: 'V', comment: 'C', edit: 'E' }
 
@@ -36,6 +36,7 @@ export function ModeSegment({
   off,
   editOff,
   words,
+  word,
 }: {
   kind: ArtifactKind | null
   mode: ViewerMode
@@ -49,6 +50,8 @@ export function ModeSegment({
   editOff: string | null
   /** Whether every part keeps its word. */
   words: boolean
+  /** Whether the chosen one does. */
+  word: boolean
 }) {
   const { t } = useTranslation('artifacts')
   const why = (value: ViewerMode) =>
@@ -73,14 +76,14 @@ export function ModeSegment({
         <span
           className="avs-seg__in"
           data-mode={value}
-          data-word={words || active || undefined}
+          data-word={words || (word && active) || undefined}
           data-counted={counted || undefined}
         >
           <Icon icon={ICONS[value]} size={16} stroke={1.9} />
           <span className="sr-only">
             {counted ? t('viewer.modes.commentOpen', { count: comments.count }) : name}
           </span>
-          {(words || active) && <span aria-hidden>{name}</span>}
+          {(words || (word && active)) && <span aria-hidden>{name}</span>}
           {counted && (
             <span aria-hidden className="avs-seg__n" data-waiting={comments.waiting || undefined}>
               {comments.count > 99 ? '99+' : comments.count}
@@ -109,6 +112,7 @@ export function ModeSegment({
   return (
     <div
       className="avs-seg"
+      data-bar="modes"
       onPointerDownCapture={(event) => {
         again.current = event.button === 0 && mode === 'comment' && onComment(event)
       }}

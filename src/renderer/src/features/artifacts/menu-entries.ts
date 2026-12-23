@@ -1,5 +1,4 @@
 import {
-  ArrowRight01Icon,
   Clock01Icon,
   Copy01Icon,
   Delete02Icon,
@@ -7,6 +6,7 @@ import {
   FolderOpenIcon,
   Image01Icon,
   LinkSquare02Icon,
+  Message01Icon,
   MessageAdd01Icon,
   MessageEdit01Icon,
   PencilEdit02Icon,
@@ -398,7 +398,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
     entries.push({
       key: 'session',
       label: t('menu.openSession'),
-      icon: ArrowRight01Icon,
+      icon: Message01Icon,
       run: () => openSessionWithArtifact(session.id, session.projectPath, target.id),
     })
   }

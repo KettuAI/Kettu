@@ -211,6 +211,16 @@
 .avs-pill__in > :is(.avs-pill__text, .ui-buttonc) {
   width: calc-size(max-content, round(up, size, 2px));
 }
+/* What it gives up to fit, step by step (viewer-notice.tsx). */
+.avs-pill__in:not([data-level='0']) .avs-pill__rest:not([data-keep]),
+.avs-pill__in:is([data-level='0'], [data-level='1']) .avs-pill__short,
+.avs-pill__in:is([data-level='2'], [data-level='3']) .avs-pill__long,
+.avs-pill__in:is([data-level='2'], [data-level='3'])
+  .ui-buttonc:has(.avs-pill__short)
+  .ui-buttonc__icon,
+.avs-pill__in[data-level='3'] .avs-pill__second {
+  display: none;
+}
 .avs-pill__text b {
   font-weight: var(--weight-medium);
   color: var(--ink);
@@ -270,6 +280,16 @@
   padding: 0 4px;
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--text);
+}
+.avs-dock__either {
+  display: inline-grid;
+}
+.avs-dock__either > span {
+  grid-area: 1 / 1;
+}
+.avs-dock__either > span[hidden] {
+  display: block;
+  visibility: hidden;
 }
 .avs-dock__rule {
   flex: none;

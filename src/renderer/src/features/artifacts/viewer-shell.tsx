@@ -25,7 +25,6 @@ import {
 import {
   MAX_TOC_WIDTH,
   MIN_TOC_WIDTH,
-  DEFAULT_TOC_WIDTH,
   clampTocWidth,
   dragTocWidth,
   stepTocWidth,
@@ -38,11 +37,11 @@ import { useBackLayer } from '@renderer/stores/back-layers'
 import { isEditable } from './keys'
 import {
   EDGE,
-  LABELLED_PX,
   LEFT_W,
   NO_SHELL,
   RIGHT_W,
   ShellContext,
+  STACK_PX,
   TIGHT_PX,
   tierOf,
   useShell,
@@ -402,7 +401,6 @@ export function ArtifactShell({
     [chooseLeft],
   )
   const tight = width > 0 && width < TIGHT_PX
-  const labelled = (width || 1280) >= LABELLED_PX
   const activeLeftCard = leftShown ? cards.left : null
   const activeRightCard = rightShown && !narrow ? cards.right : null
   const value = useMemo<ShellValue>(
@@ -412,7 +410,6 @@ export function ArtifactShell({
       tier,
       width,
       tight,
-      labelled,
       insets: { left: leftRoom, right: insetRight },
       cards: { left: activeLeftCard, right: activeRightCard },
       targets,
@@ -426,7 +423,6 @@ export function ArtifactShell({
       tier,
       width,
       tight,
-      labelled,
       leftRoom,
       insetRight,
       activeLeftCard,
@@ -567,13 +563,18 @@ export function ArtifactShell({
 
   const onLeftResizeDoubleClick = () => {
     leftDragCleanupRef.current?.()
-    applyLiveLeftWidth(DEFAULT_TOC_WIDTH)
-    leftResizerRef.current?.setAttribute('aria-valuenow', String(DEFAULT_TOC_WIDTH))
+    applyLiveLeftWidth(LEFT_W)
+    leftResizerRef.current?.setAttribute('aria-valuenow', String(LEFT_W))
     left?.resizable?.onReset()
   }
 
   const onLeftResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!left?.resizable) return
+    if (event.key === 'Home') {
+      event.preventDefault()
+      onLeftResizeDoubleClick()
+      return
+    }
     const next = stepTocWidth(left.resizable.width, event.key, event.shiftKey)
     if (next === undefined) return
     event.preventDefault()
@@ -595,6 +596,7 @@ export function ArtifactShell({
         data-where={where}
         data-tier={tier}
         data-tight={tight || undefined}
+        data-stacked={(width > 0 && width < STACK_PX) || undefined}
         data-full={full || undefined}
         style={style}
       >

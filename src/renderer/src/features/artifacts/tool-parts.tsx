@@ -3,47 +3,47 @@
 
 import { type ReactNode } from 'react'
 import { Alert02Icon, CheckmarkCircle02Icon, Undo02Icon } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { formatShortcut } from '@renderer/lib/platform'
 
-/** A right card's head: its icon on a tile, its title, a line under it, and its own actions. */
+/**
+ * A right card's head, the same row as the contents card's: its title, how much is in it, and its
+ * own actions before the shell's close. A card about one thing says which on a line of its own.
+ */
 export function CardHead({
-  icon,
   title,
-  sub,
+  count,
+  line,
   status,
   children,
 }: {
-  icon: IconSvgElement
   title: ReactNode
-  sub?: ReactNode
-  /** At the end of the line under the title: what an edit saved. */
+  /** Quietly after the title: "3 versions". */
+  count?: ReactNode
+  /** Under the head: what the card is about, such as the path to a picked element. */
+  line?: ReactNode
+  /** At the end of that line: what an edit saved. */
   status?: ReactNode
-  /** After the title, before the shell's close: a save chip, Undo. */
+  /** After the title, before the shell's close: Undo. */
   children?: ReactNode
 }) {
   return (
-    <div className="k-vt-head">
-      <span aria-hidden className="k-vt-head__tile">
-        <Icon icon={icon} size={16} />
-      </span>
-      <span className="k-vt-head__text">
-        <span className="k-vt-head__row">
-          <h2 className="k-vt-head__title">{title}</h2>
-          {children}
-        </span>
-        {(sub !== undefined || status) && (
-          <span className="k-vt-head__subrow">
-            <span className="k-vt-head__sub">{sub}</span>
-            {status}
-          </span>
-        )}
-      </span>
-    </div>
+    <>
+      <div className="k-vt-head">
+        <h2 className="k-vt-head__title">{title}</h2>
+        {count !== undefined && <small className="k-vt-head__count">{count}</small>}
+        {children}
+      </div>
+      {(line !== undefined || status) && (
+        <div className="k-vt-head__line">
+          <span className="k-vt-head__sub">{line}</span>
+          {status}
+        </div>
+      )}
+    </>
   )
 }
 

@@ -554,6 +554,8 @@
     "zoomToFit": "Zoom to fit",
     "previous": "Previous page",
     "next": "Next page",
+    "previousFrame": "Previous frame",
+    "nextFrame": "Next frame",
     "counter": "{{number}} / {{count}}",
     "backToCanvas": "Back to the canvas",
     "fit": "Fit",
@@ -842,9 +844,6 @@
     "repinFailed": "The comment could not be pinned again. {{error}}",
     "leftUnsent_one": "{{count}} comment not sent to {{session}}",
     "leftUnsent_other": "{{count}} comments not sent to {{session}}",
-    "hintCanvas": "Click a frame to pin a comment",
-    "hintPage": "Click the page to pin a comment",
-    "hintOff": "Turn on Comment (C) to pin one",
     "state": {
       "notSent": "Not sent",
       "sent": "Sent",

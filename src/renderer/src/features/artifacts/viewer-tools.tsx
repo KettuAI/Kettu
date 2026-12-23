@@ -954,11 +954,6 @@ export function useViewerTools(input: ToolsInput) {
           onDeleteBatch={canDeleteComment ? requestBatchDelete : null}
           selecting={selectingComments}
           onSelectingChange={setSelectingComments}
-          hint={
-            input.mode === 'comment'
-              ? t(input.doc ? 'comments.hintCanvas' : 'comments.hintPage')
-              : t('comments.hintOff')
-          }
           emptyText={
             input.mode === 'comment'
               ? t(input.doc ? 'comments.emptyTextOn' : 'comments.emptyTextPageOn')

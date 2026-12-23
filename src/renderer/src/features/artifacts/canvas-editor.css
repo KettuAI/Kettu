@@ -691,25 +691,38 @@
 .k-pages__th .k-ce-thumb__img {
   object-position: top left;
 }
-/* What a row says at its end: who writes it, its comments, whether it changed, what it holds. Each
-   keeps its own column, empty or not, so they line up down the list. */
+/* What a row says at its end: who writes it, its comments, whether it changed, what it holds. A
+   list keeps a column for each of them that any of its rows has, so they line up down the list and
+   the names have the rest. The gap before each is its column's own. */
 .k-marks {
   display: inline-grid;
   flex: none;
-  grid-template-columns: 16px 26px 6px;
-  gap: 6px;
+  grid-template-columns:
+    var(--marks-writer, 0) var(--marks-comments, 0) var(--marks-changed, 0)
+    minmax(var(--marks-count, 0), auto);
   align-items: center;
+  justify-items: end;
   font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
-.k-marks[data-counted] {
-  grid-template-columns: 16px 26px 6px minmax(16px, auto);
+.k-pages__tree:has(.k-marks > :is(.k-marks__writer, .k-vs-row-warn)) {
+  --marks-writer: 22px;
+}
+.k-pages__tree:has(.k-marks__cm) {
+  --marks-comments: calc(30px * var(--ui-scale));
+}
+.k-pages__tree:has(.k-marks__dot) {
+  --marks-changed: 12px;
+}
+.k-pages__tree:has(.k-marks__n) {
+  --marks-count: calc(20px * var(--ui-scale));
 }
 .k-marks > :is(.k-marks__writer, .k-vs-row-warn) {
   display: inline-flex;
   grid-column: 1;
   justify-content: center;
+  width: 16px;
 }
 .k-marks__writer {
   color: var(--artifact-writing-ink);
@@ -718,7 +731,6 @@
   display: inline-flex;
   grid-column: 2;
   align-items: center;
-  justify-content: flex-end;
   gap: 3px;
 }
 .k-marks__dot {
@@ -730,7 +742,17 @@
 }
 .k-marks__n {
   grid-column: 4;
-  text-align: right;
+}
+/* A list whose rows hold no others has no arrows: its names start where the card's title does. */
+.k-pages__tree[data-flat] .ui-tvc {
+  --ui-tvc-pad: 8px;
+}
+.k-pages__tree[data-flat] .ui-tvc__chev {
+  display: none;
+}
+.k-pages__tree .ui-tvc__note {
+  margin-inline-start: 8px;
+  color: var(--text-tertiary);
 }
 .k-pages__peek {
   display: grid;

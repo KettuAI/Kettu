@@ -22,6 +22,7 @@ export function ExportButton({ words, ...props }: ExportProps & { words: boolean
         <button
           type="button"
           className="avs-btn"
+          data-word="export"
           data-words={words || undefined}
           aria-haspopup="menu"
           aria-expanded={open}

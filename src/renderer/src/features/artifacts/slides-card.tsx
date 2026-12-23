@@ -265,10 +265,12 @@ function RailItem({
       }}
     >
       <span className="adk-rail__n">{place}</span>
-      <span className="adk-rail__th">
-        <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
+      <span className="adk-rail__pic">
+        <span className="adk-rail__th">
+          <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
+        </span>
+        <RowMarks writer={held ? mark : null} comments={comments} changed={changed} />
       </span>
-      <RowMarks writer={held ? mark : null} comments={comments} changed={changed} />
     </button>
   )
   if (!editing) return button
