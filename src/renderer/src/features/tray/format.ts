@@ -4,6 +4,7 @@ import type { PlanLimit } from '@shared/agent-host'
 import { formatCompactWindowLabel, windowParts, type WindowKind } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
 import { USD_FORMAT } from '@shared/usage-trend-layout'
+import { shownPercent, type LimitView } from '@renderer/lib/plan-limit'
 import { panelI18n, t } from './i18n'
 
 const MINUTE = 60_000
@@ -129,4 +130,11 @@ export function hourBucketLabel(timestamp: number): string {
     minute: '2-digit',
     hour12: false,
   }).format(timestamp)
+}
+
+/** A limit's percent in the view the user chose, such as `28% left`. */
+export function percentText(percent: number, view: LimitView): string {
+  return t(view === 'left' ? 'limits.left' : 'limits.used', {
+    percent: shownPercent(percent, view),
+  })
 }

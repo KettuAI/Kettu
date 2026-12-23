@@ -98,6 +98,7 @@ import {
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
+import { withoutCommands } from './sessions/prompt-sender'
 import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
@@ -1486,7 +1487,10 @@ function withFrom(item: QueuedPrompt): QueuedPrompt[] {
   }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
-  const withChannel = parsedChannel ? { ...withComments, channel: parsedChannel } : withComments
+  // One kept by an older version may still hold what a command of the owner's expanded to.
+  const withChannel = parsedChannel
+    ? { ...withComments, content: withoutCommands(kept.content), channel: parsedChannel }
+    : withComments
   const rest: QueuedPrompt =
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }

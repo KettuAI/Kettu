@@ -491,7 +491,7 @@ export function WidgetGrid({ items, editing, onChange, renderWidget }: WidgetGri
 
       ghostInner = document.createElement('div')
       ghostInner.className = 'tray-drag-ghost-inner'
-      ghostInner.innerHTML = slot.innerHTML
+      for (const child of slot.childNodes) ghostInner.append(child.cloneNode(true))
       ghost.appendChild(ghostInner)
       document.body.appendChild(ghost)
 

@@ -1017,6 +1017,7 @@ import {
   queuedAttachments,
 } from './sessions/prompt-queue'
 import { planProgress } from './sessions/plan-progress'
+import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
 import { joinNeeds, sessionRole, kettuAhead, compacted } from './sessions/session-values'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -27853,13 +27854,13 @@ export class SessionManager {
     },
   ): Promise<{ itemId: string | null }> {
     this.refuseIfCannotSend(sessionId, {
-      allowRecoverGoneWorktree: options?.kettu !== true && options?.from === undefined,
+      allowRecoverGoneWorktree: isOwnPrompt(options),
     })
     const kettu = options?.kettu === true ? (true as const) : undefined
     const from = options?.from && this.withOrigin(options.from)
     const language = options?.language
     const channel = options?.channel
-    if (!kettu && !from) {
+    if (isOwnPrompt(options)) {
       this.reportsSent.delete(sessionId)
       const active = this.live.get(sessionId)
       if (!active?.turn || active.turn.ended) {
@@ -27916,9 +27917,9 @@ export class SessionManager {
       ) {
         this.deps.agents.assertEnabled(revived.record.agentId)
       }
-      const prepared = kettu
-        ? { live: revived, content: this.hydrate(input) }
-        : await this.withCommand(revived, this.hydrate(input))
+      const prepared = mayUseCommands({ kettu, from, channel })
+        ? await this.withCommand(revived, this.hydrate(input))
+        : { live: revived, content: this.hydrate(input) }
       let live = prepared.live
       const content = prepared.content
       if (live !== heldLive) {
@@ -27927,7 +27928,7 @@ export class SessionManager {
         heldLive.promptSubmitHolds += 1
       }
       if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
-      if (!from && !kettu && live.record.botTurnRestore) await this.restoreBotMode(live)
+      if (isOwnPrompt(options) && live.record.botTurnRestore) await this.restoreBotMode(live)
       if (live.applyingPendingSwitch) {
         await live.applyingPendingSwitch.catch(() => {})
       }
@@ -43617,12 +43618,13 @@ export class SessionManager {
       this.persist(live)
     }
     const option = live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
-    if (option?.value !== restore.applied) {
-      forget()
-      return
-    }
+    if (option?.value !== restore.applied) return forget()
+    if (option.idleOnly && live.turn) return
+    // Kettu's own change: no choice of the owner's, and no answer to what waits for them.
     await this.setConfigOptionInternal(live.id, restore.optionId, restore.value, {
       remember: false,
+      fromBotLevel: true,
+      beforePrompt: true,
     })
       .then(forget)
       .catch((error: unknown) => {

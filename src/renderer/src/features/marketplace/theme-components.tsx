@@ -50,7 +50,8 @@ function useComponentName(): (id: ComponentId) => string {
 function previewWidth(id: ComponentId): string | undefined {
   if (id.startsWith('sidebar.')) return 'calc(264px * var(--ui-scale))'
   if (/^(?:menu|tooltip)\./.test(id)) return 'calc(240px * var(--ui-scale))'
-  if (/^(?:dialog|popover|board|panel|tray|window\.toast)/.test(id)) {
+  if (id.startsWith('tray.')) return 'calc(320px * var(--ui-scale))'
+  if (/^(?:dialog|popover|board|panel|window\.toast)/.test(id)) {
     return 'calc(420px * var(--ui-scale))'
   }
   return id.startsWith('ui.') ? 'max-content' : undefined

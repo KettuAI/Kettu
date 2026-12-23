@@ -85,6 +85,7 @@ import type { NativePlugin } from '../plugin-runtime/native-programs'
 import { addedAccess, computePackageAccessDigests } from './access'
 import { activationOf } from './activation'
 import { PluginExtensions } from './added'
+import { changedItems, type ChangedItem } from './changes'
 import {
   changeChannelKinds,
   changeControls,
@@ -1161,6 +1162,15 @@ export class PluginsService {
       recall: this.recalls.named({ ...fetched, source }, file.plugins[id]?.recallsAccepted),
       ...(programs ? { program: this.shelf.planned(programs, fetched.listed) } : {}),
     }
+  }
+
+  /** What an inspected package would add to the plugin in place, or change: see `changedItems`. */
+  async changes(token: string): Promise<ChangedItem[]> {
+    const plan = this.held(token, this.now())
+    const record = (await this.load()).plugins[pluginId(plan.source, this.platform)]
+    // One whose files cannot be read counts as holding none of it.
+    const files = record && (await readPackageFolder(this.packageDir(record)).catch(() => null))
+    return changedItems(record && files ? { contents: record.contents, files } : null, plan.pkg)
   }
 
   /** Forgets an inspected package the user did not install, with those it needs. */

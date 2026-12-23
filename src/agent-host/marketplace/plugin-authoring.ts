@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { PluginViewActionResult, PluginViewResult } from '@shared/plugin-views'
 import type { PluginLogEntry } from '@shared/plugin-host'
+import { pluginOfCaller } from '@shared/plugin-caller'
 import {
   missingSettings,
   permissionRisk,
@@ -18,6 +19,7 @@ import {
 import type { Caller } from '../artifacts/tools'
 import type { GateAction, GateDecision } from '../permission-gates'
 import { addedAccess } from '../plugins/access'
+import type { ChangedItem } from '../plugins/changes'
 import { MANIFEST_FILE } from '../plugins/package'
 
 export const CREATE_PLUGIN = 'create_plugin'
@@ -75,8 +77,10 @@ export const AUTHORING_TOOLS: Tool[] = [
     title: 'Reload a plugin from its folder',
     description:
       'Loads an installed plugin again from the folder it was added from, after its files ' +
-      'changed, starts its script and returns its state and what it logged. When it now asks for ' +
-      'more, or for something high-risk, the user has to agree first: the answer says how. ' +
+      'changed, starts its script and returns its state and what it logged. Outside Full access ' +
+      "only a folder inside this session's folder. When it now asks for more, or for something " +
+      'high-risk, or adds or changes a skill, command, role or workflow, the user has to agree ' +
+      'first: the answer says how. ' +
       'Install the folder once with install_extension before.',
     inputSchema: {
       type: 'object',
@@ -99,7 +103,8 @@ export const AUTHORING_TOOLS: Tool[] = [
     description:
       "Returns an installed plugin's state, what it still needs and the end of its log. For a " +
       'plugin loaded from a folder, `view` also asks for what that view shows now and `action` ' +
-      'runs that Search action, and the answer is what Kettu would show or why it would not.',
+      'runs that Search action, and the answer is what Kettu would show or why it would not. Both ' +
+      'need a session that may act without asking.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -137,18 +142,24 @@ export interface PluginAuthoringDeps {
   listPlugins(): Promise<InstalledKettuPlugin[]>
   /** Pre-inspects a plugin package without writing to disk or running code. */
   inspectPlugin(source: PluginSource): Promise<PluginPlan>
+  /** The skills, commands, roles and workflows an inspected plan would add or change. */
+  pluginChanges(token: string): Promise<ChangedItem[]>
   /** Installs a previously inspected plugin plan token. */
   installPlugin(token: string): Promise<InstalledKettuPlugin>
   /** Discards a pending plugin plan token (on decline, timeout, or error). */
   discardPlugin(token: string): void
   directAccess(sessionId: string): boolean
   gate?(sessionId: string, action: GateAction): GateDecision
+  fullAccess(sessionId: string): boolean
   /** Starts the script of a plugin; rejects with what kept it from loading. */
   startPlugin(id: string): Promise<'started' | 'no-script' | 'no-trigger'>
   pluginLogs(id: string): PluginLogEntry[]
   pluginView(id: string, view: string, params: Record<string, string>): Promise<PluginViewResult>
   pluginAction(id: string, action: string): Promise<PluginViewActionResult>
 }
+
+/** How many new or changed items a refusal names. */
+const NAMED = 5
 
 /** What a call cannot do, in words the agent can act on. */
 export class AuthoringRefusal extends Error {}
@@ -157,12 +168,18 @@ export class AuthoringRefusal extends Error {}
 export function needsConsent(
   before: Pick<InstalledKettuPlugin['contents'], 'script' | 'permissions' | 'servers' | 'native'>,
   after: Pick<InstalledKettuPlugin['contents'], 'script' | 'permissions' | 'servers' | 'native'>,
+  changed: readonly ChangedItem[],
 ): string | null {
   const added = addedAccess(before, after)
   if (added.permissions.length > 0) return `it now asks for ${added.permissions.join(', ')}`
   if (added.script) return 'it now has a script'
   if (after.native === true) return 'it brings a native program'
   if ((after.servers ?? []).length > 0) return 'it brings MCP servers, which run programs'
+  if (changed.length > 0) {
+    const named = changed.slice(0, NAMED).map((item) => `the ${item.kind} ${item.name}`)
+    const more = changed.length > NAMED ? ` and ${changed.length - NAMED} more` : ''
+    return `it adds or changes ${named.join(', ')}${more}`
+  }
   const high = after.permissions.filter((permission) => permissionRisk(permission) === 'high')
   return high.length > 0 ? `it holds ${high.join(', ')}, and its code may have changed` : null
 }
@@ -183,7 +200,7 @@ export class PluginAuthoring {
   }
 
   private async create(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    if (!this.direct(caller.sessionId)) {
+    if (!this.direct(caller)) {
       throw new AuthoringRefusal(
         'This session may not write files without asking, so nothing was written.',
       )
@@ -228,20 +245,7 @@ export class PluginAuthoring {
 
   /** Only the session's own folder is written to, unless its mode lets it write anywhere. */
   private async inside(caller: Caller, base: string, root: string): Promise<void> {
-    if (this.passes(caller.sessionId)) return
-    let at = root
-    // The folder may not exist yet: the closest one that does decides where it would be.
-    for (;;) {
-      const real = await realpath(at).catch(() => null)
-      if (real !== null) {
-        const from = path.relative(await realpath(base), real)
-        if (from === '' || (!from.startsWith('..') && !path.isAbsolute(from))) return
-        break
-      }
-      const parent = path.dirname(at)
-      if (parent === at) break
-      at = parent
-    }
+    if (this.passes(caller) || (await holds(base, root))) return
     throw new AuthoringRefusal(`Give a folder inside this session's folder, ${base}.`)
   }
 
@@ -253,20 +257,42 @@ export class PluginAuthoring {
       )
     }
     const from = plugin.source.path
+    if (!inSession(caller)) {
+      throw new AuthoringRefusal(
+        'Nothing was loaded: only a session can load a plugin again, and this call comes from none. ' +
+          "The user can press Reload on the plugin's page.",
+      )
+    }
+    const base = caller.folder ?? caller.project
+    if (!this.deps.fullAccess(caller.sessionId) && !(await holds(base, from))) {
+      throw new AuthoringRefusal(
+        `Nothing was loaded: ${from} is not inside this session's folder, ${base}. Ask the user to ` +
+          "press Reload on the plugin's page.",
+      )
+    }
     const plan = await this.deps.inspectPlugin(plugin.source).catch((error: Error) => {
       throw new AuthoringRefusal(`Nothing was loaded: ${error.message}`)
     })
-    const why = needsConsent(plugin.contents, plan.contents)
-    if (!this.passes(caller.sessionId) && (why || !this.direct(caller.sessionId))) {
-      this.deps.discardPlugin(plan.token)
-      throw new AuthoringRefusal(
-        `Nothing was loaded: ${why ?? 'this session asks before it changes extensions'}, so the ` +
-          `user has to agree. Call install_extension with kind plugin and source ${from}, which ` +
-          'asks them in a card.',
-      )
-    }
     const before = this.deps.pluginLogs(plugin.id).at(-1)?.id ?? -1
-    const loaded = await this.deps.installPlugin(plan.token)
+    let loaded: InstalledKettuPlugin
+    try {
+      if (!this.passes(caller)) {
+        const changed = await this.deps.pluginChanges(plan.token)
+        const why = needsConsent(plugin.contents, plan.contents, changed)
+        if (why || !this.direct(caller)) {
+          throw new AuthoringRefusal(
+            `Nothing was loaded: ${why ?? 'this session asks before it changes extensions'}, so ` +
+              'the user has to agree. Call install_extension with kind plugin and source ' +
+              `${from}, which asks them in a card.`,
+          )
+        }
+      }
+      loaded = await this.deps.installPlugin(plan.token)
+    } catch (error) {
+      this.deps.discardPlugin(plan.token)
+      if (error instanceof AuthoringRefusal) throw error
+      throw new AuthoringRefusal(`The plugin was not loaded again: ${(error as Error).message}`)
+    }
     const start = await this.start(loaded.id)
     return this.report(loaded, {
       lead: `Loaded ${loaded.contents.title} ${loaded.contents.version ?? ''} from ${from}.`,
@@ -284,8 +310,11 @@ export class PluginAuthoring {
         'Only a plugin loaded from a folder can be tried this way. Leave out view and action.',
       )
     }
-    if (action !== null && !this.direct(caller.sessionId)) {
-      throw new AuthoringRefusal('This session may not run a plugin’s actions without asking.')
+    // Either one runs the plugin's script, with everything the plugin may do.
+    if ((view !== null || action !== null) && !this.direct(caller)) {
+      throw new AuthoringRefusal(
+        'This call may not try a plugin’s views or actions without asking. Leave out view and action.',
+      )
     }
     const lines = typeof o.lines === 'number' ? Math.min(Math.max(o.lines, 0), MAX_LINES) : null
     const answers: string[] = []
@@ -361,13 +390,13 @@ export class PluginAuthoring {
     }
   }
 
-  private passes(sessionId: string): boolean {
-    return this.deps.gate?.(sessionId, 'extension.install') === 'allow'
+  private passes(caller: Caller): boolean {
+    return inSession(caller) && this.deps.gate?.(caller.sessionId, 'extension.install') === 'allow'
   }
 
   /** Whether the session may do ordinary things without a card. */
-  private direct(sessionId: string): boolean {
-    return this.passes(sessionId) || this.deps.directAccess(sessionId)
+  private direct(caller: Caller): boolean {
+    return this.passes(caller) || (inSession(caller) && this.deps.directAccess(caller.sessionId))
   }
 
   private async byId(id: string): Promise<InstalledKettuPlugin | undefined> {
@@ -384,6 +413,34 @@ export class PluginAuthoring {
     const found = named.find((plugin) => plugin.development) ?? named[0]
     if (!found) throw new AuthoringRefusal(`No plugin "${wanted}" is installed.`)
     return found
+  }
+}
+
+/**
+ * Whether an agent's session calls. A plugin and a client outside Kettu call without one, so there
+ * is no mode, folder or thread that could let them change a plugin or run it.
+ */
+function inSession(caller: Caller): boolean {
+  return caller.external === undefined && pluginOfCaller(caller.sessionId) === null
+}
+
+/** Whether `target` is `base` or in it, where both really are. */
+async function holds(base: string, target: string): Promise<boolean> {
+  const root = base === '' ? null : await realpath(base).catch(() => null)
+  if (root === null) return false
+  // Past a link, `..` leads elsewhere for the system than in the path as it is written.
+  for (const written of new Set([target, path.resolve(target)])) {
+    const from = path.relative(root, await closest(written))
+    if (from === '..' || from.startsWith(`..${path.sep}`) || path.isAbsolute(from)) return false
+  }
+  return true
+}
+
+/** Where a path really is; for one that does not exist yet, the closest folder that does. */
+async function closest(target: string): Promise<string> {
+  for (let at = target; ; at = path.dirname(at)) {
+    const real = await realpath(at).catch(() => null)
+    if (real !== null || path.dirname(at) === at) return real ?? at
   }
 }
 

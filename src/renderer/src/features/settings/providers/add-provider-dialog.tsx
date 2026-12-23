@@ -305,6 +305,7 @@ export function AddProviderDialog({
     setAuthKind(next.kind === 'preset' ? next.preset.authKind : 'bearer')
     setHeaders([])
     setBalanceDraft(defaultBalanceDraftForScreen(next))
+    setQuotaDraft(emptyQuotaSpecDraft())
     setAdvOpen(false)
     setInterfacesOpen(false)
     setTesting(false)
@@ -333,6 +334,8 @@ export function AddProviderDialog({
     setModelsPicked(false)
     setSaveError(null)
     setPendingBind(null)
+    // A link carries no quota settings, so none may stay from the provider before it.
+    setQuotaDraft(emptyQuotaSpecDraft())
 
     if (resolved.kind === 'preset') {
       const initialRoute = resolved.route ?? resolved.preset.routes?.[0] ?? null
@@ -706,9 +709,11 @@ export function AddProviderDialog({
   }
 
   const handlePasteKey = async () => {
+    const context = liveContextRef.current
     try {
       const text = (await navigator.clipboard.readText()).trim()
-      if (!text) return
+      // The provider may have changed meanwhile, and `runTest` here still has the one before.
+      if (!text || liveContextRef.current !== context) return
       setApiKey(text)
       if (!asksToConnect) void runTest(text)
     } catch {
