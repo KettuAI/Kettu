@@ -189,6 +189,50 @@ export function buildScaledAxis(
   return { count, fallback: scaledFallback, offsets, total: offsets[count]! }
 }
 
+export function startOf(axis: ScaledAxis, index: number): number {
+  return axis.offsets ? axis.offsets[index]! : index * axis.fallback
+}
+
+export function sizeOf(axis: ScaledAxis, index: number): number {
+  return startOf(axis, index + 1) - startOf(axis, index)
+}
+
+/** The row or column that holds `position`, from the start of the axis. */
+export function indexAt(axis: ScaledAxis, position: number): number {
+  const last = axis.count - 1
+  if (!axis.offsets) return Math.min(last, Math.max(0, Math.floor(position / axis.fallback)))
+  let low = 0
+  let high = last
+  while (low < high) {
+    const middle = (low + high + 1) >> 1
+    if (axis.offsets[middle]! <= position) low = middle
+    else high = middle - 1
+  }
+  return low
+}
+
+/**
+ * The columns `c0` to `c1` of one row that show, each with the index of the cell that fills it or
+ * -1. The row's cells are the ones from `next` to before `end`, whose columns `cellCol` holds in
+ * order; those in hidden columns are passed over.
+ */
+export function rowCells(
+  cols: ScaledAxis,
+  cellCol: ArrayLike<number>,
+  next: number,
+  end: number,
+  c0: number,
+  c1: number,
+): { col: number; cell: number }[] {
+  const out: { col: number; cell: number }[] = []
+  for (let col = c0; col <= c1; col++) {
+    while (next < end && cellCol[next]! < col) next++
+    if (sizeOf(cols, col) === 0) continue
+    out.push({ col, cell: next < end && cellCol[next] === col ? next : -1 })
+  }
+  return out
+}
+
 export interface AnchoredSheetScrollInput {
   scrollLeft: number
   scrollTop: number

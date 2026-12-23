@@ -278,10 +278,11 @@ export class Grid {
     if (!sheet) return []
     const charts = this.charts.get(sheet.getSheetId()) ?? []
     if (charts.length === 0) return []
-    const filter = (
-      sheet as unknown as { getFilter(): { getFilteredOutRows(): number[] } | null }
-    ).getFilter()
-    const hidden = new Set(filter?.getFilteredOutRows() ?? [])
+    const lines = sheet.getSheet()
+    const hidden = {
+      row: (row: number) => !lines.getRowVisible(row),
+      column: (col: number) => !lines.getColVisible(col),
+    }
     return charts.flatMap((chart, index) => {
       const at = parseCell(chart.at)
       if (!at) return []
@@ -785,7 +786,7 @@ export class Grid {
       const fsheet = this.book?.getSheetBySheetId(sheetId(index)) ?? null
       const charts = fsheet
         ? (sheet.charts ?? []).flatMap((chart) => {
-            const data = chartData(chart, (cell) => this.valueAt(fsheet, cell), new Set())
+            const data = chartData(chart, (cell) => this.valueAt(fsheet, cell))
             return data ? [{ chart, data }] : []
           })
         : []

@@ -587,6 +587,7 @@ The last line of the conversation while the agent works: for how long, and on wh
 | `waiting` | flag | Whether it waits for you |
 | `since` | number | Seconds the turn has run (may be missing) |
 | `tokens` | number | Tokens the turn added (may be missing) |
+| `thinkingTokens` | number | An estimate of the tokens in the thought it is in, to be shown as an estimate (may be missing) |
 | `silent` | group | A model that has not answered for a while (may be missing) |
 | `silent.seconds` | number | Seconds waited |
 | `silent.error` | text | The last error, in words (may be missing) |

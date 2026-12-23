@@ -31,6 +31,7 @@ export function hostActivityKey(hostId: string | null): string {
 function isWaiting(summary: SessionSummary): boolean {
   return (
     needsYou(summary) ||
+    summary.folderAsk === true ||
     userWaitingCount(summary) > 0 ||
     summary.attention === 'error' ||
     summary.status === 'failed'

@@ -39,6 +39,7 @@ export type SidebarViewSessionSummary = Pick<
   | 'phase'
   | 'attention'
   | 'permissionCount'
+  | 'folderAsk'
   | 'directPermissionCount'
   | 'pinnedAt'
   | 'pinScope'
@@ -198,6 +199,7 @@ export function sessionNodeStatusFlags(
     if (summary.archivedAt != null) return
     const ownPermissionCount = current.own?.permissionCount ?? summary.permissionCount
 
+    if (summary.folderAsk) waiting = true
     if (summary.origin === 'bot_work') {
       if ((summary.directPermissionCount ?? 0) > 0) {
         waiting = true
@@ -205,7 +207,7 @@ export function sessionNodeStatusFlags(
         ownPermissionCount > 0 ||
         summary.permissionCount > 0 ||
         summary.status === 'awaiting_permission' ||
-        summary.attention === 'permission'
+        (summary.attention === 'permission' && !summary.folderAsk)
       ) {
         running = true
       } else if (summary.attention === 'unread') {
