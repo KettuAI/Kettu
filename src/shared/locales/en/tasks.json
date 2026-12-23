@@ -2,6 +2,7 @@
   "title": "Tasks",
   "progress": "{{at}}/{{total}}",
   "round": "Round {{n}}",
+  "hostTooOld": "Kettu on that computer is too old for this. Update it there; what you entered stays here.",
   "separator": " · ",
   "list": ", ",
   "or": " or ",

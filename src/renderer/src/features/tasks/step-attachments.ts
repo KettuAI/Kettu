@@ -14,6 +14,7 @@ import {
 import { STEP_INPUT_ATTACHMENT_DATA_CHARS } from '@shared/workflow'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { tooOldForTask } from '@renderer/lib/older-host'
 
 export type StepAttachmentDraft = SharedStepAttachmentDraft<File>
 
@@ -54,7 +55,7 @@ const messages: StepAttachmentMessageFormatters = {
   missingRef: () => i18n.t('tasks:workbench.inputAttachMissingRef'),
   uploadFailed: (name, reason) =>
     i18n.t('tasks:workbench.inputAttachUploadFailed', { name, reason }),
-  formatError: (reason) => errorMessage(reason),
+  formatError: (reason) => errorMessage(tooOldForTask(reason)),
 }
 
 function makeDeps(hostId: string | null): StepAttachmentUploadDeps<File> {

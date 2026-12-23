@@ -24,6 +24,7 @@ import {
   type TaskNeed,
   type TaskView,
 } from '@shared/workflow'
+import { sendStepInput } from '@shared/workflow-step-answer'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Button } from '@renderer/components/ui/button'
@@ -311,7 +312,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         }
         readyAttachments = prepared.attachments
       }
-      return hostAt(targetHostId, 'tasks.triggerInput', {
+      const input = {
         taskId: view.id,
         stepId: step.id,
         roundId,
@@ -319,6 +320,10 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         ...(activeChoice ? { choice: activeChoice } : {}),
         ...(outcome ? { outcome } : {}),
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+      }
+      return sendStepInput(step, input, {
+        triggerInput: (params) => hostAt(targetHostId, 'tasks.triggerInput', params),
+        answer: (params) => hostAt(targetHostId, 'tasks.answer', params),
       })
     })
   }

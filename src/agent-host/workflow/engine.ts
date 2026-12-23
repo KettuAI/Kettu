@@ -2365,6 +2365,7 @@ export class TaskEngine implements TaskSessionHooks {
         pick.model === null &&
         pick.effort === null &&
         (pick.fast ?? null) === null &&
+        !pick.serviceTier &&
         pick.agentId === task.first.agentId &&
         previous?.by &&
         previous.pickedBy.kind === kind &&
@@ -3056,7 +3057,8 @@ export class TaskEngine implements TaskSessionHooks {
             if (
               concrete.model !== round.by.model ||
               concrete.effort !== round.by.effort ||
-              (concrete.fast ?? null) !== (round.by.fast ?? null)
+              (concrete.fast ?? null) !== (round.by.fast ?? null) ||
+              (concrete.serviceTier ?? null) !== (round.by.serviceTier ?? null)
             ) {
               round.by = concrete
             }
@@ -3067,6 +3069,7 @@ export class TaskEngine implements TaskSessionHooks {
             round.by!.agentId === task.first.agentId &&
             round.by!.model === inherited.model &&
             round.by!.effort === inherited.effort &&
+            !round.by!.serviceTier &&
             (round.by!.fast ?? null) === (inherited.fast ?? null)
           const stepPermission = this.stepPermissionOf(task, round.stepId)
           const options = useFirstOptions
@@ -8789,6 +8792,7 @@ function samePick(a: StepPick | null, b: StepPick): boolean {
     a.model === b.model &&
     a.effort === b.effort &&
     (a.fast ?? null) === (b.fast ?? null) &&
+    (a.serviceTier ?? null) === (b.serviceTier ?? null) &&
     (a.host ?? null) === (b.host ?? null) &&
     (a.project ?? null) === (b.project ?? null) &&
     (a.permissionMode ?? null) === (b.permissionMode ?? null)
