@@ -3,15 +3,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
-import {
-  canonicalJson,
-  normalizeInputSchema,
-  parseToolsFile,
-  toolDigest,
-  toolGuard,
-  ToolChanges,
-  toolsFile,
-} from './tool-changes'
+import { canonicalJson, normalizeInputSchema } from '@shared/mcp-tool-schema'
+import { parseToolsFile, toolDigest, toolGuard, ToolChanges, toolsFile } from './tool-changes'
 
 const dirs: string[] = []
 afterEach(async () => {
