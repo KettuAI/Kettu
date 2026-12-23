@@ -11,11 +11,13 @@ import { isWeb } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import {
   AboutHero,
   AutomaticUpdates,
   AutoUpdateSafeExtensions,
+  CheckAgentUpdates,
   ContactEmailText,
   CopyContactEmail,
   DownloadSource,
@@ -42,6 +44,10 @@ export function useUpdatesSection(): SectionDef {
   const githubOnly = useGitHubOnly()
   const cloudOffHere = useCloudOffHere()
   const onHost = useHostContext()
+  // An older host does not know the switch, and refuses a change to it.
+  const hasAgentChecks = useSettingsStore(
+    (s) => typeof s.settings.updates.checkAgents === 'boolean',
+  )
 
   const attentionCount = !isWeb
     ? fleet.combined.totalAttention +
@@ -119,6 +125,16 @@ export function useUpdatesSection(): SectionDef {
                 render: () => <DownloadSource />,
               },
             ] satisfies RowDef[])),
+        ...(hasAgentChecks
+          ? ([
+              {
+                id: 'check-updates',
+                setting: 'harnesses.check-updates',
+                group: preferences,
+                render: () => <CheckAgentUpdates />,
+              },
+            ] satisfies RowDef[])
+          : []),
         {
           id: 'auto-update-safe-extensions',
           setting: 'about.auto-update-safe-extensions',
@@ -127,7 +143,17 @@ export function useUpdatesSection(): SectionDef {
         },
       ],
     }
-  }, [attentionCount, availableCount, updatable, statusKind, cloudOffHere, githubOnly, onHost, t])
+  }, [
+    attentionCount,
+    availableCount,
+    updatable,
+    statusKind,
+    cloudOffHere,
+    githubOnly,
+    hasAgentChecks,
+    onHost,
+    t,
+  ])
 }
 
 export function useAboutSection(): SectionDef {

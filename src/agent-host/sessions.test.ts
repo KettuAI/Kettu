@@ -3293,7 +3293,8 @@ describe('agent-given session titles', () => {
     expect(sessions.summary(startedId).title).toBe('Keep this title')
     expect(sessions.sessionInfo(startedId)?.title).toBe('Keep this title')
 
-    // Post-turn updates keep non-title fields (like updatedAt) while stripping generated titles.
+    // A title after the turn is stripped, and is no activity: the session keeps its time.
+    const { updatedAt } = sessions.summary(startedId)
     const target = agent.targets.get('acp-2')!
     target.apply({
       patches: [
@@ -3305,7 +3306,7 @@ describe('agent-given session titles', () => {
       effects: [{ kind: 'title', title: 'Late generated title' }],
     })
     expect(sessions.summary(startedId).title).toBe('Keep this title')
-    expect(sessions.summary(startedId).updatedAt).toBe(999_999)
+    expect(sessions.summary(startedId).updatedAt).toBe(updatedAt)
 
     await sessions.flush()
     const saved = (await index())?.sessions.find((record) => record.id === startedId)
@@ -3830,7 +3831,9 @@ describe('agent-given session titles', () => {
     expect(antigravity.collect).not.toHaveBeenCalled()
     expect(pi.collect).toHaveBeenCalledTimes(1)
 
-    // Late session_info_update from upstream must not overwrite the localized Chinese title.
+    // Late session_info_update from upstream must not overwrite the localized Chinese title, nor
+    // count as activity.
+    const { updatedAt } = sessions.summary(created.id)
     const target = antigravity.targets.get('acp-1')!
     target.apply({
       patches: [
@@ -3842,7 +3845,7 @@ describe('agent-given session titles', () => {
       effects: [{ kind: 'title', title: 'Friendly Casual Greeting' }],
     })
     expect(sessions.summary(created.id).title).toBe('友好日常问候')
-    expect(sessions.summary(created.id).updatedAt).toBe(888_888)
+    expect(sessions.summary(created.id).updatedAt).toBe(updatedAt)
 
     await sessions.flush()
     const saved = (await index())?.sessions.find((record) => record.id === created.id)
@@ -27272,7 +27275,8 @@ describe('bot_target_access 卡片在关闭、超时与重启加载后的终态�
       const shortAsked = sessions.botTargetAccessAsked(
         sessionId,
         fixture.makeAsk('bot-exp', repo),
-        150,
+        // Long enough to outlive the end of the turn on a busy computer.
+        2_000,
       )!
       await fixture.finishTurn(sessions.summary(sessionId).acpSessionId!)
       await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))

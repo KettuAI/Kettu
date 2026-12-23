@@ -99,6 +99,11 @@
       "title": "The other computer’s display is asleep",
       "wakeHint": "Move the mouse or press any key to wake it."
     },
+    "locked": {
+      "title": "The other computer is locked",
+      "summary": "Unlock it at the computer itself. The picture comes back here by itself.",
+      "banner": "The other computer is locked. Unlock it at the computer itself."
+    },
     "screenSaver": {
       "title": "The other computer’s screen saver is on",
       "viewOnly": "This connection is read-only, so Kettu leaves it on. Turn off Read-only to close it, or wait: the picture appears by itself when it ends.",

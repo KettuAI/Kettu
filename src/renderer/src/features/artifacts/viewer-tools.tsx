@@ -19,6 +19,8 @@ import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { errorMessage, host } from '@renderer/lib/host'
+import { timedOut } from '@shared/pending-send'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { agentName } from '@renderer/stores/agents'
 import {
   openCanvasFrame,
@@ -405,17 +407,13 @@ export function useViewerTools(input: ToolsInput) {
   const sendPending = useCallback(() => {
     const pending = (threads ?? []).filter(isPending)
     if (!artifactInfo || pending.length === 0) return
-    sendThreads(artifactInfo, pending, target).catch((reason: unknown) =>
-      toast(
-        t('comments.sendFailed', {
-          error: errorMessage(reason instanceof CommentSendError ? reason.cause : reason),
-        }),
-        undefined,
-        {
-          tone: 'warning',
-        },
-      ),
-    )
+    sendThreads(artifactInfo, pending, target).catch((reason: unknown) => {
+      const cause = reason instanceof CommentSendError ? reason.cause : reason
+      const error = sendErrorMessage(cause)
+      toast(timedOut(cause) ? error : t('comments.sendFailed', { error }), undefined, {
+        tone: 'warning',
+      })
+    })
   }, [threads, artifactInfo, target, t])
 
   /** Leaving Comment with comments not sent says so, with Send. */

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef } from 'react'
 import { ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { referencedModelMentions } from '@shared/model-mentions'
 import { referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
@@ -43,6 +44,7 @@ import {
 } from '@renderer/stores/reply-comments'
 import { draftArtifactAttachments, setDraftArtifactAttachments } from './artifact-attachments'
 import {
+  attachmentsOverMessage,
   releaseUnusedSavedAttachments,
   restoreSavedAttachments,
   savedAttachmentsOf,
@@ -299,6 +301,11 @@ export function usePromptStash({
     }
     if (held.some((item) => item.status === 'failed')) {
       box.setError(t('attachments.removeFailed'))
+      return 'blocked'
+    }
+    // The stash keeps no more than a message takes.
+    if (held.length > ATTACHMENT_LIMIT) {
+      box.setError(attachmentsOverMessage(held.length - ATTACHMENT_LIMIT))
       return 'blocked'
     }
     const text = box.editor.current?.text() ?? box.source.text

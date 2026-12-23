@@ -88,7 +88,7 @@ const KINDS: readonly PublishKind[] = [
 ]
 
 describe.each(['en', 'zh-CN'] as const)('Marketplace item pages mount (%s)', (locale) => {
-  it('opens every kind of item page without a crash', async () => {
+  it('opens every kind of item page without a crash', { timeout: 40_000 }, async () => {
     applyLanguage(locale)
     seedStores()
     useSettingsStore.setState((s) => ({

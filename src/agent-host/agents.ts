@@ -258,6 +258,7 @@ import {
 } from './harness-versions'
 import { HostedRun, type HostedRunHooks } from './hosted-run'
 import { t } from './i18n'
+import { RefusedLightModels } from './light-refusals'
 import {
   installOffer,
   installsOnStart,
@@ -361,6 +362,7 @@ import {
   throughGateway,
   claudeWithoutSubscription,
   codexWithoutChatGptAuth,
+  accountKey,
   accountSnapshot,
   accountIdentityChanged,
   accountModelsMayHaveChanged,
@@ -443,6 +445,8 @@ export class AgentManager {
     optionsSeen: () => {},
     configChanged: () => {},
   }
+  /** Small models refused to an agent's account, until it signs in again or lists its models. */
+  readonly refusedLightModels = new RefusedLightModels()
   private readonly usageLimits: UsageLimits
   private readonly configWatch: ConfigWatch
 
@@ -1796,6 +1800,7 @@ export class AgentManager {
             init,
             kettu: this.kettuOn(agentId),
             used: (turn, sessionId) => this.deps.hiddenUsage?.(agentId, turn, sessionId),
+            refusedModels: () => this.refusedLightModels.of(agentId, accountKey(slot)),
           }
           started = runtime
           slot.init = init

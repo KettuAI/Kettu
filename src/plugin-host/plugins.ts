@@ -2,6 +2,7 @@
 // plugin is loaded only by an activation that names something its manifest declared.
 
 import type { LogLevel } from '@shared/log/process-log'
+import type { PluginAsked } from '@shared/plugin-asked'
 import {
   isPluginId,
   PLUGIN_CRASH_LIMIT,
@@ -24,8 +25,13 @@ export interface PluginManagerOptions {
   engine: Engine
   /** The host functions answered here; any other name goes to `forward`. */
   functions: HostFunctions
-  /** Asks the agent host to answer a host function. */
-  forward(pluginId: string, name: string, args: unknown[]): Promise<unknown>
+  /** Asks the agent host to answer a host function, called for the sessions in `asked`. */
+  forward(
+    pluginId: string,
+    name: string,
+    args: unknown[],
+    asked: readonly PluginAsked[],
+  ): Promise<unknown>
   /** The text of a plugin's script. */
   readScript(scriptPath: string): Promise<string>
   log(pluginId: string, level: LogLevel, text: string, source?: PluginLogSource): void
@@ -79,8 +85,9 @@ export class PluginManager {
     name: string,
     args: unknown[],
     deadline: PluginDeadline,
+    asked: readonly PluginAsked[] = [],
   ): Promise<unknown> {
-    return this.active(pluginId).call(name, args, deadline)
+    return this.active(pluginId).call(name, args, deadline, asked)
   }
 
   event(pluginId: string, name: string, payload: unknown): void {
@@ -196,10 +203,10 @@ export class PluginManager {
       environment = await PluginEnvironment.create(
         {
           engine: this.options.engine,
-          callHost: (name, args) =>
+          callHost: (name, args, asked) =>
             Object.hasOwn(functions, name)
               ? functions[name]!({ pluginId: id, log }, args)
-              : this.options.forward(id, name, args),
+              : this.options.forward(id, name, args, asked),
           log,
           onCrash: (reason) => this.crashed(id, entry, reason),
           syncBackend: hasSyncBackendActivation(plugin.activation),

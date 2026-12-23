@@ -30,47 +30,108 @@ function remembered(): Record<string, BotGroupsState> {
   )
 }
 
-export const useBotGroupsStore = create<BotGroupsStore>(() => ({ byHost: remembered() }))
+type Change = (state: BotGroupsState) => BotGroupsState
 
-useBotGroupsStore.subscribe(({ byHost }) => {
-  const grouped = Object.entries(byHost).filter(([, state]) => state.groups.length > 0)
-  writeJson(KEY, Object.fromEntries(grouped))
-})
+/** A change shown before its host answered; `told` once the host told of its groups meanwhile. */
+interface PendingChange {
+  apply: Change
+  told: boolean
+}
+
+/** What each host last told, by host id: all that is remembered, and what the changes show over. */
+const hostStates = new Map(Object.entries(remembered()))
+/** The changes each host has not answered yet, in the order they were made. */
+const pending = new Map<string, PendingChange[]>()
+/** The read each host is in, with what changed there meanwhile. */
+const loads = new Map<string, { changes: Change[] }>()
+
+export const useBotGroupsStore = create<BotGroupsStore>(() => ({
+  byHost: Object.fromEntries(hostStates),
+}))
 
 export function botGroupsOf(hostId: string | null): BotGroupsState | undefined {
   return useBotGroupsStore.getState().byHost[hostId ?? '']
 }
 
-export function receiveBotGroups(hostId: string | null, state: BotGroupsState | undefined): void {
+function show(key: string): void {
+  const state = hostStates.get(key)
+  const changes = pending.get(key) ?? []
   useBotGroupsStore.setState(({ byHost }) => {
     const next = { ...byHost }
-    if (state) next[hostId ?? ''] = state
-    else delete next[hostId ?? '']
+    if (state) next[key] = changes.reduce((shown, { apply }) => apply(shown), state)
+    else delete next[key]
     return { byHost: next }
   })
 }
 
+function tell(key: string, state: BotGroupsState | undefined): void {
+  if (state) hostStates.set(key, state)
+  else hostStates.delete(key)
+  writeJson(KEY, Object.fromEntries([...hostStates].filter(([, { groups }]) => groups.length > 0)))
+  show(key)
+}
+
+/** Takes a host's groups as it tells of them; undefined forgets the host's. */
+export function receiveBotGroups(hostId: string | null, state: BotGroupsState | undefined): void {
+  const key = hostId ?? ''
+  if (state) loads.get(key)?.changes.push(() => state)
+  else loads.delete(key)
+  for (const change of pending.get(key) ?? []) change.told = true
+  tell(key, state)
+}
+
+/** Takes a change the host made, for when its answer comes before its event. */
+function receiveChange(key: string, apply: Change): void {
+  loads.get(key)?.changes.push(apply)
+  const state = hostStates.get(key)
+  if (state) tell(key, apply(state))
+}
+
 /** Reads a host's groups. One from before Bot groups has no such call, and offers none. */
 export async function loadBotGroups(hostId: string | null): Promise<void> {
+  const key = hostId ?? ''
+  const load = { changes: [] as Change[] }
+  loads.set(key, load)
   try {
-    receiveBotGroups(hostId, parseBotGroups(await hostAt(hostId, 'bots.groups', undefined)))
+    const state = parseBotGroups(await hostAt(hostId, 'bots.groups', undefined))
+    if (loads.get(key) !== load) return
+    tell(
+      key,
+      load.changes.reduce((read, apply) => apply(read), state),
+    )
   } catch (error) {
-    if (errorCode(error) === 'unknown_method') receiveBotGroups(hostId, undefined)
+    // After any other failure the host's next connection reads them.
+    if (errorCode(error) === 'unknown_method' && loads.get(key) === load) tell(key, undefined)
+  } finally {
+    if (loads.get(key) === load) loads.delete(key)
   }
 }
 
-/** Shows a change at once, and the host's own state again when the host refuses it. */
+/** Shows a change at once, and takes back only that one when the host refuses it. */
 export async function changeBotGroups<T>(
   hostId: string | null,
-  next: (state: BotGroupsState) => BotGroupsState,
+  next: Change,
   request: () => Promise<T>,
 ): Promise<T> {
-  const state = botGroupsOf(hostId)
-  if (state) receiveBotGroups(hostId, next(state))
+  const key = hostId ?? ''
+  const change: PendingChange = { apply: next, told: false }
+  pending.set(key, [...(pending.get(key) ?? []), change])
+  show(key)
+  const settle = () =>
+    pending.set(
+      key,
+      (pending.get(key) ?? []).filter((item) => item !== change),
+    )
   try {
-    return await request()
+    const answer = await request()
+    settle()
+    // What the host told since has the change in it already, and maybe later ones.
+    if (change.told) show(key)
+    else receiveChange(key, next)
+    return answer
   } catch (error) {
-    if (state) receiveBotGroups(hostId, state)
+    settle()
+    show(key)
     void loadBotGroups(hostId)
     throw error
   }
@@ -82,17 +143,18 @@ export async function createBotGroup(
   botIds: readonly string[] = [],
 ): Promise<BotGroup> {
   const group = await hostAt(hostId, 'bots.createGroup', { name, botIds: [...botIds] })
-  const state = botGroupsOf(hostId)
   // The host tells of the new group itself; this only covers the answer coming first.
-  if (state && !state.groups.some((item) => item.id === group.id)) {
-    receiveBotGroups(hostId, {
-      groups: [...state.groups, group],
-      members: {
-        ...state.members,
-        ...Object.fromEntries(botIds.map((botId) => [rawBotId(botId), group.id])),
-      },
-    })
-  }
+  receiveChange(hostId ?? '', (state) =>
+    state.groups.some((item) => item.id === group.id)
+      ? state
+      : {
+          groups: [...state.groups, group],
+          members: {
+            ...state.members,
+            ...Object.fromEntries(botIds.map((botId) => [rawBotId(botId), group.id])),
+          },
+        },
+  )
   return group
 }
 

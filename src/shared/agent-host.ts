@@ -3149,6 +3149,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       sourceHostId?: string | null
       start?: BotChatStart
       preparedId?: string
+      requestId?: string
     }
     result: { sessionId: string; bot: BotView }
   }
@@ -3184,6 +3185,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       content?: UserContent[]
       start?: BotChatStart
       preparedId?: string
+      requestId?: string
     }
     result: { sessionId: string; bot: BotView }
   }
@@ -3610,6 +3612,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       choice?: string
       outcome?: string
       attachments?: StepInputAttachment[]
+      requestId?: string
     }
     result: TaskView
   }
@@ -3633,6 +3636,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       choice?: string
       outcome?: string
       attachments?: StepInputAttachment[]
+      /** The same for a call repeated because its answer was lost, which runs once. */
+      requestId?: string
     }
     result: TaskView
   }
@@ -3867,8 +3872,16 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: void
   }
   'sessions.prompt': {
-    params: { sessionId: string; content: UserContent[]; language?: string }
+    params: { sessionId: string; content: UserContent[]; language?: string; requestId?: string }
     result: void
+  }
+  /**
+   * Whether a message sent with `requestId` ran, for a client that got no answer to it. `scope` is
+   * what it was to: the id of its session, Bot or task.
+   */
+  'sessions.checkSend': {
+    params: { scope: string; requestId: string }
+    result: { sent: boolean }
   }
   // The user started typing in it: a Claude Code session whose agent was let go attaches now, so
   // the message need not wait for its start. Nothing is sent; unused, it is let go again.
@@ -4019,6 +4032,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       role?: string | null
       summarize?: boolean
       language?: string
+      requestId?: string
     }
     result: void
   }
@@ -4038,6 +4052,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       mode?: string
       title?: string
       language?: string
+      requestId?: string
     }
     result: SessionSummary
   }
@@ -4158,7 +4173,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       content: UserContent[]
       comments?: QueuedComments
       language?: string
-      /** Optional client-generated idempotency key; retries with the same key return the prior result without enqueueing twice. */
+      /**
+       * The client's id of this message, as on every other method that sends one: a retry with it
+       * gets the first answer and runs nothing, after a restart of the host too.
+       */
       requestId?: string
     }
     result: { itemId: string | null } // null when it was sent at once
@@ -5569,6 +5587,7 @@ export const HOST_METHODS = [
   'sessions.unwatch',
   'sessions.show',
   'sessions.prompt',
+  'sessions.checkSend',
   'sessions.attachEarly',
   'sessions.cancel',
   'sessions.runningWork',

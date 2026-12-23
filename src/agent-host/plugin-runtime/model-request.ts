@@ -10,6 +10,7 @@ import {
   type ProviderProtocol,
 } from '@shared/providers'
 import type { TokenTotals } from '@shared/thread'
+import { AgentRequestError } from '../connection'
 import { buildProviderAuthHeaders, inferenceEndpointUrl } from '../providers/probe'
 import type { HttpAnswer, HttpExchange, HttpOpener } from './http-open'
 
@@ -299,13 +300,18 @@ export async function askProvider(request: AskProviderRequest): Promise<ModelRep
       continue
     }
     let detail = ''
+    let code: unknown
     try {
-      detail = errorText(JSON.parse(text))
+      const said: unknown = JSON.parse(text)
+      detail = errorText(said)
+      code = record(record(said).error).code
     } catch {
       // Not JSON: a proxy's page, which says nothing the status does not.
     }
     const why = redact(detail).slice(0, 500)
-    throw new Error(`${provider.name} answered ${status}${why ? `: ${why}` : ''}`)
+    const message = `${provider.name} answered ${status}${why ? `: ${why}` : ''}`
+    const data = { status, ...(typeof code === 'string' ? { code } : {}) }
+    throw new AgentRequestError('agent_error', message, null, data)
   }
 
   const reading: Reading = {

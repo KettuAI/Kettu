@@ -1101,7 +1101,9 @@ export interface HostAdminContract {
   'remote.pendingDiscovery': { params: undefined; result: DiscoveryRequestEvent | null }
   /**
    * Answers a pending same-account discovery request from a paired native mobile client
-   * (`ios`, `android`, or `harmonyos`); web and desktop clients receive `forbidden`.
+   * (`ios`, `android`, or `harmonyos`) or desktop app; web clients receive `forbidden`. A no from
+   * the client whose yes counted takes that back until the device is stored; older hosts say
+   * `gone` to it and may still add the device.
    */
   'remote.answerDiscovery': {
     params: { requestId: number; add: boolean; name: string }

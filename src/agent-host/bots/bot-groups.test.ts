@@ -1,17 +1,19 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { rmdirSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotGroupsState } from '@shared/bot-groups'
 import { BotGroups } from './bot-groups'
 
 let dir: string
 let heard: BotGroupsState[]
+let logged: () => void
 
 const open = (bots = ['a', 'b', 'c']): BotGroups =>
   new BotGroups({
     userDataPath: dir,
-    log: () => {},
+    log: () => logged(),
     load: async () => {},
     hasBot: (botId) => bots.includes(botId),
     changed: (state) => heard.push(state),
@@ -20,9 +22,16 @@ const open = (bots = ['a', 'b', 'c']): BotGroups =>
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'kettu-bot-groups-'))
   heard = []
+  logged = () => {}
 })
 
 afterEach(() => rm(dir, { recursive: true, force: true }))
+
+const fileOf = () => path.join(dir, 'state', 'bot-groups.json')
+const onDisk = async () => JSON.parse(await readFile(fileOf(), 'utf8')) as unknown
+/** A folder in the place of the file each write goes to first makes every write fail. */
+const failWrites = () => mkdir(`${fileOf()}.tmp`, { recursive: true })
+const allowWrites = () => rm(`${fileOf()}.tmp`, { recursive: true, force: true })
 
 describe('BotGroups', () => {
   it('is on disk before it answers, and there again after a restart', async () => {
@@ -78,5 +87,62 @@ describe('BotGroups', () => {
     expect(listed.map((group) => group.name)).toEqual(['Ops', 'Research'])
     expect(members).toEqual({ a: ops.id, b: listed[1]!.id, c: listed[1]!.id })
     expect(await groups.nameFor('b')).toBe('Research')
+  })
+
+  it('refuses every change to a file of a newer version and leaves it alone', async () => {
+    const newer = JSON.stringify({ version: 2, groups: [], members: {} })
+    await mkdir(path.dirname(fileOf()), { recursive: true })
+    await writeFile(fileOf(), newer)
+    const groups = open()
+    await expect(groups.create('Ops', ['a'])).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.join('a', 'Ops')).rejects.toMatchObject({ code: 'unavailable' })
+    expect(await groups.list()).toEqual({ groups: [], members: {} })
+    expect(heard).toEqual([])
+    expect(await readFile(fileOf(), 'utf8')).toBe(newer)
+  })
+
+  it('keeps the groups as they were when a change cannot be written', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops', ['a'])
+    const before = await groups.list()
+    heard = []
+    await failWrites()
+    await expect(groups.create('Review')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.rename(ops.id, 'Lost')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.assign('b', ops.id)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.reorder([ops.id])).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.delete(ops.id)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(await groups.list()).toEqual(before)
+    expect(heard).toEqual([])
+    expect(await onDisk()).toEqual({ version: 1, ...before })
+  })
+
+  it('never writes a refused change when the file is written again later', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops', ['a'])
+    const before = await groups.list()
+    await failWrites()
+    await expect(groups.rename(ops.id, 'Lost')).rejects.toMatchObject({ code: 'unavailable' })
+    await allowWrites()
+    await rm(fileOf())
+    // Whatever the file writes by itself next is what a restart would find.
+    const written = await vi.waitFor(onDisk, { timeout: 10_000, interval: 50 })
+    expect(written).toEqual({ version: 1, ...before })
+  }, 15_000)
+
+  it('keeps a change that came right after a refused one, without the refused one', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops')
+    await failWrites()
+    // The disk takes writes again as soon as the first one failed.
+    logged = () => rmdirSync(`${fileOf()}.tmp`)
+    const refused = groups.rename(ops.id, 'Lost')
+    const second = groups.assign('a', ops.id)
+    await expect(refused).rejects.toMatchObject({ code: 'unavailable' })
+    await second
+    const state = { groups: [{ id: ops.id, name: 'Ops', order: 0 }], members: { a: ops.id } }
+    expect(await groups.list()).toEqual(state)
+    expect(await onDisk()).toEqual({ version: 1, ...state })
+    expect(heard.at(-1)).toEqual(state)
   })
 })

@@ -13,6 +13,11 @@ import {
 import type { LogFn } from '../storage'
 import { isRecord, parseAsk } from './channels/inbound-fields'
 import type { ChannelInboundMessage } from './channels/types'
+import {
+  DEFAULT_WORK_STALL_NOTICE_MS,
+  WAITING_LOOK_MAX_MS,
+  WAITING_LOOK_MS,
+} from './manager-timings'
 import type { RequestLedger } from './request-ledger'
 
 /** A message in line, its files already kept and named in its text. */
@@ -23,7 +28,18 @@ export interface ChannelWaitingMessage {
   /** What it might have done when it came; its level is looked at again when its turn comes. */
   level: BotGrantLevel
   message: ChannelInboundMessage
+  /** Its sender was told why it takes so long, which is said once. */
+  told?: true
 }
+
+/**
+ * What became of handing a message over: `handed` when it is done with, taken or turned down;
+ * `wait` when its turn is not here after all; `stopped` when the end of the app came first.
+ */
+export type Handover = 'handed' | 'wait' | 'stopped'
+
+/** Why the session of a work cannot be looked at: its computer is offline, or did not tell. */
+export type Unseen = 'offline' | 'unchecked'
 
 /** `unknown` for work on another computer, which only that computer could tell. */
 export type MessageState = 'cut' | 'taken' | 'unknown' | null
@@ -42,13 +58,26 @@ export interface ChannelWaitingHost {
   /** Whether the owner's chat is about to be told how the work's last turn went. */
   reporting(request: BotRequest): boolean
   probe(request: BotRequest): Promise<WorkProbe>
-  /** Hands a message over in its conversation's order; false when it has to wait on after all. */
-  hand(item: ChannelWaitingMessage): Promise<boolean>
+  /** Ends open work whose session no longer exists. */
+  gone(request: BotRequest): Promise<void>
+  /** Hands a message over in its conversation's order. */
+  hand(item: ChannelWaitingMessage): Promise<Handover>
+  /** Tells a message's sender why it still waits. */
+  late(item: ChannelWaitingMessage, why: Unseen): void
   expired(item: ChannelWaitingMessage): Promise<void>
   /** Work nothing waits for any more. */
   over(request: BotRequest): void
   changed(): void
+  /** Resolves once the line is on disk, also while the app ends. */
   save(): Promise<void>
+}
+
+/** Work whose session cannot be looked at now, and when it is looked at again. */
+interface Watch {
+  since: number
+  nextAt: number
+  tries: number
+  timer: ReturnType<typeof setTimeout> | null
 }
 
 export function isWorkOpen(request: BotRequest): boolean {
@@ -78,6 +107,7 @@ export function parseChannelWaiting(raw: unknown): ChannelWaitingMessage | null 
     requestId,
     at,
     level,
+    ...(raw.told === true ? { told: true as const } : {}),
     message: {
       ...fields,
       // Whole, as the files kept for it are named at its end.
@@ -100,6 +130,9 @@ export class ChannelWaiting {
   /** One pass at a time for each work; a change during it runs another. */
   private readonly passes = new Map<string, Promise<void>>()
   private readonly again = new Set<string>()
+  private readonly watches = new Map<string, Watch>()
+  /** The session each work had when it turned out to be gone. */
+  private readonly lost = new Map<string, string>()
 
   constructor(private readonly host: ChannelWaitingHost) {}
 
@@ -189,25 +222,59 @@ export class ChannelWaiting {
     while (this.passes.size > 0) await Promise.all(this.passes.values())
   }
 
-  /** Whether a turn is under way in the work's session, or its end is still being recorded. */
-  async isBusy(request: BotRequest): Promise<boolean> {
-    if (this.isTurnOpen(request)) return true
+  /** Stops looking again; what waits is looked at after the next start. */
+  stop(): void {
+    for (const id of [...this.watches.keys()]) this.unwatch(id)
+  }
+
+  /** Whether the work's session turned out to be gone, so nothing can go on in it. */
+  isLost(request: BotRequest): boolean {
+    return request.sessionId !== null && this.lost.get(request.id) === request.sessionId
+  }
+
+  /**
+   * Whether a turn is under way in the work's session, or its end is still being recorded; or why
+   * that cannot be told of open work. Open work whose session is gone ends here.
+   */
+  async look(request: BotRequest): Promise<'free' | 'busy' | Unseen> {
+    const { sessionId } = request
+    if (this.isTurnOpen(request) && !this.isCut(request)) return 'busy'
+    // Open work without a session is still to get one.
+    if (!sessionId) return isWorkOpen(request) ? 'busy' : 'free'
     const probe = await this.host.probe(request)
-    if (this.isTurnOpen(request)) return true
-    if (probe.kind !== 'found') return isWorkOpen(request)
+    if (request.sessionId !== sessionId) return 'busy'
+    if (this.isTurnOpen(request) && !this.isCut(request)) return 'busy'
+    if (probe.kind === 'missing') {
+      this.lost.set(request.id, sessionId)
+      if (isWorkOpen(request)) await this.host.gone(request)
+      return 'free'
+    }
+    if (probe.kind !== 'found') {
+      if (!isWorkOpen(request)) return 'free'
+      return probe.kind === 'offline' ? 'offline' : 'unchecked'
+    }
+    this.lost.delete(request.id)
     const { status, permissionCount, workPending } = probe.state
-    return (
+    const busy =
       status === 'running' ||
       status === 'starting' ||
       status === 'awaiting_permission' ||
       permissionCount > 0 ||
-      workPending
-    )
+      workPending ||
+      this.isTurnOpen(request)
+    return busy ? 'busy' : 'free'
   }
 
   /** As far as the work itself tells. Work that waits for the user may have an idle session. */
   isTurnOpen(request: BotRequest): boolean {
     return this.host.settling(request) || (isWorkOpen(request) && request.status !== 'waiting_user')
+  }
+
+  /** Whether its computer went away during its turn, which counts as open until that is settled. */
+  private isCut(request: BotRequest): boolean {
+    return (
+      request.cutAt !== undefined && request.targetHostId !== null && !this.host.settling(request)
+    )
   }
 
   private run(botId: string, requestId: string): Promise<void> {
@@ -238,22 +305,82 @@ export class ChannelWaiting {
   private async pass(botId: string, requestId: string): Promise<void> {
     while (!this.host.disposed()) {
       const [item] = this.lineOf({ id: requestId, botId })
-      if (!item) return
+      if (!item) {
+        this.unwatch(requestId)
+        return
+      }
       const request = this.host.requests.get(requestId)
       if (this.host.now() - item.at >= BOT_QUEUE_EXPIRE_MS) {
         this.take(botId, item)
         await this.host.expired(item)
       } else {
-        const open = request && request.archivedAt === null
-        if (open && (this.host.reporting(request) || (await this.isBusy(request)))) return
-        const handed = await this.host.hand(item)
+        if (request && request.archivedAt === null) {
+          if (this.host.reporting(request)) return
+          const state = await this.look(request)
+          if (this.host.disposed()) return
+          if (state === 'offline' || state === 'unchecked') {
+            await this.watch(request, state)
+            return
+          }
+          this.unwatch(requestId)
+          if (state === 'busy') return
+        }
         // Cut short by the app's end, it is handed over after the next start.
-        if (!handed || this.host.disposed()) return
+        if ((await this.host.hand(item)) !== 'handed') return
+        // Even while the app ends, or the next start would hand it over again.
         this.take(botId, item)
       }
       await this.host.save()
+      if (this.host.disposed()) return
       if (request && !this.holds(request)) this.host.over(request)
     }
+  }
+
+  /**
+   * Looks again later at work whose session cannot be looked at now, each time after a longer wait,
+   * and tells who waits why once it takes long. Anything that wakes the line looks at once.
+   */
+  private async watch(request: BotRequest, why: Unseen): Promise<void> {
+    const now = this.host.now()
+    const watch = this.watches.get(request.id) ?? { since: now, nextAt: now, tries: 0, timer: null }
+    this.watches.set(request.id, watch)
+    if (now >= watch.nextAt) {
+      watch.nextAt = now + Math.min(WAITING_LOOK_MS * 2 ** watch.tries++, WAITING_LOOK_MAX_MS)
+    }
+    const dueOf = (item: ChannelWaitingMessage) =>
+      Math.max(watch.since, item.at) + DEFAULT_WORK_STALL_NOTICE_MS
+    const line = this.lineOf(request)
+    const late = line.filter((item) => !item.told && now >= dueOf(item))
+    const heard = new Set(line.filter((item) => item.told).map((item) => item.message.senderId))
+    const tells: ChannelWaitingMessage[] = []
+    for (const item of late) {
+      item.told = true
+      // Several messages of one person wait for the same reason.
+      if (!heard.has(item.message.senderId)) tells.push(item)
+      heard.add(item.message.senderId)
+    }
+    const dues = line.filter((item) => !item.told).map(dueOf)
+    if (watch.timer) clearTimeout(watch.timer)
+    watch.timer = setTimeout(
+      () => {
+        watch.timer = null
+        void this.run(request.botId, request.id)
+      },
+      Math.min(watch.nextAt, ...dues) - now,
+    )
+    watch.timer.unref?.()
+    if (late.length === 0) return
+    // Noted first, so that a restart does not say it again.
+    this.host.changed()
+    await this.host.save()
+    if (this.host.disposed()) return
+    for (const item of tells) this.host.late(item, why)
+  }
+
+  private unwatch(requestId: string): void {
+    const timer = this.watches.get(requestId)?.timer
+    if (timer) clearTimeout(timer)
+    this.watches.delete(requestId)
   }
 
   private take(botId: string, item: ChannelWaitingMessage): void {

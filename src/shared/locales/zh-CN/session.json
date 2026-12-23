@@ -1070,7 +1070,8 @@
     "cacheExpired": "提示词缓存已过期 · 会重新发送 {{tokens}} 个 token",
     "cacheExpiredOnly": "提示词缓存已过期",
     "confirm": "重新编辑",
-    "failed": "没能从这里重新编辑：{{error}}"
+    "failed": "没能从这里重新编辑：{{error}}",
+    "noRoom_other": "先从输入框移除 {{count}} 个附件，才能编辑这条消息。一条消息最多带 {{max}} 个"
   },
   "replyFooter": {
     "copyReply": "复制回复",

@@ -818,7 +818,10 @@ describe('host-admin-remote', () => {
           name: 'My iPhone',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'My iPhone', 'Workstation')
+      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'My iPhone', {
+        id: DESKTOP_ID,
+        name: 'Workstation',
+      })
 
       expect(await admin.answer(OTHER_ID, 'remote.pendingDiscovery', undefined)).toEqual({
         result: pending,
@@ -830,7 +833,10 @@ describe('host-admin-remote', () => {
           name: 'Home MacBook',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Home MacBook', 'Phone')
+      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Home MacBook', {
+        id: OTHER_ID,
+        name: 'Phone',
+      })
 
       // Rejecting requires no non-empty name and forwards the approver name.
       expect(
@@ -840,7 +846,10 @@ describe('host-admin-remote', () => {
           name: '',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, false, '', 'Pixel')
+      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, false, '', {
+        id: ANDROID_ID,
+        name: 'Pixel',
+      })
 
       // Returns 'gone' when the request was already answered elsewhere.
       vi.mocked(remote.answerDiscovery).mockResolvedValueOnce(false)
@@ -851,7 +860,10 @@ describe('host-admin-remote', () => {
           name: 'Phone',
         }),
       ).toEqual({ result: 'gone' })
-      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Phone', 'Mate')
+      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Phone', {
+        id: HARMONY_ID,
+        name: 'Mate',
+      })
 
       // Host-only lifecycle RPCs remain forbidden on non-daemon hosts even for native clients.
       expect(await admin.answer(OTHER_ID, 'remote.pair', undefined)).toEqual({

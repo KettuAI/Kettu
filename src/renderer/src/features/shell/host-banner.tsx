@@ -63,7 +63,9 @@ export function HostBanner() {
     const corner = document.querySelector('.ui-as-corner')
     if (!row || !main || !corner || !shown || phone) return
     const place = () => {
-      const left = Math.max(main.getBoundingClientRect().left, corner.getBoundingClientRect().right)
+      // With the sidebar hidden the row's box still reaches where its edge was.
+      const controls = Array.from(corner.children, (el) => el.getBoundingClientRect().right)
+      const left = Math.max(main.getBoundingClientRect().left, ...controls)
       row.style.left = `${left}px`
     }
     place()

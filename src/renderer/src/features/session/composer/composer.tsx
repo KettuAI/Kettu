@@ -62,6 +62,7 @@ import {
   type SessionView,
   type UserContent,
 } from '@shared/thread'
+import { timedOut } from '@shared/pending-send'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { toast } from '@renderer/components/ui/toast'
@@ -71,6 +72,7 @@ import { limitPhrase, resetTime } from '@renderer/lib/format'
 import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { attachmentHost, botHost, errorMessage, host, hostAt } from '@renderer/lib/host'
+import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostPath } from '@renderer/lib/host-paths'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { selectionPrompt } from '@renderer/features/artifacts/anchors'
@@ -172,6 +174,7 @@ import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
 import { ModeSwitchStrip } from './mode-switch-strip'
 import { isSelect, onCycleKeys } from './options'
+import { draftSend, keepDraftSend, runsWith } from './draft-send'
 import { hasMessage } from './drafts'
 import { HistoryHeader } from './history-header'
 import { RewoundHeader } from './rewound-header'
@@ -1826,7 +1829,48 @@ function ComposerInner({
   }
   const continueFailed = (reason: unknown) => {
     endContinue(sessionId)
-    setError(errorMessage(reason))
+    setError(sendErrorMessage(reason))
+  }
+  /**
+   * Sends what the composer gave up, once: one that got no answer is kept with the draft it goes
+   * back to. `options` is all but the message that decides how it runs.
+   */
+  const sendTaken = (
+    { taken, sent, giveBack }: ReturnType<typeof takeContent>,
+    options: unknown,
+    carriesOn: boolean,
+    arrived?: () => void,
+  ) => {
+    const decides = [options, sent, i18n.language]
+    if (carriesOn) {
+      return {
+        again: false,
+        run: <T,>(send: (requestId: string) => Promise<T>) =>
+          sendOnce({
+            place: 'continue',
+            hostId,
+            scope: sessionId,
+            sent: [taken.prompt, decides],
+            send,
+          }),
+        giveBack,
+      }
+    }
+    const made = draftSend(sessionId, sessionId, taken, decides)
+    return {
+      again: made.again,
+      run: <T,>(send: (requestId: string) => Promise<T>) => send(made.pending.requestId),
+      giveBack: (reason: unknown) => {
+        giveBack(reason)
+        if (timedOut(reason)) setError(t('prompt.sendUnsure'))
+        keepDraftSend(sessionId, hostId, made, reason, (cleared) => {
+          if (cleared && sent && useArtifactsStore.getState().paneSelection === sent) {
+            setPaneSelection(null)
+          }
+          arrived?.()
+        })
+      },
+    }
   }
 
   // The background work the session's agent would stop by switching, while the user is asked.
@@ -1886,23 +1930,31 @@ function ComposerInner({
       if (carriesOn) endContinue(sessionId)
       return
     }
-    const { taken, sent, content, commentIds, giveBack } = takeContent(carriesOn)
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds } = message
+    const { run, giveBack } = sendTaken(message, ['switch', now], carriesOn, () => {
+      setPendingSwitch(sessionId, null)
+      setProviderSwitch(null)
+    })
     const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
     const options = Object.keys(now.values).length > 0 ? { options: now.values } : {}
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
-    host('sessions.switchAgent', {
-      sessionId,
-      agentId: now.agentId,
-      content,
-      ...options,
-      ...(now.provider !== undefined ? { provider: now.provider } : {}),
-      ...(now.role !== undefined ? { role: now.role === null ? null : now.role.ref } : {}),
-      ...(now.summarize ? { summarize: true } : {}),
-      ...(language ? { language } : {}),
-    })
+    run((requestId) =>
+      host('sessions.switchAgent', {
+        sessionId,
+        agentId: now.agentId,
+        content,
+        ...options,
+        ...(now.provider !== undefined ? { provider: now.provider } : {}),
+        ...(now.role !== undefined ? { role: now.role === null ? null : now.role.ref } : {}),
+        ...(now.summarize ? { summarize: true } : {}),
+        ...(language ? { language } : {}),
+        requestId,
+      }),
+    )
       .then(() => {
         releaseSuggestion(false)
         setPendingSwitch(sessionId, null)
@@ -1960,18 +2012,25 @@ function ComposerInner({
   const providerHandoffNow = (carriesOn = false) => {
     const target = handoffTarget()
     if (!target) return
-    const { taken, sent, content, commentIds, giveBack } = takeContent(carriesOn)
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds } = message
+    const { run, giveBack } = sendTaken(message, ['handoff', target], carriesOn, () =>
+      setProviderSwitch(null),
+    )
     const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
-    host('sessions.switchAgent', {
-      sessionId,
-      content,
-      ...target,
-      ...(language ? { language } : {}),
-    })
+    run((requestId) =>
+      host('sessions.switchAgent', {
+        sessionId,
+        content,
+        ...target,
+        ...(language ? { language } : {}),
+        requestId,
+      }),
+    )
       .then(() => {
         releaseSuggestion(false)
         setProviderSwitch(null)
@@ -2199,19 +2258,24 @@ function ComposerInner({
   // Spawns a delegated child session directly on the host, bypassing the current session's agent.
   const delegateNow = () => {
     if (!activeDelegate || delegating) return
-    const { taken, sent, content, commentIds } = takeContent()
+    const message = takeContent()
+    const { taken, sent, content, commentIds } = message
     const target = taken.delegateTarget
     if (!target) return
+    const { run, giveBack } = sendTaken(message, 'delegate', false)
     setDelegating(true)
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
     const language = i18n.language || undefined
-    host('sessions.delegate', {
-      sessionId,
-      agentId: target.agentId,
-      content,
-      ...(language ? { language } : {}),
-    })
+    run((requestId) =>
+      host('sessions.delegate', {
+        sessionId,
+        agentId: target.agentId,
+        content,
+        ...(language ? { language } : {}),
+        requestId,
+      }),
+    )
       .then((child) => {
         releaseSuggestion(false)
         removeComments(sessionId, commentIds)
@@ -2220,7 +2284,7 @@ function ComposerInner({
       .catch((reason: unknown) => {
         releaseSuggestion(true)
         if (sent) setPaneSelection(sent)
-        box.restore(taken)(reason)
+        giveBack(reason)
       })
       .finally(() => {
         setDelegating(false)
@@ -2445,7 +2509,9 @@ function ComposerInner({
 
   /** With `shown`, the session is free, so the message shows in the thread as it goes. */
   const queue = (steer: boolean, shown = false, carriesOn = false) => {
-    const { taken, sent, content, commentIds, summary, giveBack } = takeContent(carriesOn)
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds, summary } = message
+    const { again, run, giveBack } = sendTaken(message, ['queue', runsWith(session)], carriesOn)
     const trackedId = trackComposerSend(sessionId, {
       taken,
       content,
@@ -2453,16 +2519,20 @@ function ComposerInner({
       queuedItemId: shown ? null : 'pending',
     })
     useSuggestionsStore.getState().stopEditing(sessionId)
-    const unshow = shown ? showSending(sessionId, content) : null
+    // One sent again may be in the thread already.
+    const unshow = shown && !again ? showSending(sessionId, content) : null
     const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
-    host('sessions.queue', {
-      sessionId,
-      content,
-      ...(summary ? { comments: summary } : {}),
-      ...(language ? { language } : {}),
-    })
+    run((requestId) =>
+      host('sessions.queue', {
+        sessionId,
+        content,
+        ...(summary ? { comments: summary } : {}),
+        ...(language ? { language } : {}),
+        requestId,
+      }),
+    )
       .then(({ itemId }) => {
         markComposerSendQueued(sessionId, trackedId, itemId ?? null)
         removeComments(sessionId, commentIds)
@@ -2477,7 +2547,10 @@ function ComposerInner({
         if (steer && itemId) {
           host('sessions.steer', { sessionId, itemId })
             .then(() => markComposerSendQueued(sessionId, trackedId, null))
-            .catch((e: unknown) => setError(errorMessage(e)))
+            .catch((e: unknown) => {
+              // One sent again may have left the queue already.
+              if (!again) setError(errorMessage(e))
+            })
         }
       })
       .catch((reason: unknown) => {

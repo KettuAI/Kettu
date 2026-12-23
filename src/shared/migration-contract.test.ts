@@ -3,11 +3,23 @@ import {
   isBotOnlyMigrationPlan,
   MIGRATION_SCHEMA_VERSION,
   proposeStandaloneBotIdentity,
+  trustedMigrator,
   validateMigrationPlanV1,
   validateMigratorManifest,
 } from './migration-contract'
 
 const VALID_SHA256 = 'a'.repeat(64)
+
+describe('trustedMigrator', () => {
+  it('allows a helper only once both its size and its checksum are known', () => {
+    const release = { tag: 'v0.1.0', version: '0.1.0' }
+    expect(trustedMigrator({ ...release, sizeBytes: null, sha256: null })).toBeNull()
+    expect(trustedMigrator({ ...release, sizeBytes: 31_120, sha256: null })).toBeNull()
+    expect(trustedMigrator({ ...release, sizeBytes: null, sha256: VALID_SHA256 })).toBeNull()
+    const pinned = { ...release, sizeBytes: 31_120, sha256: VALID_SHA256 }
+    expect(trustedMigrator(pinned)).toEqual(pinned)
+  })
+})
 
 function samplePlan() {
   return {

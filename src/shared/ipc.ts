@@ -1658,8 +1658,9 @@ export interface KettuApi {
     /** The discovery request waiting for the owner's answer, if any. */
     pendingDiscovery(): Promise<DiscoveryRequestEvent | null>
     /**
-     * Adds the device of a discovery request, under `name`, or turns it down; `gone` when it was
-     * answered elsewhere first, or ended.
+     * Adds the device of a discovery request, under `name`, or turns it down, which also takes
+     * back an earlier add until the device is stored; `gone` when it was answered elsewhere
+     * first, or ended.
      */
     answerDiscovery(requestId: number, add: boolean, name: string): Promise<'gone' | null>
     onDiscovery(listener: (event: DiscoveryRequestEvent) => void): () => void

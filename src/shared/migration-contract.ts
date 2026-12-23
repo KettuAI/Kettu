@@ -52,6 +52,22 @@ export const PINNED_MIGRATOR: PinnedMigrator = {
   sizeBytes: null,
   sha256: null,
 }
+/** A pinned helper whose size and SHA-256 are both known. */
+export interface TrustedMigrator extends PinnedMigrator {
+  sizeBytes: number
+  sha256: string
+}
+
+/**
+ * The helper `pinned` allows, or null while it carries no checksum. The one place that decides
+ * whether a version of Kettu can migrate: the runner refuses without it, and hosts report it as
+ * `MigrationDetectResult.canMigrate`.
+ */
+export function trustedMigrator(pinned: PinnedMigrator): TrustedMigrator | null {
+  const { sizeBytes, sha256 } = pinned
+  return sizeBytes === null || sha256 === null ? null : { ...pinned, sizeBytes, sha256 }
+}
+
 /** Where releases are, each in a folder named by its tag. */
 export const MIGRATOR_RELEASES_URL = 'https://github.com/KettuAI/migrate/releases/download'
 export const MIGRATOR_MANIFEST_FILENAME = 'manifest.json'
@@ -232,6 +248,11 @@ export interface MigrationCacheStatus {
 export interface MigrationDetectResult {
   sources: DetectedSource[]
   cache: MigrationCacheStatus
+  /**
+   * Whether this host's version can migrate from another tool. Hosts that leave it out cannot: no
+   * helper had been published for any of their versions.
+   */
+  canMigrate?: boolean
 }
 
 export type MigrationProgressStage =

@@ -12,7 +12,7 @@ import { Popover, PopoverContent } from '@renderer/components/ui/popover'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { errorMessage } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { getBuffer, type OpenFile } from '@renderer/stores/files'
@@ -288,7 +288,7 @@ export function FileSelectionNoteCard({
       },
       (reason: unknown) => {
         setBusy(false)
-        setError(errorMessage(reason))
+        setError(sendErrorMessage(reason))
       },
     )
   }
@@ -683,6 +683,11 @@ export function FileSelectionNote({
       passage: snapshot.passage,
       note: noteText,
       optimistic: availability.canSend && availability.mode === 'send',
+      onArrived: () => {
+        // The same note, not changed since.
+        if (snapshotRef.current?.key !== snapshot.key) return
+        if (writingRef.current && draftRef.current.trim() === noteText) close(false)
+      },
     })
     if (result.outcome === 'queued') {
       toast(t('note.queuedToast'))

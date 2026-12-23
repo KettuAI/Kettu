@@ -4,6 +4,7 @@ import { isWeb } from '@renderer/lib/platform'
 import {
   computeToolbarFold,
   SIDEBAR_WIDTH_MIN,
+  TOOLBAR_CLOSED_GAP,
   type ToolbarFoldItem,
 } from '@renderer/lib/toolbar-fold'
 import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
@@ -54,9 +55,10 @@ function sameItems(a: readonly ToolbarItem[], b: readonly ToolbarItem[]): boolea
 
 /**
  * Measures the title bar toolbar row with ResizeObserver and keeps it on one row:
- * - The row is as wide as the sidebar and stays as it is while the sidebar is collapsed. It folds
- *   overflowing optional buttons into the More button with 6 px drag room and 4 px unfold
- *   hysteresis, and the main area's heads start after it, where they do beside the sidebar.
+ * - The row is as wide as the sidebar and folds overflowing optional buttons into the More button
+ *   with 6 px drag room and 4 px unfold hysteresis. It keeps that width and what it folds while the
+ *   sidebar is collapsed, but its right group closes up to the left one (shell.css), and the main
+ *   area's heads start right after it.
  * - In a narrow window the right group is in the drawer, so with the drawer closed the left group
  *   never folds and the heads start right after it.
  */
@@ -352,7 +354,11 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       }
 
       previousFoldedRef.current = result.foldedCount
-      const nextState: Partial<{ folded: readonly ToolbarItem[]; cornerControlsWidth: number }> = {}
+      const nextState: Partial<{
+        folded: readonly ToolbarItem[]
+        cornerControlsWidth: number
+        cornerTravel: number
+      }> = {}
       if (foldChanged) {
         nextState.folded = result.folded
       }
@@ -361,13 +367,17 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       if (!resizing) {
         const right = !narrow && (result.showMore || rightIds.length > 0)
         const unfolded = result.foldedCount === 0 && store.folded.length === 0
+        // Where a head's title is beside the sidebar.
+        const shownWidth = Math.round(measuredSideWidth - chrome.toolsLeft + TITLE_INSET)
         const nextWidth = right
-          ? Math.round(measuredSideWidth - chrome.toolsLeft + TITLE_INSET)
+          ? shownWidth - Math.round(Math.max(0, result.gap - TOOLBAR_CLOSED_GAP))
           : unfolded && chrome.toolsWidth > 0
             ? leftRoom(chrome.toolsWidth)
             : null
-        if (nextWidth !== null && store.cornerControlsWidth !== nextWidth) {
-          nextState.cornerControlsWidth = nextWidth
+        if (nextWidth !== null) {
+          const nextTravel = Math.max(0, shownWidth - nextWidth)
+          if (store.cornerControlsWidth !== nextWidth) nextState.cornerControlsWidth = nextWidth
+          if (store.cornerTravel !== nextTravel) nextState.cornerTravel = nextTravel
         }
       }
       if (Object.keys(nextState).length > 0) {

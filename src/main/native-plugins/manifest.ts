@@ -11,7 +11,7 @@ import {
   type KeyObject,
 } from 'node:crypto'
 import { constants as fsConstants, createReadStream, createWriteStream } from 'node:fs'
-import { access, chmod, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { access, chmod, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Writable } from 'node:stream'
 import {
@@ -31,6 +31,7 @@ import {
   type SignedReleaseManifest,
 } from '@shared/native-plugins'
 import { isPluginPermission } from '@shared/plugins'
+import { recoverFolders, replacedName, replaceFolder } from '../../agent-host/replace-folder'
 import {
   BUILT_IN_SOURCES,
   DOWNLOADS_URL,
@@ -1631,24 +1632,17 @@ async function commitVersionDirectoryAtomically(
   targetDir: string,
 ): Promise<void> {
   await mkdir(dirname(targetDir), { recursive: true })
-  const backupDir = `${targetDir}.backup-${randomBytes(4).toString('hex')}`
-  let backedUp = false
-  try {
-    try {
-      await rename(targetDir, backupDir)
-      backedUp = true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    await rename(stagingDir, targetDir)
-    if (backedUp) {
-      await rm(backupDir, { recursive: true, force: true }).catch(() => {})
-    }
-  } catch (error) {
-    if (backedUp) {
-      await rename(backupDir, targetDir).catch(() => {})
-    }
-    throw error
+  await replaceFolder(stagingDir, targetDir)
+}
+
+/** 启动时处理替换中途退出留下的旧版本目录：正式目录缺失时放回，完好时清理。 */
+export async function recoverVersions(
+  baseDir: string,
+  stored: ReadonlyMap<string, { version: string | null; previousVersion: string | null }>,
+): Promise<void> {
+  for (const [id, { version, previousVersion }] of stored) {
+    const wanted = (name: string): boolean => name === version || name === previousVersion
+    await recoverFolders(pluginRootDir(baseDir, id), wanted)
   }
 }
 
@@ -1667,7 +1661,9 @@ async function pruneOldVersions(
     return
   }
   for (const name of entries) {
-    if (keep.has(name) || name.startsWith('.')) continue
+    // 替换时挪到旁边的旧目录随它所属的版本保留或清理。
+    const version = replacedName(name) ?? name
+    if (keep.has(version) || version.startsWith('.')) continue
     await rm(join(root, name), { recursive: true, force: true }).catch(() => {})
   }
 }

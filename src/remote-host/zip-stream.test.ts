@@ -1,10 +1,21 @@
 import { execFile } from 'node:child_process'
-import { chmod, lstat, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
+import { Downloads, chunkStreamSource } from './downloads'
 import {
   ZipArchiveError,
   buildCentralHeader,
@@ -334,6 +345,7 @@ describe('zip-stream', () => {
         archivePath: `d${i}/`,
         fsPath: null,
         mtimeMs: 1_700_000_000_000,
+        size: 0,
       }))
 
     const streamToBuffer = async (entries: readonly ResolvedZipEntry[]): Promise<Buffer> => {
@@ -407,13 +419,13 @@ describe('zip-stream', () => {
     const bigSize = 0x1_0000_0005
     const bigOffset = 0x1_2345_6789
 
-    // Data descriptor switches from 16 bytes (32-bit) to 24 bytes (64-bit) at 0xffffffff.
-    const smallDesc = Buffer.from(buildDataDescriptor(0x11223344, 0xfffffffe))
+    // A data descriptor is 16 bytes (32-bit) or 24 bytes (64-bit), as its local header says.
+    const smallDesc = Buffer.from(buildDataDescriptor(0x11223344, 0xfffffffe, false))
     expect(smallDesc.byteLength).toBe(16)
     expect(smallDesc.readUInt32LE(0)).toBe(0x08074b50)
     expect(smallDesc.readUInt32LE(8)).toBe(0xfffffffe)
 
-    const bigDesc = Buffer.from(buildDataDescriptor(0x11223344, bigSize))
+    const bigDesc = Buffer.from(buildDataDescriptor(0x11223344, bigSize, true))
     expect(bigDesc.byteLength).toBe(24)
     expect(bigDesc.readUInt32LE(0)).toBe(0x08074b50)
     expect(bigDesc.readUInt32LE(4)).toBe(0x11223344)
@@ -682,5 +694,158 @@ describe('zip-stream', () => {
       'A/empty/',
       'A/note.txt',
     ])
+  })
+
+  describe('files of 4 GiB and more (#10299)', () => {
+    const LIMIT = 0xffffffff
+
+    const collectBytes = async (stream: AsyncIterable<Uint8Array>): Promise<Buffer> => {
+      const chunks: Uint8Array[] = []
+      for await (const chunk of stream) chunks.push(chunk)
+      return Buffer.concat(chunks)
+    }
+
+    /** Reads the archive from the front, as `ditto` does: only local headers and descriptors. */
+    const readInOrder = (zip: Buffer, sizes: readonly number[]) => {
+      let at = 0
+      const files = sizes.map((size) => {
+        expect(zip.readUInt32LE(at)).toBe(0x04034b50)
+        const nameLength = zip.readUInt16LE(at + 26)
+        const extraLength = zip.readUInt16LE(at + 28)
+        const name = zip.toString('utf8', at + 30, at + 30 + nameLength)
+        const extra = at + 30 + nameLength
+        const zip64 = extraLength > 0
+        expect(zip.readUInt16LE(at + 4)).toBe(zip64 ? 45 : 20)
+        expect(zip.readUInt32LE(at + 18)).toBe(zip64 ? LIMIT : 0)
+        expect(zip.readUInt32LE(at + 22)).toBe(zip64 ? LIMIT : 0)
+        if (zip64) {
+          expect(extraLength).toBe(20)
+          expect(zip.readUInt16LE(extra)).toBe(0x0001)
+          expect(zip.readUInt16LE(extra + 2)).toBe(16)
+        }
+        const data = extra + extraLength
+        const descriptor = data + size
+        expect(zip.readUInt32LE(descriptor)).toBe(0x08074b50)
+        const read = (offset: number): number =>
+          zip64
+            ? Number(zip.readBigUInt64LE(descriptor + offset))
+            : zip.readUInt32LE(descriptor + offset)
+        expect(read(8)).toBe(size)
+        expect(read(zip64 ? 16 : 12)).toBe(size)
+        at = descriptor + (zip64 ? 24 : 16)
+        return { name, zip64, text: zip.toString('utf8', data, descriptor) }
+      })
+      expect(zip.readUInt32LE(at)).toBe(0x02014b50)
+      return files
+    }
+
+    it('gives a file collected at the limit a ZIP64 local header, also when it shrank since', async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-zip-large-'))
+      temps.push(root)
+      const src = path.join(root, 'src')
+      await mkdir(src)
+      const sizes: Record<string, number> = {
+        'a-below': LIMIT - 1,
+        'b-minus-one': 0x1_0000_0000 - 1,
+        'c-exact': 0x1_0000_0000,
+        'd-plus-one': 0x1_0000_0000 + 1,
+        'e-small': 5,
+      }
+      for (const name of Object.keys(sizes)) await writeFile(path.join(src, name), 'hello')
+
+      // The sizes are made up: the files hold 5 bytes, as if they shrank after they were collected.
+      const sized = async (fsPath: string) =>
+        Object.assign(await lstat(fsPath), { size: sizes[path.basename(fsPath)] ?? 5 })
+      const entries = [
+        ...(await collectZipEntries([{ fsPath: src, archiveName: 'src' }], undefined, {
+          fs: { lstat: sized },
+        })),
+        // A file picked by itself is sized by stat() instead.
+        ...(await collectZipEntries(
+          [{ fsPath: path.join(src, 'c-exact'), archiveName: 'picked' }],
+          undefined,
+          { fs: { stat: sized } },
+        )),
+      ]
+      const zip = await collectBytes(streamZipEntries(entries))
+
+      expect(readInOrder(zip, [5, 5, 5, 5, 5, 5])).toEqual([
+        { name: 'src/a-below', zip64: false, text: 'hello' },
+        { name: 'src/b-minus-one', zip64: true, text: 'hello' },
+        { name: 'src/c-exact', zip64: true, text: 'hello' },
+        { name: 'src/d-plus-one', zip64: true, text: 'hello' },
+        { name: 'src/e-small', zip64: false, text: 'hello' },
+        { name: 'picked', zip64: true, text: 'hello' },
+      ])
+
+      // Readers that go by the central directory find the real, small sizes.
+      const parsed = await JSZip.loadAsync(zip, { checkCRC32: true })
+      expect(await parsed.file('src/c-exact')!.async('string')).toBe('hello')
+      const zipPath = path.join(root, 'out.zip')
+      await writeFile(zipPath, zip)
+      const unzipCheck = await execFileAsync('unzip', ['-t', zipPath]).catch(() => null)
+      if (unzipCheck) expect(unzipCheck.stdout).toContain('No errors detected')
+    })
+
+    it('fails when a file without a ZIP64 header reaches the limit while it is packed', async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-zip-grew-'))
+      temps.push(root)
+      const file = path.join(root, 'app.log')
+      await writeFile(file, 'x'.repeat(50))
+      const entries = await collectZipEntries([{ fsPath: file, archiveName: 'app.log' }])
+      const small = { sizeLimit: 100 }
+
+      // One byte under the limit still fits the 32-bit descriptor.
+      await appendFile(file, 'x'.repeat(49))
+      const zip = await collectBytes(streamZipEntries(entries, undefined, small))
+      expect(readInOrder(zip, [99])).toMatchObject([{ name: 'app.log', zip64: false }])
+
+      await appendFile(file, 'x')
+      const chunks: Uint8Array[] = []
+      const error = await (async () => {
+        for await (const chunk of streamZipEntries(entries, undefined, small)) chunks.push(chunk)
+        return null
+      })().catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(ZipArchiveError)
+      expect(error).toMatchObject({ code: 'FILE_GREW', archivePath: 'app.log' })
+      expect((error as Error).message).toContain('4 GiB')
+      // Only the local header went out: no descriptor, central directory or end record.
+      expect(chunks).toHaveLength(1)
+
+      // Collected again at its new size, the same file packs.
+      const again = await collectZipEntries([{ fsPath: file, archiveName: 'app.log' }])
+      const packed = await collectBytes(streamZipEntries(again, undefined, small))
+      expect(readInOrder(packed, [100])).toMatchObject([{ name: 'app.log', zip64: true }])
+    })
+
+    it('tells a device why the download stopped', async () => {
+      const sent: unknown[] = []
+      const logged: string[] = []
+      const downloads = new Downloads({
+        channel: { send: async () => {} },
+        transport: { buffered: () => 0, drained: async () => {} },
+        send: (message) => sent.push(message),
+        failed: (reason) => logged.push(reason),
+      })
+      const grew = new ZipArchiveError('grew', { code: 'FILE_GREW', archivePath: 'secret.log' })
+      const { stream, finished } = downloads.open(
+        chunkStreamSource(
+          (async function* () {
+            yield new Uint8Array(1)
+            throw grew
+          })(),
+        ),
+      )
+      downloads.start(stream)
+      await finished
+      expect(sent).toEqual([
+        {
+          type: 'stream.cancel',
+          stream,
+          error: { code: 'internal', message: expect.stringContaining('4 GiB') },
+        },
+      ])
+      expect(logged.join()).not.toContain('secret.log')
+    })
   })
 })

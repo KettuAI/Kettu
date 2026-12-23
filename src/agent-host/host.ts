@@ -596,6 +596,7 @@ import {
   type HarnessManifestFile,
   type LogFn,
 } from './storage'
+import { sendsFile } from './sends'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -1254,6 +1255,7 @@ export class AgentHost {
   private readonly pluginTools = new PluginTools({
     installed: () => this.plugins.tools(),
     agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
+    holdOf: (sessionId) => this.sessions.routineHold(sessionId),
     client: this.readyPluginHost,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
@@ -1926,7 +1928,7 @@ export class AgentHost {
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
       canCreateBot: (sessionId) =>
-        pluginOfCaller(sessionId) !== null ||
+        (pluginOfCaller(sessionId) !== null && this.sessions.turnOrigin(sessionId) !== 'outside') ||
         (this.sessions.isUserMessageTurn(sessionId) && !this.bots.isHandoffMainTurn(sessionId)),
       mustConfirmCreateBot: (sessionId) => this.sessions.isSubOrDerivedSession(sessionId),
       canOpenBotChat: (sessionId) =>
@@ -3387,6 +3389,7 @@ export class AgentHost {
       file: sessionsFile(options.userDataPath, log),
       runningSessions: runningSessionsFile(options.userDataPath, log),
       returned: returnedFile(options.userDataPath, log),
+      sends: sendsFile(options.userDataPath, log),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
       projectHooks: new ProjectHooksAnswers(projectHooksFile(options.userDataPath, log)),
       onProjectConfigConsentsChanged: (change) =>
@@ -4335,6 +4338,7 @@ export class AgentHost {
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         chatTurn: (sessionId) => this.sessions.chatTurn(sessionId),
         turnLevel: (sessionId) => this.sessions.turnLevel(sessionId),
+        turnOrigin: (sessionId) => this.sessions.turnOrigin(sessionId),
         turnRole: (sessionId) => this.sessions.turnRole(sessionId),
         addChannelReplyEntry: (sessionId, draft) =>
           this.sessions.addBotChannelReplyEntry(sessionId, draft),
@@ -11510,14 +11514,17 @@ export class AgentHost {
         this.reminders.shown(opened ?? sessionIds, device?.id ?? null)
         return sessions.show(sessionIds, portId, focused, opened)
       },
-      'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
+      'sessions.prompt': ({ sessionId, content, language, requestId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
         sessions.dropUnreadMark(sessionId)
-        return this.userSends.run(sessionId, () =>
-          sessions.prompt(sessionId, content, portId, fromDevice(device), language),
-        )
+        const send = () => sessions.prompt(sessionId, content, portId, fromDevice(device), language)
+        const run = () => this.userSends.run(sessionId, send)
+        return sessions.sends.onceVoid(sessionId, requestId, run)
       },
+      'sessions.checkSend': async ({ scope, requestId }) => ({
+        sent: await sessions.sends.ran(scope, requestId),
+      }),
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
       'sessions.runningWork': ({ sessionIds }) => ({ sessions: sessions.runningWork(sessionIds) }),
@@ -11668,23 +11675,27 @@ export class AgentHost {
           return worktree
         })
       },
-      'sessions.switchAgent': async (params, { portId, device }) => {
+      'sessions.switchAgent': async ({ requestId, ...params }, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         this.shareSurfaces(params.sessionId, params.content)
-        await this.userSends.run(params.sessionId, () =>
-          sessions.switchAgent(params, portId, fromDevice(device)),
-        )
+        const send = () => sessions.switchAgent(params, portId, fromDevice(device))
+        const run = () => this.userSends.run(params.sessionId, send)
+        await sessions.sends.onceVoid(params.sessionId, requestId, run)
         if (sessions.isOwnSession(params.sessionId)) this.noteAgentUsed(params.agentId)
       },
       'sessions.delegateAgents': ({ sessionId }) =>
         sessions.delegateAgents(sessionId, this.agents.statuses(), (agentId, callerId) =>
           this.agents.defaultMode(agentId, sessions.workFolder(callerId)),
         ),
-      'sessions.delegate': async (params, { device }) => {
+      'sessions.delegate': async ({ requestId, ...params }, { device }) => {
         sessions.assertUserWritable(params.sessionId)
-        const summary = await sessions.delegate(params, this.agents.statuses(), fromDevice(device))
-        this.shareSurfaces(summary.id, params.content)
-        return summary
+        const send = async () => {
+          const child = await sessions.delegate(params, this.agents.statuses(), fromDevice(device))
+          this.shareSurfaces(child.id, params.content)
+          return child
+        }
+        const again = (childId: string | null) => sessions.summary(childId!)
+        return sessions.sends.onceFor(params.sessionId, requestId, send, again, ({ id }) => id)
       },
       'sessions.recordRemoteDelegation': (params) => sessions.recordRemoteDelegation(params),
       'sessions.toolCatalog': async ({ agentId, limits }): Promise<RemoteAgentCatalog> => {
@@ -12028,8 +12039,14 @@ export class AgentHost {
           ...(agentId !== undefined ? { agentId } : {}),
           ...(model !== undefined ? { model } : {}),
         }),
-      'bots.sendChat': (params, { portId, device }) =>
-        this.bots.sendChat(params, { portId, device: fromDevice(device) }),
+      'bots.sendChat': ({ requestId, ...params }, { portId, device }) => {
+        const send = () => this.bots.sendChat(params, { portId, device: fromDevice(device) })
+        const again = async (sessionId: string | null) => ({
+          sessionId: sessionId!,
+          bot: await this.bots.get(params.botId),
+        })
+        return sessions.sends.onceFor(params.botId, requestId, send, again, (r) => r.sessionId)
+      },
       'bots.archiveChat': ({ botId, chatId }) => this.bots.archiveChat(botId, chatId),
       'bots.deleteChat': ({ botId, chatId }) => this.bots.deleteChat(botId, chatId),
       'bots.renameChat': ({ botId, chatId, title }) => this.bots.renameChat(botId, chatId, title),
@@ -12408,7 +12425,10 @@ export class AgentHost {
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
       'tasks.triggerInput': ({ taskId, ...rest }) => this.tasks.triggerInput(taskId, rest),
       'tasks.completeStep': ({ taskId, ...rest }) => this.tasks.completeStep(taskId, rest),
-      'tasks.retriggerStep': ({ taskId, ...rest }) => this.tasks.retriggerStep(taskId, rest),
+      'tasks.retriggerStep': ({ taskId, requestId, ...rest }) => {
+        const send = () => this.tasks.retriggerStep(taskId, rest)
+        return sessions.sends.onceFor(taskId, requestId, send, () => this.tasks.get(taskId))
+      },
       'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
       'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
       'tasks.reopenRound': ({ taskId, roundId, note }) =>

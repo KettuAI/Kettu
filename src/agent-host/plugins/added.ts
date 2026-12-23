@@ -15,6 +15,7 @@ import { logText } from '../localized-error'
 import { grantIn, textAt } from '../plugin-runtime/agent-texts'
 import { foldName } from '../plugin-runtime/git-folder'
 import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from '../marketplace/skill-catalog'
+import { recoverFolders, removeFolder, replaceFolder } from '../replace-folder'
 import type { LogFn } from '../storage'
 import { packagePath } from './manifest'
 import { parseServer, serverSpec, type DeclaredSettings, type PortableServer } from './mcp'
@@ -318,7 +319,7 @@ export class PluginExtensions {
       } else if (kind === 'skill') {
         await this.deps.editSettings({ skills: { remove: [id] } })
         drop(record.kept.skills, id)
-        await rm(this.dir(pluginId, 'skills', name), { recursive: true, force: true })
+        await removeFolder(this.dir(pluginId, 'skills', name))
       } else {
         await rm(this.dir(pluginId, 'commands', `${name}.md`), { force: true })
       }
@@ -406,6 +407,7 @@ export class PluginExtensions {
         left(`the MCP server ${name}`, error)
       }
     }
+    if (record.added.skills.length > 0) await recoverFolders(this.dir(record.id, 'skills'))
     for (const skill of record.added.skills) {
       if (contents.skills.some((own) => own.name === skill.name)) continue
       try {
@@ -485,11 +487,20 @@ async function sameFiles(folder: string, files: readonly PackageFile[]): Promise
   }
 }
 
+/** Writes the files whole beside `folder`, then puts them in its place. */
 async function writeFiles(folder: string, files: readonly PackageFile[]): Promise<void> {
-  await rm(folder, { recursive: true, force: true })
-  for (const file of files) {
-    const target = path.join(folder, ...file.path.split('/'))
-    await mkdir(path.dirname(target), { recursive: true })
-    await writeFile(target, file.data, { mode: (file.mode & 0o777) | 0o600 })
+  // One name for each skill, so that what a crash left of it is written over.
+  const staged = path.join(path.dirname(folder), `.partial-${path.basename(folder)}`)
+  await rm(staged, { recursive: true, force: true })
+  try {
+    for (const file of files) {
+      const target = path.join(staged, ...file.path.split('/'))
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, file.data, { mode: (file.mode & 0o777) | 0o600 })
+    }
+    await replaceFolder(staged, folder)
+  } catch (error) {
+    await rm(staged, { recursive: true, force: true }).catch(() => {})
+    throw error
   }
 }

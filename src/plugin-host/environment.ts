@@ -6,6 +6,7 @@
 
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
 import type { LogLevel } from '@shared/log/process-log'
+import type { PluginAsked } from '@shared/plugin-asked'
 import {
   PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
@@ -26,6 +27,7 @@ import {
   type PluginLogSource,
 } from '@shared/plugin-host'
 import type { Engine } from './engine'
+import { CallOrigins, type Origin } from './origins'
 
 export interface EnvironmentLimits {
   callMs: number
@@ -51,8 +53,11 @@ export const DEFAULT_LIMITS: EnvironmentLimits = {
 
 export interface EnvironmentOptions {
   engine: Engine
-  /** Answers a host function the script calls; a rejection reaches the script as an error. */
-  callHost(name: string, args: unknown[]): unknown
+  /**
+   * Answers a host function the script calls for the sessions in `asked`; a rejection reaches the
+   * script as an error.
+   */
+  callHost(name: string, args: unknown[], asked: readonly PluginAsked[]): unknown
   log(level: LogLevel, text: string, source?: PluginLogSource): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
@@ -240,6 +245,7 @@ interface PendingCall {
   resolve(value: unknown): void
   reject(error: PluginRequestError): void
   timer: NodeJS.Timeout
+  origin: Origin | null
   /** 本次请求允许回传的最大 JSON 字符数（常规 1 MiB，`sync.*` 钩子扩展至 3 MiB 以承载 2 MiB 密文 Base64）。 */
   maxChars: number
 }
@@ -256,6 +262,7 @@ export class PluginEnvironment {
   private readonly limits: EnvironmentLimits
   private readonly calls = new Map<number, PendingCall>()
   private readonly timers = new Map<number, NodeJS.Timeout>()
+  private readonly origins = new CallOrigins()
   private nextCall = 1
   private hostCalls = 0
   /** The calls of Kettu's own tools the script waits for, and when the last one ended. */
@@ -323,9 +330,17 @@ export class PluginEnvironment {
     return environment
   }
 
-  /** Calls a function the script exported, with the answer it returns or resolves to. */
-  call(name: string, args: unknown[], deadline: PluginDeadline): Promise<unknown> {
-    return this.request('call', name, args, deadline)
+  /**
+   * Calls a function the script exported, with the answer it returns or resolves to. `asked` are
+   * the sessions it is called for.
+   */
+  call(
+    name: string,
+    args: unknown[],
+    deadline: PluginDeadline,
+    asked: readonly PluginAsked[] = [],
+  ): Promise<unknown> {
+    return this.request('call', name, args, deadline, asked)
   }
 
   /**
@@ -346,6 +361,7 @@ export class PluginEnvironment {
     name: string,
     value: unknown,
     deadline: PluginDeadline,
+    asked: readonly PluginAsked[] = [],
   ): Promise<unknown> {
     if (this.disposed) return Promise.reject(failure('crashed', 'The plugin has stopped'))
     // `sync.*` 同步后端钩子需支持传输最大 2 MiB 的密文 Base64 载荷，其他调用保持默认 1 MiB 限制。
@@ -374,7 +390,7 @@ export class PluginEnvironment {
           pending.timer = setTimeout(expire, left)
           return
         }
-        this.calls.delete(id)
+        this.finish(id)
         this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`, 'host')
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
       }
@@ -382,15 +398,12 @@ export class PluginEnvironment {
         resolve,
         reject,
         timer: setTimeout(expire, answerMs),
+        origin: this.origins.begin(asked),
         maxChars,
       }
       this.calls.set(id, pending)
-      const failed = this.dispatch(quick ? this.limits.beforeSendMs : this.limits.callMs, [
-        kind,
-        id,
-        name,
-        text,
-      ])
+      const limitMs = quick ? this.limits.beforeSendMs : this.limits.callMs
+      const failed = this.dispatch(limitMs, [kind, id, name, text], pending.origin)
       if (failed !== null) this.finish(id)?.reject(failure('failed', failed))
     })
   }
@@ -449,8 +462,13 @@ export class PluginEnvironment {
     return text
   }
 
-  private dispatch(limitMs: number, args: (string | number)[]): string | null {
-    return this.enter(limitMs, () => {
+  /** Enters the script with `args`, for the call `origin` stands for. */
+  private dispatch(
+    limitMs: number,
+    args: (string | number)[],
+    origin: Origin | null = null,
+  ): string | null {
+    const run = (): ReturnType<QuickJSContext['callFunction']> => {
       const handles = args.map((arg) =>
         typeof arg === 'string' ? this.vm.newString(arg) : this.vm.newNumber(arg),
       )
@@ -459,7 +477,8 @@ export class PluginEnvironment {
       } finally {
         for (const handle of handles) handle.dispose()
       }
-    })
+    }
+    return this.origins.within(origin, () => this.enter(limitMs, run))
   }
 
   /**
@@ -478,9 +497,10 @@ export class PluginEnvironment {
       const result = run()
       if (result.error) failed = this.thrown(result.error)
       else result.value.dispose()
-      if (failed === null) {
+      // Also after an error: a job left behind would run in the next entry, for another call.
+      while (!this.interrupted && !this.outOfMemory && this.runtime.hasPendingJob()) {
         const jobs = this.runtime.executePendingJobs()
-        if (jobs.error) failed = this.thrown(jobs.error)
+        if (jobs.error) failed ??= this.thrown(jobs.error)
       }
     } catch (error) {
       // The engine could not even take the arguments, which happens when its memory is full.
@@ -527,6 +547,7 @@ export class PluginEnvironment {
     const call = this.calls.get(id)
     if (!call) return null
     this.calls.delete(id)
+    this.origins.end(call.origin)
     clearTimeout(call.timer)
     return call
   }
@@ -550,6 +571,8 @@ export class PluginEnvironment {
     const tool = name === PLUGIN_TOOL_CALL
     this.hostCalls++
     if (tool) this.toolCalls++
+    const asked = this.origins.asked()
+    const origin = this.origins.now()
     const answer = (ok: boolean, text: string): void => {
       this.hostCalls--
       if (tool) {
@@ -557,11 +580,11 @@ export class PluginEnvironment {
         this.toolsEndedAt = performance.now()
       }
       if (this.disposed) return
-      const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text])
+      const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text], origin)
       if (failed !== null) this.options.log('error', failed, 'host')
     }
     Promise.resolve()
-      .then(() => this.options.callHost(name, args))
+      .then(() => this.options.callHost(name, args, asked))
       .then((value) => this.encode(value ?? null, maxChars))
       .then(
         (text) => answer(true, text),
@@ -589,11 +612,12 @@ export class PluginEnvironment {
   private startTimer(id: number, ms: number): void {
     if (this.timers.size >= this.limits.pending) throw new Error('Too many timers')
     const delay = Math.min(Math.max(Number.isFinite(ms) ? ms : 0, 1), MAX_TIMER_MS)
+    const origin = this.origins.now()
     this.timers.set(
       id,
       setTimeout(() => {
         this.timers.delete(id)
-        const failed = this.dispatch(this.limits.callMs, ['timer', id])
+        const failed = this.dispatch(this.limits.callMs, ['timer', id], origin)
         if (failed !== null) this.options.log('error', failed, 'host')
       }, delay),
     )
