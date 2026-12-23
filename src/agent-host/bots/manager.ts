@@ -2990,6 +2990,25 @@ export class BotManager {
   }
 
   /**
+   * Keeps what a follow-up from the chat asked for: one that wants a report always gets it, and one
+   * that does not silences only work it reopened, never a report still owed.
+   */
+  keepFollowUpReport(
+    targetHostId: string | null,
+    sessionId: string,
+    { report, rearmed }: { report: boolean; rearmed: boolean },
+  ): void {
+    const request = this.findLatestRequestForSession(targetHostId, sessionId)
+    if (!request || request.source.kind === 'routine') return
+    const source = { ...request.source }
+    if (report) delete source.reportPolicy
+    else if (rearmed) source.reportPolicy = 'on_error'
+    if (source.reportPolicy === request.source.reportPolicy) return
+    request.source = source
+    void this.persistRequests()
+  }
+
+  /**
    * Returns the effective Bot work permission ceiling for `(targetHostId, sessionId)` from the
    * Bot dispatch ledger so `get_session` stays consistent with `read_bot_work` locally and across
    * paired hosts (including legacy persisted sessions).
@@ -9709,6 +9728,10 @@ export class BotManager {
     let before = params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : null
     this.assertNoDependencyCycle(retried, before)
 
+    const quiet = params.report === false ? { reportPolicy: 'on_error' as const } : {}
+    if (params.report === false) {
+      params = { ...params, source: { ...(params.source ?? { kind: 'main' }), ...quiet } }
+    }
     const parent =
       params.parentSessionId !== undefined
         ? this.folderRequestOf(params.parentSessionId, bot.id)
@@ -9741,6 +9764,7 @@ export class BotManager {
           ...(this.narrowTurn(params.parentSessionId)
             ? this.askerOfTurn(params.parentSessionId!)
             : this.askerOf(parent)),
+          ...quiet,
         }
       : params.source
     const fromMain = !parent && (!source || source.kind === 'main')
@@ -12323,6 +12347,7 @@ export class BotManager {
       waitingTitle: request.waitingTitle,
       escalatedEntryId: request.escalatedEntryId,
       escalatedSessionId: request.escalatedSessionId,
+      source: request.source,
       hadFolderReported,
       hadPendingReport,
       hadSuppressedDelivery,
@@ -12425,6 +12450,7 @@ export class BotManager {
     else request.escalatedEntryId = snapshot.escalatedEntryId
     if (snapshot.escalatedSessionId === undefined) delete request.escalatedSessionId
     else request.escalatedSessionId = snapshot.escalatedSessionId
+    request.source = snapshot.source
     if (snapshot.hadFolderReported) this.folderReported.add(request.id)
     if (snapshot.hadSuppressedDelivery) this.suppressedDeliveries.add(request.id)
     if (snapshot.previousRework === undefined) this.pendingRework.delete(request.id)
@@ -17548,15 +17574,14 @@ export class BotManager {
   }
 
   /**
-   * Resolves the effective completion report policy for a Routine-sourced BotRequest.
-   * Prefers the live Routine configuration when available, falling back to the snapshotted
-   * `source.reportPolicy` and finally `'always'`.
+   * Resolves the effective completion report policy of a BotRequest. A Routine's run prefers the
+   * live Routine configuration; other work has the one it was started with. `'always'` when unset.
    */
   private routineReportPolicyOf(request: BotRequest): RoutineReportPolicy {
-    if (request.source.kind !== 'routine') return DEFAULT_ROUTINE_REPORT_POLICY
-    const live = request.source.routineId
-      ? this.deps.routineReportPolicy?.(request.source.routineId)
-      : undefined
+    const live =
+      request.source.kind === 'routine' && request.source.routineId
+        ? this.deps.routineReportPolicy?.(request.source.routineId)
+        : undefined
     if (isRoutineReportPolicy(live)) return live
     if (isRoutineReportPolicy(request.source.reportPolicy)) return request.source.reportPolicy
     return DEFAULT_ROUTINE_REPORT_POLICY
@@ -17564,10 +17589,9 @@ export class BotManager {
 
   /**
    * Whether a completed BotRequest should wake the Bot main chat with a completion report.
-   * Non-routine work always reports; routine runs follow their `reportPolicy`.
+   * It follows the work's `reportPolicy`, whether a Routine or the Bot itself started it.
    */
   private shouldScheduleRoutineReport(request: BotRequest): boolean {
-    if (request.source.kind !== 'routine') return true
     const policy = this.routineReportPolicyOf(request)
     if (policy === 'never') return false
     if (policy === 'on_error') {
@@ -18656,6 +18680,10 @@ export class BotManager {
     const parent = this.requests.get(request.parentRequestId)
     if (!parent || BOT_TERMINAL_STATUSES.has(parent.status)) return
     this.folderReported.add(request.id)
+    if (request.source.reportPolicy === 'on_error' && request.status === 'delivered') {
+      await this.settleFolderWorkAfterDroppedReport(parent)
+      return
+    }
     const deliver = this.deps.sessions.deliverReport
     const priorParentTurnEndedAt =
       parent.targetHostId === null && parent.sessionId

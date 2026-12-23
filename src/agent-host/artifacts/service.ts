@@ -169,6 +169,7 @@ import {
 import type { LogFn } from '../storage'
 import { CliAgentsService, type CliSessionEvent } from '../cli-agents'
 import { SessionTools } from '../session-tools'
+import { botToolRefusal } from '../session-tools/bot-replies'
 import {
   isSessionToolName,
   SESSION_TOOLS,
@@ -1484,6 +1485,13 @@ export class ArtifactService {
     )
   }
 
+  /** Whether the session's agent has the tool now. */
+  offersTool(sessionId: string, name: string): boolean {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    return this.allTools(grant, sessionId).some((tool) => tool.name === name)
+  }
+
   /** Whether every built-in tool is off for the session, which is then told only `DIAGRAM_HINT`. */
   builtinsOff(sessionId: string): boolean {
     const key = this.sessions.get(sessionId)
@@ -1657,6 +1665,7 @@ export class ArtifactService {
     hasWorktree?: boolean
     answersChannel?: boolean
     routineAllowSubsessions?: boolean
+    routineOwnerTurn?: boolean
     isBotRoutine?: boolean
   } {
     if (!sessionId) return { origin: null, isDerived: false }
@@ -1677,6 +1686,7 @@ export class ArtifactService {
       ...(info.origin === 'routine'
         ? {
             routineAllowSubsessions: info.routineAllowSubsessions === true,
+            routineOwnerTurn: info.routineOwnerTurn === true,
             isBotRoutine: info.botId !== null && info.botId !== undefined,
           }
         : {}),
@@ -3341,9 +3351,7 @@ export class ArtifactService {
               type: 'text',
               text: isNoWorktreeDelivery
                 ? noWorktreeMessage
-                : `Tool "${name}" is not available in this session. Use the unified session tools ` +
-                  '(list_targets, start_session, send_message, get_session, read_session_history, ' +
-                  'stop_session, archive_session, unarchive_session) or handoff_to_bot instead.',
+                : botToolRefusal(name, (tool) => this.offersTool(caller.sessionId, tool)),
             },
           ],
           structuredContent: {
