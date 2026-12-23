@@ -74,5 +74,9 @@
     "label": "Recording steps",
     "stop": "Stop and report"
   },
-  "crashNotice": "Kettu quit unexpectedly last time"
+  "crashNotice": "Kettu quit unexpectedly last time",
+  "graphicsNotice": {
+    "title": "Graphics kept crashing last time",
+    "action": "Restart without GPU"
+  }
 }

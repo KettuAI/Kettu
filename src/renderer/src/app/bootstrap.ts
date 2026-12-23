@@ -293,6 +293,7 @@ import { draftReportHostClosed, draftReportHostOpened } from './draft-report'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
 import { showUnreadableNotices } from './unreadable-notices'
+import { reportPageLoad } from './page-load'
 import { reportWindowContent } from './window-content'
 import { followWindowTitle } from './window-title'
 
@@ -1231,6 +1232,7 @@ export function bootstrap(): Promise<unknown> {
     void initConfigSync()
     followWindowTitle()
     reportWindowContent()
+    reportPageLoad()
   }
   if (isHosted) void initAccount()
   initTerminals()
