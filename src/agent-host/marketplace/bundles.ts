@@ -21,6 +21,7 @@ import {
 } from '@shared/market-publish'
 import type { CatalogServer, MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
+import { hostFetch } from '../network'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { recoverFolders, replacedName, replaceFolder } from '../replace-folder'
@@ -541,7 +542,7 @@ export class MarketBundlesService {
   private async bytes(listing: MarketListing, bundle: BundleRef): Promise<Buffer> {
     if (bundle.from === 'url') {
       return fetchBundle(
-        this.deps.fetch ?? fetch,
+        this.deps.fetch ?? hostFetch,
         bundle.url,
         bundle.sha256,
         BUNDLE_LIMITS.download,

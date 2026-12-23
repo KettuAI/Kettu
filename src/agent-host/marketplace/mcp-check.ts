@@ -15,6 +15,7 @@ import type { McpCheck } from '@shared/mcp-discovery'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
 import type { NodeRuntime } from '@shared/host-control'
+import { hostFetch } from '../network'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
 import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
 
@@ -118,7 +119,7 @@ export async function checkMcp(
       if (options.bearer) values.Authorization = 'Bearer ' + options.bearer
       const requestInit = { headers: values }
       const allowLocalFetch = allowsLocalMcpFetch(server, options.declaredLocal)
-      const localFetch = options.fetch ?? fetch
+      const localFetch = options.fetch ?? hostFetch
       const publicFetch =
         options.publicFetch ??
         createPublicFetch({ env: () => options.env, platform: options.platform })

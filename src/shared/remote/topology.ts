@@ -167,6 +167,8 @@ export interface TopoComputer {
   lastOnlineAt?: number | null
   /** Added over SSH, which this client reaches it through. */
   ssh?: boolean
+  /** The device id it connects to other computers as, when it said. */
+  deviceId?: string
 }
 
 export interface TopologyInput {
@@ -331,8 +333,8 @@ class Builder {
   }
 
   /**
-   * A desktop device that is one of the computers: the same node, connected the other way. Default
-   * names repeat, so a name tells only when one computer and one paired desktop have it, and a
+   * A desktop device that is one of the computers: the same node, connected the other way. The id
+   * a computer says it connects as tells for sure. Without one, default names repeat, so a name tells only when one computer and one paired desktop have it, and a
    * computer is never one of the devices paired with it.
    */
   computerOfDevice(device: PairedDevice): string | null {
@@ -344,8 +346,12 @@ class Builder {
       if (self && !pairs(self, device.id)) return computerNodeId(self.hostId)
     }
     if (device.kind !== 'desktop') return null
+    const known = computers.find((computer) => computer.deviceId === device.id)
+    if (known && !pairs(known, device.id)) return computerNodeId(known.hostId)
     const [match, ...others] = computers.filter((computer) => sameName(computer.name, device.name))
     if (!match || others.length > 0 || pairs(match, device.id)) return null
+    // It connects as another device than this one.
+    if (match.deviceId) return null
     // This computer's id already names the device it is.
     if (match.self && selfDeviceId && computers.some((entry) => pairs(entry, selfDeviceId))) {
       return null

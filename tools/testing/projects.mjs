@@ -96,6 +96,8 @@ export const ISOLATED_UNIT_TESTS = [
   'src/daemon/daemon.test.ts',
   'src/daemon/forked-host.test.ts',
   'src/daemon/package-download.test.ts',
+  // Sets the proxy of the whole process.
+  'src/daemon/proxy.test.ts',
   'src/device-host/host.test.ts',
   'src/device-host/ios-physical-setup.test.ts',
   'src/main/account/refresh.test.ts',

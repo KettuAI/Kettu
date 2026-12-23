@@ -405,6 +405,7 @@ function providerHooks(hooks: ConnectionHooks): ConnectionHooks {
     log: hooks.log,
     account: () => {},
     ...(hooks.isBusy ? { isBusy: hooks.isBusy } : {}),
+    ...(hooks.fetch ? { fetch: hooks.fetch } : {}),
   }
 }
 

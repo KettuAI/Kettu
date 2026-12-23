@@ -2,7 +2,17 @@
 // dispatch pipeline, offline pending queue & online notice, merged reports & unattended limits,
 // controlled MCP mandatory confirmation cards, and Layer 3 Bot memory.
 
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
@@ -469,6 +479,23 @@ describe('BotManager & BotTools', () => {
     expect(updated.avatar.kind).toBe('image')
     const dataUrl = await manager.readAvatar(bot.id)
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
+
+    // Devices keep an image by its file's name, so another image of the same type has another name.
+    const before = (updated.avatar as { file: string }).file
+    const second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0b]).toString('base64')
+    const changed = await manager.uploadAvatar(bot.id, 'image/png', second)
+    const after = (changed.avatar as { file: string }).file
+    expect(after).not.toBe(before)
+    // A device that still asks for the old file gets the new image, and the old one is gone.
+    expect(await manager.readAvatar(bot.id, before)).toEqual({
+      dataUrl: `data:image/png;base64,${second}`,
+    })
+    const dir = path.join(tmpDir, 'bots', bot.id)
+    const kept = (await readdir(dir)).filter((name) => name.startsWith('avatar'))
+    expect(kept).toEqual([after])
+    // The same image again keeps its file.
+    await manager.uploadAvatar(bot.id, 'image/png', second)
+    expect((await manager.readAvatar(bot.id))?.dataUrl).toBe(`data:image/png;base64,${second}`)
   })
 
   it('applies desktop-installed avatar pack bundles to a remote/WSL2 Bot without local pack installation (#8209)', async () => {
@@ -537,17 +564,19 @@ describe('BotManager & BotTools', () => {
         avatarId: 'alex',
         mode: 'tinted',
         palette: 'amber',
-        file: 'avatar-idle.svg',
+        file: expect.stringMatching(/^avatar-idle\.[0-9a-f]{12}\.svg$/),
         stateFiles: {
-          idle: 'avatar-idle.svg',
-          working: 'avatar-working.svg',
+          idle: expect.stringMatching(/^avatar-idle\.[0-9a-f]{12}\.svg$/),
+          working: expect.stringMatching(/^avatar-working\.[0-9a-f]{12}\.svg$/),
         },
       })
+      const states = (applied.avatar as { stateFiles: { idle: string; working: string } })
+        .stateFiles
 
       // Even after uninstalling the pack on the desktop host, the target Bot serves every state.
       await desktopPacks.remove('micah')
-      const idleRead = await manager.readAvatar(bot.id, 'avatar-idle.svg')
-      const workingRead = await manager.readAvatar(bot.id, 'avatar-working.svg')
+      const idleRead = await manager.readAvatar(bot.id, states.idle)
+      const workingRead = await manager.readAvatar(bot.id, states.working)
       expect(idleRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
       expect(workingRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
       expect(idleRead?.dataUrl).not.toBe(workingRead?.dataUrl)
@@ -614,16 +643,21 @@ describe('BotManager & BotTools', () => {
         packId: 'rig-pack',
         avatarId: 'ghost',
         mode: 'fullBleed',
-        file: 'avatar-idle.svg',
-        stateFiles: { idle: 'avatar-idle.svg' },
-        rigFile: 'avatar-rig.json',
-        rigAssets: ['avatar-rig-0.svg'],
+        file: expect.stringMatching(/^avatar-idle\.[0-9a-f]{12}\.svg$/),
+        stateFiles: { idle: expect.stringMatching(/^avatar-idle\.[0-9a-f]{12}\.svg$/) },
+        rigFile: expect.stringMatching(/^avatar-rig\.[0-9a-f]{12}\.json$/),
+        rigAssets: [expect.stringMatching(/^avatar-rig-0\.[0-9a-f]{12}\.svg$/)],
       })
-      const rigData = await manager.readAvatar(bot.id, 'avatar-rig.json')
+      const { rigFile, rigAssets } = rigged.avatar as { rigFile: string; rigAssets: string[] }
+      const left = (await readdir(path.join(tmpDir, 'bots', bot.id))).filter((name) =>
+        name.startsWith('avatar'),
+      )
+      expect(left).not.toContain(states.working)
+      const rigData = await manager.readAvatar(bot.id, rigFile)
       expect(rigData?.dataUrl).toMatch(/^data:application\/json;base64,/)
       const parsedRig = parseStoredAvatarRig(rigData!.dataUrl)
-      expect(parsedRig?.body.shapes[0]).toMatchObject({ k: 'sprite', asset: 'avatar-rig-0.svg' })
-      const spriteData = await manager.readAvatar(bot.id, 'avatar-rig-0.svg')
+      expect(parsedRig?.body.shapes[0]).toMatchObject({ k: 'sprite', asset: rigAssets[0] })
+      const spriteData = await manager.readAvatar(bot.id, rigAssets[0]!)
       expect(spriteData?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
 
       // Reject unsafe transferred bundles directly in BotManager without clobbering existing avatar.

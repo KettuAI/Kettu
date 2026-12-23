@@ -54,7 +54,7 @@
       "control": "里面有控制字符",
       "invisible": "里面有不可见字符"
     },
-    "noBracketedPaste": "这个 Shell 不支持括号粘贴，没法把代码的多行一次送进去"
+    "noMultiline": "{{shell}} 不能把多行代码作为一个整体运行。可以复制后逐行运行。"
   },
   "devices": {
     "notAllowed": "这台电脑不允许设备使用它的移动设备",

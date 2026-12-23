@@ -4,6 +4,7 @@
 
 import type { AgentUpdate } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
+import { hostFetch } from './network'
 import {
   npmFailure,
   programFailure,
@@ -269,7 +270,7 @@ export async function fetchProgramLatest(options: ProgramLatestOptions): Promise
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
     let response: Response
     try {
-      response = await (options.fetch ?? fetch)(url, { signal, redirect: 'follow' })
+      response = await (options.fetch ?? hostFetch)(url, { signal, redirect: 'follow' })
     } catch {
       if (options.signal?.aborted) throw new Error(t('agent.update.stopped'))
       lastError = timeout.aborted

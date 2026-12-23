@@ -24,6 +24,7 @@ import {
   type ProviderTestResult,
 } from '@shared/providers'
 import { createRedactor } from '@shared/log/redact'
+import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 
@@ -709,7 +710,7 @@ async function runMinimalProbe(
           : { model, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }
 
   try {
-    const response = await (options.fetch ?? fetch)(url, {
+    const response = await (options.fetch ?? hostFetch)(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -867,7 +868,7 @@ async function probeInferenceRoute(
   const body =
     probeModelId && protocol !== 'gemini' ? JSON.stringify({ model: probeModelId }) : '{}'
   try {
-    const response = await (options.fetch ?? fetch)(url, {
+    const response = await (options.fetch ?? hostFetch)(url, {
       method: 'POST',
       headers,
       body,
@@ -1065,7 +1066,7 @@ async function probeModelsRoute(
     options.headers,
   )
   try {
-    const response = await (options.fetch ?? fetch)(url, {
+    const response = await (options.fetch ?? hostFetch)(url, {
       method: 'GET',
       headers,
       signal: AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS),
