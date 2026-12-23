@@ -24,6 +24,7 @@
     "streamGivenUp": "The host gave up a stream",
     "fileShort": "The file ended before its {{size}} bytes",
     "bytesUnreadable": "The bytes could not be read",
+    "archiveFileGrew": "A file grew past 4 GiB while it was being packed. Download it again.",
     "sshTooSlow": "ssh: the command took too long and was stopped",
     "pageNotFound": "Not found.",
     "pageUnreadable": "Kettu could not read this file.",
