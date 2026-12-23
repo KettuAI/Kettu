@@ -143,6 +143,27 @@
     "resumesDay": "定时任务将于 {{day}} {{time}} 恢复。",
     "notice": "{{use}}{{resume}}"
   },
+  "owed": {
+    "plan_limit": {
+      "title": "等待套餐额度",
+      "then": "额度恢复后补跑一次。"
+    },
+    "overlap": {
+      "title": "等待上次运行结束",
+      "then": "上次运行结束后补跑一次。"
+    },
+    "bot_slots": {
+      "title": "等待 Bot 名额",
+      "then": "它的 Bot 有空闲名额后补跑一次。"
+    },
+    "bot_daily": {
+      "title": "等待 Bot 名额",
+      "then": "它的 Bot 每日上限重新计算后补跑一次。"
+    },
+    "after": "{{time}} 额度恢复后补跑一次。",
+    "afterDay": "{{day}} {{time}} 额度恢复后补跑一次。",
+    "notice": "{{then}}{{use}}"
+  },
   "when": {
     "today": "今天 {{time}}",
     "tomorrow": "明天 {{time}}",

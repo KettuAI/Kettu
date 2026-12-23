@@ -27,6 +27,7 @@ import {
   type AvatarPackState,
   type PackAvatarBundle,
 } from '@shared/avatar-packs'
+import type { RoutineWaitReason } from '@shared/routine-wait'
 import type { AvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
 import {
@@ -13240,6 +13241,11 @@ export class BotManager {
     return this.routineRuns.routineGrantLevel(botId, projectPath)
   }
 
+  /** Which of its limits on work keeps the Bot from another Routine run now; null when none does. */
+  routineLimit(botId: string): Promise<RoutineWaitReason | null> {
+    return this.routineRuns.routineLimit(botId)
+  }
+
   /** Prepares a Routine run assigned to a Bot: enforces pause, guardrails, inheritance & grants. */
   prepareRoutineRun(
     botId: string,
@@ -13263,7 +13269,12 @@ export class BotManager {
         botTimeLimitMinutes: number | null
         bot: BotSessionRef
       }
-    | { ok: false; reason: string; skipReason?: RoutineRun['reason'] }
+    | {
+        ok: false
+        reason: string
+        skipReason?: RoutineRun['reason']
+        wait?: RoutineWaitReason
+      }
   > {
     return this.routineRuns.prepareRoutineRun(botId, routine)
   }

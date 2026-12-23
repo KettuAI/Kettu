@@ -147,6 +147,27 @@
     "resumesDay": "They resume {{day}} at {{time}}.",
     "notice": "{{use}} {{resume}}"
   },
+  "owed": {
+    "plan_limit": {
+      "title": "Waiting for limit",
+      "then": "Runs once when the plan has room again."
+    },
+    "overlap": {
+      "title": "Waiting for last run",
+      "then": "Runs once when the run before it ends."
+    },
+    "bot_slots": {
+      "title": "Waiting for its Bot",
+      "then": "Runs once when its Bot has a free slot."
+    },
+    "bot_daily": {
+      "title": "Waiting for its Bot",
+      "then": "Runs once when its Bot's daily limit starts over."
+    },
+    "after": "Runs once after {{time}}.",
+    "afterDay": "Runs once after {{day}} {{time}}.",
+    "notice": "{{then}} {{use}}"
+  },
   "when": {
     "today": "Today, {{time}}",
     "tomorrow": "Tomorrow, {{time}}",
