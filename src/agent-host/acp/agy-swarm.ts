@@ -41,6 +41,8 @@ import {
 export const DEFAULT_SWARM_DEBOUNCE_MS = 200
 /** 默认轮询兜底间隔（毫秒）。 */
 export const DEFAULT_SWARM_POLL_MS = 1_000
+/** A file that stays broken is then taken as it is. */
+const MAX_TORN_READS = 5
 
 const SWARM_TOOL_NAMES: ReadonlySet<string> = new Set([
   'swarm',
@@ -126,6 +128,8 @@ interface SessionSwarmTracker {
   /** The read that starts right after `currentRead`, shared by every `refresh()` made meanwhile. */
   nextRead: Promise<void> | null
   rereadRequested: boolean
+  /** Reads in a row that found members.json half written. */
+  tornReads: number
   lastSignature: string | null
   lastSnapshot: SwarmSnapshot | null
   lastDiskStatesById: Map<string, SwarmMemberState>
@@ -195,6 +199,19 @@ async function readOptionalJson(file: string): Promise<Record<string, unknown> |
     return asRecord(JSON.parse(raw))
   } catch {
     return null
+  }
+}
+
+/** `torn` when the file is there but does not parse, as while its writer is still at it. */
+async function readMembersJson(
+  file: string,
+): Promise<{ json: Record<string, unknown> | null; torn: boolean }> {
+  const text = await readOptionalText(file)
+  if (text === null) return { json: null, torn: false }
+  try {
+    return { json: asRecord(JSON.parse(text)), torn: false }
+  } catch {
+    return { json: null, torn: true }
   }
 }
 
@@ -467,6 +484,7 @@ interface DiskSwarmReadResult {
   snapshot: SwarmSnapshot
   diskStatesById: Map<string, SwarmMemberState>
   diskStatesByName: Map<string, SwarmMemberState>
+  membersTorn: boolean
 }
 
 async function readAgySwarmFromDiskWithStates(
@@ -481,11 +499,12 @@ async function readAgySwarmFromDiskWithStates(
   if (!dir) return null
 
   const boardFile = path.join(dir, 'board.jsonl')
-  const [swarmJson, membersJson, boardText] = await Promise.all([
+  const [swarmJson, membersRead, boardText] = await Promise.all([
     readOptionalJson(path.join(dir, 'swarm.json')),
-    readOptionalJson(path.join(dir, 'members.json')),
+    readMembersJson(path.join(dir, 'members.json')),
     readOptionalText(boardFile),
   ])
+  const membersJson = membersRead.json
   if (!swarmJson && !membersJson && boardText === null) return null
 
   // 依次尝试读取可选概览文件（plan.json / overview.json / pane.json），容错静默跳过损坏文件。
@@ -655,6 +674,7 @@ async function readAgySwarmFromDiskWithStates(
     },
     diskStatesById,
     diskStatesByName,
+    membersTorn: membersRead.torn,
   }
 }
 
@@ -823,6 +843,7 @@ export class AgySwarm {
         currentRead: null,
         nextRead: null,
         rereadRequested: false,
+        tornReads: 0,
         lastSignature: null,
         lastSnapshot: null,
         lastDiskStatesById: new Map(),
@@ -1007,6 +1028,14 @@ export class AgySwarm {
       memberRuntimeState: this.host.memberRuntimeState,
     })
     if (!this.isLive(tracker)) return
+
+    if (diskResult?.membersTorn && tracker.hasDiskSnapshot && tracker.tornReads < MAX_TORN_READS) {
+      // Taking it as a swarm without members would empty the list and lose a member's wake.
+      tracker.tornReads += 1
+      tracker.rereadRequested = true
+      return
+    }
+    tracker.tornReads = 0
 
     if (diskResult) {
       const hadDiskSnapshot = tracker.hasDiskSnapshot
