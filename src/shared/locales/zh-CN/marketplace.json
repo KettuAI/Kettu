@@ -5368,6 +5368,7 @@
     "advice": "卸载它。如果给过它密钥或密码，也一并更换。",
     "adviceKeys": "卸载它，再更换你给过它的：{{keys}}。",
     "adviceAndKeys": "{{advice}}你给过它：{{keys}}。",
+    "leftover": "它启动过的程序可能躲过了 Kettu。请重启电脑，并检查开机启动项。",
     "seeActivity": "看它做过什么",
     "view": "查看原因",
     "turnOn": "仍然打开",

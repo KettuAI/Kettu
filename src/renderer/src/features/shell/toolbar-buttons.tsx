@@ -60,7 +60,13 @@ import {
 } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { showSearch, toggleSidebarActivity, useViewStore } from '@renderer/stores/view'
+import {
+  showSearch,
+  sidebarInView,
+  toggleSidebarActivity,
+  useViewStore,
+} from '@renderer/stores/view'
+import { useNarrowWindow } from './narrow'
 import {
   activityDotToneClass,
   customizeToolbar,
@@ -160,7 +166,7 @@ export function ToolbarButtonShell({
   )
 }
 
-/** One customizable button in either the left corner group or the right sidebar head group. */
+/** One customizable button in either the left or the right group of the corner's row. */
 export function ToolbarItemButton({ item, side }: { item: ToolbarItem; side: ToolbarSide }) {
   if (item === 'pin') return <PinToolbarButton side={side} />
   if (item === 'search') return <SearchToolbarButton side={side} />
@@ -248,7 +254,8 @@ function SearchToolbarButton({ side }: { side: ToolbarSide }) {
 
 function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
   const { t } = useTranslation('sidebar')
-  const activityOpen = useViewStore((s) => s.sidebarView === 'activity')
+  const narrow = useNarrowWindow()
+  const activityOpen = useViewStore((s) => s.sidebarView === 'activity' && sidebarInView(s, narrow))
   const counts = useActivityCounts()
   const name = t('nav.activity')
   const summary = activitySummaryText(t, counts)

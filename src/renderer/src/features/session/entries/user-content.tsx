@@ -65,6 +65,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { hasSessionSidePanel, openBot, openSession } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { AttachmentTile, type TileView } from '../attachments/attachment-tile'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
@@ -524,6 +525,7 @@ function ChipText({
   models: readonly ModelMentionRef[]
   sessions: readonly SessionMentionRef[]
 }) {
+  const levelName = useLevelName()
   const projectPath = useContext(ProjectPathContext)
   const ownerProject = useProjectsStore((s) =>
     projectPath ? findProjectForRepoPath(s.projects, projectPath) : undefined,
@@ -791,7 +793,9 @@ function ChipText({
         `${m.agentName} · ${m.modelName}`,
         `${m.agentId} / ${m.modelId}`,
         m.providerName ? `${m.providerName}` : null,
-        m.effortLabel || m.effort ? `${m.effortLabel ?? m.effort}` : null,
+        m.effortLabel || m.effort
+          ? levelName(m.effort ?? m.effortLabel ?? '', m.effortLabel)
+          : null,
         m.modeLabel || m.mode ? `${m.modeLabel ?? m.mode}` : null,
       ].filter(Boolean)
       return (

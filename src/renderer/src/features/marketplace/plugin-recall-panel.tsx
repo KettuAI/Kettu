@@ -11,7 +11,12 @@ import { useBusy } from './hooks'
 import { pluginBusy } from './plugin-actions'
 import { showPluginActivity } from './plugin-activity-read'
 import { RecallNotice } from './plugin-recall'
-import { usePluginSwitch, useRecallAccess, useRecallAdvice } from './plugin-recall-hooks'
+import {
+  mayLeavePrograms,
+  usePluginSwitch,
+  useRecallAccess,
+  useRecallAdvice,
+} from './plugin-recall-hooks'
 import { PluginUninstallDialog } from './plugin-ui'
 
 export function PluginRecallPanel({
@@ -36,6 +41,7 @@ export function PluginRecallPanel({
       recall={recall}
       access={useRecallAccess(plugin.contents)}
       advice={useRecallAdvice(recall, keys)}
+      leftover={mayLeavePrograms(plugin.contents)}
     >
       <Button size="md" variant="destructive" onClick={() => setRemoving(true)}>
         {t('get.uninstall.confirm')}
@@ -87,6 +93,7 @@ export function NativeRecallPanel({
       recall={recall}
       access={[text?.description ?? permissions.summary, ...names].join(' · ')}
       advice={useRecallAdvice(recall)}
+      leftover
     >
       <Button size="md" variant="destructive" disabled={busy} onClick={onUninstall}>
         {t('get.uninstall.confirm')}

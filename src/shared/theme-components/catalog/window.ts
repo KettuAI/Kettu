@@ -29,7 +29,7 @@ export const WINDOW_COMPONENTS = {
       id: text(
         '`sidebar`, `back`, `forward`, `more`, one of the entries of `layout`, or on the page `session`, `swarm`, `board`, `files`, `close` or `panel`',
       ),
-      place: text('`left` by the window corner, `right` in the sidebar, or `page`'),
+      place: text('`left` by the window corner, `right` at the sidebar’s right edge, or `page`'),
       label: text('Its name'),
       pressed: flag('Whether what it switches is on'),
       disabled: flag('Whether it does nothing now'),

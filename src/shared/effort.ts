@@ -264,23 +264,13 @@ export function modelHasNoLevels(
 
 const NAMED_EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
-/** A level the interface has a name of its own for, in its language. */
+/** A level the interface has a name for in its language. */
 export type NamedEffortLevel = (typeof NAMED_EFFORT_LEVELS)[number]
 
-/**
- * The level `choice` stands for when Kettu names it itself, by its value or else by the agent's
- * name for it; null for a level only the agent can name.
- */
-export function namedEffortLevel(choice: {
-  value: string
-  name?: string
-}): NamedEffortLevel | null {
-  for (const text of [choice.value, choice.name]) {
-    const id = text?.trim().toLowerCase()
-    const level = NAMED_EFFORT_LEVELS.find((known) => known === id)
-    if (level) return level
-  }
-  return null
+/** The level a value or an agent's name stands for, or null when only the agent can name it. */
+export function namedEffortLevel(text: string | null | undefined): NamedEffortLevel | null {
+  const id = text?.trim().toLowerCase()
+  return NAMED_EFFORT_LEVELS.find((known) => known === id) ?? null
 }
 
 const FAST_MODE_ID = /(?:^|[^a-z])fast(?:[_-]?mode)?$/i

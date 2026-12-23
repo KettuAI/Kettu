@@ -311,6 +311,21 @@
 .kettu-ab-view:not([data-open]) {
   flex: 0 0 auto;
 }
+/* While one view folds or opens (view-fold.ts, timed in affect/sidebar.css) every view glides to its new height at once, and the
+   list that comes or goes fades with it. Its own size waits until then: a folded view has none. */
+.kettu-ab-view:not([data-open], [data-folding]) > .kettu-ab-view__body {
+  display: none;
+}
+.kettu-ab-view[data-folding] {
+  /* A dragged height is set inline. */
+  flex: none !important;
+  min-height: 0;
+  max-height: none;
+  overflow: clip;
+}
+.kettu-ab-view[data-folding] > .kettu-ab-view__body {
+  overflow-y: hidden;
+}
 .kettu-ab-view__head {
   position: relative;
   display: flex;
@@ -578,8 +593,11 @@
 /* -- Shell states in Activity bar mode: wide expanded, wide collapsed, peek, narrow -- */
 /* Custom properties on `.ui-as-app` itself must stay outside `@container ui-as` because an element
    cannot match a container query targeting its own container. */
+.kettu-frame.ui-as-app[data-sidebar-style='activity'] {
+  --side-open: min(var(--side-w, 324px), max(289px, calc(100vw - 440px)));
+}
 .kettu-frame.ui-as-app[data-sidebar-style='activity']:not([data-collapsed]):not([data-peek]) {
-  --side-col: min(var(--side-w, 324px), max(289px, calc(100vw - 440px)));
+  --side-col: var(--side-open);
 }
 .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-collapsed],
 .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] {
@@ -605,12 +623,6 @@
     > .ui-as-side[data-rail]
     > .kettu-ab-body {
     width: auto;
-  }
-  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-collapsed]
-    > .ui-as-side
-    > .ui-as-side__head {
-    visibility: hidden;
-    pointer-events: none;
   }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-collapsed]
     > .ui-as-side
@@ -653,12 +665,6 @@
   }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side > .kettu-ab-body {
     margin-top: 0;
-  }
-  /* The page's own head is in the row there, so the panel's buttons are not. */
-  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek]
-    > .ui-as-side
-    > .ui-as-side__head {
-    display: none;
   }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side .kettu-ab-rule {
     visibility: hidden;

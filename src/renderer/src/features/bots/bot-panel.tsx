@@ -71,7 +71,6 @@ import {
   type BotView,
   type BotWorkspaceEntry,
 } from '@shared/bots'
-import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
 import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -125,6 +124,7 @@ import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { pageGlide } from '@renderer/lib/row-glide'
+import { useSessionLevelName } from '@renderer/features/session/composer/level-name'
 import { BotAvatar } from './bot-avatar'
 import { useBotLastSync } from './bot-last-sync'
 import { useBotChannels } from './bot-page-model'
@@ -2534,7 +2534,7 @@ function TaskDetail({
     if (!request.sessionId || workSummary || offline) return
     void hydrateSessionSummary(request.sessionId, request.targetHostId ?? botHome)
   }, [request.sessionId, workSummary, offline, request.targetHostId, botHome])
-  const effectiveEffort = resolveSessionEffectiveEffortLabel({
+  const effectiveEffort = useSessionLevelName({
     summaryEffort: workSummary?.effort,
     config: workConfig,
   })

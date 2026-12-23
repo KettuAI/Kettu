@@ -54,6 +54,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { settingsBack } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { ControlError, DangerButton, SetButton, SetInput, SettingSelect } from '../controls'
 import { Group, ItemPageHeader } from '../rows'
 import {
@@ -123,6 +124,7 @@ export function RoleEditorPage({
   occupiedSlugs?: readonly string[]
   onChanged: () => Promise<void>
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation(['settings', 'common'])
   const scope = useHostScope()
   const { hostId, request } = scope
@@ -681,10 +683,10 @@ export function RoleEditorPage({
                   { value: '', label: t('roles.editor.followModelDefault') },
                   ...effortChoices.map((choice) => ({
                     value: choice.value,
-                    label: choice.name,
+                    label: levelName(choice.value, choice.name),
                   })),
                   ...(effort && !effortChoices.some((c) => c.value === effort)
-                    ? [{ value: effort, label: effort }]
+                    ? [{ value: effort, label: levelName(effort) }]
                     : []),
                 ]}
                 onChange={(next) => {

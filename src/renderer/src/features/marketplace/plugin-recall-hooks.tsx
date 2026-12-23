@@ -13,16 +13,23 @@ import { TurnOnRecalledDialog } from './plugin-recall'
 const list = (items: string[]) =>
   new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(items)
 
+/** Whether a package brings programs that run on the computer, beside what its script starts. */
+const bringsPrograms = (contents: PluginContents): boolean =>
+  contents.hooks ||
+  contents.programs !== undefined ||
+  contents.servers.some((server) => server.type === 'stdio') ||
+  contents.permissions.includes('agents.register')
+
+/** Whether it ran programs, of which one may go on that Kettu cannot find. */
+export const mayLeavePrograms = (contents: PluginContents): boolean =>
+  bringsPrograms(contents) ||
+  contents.permissions.some((each) => each === 'process.run' || each === 'terminal')
+
 /** What a package's script and programs could reach, the most far-reaching first. */
 export function useRecallAccess(contents: PluginContents): string {
   const { t } = useTranslation('marketplace')
-  const programs =
-    contents.hooks ||
-    contents.programs !== undefined ||
-    contents.servers.some((server) => server.type === 'stdio') ||
-    contents.permissions.includes('agents.register')
   const reach = [
-    ...(programs ? [t('recall.programs')] : []),
+    ...(bringsPrograms(contents) ? [t('recall.programs')] : []),
     ...permissionRows(scriptPermissions(contents))
       .reverse()
       .map((row) =>

@@ -105,6 +105,7 @@ import { isReturning, rowVariants } from './row-exit'
 import { badgeInUse } from './row-badges'
 import { RowToolTooltip } from './row-tool-tooltip'
 import { hasSessionIndicator, rowStatus, type RowStatus } from './row-status'
+import { SidebarFold } from './sidebar-fold'
 import { statusFields } from './themed-rows'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
@@ -1509,33 +1510,35 @@ export const SessionRow = memo(function SessionRow({
         )}
       </div>
       {footer}
-      {expanded && (
-        <ul className="flex flex-col">
-          {hasSwarmRows && (
-            <SwarmSidebarMemberRows
-              coordinator={summary}
-              swarmId={swarmSnapshot?.swarmId ?? summary.id}
-              members={swarmMembers}
-              pad={pad + NESTED_STEP}
-              treeLeft={nestedChildTreeLeft(pad)}
-              hasFollowingSiblings={children.length > 0}
-              onOpen={onOpen}
-            />
-          )}
-          <AnimatePresence initial={false}>
-            {children.map((child, i) => (
-              <SessionRow
-                key={child.summary.id}
-                node={child}
-                tabStopDisabled={tabStopDisabled}
+      {hasChildren && (
+        <SidebarFold open={expanded}>
+          <ul className="flex flex-col">
+            {hasSwarmRows && (
+              <SwarmSidebarMemberRows
+                coordinator={summary}
+                swarmId={swarmSnapshot?.swarmId ?? summary.id}
+                members={swarmMembers}
+                pad={pad + NESTED_STEP}
+                treeLeft={nestedChildTreeLeft(pad)}
+                hasFollowingSiblings={children.length > 0}
                 onOpen={onOpen}
-                indent={indent}
-                depth={level + 1}
-                branch={i === children.length - 1 ? 'last' : 'middle'}
               />
-            ))}
-          </AnimatePresence>
-        </ul>
+            )}
+            <AnimatePresence initial={false}>
+              {children.map((child, i) => (
+                <SessionRow
+                  key={child.summary.id}
+                  node={child}
+                  tabStopDisabled={tabStopDisabled}
+                  onOpen={onOpen}
+                  indent={indent}
+                  depth={level + 1}
+                  branch={i === children.length - 1 ? 'last' : 'middle'}
+                />
+              ))}
+            </AnimatePresence>
+          </ul>
+        </SidebarFold>
       )}
       {treeLeft !== null && <TreeLine last={branch === 'last'} left={treeLeft} />}
       <DeleteSessionDialog
