@@ -4748,6 +4748,9 @@ export interface HostContract extends PluginContract {
     params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
     result: { seq: number }
   }
+  // Saves the user's operations on a canvas as a version now, as Retry does after a save failed;
+  // `saved` is false while some still are not in a version.
+  'artifacts.canvasSave': { params: { id: string }; result: { saved: boolean } }
   // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
   // `from` is the version converted, null when it already was a canvas document.
   'artifacts.canvasConvert': {
@@ -5929,6 +5932,7 @@ export const HOST_METHODS = [
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
+  'artifacts.canvasSave',
   'artifacts.canvasConvert',
   'artifacts.runtime',
   'artifacts.consent',
