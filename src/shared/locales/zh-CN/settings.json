@@ -617,6 +617,11 @@
       "description": "随思考强度升高在模型选择器底部投射克制的冷蓝至蓝紫氛围光。",
       "keywords": "氛围光 底光 光效 思考强度 模型选择器 glow"
     },
+    "effortTranslated": {
+      "name": "思考强度档位显示中文",
+      "description": "默认显示智能体自己的档位名，如 Low、High、Max。打开后显示为低、高、最高，Kettu 不认识的档位仍用原名。",
+      "keywords": "思考强度 推理强度 档位 名称 中文 英文 原名 翻译 语言 effort level Low High Xhigh Max"
+    },
     "uiSize": {
       "name": "界面字号",
       "description": "侧边栏、标题栏、设置、菜单、弹窗、提示和按钮的文字大小。回复、代码和终端各有自己的字号。",

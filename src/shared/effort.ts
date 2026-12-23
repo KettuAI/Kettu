@@ -262,6 +262,17 @@ export function modelHasNoLevels(
   return typeof model === 'string' && !!noLevels?.includes(model)
 }
 
+const NAMED_EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** A level the interface has a name for in its language. */
+export type NamedEffortLevel = (typeof NAMED_EFFORT_LEVELS)[number]
+
+/** The level a value or an agent's name stands for, or null when only the agent can name it. */
+export function namedEffortLevel(text: string | null | undefined): NamedEffortLevel | null {
+  const id = text?.trim().toLowerCase()
+  return NAMED_EFFORT_LEVELS.find((known) => known === id) ?? null
+}
+
 const FAST_MODE_ID = /(?:^|[^a-z])fast(?:[_-]?mode)?$/i
 
 /** Whether an option is the agent's fast mode, and not, say, the choice of a fast model. */
