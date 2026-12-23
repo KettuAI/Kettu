@@ -47,7 +47,7 @@ import { KIND_ICON } from './kinds'
 import { useArtifactMenu, type MenuOptions, type MenuTarget } from './menu-entries'
 import { ModeSegment, type OpenComments } from './mode-segment'
 import type { ArtifactKind } from './model'
-import { ShareButton } from './share-popover'
+import { ShareButton, type SharedWith } from './share-popover'
 import { useShell, type FoldedZoom } from './viewer-shell-context'
 import './viewer-bar.css'
 
@@ -160,6 +160,7 @@ function Bar(props: BarProps) {
   const actions = useSlotActions('artifact.action', props.slot)
   const now = useNow()
   const [sharing, setSharing] = useState(false)
+  const [sharedWith, setSharedWith] = useState<SharedWith>(null)
   const words = full && labelled
   // Faces and plugins' buttons need the room of a bar at least as wide as the middle tier.
   const roomy = tier !== 'narrow'
@@ -223,6 +224,7 @@ function Bar(props: BarProps) {
       <ShareButton
         {...share}
         compact={!words}
+        onOthers={setSharedWith}
         {...(tight ? { open: sharing, onOpenChange: setSharing } : {})}
       />
     </span>
@@ -232,6 +234,7 @@ function Bar(props: BarProps) {
     extra,
     onPresent: tight ? onPresent : null,
     onShare: tight && share ? () => setSharing(true) : null,
+    sharedWith,
     zoom: tight ? foldedZoom : null,
   }
   const more =
@@ -489,6 +492,7 @@ interface MoreProps {
   /** These lead the menu under 480 px, in the bar's order; null while the bar shows them. */
   onPresent: (() => void) | null
   onShare: (() => void) | null
+  sharedWith: SharedWith
   zoom: FoldedZoom | null
 }
 
@@ -501,6 +505,7 @@ function MoreMenu({
   extra,
   onPresent,
   onShare,
+  sharedWith,
   zoom,
   exports,
 }: MoreProps & { exports: MenuItem[] | null }) {
@@ -508,7 +513,16 @@ function MoreMenu({
   const items = useArtifactMenu(menu.target, menu.options)
   const lead: MenuItem[] = [
     ...(onPresent ? [{ label: t('viewer.present'), icon: PlayIcon, onSelect: onPresent }] : []),
-    ...(onShare ? [{ label: t('menu.share'), icon: Share08Icon, onSelect: onShare }] : []),
+    ...(onShare
+      ? [
+          {
+            label: t('menu.share'),
+            icon: Share08Icon,
+            value: sharedWith ? t(`share.access.${sharedWith}`) : undefined,
+            onSelect: onShare,
+          },
+        ]
+      : []),
     ...(exports && exports.length > 0
       ? [{ label: t('doc.export.button'), icon: Download04Icon, submenu: exports }]
       : []),
