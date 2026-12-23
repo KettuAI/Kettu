@@ -176,9 +176,10 @@ export function watchDraftSend(
 const aside = new Map<string, PendingSend>()
 
 /**
- * A message of the thread went into the draft to be edited: sent now, it is a message of its own,
- * even one cut back to the very words of the send that got no answer, which the host would take
- * for a repeat and drop. `again` when an edit was under way, whose draft Put back returns to.
+ * A message the host had went into the draft, from the thread, the queue or a stopped turn: sent
+ * now, it is a message of its own, even one cut back to the very words of the send that got no
+ * answer, which the host would take for a repeat and drop. `again` when Put back does not return
+ * to this draft: an edit was under way, whose draft it returns to, or none began.
  */
 export function setSendAside(draft: string, again: boolean): void {
   const pending = readPendingSend(draft)

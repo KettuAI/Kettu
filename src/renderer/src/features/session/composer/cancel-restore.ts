@@ -59,6 +59,7 @@ import {
 } from './browser-annotations'
 import { restoreDraftDelegateTarget } from './delegation'
 import { referencedDraftQuotes, setDraftQuotes } from './draft-quotes'
+import { setSendAside } from './draft-send'
 import {
   flushDraft,
   readDraft,
@@ -464,6 +465,7 @@ function applyRestoreToComposer(
       notifySkippedAttachments,
     )
   }
+  setSendAside(sessionId, true)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId, focus: true })
 }
