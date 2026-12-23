@@ -333,6 +333,13 @@ export type CommunityListing =
   // Deleted, never there, or another account's Only me listing.
   | { state: 'gone' }
 
+/** The Kettu a listing needs when the one here is too old for it, and the one here. */
+export interface CommunityNeeds {
+  /** Null when the one here will do. */
+  kettu: string | null
+  current: string
+}
+
 /**
  * A workflow listing's flow as its current version's `workflow.yaml` reads, for its page before it
  * is added; null with why when the file is missing or the workflow format refuses it.

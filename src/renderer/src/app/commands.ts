@@ -7,6 +7,7 @@ import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
+import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
@@ -271,6 +272,10 @@ export function useAppCommands(): void {
         case 'open-marketplace':
           coordinator.cancel()
           openMarketplace()
+          break
+        case 'open-marketplace-listing':
+          coordinator.cancel()
+          openMarketplaceLink(command.address)
           break
         case 'open-updates':
           coordinator.cancel()

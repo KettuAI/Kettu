@@ -127,6 +127,8 @@ import { backLabelForTab } from './item-page-model'
 import { InstalledItemPart } from './item-parts'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { KindTag } from './rows'
+import { ListedPluginUpdate } from './listed-plugin-update'
+import { SourceCopyLink } from './share-link'
 import { kettuPluginSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { useWorkflows } from './workflow-actions'
@@ -1206,7 +1208,13 @@ export function PluginHome({
       size="big"
     />
   )
-  const actions = <PluginControls plugin={plugin} onRemoved={back} />
+  const listingId = plugin.source.kind === 'kettu' ? plugin.source.id : null
+  const actions = (
+    <>
+      <PluginControls plugin={plugin} onRemoved={back} />
+      <SourceCopyLink listingId={listingId} />
+    </>
+  )
   return (
     <ListingFrame
       back={back}
@@ -1312,6 +1320,9 @@ export function PluginHome({
             {t('workflow.update.button')}
           </Button>
         </div>
+      )}
+      {!plugin.held && !plugin.availableUpdate && !plugin.skippedUpdate && listingId && (
+        <ListedPluginUpdate plugin={plugin} listingId={listingId} />
       )}
       {!plugin.held && !plugin.availableUpdate && plugin.skippedUpdate && (
         <SkippedUpdateBanner plugin={plugin} skipped={plugin.skippedUpdate} />

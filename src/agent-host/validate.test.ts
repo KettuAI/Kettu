@@ -994,6 +994,13 @@ describe('createValidators', () => {
     }
     expect(posix['market.communityListing']({ id: 'abcdefgh23' })).toEqual({ id: 'abcdefgh23' })
     rejects(() => posix['market.communityListing']({ id: 'abc/../x' }))
+    expect(posix['market.sharedListing']({ address: 's/8hQ2mK7xLpRt' })).toEqual({
+      address: 's/8hQ2mK7xLpRt',
+    })
+    rejects(() => posix['market.sharedListing']({ address: '@alex/report?install=1' }))
+    rejects(() => posix['market.sharedListing']({ address: '@alex/../me' }))
+    expect(posix['market.communityNeeds']({ id: 'abcdefgh23' })).toEqual({ id: 'abcdefgh23' })
+    rejects(() => posix['market.communityNeeds']({ id: 'abc/../x' }))
     expect(posix['market.communityInstalled']({ refresh: true })).toEqual({ refresh: true })
     expect(posix['market.reportCommunity']({ id: 'abcdefgh23', message: ' Broken. ' })).toEqual({
       id: 'abcdefgh23',

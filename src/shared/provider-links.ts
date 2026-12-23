@@ -155,6 +155,8 @@ export function redactKettuDeepLink(raw: string): string {
     const parsed = new URL(trimmed)
     const host = parsed.hostname.toLowerCase()
     const pathname = parsed.pathname.replace(/\/+$/, '') || ''
+    // Whoever has the code of a Marketplace listing can see it, so logs leave the listing out.
+    if (host === 'marketplace') return `${KETTU_URL_PREFIX}marketplace/[listing]`
     // A session link can name a computer before the id, which logs leave out like `?host=`.
     const safePath =
       host === 'session' ? pathname.replace(/^\/+.*\/(?=[^/]+$)/, '/[host]/') : pathname
