@@ -32,6 +32,57 @@ function sized(name: string, long: boolean): string {
   return /\b200\s?K\b/i.test(name) ? name : `${name} (200K context)`
 }
 
+/** A model id as Anthropic writes the name, such as `Opus 5.6`; another id stays as it is. */
+export function claudeModelName(id: string): string {
+  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(canonicalClaudeModel(id))
+  if (!match) return id
+  const [, family, major, minor] = match
+  const version = minor === undefined ? major : `${major}.${minor}`
+  return `${family!.charAt(0).toUpperCase()}${family!.slice(1)} ${version}`
+}
+
+/** The aliases a launch can point at another model, with the variable that does it. */
+const ALIAS_VARIABLES: Readonly<Record<string, string>> = {
+  opus: 'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  sonnet: 'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  haiku: 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+}
+
+/** The models the user's own `modelPicker` setting gives a name. */
+function namedInPicker(modelPicker: unknown): ReadonlySet<string> {
+  const options = (modelPicker as { options?: unknown } | null | undefined)?.options
+  if (!Array.isArray(options)) return new Set()
+  return new Set(
+    options.flatMap((option: { model?: unknown; label?: unknown } | null) =>
+      typeof option?.model === 'string' && option.label ? [option.model] : [],
+    ),
+  )
+}
+
+/**
+ * The models of a session whose launch points the aliases elsewhere than the user's settings do,
+ * as on a model provider. The name their `modelPicker` gives an alias is of the model it stands
+ * for in those settings, so here the alias goes by the name of the model it runs.
+ */
+export function namedAsLaunched(
+  models: readonly ModelInfo[],
+  modelPicker: unknown,
+  launchEnv: Readonly<Record<string, string>>,
+): ModelInfo[] {
+  const named = namedInPicker(modelPicker)
+  return models.map((model) => {
+    const { value, resolvedModel } = model
+    const variable = ALIAS_VARIABLES[canonicalClaudeModel(value)]
+    if (!variable || !(variable in launchEnv) || !resolvedModel || !named.has(value)) return model
+    const own = models.find((other) => other.value === resolvedModel)
+    return {
+      ...model,
+      displayName: own?.displayName ?? claudeModelName(resolvedModel),
+      description: own?.description ?? '',
+    }
+  })
+}
+
 /** The row of every listed entry, by its value. */
 export function modelRows(models: readonly Listed[]): Map<string, ModelRow> {
   const rows = new Map<string, ModelRow>(
