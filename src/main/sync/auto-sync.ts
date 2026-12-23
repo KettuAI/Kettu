@@ -74,6 +74,8 @@ export class AutoSync {
   private uploading: string | null = null
   /** What is left after a sync although it was part of it, so another would not help. */
   private left: string | null = null
+  /** The last error that was logged, which is not logged again until a sync goes well. */
+  private warned: string | null = null
 
   constructor(private readonly deps: AutoSyncDeps) {}
 
@@ -143,12 +145,12 @@ export class AutoSync {
     if (!this.active) return
     this.blocked = outcome === 'blocked'
     if (outcome === 'retry') {
-      const last = RETRY_DELAYS_MS.length - 1
-      this.schedule(RETRY_DELAYS_MS[Math.min(this.failures, last)]!)
+      this.schedule(this.retryDelay())
       this.failures += 1
       return
     }
     this.failures = 0
+    if (outcome === 'ok') this.warned = null
     if (this.blocked) {
       if (this.pullTimer) clearTimeout(this.pullTimer)
       this.pullTimer = null
@@ -208,61 +210,95 @@ export class AutoSync {
     this.pullAt = performance.now() + delayMs
     this.pullTimer = setTimeout(() => {
       this.pullTimer = null
-      void this.pull().catch((error: unknown) => this.warn(error))
+      void this.syncIf(() => this.pull())
     }, delayMs)
     this.pullTimer.unref?.()
   }
 
-  private async pull(): Promise<void> {
-    if (!this.active || this.running) return
+  private retryDelay(): number {
+    return RETRY_DELAYS_MS[Math.min(this.failures, RETRY_DELAYS_MS.length - 1)]!
+  }
+
+  /** Syncs if the check says so. A sync reports how it ended; a check that fails is retried here. */
+  private async syncIf(check: () => Promise<boolean>): Promise<void> {
+    let due: boolean
+    try {
+      due = await check()
+    } catch (error) {
+      this.warn(error)
+      this.retryCheck()
+      return
+    }
+    if (due) await this.deps.sync().catch((error: unknown) => this.warn(error))
+  }
+
+  private retryCheck(): void {
+    // A sync that began meanwhile schedules the next one, unless it left that to the user.
+    if (!this.active || this.running || this.blocked) return
+    const delayMs = this.retryDelay()
+    // One that is due sooner serves as well.
+    if (this.pullTimer && this.pullAt <= performance.now() + delayMs) return
+    this.schedule(delayMs)
+    this.failures += 1
+  }
+
+  /** Whether the regular sync should run now. */
+  private async pull(): Promise<boolean> {
+    if (!this.active || this.running) return false
     if (!this.deps.online()) {
       // Once it is back, `checkNetwork` asks again.
       this.wasOnline = false
-      return
+      return false
     }
-    if (!this.deps.hostReady()) return this.schedule(GATHER_MS)
+    if (!this.deps.hostReady()) {
+      this.schedule(GATHER_MS)
+      return false
+    }
     if (!(await this.deps.ready())) {
       this.blocked = true
-      return
+      return false
     }
-    if (this.active && !this.running) await this.deps.sync()
+    return this.active && !this.running
   }
 
   private lookLater(delayMs: number): void {
     if (this.changeTimer) clearTimeout(this.changeTimer)
     this.changeTimer = setTimeout(() => {
       this.changeTimer = null
-      void this.look().catch((error: unknown) => this.warn(error))
+      void this.syncIf(() => this.look())
     }, delayMs)
     this.changeTimer.unref?.()
   }
 
-  /** Syncs once the local changes, if there really are any, have settled. */
-  private async look(): Promise<void> {
+  /** Whether there really are local changes to sync, and they have settled. */
+  private async look(): Promise<boolean> {
     // Whatever a sync has to be asked for again brings the changes along.
-    if (!this.active || this.blocked || this.failures > 0) return
-    if (this.running || !this.deps.hostReady()) return this.lookLater(SETTLE_MS)
+    if (!this.active || this.blocked || this.failures > 0) return false
+    if (this.running || !this.deps.hostReady()) {
+      this.lookLater(SETTLE_MS)
+      return false
+    }
     const quietFor = performance.now() - this.lastChangeAt
     const changes = await this.deps.changes()
     if (changes === null || changes === this.left) {
       this.seen = null
       this.waiting = false
-      return
+      return false
     }
     // Many signals change nothing that is synced; those must not put off an upload for good.
     if (quietFor < SETTLE_MS && changes !== this.seen) {
       this.seen = changes
       this.lookLater(SETTLE_MS - quietFor)
-      return
+      return false
     }
     this.seen = null
     if (!this.deps.online()) {
       this.wasOnline = false
-      return
+      return false
     }
-    if (!(await this.deps.ready()) || !this.active || this.running) return
+    if (!(await this.deps.ready()) || !this.active || this.running) return false
     this.uploading = changes
-    await this.deps.sync()
+    return true
   }
 
   /** Finds what the user changed while the sync ran. */
@@ -276,7 +312,10 @@ export class AutoSync {
   }
 
   private warn(error: unknown): void {
-    this.deps.warn(`Automatic config sync: ${String(error)}`)
+    const message = String(error)
+    if (message === this.warned) return
+    this.warned = message
+    this.deps.warn(`Automatic config sync: ${message}`)
   }
 
   private clearTimers(): void {

@@ -514,10 +514,17 @@ export class ConfigSyncService {
 
   private syncAutomatically(): Promise<void> {
     this.automaticSync ??= (async () => {
-      if (isOwnRelaySyncBackendId(this.config.backendId)) {
-        await this.ensureOwnRelayCapabilitiesIfNeeded()
+      let manager: ConfigSyncManager | null
+      try {
+        if (isOwnRelaySyncBackendId(this.config.backendId)) {
+          await this.ensureOwnRelayCapabilitiesIfNeeded()
+        }
+        manager = await this.reconcileManager()
+      } catch (error) {
+        // No sync began that would report this; one that runs by hand reports itself.
+        if (!this.syncing) this.auto?.ended('retry')
+        throw error
       }
-      const manager = await this.reconcileManager()
       // Its relay or plugin is not there yet, which the state already says.
       if (!manager) this.auto?.ended('retry')
       else await this.runSyncInternal(manager, { automatic: true })
