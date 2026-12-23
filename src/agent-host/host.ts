@@ -4740,7 +4740,7 @@ export class AgentHost {
           first
             ? this.sessions.createTaskWorktree(projectPath, request, first)
             : this.worktrees.create(projectPath, request),
-        ...taskWorktreeRemoval(this.worktrees, (at) => this.sessions.worktreeUsers(at)),
+        ...taskWorktreeRemoval(this.worktrees, this.sessions.worktrees),
       },
       git: createTaskGit(this.execRunner.exec),
       documents: {
@@ -12430,6 +12430,7 @@ export class AgentHost {
         this.tasks.allowSharedReview(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
       'tasks.inspectWorktree': ({ taskId, lane }) => this.tasks.inspectWorktree(taskId, lane),
+      'tasks.leftWorktrees': ({ taskId }) => this.tasks.leftWorktrees(taskId),
       'tasks.removeWorktree': ({ taskId, lane, expected }) =>
         this.tasks.removeWorktree(taskId, lane, expected),
       'tasks.delete': async ({ taskId }) => {

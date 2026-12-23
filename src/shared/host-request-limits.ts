@@ -529,6 +529,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'tasks.allowSharedReview': AGENT_MS,
   'tasks.cancel': AGENT_MS,
   'tasks.inspectWorktree': AGENT_MS,
+  'tasks.leftWorktrees': AGENT_MS,
   'tasks.removeWorktree': NONE,
   'tasks.delete': AGENT_MS,
   'tasks.note': HOST_MS,

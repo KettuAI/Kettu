@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Folder01Icon, GitBranchIcon, GitCommitIcon } from '@hugeicons/core-free-icons'
+import { Folder01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { SAVED_COMMITS_DAYS } from '@shared/git'
-import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertDialog,
@@ -19,7 +17,6 @@ import {
   DialogListItem,
   DialogNote,
   DialogOption,
-  DialogSub,
 } from '@renderer/components/ui/dialog-parts'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -29,13 +26,13 @@ import { hostPath } from '@renderer/lib/host-paths'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   closeRemoval,
-  commitsAtStake,
   removalChoice,
   toastRemoval,
   useWorktreeRemoval,
   type Inspected,
   type RemovalQuestion,
 } from './remove-worktree-model'
+import { WorktreeStake } from './worktree-stake'
 
 /** The question `askRemoval` asks, mounted once for the window. */
 export function RemoveWorktreeDialog() {
@@ -124,7 +121,6 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
   }
 
   const choice = inspected ? removalChoice(inspected) : null
-  const stake = inspected ? commitsAtStake(inspected, target.dropsBranch) : null
   const shared = others.length > 0
   const busy = doing !== null
   // A conflict needs a fresh look before anything is removed.
@@ -189,78 +185,7 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
         </>
       )}
 
-      {inspected && choice === 'atStake' && (
-        <DialogNote tone="danger">
-          <div>
-            {inspected.uncommitted > 0 && (
-              <span className="block">
-                <Trans
-                  t={t}
-                  i18nKey="worktree.uncommitted"
-                  count={inspected.uncommitted}
-                  components={{ files: <b className="font-semibold text-primary" /> }}
-                />
-              </span>
-            )}
-            {stake && stake.onBranch > 0 && (
-              <span className="block">
-                <Trans
-                  t={t}
-                  i18nKey="worktree.unpushed"
-                  count={stake.onBranch}
-                  components={{ files: <b className="font-semibold text-primary" /> }}
-                />
-              </span>
-            )}
-            {stake?.elsewhere.map(({ branch, count }) => (
-              <span key={branch} className="block">
-                <Trans
-                  t={t}
-                  i18nKey="worktree.onOtherBranch"
-                  count={count}
-                  values={{ branch }}
-                  components={{ files: <b className="font-semibold text-primary" /> }}
-                />
-              </span>
-            ))}
-            {stake && stake.lost.count > 0 && (
-              <span className="block">
-                <Trans
-                  t={t}
-                  i18nKey="worktree.lostCommits"
-                  count={stake.lost.count}
-                  components={{ files: <b className="font-semibold text-primary" /> }}
-                />
-              </span>
-            )}
-            {stake?.unknown && <span className="block">{t('worktree.unknownState')}</span>}
-          </div>
-        </DialogNote>
-      )}
-
-      {stake && stake.lost.count > 0 && (
-        <>
-          {stake.lost.commits.length > 0 && (
-            <DialogList className="shrink-0">
-              {stake.lost.commits.map((commit) => (
-                <DialogListItem key={commit.oid} icon={GitCommitIcon} meta={commit.oid.slice(0, 7)}>
-                  {commit.subject}
-                </DialogListItem>
-              ))}
-              {stake.lost.count > stake.lost.commits.length && (
-                <DialogListItem>
-                  {t('worktree.moreCommits', {
-                    count: stake.lost.count - stake.lost.commits.length,
-                  })}
-                </DialogListItem>
-              )}
-            </DialogList>
-          )}
-          <DialogSub className="text-hint">
-            {t('worktree.recoverable', { days: SAVED_COMMITS_DAYS, refs: 'refs/kettu/removed' })}
-          </DialogSub>
-        </>
-      )}
+      {inspected && <WorktreeStake inspected={inspected} dropsBranch={target.dropsBranch} />}
 
       {failure?.kind === 'conflict' && (
         <DialogNote tone="danger">{t('worktree.conflict')}</DialogNote>

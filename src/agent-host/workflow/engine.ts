@@ -56,6 +56,7 @@ import {
   type TaskStart,
   type TaskSummary,
   type TaskView,
+  type TaskLeftWorktree,
   type TaskWorktreeRemoved,
 } from '@shared/workflow'
 import {
@@ -6791,7 +6792,12 @@ export class TaskEngine implements TaskSessionHooks {
     return state
   }
 
-  /** Removes a branch worktree that stayed, as the user was shown it. */
+  /** The worktrees that stay on disk when the task is deleted. */
+  leftWorktrees(taskId: string): Promise<TaskLeftWorktree[]> {
+    return this.branches.left(this.task(taskId))
+  }
+
+  /** Removes a worktree an ended task has on disk, as the user was shown it. */
   async removeWorktree(
     taskId: string,
     lane: string,
@@ -6802,6 +6808,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (!result) throw new HostError('conflict', t('worktree.changedSinceInspected'))
     return {
       task: this.view(task),
+      ...(result.removed ? {} : { kept: result.kept }),
       ...(result.removed && result.saved ? { saved: result.saved } : {}),
     }
   }
