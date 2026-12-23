@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { HARNESS_IDS } from '@shared/agents'
 import { scopeOfLevel } from '@shared/bot-grants'
 import type { Platform } from '@shared/platform'
 import type { ToolKind } from '@shared/thread'
@@ -144,6 +145,29 @@ describe('askingModeForScope', () => {
     expect(askingModeForScope('omp', 'commands')).toBe('default')
     expect(askingModeForScope('gemini', 'read')).toBeNull()
     expect(askingModeForScope('cline', 'commands')).toBeNull()
+  })
+
+  it('starts each scope in one mode for every harness', () => {
+    const levels = ['read', 'edit', 'commands'] as const
+    const modes = Object.fromEntries(
+      HARNESS_IDS.map((id) => [id, levels.map((level) => askingModeForScope(id, level))]).filter(
+        ([, values]) => (values as (string | null)[]).some(Boolean),
+      ),
+    )
+    expect(modes).toEqual({
+      'claude-code': ['default', 'default', 'default'],
+      codex: ['read-only', 'workspace-write', 'workspace-write'],
+      antigravity: ['default', 'default', 'default'],
+      grok: ['default', 'default', 'default'],
+      pi: ['default', 'default', 'default'],
+      omp: ['plan', 'default', 'default'],
+      deepseek: ['read-only', 'workspace-write', 'workspace-write'],
+      opencode: ['plan', 'build', 'build'],
+      zcode: ['plan', 'edit', 'build'],
+      trae: ['plan', 'default', 'default'],
+      cline: ['plan', null, null],
+      'fake-agent': ['ask', 'ask', 'ask'],
+    })
   })
 })
 

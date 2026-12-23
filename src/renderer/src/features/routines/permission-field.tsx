@@ -35,7 +35,6 @@ import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { isWeb } from '@renderer/lib/platform'
-import { RoutinePermissionEffect } from '@renderer/features/permissions/routine-permission-effect'
 import { Row, Toggle } from './kit'
 
 const glideRoots = pageGlide('.k-roots__item:not([data-disabled])')
@@ -70,7 +69,6 @@ export function PermissionField({
   allowSubsessions = false,
   onAllowSubsessions,
   botBound = false,
-  botWorkspace = false,
   botGrantLevel = null,
 }: {
   scope: PermissionScope
@@ -85,8 +83,6 @@ export function PermissionField({
   allowSubsessions?: boolean
   onAllowSubsessions?: (allow: boolean) => void
   botBound?: boolean
-  /** Whether a Bot runs it in its own workspace. */
-  botWorkspace?: boolean
   botGrantLevel?: BotGrantLevel | null
 }) {
   const { t } = useTranslation('routines')
@@ -440,16 +436,6 @@ export function PermissionField({
           )}
         </div>
       )}
-
-      <div className="ui-sg-card k-perm-extra k-perm-effect">
-        <RoutinePermissionEffect
-          hostId={hostId}
-          agentId={agentId}
-          scope={scope}
-          permissionMode={permissionMode}
-          bot={botBound ? { grantLevel: botGrantLevel, workspace: botWorkspace } : null}
-        />
-      </div>
 
       {caption && permissionMode === null && <p className="ui-sg-hint">{caption}</p>}
     </>

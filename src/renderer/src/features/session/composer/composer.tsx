@@ -170,7 +170,6 @@ import { deletedSessionMentionIds } from './session-mentions'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
-import { SessionModeEffect } from '@renderer/features/permissions/mode-effects'
 import { ModeSwitchStrip } from './mode-switch-strip'
 import { isSelect, onCycleKeys } from './options'
 import { hasMessage } from './drafts'
@@ -1616,18 +1615,6 @@ function ComposerInner({
   ])
   const modeControl = useModeControl(mode, set, {
     ...(botModeOptions ?? {}),
-    explain: (value) => (
-      <SessionModeEffect
-        hostId={hostId}
-        sessionId={sessionId}
-        agentId={modeAgentId}
-        mode={value}
-        current={String(mode?.value)}
-        config={config}
-        bot={session.bot != null}
-        ceiling={botCeiling}
-      />
-    ),
     scopeKey: optionScopeKey,
   })
 

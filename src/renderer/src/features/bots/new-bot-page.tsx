@@ -77,7 +77,6 @@ import {
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
-import { BotGrantEffects } from '@renderer/features/permissions/bot-grant-effects'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import './bot-pages.css'
 
@@ -673,21 +672,7 @@ export default function NewBotPage({
                 </div>
               </div>
             </ResourceGroup>
-            <ResourceGroup
-              label={t('create.places')}
-              count={places.length}
-              after={
-                choice &&
-                places.length > 0 && (
-                  <BotGrantEffects
-                    home={home}
-                    agentId={choice.agentId}
-                    grants={places.flatMap(({ grant }) => ('hostId' in grant ? [grant] : []))}
-                    place="note"
-                  />
-                )
-              }
-            >
+            <ResourceGroup label={t('create.places')} count={places.length}>
               {places.map(grantRow)}
               <AddGrantRow
                 home={home}
@@ -748,13 +733,11 @@ function ResourceGroup({
   label,
   count = 0,
   note,
-  after,
   children,
 }: {
   label: string
   count?: number
   note?: string
-  after?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -767,7 +750,6 @@ function ResourceGroup({
       </header>
       <GrantsCard>{children}</GrantsCard>
       {note && <GroupNote>{note}</GroupNote>}
-      {after}
     </section>
   )
 }
