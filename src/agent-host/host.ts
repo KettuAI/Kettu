@@ -4447,8 +4447,7 @@ export class AgentHost {
         sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
         isChatDirectlyWaiting: (sessionId) => this.sessions.isChatDirectlyWaiting(sessionId),
-        messageState: (sessionId, id) => this.sessions.runningTurns.stateOf(sessionId, id),
-        messagesKept: () => this.sessions.runningTurns.kept(),
+        ...this.sessions.runningTurns.forBots,
         workState: (sessionId) => {
           if (!this.sessions.has(sessionId)) return null
           const summary = this.sessions.summary(sessionId)

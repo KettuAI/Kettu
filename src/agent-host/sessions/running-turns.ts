@@ -48,6 +48,12 @@ export class RunningTurns {
   /** The shared app's message each session was at work on when the app ended. */
   private readonly cut = new Map<string, string>()
 
+  /** What the Bots ask of it. */
+  readonly forBots = {
+    messageState: (sessionId: string, id: string) => this.stateOf(sessionId, id),
+    messagesKept: () => this.kept(),
+  }
+
   constructor(private readonly host: RunningTurnsHost) {}
 
   /**
