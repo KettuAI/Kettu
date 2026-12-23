@@ -182,7 +182,7 @@ function remoteUrls(entries: readonly [string, string][]): Map<string, string> {
 }
 
 // A single-valued setting: the last entry wins, as in git.
-function lastValue(entries: readonly [string, string][], key: string): string | undefined {
+export function lastValue(entries: readonly [string, string][], key: string): string | undefined {
   let value: string | undefined
   for (const [k, v] of entries) if (k === key) value = v
   return value

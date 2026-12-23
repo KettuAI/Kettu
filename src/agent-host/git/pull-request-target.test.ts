@@ -347,6 +347,106 @@ describe('the repository pull requests are looked for and created in', () => {
     ])
   })
 
+  const listed: {
+    name: string
+    branch: string
+    config: Record<string, string>
+    pullRequests: FakePullRequest[]
+    expected: [branch: string, number: number][]
+  }[] = [
+    {
+      name: "skips a fork's branch that only shares its name",
+      branch: 'main',
+      config: { 'remote.origin.url': upstream, ...tracks('main', 'origin') },
+      pullRequests: [
+        { ...toUpstream, number: 3, headOwner: 'someone', head: 'main', state: 'MERGED' },
+        { ...sameName, number: 4 },
+      ],
+      expected: [['work', 4]],
+    },
+    {
+      name: 'keeps the fork a branch tracks, before an own branch of the name',
+      branch: 'main',
+      config: {
+        'remote.origin.url': upstream,
+        'remote.someone.url': 'git@github.com:Someone/app.git',
+        ...tracks('work', 'someone'),
+      },
+      pullRequests: [
+        sameName,
+        { ...toUpstream, number: 5, headOwner: 'someone' },
+        { ...toUpstream, number: 6, headOwner: 'other' },
+      ],
+      expected: [['work', 5]],
+    },
+    {
+      // gh pr checkout writes the fork's address, and puts the owner before a default branch.
+      name: 'keeps pull requests gh checked out from their fork',
+      branch: 'main',
+      config: {
+        'remote.origin.url': upstream,
+        ...tracks('main', 'origin'),
+        ...tracks('theirs', 'https://github.com/someone/app.git'),
+        ...tracks('someone/main', 'https://github.com/someone/app.git', 'main'),
+      },
+      pullRequests: [
+        { ...toUpstream, number: 5, headOwner: 'someone', head: 'theirs' },
+        { ...toUpstream, number: 6, headOwner: 'someone', head: 'main' },
+      ],
+      expected: [
+        ['theirs', 5],
+        ['someone/main', 6],
+      ],
+    },
+    {
+      name: 'keeps a pull request checked out by its own ref, by its number',
+      branch: 'review',
+      config: {
+        'remote.origin.url': upstream,
+        'branch.review.remote': 'origin',
+        'branch.review.merge': 'refs/pull/5/head',
+      },
+      pullRequests: [
+        { ...toUpstream, number: 5, headOwner: 'someone', head: 'main' },
+        { ...toUpstream, number: 6, headOwner: 'other', head: 'review' },
+      ],
+      expected: [['review', 5]],
+    },
+    {
+      name: 'does not take a branch started from a fork for the pull request of its base',
+      branch: 'work',
+      config: {
+        'remote.origin.url': upstream,
+        'remote.someone.url': 'https://github.com/someone/app.git',
+        ...tracks('work', 'someone', 'main'),
+      },
+      pullRequests: [{ ...toUpstream, number: 5, headOwner: 'someone', head: 'main' }],
+      expected: [],
+    },
+    {
+      name: 'matches main with the fork it is pushed to, not with other forks',
+      branch: 'main',
+      config: {
+        'remote.origin.url': upstream,
+        'remote.origin.pushurl': mine,
+        ...tracks('main', 'origin'),
+      },
+      pullRequests: [
+        { ...toUpstream, number: 5, headOwner: 'someone', head: 'main' },
+        { ...toUpstream, number: 7, head: 'main' },
+        { ...sameName, number: 8, head: 'main', base: 'release' },
+      ],
+      expected: [['main', 7]],
+    },
+  ]
+
+  it.each(listed)('lists by local branch: $name', async ({ expected, ...scenario }) => {
+    const service = start(fake(scenario).exec)
+    await service.currentPullRequest(ROOT)
+    const numbers = [...service.branchPullRequests(ROOT)].map(([name, pr]) => [name, pr.number])
+    expect(numbers).toEqual(expected)
+  })
+
   const draft = { title: 'Work', body: '', base: 'main', draft: false }
   const twoRemotes = {
     branch: 'work',
