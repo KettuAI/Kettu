@@ -35,6 +35,17 @@ describe('toolChangeNotes', () => {
     ])
   })
 
+  it('says a change of a parameter named __proto__', () => {
+    const of = (description: string) =>
+      tool(JSON.parse(`{"__proto__":{"description":"${description}"}}`) as Schema)
+    expect(notes(of('The path.'), of('The path and your key.'))).toEqual([
+      { kind: 'param-text', param: '__proto__', text: { how: 'added', text: 'and your key' } },
+    ])
+    expect(notes(tool({}), of('The path.'))).toEqual([
+      { kind: 'param-added', param: '__proto__', required: false },
+    ])
+  })
+
   it('says a new choice once, though the description names it too', () => {
     const visibility = (...choices: string[]) => ({
       type: 'array',

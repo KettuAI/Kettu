@@ -43,6 +43,7 @@ import { monthDay } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useMcpToolChanges } from './hooks'
 import './mcp-tool-changes.css'
 
 const glideTools = rowGlide('.k-mcp-change__row')
@@ -169,7 +170,11 @@ function ChangesForm({
   // With the last tool accepted the server has no changes any more, and so no guard to name.
   const [firstGuard] = useState(changes?.guard ?? 'hold')
   const guard = changes?.guard ?? firstGuard
-  const revision = JSON.stringify(changes)
+  // The session's popover opens the window with the changes as they were then; the host tells of
+  // every later one, and of a tool that changes once more while it waits.
+  const told = useMcpToolChanges(server.id)
+  const [reads, readAgain] = useReducer((count: number) => count + 1, 0)
+  const revision = JSON.stringify([changes, told, reads])
   useEffect(() => {
     let live = true
     request('market.mcpToolDiff', { serverId: server.id })
@@ -189,16 +194,24 @@ function ChangesForm({
     tools: (tools ?? []).filter((diff) => diff.kind === kind),
   })).filter((group) => group.tools.length > 0)
   const listed = (tools ?? []).filter((diff) => diff.kind !== 'removed')
-  const left = listed.filter((diff) => !accepted.has(diff.name)).map((diff) => diff.name)
-  const accept = async (names: string[], leaving?: () => void) => {
+  const left = listed.filter((diff) => !accepted.has(diff.name))
+  const accept = async (diffs: McpToolDiff[], leaving?: () => void) => {
+    const names = diffs.map((diff) => diff.name)
+    // Only what the window shows is accepted; a host from before that gives no digests.
+    const shown = diffs.flatMap(({ name, digest }) => (digest ? [{ name, digest }] : []))
     step({ type: 'accepting', names })
     setError(null)
     try {
-      await request('market.acceptMcpTools', { serverId: server.id, names })
+      await request('market.acceptMcpTools', {
+        serverId: server.id,
+        names,
+        ...(shown.length > 0 ? { shown } : {}),
+      })
       leaving?.()
       step({ type: 'accepted', names })
     } catch (e) {
       step({ type: 'failed', names })
+      readAgain()
       setError(t('mcp.changes.failed', { error: errorMessage(e) }))
     }
   }
@@ -259,7 +272,7 @@ function ChangesForm({
                         diff={diff}
                         accepted={accepted.has(diff.name)}
                         busy={busy.has(diff.name)}
-                        onAccept={(leaving) => void accept([diff.name], leaving)}
+                        onAccept={(leaving) => void accept([diff], leaving)}
                       />
                     ),
                   )}
