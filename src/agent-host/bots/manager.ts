@@ -201,6 +201,7 @@ import {
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
 import type { BotReplyFile } from '@shared/bot-reply-files'
+import { describedBy, roleSummary } from '@shared/bot-role-summary'
 import type { BotWebhookCause } from '@shared/bot-webhook-answers'
 import { holdsReadThere, readHoldOf } from '@shared/bot-read-agents'
 import {
@@ -393,6 +394,7 @@ import {
   botAuthorizesRemoteHost,
   describeGrants,
 } from './grants'
+import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
 import {
   isReleased,
   resumeFrom,
@@ -1008,6 +1010,7 @@ export class BotManager {
     this.restoreRuntime(runtime, webhookCalls)
     this.loadedAt = this.now()
     this.loaded = true
+    this.cancelReplacedAtStart()
     await this.moves.bringBack()
     if (this.disposed) return
     await this.reconcileMainSessions()
@@ -4595,7 +4598,6 @@ export class BotManager {
     await this.load()
     const { name, handle, grants } = this.validDraft(draft)
 
-    const description = cutText((draft.description ?? '').trim(), BOT_DESCRIPTION_CHARS)
     const avatar = normalizeBotAvatar(draft.avatar) ?? {
       kind: 'preset' as const,
       preset: 'fox' as const,
@@ -4604,6 +4606,8 @@ export class BotManager {
     const limits = normalizeBotLimits(draft.limits)
     const channels = draft.channels ? normalizeBotChannels(draft.channels) : undefined
     const roleMarkdown = (draft.roleMarkdown ?? '').slice(0, BOT_ROLE_CHARS)
+    const description =
+      cutText((draft.description ?? '').trim(), BOT_DESCRIPTION_CHARS) || roleSummary(roleMarkdown)
     const now = this.now()
     const createdBy = normalizeBotCreatedBy(draft.createdBy, now) ?? {
       kind: 'user' as const,
@@ -4740,12 +4744,9 @@ export class BotManager {
       const current = this.bots.get(botId)
       if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
       const { grants: nextGrants } = this.validChanges(current, changes)
-      const next: Bot = { ...current }
+      const next: Bot = { ...describedBy(current, changes) }
       if (changes.name !== undefined) next.name = changes.name.trim()
       if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
-      if (changes.description !== undefined) {
-        next.description = cutText(changes.description.trim(), BOT_DESCRIPTION_CHARS)
-      }
       if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
       // The agent, model, effort and level are what new chats start on; open chats keep their own.
       if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
@@ -9768,6 +9769,7 @@ export class BotManager {
       params.retryOf !== undefined ? this.retriedRequest(bot.id, params.retryOf) : null
     let before = params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : null
     this.assertNoDependencyCycle(retried, before)
+    if (retried) this.assertRetryable(retried)
 
     const quiet = params.report === false ? { reportPolicy: 'on_error' as const } : {}
     if (params.report === false) {
@@ -9998,6 +10000,7 @@ export class BotManager {
       before = this.awaitedRequest(bot.id, params.after)
     }
     this.assertNoDependencyCycle(retried, before)
+    if (retried) this.assertRetryable(retried)
 
     // Work that would wait in line is not taken once the line is full.
     const offline = targetHostId !== null && (!hostInfo || !hostInfo.online)
@@ -10148,6 +10151,17 @@ export class BotManager {
     return request
   }
 
+  /** Refuses to redo a task whose latest attempt runs or is starting. */
+  private assertRetryable(retried: BotRequest): void {
+    const taskId = botTaskIdOf(retried)
+    for (const request of this.requests.values()) {
+      if (request.supersededBy || request.botId !== retried.botId) continue
+      if (botTaskIdOf(request) !== taskId || BOT_TERMINAL_STATUSES.has(request.status)) continue
+      const starting = this.launching.has(request.id) || this.activeRequestStarts.has(request.id)
+      assertReplaceable(request, starting)
+    }
+  }
+
   /** The latest attempt of the task a request belongs to: the work that counts as its result. */
   private latestAttempt(request: BotRequest): BotRequest {
     let current = request
@@ -10291,7 +10305,8 @@ export class BotManager {
 
   /**
    * Makes `next` the latest attempt of the task `retried` belongs to: the attempt that was latest
-   * is marked superseded by it, so only `next` counts as the result.
+   * is marked superseded by it, so only `next` counts as the result. One that has not started is
+   * cancelled in the same step, so nothing can start it in between.
    */
   private supersede(retried: BotRequest, next: BotRequest): void {
     const taskId = botTaskIdOf(retried)
@@ -10309,6 +10324,10 @@ export class BotManager {
       this.wakeBoundaries.delete(earlier.id)
       this.releaseStartupAutoResumeSlot(earlier.id)
       this.dropPendingReport(earlier.botId, earlier.id)
+      if (!BOT_TERMINAL_STATUSES.has(earlier.status)) {
+        this.cancelReplaced(earlier, next)
+        continue
+      }
       this.emitRequest(earlier)
       this.refreshReleaseForRequest(this.bots.get(earlier.botId), earlier)
       // Cancel any scheduled plan-limit auto-continuation on the replaced work session so an
@@ -10326,6 +10345,37 @@ export class BotManager {
           }).catch(() => {})
         }
       }
+    }
+  }
+
+  private cancelReplaced(earlier: BotRequest, next: BotRequest): void {
+    // Whoever waits for the replaced work now waits for `next`, and hears nothing of the switch.
+    this.folderReported.add(earlier.id)
+    for (const handoff of this.handoffs.values()) {
+      if (handoff.requestIds.includes(earlier.id)) handoff.requestIds.push(next.id)
+    }
+    // Its status changes before the first await in there.
+    void this.cancelRequestInternal(earlier.id, new Set())
+      .then(() => this.persistHandoffs())
+      .catch((error: unknown) => {
+        this.deps.log('warn', `Could not clear replaced Bot work ${earlier.id}: ${String(error)}`)
+      })
+  }
+
+  /** Cancels work an earlier version left in line after it was replaced. */
+  private cancelReplacedAtStart(): void {
+    const now = this.now()
+    for (const request of this.requests.values()) {
+      if (!couldStillStart(request)) continue
+      request.status = 'cancelled'
+      request.endedAt = now
+      request.updatedAt = now
+      this.clearWait(request)
+      delete request.queuedSince
+      delete request.queueAt
+      delete request.waitingSince
+      const bot = this.bots.get(request.botId)
+      if (bot) this.syncMainDispatchCard(bot, request)
     }
   }
 
@@ -10428,6 +10478,7 @@ export class BotManager {
     const resolvedBefore =
       params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : before
     this.assertNoDependencyCycle(retried, resolvedBefore)
+    if (retried) this.assertRetryable(retried)
     const activeSlot = fromMainChat ? this.mainTurnOf(bot, params.source) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') || params.source?.kind === 'handoff'
@@ -11284,6 +11335,7 @@ export class BotManager {
     request: BotRequest,
     options?: { fromDispatch?: boolean },
   ): Promise<BotRequest> {
+    if (request.supersededBy) return request
     if (!options?.fromDispatch) {
       this.resetRequestForRestart(request)
     }
@@ -11575,10 +11627,12 @@ export class BotManager {
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const bot = this.bots.get(request.botId)
     if (!bot) throw notFound(`Bot ${request.botId} not found`)
+    assertNotReplaced(request)
     if (request.status === 'approval_timeout') {
       if (bot.paused) throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
       // 若原工作会话已不存在，则直接清理旧状态并干净重新发起新会话，避免续跑报错死循环。
       const probe = await this.readWorkStateProbe(request)
+      assertNotReplaced(request)
       if (probe.kind === 'missing') {
         this.rememberIgnoredRemoteSession(request)
         request.sessionId = null
@@ -11674,6 +11728,7 @@ export class BotManager {
   /** 恢复无审批卡的中断待恢复任务：优先向原工作会话发送继续指令，若原会话已失效则自动重建。 */
   private async resumeInterruptedWaiting(bot: Bot, request: BotRequest): Promise<BotRequest> {
     const probe = await this.readWorkStateProbe(request)
+    assertNotReplaced(request)
     if (probe.kind === 'missing' || !request.sessionId) {
       this.rememberIgnoredRemoteSession(request)
       request.sessionId = null
@@ -18136,7 +18191,7 @@ export class BotManager {
     const freshBot = this.bots.get(botId) ?? bot
     for (const next of queued) {
       if (this.disposed) return
-      if (next.status !== 'queued') continue
+      if (!isInLine(next)) continue
       let waited = false
       if (next.waitsFor) {
         const wait = this.awaitedState(next)
@@ -18187,6 +18242,8 @@ export class BotManager {
         allTargets,
         temporary,
       )
+      // A retry may have replaced it, or the user stopped it, while that was checked.
+      if (!isInLine(next)) continue
       if (!verdict.ok) {
         const transientRemoteUnavailable =
           next.targetHostId !== null &&
@@ -18223,6 +18280,7 @@ export class BotManager {
             )
           } catch (error) {
             if (this.disposed) return
+            if (!isInLine(next)) continue
             next.status = 'failed'
             next.error = error instanceof Error ? error.message : String(error)
             next.endedAt = this.now()
@@ -18236,6 +18294,7 @@ export class BotManager {
             continue
           }
           if (this.disposed) return
+          if (!isInLine(next)) continue
         } else {
           next.projectPath = verdict.project.path
         }

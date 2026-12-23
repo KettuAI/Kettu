@@ -14,7 +14,7 @@ import type { SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { askWhetherSent } from '@renderer/lib/send-once'
 import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
-import { commentsOf, removeComments } from '@renderer/stores/reply-comments'
+import { commentsOf, keepComments, removeComments } from '@renderer/stores/reply-comments'
 import { draftArtifactAttachments, setDraftArtifactAttachments } from './artifact-attachments'
 import { draftBrowserAnnotations, setDraftBrowserAnnotations } from './browser-annotations'
 import { draftDelegateTarget, setDraftDelegateTarget } from './delegation'
@@ -90,7 +90,7 @@ function stillHolds(draft: string, message: string): boolean {
   )
 }
 
-/** Empties a draft whose message arrived; its attachments are the host's now. */
+/** Empties a draft whose message arrived, comments aside; its attachments are the host's now. */
 function emptyDraft(draft: string): void {
   setDraftAttachments(draft, [])
   setDraftMentions(draft, [])
@@ -100,9 +100,21 @@ function emptyDraft(draft: string): void {
   setDraftArtifactAttachments(draft, [])
   setDraftBrowserAnnotations(draft, [])
   setDraftDelegateTarget(draft, null)
-  if (readDraftComments(draft).length > 0) removeComments(draft)
   clearDraft(draft)
   emitAppEvent({ kind: 'draft-written', draft })
+}
+
+/**
+ * A box's message that `sendOnce` sent elsewhere, such as to a Bot, had arrived after all: the
+ * draft it was put back in is emptied, unless the user changed it since. Its comments stay, as
+ * they do when such a message is sent.
+ */
+export function clearArrived(draft: string, taken: Message): void {
+  if (stillHolds(draft, messageOf(draft, taken))) {
+    emptyDraft(draft)
+    keepComments(draft)
+  }
+  emitAppEvent({ kind: 'send-arrived', draft })
 }
 
 export interface DraftSend {
@@ -166,8 +178,10 @@ export function watchDraftSend(
     if (!arrived) return
     writePendingSend(draft, null)
     const cleared = stillHolds(draft, pending.message)
-    if (cleared) emptyDraft(draft)
-    else flushDraft(draft)
+    if (cleared) {
+      if (readDraftComments(draft).length > 0) removeComments(draft)
+      emptyDraft(draft)
+    } else flushDraft(draft)
     emitAppEvent({ kind: 'send-arrived', draft })
     onArrived?.(cleared)
   })

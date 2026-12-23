@@ -257,7 +257,9 @@
   },
   "encoding": {
     "title": "编码",
-    "automatic": "自动"
+    "automatic": "自动",
+    "passedOver": "这个文件按之前选的 {{encoding}} 显示会有很多乱码，已改为自动识别。",
+    "useAnyway": "改回 {{encoding}}"
   },
   "diff": {
     "failed": "无法显示此更改",

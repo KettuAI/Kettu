@@ -1757,6 +1757,8 @@ export interface Bot {
   /** Unique lowercase handle used for @mentions and external channel routing. */
   handle: string
   description: string
+  /** The description was emptied on purpose, so a new role does not fill it. */
+  descriptionCleared?: true
   avatar: BotAvatar
   /** Harness / Agent driving the Bot's isolated main conversation. */
   agentId: AgentId

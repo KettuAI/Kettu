@@ -4,6 +4,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -77,7 +78,12 @@ import { MenuPress, ThemedControl } from '@renderer/features/theme-components/th
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
-import { botIdOfSession } from '@renderer/stores/bot-pages'
+import {
+  moveListedBotChat,
+  showAllBotChats,
+  useBotChatListStore,
+} from '@renderer/stores/bot-chat-list'
+import { botIdOfSession, loadAllBotChats } from '@renderer/stores/bot-pages'
 import { botEmptyStartKey, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
@@ -136,11 +142,12 @@ import { useBadgeSubagents, waitsOf } from './use-badge-subagents'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { RowEnd, SessionIndicator } from './session-indicator'
+import { SortableGroup, SortableList } from './sortable-list'
 import { SidebarFold } from './sidebar-fold'
 import { TreeLine } from './tree-line'
 import { RowHostName } from './row-host-name'
 
-/** The most chats an open Bot lists, the main chat among them; a last row links to the rest. */
+/** The most chats an open Bot lists, the main chat among them, until its last row shows them all. */
 const MAX_EXPANDED_CHATS = 6
 
 /** The chats' tree line hangs from the avatar's centre, which the stylesheet sets. */
@@ -443,6 +450,8 @@ const BotRow = memo(function BotRow({
     (s) => !s.settings.open && s.main.kind === 'bot' && s.main.botId === bot.id,
   )
   const expanded = useViewStore((s) => s.expandedBots[bot.id] === true)
+  const chatOrder = useBotChatListStore((s) => s.order[bot.id])
+  const allChatsShown = useBotChatListStore((s) => s.all[bot.id] === true)
   const shownChatId = useBotsStore((s) => s.chatShown?.[bot.id] ?? null)
   const storedHome = useBotsStore((s) => s.homes[bot.id] ?? null)
   const home = hostId !== undefined ? hostId : (hostOfScopedBotId(bot.id) ?? storedHome)
@@ -577,16 +586,20 @@ const BotRow = memo(function BotRow({
           t('bots:sidebar.workCount', { count: openWork.length }),
         ]
   const orderedChats = useMemo(
-    () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries) : []),
-    [showSubchats, bot, openChats, chatSummaries],
+    () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries, chatOrder) : []),
+    [showSubchats, bot, openChats, chatSummaries, chatOrder],
   )
-  const visibleChats = useMemo(() => orderedChats.slice(0, MAX_EXPANDED_CHATS), [orderedChats])
+  const listedCount = allChatsShown ? orderedChats.length : MAX_EXPANDED_CHATS
+  const visibleChats = useMemo(
+    () => orderedChats.slice(0, listedCount),
+    [orderedChats, listedCount],
+  )
   const defaultChatId = botDefaultChat(bot)?.id ?? null
   const activeChatId = shownChatId ?? defaultChatId ?? orderedChats[0]?.id ?? null
   // The chats without a row of their own now, whose marks the Bot's row adds up.
   const foldedChats = useMemo(
-    () => (showSubchats ? orderedChats.slice(MAX_EXPANDED_CHATS) : openChats),
-    [showSubchats, orderedChats, openChats],
+    () => (showSubchats ? orderedChats.slice(listedCount) : openChats),
+    [showSubchats, orderedChats, listedCount, openChats],
   )
   const foldedSessionIds = useMemo(
     () => foldedChats.flatMap((chat) => (chat.sessionId ? [chat.sessionId] : [])),
@@ -949,6 +962,8 @@ const BotRow = memo(function BotRow({
           away={away}
           openChats={openChats}
           ordered={orderedChats}
+          visible={visibleChats}
+          allShown={allChatsShown}
           activeChatId={activeChatId}
           chatSummaries={chatSummaries}
           requests={requests}
@@ -1159,6 +1174,8 @@ function BotSubChats({
   away,
   openChats,
   ordered,
+  visible,
+  allShown,
   activeChatId,
   chatSummaries,
   requests,
@@ -1172,6 +1189,8 @@ function BotSubChats({
   away: boolean
   openChats: readonly BotChat[]
   ordered: readonly BotChat[]
+  visible: readonly BotChat[]
+  allShown: boolean
   activeChatId: string | null
   chatSummaries: Record<string, SessionSummary>
   requests: readonly BotRequest[]
@@ -1191,8 +1210,36 @@ function BotSubChats({
   const [deleteTarget, setDeleteTarget] = useState<BotChat | null>(null)
 
   const defaultChat = botDefaultChat(bot)
-  const visible = ordered.slice(0, MAX_EXPANDED_CHATS)
   const hiddenCount = Math.max(ordered.length, botChatCount(bot, 'open')) - visible.length
+  const foldable = allShown && visible.length > MAX_EXPANDED_CHATS
+  const closed = hiddenCount === 0 && !foldable && work.length === 0
+
+  // Asks again as its host comes back, or after a list that left the older chats out.
+  const wanted = allShown && visible.length > 0 && hiddenCount > 0 && !away
+  useEffect(() => {
+    if (wanted) void loadAllBotChats(bot.id, 'open').catch(() => {})
+  }, [bot.id, wanted])
+  const showMore = () => {
+    showAllBotChats(bot.id, true)
+    void loadAllBotChats(bot.id, 'open').catch((error: unknown) =>
+      toast(errorMessage(error), undefined, { tone: 'warning' }),
+    )
+  }
+
+  // The main chat stays first, so only the others can be picked up.
+  const [main, movable] =
+    visible[0] && visible[0].id === defaultChat?.id
+      ? [visible[0], visible.slice(1)]
+      : [null, visible]
+  const [drag, setDrag] = useState<{ from: number; to: number } | null>(null)
+  const isLast = (index: number) => {
+    if (!closed) return false
+    const end = movable.length - 1
+    // While a row is over the end, the one that stood there is no longer last.
+    if (!drag || drag.from === drag.to) return index === end
+    if (drag.to === end) return index === drag.from
+    return index === (drag.from === end ? end - 1 : end)
+  }
 
   // Read when asked, so a message in one chat gives the other rows no new handlers.
   const titleOf = useCallback(
@@ -1267,68 +1314,98 @@ function BotSubChats({
     return { waiting, working }
   }, [bot, openChats, requests])
 
+  const renderChat = (
+    chat: BotChat,
+    last: boolean,
+    handleRef?: (element: Element | null) => void,
+  ) => {
+    const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined
+    const isDefault = defaultChat?.id === chat.id
+    // The main chat goes by its role unless it was given a name.
+    const title = isDefault ? chat.title || t('chats.main') : titleOf(chat)
+    const selected = viewing && activeChatId === chat.id
+    const isWaiting =
+      (summary?.permissionCount ?? 0) > 0 ||
+      summary?.folderAsk !== undefined ||
+      chatReqState.waiting.has(chat.id)
+    const isPending =
+      Boolean(pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) || (isDefault && pendingMain)
+    const at = Math.max(chat.updatedAt, summary?.lastTurn?.endedAt ?? summary?.updatedAt ?? 0)
+    const channelView = chat.channel
+      ? channels.find((item) => item.channelKey === chat.channel!.channelKey)
+      : undefined
+
+    return (
+      <BotSubChatRow
+        botId={bot.id}
+        agentId={summary?.agentId ?? bot.agentId}
+        hostId={home}
+        chat={chat}
+        summary={summary}
+        title={title}
+        isDefault={isDefault}
+        last={last}
+        handleRef={handleRef}
+        treeLeft={CHATS_TREE_LEFT}
+        openChatCount={openChats.length}
+        away={away}
+        selected={selected}
+        isWaiting={isWaiting}
+        isWorking={isPending || chatReqState.working.has(chat.id)}
+        isUnread={!selected && unreadChatIds.has(chat.id)}
+        at={at}
+        channelView={channelView}
+        onRename={setRenameTarget}
+        onSetDefault={handleSetDefault}
+        onArchive={handleArchive}
+        onRequestDelete={setDeleteTarget}
+      />
+    )
+  }
+
   return (
     <>
       <div className="kettu-bot-subchats" role="group" aria-label={t('chats.strip')}>
-        {visible.map((chat, index) => {
-          const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined
-          const isDefault = defaultChat?.id === chat.id
-          // The main chat goes by its role unless it was given a name.
-          const title = isDefault ? chat.title || t('chats.main') : titleOf(chat)
-          const selected = viewing && activeChatId === chat.id
-          const isWaiting =
-            (summary?.permissionCount ?? 0) > 0 ||
-            summary?.folderAsk !== undefined ||
-            chatReqState.waiting.has(chat.id)
-          const isPending =
-            Boolean(pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) || (isDefault && pendingMain)
-          const at = Math.max(chat.updatedAt, summary?.lastTurn?.endedAt ?? summary?.updatedAt ?? 0)
-          const channelView = chat.channel
-            ? channels.find((item) => item.channelKey === chat.channel!.channelKey)
-            : undefined
-
-          return (
-            <BotSubChatRow
-              key={chat.id}
-              botId={bot.id}
-              agentId={summary?.agentId ?? bot.agentId}
-              hostId={home}
-              chat={chat}
-              summary={summary}
-              title={title}
-              isDefault={isDefault}
-              last={index === visible.length - 1 && hiddenCount === 0 && work.length === 0}
-              treeLeft={CHATS_TREE_LEFT}
-              openChatCount={openChats.length}
-              away={away}
-              selected={selected}
-              isWaiting={isWaiting}
-              isWorking={isPending || chatReqState.working.has(chat.id)}
-              isUnread={!selected && unreadChatIds.has(chat.id)}
-              at={at}
-              channelView={channelView}
-              onRename={setRenameTarget}
-              onSetDefault={handleSetDefault}
-              onArchive={handleArchive}
-              onRequestDelete={setDeleteTarget}
-            />
-          )
-        })}
+        {main && renderChat(main, closed && movable.length === 0)}
+        {movable.length > 0 && (
+          <SortableList
+            className="kettu-bot-subchats__order"
+            onMove={(_from, to, id) => {
+              const target = movable[to]
+              if (target) moveListedBotChat(bot.id, ordered, id, target.id)
+            }}
+            onPress={(id) => {
+              useBotsStore.getState().showChat(bot.id, id)
+              openBot(bot.id)
+            }}
+            onPreview={setDrag}
+          >
+            {movable.map((chat, index) => (
+              <SortableGroup
+                key={chat.id}
+                id={chat.id}
+                index={index}
+                disabled={movable.length < 2}
+                className="kettu-bot-subchat-slot"
+              >
+                {(handleRef) => renderChat(chat, isLast(index), handleRef)}
+              </SortableGroup>
+            ))}
+          </SortableList>
+        )}
         {hiddenCount > 0 && (
-          <div className="kettu-bot-subchat-row">
-            <TreeLine last={work.length === 0} left={CHATS_TREE_LEFT} />
-            <button
-              type="button"
-              data-sidebar-row=""
-              tabIndex={-1}
-              onClick={() => openBot(bot.id)}
-              className="kettu-bot-subchat kettu-bot-subchat--more"
-            >
-              <span className="kettu-bot-subchat__title">
-                {t('sidebar.moreChats', { count: hiddenCount })}
-              </span>
-            </button>
-          </div>
+          <MoreChatsRow
+            last={!foldable && work.length === 0}
+            disabled={away && allShown}
+            onClick={showMore}
+          >
+            {t('sidebar.moreChats', { count: hiddenCount })}
+          </MoreChatsRow>
+        )}
+        {foldable && (
+          <MoreChatsRow last={work.length === 0} onClick={() => showAllBotChats(bot.id, false)}>
+            {t('sidebar.fewerChats')}
+          </MoreChatsRow>
         )}
         {work.length > 0 && <BotWorkRows bot={bot} work={work} treeLeft={CHATS_TREE_LEFT} />}
       </div>
@@ -1345,5 +1422,34 @@ function BotSubChats({
         />
       )}
     </>
+  )
+}
+
+/** The row under a Bot's chats that lists all of them or folds them again. */
+function MoreChatsRow({
+  last,
+  disabled,
+  onClick,
+  children,
+}: {
+  last: boolean
+  disabled?: boolean
+  onClick: () => void
+  children: ReactNode
+}) {
+  return (
+    <div className="kettu-bot-subchat-row">
+      <TreeLine last={last} left={CHATS_TREE_LEFT} />
+      <button
+        type="button"
+        data-sidebar-row=""
+        tabIndex={-1}
+        disabled={disabled}
+        onClick={onClick}
+        className="kettu-bot-subchat kettu-bot-subchat--more"
+      >
+        <span className="kettu-bot-subchat__title">{children}</span>
+      </button>
+    </div>
   )
 }

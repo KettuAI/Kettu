@@ -1,6 +1,7 @@
 // 计算侧边栏 Bot 卡片的展示内容：实时状态行、空闲摘要（最新回复/职责）、活跃时间、未读对话与模型短名。
 
 import type { SessionSummary } from '@shared/agent-host'
+import { orderBotChats, type BotChatOrder } from '@shared/bot-chat-order'
 import { botDeliveryWaits } from '@shared/bot-delivery'
 import {
   resolveBotWorkingHost,
@@ -283,18 +284,13 @@ export function sortBotSidebarChats(
   bot: BotView,
   openChats: readonly BotChat[],
   sessionsById: Record<string, SessionSummary>,
+  order?: BotChatOrder,
 ): BotChat[] {
-  const defaultChat = botDefaultChat(bot)
-  const defaultId = defaultChat?.id ?? null
   const atOf = (chat: BotChat) => {
     const summary = chat.sessionId ? sessionsById[chat.sessionId] : undefined
     return Math.max(chat.updatedAt, summary?.lastTurn?.endedAt ?? summary?.updatedAt ?? 0)
   }
-  return [...openChats].sort((a, b) => {
-    if (a.id === defaultId && b.id !== defaultId) return -1
-    if (b.id === defaultId && a.id !== defaultId) return 1
-    return atOf(b) - atOf(a)
-  })
+  return orderBotChats(openChats, botDefaultChat(bot)?.id ?? null, order, atOf)
 }
 
 const AGENT_PREFIX: Partial<Record<AgentId, RegExp>> = {

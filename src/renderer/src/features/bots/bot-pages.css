@@ -237,6 +237,9 @@
 }
 
 /* The resources' heading over its three groups */
+.kbn-description {
+  margin-top: var(--space-2);
+}
 .kbn .kbn-res-head {
   margin: 28px 0 0;
 }

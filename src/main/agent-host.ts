@@ -109,6 +109,7 @@ import { IslandHostPort } from './island/host-port'
 import type { AgentStatus } from '@shared/agent-host'
 import { withoutDesktop, type PluginSystemEvent } from '@shared/plugin-system'
 import { createLogger } from './log'
+import { ChangeHandover } from './sync/change-handover'
 import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import type { PluginSystem } from './plugin-system'
@@ -565,6 +566,9 @@ export class AgentHost {
     (snapshot: HostSyncSnapshot | null) => void
   >()
   private nextSyncSnapshotId = 1
+  readonly syncedChanges = new ChangeHandover((requestId) =>
+    this.host.post({ type: 'host:sync-changes-request', requestId }),
+  )
   /** 等待 agent-host 回复的云同步落盘应用请求。 */
   private readonly syncApplyRequests = new Map<
     number,
@@ -1820,6 +1824,9 @@ export class AgentHost {
       case 'host:sync-local-changed':
         this.deps.onSyncedDataChanged?.()
         break
+      case 'host:sync-changes':
+        this.syncedChanges.answered(message.requestId)
+        break
       case 'host:projects':
         if (isStringList(message.paths)) this.deps.onProjects(message.paths)
         break
@@ -2153,6 +2160,7 @@ export class AgentHost {
     this.updateResumeRequests.clear()
     for (const resolve of this.syncSnapshotRequests.values()) resolve(null)
     this.syncSnapshotRequests.clear()
+    this.syncedChanges.end()
     for (const resolve of this.syncApplyRequests.values()) resolve(null)
     this.syncApplyRequests.clear()
     for (const resolve of this.syncBackendRequests.values()) {

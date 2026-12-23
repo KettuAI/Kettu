@@ -1879,6 +1879,36 @@ describe('a turn', () => {
     ])
   })
 
+  it('reports a revoked sign-in as one, not as a lost connection it retries', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thread-1', t.target)
+    const prompted = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1', 'inProgress') })
+    server.notify('error', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      willRetry: true,
+      error: {
+        message: 'Reconnecting... 1/5',
+        codexErrorInfo: null,
+        additionalDetails: 'unexpected status 401 Unauthorized: token_revoked',
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: 'thread-1',
+      turn: turn('turn-1', 'failed', {
+        message: 'stream disconnected before completion',
+        codexErrorInfo: null,
+        additionalDetails: null,
+      }),
+    })
+    await expect(prompted).rejects.toMatchObject({ kind: 'auth_required' })
+    expect(t.effects.filter((effect) => effect.kind === 'modelRetry')).toEqual([])
+  })
+
   it('interrupts the running turn, even one stopped before its id came', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')

@@ -152,6 +152,7 @@ function BotChangeCard({
         effort: entry.bot.effort,
         grants: proposedGrants,
         limits,
+        description: entry.bot.description,
         roleMarkdown: entry.bot.roleMarkdown ?? '',
         createdBy: entry.proposer?.createdBy,
         proposal: { sessionId, entryId: entry.id, hostId },

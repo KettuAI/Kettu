@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { singleLineCommandPreview } from '@shared/command-preview'
 import { failedToolFallbackDetails, parseHookFailureEntry } from '@shared/hook-failure'
 import { isBinaryMediaPlaceholder } from '@shared/media'
-import { entryTextLineage, hasToolDigest, type ToolEntry } from '@shared/thread'
+import { entryTextLineage, hasToolDigest, type ToolContent, type ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { ToolCallSection } from '@renderer/components/affect/tool-call-card'
 import { Button } from '@renderer/components/ui/button'
@@ -21,15 +21,24 @@ import { loadFullEntry } from '@renderer/stores/threads'
 import { toolMedia } from '../media/named'
 import { Clamp } from '../clamp'
 import { useEntry } from '../use-thread'
+import { DiffCounts } from './diff-counts'
 import { toolLabel } from './helpers'
 import { fenceBody, numberedRead } from './read-code'
 import { extractCommandContent } from './shell'
 import { ShellBlock } from './shell-block'
 import { ThoughtSummaryView } from './thought-translation'
 import { toolCallStatus, useToolCallLabels } from './tool-call-model'
+import { ToolFileSection } from './tool-file-section'
 import { ContentBlock, ToolMedia } from './tool-parts'
 import { useDiffStats } from './use-diff-stats'
 import { expandPrefsKey, shouldAutoExpandFull, useThreadExpandPrefs } from './use-opened'
+
+type ContentPart = { item: ToolContent; index: number }
+
+const isDiffPart = (
+  part: ContentPart,
+): part is ContentPart & { item: Extract<ToolContent, { type: 'diff' }> } =>
+  part.item.type === 'diff'
 
 /**
  * A tool call's details, as sections of its step's card: its command and what it printed, its text
@@ -119,6 +128,8 @@ export const ToolBody = memo(function ToolBody({
     media.length === 0 &&
     !command &&
     !Object.values(failureDetails ?? {}).some(Boolean)
+  const diffs = visibleContent.filter(isDiffPart)
+  const grouped = new Set(diffs.map((part) => part.item.path)).size > 1
   return (
     <>
       {command && (
@@ -198,12 +209,12 @@ export const ToolBody = memo(function ToolBody({
         </ToolCallSection>
       )}
       {visibleContent.map(({ item: c, index }) => {
-        const block = (shown: typeof c) => (
+        const block = (shown: typeof c, at = index) => (
           <ContentBlock
-            key={index}
+            key={at}
             sessionId={sessionId}
             entryId={entryId}
-            index={index}
+            index={at}
             content={shown}
             projectPath={projectPath}
             full={full}
@@ -227,6 +238,21 @@ export const ToolBody = memo(function ToolBody({
             </ToolCallSection>
           )
         }
+        if (c.type === 'diff' && grouped) {
+          // A file's hunks show together, where its first one stands.
+          const own = diffs.filter((part) => part.item.path === c.path)
+          if (own[0]!.index !== index) return null
+          return (
+            <ToolFileSection
+              key={index}
+              path={c.path}
+              diffs={own.map((part) => part.item)}
+              projectPath={projectPath}
+            >
+              {own.map((part) => block(part.item, part.index))}
+            </ToolFileSection>
+          )
+        }
         if (c.type === 'diff' && !onlyBlock) {
           return (
             <ToolCallSection key={index} label={t('toolCall.section.changes')} labels={labels}>
@@ -245,26 +271,23 @@ export const ToolBody = memo(function ToolBody({
 export function ToolSummary({
   entry,
   target,
+  files,
   note,
 }: {
   entry: ToolEntry
   target: string
+  /** Every file of an edit whose target counts them, for the tooltip. */
+  files?: string
   note?: string
 }) {
   const stats = useDiffStats(entry.content)
   const line = singleLineCommandPreview(target)
   return (
-    <span title={target}>
-      <span className="ks-tool-target" data-search-body="">
+    <span title={files ?? target}>
+      <span className="ks-tool-target" data-counted={files && ''} data-search-body="">
         {line}
       </span>
-      {stats && (stats.insertions > 0 || stats.deletions > 0) && (
-        <span className="ks-tool-stats tabular">
-          {' '}
-          <span className="ks-tool-add">+{stats.insertions}</span>{' '}
-          <span className="ks-tool-del">−{stats.deletions}</span>
-        </span>
-      )}
+      <DiffCounts stats={stats} />
       {note && <span className="ks-tool-note"> · {note}</span>}
     </span>
   )

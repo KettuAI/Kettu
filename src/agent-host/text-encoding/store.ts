@@ -12,6 +12,8 @@ export const ENCODING_PROJECTS_LIMIT = 200
 interface KeptEncoding {
   encoding: TextEncoding
   at: number
+  /** Chosen although the text reads badly in it. */
+  insisted?: true
 }
 
 interface ProjectEncodings {
@@ -48,7 +50,11 @@ export function parseFileEncodings(data: Record<string, unknown>): FileEncodings
     const files: Record<string, KeptEncoding> = {}
     for (const [file, value] of Object.entries(kept.files)) {
       if (!isRecord(value) || !isTextEncoding(value.encoding)) continue
-      files[file] = { encoding: value.encoding, at: timeOf(value.at) }
+      files[file] = {
+        encoding: value.encoding,
+        at: timeOf(value.at),
+        ...(value.insisted === true && { insisted: true }),
+      }
     }
     projects[folder] = {
       encoding: isTextEncoding(kept.encoding) ? kept.encoding : null,
@@ -94,29 +100,56 @@ export class FileEncodingStore {
   async get(project: string, file: string): Promise<EncodingChoice> {
     await this.ready
     const kept = Object.hasOwn(this.data.projects, project) ? this.data.projects[project]! : null
+    const own = kept && Object.hasOwn(kept.files, file) ? kept.files[file]! : null
     return {
-      file: kept && Object.hasOwn(kept.files, file) ? kept.files[file]!.encoding : null,
+      file: own?.encoding ?? null,
       project: kept?.encoding ?? null,
+      ...(own?.insisted && { insisted: true }),
     }
   }
 
-  /** Keeps a choice for the file, and a legacy one for its project; null makes both automatic. */
-  async set(project: string, file: string, encoding: TextEncoding | null): Promise<void> {
+  /**
+   * Keeps a choice for the file, and a legacy one for its project; null makes both automatic. To
+   * choose what the file already has is to insist on it.
+   */
+  async set(
+    project: string,
+    file: string,
+    encoding: TextEncoding | null,
+    insisted = false,
+  ): Promise<void> {
     await this.ready
     const at = this.now()
     const was = Object.hasOwn(this.data.projects, project) ? this.data.projects[project]! : null
     const files = { ...was?.files }
+    const again = Object.hasOwn(files, file) && files[file]!.encoding === encoding
     delete files[file]
-    if (encoding !== null) files[file] = { encoding, at }
+    if (encoding !== null) {
+      files[file] = { encoding, at, ...((insisted || again) && { insisted: true }) }
+    }
     const legacy = encoding !== null && !encoding.startsWith('utf-')
     const next: ProjectEncodings = {
       encoding: encoding === null ? null : legacy ? encoding : (was?.encoding ?? null),
       at,
       files: newest(files, ENCODING_FILES_LIMIT),
     }
+    this.keep(project, next)
+  }
+
+  /** Drops the file's own choice, unless another was made since; its project's stays. */
+  async forget(project: string, file: string, encoding: TextEncoding): Promise<void> {
+    await this.ready
+    const was = Object.hasOwn(this.data.projects, project) ? this.data.projects[project]! : null
+    if (!was || !Object.hasOwn(was.files, file) || was.files[file]!.encoding !== encoding) return
+    const files = { ...was.files }
+    delete files[file]
+    this.keep(project, { ...was, files })
+  }
+
+  private keep(project: string, next: ProjectEncodings): void {
     const projects = { ...this.data.projects }
     delete projects[project]
-    if (next.encoding !== null || Object.keys(files).length > 0) projects[project] = next
+    if (next.encoding !== null || Object.keys(next.files).length > 0) projects[project] = next
     this.data = { version: 1, projects: newest(projects, ENCODING_PROJECTS_LIMIT) }
     this.file.save(this.data)
   }

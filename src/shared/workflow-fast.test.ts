@@ -5,6 +5,9 @@ import {
   explicitFastFromValues,
   fastValueFromConfig,
   speedChoiceForFast,
+  applyStepTier,
+  stepSpeedFromConfig,
+  stepSpeedFromValues,
 } from './workflow-fast'
 
 function codexConfig(fastDefault: boolean): ConfigOption[] {
@@ -104,5 +107,42 @@ describe('workflow-fast option serialization (#5218)', () => {
     const outFallback: Record<string, string | boolean> = {}
     applyFastOption(outFallback, undefined, false, 'fast-mode')
     expect(outFallback).toEqual({ 'fast-mode': false })
+  })
+})
+
+describe('a step speed other than Standard and Fast (#9938)', () => {
+  it('keeps the tier, with the speed an older host runs beside it', () => {
+    const ultrafast = { fast: true, serviceTier: 'ultrafast' }
+    expect(stepSpeedFromConfig(codexMultiTierConfig('ultrafast'))).toEqual(ultrafast)
+    expect(stepSpeedFromValues({ 'service-tier': 'ultrafast' })).toEqual(ultrafast)
+    // A slower tier must not run as Fast there.
+    expect(stepSpeedFromConfig(codexMultiTierConfig('flex'))).toEqual({
+      fast: false,
+      serviceTier: 'flex',
+    })
+  })
+
+  it('stores Standard and Fast as before', () => {
+    expect(stepSpeedFromConfig(codexMultiTierConfig('priority'))).toEqual({ fast: true })
+    expect(stepSpeedFromConfig(codexMultiTierConfig('default'))).toEqual({ fast: false })
+    expect(stepSpeedFromConfig(codexConfig(true))).toEqual({ fast: true })
+    expect(stepSpeedFromValues({ 'fast-mode': false })).toEqual({ fast: false })
+    expect(stepSpeedFromValues({})).toEqual({})
+  })
+
+  it('reads the tier back into the menu, and says when the model lacks it', () => {
+    const offering = { config: codexMultiTierConfig('priority') }
+    const offered = {}
+    expect(applyStepTier(offered, offering, '6-luna', 'ultrafast')).toBe(true)
+    expect(offered).toEqual({ 'service-tier': 'ultrafast' })
+
+    const lacking = {}
+    expect(applyStepTier(lacking, { config: codexConfig(true) }, '6-luna', 'ultrafast')).toBe(false)
+    expect(lacking).toEqual({ 'fast-mode': false })
+
+    // Another model than the one whose options are known is not judged by them.
+    const unknown = {}
+    expect(applyStepTier(unknown, { config: codexConfig(true) }, 'other', 'ultrafast')).toBe(true)
+    expect(unknown).toEqual({ 'service-tier': 'ultrafast' })
   })
 })

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowDown02Icon,
@@ -269,6 +269,7 @@ export function CommandLogsDialog({
   const [followLive, setFollowLive] = useState(true)
   const [pausedAt, setPausedAt] = useState<PausedLogPosition | null>(null)
   const [copiedKey, setCopiedKey] = useState<'cmd' | 'log' | 'path' | null>(null)
+  const shownRunId = useRef<string | null>(null)
   const [seenRunId, setSeenRunId] = useState<string | null>(openRunId)
   const [searchIme] = useState(createImeCompositionGuard)
 
@@ -307,7 +308,12 @@ export function CommandLogsDialog({
     setOnlyIssues(false)
     setFollowLive(true)
     setPausedAt(null)
+    setCopiedKey(null)
   }
+
+  useLayoutEffect(() => {
+    shownRunId.current = selectedId
+  }, [selectedId])
 
   useEffect(() => {
     searchIme.reset()
@@ -454,7 +460,11 @@ export function CommandLogsDialog({
 
   const handleCopyText = (key: 'cmd' | 'log' | 'path', value: string | null) => {
     if (!value) return
-    void copyOrTell(value, () => setCopiedKey(key))
+    const runId = selectedId
+    void copyOrTell(value, () => {
+      // Another run may be shown by the time the copy ends.
+      if (shownRunId.current === runId) setCopiedKey(key)
+    })
   }
 
   const handleDownloadLog = () => {

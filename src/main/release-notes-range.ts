@@ -20,21 +20,32 @@ export interface GitHubReleasesPage {
   items: ReleaseNotes[]
   /** Every published version on the page, with those that `items` leaves out. */
   versions: string[]
+  /** Those of `versions` whose notes were too long to take. */
+  tooLong: string[]
   hasMore: boolean
 }
 
 export interface ListedReleases {
   /** Releases in `(from, to]` that were read, each version once. */
   releases: Map<string, ReleaseNotes>
-  /** The oldest version seen. A version above it that was not read is not in the list. */
+  /**
+   * The oldest version of the range seen. A version above it that is neither read nor in `tooLong`
+   * is not in the list.
+   */
   oldestSeen: string | null
+  /** Versions in `(from, to]` that are in the list without their notes, which were too long. */
+  tooLong: Set<string>
   /** Older releases of the range were left out, because of the limit or the page cap. */
   truncated: boolean
   /** Why reading stopped early; what was read before is kept. */
   error: unknown
 }
 
-/** Reads the GitHub list page by page until the start version, the limit or a failed page. */
+/**
+ * Reads the GitHub list page by page until a page with nothing above the start version, the limit
+ * or a failed page. The list is in the order of publishing, so an old version among newer ones,
+ * such as a fix for an older branch, does not end it.
+ */
 export async function listReleasesInRange(
   fromVersion: string,
   toVersion: string,
@@ -43,45 +54,56 @@ export async function listReleasesInRange(
 ): Promise<ListedReleases> {
   const includePrerelease = isPrereleaseVersion(toVersion)
   const releases = new Map<string, ReleaseNotes>()
+  const tooLong = new Set<string>()
   let oldestSeen: string | null = null
+  const counts = (version: string): boolean => includePrerelease || !isPrereleaseVersion(version)
+  const inRange = (version: string): boolean =>
+    counts(version) &&
+    compareReleaseVersions(version, toVersion) <= 0 &&
+    compareReleaseVersions(version, fromVersion) > 0
 
   for (let page = 1; page <= RELEASE_NOTES_LIST_MAX_PAGES; page++) {
     let result: GitHubReleasesPage
     try {
       result = await readPage(page)
     } catch (error) {
-      return { releases, oldestSeen, truncated: false, error }
+      return { releases, oldestSeen, tooLong, truncated: false, error }
     }
     for (const version of result.versions) {
+      if (!inRange(version)) continue
       if (oldestSeen === null || compareReleaseVersions(version, oldestSeen) < 0) {
         oldestSeen = version
       }
     }
     for (const item of result.items) {
-      if (!includePrerelease && isPrereleaseVersion(item.version)) continue
-      if (compareReleaseVersions(item.version, toVersion) > 0) continue
-      if (compareReleaseVersions(item.version, fromVersion) <= 0) continue
+      if (!inRange(item.version)) continue
       // A release published while paging moves the last one of a page onto the next page too.
       if (!releases.has(item.version)) releases.set(item.version, item)
     }
-    if (releases.size > limit) return { releases, oldestSeen, truncated: true, error: null }
-    // Any version at or below the start ends it, as the start itself may have been deleted.
-    const reachedFrom = oldestSeen !== null && compareReleaseVersions(oldestSeen, fromVersion) <= 0
+    for (const version of result.tooLong) if (inRange(version)) tooLong.add(version)
+    if (releases.size > limit) {
+      return { releases, oldestSeen, tooLong, truncated: true, error: null }
+    }
+    const counted = result.versions.filter(counts)
+    const reachedFrom =
+      counted.length > 0 &&
+      counted.every((version) => compareReleaseVersions(version, fromVersion) <= 0)
     if (reachedFrom || !result.hasMore) {
-      return { releases, oldestSeen, truncated: false, error: null }
+      return { releases, oldestSeen, tooLong, truncated: false, error: null }
     }
   }
-  return { releases, oldestSeen, truncated: true, error: null }
+  return { releases, oldestSeen, tooLong, truncated: true, error: null }
 }
 
 /**
  * The stable versions in `(from, to]` that may exist but were not read, newest first, or null when
- * they cannot be told from the version numbers.
+ * they cannot be told from the version numbers. `listed` holds those that do exist.
  */
 export function unreadPatchVersions(
   fromVersion: string,
   toVersion: string,
   oldestSeen: string | null,
+  listed: ReadonlySet<string>,
   has: (version: string) => boolean,
 ): string[] | null {
   const from = parseReleaseVersion(fromVersion)
@@ -93,7 +115,10 @@ export function unreadPatchVersions(
     const version = `${to.major}.${to.minor}.${patch}`
     if (has(version)) continue
     const absentFromList =
-      patch !== to.patch && oldestSeen !== null && compareReleaseVersions(version, oldestSeen) >= 0
+      patch !== to.patch &&
+      !listed.has(version) &&
+      oldestSeen !== null &&
+      compareReleaseVersions(version, oldestSeen) >= 0
     if (!absentFromList) unread.push(version)
   }
   return unread
