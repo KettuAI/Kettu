@@ -163,7 +163,18 @@
     "noModelNamed": "No “{{query}}”",
     "noModelNamedHint": "None of your providers has it. ",
     "findProvider": "Find a provider that does",
-    "retrying": "Retrying"
+    "retrying": "Retrying",
+    "refresh": {
+      "label": "Refresh models",
+      "reading": "Reading models…",
+      "later": "{{agent}} is working. Its models refresh once it is idle.",
+      "unread": "{{agent}} gave no models. Start a session with it, then try again."
+    },
+    "newer": {
+      "text": "{{agent}} {{version}} may bring new models",
+      "updating": "Updating {{agent}}…",
+      "update": "Update"
+    }
   },
   "heldOutside": {
     "strip": "This session is open in a terminal. Exit it there with /exit, and its conversation shows up here."

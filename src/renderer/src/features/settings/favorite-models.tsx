@@ -8,7 +8,12 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Add01Icon, Delete02Icon, DragDropVerticalIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  Delete02Icon,
+  DragDropVerticalIcon,
+  RefreshIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   MAX_PINNED_MODELS,
@@ -38,6 +43,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
 import {
   modelLists,
   resolveProviderModelName,
@@ -46,8 +52,10 @@ import {
 import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
+import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostHas, useMaxPinnedModels } from '@renderer/lib/host-features'
+import { useNow } from '@renderer/lib/use-now'
 import {
   optionsFailed,
   optionsLoaded,
@@ -94,6 +102,30 @@ const EMPTY_SAVED_MODELS: readonly string[] = []
 
 const DEFERRED_MODEL_ROW_CLASS =
   'k-row shrink-0 [contain-intrinsic-size:auto_48px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]'
+
+const JUST_NOW_MS = 60_000
+
+/** Reads the agent's own models again, and says when they were read. */
+function ReadModelsAgain({ status, readAt }: { status: AgentStatus; readAt: number | undefined }) {
+  const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const now = useNow()
+  const models = useModelRefresh(hostId, status)
+  if (!models) return null
+  const read = !readAt
+    ? null
+    : now - readAt < JUST_NOW_MS
+      ? t('providers.models.updatedNow')
+      : t('providers.models.updatedAgo', { ago: mediumAgo(readAt, now) })
+  return (
+    <IconAction
+      label={[t('providers.models.update'), read].filter(Boolean).join(' · ')}
+      icon={RefreshIcon}
+      busy={models.phase === 'turning'}
+      onClick={models.refresh}
+    />
+  )
+}
 
 /**
  * Unified Settings › Agents › [Agent] › Models table:
@@ -445,11 +477,18 @@ export const FavoriteModelsGroup = memo(
               label: groupTitle,
               description: groupDesc,
               ...(showPinColumn && { count: `${pinnedCount} / ${maxPinned}` }),
-              actions: showPinColumn ? (
-                <SetButton variant="ghost" disabled={pinnedCount === 0} onClick={reset}>
-                  {t('agents.favorites.reset')}
-                </SetButton>
-              ) : undefined,
+              actions: (!officialDisabled || showPinColumn) && (
+                <>
+                  {!officialDisabled && (
+                    <ReadModelsAgain status={status} readAt={entry?.observedAt} />
+                  )}
+                  {showPinColumn && (
+                    <SetButton variant="ghost" disabled={pinnedCount === 0} onClick={reset}>
+                      {t('agents.favorites.reset')}
+                    </SetButton>
+                  )}
+                </>
+              ),
             }}
           />
           {showPinColumn && (
