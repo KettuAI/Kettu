@@ -642,7 +642,7 @@
       },
       "agentsRegister": {
         "name": "Add agents",
-        "description": "Add an agent that Kettu starts on this computer and that you can pick for a session."
+        "description": "Add an agent you can pick for a session. It’s a program the plugin chooses, and Kettu starts it on this computer with your access."
       },
       "extensionsRegister": {
         "name": "Add extensions",
@@ -1205,6 +1205,16 @@
       "crashBannerTitle": "Paused after repeated crashes",
       "latestError": "Latest error: {{error}}",
       "reEnable": "Re-enable"
+    },
+    "listen": {
+      "title": "Receives requests",
+      "none": "No address open",
+      "noneNote": "The plugin opens one when its script needs it.",
+      "off": "Turn the plugin on to use it.",
+      "onNetwork": "{{name}} on your local network",
+      "copy": "Copy the address of {{name}}",
+      "lan": "Allow from your local network",
+      "lanNote": "Other devices on the same network can send requests too, if they know the address."
     }
   },
   "skill": {

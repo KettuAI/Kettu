@@ -1073,6 +1073,8 @@ export interface AgentStatus {
   harnessId: HarnessId
   harnessName: string
   isDefault: boolean
+  /** The plugin that added it, whose agent leaves with it; `icon` is an image URL. */
+  plugin?: { id: string; name: string; icon: string | null }
   registered?: boolean // absent on older hosts; catalog entries are not necessarily agents
   uninstalled?: boolean // removed from Kettu; Install brings it back
   /** The command that removes the user's own program, when its install route has one. */

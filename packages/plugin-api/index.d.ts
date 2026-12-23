@@ -101,23 +101,46 @@ export interface SessionTurn {
   toolsOmitted?: number
 }
 
+/**
+ * What a request sends: text, bytes as base64, or a file `network.download` kept, whose handle is
+ * used up by it.
+ */
+export type RequestBody = string | { base64: string } | { handle: string }
+
 export interface FetchInit {
-  /** 支持 GET、HEAD、POST、PUT、PATCH、DELETE、MKCOL、PROPFIND；省略时默认为 GET。 */
+  /**
+   * GET by default, or HEAD, POST, PUT, PATCH, DELETE, MKCOL or PROPFIND; any other one too, except
+   * CONNECT, with `network:*`.
+   */
   method?: string
   /** Kettu sets Host, Content-Length and the other connection headers itself. */
   headers?: Record<string, string>
-  /** Text of at most 256 KB (2,560 KB for `syncBackend` plugins); not for GET and HEAD. */
-  body?: string
+  /**
+   * At most 256 KB (2,560 KB for `syncBackend` plugins), a downloaded file as large as it is; not
+   * for GET and HEAD.
+   */
+  body?: RequestBody
   /** Request timeout in milliseconds (1,000 to 60,000; default 20,000). */
   timeoutMs?: number
+  /**
+   * Whether a redirect is followed, each address on the way checked like the first: `follow` with
+   * `network:*`, else `manual`, which gives the redirect as the answer. The headers Authorization,
+   * Cookie, X-API-Key, X-Goog-API-Key and API-Key do not go on to another origin.
+   */
+  redirect?: 'follow' | 'manual'
 }
 
 export interface FetchResponse {
   status: number
   /** Lowercase names; a header sent more than once is joined with ", ". */
   headers: Record<string, string>
-  /** At most 256 KB of UTF-8 text (2,560 KB for `syncBackend` plugins). */
+  /**
+   * At most 256 KB of UTF-8 text (2,560 KB for `syncBackend` plugins). A larger answer fails the
+   * call: `network.open` reads one in parts.
+   */
   body: string
+  /** Where the answer came from; only after a redirect was followed. */
+  url?: string
 }
 
 export type BotChannelConnectionState =
@@ -868,13 +891,20 @@ export interface KettuCalls {
   /** Every key, sorted. */
   'storage.keys': { args: []; result: string[] }
   /**
-   * 需要目标域名对应的 `network:<domain>` 权限（仅允许默认端口 HTTPS，不跟随重定向，且禁止访问本机或私网地址）；
-   * 或声明 `network.custom` 权限以放行用户在插件 URL 设置项 / Bot 渠道连接 URL 字段中显式配置的源（可支持 `http://`、自定义端口及本机/私网地址，仍不跟随重定向）。
+   * Sends one request and gives its whole answer. Needs `network:<domain>` for the host, over https
+   * on the default port; or `network:*` for any public address, http and other ports included; or
+   * `network.custom` for an origin the user entered in one of the plugin's `url` settings or Bot
+   * channel connections, http, other ports, this computer and private networks included. Without
+   * `network.custom` and the user's entry, this computer and private networks are always refused,
+   * also behind a redirect or a name that leads there. Fails when no answer comes in time and when
+   * the answer is larger than `body` may be.
    */
   'network.fetch': { args: [url: string, init?: FetchInit]; result: FetchResponse }
   /**
-   * 权限规则与 `network.fetch` 一致：需要 `network:<domain>`（默认端口 HTTPS 且禁止私网）或声明 `network.custom` 以放行配置内 URL 源的 `http://`、自定义端口及私网地址。
-   * 执行 GET 并将响应体暂存于主机供渠道消息附件使用，单文件上限 10 MB，不跟随重定向；单插件最多暂存 10 个文件、总计 64 MB，待 `bots.inbound` 消费或过期后释放。
+   * Gets a file and keeps it on the host, for a channel message, `bots.inbound` or the body of
+   * another request: at most 10 MB each, and 10 files or 64 MB at once, until it is used or
+   * expires. Needs what `network.fetch` needs for the same address, and follows redirects as it
+   * does.
    */
   'network.download': { args: [url: string, init?: DownloadInit]; result: DownloadResponse }
   /**
@@ -937,25 +967,20 @@ export interface KettuCalls {
     result: { request: string; decision: 'allow_once' | 'deny' }
   }
   /**
-   * Needs `network:<domain>` (or `network.custom` for an origin that one of its URL settings or
-   * a URL field of one of its Bot channel connections names). Opens a host-managed WebSocket
-   * connection. A plugin may have 4 open, and one more for each of its Bot channel connections that
-   * is running, so every Bot keeps its own and a dropped one can reconnect.
+   * Opens a WebSocket the host holds; what comes in are `network.ws.*` events. Needs what
+   * `network.fetch` needs for the same host, over wss, and over ws where http is allowed there.
+   * There is no limit on how many are open. They close when the plugin stops.
    */
   'network.ws.open': {
     args: [options: { url: string; headers?: Record<string, string>; protocols?: string[] }]
     result: { id: string }
   }
-  /**
-   * 需要 `network` 权限（`network:<domain>` 或 `network.custom`）：向已打开的主机托管 WebSocket 发送文本或 base64 二进制帧。
-   */
+  /** Needs a `network` permission: sends text, or bytes as base64, on a WebSocket that is open. */
   'network.ws.send': {
     args: [options: { id: string; data: string; encoding?: 'text' | 'base64' }]
     result: null
   }
-  /**
-   * 需要 `network` 权限（`network:<domain>` 或 `network.custom`）：关闭指定的主机托管 WebSocket 连接。
-   */
+  /** Needs a `network` permission: closes a WebSocket. */
   'network.ws.close': {
     args: [options: { id: string; code?: number; reason?: string }]
     result: null
@@ -1499,7 +1524,102 @@ export interface KettuCalls {
 
   // Receiving requests
 
+  /**
+   * Sends a request and answers once the headers are here, with a handle its body is read from in
+   * parts with `network.read`: for long downloads, server-sent events and answers of any size.
+   * Needs what `network.fetch` needs for the same address. Fails like `network.fetch`, but for its
+   * headers alone; a body may take as long as it likes. The handle ends with the script.
+   */
+  'network.open': { args: [url: string, init?: OpenInit]; result: OpenedResponse }
+  /**
+   * Starts a request whose body the script writes in parts with `network.write`; `network.finish`
+   * ends the body and gives the answer. Needs what `network.fetch` needs for the same address. A
+   * redirect is not followed, since the body is gone by then.
+   */
+  'network.start': { args: [url: string, init?: StartInit]; result: { handle: string } }
+  /**
+   * The next part of a body, up to 512 KB: of `network.open`, `network.finish`, or a request with a
+   * `bodyHandle`. It waits up to 25 seconds for something to come; an empty part that is not `done`
+   * says that nothing did, so ask again. After the last part the handle is closed. Text never ends
+   * in the middle of a character. Fails when the connection broke, and while another read of the
+   * same handle waits.
+   */
+  'network.read': {
+    args: [handle: string, options?: { encoding?: 'text' | 'base64' }]
+    result: { data: string; done: boolean }
+  }
+  /**
+   * Writes the next part, at most 512 KB, of a request of `network.start`, or of an answer given
+   * with `more`, whose handle is the request's `id`. It waits while the other side is slow to take
+   * the part before; when it fails for that, send the same part again.
+   */
+  'network.write': {
+    args: [handle: string, data: string, options?: { encoding?: 'text' | 'base64' }]
+    result: null
+  }
+  /**
+   * Ends a body. For a request of `network.start` it gives the answer, whose body is read from the
+   * same handle; for an answer given with `more` it gives null. `timeoutMs` is how long the
+   * answer's headers may take, 60 seconds by default and 300 at most.
+   */
+  'network.finish': {
+    args: [handle: string, options?: { timeoutMs?: number }]
+    result: OpenedResponse | null
+  }
+  /**
+   * Closes a handle of `network.open`, `network.start` or `network.listen`, or a `bodyHandle`, and
+   * the connection behind it. One that is closed already is no error.
+   */
+  'network.close': { args: [handle: string]; result: null }
+  /**
+   * Needs `network.listen`: takes HTTP requests on this computer, each as a `network.request`
+   * event. The answer has the whole address, which starts with a secret only the plugin gets; the
+   * name keeps its port and secret across restarts. A request is refused when it lacks the secret,
+   * when its `Host` is not this listener, and when a web page sends it whose site is not in
+   * `origins`. The user can open it to the local network on the plugin's page. The same name again
+   * replaces the listener; `network.close` or the end of the script closes it. Fails when the port
+   * asked for is taken.
+   */
+  'network.listen': { args: [options: ListenOptions]; result: NetworkListener }
+
   // Models, providers and agents
+
+  /**
+   * Needs `models.ask`: asks a model one question, with no tools, and gives its answer. It goes to
+   * the light model the user chose for small tasks, or to a model of `provider`. It costs what the
+   * user's own questions cost, and is counted under the plugin's name. At most 4 questions of a
+   * plugin run at once, the others wait; one fails after 5 minutes. Also fails when no model is set
+   * up, when the provider refuses, and with `format: 'json'` when the answer is not JSON.
+   */
+  'models.ask': { args: [question: ModelQuestion]; result: ModelAnswer }
+  /**
+   * Needs `providers.register`: adds a model provider, or replaces the plugin's own one of the same
+   * `id`. It is listed under Settings › Model providers with the plugin's name, stays while the
+   * plugin is on, and goes with it. No agent uses it before the user turns it on for that agent.
+   * The key is what the user entered in `keySetting`; no call gives it back.
+   */
+  'providers.register': { args: [provider: ProviderRegistration]; result: { provider: string } }
+  /** Needs `providers.register`: changes what is given of a provider the plugin registered. */
+  'providers.update': {
+    args: [provider: Pick<ProviderRegistration, 'id'> & Partial<ProviderRegistration>]
+    result: { provider: string }
+  }
+  /** Needs `providers.register`: takes a provider of the plugin's away; `id` as it was registered. */
+  'providers.unregister': { args: [id: string]; result: null }
+  /**
+   * Needs `agents.register`: adds an agent that speaks the Agent Client Protocol over its standard
+   * input and output, or replaces the plugin's own one of the same `id`. Kettu starts the program
+   * you name on this computer with the user's access, for a session on it and to read what it
+   * offers, in the environment `process.run` gives. It is listed with the plugin's name, stays while
+   * the plugin is on, and goes with all it started when the plugin does; its sessions keep their
+   * history. `available` is false when the command was not found.
+   */
+  'agents.register': {
+    args: [agent: AgentRegistration]
+    result: { agent: string; available: boolean }
+  }
+  /** Needs `agents.register`: takes an agent of the plugin's away; `id` as it was registered. */
+  'agents.unregister': { args: [id: string]; result: null }
 
   // Kettu's own tools
 
@@ -2585,7 +2705,17 @@ export interface KettuEvents {
 
   // Receiving requests
 
+  /**
+   * Needs `network.listen`: a request to one of the plugin's listeners. The listener returns the
+   * answer, within 30 seconds; without one the caller gets the status 500, and 504 after that time.
+   * With several listeners of the event the first answer that is an object counts.
+   */
+  'network.request': ListenerRequest
+
   // Models, providers and agents
+
+  /** Needs `models.ask`: the next piece of an answer asked for with `stream`; `id` as given then. */
+  'models.delta': { id: string; text: string }
 
   // Kettu's own tools
 
@@ -2679,6 +2809,7 @@ export interface KettuHookResults {
   'memory.update': MemoryBackendWriteResult
   'memory.delete': MemoryBackendDeleteResult
   'quota.read': ExternalQuotaResponse
+  'network.request': ListenerAnswer
 }
 
 /**
@@ -2750,6 +2881,10 @@ export type PluginPermission =
   | 'extensions.register'
   | 'bots.bridge'
   | 'network.custom'
+  | 'network.listen'
+  | 'models.ask'
+  | 'providers.register'
+  | 'agents.register'
   | 'kettu.connector'
   | 'remote.hosts'
   | 'remote.stream'
@@ -2770,6 +2905,8 @@ export type PluginPermission =
   | 'process.run'
   | 'git.read'
   | 'git.write'
+  /** Any public address. */
+  | 'network:*'
   | `network:${string}`
 
 /** 插件在清单中声明的一条设置项。 */
@@ -3759,7 +3896,186 @@ export interface PluginPullRequest {
 
 // Receiving requests
 
+export interface OpenInit extends Omit<FetchInit, 'timeoutMs'> {
+  /** At most about 1 MB of text or base64, a downloaded file as large as it is. */
+  body?: RequestBody
+  /** How long the headers of the answer may take: 1,000 to 300,000 ms; default 60,000. */
+  timeoutMs?: number
+}
+
+export interface StartInit {
+  /** POST by default; any method that has a body. */
+  method?: string
+  headers?: Record<string, string>
+  /** The body's size in bytes, for a server that has to know it before; then exactly that much is sent. */
+  size?: number
+}
+
+export interface OpenedResponse {
+  /** What `network.read` takes for the body, and `network.close` once it is not needed. */
+  handle: string
+  status: number
+  /** Lowercase names; a header sent more than once is joined with ", ". */
+  headers: Record<string, string>
+  /** Where the answer came from, after redirects. */
+  url: string
+}
+
+export interface ListenOptions {
+  /** What the plugin's page calls it, at most 60 characters. It keeps its address under this name. */
+  name: string
+  /** 1024 to 65535; left out, a free one that the name keeps. */
+  port?: number
+  /** Sites whose pages may send requests, as `https://app.example.com`; at most 50. */
+  origins?: string[]
+  /** Host names it is reached by from elsewhere, as through a tunnel; at most 50. */
+  hosts?: string[]
+}
+
+export interface NetworkListener {
+  /** What `network.close` takes. */
+  handle: string
+  name: string
+  /** `http://127.0.0.1:<port>/<secret>`: put your own path after it. Whoever has it can call it. */
+  url: string
+  port: number
+}
+
+export interface ListenerRequest {
+  /** The handle for `network.write` and `network.finish` after an answer with `more`. */
+  id: string
+  /** The `name` of the listener it came to. */
+  listener: string
+  method: string
+  /** What follows the listener's address: `/` at least. */
+  path: string
+  /** From the `?`, or empty. */
+  search: string
+  /** What `search` names; of a name given twice, the first. */
+  query: Record<string, string>
+  /** Lowercase names. */
+  headers: Record<string, string>
+  /** Null when the body is large or slow: read `bodyHandle` then. */
+  body: string | null
+  /** `base64` for a body that is not UTF-8 text. */
+  encoding: 'text' | 'base64'
+  /** What `network.read` takes; read what you need of it before you answer. */
+  bodyHandle: string | null
+  /** The caller's address. */
+  from: string
+}
+
+/** What a `network.request` listener returns. */
+export interface ListenerAnswer {
+  /** 200 to 599; 200 by default. */
+  status?: number
+  /** Kettu sets the connection's headers and those that say which sites may read the answer. */
+  headers?: Record<string, string | string[]>
+  /**
+   * Text or base64, at most about 1 MB; or the handle of a file `network.download` kept, or of a
+   * body `network.open` opened, which goes on without passing through the script.
+   */
+  body?: string | { base64: string } | { handle: string } | null
+  /** The body goes on: write it with `network.write(request.id, …)` and end it with `network.finish`. */
+  more?: boolean
+}
+
 // Models, providers and agents
+
+interface ModelQuestionBase {
+  /** What the model is told before the question. */
+  system?: string
+  /** `json` asks for a JSON value and gives it as `json` in the answer. */
+  format?: 'text' | 'json'
+  /** With `format: 'json'`: a JSON Schema the model is shown. The answer is not checked against it. */
+  schema?: Record<string, unknown>
+  /** An id of `providers.list`, or one that `providers.register` gave. */
+  provider?: string
+  /** A model of `provider`; its first one when left out. */
+  model?: string
+  /** How long the answer may get, in tokens; only a named `provider` keeps to it. */
+  maxTokens?: number
+  /** Sends the text as it comes in `models.delta` events with this `id`; the answer still has it all. */
+  stream?: boolean
+  /** Required with `stream`; at most 100 characters. */
+  id?: string
+}
+
+export type ModelQuestion = ModelQuestionBase &
+  (
+    | { prompt: string; messages?: undefined }
+    | {
+        prompt?: undefined
+        /** A conversation of at most 500 messages, the last one the user's. */
+        messages: { role: 'user' | 'assistant'; content: string }[]
+      }
+  )
+
+export interface ModelAnswer {
+  text: string
+  /** What the text holds, with `format: 'json'`. */
+  json?: unknown
+  /** The model that answered; null when it is not known. */
+  model: string | null
+  /** The provider asked; null when an agent answered. */
+  provider: string | null
+  /** The agent whose light model answered; null for a provider's. */
+  agent: string | null
+  /** In tokens; null when they are not known. */
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number } | null
+  /** The answer stopped at its limit. */
+  truncated: boolean
+}
+
+export interface ProviderRegistration {
+  /** The plugin's own name for it: at most 48 lowercase letters, digits, "-" and "_". */
+  id: string
+  /** What the user sees. */
+  name: string
+  protocol: 'anthropic' | 'chat' | 'responses' | 'gemini'
+  /**
+   * The API's address up to its version, as `https://api.example.com/v1`: https on a public host,
+   * or an origin the user entered in one of the plugin's `url` settings, with `network.custom`.
+   */
+  baseUrl: string
+  /** At least one: its id, or more about it. */
+  models: (string | ProviderModelInput)[]
+  /** The key of the plugin's `secret` setting that holds the API key; left out for none. */
+  keySetting?: string | null
+  /** How the key is sent: `bearer` by default. */
+  auth?: 'bearer' | 'x-api-key'
+}
+
+export interface ProviderModelInput {
+  /** What the API calls it. */
+  id: string
+  name?: string
+  /** In tokens. */
+  contextWindow?: number
+  maxOutputTokens?: number
+  /** It can think before it answers. */
+  reasoning?: boolean
+}
+
+export interface AgentRegistration {
+  /** The plugin's own name for it: at most 24 lowercase letters, digits and "-". */
+  id: string
+  /** What the user sees, at most 60 characters. */
+  name: string
+  /** A program's name, looked up as in the user's terminal, or its whole path; no arguments. */
+  command: string
+  args?: string[]
+  /**
+   * Beside the user's own variables, which come without credentials: text, or the plugin's `secret`
+   * setting that holds it.
+   */
+  env?: Record<string, string | { secret: string }>
+  /**
+   * An SVG image as text, at most 8,192 characters; the plugin sign when left out. Drawn in
+   * `currentColor`, it takes the color of the text beside it.
+   */
+  icon?: string
+}
 
 // Kettu's own tools
 

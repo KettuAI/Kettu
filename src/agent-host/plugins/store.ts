@@ -128,6 +128,8 @@ export interface PluginRecord {
    * and keeps what it was installed with: see `controlsOf`.
    */
   controls?: PluginControls
+  /** The local network may reach what the plugin listens on; off while absent. */
+  listenLan?: boolean
 }
 
 /** The record of a plugin that is installed now, before anything of its version is in place. */
@@ -717,6 +719,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       status: statusOf(raw.status),
       toolAgents: toolAgentsOf(raw.toolAgents),
       ...(raw.controls === undefined ? {} : { controls: parsePluginControls(raw.controls) }),
+      ...(raw.listenLan === true ? { listenLan: true } : {}),
     }
   }
   const pendingRemovals = Array.isArray(data.pendingRemovals)

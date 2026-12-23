@@ -114,6 +114,20 @@ export function setPluginOn(
   )
 }
 
+/** Opens what the plugin listens on to the local network, or keeps it to its computer. */
+export function setPluginListenLan(
+  scope: HostScope,
+  plugin: InstalledKettuPlugin,
+  open: boolean,
+): Promise<InstalledKettuPlugin | null> {
+  return change(
+    scope,
+    plugin,
+    () => scope.request('plugins.setListenLan', { pluginId: plugin.id, open }),
+    'toast.changeFailed',
+  )
+}
+
 /** Picks the agents the plugin's tools go to; a failure shows as a toast and returns false. */
 export async function setPluginToolAgents(
   scope: HostScope,

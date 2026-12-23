@@ -44,7 +44,7 @@ import {
   type McpStatus,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
-import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
+import { flushLog, logFolder, logSecrets, redactLogText, writeLog } from '@shared/log/process-log'
 import {
   carryOf,
   servedInProject,
@@ -427,14 +427,7 @@ import { createPluginData } from './host/plugin-data'
 import { createPluginDomains, optionParts, type PluginHostParts } from './host/plugin-domains'
 import { PluginInterface } from './host/plugin-interface'
 import { createPluginViews } from './host/plugin-views'
-import {
-  createBinaryHttpsTransport,
-  createCustomBinaryTransport,
-  createCustomHttpTransport,
-  createHttpsTransport,
-  type BinaryHttpTransport,
-  type HttpTransport,
-} from './plugin-runtime/network'
+import { createBinaryHttpsTransport } from './plugin-runtime/network'
 import { PluginStorage } from './plugin-runtime/storage'
 import { PluginMemoryBackendDispatcher } from './plugin-runtime/memory-backend'
 import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
@@ -443,6 +436,7 @@ import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
 import { watchSyncedChanges } from './sync-changes'
 import { PluginTools } from './plugin-runtime/tools'
+import { createPluginTransports, type PluginTransports } from './plugin-runtime/transports'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
 import { PreparedRecords, preparedFile, settingsTargets } from './prepared'
@@ -544,6 +538,7 @@ import type {
 import { EnvironmentService } from './shell-env'
 import { hasUsableBoundProvider, type AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
+import { refuseOfPlugin, type ProviderPatch } from './plugin-runtime/provider-additions'
 import { mergeProviderToolOptions } from './providers/tool-options'
 import {
   ProtocolBridgeInstallError,
@@ -1053,13 +1048,8 @@ export class AgentHost {
   )
   /** The themes the plugins that are on bring, listed where main or the daemon reads them. */
   private readonly pluginThemes: PluginThemeIndex
-  /** The transport behind plugin scripts' `network.fetch`, through the agents' current proxy. */
-  private readonly pluginTransport: HttpTransport
-  /** The transport behind `network.custom` origins explicitly entered in a plugin's URL settings. */
-  private readonly pluginCustomTransport: HttpTransport
-  /** The same two for bodies read as bytes: link card images and `network.download`. */
-  private readonly pluginBinaryTransport: BinaryHttpTransport
-  private readonly pluginCustomBinaryTransport: BinaryHttpTransport
+  /** What plugins' scripts reach over http, through the agents' current proxy. */
+  private readonly pluginNet: PluginTransports
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
   /** The files of the messages plugins are sending now, which `network.upload` reads. */
@@ -1127,14 +1117,14 @@ export class AgentHost {
         answer: (pluginId, request, decision, from) =>
           this.pluginChannels.answer(pluginId, request, decision, from),
       },
-      transport: (request) => this.pluginTransport(request),
+      transport: (request) => this.pluginNet.text(request),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
-      customTransport: (request) => this.pluginCustomTransport(request),
+      customTransport: (request) => this.pluginNet.customText(request),
       isSyncBackend: (pluginId) => this.plugins.syncBackendOf(pluginId) !== null,
       files: this.pluginFiles,
       outboundFiles: this.outboundFiles,
-      binaryTransport: (request) => this.pluginBinaryTransport(request),
-      customBinaryTransport: (request) => this.pluginCustomBinaryTransport(request),
+      binaryTransport: (request) => this.pluginNet.binary(request),
+      customBinaryTransport: (request) => this.pluginNet.customBinary(request),
       ws: new Proxy({} as PluginWebSockets, {
         get: (_, prop) => {
           const target = this.pluginWebSockets as unknown as Record<PropertyKey, unknown>
@@ -1379,49 +1369,25 @@ export class AgentHost {
     })
     this.net = net
     this.publicNet = publicNet
-    this.pluginTransport = createHttpsTransport({
+    const viaProxy = {
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
-    })
-    this.pluginCustomTransport = createCustomHttpTransport({
-      env: () => this.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-    })
-    const pluginBinaryTransport = createBinaryHttpsTransport({
-      env: () => this.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-    })
-    this.pluginBinaryTransport = pluginBinaryTransport
-    const pluginCustomBinaryTransport = createCustomBinaryTransport({
-      env: () => this.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-    })
-    this.pluginCustomBinaryTransport = pluginCustomBinaryTransport
-    const publicWebTransport = createBinaryHttpsTransport({
-      env: () => this.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-      allowHttp: true,
-    })
+    }
+    this.pluginNet = createPluginTransports(viaProxy)
     this.cardImages = new CardImageProxy({
-      transport: pluginBinaryTransport,
-      customTransport: pluginCustomBinaryTransport,
-      publicTransport: publicWebTransport,
+      transport: createBinaryHttpsTransport(viaProxy),
+      customTransport: this.pluginNet.customBinary,
+      publicTransport: this.pluginNet.binary,
     })
     this.webPreviews = new WebPreviewService({
-      transport: publicWebTransport,
+      transport: this.pluginNet.binary,
       images: this.cardImages,
       log: (level, message) => writeLog(level, 'host', message),
     })
     this.pluginWebSockets = new PluginWebSockets({
       deliver: (pluginId, event, payload) => this.pluginEvents.to(pluginId, event, payload),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
-      connections: (pluginId) => this.bots.channels.runningConnectionCount(pluginId),
-      refusalChanged: () => this.hub.broadcast({ type: 'plugins.changed' }),
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
@@ -2470,9 +2436,9 @@ export class AgentHost {
       kettu: (id) => this.marketCommunity.download(id, 'agent-plugin'),
       listing: (id) => this.marketCommunity.listing(id),
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
+      page: (pluginId) => this.pluginDomains.page(pluginId),
       scriptState: (pluginId) =>
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
-      heldBack: (pluginId) => this.pluginWebSockets.refusal(pluginId),
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
       purged: (pluginId) => {
@@ -3070,6 +3036,8 @@ export class AgentHost {
       },
       isScratch: (folder) => this.scratch.contains(folder),
       worktreeProject: (folder) => this.sessions.worktreeProject(folder),
+      pluginName: (pluginId) =>
+        this.plugins.titleOf(pluginId, this.settings.locale) ?? t('plugins.removed'),
       log,
       changed: () => this.hub.broadcast({ type: 'usage.changed' }),
       status: (status) => this.hub.broadcast({ type: 'usage.status', status }),
@@ -5150,6 +5118,8 @@ export class AgentHost {
     ])
     host.sessionsLoaded = true
     host.agentProvidersData = loadedAgentProviders
+    // Before anything starts a session, so the agents plugins added are there.
+    await host.pluginDomains.start()
     // Push initial archived bot_work exclusions before the deferred search indexer starts.
     void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
       writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
@@ -5297,6 +5267,12 @@ export class AgentHost {
     }
     void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
+  }
+
+  /** The library, for a change of the user's to this provider. */
+  private changeable(id: string, patch?: ProviderPatch): ProviderLibraryService {
+    refuseOfPlugin(id, (plugin) => this.plugins.titleOf(plugin, this.settings.locale), patch)
+    return this.providers
   }
 
   private async providerRemoved(providerId: string): Promise<void> {
@@ -7685,7 +7661,10 @@ export class AgentHost {
           this.memory.invalidateOverviewCache()
           this.hub.broadcast({ type: 'plugins.changed' })
         } else if (external.length > 0) {
-          for (const id of external) void this.plugins.secretChanged(id)
+          for (const id of external) {
+            void this.pluginDomains.changed(id, 'settings')
+            void this.plugins.secretChanged(id)
+          }
         }
       }
     }
@@ -8194,6 +8173,21 @@ export class AgentHost {
       workflows: this.workflowLibrary,
       activity: this.pluginActivity,
       ...this.pluginInterface.shown,
+      http: (request) => this.pluginNet.open(request),
+      customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
+      downloads: this.pluginFiles,
+      secret: (pluginId, key) => this.pluginSecret(pluginId, key),
+      light: {
+        preferred: () => this.preferredAgent(null),
+        candidates: () => this.lightCandidates(null),
+        withProvider: (target, run) => this.runLightWithProvider(target, null, null, run),
+      },
+      providerRemoved: (providerId) => this.providerRemoved(providerId),
+      agentRemoved: async (agentId) => {
+        if (!this.agents.has(agentId)) return
+        await this.agents.removePluginAgent(agentId)
+        await this.sessions.agentsRemoved([agentId])
+      },
       trash: (paths) => this.trash(paths),
       tell: (pluginId, event, payload) => this.pluginEvents.to(pluginId, event, payload),
       env: this.env,
@@ -8305,11 +8299,8 @@ export class AgentHost {
   }
 
   private *allPluginSecretValues(): Iterable<string> {
-    for (const map of Object.values(this.pluginSecrets)) {
-      for (const value of Object.values(map)) {
-        if (value) yield value
-      }
-    }
+    yield* logSecrets()
+    for (const values of Object.values(this.pluginSecrets)) yield* Object.values(values)
   }
 
   /** Holds the installed plugins against the recalls, behind whatever else changes them. */
@@ -8495,6 +8486,7 @@ export class AgentHost {
 
   /** Tells a plugin whose script is loaded that one of its settings changed; a secret only by key. */
   private async pluginSettingEvent(pluginId: string, key: string, secret: boolean): Promise<void> {
+    await this.pluginDomains.changed(pluginId, 'settings')
     if (this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state !== 'active') {
       return
     }
@@ -12195,11 +12187,12 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         if (enabled) {
           await this.pluginHost.enable(pluginId)
+          await this.pluginDomains.changed(pluginId, 'on')
           return this.plugins.view(pluginId)
         }
         return plugin
       },
-      ...pluginChoiceHandlers(this.plugins),
+      ...pluginChoiceHandlers(this.plugins, this.pluginDomains),
       'plugins.setSecret': ({ pluginId, key, value }) => this.setPluginSecret(pluginId, key, value),
       'plugins.reload': async ({ pluginId }) => {
         await this.plugins.reload(pluginId)
@@ -13390,13 +13383,15 @@ export class AgentHost {
         await this.providerAutoBind.reconcile()
         return provider
       },
-      'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
-      'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
+      'providers.update': ({ providerId, patch }) =>
+        this.changeable(providerId, patch).update(providerId, patch),
+      'providers.setKey': ({ providerId, apiKey }) =>
+        this.changeable(providerId).setKey(providerId, apiKey),
       'providers.confirmKey': ({ providerId, endpoints }) =>
         this.providers.confirmKey(providerId, endpoints),
-      'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
+      'providers.clearKey': ({ providerId }) => this.changeable(providerId).clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
-        await this.providers.remove(providerId)
+        await this.changeable(providerId).remove(providerId)
         await this.providerRemoved(providerId)
       },
       'providers.test': (input) => this.providers.test(input),

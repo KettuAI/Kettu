@@ -634,7 +634,7 @@
       },
       "agentsRegister": {
         "name": "添加智能体",
-        "description": "添加一个由 Kettu 在这台电脑上启动、开会话时能选的智能体。"
+        "description": "添加开会话时可以选的智能体。它是插件指定的程序，由 Kettu 在这台电脑上以你的权限启动。"
       },
       "extensionsRegister": {
         "name": "添加扩展",
@@ -1151,6 +1151,16 @@
       "crashBannerTitle": "因多次崩溃已自动停用",
       "latestError": "最近错误：{{error}}",
       "reEnable": "重新启用"
+    },
+    "listen": {
+      "title": "接收请求",
+      "none": "没有打开的地址",
+      "noneNote": "插件的脚本需要时会打开一个。",
+      "off": "开启插件后才能使用。",
+      "onNetwork": "{{name}}（局域网）",
+      "copy": "复制 {{name}} 的地址",
+      "lan": "允许局域网访问",
+      "lanNote": "同一网络里的其他设备知道地址就能发请求。"
     }
   },
   "skill": {

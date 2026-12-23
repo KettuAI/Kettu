@@ -753,8 +753,8 @@ export function projectRows(
     addRow(
       rows,
       key,
-      named ? basename(row.project!) : null,
-      named ? row.project : null,
+      named ? (row.plugin ?? basename(row.project!)) : null,
+      named && !row.plugin ? row.project : null,
       row,
       metric,
       scope,
@@ -846,8 +846,8 @@ export function detailedProjectRows(
     addDetailedRow(
       rows,
       key,
-      named ? basename(row.project!) : null,
-      named ? row.project : null,
+      named ? (row.plugin ?? basename(row.project!)) : null,
+      named && !row.plugin ? row.project : null,
       row,
       metric,
       scope,

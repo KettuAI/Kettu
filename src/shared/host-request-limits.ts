@@ -429,6 +429,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'plugins.setChannelKinds': HOST_MS,
   'plugins.setToolAgents': HOST_MS,
   'plugins.setControls': HOST_MS,
+  'plugins.setListenLan': HOST_MS,
   'plugins.reload': NONE,
   'plugins.checkUpdates': NONE,
   'plugins.applyUpdate': NONE,

@@ -462,7 +462,7 @@ import {
   type Attachments,
 } from './attachments'
 import type { ExitInfo } from './agent-process'
-import { agentError } from './agent-manager/errors'
+import { agentError, agentGone } from './agent-manager/errors'
 import type { AgentRuntime } from './agent-manager/deps'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
@@ -25081,7 +25081,7 @@ export class SessionManager {
 
   private assertRegistered(sessionId: string): void {
     const { agentId } = this.recordOf(sessionId)
-    if (!this.deps.agents.has(agentId)) throw new HostError('agent_unavailable', t('agent.removed'))
+    if (!this.deps.agents.has(agentId)) throw agentGone(agentId)
     this.deps.agents.assertEnabled(agentId)
   }
 
@@ -32789,7 +32789,7 @@ export class SessionManager {
   private assertRegisteredOrPreSendRescuable(sessionId: string): void {
     const record = this.recordOf(sessionId)
     if (!this.deps.agents.has(record.agentId)) {
-      throw new HostError('agent_unavailable', t('agent.removed'))
+      throw agentGone(record.agentId)
     }
     if (
       typeof this.deps.agents.isDisabled !== 'function' ||

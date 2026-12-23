@@ -155,7 +155,7 @@ export function processDomain(
     calls,
     stopped: (pluginId) => {
       stops.stopped(pluginId)
-      made?.programs.stopped(pluginId)
+      void made?.programs.stopped(pluginId)
     },
     dispose: () => made?.programs.dispose(),
   }

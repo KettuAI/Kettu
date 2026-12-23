@@ -75,6 +75,7 @@ import {
 } from '../plugin-runtime/view-data'
 import {
   fields,
+  flag,
   optionalFlag,
   string,
   ID_CHARS,
@@ -586,6 +587,10 @@ export function pluginControls(params: unknown): HostParams<'plugins.setControls
   }
   if (Object.keys(controls).length === 0) throw invalidParams('controls must name what to change')
   return { ...installedPlugin(params), controls }
+}
+
+export function pluginListenLan(params: unknown): HostParams<'plugins.setListenLan'> {
+  return { ...installedPlugin(params), open: flag(fields(params), 'open') }
 }
 
 export function pluginToken(params: unknown): { token: string } {
