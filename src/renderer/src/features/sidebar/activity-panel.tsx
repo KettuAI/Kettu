@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
+import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project, ProjectGroup } from '@shared/agent-host'
@@ -113,6 +114,7 @@ import { SidebarFilterBar } from './sidebar-view-controls'
 import { FilterChip, ProjectsHeadingMenuItems, ProjectsHeadingTools } from './projects-heading'
 import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
+import { useViewFold } from './view-fold'
 
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
 
@@ -135,10 +137,12 @@ function FoldedViewSignals({
 
 /** Independently scrollable explorer view body with glide-fill hover and header scroll hairline. */
 function ExplorerViewBody({
+  closing,
   syncScroll,
   onScrolledChange,
   children,
 }: {
+  closing: boolean
   syncScroll?: boolean
   onScrolledChange: (scrolled: boolean) => void
   children: ReactNode
@@ -168,7 +172,7 @@ function ExplorerViewBody({
   }, [onScrolledChange, syncScroll])
 
   return (
-    <div ref={bodyRef} className="kettu-ab-view__body">
+    <div ref={bodyRef} inert={closing} className="kettu-ab-view__body">
       <div ref={contentRef} className="flex min-h-0 flex-col">
         {children}
       </div>
@@ -183,6 +187,7 @@ function ExplorerViewSection({
   headless = false,
   count,
   open,
+  closing,
   sizing,
   height,
   sashDraggable,
@@ -208,6 +213,8 @@ function ExplorerViewSection({
   headless?: boolean
   count?: number | null
   open: boolean
+  /** Folded, with its list still gliding shut. */
+  closing: boolean
   sizing: ActivityViewSizingMode
   height?: number
   sashDraggable?: boolean
@@ -261,7 +268,7 @@ function ExplorerViewSection({
         {count != null && <span className="kettu-ab-view__count">{count}</span>}
       </button>
       {chip}
-      {!open && foldedSummary}
+      <AnimatePresence initial={false}>{!open && foldedSummary}</AnimatePresence>
       {headerEnd}
       {tools && <span className="kettu-ab-view__tools">{tools}</span>}
     </div>
@@ -313,8 +320,8 @@ function ExplorerViewSection({
         headContent
       )}
       {open && subHeader}
-      {open && (
-        <ExplorerViewBody syncScroll={syncScroll} onScrolledChange={setScrolled}>
+      {(open || closing) && (
+        <ExplorerViewBody closing={closing} syncScroll={syncScroll} onScrolledChange={setScrolled}>
           {children}
         </ExplorerViewBody>
       )}
@@ -635,6 +642,8 @@ export function ActivityPanel() {
     ]
   }, [byHost, showBots, botsOpen, projectsOpen])
 
+  const stillOpen = useViewFold(viewsRef, orderedViews, loaded && sidebarView !== 'activity')
+
   // Sash resize state (live drag preview + persisted client heights).
   const storedHeights = useViewStore((s) => s.activityViewHeights)
   const [dragHeights, setDragHeights] = useState<ActivityViewHeightsMap | null>(null)
@@ -851,6 +860,7 @@ export function ActivityPanel() {
                     name={t('bots:sidebar.section')}
                     count={botsSummary.totalCount > 0 ? botsSummary.totalCount : null}
                     open={botsOpen}
+                    closing={!botsOpen && stillOpen.has('bots')}
                     sizing={layout.mode}
                     height={layout.height}
                     sashDraggable={sashDraggable}
@@ -887,6 +897,7 @@ export function ActivityPanel() {
                   headless={byHost}
                   count={shownProjects.length > 0 ? shownProjects.length : null}
                   open={projectsOpen}
+                  closing={!projectsOpen && stillOpen.has('projects')}
                   sizing={layout.mode}
                   height={layout.height}
                   sashDraggable={sashDraggable}

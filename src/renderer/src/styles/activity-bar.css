@@ -311,6 +311,27 @@
 .kettu-ab-view:not([data-open]) {
   flex: 0 0 auto;
 }
+/* While one view folds or opens (view-fold.ts) every view glides to its new height at once, and the
+   list that comes or goes fades with it. Its own size waits until then: a folded view has none. */
+.kettu-ab-view:not([data-open], [data-folding]) > .kettu-ab-view__body {
+  display: none;
+}
+.kettu-ab-view[data-folding] {
+  /* A dragged height is set inline. */
+  flex: none !important;
+  min-height: 0;
+  max-height: none;
+  overflow: clip;
+}
+.kettu-ab-view[data-folding] > .kettu-ab-view__body {
+  overflow-y: hidden;
+}
+.kettu-ab-view[data-folding='glide'] {
+  transition: height var(--duration-open) cubic-bezier(0.32, 0.72, 0, 1);
+}
+.kettu-ab-view[data-folding='glide'] > .kettu-ab-view__body {
+  transition: opacity var(--duration-base) ease;
+}
 .kettu-ab-view__head {
   position: relative;
   display: flex;
