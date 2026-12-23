@@ -58,6 +58,37 @@
   font-family: var(--font-mono);
   font-size: var(--text-small);
 }
+/* Words that count files read as the row's own, not as code. */
+.ks-tool-target[data-counted] {
+  font-family: inherit;
+}
+/* A file's head inside a call that changed several: its icon and name, which open it. */
+.ks-tool-file {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+  border-radius: calc(var(--radius) * 0.5);
+  font-size: var(--text-small);
+  color: var(--thread-ink);
+  text-align: left;
+}
+button.ks-tool-file:hover .ks-tool-file__name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ks-tool-file__name {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-tool-file ~ .ks-tool-stats {
+  flex-shrink: 0;
+  margin-right: auto;
+  font-size: var(--text-small);
+}
 
 /* The run's line: its stacked tiles stay, its words a step lighter than a reply. */
 .ks-thread .ui-tcc-group {

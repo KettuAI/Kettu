@@ -829,8 +829,12 @@ export function buildSessionProviderLaunch(
                 ANTHROPIC_API_KEY: '',
               }
             : {
-                // 无鉴权或未填密钥的本机服务：清空两把鉴权变量，避免误传 shell 中的其它密钥。
-                ANTHROPIC_AUTH_TOKEN: '',
+                // Without either, Claude Code asks for its own sign-in, or sends the one it has to
+                // this provider. A provider that needs a key and has none is refused before this.
+                ANTHROPIC_AUTH_TOKEN:
+                  input.provider.authKind === 'none' || input.provider.isLocal
+                    ? 'local-no-key'
+                    : '',
                 ANTHROPIC_API_KEY: '',
               }
       const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
