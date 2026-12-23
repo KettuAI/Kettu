@@ -40,6 +40,7 @@ export class Graphics {
   private kept: Kept
   private notice: boolean
   private crashes: number[] = []
+  private saving: Promise<void> = Promise.resolve()
   /** Set by this run's own crashes, which the next start tells of. */
   private crashedAt: number | null = null
 
@@ -75,7 +76,10 @@ export class Graphics {
   async dismissNotice(): Promise<void> {
     this.notice = false
     this.kept.crashedAt = this.crashedAt
-    await writeFileAtomic(this.file, this.text())
+    // One at a time: choosing the notice's action also closes it, and both save.
+    const saved = this.saving.then(() => writeFileAtomic(this.file, this.text()))
+    this.saving = saved.catch(() => {})
+    await saved
   }
 
   /** The graphics process ended by itself. */

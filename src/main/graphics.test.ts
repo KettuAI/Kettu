@@ -55,3 +55,13 @@ test('applies the choice at the next start', async () => {
     crashedAt: null,
   })
 })
+
+test('saves the choice and the closed notice at the same time', async () => {
+  await writeFile(join(folder, 'graphics.json'), '{"crashedAt":1}')
+  const run = new Graphics(folder)
+  await Promise.all([run.setAcceleration(false), run.dismissNotice(), run.dismissNotice()])
+  expect(parseGraphics(await readFile(join(folder, 'graphics.json'), 'utf8'))).toEqual({
+    acceleration: false,
+    crashedAt: null,
+  })
+})
