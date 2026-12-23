@@ -453,7 +453,8 @@ export class SessionMapper {
   private firstOutputAt: number | null = null
   /** Whether the step running now showed its reasoning. */
   private reasoned = false
-  /** Whether it ran a tool, whose run and approval its end waits for. */
+  /** When the model last wrote in it, and whether it called a tool, whose run its end waits for. */
+  private wroteAt = 0
   private ranTool = false
   /** A history Kettu did not write is being listed, in which a subagent's call is all it shows. */
   private listing = false
@@ -503,6 +504,7 @@ export class SessionMapper {
         break
       case 'session.text.delta': {
         const { assistantMessageID, ordinal, delta } = data<'session.text.delta'>()
+        this.wroteAt = ctx.now
         this.appendText(ctx, out, assistantMessageID, ordinal, delta)
         break
       }
@@ -516,6 +518,7 @@ export class SessionMapper {
         break
       case 'session.reasoning.delta': {
         const { assistantMessageID, ordinal, delta } = data<'session.reasoning.delta'>()
+        this.wroteAt = ctx.now
         this.appendThought(ctx, out, assistantMessageID, ordinal, delta)
         break
       }
@@ -532,6 +535,7 @@ export class SessionMapper {
       case 'session.tool.called': {
         const { id, input } = data<'session.tool.called'>()
         this.ranTool = true
+        this.wroteAt = ctx.now
         this.toolCalled(ctx, out, id, record(input))
         break
       }
@@ -987,6 +991,8 @@ export class SessionMapper {
     const step = tokenTotals(tokens)
     const firstOutputAt = this.firstOutputAt
     const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
+    // The step ends once its tools did, but the request at the last call or text the model wrote.
+    const endedAt = this.ranTool ? this.wroteAt : ctx.now
     this.firstOutputAt = null
     this.sentAt = ctx.now
     if (!step || step.total === 0 || ctx.replaying) return
@@ -996,8 +1002,8 @@ export class SessionMapper {
       ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
       : previous?.cache
     const generated = step.output + (step.thought ?? 0)
-    const hidden = this.ranTool ? null : this.reasoned ? 0 : step.thought
-    const sample = request ? timeRequest(generated, sentAt, firstOutputAt, ctx.now, hidden) : null
+    const hidden = this.reasoned ? 0 : step.thought
+    const sample = request ? timeRequest(generated, sentAt, firstOutputAt, endedAt, hidden) : null
     const session = ctx.thread.session
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     out.patches.push({
@@ -1019,7 +1025,7 @@ export class SessionMapper {
                 cacheRead: step.cacheRead,
                 cacheWrite: step.cacheWrite,
                 output: generated,
-                ms: sentAt === null ? null : ctx.now - sentAt,
+                ms: sentAt === null || endedAt < sentAt ? null : endedAt - sentAt,
               },
             }
           : {}),

@@ -12,6 +12,7 @@ import type { ConnectionHooks } from '../connection'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
 import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections, type ProviderProcessLaunch } from '../folder-connections'
+import { OmpRequestLog } from '../omp/request-log'
 import { stopHermesGateway, type ProviderDaemon } from '../providers/hermes-gateway'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
 import type { AcpHooks } from './connection'
@@ -38,8 +39,11 @@ function connect(
   extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'stderr'>,
 ): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
+  const requestLog =
+    harnessOf(def.id) === 'omp' && env && platform ? OmpRequestLog.of(env, home, platform) : null
   return DualAcpConnection.connect(transport, {
     ...hooks,
+    ...(requestLog ? { requestLog } : {}),
     ...(extraHooks ?? {}),
     agentId: def.id,
     name: def.name,
