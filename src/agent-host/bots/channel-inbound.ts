@@ -97,6 +97,23 @@ export interface ChannelInboundHost {
   noteNotSent(bot: Bot, request: BotRequest, error: Error): Promise<void>
 }
 
+/** What tells which chat a message belongs to, and names a new one. */
+export type ChatPlace = Pick<
+  ChannelInboundMessage,
+  | 'channelKey'
+  | 'channelTitle'
+  | 'connectionId'
+  | 'chatId'
+  | 'threadId'
+  | 'chatTitle'
+  | 'isDirect'
+  | 'role'
+  | 'senderLabel'
+  | 'text'
+  | 'key'
+  | 'keyTitle'
+>
+
 type Target = { targetHostId: string | null; projectPath: string; projectName: string }
 
 const FIRST_WORDS = 40
@@ -220,8 +237,8 @@ export class ChannelInbound {
     return { ...rest, text: rest.text ? `${rest.text}\n\n${note}` : note }
   }
 
-  /** The open chat of what a message is about, opened on its first message. */
-  private async chatFor(bot: Bot, message: ChannelInboundMessage): Promise<BotChat> {
+  /** The open chat of what a message is about, opened on its first message or a Routine's result. */
+  async chatFor(bot: Bot, message: ChatPlace): Promise<BotChat> {
     const { host } = this
     const own = isOwnerChat(message)
     const key = own ? undefined : message.key
@@ -308,6 +325,7 @@ export class ChannelInbound {
         const chatTitle = message.isDirect ? null : (chat.channel?.chatTitle ?? null)
         // Until the owner sets what they may do here, their private chat keeps its own mode.
         const { access } = own && !binding?.access?.[BOT_OWNER_ROLE] ? {} : message
+        const results = (await host.sessions.routineResults?.(sessionId)) ?? []
         const channel: FromChannel = {
           channelKey: message.channelKey,
           title: message.channelTitle,
@@ -328,6 +346,7 @@ export class ChannelInbound {
                 },
               }
             : {}),
+          ...(results.length > 0 ? { results } : {}),
         }
         if (message.isDirect) host.noteLatest(chat.id, message.messageId ?? null)
         await host.sessions.sendMessage(sessionId, [{ type: 'text', text: message.text }], {

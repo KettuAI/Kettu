@@ -726,6 +726,8 @@ export const HOST_METHODS_CLOSED = {
     'market.discardPublishStaging',
     'market.publishFolder',
     'routines.answerChange',
+    'routines.deliveryTargets',
+    'routines.setDelivery',
     'bots.setChatLevel',
     'bots.answerChange',
     'bots.grantConfirm',

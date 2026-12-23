@@ -473,6 +473,7 @@ import type {
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
+import type { RoutineChat, RoutineDelivery } from './routine-delivery'
 import type {
   KeptRunSessions,
   PermissionScope,
@@ -3051,6 +3052,16 @@ export interface HostContract extends PluginContract {
   'routines.create': { params: RoutineDraft; result: RoutineView }
   'routines.update': { params: { routineId: string; changes: RoutineChanges }; result: RoutineView }
   'routines.delete': { params: { routineId: string }; result: void }
+  // The chats of a Bot that the owner may have its Routines send their results to.
+  'routines.deliveryTargets': {
+    params: { botId: string }
+    result: { targets: RoutineDelivery[] }
+  }
+  // The owner's pick among them, or null for none. Only Kettu's own pages may set it.
+  'routines.setDelivery': {
+    params: { routineId: string; to: RoutineChat | null }
+    result: RoutineView
+  }
   // `busy` while the routine already has an active run.
   'routines.runNow': { params: { routineId: string }; result: RoutineRun }
   // Any window's or device's answer to a card an agent's Routine tool shows: do it or not; the
@@ -5614,6 +5625,8 @@ export const HOST_METHODS = [
   'routines.create',
   'routines.update',
   'routines.delete',
+  'routines.deliveryTargets',
+  'routines.setDelivery',
   'routines.runNow',
   'routines.answerChange',
   'routines.cancelRun',

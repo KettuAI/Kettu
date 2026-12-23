@@ -3581,6 +3581,7 @@
     "cancel": "Cancel",
     "sentAuto": "Sent back to <b>{{place}}</b> · {{time}}",
     "sentReport": "Result sent back to <b>{{place}}</b> · {{time}}",
+    "sentRoutine": "Result of <b>{{routine}}</b> sent to <b>{{place}}</b> · {{time}}",
     "sentGroup": "Sent to <b>{{place}}</b> · {{time}}",
     "sentOwner": "Sent to <b>{{place}}</b> · You sent it at {{time}}",
     "sentEdited": "Sent to <b>{{place}}</b> · You changed and sent it at {{time}}",

@@ -290,6 +290,15 @@ export function runSummary(run: RunDigest): string {
   return output || runStatus(run)
 }
 
+/** What became of the result of a run whose routine sends it to a chat; null for any other. */
+export function runDelivery({ delivery }: Pick<RoutineRun, 'delivery'>): string | null {
+  if (!delivery) return null
+  const { channelTitle, chatTitle, direct, state, error } = delivery
+  const chat = `${channelTitle} · ${direct ? i18n.t('routines:delivery.private') : (chatTitle ?? i18n.t('routines:delivery.group'))}`
+  const said = i18n.t(`routines:delivery.${state}`, { chat })
+  return error && state !== 'gone' ? `${said} ${error}` : said
+}
+
 export function firstLine(text: string): string {
   return markdownFirstLine(text).slice(0, 200)
 }

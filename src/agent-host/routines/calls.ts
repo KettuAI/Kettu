@@ -1,5 +1,6 @@
 // The run records the thread worker keeps, and the calls the host makes on them.
 
+import type { RunDelivery } from '@shared/routine-delivery'
 import type { RoutineRun, RunDigest } from '@shared/routines'
 
 /** What a routine's runs add up to, for its page and its sidebar row. */
@@ -43,6 +44,8 @@ export interface RoutineCalls {
   clearSession: { params: { sessionId: string }; result: RoutineRun[] }
   /** Marks the routine's ended runs seen. */
   markSeen: { params: { routineId: string }; result: null }
+  /** Puts what became of a run's result on its record; null when the record is gone. */
+  deliver: { params: { runId: string; delivery: RunDelivery }; result: RoutineRun | null }
   remove: { params: { routineId: string }; result: null }
 }
 

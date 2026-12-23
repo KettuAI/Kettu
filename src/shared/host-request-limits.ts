@@ -337,6 +337,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'routines.create': HOST_MS,
   'routines.update': HOST_MS,
   'routines.delete': HOST_MS,
+  'routines.deliveryTargets': HOST_MS,
+  'routines.setDelivery': HOST_MS,
   'routines.runNow': AGENT_MS,
   // Do it applies the change before it answers.
   'routines.answerChange': AGENT_MS,
