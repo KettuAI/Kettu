@@ -210,6 +210,8 @@
     "workspaceAiCredits": "Workspace AI 积分",
     "rechargeBalance": "充值余额",
     "bonusBalance": "赠送余额",
+    "bonusCredits": "赠送积分",
+    "paidOverage": "已开启超额付费 · 目前费用",
     "expiresOn": "{{date}} 到期",
     "expiredOn": "已于 {{date}} 过期",
     "units": {

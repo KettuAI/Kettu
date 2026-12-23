@@ -40,6 +40,8 @@ export interface ShownEncoding {
   used: TextEncoding | null
   /** The user's choice that led to it, or null when it was recognized. */
   chosen: TextEncoding | null
+  /** The user's choice when it was left aside, since the text read badly in it. */
+  passedOver?: TextEncoding
 }
 
 /** The same for a diff, whose two sides may differ; null for a side that is missing or binary. */
@@ -47,4 +49,6 @@ export interface ShownDiffEncoding {
   before: TextEncoding | null
   after: TextEncoding | null
   chosen: TextEncoding | null
+  /** The user's choice when it was left aside, since the text read badly in it. */
+  passedOver?: TextEncoding
 }

@@ -2006,6 +2006,11 @@
   color: var(--kind-sheet);
 }
 
+.kb-mark[data-kind='diagram'] {
+  background: color-mix(in srgb, var(--kind-diagram-tint) 50%, transparent);
+  color: var(--kind-diagram);
+}
+
 .kb-mark[data-kind='web'] {
   background: color-mix(in srgb, var(--kind-web-tint) 50%, transparent);
   color: var(--kind-web);

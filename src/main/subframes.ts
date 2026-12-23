@@ -1,5 +1,6 @@
 import type { WebContents, WebFrameMain } from 'electron'
 import { createLogger } from './log'
+import { onPageGone } from './page-cleanup'
 
 const log = createLogger('window')
 
@@ -609,7 +610,7 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
       options.onRestored?.()
     }
   })
-  contents.once('destroyed', forget)
+  onPageGone(contents, forget)
 }
 
 /** Whether the page in `contents` lost its access through a frame since its main frame loaded. */

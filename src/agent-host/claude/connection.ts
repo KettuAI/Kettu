@@ -56,6 +56,7 @@ import {
   firstUserMessage,
   isPreambleSummaryTitle,
   mergeConfig,
+  renamedByMessage,
   repeatsFirstMessage,
   titleWithoutAhead,
   toolEntryId,
@@ -157,6 +158,7 @@ import {
   transcriptRecords,
   type TranscriptRecord,
 } from './rewind'
+import { titleGivenByUser } from './title-source'
 import { TerminalCommands } from './terminal-commands'
 import { askedQuestions, toolView } from './tools'
 import type {
@@ -3053,12 +3055,16 @@ export class ClaudeConnection implements AgentConnection {
     const query = session.query
     let title: string | null = null
     let generated = false
+    let byUser = false
     try {
       const info = await this.withConfigDir(() =>
         sdk.getSessionInfo(session.id, { dir: session.cwd }),
       )
       const stored = info?.customTitle?.trim() ? info.customTitle : null
-      if (stored && !repeatsFirstMessage(stored, asked)) title = stored
+      if (stored && !repeatsFirstMessage(stored, asked)) {
+        title = stored
+        byUser = (await this.titleRenamed(session.id, stored)) === true
+      }
       if (!title && query?.generateSessionTitle && this.canGenerateSessionTitle(session)) {
         generated = true
         // Not persisted yet: a title that only repeats the message must not block the next ask.
@@ -3078,7 +3084,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     if (session.titleText === null) return
     const value = title ? titleWithoutAhead(title).replace(/\s+/g, ' ').trim() : ''
-    if (!value || !this.keepTitle(session, value, asked, !generated)) {
+    if (!value || !this.keepTitle(session, value, asked, byUser)) {
       // The same text gets one answer. Text that arrived while asking, after a repeat, is asked.
       if (!value || session.titleRev === rev) session.titleForRev = session.titleRev
       if (generated && !value && session.titleConfig.customGateway) {
@@ -3100,11 +3106,17 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  /**
-   * Whether `value` says more than the message it came from, and so can replace the title. A
-   * `stored` one is Claude Code's custom title, which a `/rename` gives.
-   */
-  private keepTitle(session: Session, value: string, asked: string, stored: boolean): boolean {
+  /** Whether the user gave the open session `title` with `/rename`; null when it cannot be read. */
+  async titleRenamed(sessionId: string, title: string): Promise<boolean | null> {
+    const session = this.sessions.get(sessionId)
+    if (!session) return null
+    const root = path.join(this.configFolder(), 'projects')
+    const file = await findClaudeTranscript(root, session.cwd, sessionId)
+    return file === null ? null : titleGivenByUser(file, title).catch(() => null)
+  }
+
+  /** Whether `value` says more than the message it came from, and so can replace the title. */
+  private keepTitle(session: Session, value: string, asked: string, byUser: boolean): boolean {
     if (repeatsFirstMessage(value, asked)) return false
     let accepted = false
     this.deliver({
@@ -3119,9 +3131,10 @@ export class ClaudeConnection implements AgentConnection {
           return { patches: [], effects: [] }
         }
         accepted = true
+        const renamed = byUser || renamedByMessage(value, ctx.thread)
         return {
           patches: [{ op: 'session.update', changes: { title: value, updatedAt: ctx.now } }],
-          effects: [{ kind: 'title', title: value, ...(stored ? { byUser: true as const } : {}) }],
+          effects: [{ kind: 'title', title: value, ...(renamed ? { byUser: true as const } : {}) }],
         }
       },
     })

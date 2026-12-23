@@ -2,6 +2,7 @@
 // saves what it made, one file as a download or Markdown with its pictures into a folder.
 
 import { EXPORT_EXTENSIONS, EXPORT_TYPES, type ArtifactExportFormat } from '@shared/artifact-types'
+import { PNG_EDGE, PNG_SCALE, svgSize } from '@shared/diagram/svg'
 import { safeName } from '@shared/file-name'
 import type { HostLink } from '@shared/remote/link'
 import { downloadFile } from './media'
@@ -41,6 +42,28 @@ async function saveFolder(files: { path: string; bytes: ArrayBuffer }[]): Promis
   return true
 }
 
+/** A diagram's picture as a PNG: loaded as an image, where nothing in it runs or loads. */
+async function pngOf(svg: ArrayBuffer): Promise<Blob> {
+  const size = svgSize(new TextDecoder().decode(svg))
+  if (!size) throw new Error('The picture could not be drawn')
+  const scale = Math.min(PNG_SCALE, PNG_EDGE / Math.max(size.width, size.height))
+  const url = URL.createObjectURL(new Blob([svg], { type: EXPORT_TYPES.svg }))
+  try {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(size.width * scale))
+    canvas.height = Math.max(1, Math.round(size.height * scale))
+    canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!png) throw new Error('The picture could not be drawn')
+    return png
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
 /** `artifact:export-as`: the host's conversion, saved by the browser. */
 export async function exportAs(
   link: HostLink,
@@ -59,7 +82,8 @@ export async function exportAs(
   const { title, files } = (await link.request('artifacts.export', {
     id,
     version,
-    format,
+    // The host makes no pixels; the browser draws them from the picture it does make.
+    format: format === 'png' ? 'svg' : format,
     ...(sheet !== undefined && { sheet }),
   })) as {
     title: string
@@ -67,6 +91,10 @@ export async function exportAs(
   }
   if (files.length > 1) return saveFolder(files)
   const name = `${safeName(title, id)}.${EXPORT_EXTENSIONS[format]}`
+  if (format === 'png') {
+    downloadFile(await pngOf(files[0]!.bytes), name)
+    return true
+  }
   downloadFile(new Blob([files[0]!.bytes], { type: EXPORT_TYPES[format] }), name)
   return true
 }

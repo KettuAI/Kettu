@@ -1,0 +1,46 @@
+import { useLayoutEffect, type RefObject } from 'react'
+import { retainSelected } from '@renderer/stores/session-selection'
+import { resolveSidebarTabStop } from './tab-stop-store'
+
+// What the sidebar lists right now, read from the list itself: folded groups, "Show N more" and the
+// filters are each decided where they are drawn, so only the drawn rows have them all right.
+
+/** The rows of a list that can be picked, without those in a group that is folding shut. */
+function shownRows(list: HTMLElement): HTMLElement[] {
+  return Array.from(list.querySelectorAll<HTMLElement>('[data-pick-id]')).filter(
+    (row) => !row.closest('[inert]'),
+  )
+}
+
+/** The sessions whose rows can be picked, in the order the sidebar shows them. */
+export function shownSessionOrder(row: Element): string[] {
+  const list = row.closest<HTMLElement>('.kettu-side-list')
+  if (!list) return []
+  // A pinned session's row may repeat under the task it started.
+  return [...new Set(shownRows(list).map((row) => row.dataset['pickId']!))]
+}
+
+/**
+ * Keeps what depends on the rows in view right as they come and go: picked rows that left are let
+ * go of, and the Tab stop moves to a row that is there.
+ */
+export function useShownRows(ref: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const list = ref.current
+    if (!list) return
+    const sync = () => {
+      retainSelected(() => new Set(shownSessionOrder(list)))
+      resolveSidebarTabStop(list)
+    }
+    sync()
+    // A fold turns inert at once and drops its rows when it has closed.
+    const observer = new MutationObserver(sync)
+    observer.observe(list, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['inert'],
+    })
+    return () => observer.disconnect()
+  }, [ref])
+}

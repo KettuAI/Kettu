@@ -12,7 +12,9 @@ export function manualUpdateText(
     case 'manager':
       return t('manual.manager', { name, manager })
     case 'not-global':
-      return t('manual.notGlobal', { name, manager })
+      return manual.folder
+        ? t('manual.inProject', { name, folder: manual.folder })
+        : t('manual.notGlobal', { name, manager })
     case 'app':
       return t('manual.app', { name })
     case 'launcher':

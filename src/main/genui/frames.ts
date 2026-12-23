@@ -19,6 +19,7 @@ import {
   PLUGIN_FRAME_DOCUMENT_BYTES,
   PLUGIN_FRAME_HEADER_CSP,
 } from '@shared/plugin-frame/policy'
+import { onPageGone } from '../page-cleanup'
 import { refuseRequests } from '../request-filter'
 
 export const GENUI_SCHEME = 'kettu-genui'
@@ -167,7 +168,7 @@ export class GenUiFrames {
     if (this.watched.has(contents)) return
     this.watched.add(contents)
     contents.on('did-navigate', () => this.clear(contents))
-    contents.once('destroyed', () => this.clear(contents))
+    onPageGone(contents, () => this.clear(contents))
   }
 
   /** Whether `url` is an active isolated GenUI frame root URL registered for `contents`. */

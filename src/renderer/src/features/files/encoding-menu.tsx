@@ -31,6 +31,45 @@ function shownName(shown: ShownEncoding | ShownDiffEncoding): string | null {
   return names.size > 0 ? [...names].join(' → ') : null
 }
 
+function choose(target: EncodingTarget, encoding: TextEncoding | null, onChosen?: () => void) {
+  chooseEncoding(target, encoding).then(
+    () => {
+      refreshFiles(target.projectPath)
+      onChosen?.()
+    },
+    (error: unknown) => toast(errorMessage(error)),
+  )
+}
+
+/** Says that the encoding chosen for a file was left aside, with the way back to it. */
+export function EncodingPassedOver({
+  target,
+  encoding,
+  disabled,
+  onChosen,
+}: {
+  target: EncodingTarget
+  encoding: TextEncoding
+  disabled?: boolean
+  onChosen?: () => void
+}) {
+  const { t } = useTranslation('files')
+  const name = TEXT_ENCODING_NAMES[encoding]
+  return (
+    <div role="status" className="kp-doc__note" data-tone="notice">
+      <span className="min-w-0 flex-1">{t('encoding.passedOver', { encoding: name })}</span>
+      <button
+        type="button"
+        className="kp-btn kp-btn--sm"
+        disabled={disabled}
+        onClick={() => choose(target, encoding, onChosen)}
+      >
+        {t('encoding.useAnyway', { encoding: name })}
+      </button>
+    </div>
+  )
+}
+
 /** The encodings a file can be shown in, for a menu of its own. */
 export function EncodingItems({
   target,
@@ -44,19 +83,12 @@ export function EncodingItems({
 }) {
   const { t } = useTranslation('files')
   const recognized = shown.chosen === null ? shownName(shown) : null
-  const choose = (encoding: TextEncoding | null): void => {
-    chooseEncoding(target, encoding).then(
-      () => {
-        refreshFiles(target.projectPath)
-        onChosen?.()
-      },
-      (error: unknown) => toast(errorMessage(error)),
-    )
-  }
   return (
     <DropdownMenuRadioGroup
       value={shown.chosen ?? AUTOMATIC}
-      onValueChange={(value: unknown) => choose(isTextEncoding(value) ? value : null)}
+      onValueChange={(value: unknown) =>
+        choose(target, isTextEncoding(value) ? value : null, onChosen)
+      }
     >
       <DropdownMenuRadioItem value={AUTOMATIC} closeOnClick>
         {t('encoding.automatic')}

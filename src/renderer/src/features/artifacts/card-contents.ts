@@ -15,6 +15,7 @@ export interface OutlineFrame {
 export type Outline =
   | { kind: 'canvas'; pages: { name: string; frames: OutlineFrame[] }[] }
   | { kind: 'slides'; slides: number }
+  | { kind: 'diagram'; pages: { id: string; name: string }[] }
 
 /** 缓存上限，超出后按 FIFO 淘汰最早条目并在再次可见时重新拉取。 */
 const KEPT = 200
@@ -79,7 +80,17 @@ async function text(id: string, version: number, path: string): Promise<string> 
   return new TextDecoder().decode(bytes)
 }
 
-async function outlineOf(id: string, version: number, kind: 'canvas' | 'slides') {
+async function outlineOf(id: string, version: number, kind: Outline['kind']) {
+  if (kind === 'diagram') {
+    const { parseDiagram } = await import('@shared/diagram/format')
+    const parsed = parseDiagram(await text(id, version, CONTENT_ENTRIES.diagram))
+    return 'diagram' in parsed
+      ? {
+          kind: 'diagram' as const,
+          pages: parsed.diagram.pages.map((page) => ({ id: page.id, name: page.name })),
+        }
+      : null
+  }
   if (kind === 'slides') {
     const { parseDeck } = await import('@shared/artifact-slides')
     const parsed = parseDeck(await text(id, version, CONTENT_ENTRIES.slides))
@@ -105,7 +116,7 @@ async function outlineOf(id: string, version: number, kind: 'canvas' | 'slides')
 export function useOutline(
   id: string,
   version: number,
-  kind: 'canvas' | 'slides' | null,
+  kind: Outline['kind'] | null,
   enabled: boolean,
 ): Outline | null | undefined {
   const key = kind ? `${id}:${version}:${kind}` : null

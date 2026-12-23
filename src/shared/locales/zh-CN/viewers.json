@@ -122,5 +122,13 @@
   "sheet": {
     "removeChart": "移除图表",
     "opening": "正在打开…"
+  },
+  "diagram": {
+    "label": "图",
+    "pages": "页面",
+    "zoom": "缩放",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "fit": "适应画面"
   }
 }

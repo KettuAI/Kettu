@@ -149,6 +149,10 @@
   background: var(--kind-sheet-tint);
   color: var(--kind-sheet);
 }
+.k-al-mark[data-kind='diagram'] {
+  background: var(--kind-diagram-tint);
+  color: var(--kind-diagram);
+}
 .k-al-mark[data-kind='web'] {
   background: var(--kind-web-tint);
   color: var(--kind-web);

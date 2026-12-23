@@ -116,6 +116,17 @@
   color: var(--strong);
   text-align: left;
 }
+:is(.kettu-settings, .kettu-sd) .k-disclosure--inline {
+  width: auto;
+  margin-right: auto;
+  font-size: var(--ui-size);
+}
+:is(.kettu-settings, .kettu-sd) .k-log--full {
+  max-height: calc(240px * var(--ui-scale));
+  margin-top: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 :is(.kettu-settings, .kettu-sd) .k-disclosure > svg {
   color: var(--muted);
   rotate: -90deg;

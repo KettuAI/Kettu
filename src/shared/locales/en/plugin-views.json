@@ -105,7 +105,11 @@
     "showCall": "Show the call",
     "showCard": "Show the card",
     "ownPreview": "Kettu",
-    "previewWith": "Show with"
+    "previewWith": "Show with",
+    "draftChanged": "{{label}} is done, but the draft has changed",
+    "draftKept": "Your draft was left as it is. Replace all of it with the answer?",
+    "replaceDraft": "Replace",
+    "draftReplaced": "Draft replaced"
   },
   "projectAdd": {
     "confirm": "Add as project",

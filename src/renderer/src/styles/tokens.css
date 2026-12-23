@@ -644,6 +644,22 @@
   --kind-slides-tint: color-mix(in srgb, var(--kind-slides) 11%, var(--bg-surface));
   --kind-sheet: #1f7a4d;
   --kind-sheet-tint: color-mix(in srgb, var(--kind-sheet) 11%, var(--bg-surface));
+  /* The colors a diagram's nodes and edges are named by, as an exported picture has them in
+     shared/diagram/palette.ts. */
+  --diagram-gray-fill: #f1f2f4;
+  --diagram-gray-line: #a4a8b0;
+  --diagram-blue-fill: #e8effb;
+  --diagram-blue-line: #7fa5e6;
+  --diagram-green-fill: #e6f2eb;
+  --diagram-green-line: #74b494;
+  --diagram-amber-fill: #faf1dd;
+  --diagram-amber-line: #d3a94c;
+  --diagram-red-fill: #f9e9e6;
+  --diagram-red-line: #d98c80;
+  --diagram-violet-fill: #f0ebfa;
+  --diagram-violet-line: #a78fdd;
+  --kind-diagram: #a8386b;
+  --kind-diagram-tint: color-mix(in srgb, var(--kind-diagram) 11%, var(--bg-surface));
   /* The glow behind an artifact card's page: each kind's light color, faint in light and none in
      dark, where it muddied the page. */
   --kind-web-glow: color-mix(in srgb, var(--kind-web) 62%, var(--bg-surface));
@@ -651,6 +667,7 @@
   --kind-document-glow: color-mix(in srgb, var(--kind-document) 62%, var(--bg-surface));
   --kind-slides-glow: color-mix(in srgb, var(--kind-slides) 62%, var(--bg-surface));
   --kind-sheet-glow: color-mix(in srgb, var(--kind-sheet) 62%, var(--bg-surface));
+  --kind-diagram-glow: color-mix(in srgb, var(--kind-diagram) 62%, var(--bg-surface));
   --artifact-glow: 0.34;
   --artifact-glow-hover: 0.5;
   --artifact-card-shadow:
@@ -1443,11 +1460,26 @@
     --kind-slides-tint: color-mix(in srgb, var(--kind-slides) 17%, var(--bg-app));
     --kind-sheet: #74cf9c;
     --kind-sheet-tint: color-mix(in srgb, var(--kind-sheet) 17%, var(--bg-app));
+    --diagram-gray-fill: #2b2c30;
+    --diagram-gray-line: #6c6f77;
+    --diagram-blue-fill: #1d2a40;
+    --diagram-blue-line: #4f78bd;
+    --diagram-green-fill: #1b3126;
+    --diagram-green-line: #458a67;
+    --diagram-amber-fill: #352b17;
+    --diagram-amber-line: #957431;
+    --diagram-red-fill: #3a2320;
+    --diagram-red-line: #a85d52;
+    --diagram-violet-fill: #2b2440;
+    --diagram-violet-line: #7a62b5;
+    --kind-diagram: #ef93b8;
+    --kind-diagram-tint: color-mix(in srgb, var(--kind-diagram) 17%, var(--bg-app));
     --kind-web-glow: var(--kind-web);
     --kind-canvas-glow: var(--kind-canvas);
     --kind-document-glow: var(--kind-document);
     --kind-slides-glow: var(--kind-slides);
     --kind-sheet-glow: var(--kind-sheet);
+    --kind-diagram-glow: var(--kind-diagram);
     --artifact-glow: 0;
     --artifact-glow-hover: 0;
     --artifact-card-shadow:
@@ -2170,11 +2202,26 @@
   --kind-slides-tint: color-mix(in srgb, var(--kind-slides) 17%, var(--bg-app));
   --kind-sheet: #74cf9c;
   --kind-sheet-tint: color-mix(in srgb, var(--kind-sheet) 17%, var(--bg-app));
+  --diagram-gray-fill: #2b2c30;
+  --diagram-gray-line: #6c6f77;
+  --diagram-blue-fill: #1d2a40;
+  --diagram-blue-line: #4f78bd;
+  --diagram-green-fill: #1b3126;
+  --diagram-green-line: #458a67;
+  --diagram-amber-fill: #352b17;
+  --diagram-amber-line: #957431;
+  --diagram-red-fill: #3a2320;
+  --diagram-red-line: #a85d52;
+  --diagram-violet-fill: #2b2440;
+  --diagram-violet-line: #7a62b5;
+  --kind-diagram: #ef93b8;
+  --kind-diagram-tint: color-mix(in srgb, var(--kind-diagram) 17%, var(--bg-app));
   --kind-web-glow: var(--kind-web);
   --kind-canvas-glow: var(--kind-canvas);
   --kind-document-glow: var(--kind-document);
   --kind-slides-glow: var(--kind-slides);
   --kind-sheet-glow: var(--kind-sheet);
+  --kind-diagram-glow: var(--kind-diagram);
   --artifact-glow: 0;
   --artifact-glow-hover: 0;
   --artifact-card-shadow:
@@ -2577,6 +2624,18 @@
   --diagram-primary-ink: var(--text-primary);
   --diagram-cluster-bg: var(--bg-subtle);
   --diagram-edge: var(--border-strong);
+  --diagram-gray-fill: color-mix(in srgb, var(--text-tertiary) 13%, var(--bg-surface));
+  --diagram-gray-line: color-mix(in srgb, var(--text-tertiary) 62%, var(--bg-surface));
+  --diagram-blue-fill: color-mix(in srgb, var(--ansi-blue) 13%, var(--bg-surface));
+  --diagram-blue-line: color-mix(in srgb, var(--ansi-blue) 62%, var(--bg-surface));
+  --diagram-green-fill: color-mix(in srgb, var(--ansi-green) 13%, var(--bg-surface));
+  --diagram-green-line: color-mix(in srgb, var(--ansi-green) 62%, var(--bg-surface));
+  --diagram-amber-fill: color-mix(in srgb, var(--ansi-yellow) 13%, var(--bg-surface));
+  --diagram-amber-line: color-mix(in srgb, var(--ansi-yellow) 62%, var(--bg-surface));
+  --diagram-red-fill: color-mix(in srgb, var(--ansi-red) 13%, var(--bg-surface));
+  --diagram-red-line: color-mix(in srgb, var(--ansi-red) 62%, var(--bg-surface));
+  --diagram-violet-fill: color-mix(in srgb, var(--ansi-magenta) 13%, var(--bg-surface));
+  --diagram-violet-line: color-mix(in srgb, var(--ansi-magenta) 62%, var(--bg-surface));
   --diagram-label-bg: var(--bg-app);
 
   --terminal-selection: var(--selection);
