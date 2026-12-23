@@ -70,6 +70,7 @@ import {
   isWebhookCallId,
   parseFromSession,
   type AgentId,
+  type FromSession,
   type InterSessionKind,
   type PromptCache,
   type QueuedPrompt,
@@ -845,6 +846,8 @@ export interface SessionRecord {
   interrupted?: SessionInterrupted
   /** The interrupted turn's message when nothing tells whether the agent got it. */
   unsureMessage?: UserContent[]
+  /** Who the last message that may not have got to the agent came from; kept while it goes on. */
+  unsureFrom?: FromSession
   /** The last message of a shared app the session took, by the ID its channel gave it. */
   channelMessage?: string
 }
@@ -1444,6 +1447,11 @@ export function isMessageContent(value: unknown): value is UserContent[] {
         ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
     )
   )
+}
+
+function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
+  const unsureFrom = parseFromSession(value)
+  return unsureFrom ? { unsureFrom } : {}
 }
 
 function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
@@ -2236,6 +2244,7 @@ export function parseSessionsFile(
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
       ...(isMessageContent(item.unsureMessage) ? { unsureMessage: item.unsureMessage } : {}),
+      ...unsureFromOf(item.unsureFrom),
       ...(isString(item.channelMessage) ? { channelMessage: item.channelMessage } : {}),
     })
   }
