@@ -90,7 +90,7 @@ import {
 } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
-import { AgentHost } from './agent-host'
+import { AgentHost, followProjectMoves } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
@@ -1757,12 +1757,7 @@ async function start(): Promise<void> {
     onAuthCommands: (commands) => terminalHost.setAuthCommands(commands),
     onMediaGrant: (grant) => mediaGrants.add(grant),
     onMediaRevoke: (sessionId) => mediaGrants.revoke(sessionId),
-    onProjectMoves: (moves) => {
-      const platform = process.platform as 'darwin' | 'win32' | 'linux'
-      settings.followMoves(moves, platform)
-      browserOrigins.projectsMoved(moves, platform)
-      terminalHost.projectsMoved(moves)
-    },
+    onProjectMoves: followProjectMoves(settings, browserOrigins, terminalHost),
     onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),
     onBotWorkWorking: (working) => idleSleepBlocker.setBotWorkWorking(working),
     onReady: () => {
