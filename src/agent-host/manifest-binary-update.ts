@@ -16,7 +16,7 @@ import { renameWithRetry } from './adapter-install'
 import { extractSingleTarGzEntry, type ArchiveExtractLimits } from './archive-install'
 import { getEnv, type Env } from './find-command'
 import { t } from './i18n'
-import { proxyFetch, type Fetch } from './proxy-fetch'
+import { fetchThrough, hostFetch, type Fetch } from './network'
 import { readLimited } from './registry'
 import { normalizeVersion } from './versions'
 
@@ -62,7 +62,7 @@ export interface ManifestBinaryInstallOptions {
   env: Env
   timeoutMs: number
   signal?: AbortSignal
-  /** The host's proxy-aware fetch; defaults to `proxyFetch(() => env, platform)`. */
+  /** The host's proxy-aware fetch; defaults to `fetchThrough(() => env, platform)`. */
   fetch?: Fetch
   /** Optional safety limits overriding default archive extraction bounds. */
   archiveLimits?: ArchiveExtractLimits
@@ -229,7 +229,7 @@ export async function fetchManifestRelease(options: {
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
     let response: Response
     try {
-      response = await (options.fetch ?? fetch)(url, { signal, redirect: 'follow' })
+      response = await (options.fetch ?? hostFetch)(url, { signal, redirect: 'follow' })
     } catch {
       if (options.signal?.aborted) throw new Error(t('agent.update.stopped'))
       lastError = timeout.aborted
@@ -272,7 +272,7 @@ export async function installManifestBinary(
   const { platform, spec } = options
   const arch = options.arch ?? process.arch
   const urls = spec.urls(platform, arch)
-  const net = options.fetch ?? proxyFetch(() => options.env, platform)
+  const net = options.fetch ?? fetchThrough(() => options.env, platform)
   const release = await fetchManifestRelease({
     name: options.name,
     urls,

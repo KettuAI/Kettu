@@ -166,6 +166,7 @@
     "pluginFailed": "Didn't answer"
   },
   "pop": {
+    "replied": "Replied",
     "appReady": "Kettu {{version}} is ready",
     "appReadyBody": "Restart to update; sessions resume",
     "appAvailable": "Kettu {{version}} is available",

@@ -2,8 +2,8 @@
 // The store selector and hook-as-state rules guard against crashes TypeScript accepts and only
 // React reports at runtime (error #185, and hooks called as initializers or updaters), and the
 // window contents rule against one that ends the app. The error text rule guards against a failed
-// host request shown as "[object Object]", and the replacement text rule against content that
-// breaks an exported file.
+// host request shown as "[object Object]", the replacement text rule against content that breaks an
+// exported file, and the one way out rule against a request that misses the proxy.
 import { RuleTester } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { describe, it } from 'vitest'
@@ -366,5 +366,40 @@ tester.run('no-replacement-text', rules['no-replacement-text'], {
     expands("xml?.replace('NAME', '<b>' + sheet.name)"),
     expands("let end = '</a>'; xml.replace('x', end)"),
     expands("xml.replace('x', (on ? name.text : '') as string)"),
+  ],
+})
+
+/** @param {string} code @param {number} [count] */
+const past = (code, count = 1) => ({
+  code,
+  errors: Array.from({ length: count }, () => ({ messageId: 'past' })),
+})
+
+tester.run('one-way-out', rules['one-way-out'], {
+  valid: [
+    "import { hostFetch } from './network'; await hostFetch(url)",
+    'function read(fetch) { return fetch(url) }',
+    'interface Deps { fetch?: typeof globalThis.fetch; other: typeof fetch }',
+    'const { fetch } = this.deps; await fetch(url)',
+    'await this.deps.fetch(url)',
+    "import http from 'node:http'; http.createServer(answer)",
+    "import type { ClientRequest } from 'node:http'; import { createServer } from 'node:http'",
+    "import type { WebSocket } from 'ws'; let socket: WebSocket",
+    "import WebSocket from 'ws'; socket.readyState === WebSocket.OPEN",
+    "import type { Fetch } from './proxy-fetch'; import { isLoopback } from './proxy-fetch'",
+  ],
+  invalid: [
+    past('await fetch(url)'),
+    past('const net = options.fetch ?? fetch'),
+    past('function read(fetcher = fetch) { return fetcher(url) }'),
+    past('await globalThis.fetch(url)'),
+    past("import http from 'node:http'; http.request(url)"),
+    past("import * as https from 'https'; https.get(url)"),
+    past("import { request } from 'node:https'"),
+    past("import { fetch } from 'undici'"),
+    past("import { proxyFetch } from '../proxy-fetch'"),
+    past("import { createProxyAgent, resolveProxyForUrl } from './proxy-resolve'", 2),
+    past("import WebSocket from 'ws'; new WebSocket(url)"),
+    past('new WebSocket(url)'),
   ],
 })

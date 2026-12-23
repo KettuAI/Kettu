@@ -287,7 +287,7 @@ export default function MarkdownReader({
   /** Callback to collapse or expand the Table of Contents panel. */
   onTocOpenChange?: (open: boolean) => void
 }) {
-  const { t } = useTranslation(['files', 'common'])
+  const { t } = useTranslation(['files', 'common', 'session'])
   const reduce = useReducedMotionConfig()
   const shell = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -316,7 +316,26 @@ export default function MarkdownReader({
     useMemo(() => collectReaderImages(read.content), [read]),
     preview,
   )
-  const content = useMemo(() => withGrantedReaderImages(read.content, granted), [read, granted])
+  const tooLarge = t('session:media.tooLargeShort')
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set())
+  const content = useMemo(
+    () => withGrantedReaderImages(read.content, granted, { tooLarge, failed: failedImages }),
+    [read, granted, tooLarge, failedImages],
+  )
+  // A picture written into the file that cannot be drawn gives way to its alt text. Those in raw
+  // HTML do so themselves.
+  useEffect(() => {
+    const root = page.current
+    if (!root) return
+    const onError = (event: Event) => {
+      const { target } = event
+      if (!(target instanceof HTMLImageElement) || target.closest('[data-raw]')) return
+      const src = target.getAttribute('src')
+      if (src?.startsWith('data:')) setFailedImages((was) => new Set(was).add(src))
+    }
+    root.addEventListener('error', onError, true)
+    return () => root.removeEventListener('error', onError, true)
+  }, [])
 
   const extensions = useMemo(
     () => [
@@ -330,10 +349,12 @@ export default function MarkdownReader({
         ),
         drawRaw: (source, kind) => {
           // HTMLBlock 通过严格白名单净化渲染安全展示元素，本地图片继续走宿主 grant 链路。
-          if (kind === 'HTMLBlock') return buildSafeHtmlBlock(source, NO_GRANTS, { theme: theme() })
+          if (kind === 'HTMLBlock') {
+            return buildSafeHtmlBlock(source, NO_GRANTS, { theme: theme(), tooLarge })
+          }
           if (RAW_HIDDEN.has(kind)) return null
           if (isStandaloneHtmlImages(source)) {
-            return buildSafeHtmlBlock(source, NO_GRANTS, { theme: theme() })
+            return buildSafeHtmlBlock(source, NO_GRANTS, { theme: theme(), tooLarge })
           }
           try {
             const schema = codec.schema
@@ -341,7 +362,7 @@ export default function MarkdownReader({
             const dom = document.createElement('div')
             dom.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
             hydrateRawMath(dom)
-            replaceInlineHtmlImages(dom, NO_GRANTS)
+            replaceInlineHtmlImages(dom, NO_GRANTS, tooLarge)
             return dom
           } catch {
             return null
@@ -358,7 +379,7 @@ export default function MarkdownReader({
       }),
       pictures(drawDiagram, diagramTheme),
     ],
-    [t],
+    [t, tooLarge],
   )
   const editor = useEditor(
     {

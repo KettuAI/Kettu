@@ -13,6 +13,7 @@ import {
   type MarketSearch,
   type MarketServer,
 } from '@shared/marketplace'
+import { hostFetch } from '../network'
 import { JsonFile, type LogFn } from '../storage'
 import { LocalizedError, logText } from '../localized-error'
 import { catalogServer, REGISTRY_URL, type Listing } from './registry'
@@ -376,7 +377,7 @@ export class MarketCatalogService {
   private readonly now: () => number
 
   constructor(private readonly options: CatalogOptions) {
-    this.fetch = options.fetch ?? fetch
+    this.fetch = options.fetch ?? hostFetch
     this.now = options.now ?? Date.now
   }
 

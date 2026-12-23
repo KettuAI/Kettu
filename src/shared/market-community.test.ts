@@ -5,6 +5,7 @@ import {
   communityDescription,
   communityName,
   hasCommunityLocaleText,
+  itemText,
   mergeCommunityLocales,
   pluginContentsLocales,
   resolveCommunityAbout,
@@ -216,7 +217,7 @@ describe('resolveCommunityAbout & communityAbout (#4709)', () => {
 })
 
 describe('mergeCommunityLocales & local package locale adapters', () => {
-  it('合入工作流/插件多语言时补齐缺失字段并保留云端已有译文与 about', () => {
+  it('puts the text from the files over a translation of unknown origin, keeping about', () => {
     const item = makeItem({
       locales: {
         'zh-cn': {
@@ -230,13 +231,13 @@ describe('mergeCommunityLocales & local package locale adapters', () => {
       item,
       pluginContentsLocales({
         titles: { 'zh-CN': '本地插件中文名', en: 'Local Plugin EN' },
-        descriptions: { 'zh-CN': '本地中文短简介（不应覆盖云端）' },
+        descriptions: { 'zh-CN': '本地中文短简介' },
       }),
     )
 
     expect(merged.locales?.['zh-cn']).toEqual({
       title: '本地插件中文名',
-      description: '云端中文短简介',
+      description: '本地中文短简介',
       about: '云端中文长简介',
     })
     expect(merged.locales?.en).toEqual({
@@ -273,5 +274,48 @@ describe('mergeCommunityLocales & local package locale adapters', () => {
       },
     })
     expect(mergeCommunityLocales(item, wfLocales)).toBe(item)
+  })
+})
+
+describe('itemText', () => {
+  const files = {
+    name: 'Release notes',
+    description: 'Writes them.',
+    locales: { zh: { title: '发布说明', description: '作者写的简介。' } },
+  }
+
+  it("shows the author's translation from the files instead of the machine's", () => {
+    const listing = makeItem({
+      name: 'Release notes',
+      locales: { 'zh-CN': { title: '机翻名', description: '机翻简介。', origin: 'machine' } },
+    })
+    expect(itemText(listing, files, 'zh-CN')).toEqual({
+      name: '发布说明',
+      description: '作者写的简介。',
+    })
+    expect(itemText(null, files, 'zh-CN')).toEqual(itemText(listing, files, 'zh-CN'))
+  })
+
+  it("keeps the listing's text its author wrote", () => {
+    const listing = makeItem({
+      locales: { 'zh-CN': { title: '列表名', description: '列表简介。', origin: 'author' } },
+    })
+    expect(itemText(listing, files, 'zh-CN')).toEqual({ name: '列表名', description: '列表简介。' })
+  })
+
+  it("shows the machine's translation where the author wrote none, then the original", () => {
+    const listing = makeItem({
+      name: 'Release notes',
+      description: 'Writes them.',
+      locales: { ja: { title: 'リリースノート', description: '機械翻訳。', origin: 'machine' } },
+    })
+    expect(itemText(listing, files, 'ja')).toEqual({
+      name: 'リリースノート',
+      description: '機械翻訳。',
+    })
+    expect(itemText(listing, null, 'ko')).toEqual({
+      name: 'Release notes',
+      description: 'Writes them.',
+    })
   })
 })
