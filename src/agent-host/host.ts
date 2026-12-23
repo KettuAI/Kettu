@@ -480,6 +480,7 @@ import { clineModelRequests } from './model-requests/cline'
 import { antigravityModelRequests } from './model-requests/antigravity'
 import { codexModelRequests } from './model-requests/codex'
 import { opencodeModelRequests } from './model-requests/opencode'
+import { ompModelRequests } from './model-requests/omp'
 import { piModelRequests } from './model-requests/pi'
 import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
@@ -3764,6 +3765,16 @@ export class AgentHost {
               await this.env.ready()
               return this.env.agentEnv(agentId)
             },
+          }),
+          omp: ompModelRequests({
+            platform,
+            home: options.homeDir ?? os.homedir(),
+            env: async (agentId) => {
+              await this.env.ready()
+              return this.env.agentEnv(agentId)
+            },
+            memory: acpModelRequests(this.acpMessages),
+            mask: createRedactor({ secrets: logSecrets }),
           }),
           cline: clineModelRequests({
             home: options.homeDir ?? os.homedir(),

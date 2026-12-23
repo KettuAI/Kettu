@@ -12,7 +12,6 @@ import {
   utf8Length,
   type ModelRequest,
   type ModelRequestsOverview,
-  type ModelRequestsPage,
   type RequestActionKind,
   type RequestParam,
   type RequestPart,
@@ -56,7 +55,15 @@ import {
   type TranscriptLine,
 } from './claude-transcript'
 import { parseLines, readPageFrom, type PageRules } from './pages'
-import { foldAll, readRanges, type ModelRequestsReader, type RequestsTarget } from './reader'
+import {
+  foldAll,
+  MEMORY_RAW_PREFIX,
+  readRanges,
+  RECORD_RAW_PREFIX,
+  tagPage,
+  type ModelRequestsReader,
+  type RequestsTarget,
+} from './reader'
 
 type Rec = Record<string, unknown>
 
@@ -66,8 +73,6 @@ const USER_INPUT_MARKER = Buffer.from('"USER_INPUT"')
 const PLANNER_TEXT = '"PLANNER_RESPONSE"'
 const CHECKPOINT_TEXT = '"CHECKPOINT"'
 const USER_INPUT_TEXT = '"USER_INPUT"'
-const TRANSCRIPT_RAW_PREFIX = 'tr:'
-const FALLBACK_RAW_PREFIX = 'acp:'
 
 /** agy 内置工具按操作类型的归类映射，其余工具归为普通 tool。 */
 const TOOL_KINDS: Readonly<Record<string, RequestActionKind>> = {
@@ -384,7 +389,7 @@ export function parseAgyTranscript(
       status,
       error,
       records: ranges.length,
-      raw: `${TRANSCRIPT_RAW_PREFIX}${encodeRanges(ranges)}`,
+      raw: `${RECORD_RAW_PREFIX}${encodeRanges(ranges)}`,
     }
     turn.requests.push(request)
     pendingSent = []
@@ -817,19 +822,6 @@ async function hydrateFullRecords(records: unknown[], fullFile: string | null): 
   })
 }
 
-function tagFallbackPage(page: ModelRequestsPage): ModelRequestsPage {
-  return {
-    ...page,
-    turns: page.turns.map((turn) => ({
-      ...turn,
-      requests: turn.requests.map((req) => ({
-        ...req,
-        raw: `${FALLBACK_RAW_PREFIX}${req.raw}`,
-      })),
-    })),
-  }
-}
-
 /**
  * Antigravity 的 Requests 窗格读取器：
  * 优先读取磁盘上的 `transcript.jsonl`（按逐次模型调用展示且重启持久保留）；
@@ -869,7 +861,7 @@ export function antigravityModelRequests(deps: {
       if (!resolved) {
         if (!deps.fallback) return null
         const page = await deps.fallback.page(target, before)
-        return page ? tagFallbackPage(page) : null
+        return page ? tagPage(page, MEMORY_RAW_PREFIX) : null
       }
       const { file, appDataDir } = resolved
       const { size } = await stat(file)
@@ -907,8 +899,8 @@ export function antigravityModelRequests(deps: {
     async raw(target, raw, full) {
       // Both `encodeRanges` and `acpModelRequests` emit `start-end` handles, so route by explicit
       // prefix instead of inspecting delimiters.
-      if (raw.startsWith(TRANSCRIPT_RAW_PREFIX)) {
-        const ranges = raw.slice(TRANSCRIPT_RAW_PREFIX.length)
+      if (raw.startsWith(RECORD_RAW_PREFIX)) {
+        const ranges = raw.slice(RECORD_RAW_PREFIX.length)
         const resolved = await resolveFile(target)
         if (!resolved) throw new Error(t('modelRequest.noSessionFile'))
         const { file, appDataDir } = resolved
@@ -919,9 +911,9 @@ export function antigravityModelRequests(deps: {
         const hydrated = await hydrateFullRecords(result.records, fullFile)
         return foldAll(hydrated, true)
       }
-      if (raw.startsWith(FALLBACK_RAW_PREFIX)) {
+      if (raw.startsWith(MEMORY_RAW_PREFIX)) {
         if (!deps.fallback) throw new Error(t('modelRequest.noRecord'))
-        return deps.fallback.raw(target, raw.slice(FALLBACK_RAW_PREFIX.length), full)
+        return deps.fallback.raw(target, raw.slice(MEMORY_RAW_PREFIX.length), full)
       }
       if (deps.fallback) return deps.fallback.raw(target, raw, full)
       throw new Error('Not a request of this session')
