@@ -11,7 +11,7 @@ const CHECKS = 6
 type RunSession = RoutineCalls['beyond']['result'][number]
 
 export interface OldRunsDeps {
-  sessions: Pick<RoutineSessions, 'has' | 'delete' | 'runHold' | 'settledRunHold'>
+  sessions: Pick<RoutineSessions, 'has' | 'isUnreadable' | 'delete' | 'runHold' | 'settledRunHold'>
   /** The routine's runs that have a session, oldest first. */
   runs(routineId: string): Promise<RunSession[]>
   /** What the routine keeps now; null once it is gone or the host stops. */
@@ -32,7 +32,10 @@ export class OldRuns {
     const { sessions } = this.deps
     let left = (await this.deps.runs(routineId)).map((run) => run.sessionId)
     if (left.length <= kept) return []
-    left = left.filter((id) => !sessions.has(id) || sessions.runHold(id) === null)
+    // One whose entry in the session list did not read is not gone: it stays with its run.
+    left = left.filter((id) =>
+      sessions.has(id) ? sessions.runHold(id) === null : !sessions.isUnreadable?.(id),
+    )
     if (left.length <= kept) return []
     const held = new Set<string>()
     const waiting = left.filter((id) => sessions.has(id))

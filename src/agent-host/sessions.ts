@@ -785,6 +785,7 @@ import type {
   AntigravitySubagentUsageTarget,
 } from './usage/antigravity-subagents'
 import { priceFor } from './usage/model'
+import type { UnreadableEntries } from './unreadable'
 import { buildTurnUsage, recordRows, repriceTurnUsage } from './usage/record'
 import {
   type Live,
@@ -1865,7 +1866,10 @@ export class SessionManager {
       threads: deps.threads ?? null,
       sessions: () =>
         sessionSentRefs({
-          statuses: [deps.file.status, deps.returned.status],
+          statuses: [
+            deps.file.unreadable?.any ? 'corrupt' : deps.file.status,
+            deps.returned.status,
+          ],
           records: this.records,
           live: this.live,
           kept: [
@@ -2097,6 +2101,21 @@ export class SessionManager {
 
   has(sessionId: string): boolean {
     return this.live.has(sessionId) || this.records.has(sessionId)
+  }
+
+  /** Whether the session may be one the list on disk holds and that did not read: not a gone one. */
+  isUnreadable(sessionId: string): boolean {
+    return !this.has(sessionId) && this.deps.file.unreadable?.mayHold(sessionId) === true
+  }
+
+  /** What did not read of the session list. */
+  get unreadable(): UnreadableEntries | undefined {
+    return this.deps.file.unreadable
+  }
+
+  /** Whether the list is known in part only, so what no session refers to may still be needed. */
+  private get listIncomplete(): boolean {
+    return this.deps.file.readOnly || this.deps.file.unreadable?.any === true
   }
 
   /** Whether a session itself, an ancestor, or its owning project is archived. */
@@ -7329,7 +7348,8 @@ export class SessionManager {
   }
 
   /** Whether a Bot's chat session is open, archived, or no longer one of its chats. */
-  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' {
+  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' | 'unreadable' {
+    if (this.isUnreadable(sessionId)) return 'unreadable'
     const live = this.live.get(sessionId)
     if (live?.prepared) return 'missing'
     const record = live?.record ?? this.records.get(sessionId)
@@ -24532,7 +24552,7 @@ export class SessionManager {
       this.promptPrefixSweepTimer = null
     }
     this.promptPrefixSweepPending = false
-    if (this.deps.file.readOnly) return 0
+    if (this.listIncomplete) return 0
     return this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
   }
 
@@ -24629,7 +24649,7 @@ export class SessionManager {
     if (dirtyIds.length > 0) {
       this.saveIndex(dirtyIds)
     }
-    await this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
+    await this.sweepPromptPrefixes()
   }
 
   private async loadFrozenPromptPrefix(
@@ -46210,7 +46230,7 @@ export class SessionManager {
    */
   removeEmptyOnce(keep: readonly string[] = []): Promise<void> {
     // The run records itself before it removes the threads, so a caller meanwhile waits for it.
-    if (!this.emptyRemoval && this.emptySessionsRemovedAt === null && !this.deps.file.readOnly) {
+    if (!this.emptyRemoval && this.emptySessionsRemovedAt === null && !this.listIncomplete) {
       this.emptyRemoval = this.removeEmpty(new Set(keep))
     }
     return this.emptyRemoval ?? Promise.resolve()

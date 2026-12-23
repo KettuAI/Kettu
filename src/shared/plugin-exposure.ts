@@ -597,6 +597,7 @@ export const HOST_METHODS_CLOSED = {
     'sessions.dismissRestartHint',
     'sessions.dismissReference',
     'sessions.reportDrafts',
+    'sessions.unreadable',
     'sessions.takeReturned',
     'routines.markSeen',
     'bots.show',

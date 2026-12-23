@@ -2877,6 +2877,21 @@ describe('requests about inactive sessions', () => {
     }
   })
 
+  it('takes a list of ids as the damaged files the user was told of', () => {
+    const unreadable = requests['sessions.unreadable']
+    expect(unreadable({})).toEqual({})
+    expect(unreadable({ seen: ['a'], extra: 1 })).toEqual({ seen: ['a'] })
+    for (const seen of [
+      'a',
+      [1],
+      [''],
+      ['a'.repeat(301)],
+      Array.from({ length: 101 }, () => 'a'),
+    ]) {
+      expect(() => unreadable({ seen })).toThrow()
+    }
+  })
+
   it('takes a list of session ids as the drafts', () => {
     const report = requests['sessions.reportDrafts']
     expect(report({ sessionIds: ['a', 'b'], extra: 1 })).toEqual({ sessionIds: ['a', 'b'] })

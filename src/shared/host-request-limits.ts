@@ -328,6 +328,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.dismissReference': HOST_MS,
   'sessions.delete': AGENT_MS,
   'sessions.reportDrafts': HOST_MS,
+  'sessions.unreadable': HOST_MS,
   'sessions.countInactive': AGENT_MS,
   'sessions.removeEmpty': AGENT_MS,
   'sessions.takeReturned': HOST_MS,
