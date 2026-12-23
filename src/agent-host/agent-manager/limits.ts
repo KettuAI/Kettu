@@ -1130,8 +1130,9 @@ export class UsageLimits {
     // changed since they were read, and one that did not is noted now.
     const meta = this.host.hooks().optionsMeta?.(slot.id) ?? null
     if (!meta) return false
-    if (current.mtimeMs > 0 && (meta.hasModelOption === false || current.mtimeMs > meta.observedAt))
-      return true
+    // The file's time has parts of a millisecond, the other one has none.
+    const changedAt = Math.floor(current.mtimeMs)
+    if (changedAt > 0 && (meta.hasModelOption === false || changedAt > meta.observedAt)) return true
     slot.hermesConfigFingerprint = current.fingerprint
     this.host.hooks().optionsFingerprintSeen?.(slot.id, current.fingerprint)
     return false
