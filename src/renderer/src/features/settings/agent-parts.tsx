@@ -26,6 +26,7 @@ import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { FIX_URLS, foundBinary, type ProblemFix } from '@renderer/features/agents/harness-problem'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
@@ -502,7 +503,7 @@ export function LogCopyButton({ task }: { task: AgentTask }) {
       icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
       onClick={() => {
         const text = [`$ ${task.command}`, ...task.progress, task.error ?? ''].join('\n')
-        void navigator.clipboard.writeText(text).then(() => {
+        void copyOrTell(text, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })

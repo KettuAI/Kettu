@@ -247,7 +247,6 @@
     "step3": "This turns to Paired by itself",
     "copy": "Copy",
     "copied": "Copied",
-    "copyFailed": "Could not copy",
     "newCode": "New code",
     "getCode": "Get a pairing code",
     "noCode": "No pairing code yet",

@@ -5,6 +5,7 @@ import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BotChannelProject, BotView } from '@shared/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { SetButton, SettingSelect } from '@renderer/features/settings/controls'
 import { DIALOG_MONO_FIELD } from '@renderer/features/settings/settings-dialog'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -60,7 +61,7 @@ function useCopied(): [boolean, (value: string) => void] {
     const timer = setTimeout(() => setCopied(false), 1500)
     return () => clearTimeout(timer)
   }, [copied])
-  return [copied, (value) => void navigator.clipboard.writeText(value).then(() => setCopied(true))]
+  return [copied, (value) => void copyOrTell(value, () => setCopied(true))]
 }
 
 export function CopyButton({ value, quiet }: { value: string; quiet?: boolean }) {

@@ -198,6 +198,7 @@ import {
   receiveReminder,
   remindedSessionsOpened,
   remindersHostClosed,
+  remindersHostLost,
 } from '@renderer/stores/reminders'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
@@ -1019,6 +1020,7 @@ export function bootstrap(): Promise<unknown> {
     if (state === 'resuming') return
     if (state !== 'connected') {
       wasDisconnected = true
+      remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)
       return

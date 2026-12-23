@@ -14,6 +14,7 @@
     "showPassword": "显示密码",
     "undo": "撤销"
   },
+  "copyFailed": "这里不允许写剪贴板，没有复制。",
   "listFailed": {
     "stale": "没能更新，列表可能不是最新的：{{error}}",
     "retry": "重试"

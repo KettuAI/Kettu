@@ -393,7 +393,8 @@ describe('tools that changed since the user accepted them', () => {
     const { access } = await setup([echo], {}, [echo], tools)
     const client = await agentClient(`${access.origin}${serverPath(echo.id)}`, access.token)
     expect((await client.listTools()).tools).toEqual([])
-    tools.accept(echo.id, ['where'])
+    tools.show(echo.id, 'window')
+    tools.accept(echo.id, ['where'], tools.shownTo('window', echo.id))
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['where'])
     const result = await client.callTool({ name: 'where', arguments: {} })
     expect(result.isError).not.toBe(true)
@@ -870,7 +871,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     expect(tools.changes(dynamicManual.id, 'hold')).toMatchObject({ added: ['extra_tool'] })
 
     // Once accepted, heldChanged pushes notifications/tools/list_changed over the GET SSE stream.
-    tools.accept(dynamicManual.id, ['extra_tool'])
+    tools.show(dynamicManual.id, 'window')
+    tools.accept(dynamicManual.id, ['extra_tool'], tools.shownTo('window', dynamicManual.id))
     for (let wait = 0; wait < 500 && changes() < 2; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }

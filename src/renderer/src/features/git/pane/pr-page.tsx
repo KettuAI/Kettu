@@ -29,6 +29,7 @@ import {
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { longAgo, shortDuration } from '@renderer/lib/format'
@@ -345,17 +346,14 @@ function CopyLink({ url }: { url: string }) {
   }, [])
 
   const copy = (): void => {
-    void navigator.clipboard.writeText(url).then(
-      () => {
-        setCopied(true)
-        if (timer.current !== null) clearTimeout(timer.current)
-        timer.current = setTimeout(() => {
-          setCopied(false)
-          timer.current = null
-        }, 1500)
-      },
-      () => {},
-    )
+    void copyOrTell(url, () => {
+      setCopied(true)
+      if (timer.current !== null) clearTimeout(timer.current)
+      timer.current = setTimeout(() => {
+        setCopied(false)
+        timer.current = null
+      }, 1500)
+    })
   }
 
   return (

@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next'
 import { changedFileCount, type GitStatus, type PullRequest } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { glideRef } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
@@ -215,7 +216,7 @@ export function WorktreeMark({ root }: { root: string }) {
             type="button"
             className="inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full bg-selected px-1.75 text-caption font-medium text-secondary outline-none hover:bg-hover focus-ring"
             onClick={() => {
-              void navigator.clipboard.writeText(root).then(() => {
+              void copyOrTell(root, () => {
                 setCopied(true)
                 setTimeout(() => setCopied(false), 1500)
               })

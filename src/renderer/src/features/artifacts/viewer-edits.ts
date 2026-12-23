@@ -8,6 +8,7 @@ import { applyDocKept } from '@shared/artifact-runtime/document-sheet'
 import { resolveDeckKept } from '@shared/artifact-runtime/deck-sheet'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { createViewerEdits } from '@shared/artifact-viewer-edits'
+import { randomId } from '@shared/random-id'
 import { artifactHost, host, hostAt } from '@renderer/lib/host'
 import {
   dropPendingDeck,
@@ -20,7 +21,7 @@ import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostsStore } from '@renderer/stores/hosts'
 
 /** This window, as the hosts tell it from the others on its connection. */
-const CLIENT = `w${crypto.randomUUID().replace(/-/g, '')}`
+const CLIENT = `w${randomId().replace(/-/g, '')}`
 /** How often a frame's last save is looked for after the frame is gone. */
 const LANDED_EVERY_MS = 400
 /** The most versions after the one edited that are searched for it. */

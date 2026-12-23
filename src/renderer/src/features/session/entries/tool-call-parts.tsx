@@ -14,6 +14,7 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage } from '@renderer/lib/host'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { loadFullEntry } from '@renderer/stores/threads'
@@ -140,7 +141,7 @@ export const ToolBody = memo(function ToolBody({
             >
               {t('tool.runInTerminal')}
             </ContextMenuItem>
-            <ContextMenuItem onClick={() => void navigator.clipboard.writeText(command)}>
+            <ContextMenuItem onClick={() => void copyOrTell(command)}>
               {t('tool.copyCommand')}
             </ContextMenuItem>
           </ContextMenuContent>

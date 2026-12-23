@@ -80,3 +80,38 @@ it('keeps a due reminder while its session is read, until a device opens the ses
   await reader.request('sessions.show', { sessionIds: [sessionId], opened: [sessionId] })
   expect(await status()).toBe('done')
 }, 20_000)
+
+it('leaves a due reminder to a client that says it shows them, whatever it has read', async () => {
+  const host = await startTestHost({
+    userDataPath: await tempFolder('kettu-reminders-data-'),
+    projectDir: await tempFolder('kettu-reminders-project-'),
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id: sessionId } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await window.open(sessionId)
+  await window.untilStatus(sessionId, 'ready')
+  await window.request('reminders.set', { sessionId, at: Date.now() + 200 })
+  const status = async () => (await window.request('reminders.list', {})).reminders[0]?.status
+  await window.until(() => changes(window).some((event) => event.reminder?.status === 'due'))
+  const shown = { sessionIds: [sessionId], opened: [sessionId] }
+
+  // Its read of the reminders failed.
+  const laptop = host.connect({ id: 'device-1', name: 'Laptop' })
+  await laptop.request('sessions.show', { ...shown, reminders: true })
+  expect(await status()).toBe('due')
+
+  // An older computer says nothing, and shows them once it has read them.
+  const older = host.connect({ id: 'device-2', name: 'Older laptop' })
+  await older.request('reminders.list', {})
+  await older.request('sessions.show', shown)
+  expect(await status()).toBe('due')
+
+  // A phone shows none: opening the session there handles it.
+  const phone = host.connect({ id: 'device-3', name: 'Phone' })
+  await phone.request('sessions.show', { sessionIds: [sessionId] })
+  expect(await status()).toBe('done')
+}, 20_000)

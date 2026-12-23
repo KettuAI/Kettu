@@ -41,6 +41,7 @@ import {
 } from '@shared/plugins'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import {
   AlertDialog,
@@ -1036,12 +1037,7 @@ function PairingCard({
         <div className="kbc-code__acts">
           <SetButton
             icon={<Icon icon={Copy01Icon} size={14} />}
-            onClick={() =>
-              void navigator.clipboard.writeText(command).then(
-                () => toast(t('channel.copied')),
-                () => toast(t('channel.copyFailed'), undefined, { tone: 'warning' }),
-              )
-            }
+            onClick={() => void copyOrTell(command, () => toast(t('channel.copied')))}
           >
             {t('channel.copy')}
           </SetButton>

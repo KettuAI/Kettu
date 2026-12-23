@@ -2483,7 +2483,8 @@
     "tooManyRequests": "这台设备等待处理的请求太多了",
     "agentStopping": "智能体正在停止",
     "noticeNotFound": "这条提示已不存在",
-    "noticeCannotDismiss": "只有已恢复的本轮失败提示可以关闭"
+    "noticeCannotDismiss": "只有已恢复的本轮失败提示可以关闭",
+    "mcpToolsChangedAgain": "服务器刚才又改了工具，请看过新的内容再接受。"
   },
   "agentFile": {
     "foreign": "{{file}} 不属于这个会话的智能体",
@@ -3004,6 +3005,7 @@
     "late": "原定 {{time}}",
     "notFound": "这条提醒已经没了",
     "handled": "这条提醒已经处理过了",
+    "changed": "这条提醒在别的设备上改过",
     "past": "这个时间已经过了",
     "tooFar": "这个时间太远了",
     "archived": "先恢复会话，再设提醒"

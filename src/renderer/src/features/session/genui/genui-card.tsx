@@ -23,6 +23,7 @@ import {
 } from '@shared/genui-state-saver'
 import type { GenUiEntry as Entry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
+import { copyText } from '@renderer/lib/copy-text'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -292,12 +293,7 @@ export const GenUiCardView = memo(function GenUiCardView({
             : button.copyText !== undefined
               ? interpolateGenUiText(button.copyText, draftState)
               : JSON.stringify(draftState, null, 2)
-        try {
-          await navigator.clipboard.writeText(text)
-          toast(t('genui.copied'))
-        } catch {
-          toast(t('genui.copyFailed'))
-        }
+        toast(t((await copyText(text)) ? 'genui.copied' : 'genui.copyFailed'))
         return
       }
       const summarySource = button.summaryTemplate ?? entry.spec?.footer?.summaryTemplate

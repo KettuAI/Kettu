@@ -40,6 +40,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { mediumAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { useBackLayer } from '@renderer/stores/back-layers'
@@ -488,17 +489,14 @@ function StashList({
 
   const copyEntry = (entry: StashedPrompt) => {
     const payload = formatStashedPromptFullText(entry) || entryFallbackLabel(entry, t)
-    if (!payload || typeof navigator === 'undefined' || !navigator.clipboard) return
-    void navigator.clipboard
-      .writeText(payload)
-      .then(() => {
-        setCopiedId(entry.id)
-        if (copyTimer.current) window.clearTimeout(copyTimer.current)
-        copyTimer.current = window.setTimeout(() => {
-          setCopiedId((prev) => (prev === entry.id ? null : prev))
-        }, COPY_FEEDBACK_MS)
-      })
-      .catch(() => {})
+    if (!payload) return
+    void copyOrTell(payload, () => {
+      setCopiedId(entry.id)
+      if (copyTimer.current) window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => {
+        setCopiedId((prev) => (prev === entry.id ? null : prev))
+      }, COPY_FEEDBACK_MS)
+    })
   }
 
   return (

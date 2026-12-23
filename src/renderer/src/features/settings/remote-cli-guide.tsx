@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react'
 import { Copy01Icon, InformationCircleIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { SetButton } from './controls'
-import { copyText } from './remote-web-admin'
 
 export interface CliGuideCommand {
   command: string
@@ -64,9 +64,7 @@ function CliCommandRow({ item }: { item: CliGuideCommand }) {
         size="sm"
         icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={13} />}
         onClick={() => {
-          void copyText(item.command).then((ok) => {
-            if (ok) setCopied(true)
-          })
+          void copyOrTell(item.command, () => setCopied(true))
         }}
       >
         {copied ? t('remote.pair.copied') : t('remote.cliGuide.copy')}

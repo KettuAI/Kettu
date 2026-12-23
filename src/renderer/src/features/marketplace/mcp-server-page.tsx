@@ -36,6 +36,7 @@ import { TextField } from '@renderer/components/affect/text-field'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import {
@@ -448,7 +449,7 @@ export function McpInstalledPage({
       icon: Copy01Icon,
       divider: true,
       onSelect: () => {
-        void navigator.clipboard.writeText(specRuns(server.spec)).then(() => {
+        void copyOrTell(specRuns(server.spec), () => {
           toast(t('marketplace:connect.copied'), undefined, { tone: 'success' })
         })
       },

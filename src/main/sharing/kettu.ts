@@ -32,6 +32,19 @@ export interface KettuPages {
   limit: number
 }
 
+/** Network errors from before a request leaves this computer, as Chromium and Node.js name them. */
+const NOT_SENT =
+  /ERR_(?:INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|CONNECTION_REFUSED|ADDRESS_UNREACHABLE|PROXY_CONNECTION_FAILED)|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH/
+
+/** Whether a failed fetch may still have reached the service. */
+function mayHaveArrived(error: unknown): boolean {
+  const { message, cause } = error as Error
+  return !NOT_SENT.test(`${message} ${String((cause as { code?: unknown } | undefined)?.code)}`)
+}
+
+/** How long a listing may take that settles a change without an answer. */
+export const SETTLE_TIMEOUT_MS = 15_000
+
 /** The service refused the access token: refreshing it may help, once. */
 export class KettuUnauthorized extends SharingError {
   constructor(message: string) {
@@ -82,6 +95,8 @@ export interface KettuShareDeps {
   base: string
   token: string
   fetch: Fetch
+  /** Sends what makes something new, which must never be sent again by itself; else `fetch`. */
+  create?: Fetch
 }
 
 export class KettuShare implements SharingProvider {
@@ -96,6 +111,7 @@ export class KettuShare implements SharingProvider {
     const body = await this.request(`?access=${access}`, {
       method: 'POST',
       body: form(files),
+      create: true,
       ...(code !== undefined ? { headers: { 'x-share-code': code } } : {}),
     })
     const id = body?.id
@@ -166,8 +182,8 @@ export class KettuShare implements SharingProvider {
   }
 
   /** Every page of the account, with the address the service gives it now, and the storage. */
-  async list(): Promise<KettuPages> {
-    const body = await this.request('', { method: 'GET' })
+  async list(timeout?: number): Promise<KettuPages> {
+    const body = await this.request('', { method: 'GET', timeout })
     const usage = record(body?.usage)
     if (!Array.isArray(body?.pages) || !usage || !isSize(usage.bytes) || !isSize(usage.limit)) {
       throw unexpected('its pages')
@@ -192,7 +208,12 @@ export class KettuShare implements SharingProvider {
   /** The answer's JSON, null for an empty one; any error as a `SharingError`. */
   private async request(
     path: string,
-    { json = false, ...init }: RequestInit & { json?: boolean },
+    {
+      json = false,
+      timeout = TIMEOUT_MS,
+      create = false,
+      ...init
+    }: RequestInit & { json?: boolean; timeout?: number; create?: boolean },
   ): Promise<Record<string, unknown> | null> {
     let response: Response
     const headers: Record<string, string> = {
@@ -201,17 +222,22 @@ export class KettuShare implements SharingProvider {
       authorization: `Bearer ${this.deps.token}`,
     }
     if (json) headers['content-type'] = 'application/json'
+    const send = (create ? this.deps.create : undefined) ?? this.deps.fetch
     try {
-      response = await this.deps.fetch(`${this.deps.base}/api/v1/shares${path}`, {
+      response = await send(`${this.deps.base}/api/v1/shares${path}`, {
         ...init,
         headers,
         redirect: 'error',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeout),
       })
     } catch (error) {
-      throw new SharingError('network', `Could not reach Kettu: ${(error as Error).message}`)
+      throw lost(error, mayHaveArrived(error))
     }
-    const text = await response.text().catch(() => '')
+    const text = await response.text().catch((error: unknown) => {
+      // Without its body an accepted request says nothing about the page's level.
+      if (response.ok) throw lost(error, true)
+      return ''
+    })
     let body: Record<string, unknown> | null
     try {
       body = text ? record(JSON.parse(text)) : null
@@ -229,7 +255,12 @@ export class KettuShare implements SharingProvider {
     }
     const failure =
       (code ? FAILURES[code] : undefined) ?? (response.status === 404 ? 'not_found' : 'failed')
-    throw new SharingError(failure, said ?? `Kettu answered ${response.status}`, said)
+    throw new SharingError(
+      failure,
+      said ?? `Kettu answered ${response.status}`,
+      said,
+      response.status >= 500,
+    )
   }
 }
 
@@ -247,6 +278,20 @@ function page(ref: string): string {
   return ref
 }
 
+function lost(error: unknown, uncertain: boolean): SharingError {
+  return new SharingError(
+    'network',
+    `Could not reach Kettu: ${(error as Error).message}`,
+    null,
+    uncertain,
+  )
+}
+
 function unexpected(what: string): SharingError {
-  return new SharingError('failed', `The sharing service answered ${what} in a form not understood`)
+  return new SharingError(
+    'failed',
+    `The sharing service answered ${what} in a form not understood`,
+    null,
+    true,
+  )
 }

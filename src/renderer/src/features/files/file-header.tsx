@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 
 /** Between a Markdown or SVG file drawn as it shows and its text in the editor. */
@@ -41,7 +42,7 @@ export function PathCopy({ path, shown = path }: { path: string; shown?: string 
       aria-label={`${shown}, ${label}`}
       data-copied={copied || undefined}
       onClick={() =>
-        void navigator.clipboard.writeText(path).then(() => {
+        void copyOrTell(path, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })

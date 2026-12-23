@@ -2501,7 +2501,8 @@
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping",
     "noticeNotFound": "That notice no longer exists",
-    "noticeCannotDismiss": "Only recovered turn-failed notices can be dismissed"
+    "noticeCannotDismiss": "Only recovered turn-failed notices can be dismissed",
+    "mcpToolsChangedAgain": "The server changed them again. Look at them once more, then accept."
   },
   "agentFile": {
     "foreign": "{{file}} is not one of the session's agent's files",
@@ -3023,6 +3024,7 @@
     "late": "Meant for {{time}}",
     "notFound": "This reminder is gone",
     "handled": "This reminder was already handled",
+    "changed": "This reminder was changed on another device",
     "past": "That time has passed",
     "tooFar": "That time is too far away",
     "archived": "Restore the session to set a reminder"

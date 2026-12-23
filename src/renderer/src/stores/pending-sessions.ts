@@ -81,13 +81,6 @@ function nextPendingId(): string {
   return `pending-${sequence}`
 }
 
-export function newMessageId(): string {
-  // A page served over plain HTTP has no `randomUUID`.
-  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-}
-
 /** 获取指定 pane 当前展示的待创建会话；未绑定时返回 null。 */
 export function pendingForPane(state: PendingSessionStore, paneId: string): PendingSession | null {
   const id = state.byPane[paneId]

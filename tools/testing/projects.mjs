@@ -40,6 +40,8 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/plugin-runtime/network.test.ts',
   'src/agent-host/plugin-runtime/outbound-files.test.ts',
   'src/agent-host/plugin-runtime/remote-api.test.ts',
+  // Sets the process's time zone, which only takes effect outside a worker thread.
+  'src/agent-host/reminders/clock-changes.test.ts',
   'src/agent-host/ssh/bot-access.test.ts',
   'src/agent-host/ssh/draft-probe.test.ts',
   'src/agent-host/ssh/sign-in.test.ts',
@@ -171,6 +173,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/web/sandbox-shim.test.ts',
   'src/shared/artifact-runtime/runtime.test.ts',
   'src/shared/log/requests.test.ts',
+  'src/shared/random-id.test.ts',
   'src/shared/remote/noise.test.ts',
   'src/shared/url-parse-polyfill.test.ts',
 ]

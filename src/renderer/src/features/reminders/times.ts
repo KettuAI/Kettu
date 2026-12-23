@@ -1,6 +1,6 @@
 // The times a reminder is offered for, and how one reads.
 
-import { wallOf, wallTime } from '@shared/session-reminders'
+import { pickedMoment, wallOf, wallTime } from '@shared/session-reminders'
 import { calendarDate, clockTime, daysBefore, monthDay } from '@renderer/lib/format'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 
@@ -49,9 +49,17 @@ export function partsOf(at: number): { date: string; time: string } {
   return { date, time }
 }
 
-/** The moment a day and a clock time name; null while either is incomplete. */
-export function momentOf(date: string, time: string): number | null {
-  return wallTime(`${date}T${time}`)
+/** The start of a day; null while it is incomplete. */
+export function dayStart(date: string): number | null {
+  return wallTime(`${date}T00:00`)
+}
+
+/** What a day and a clock time are saved as over the time `kept`; null while incomplete. */
+export function choiceOf(
+  { date, time }: { date: string; time: string },
+  kept?: TimeChoice,
+): TimeChoice | null {
+  return pickedMoment(`${date}T${time}`, kept)
 }
 
 const weekday = (at: number): string =>

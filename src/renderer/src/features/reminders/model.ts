@@ -4,7 +4,11 @@
 import { Clock01Icon } from '@hugeicons/core-free-icons'
 import { create } from 'zustand'
 import { PortRequestError } from '@shared/port-rpc'
-import { REMINDER_HANDLED, type SessionReminder } from '@shared/session-reminders'
+import {
+  REMINDER_HANDLED,
+  type ExpectedReminder,
+  type SessionReminder,
+} from '@shared/session-reminders'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { dismissToast, showToast, toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -27,15 +31,22 @@ export interface TimeAsk {
   /** The menu says the subject too, where what it opened from does not. */
   named?: boolean
   /** The time set now, which its item shows as picked. */
-  current?: { at: number; wall?: string; note?: string }
+  current?: ExpectedReminder
+  /** `current` was set on another device since the user was asked, and a pick replaces it. */
+  changed?: boolean
   /** The dialog offers a note. */
   note: boolean
-  pick(choice: TimeChoice): void
+  /** Answers what to ask next when the time was changed elsewhere since, and nothing was saved. */
+  pick(choice: TimeChoice): Promise<TimeAsk | null> | void
   cancel?: () => void
 }
 
+export interface MenuAnchor {
+  getBoundingClientRect(): DOMRect
+}
+
 interface AskStore {
-  menu: { ask: TimeAsk; anchor: { getBoundingClientRect(): DOMRect } } | null
+  menu: { ask: TimeAsk; anchor: MenuAnchor } | null
   custom: TimeAsk | null
 }
 
@@ -58,6 +69,24 @@ export function openTimeMenu(ask: TimeAsk, at: Element | null): void {
 
 export function askCustomTime(ask: TimeAsk): void {
   useTimeAsk.setState({ custom: ask })
+}
+
+/** Picks one of the menu's times; changed elsewhere since, the times open again and say so. */
+export async function pickFromMenu(
+  ask: TimeAsk,
+  choice: TimeChoice,
+  anchor: MenuAnchor,
+): Promise<void> {
+  const next = await ask.pick(choice)
+  if (next) useTimeAsk.setState({ menu: { ask: { ...next, named: true }, anchor } })
+}
+
+/** Saves the dialog's time and closes it; changed elsewhere since, it stays and asks again. */
+export async function pickFromDialog(ask: TimeAsk, choice: TimeChoice): Promise<TimeAsk | null> {
+  const next = (await ask.pick(choice)) ?? null
+  // The user may have closed it meanwhile, or been asked about another.
+  if (useTimeAsk.getState().custom === ask) useTimeAsk.setState({ custom: next })
+  return next
 }
 
 const wasHandled = (error: unknown): boolean =>
@@ -86,7 +115,12 @@ function confirm(
   told.set(sessionId, showToast(title, undo(sessionId, left), { icon: Clock01Icon }))
 }
 
-async function set(sessionId: string, choice: TimeChoice, due?: SessionReminder): Promise<void> {
+/** Sets it unless it is no longer as `open`; whether that is so. */
+async function set(
+  sessionId: string,
+  choice: TimeChoice,
+  open: SessionReminder | undefined,
+): Promise<boolean> {
   try {
     const { at, wall, note } = choice
     const reminder = await setReminder({
@@ -94,14 +128,23 @@ async function set(sessionId: string, choice: TimeChoice, due?: SessionReminder)
       at,
       ...(wall !== undefined ? { wall } : {}),
       ...(note !== undefined ? { note } : {}),
-      ...(due ? { id: due.id } : {}),
+      ...(open?.status === 'due' ? { id: open.id } : {}),
+      expected: open ? seen(open) : null,
     })
+    if (!reminder) return true
     const time = reminderTime(reminder.at)
     confirm(sessionId, i18n.t('sidebar:remind.set', { time }), reminder)
   } catch (error) {
     failed(error)
   }
+  return false
 }
+
+const seen = ({ at, wall, note }: SessionReminder): ExpectedReminder => ({
+  at,
+  ...(wall ? { wall } : {}),
+  ...(note ? { note } : {}),
+})
 
 export async function cancelWithUndo(sessionId: string): Promise<void> {
   try {
@@ -119,16 +162,11 @@ export function sessionTimeAsk(sessionId: string, subject: string): TimeAsk {
   return {
     subject,
     note: true,
-    ...(open
-      ? {
-          current: {
-            at: open.at,
-            ...(open.wall ? { wall: open.wall } : {}),
-            ...(open.note ? { note: open.note } : {}),
-          },
-        }
-      : {}),
-    pick: (choice) => void set(sessionId, choice, open?.status === 'due' ? open : undefined),
+    ...(open ? { current: seen(open) } : {}),
+    pick: async (choice) =>
+      (await set(sessionId, choice, open))
+        ? { ...sessionTimeAsk(sessionId, subject), changed: true }
+        : null,
     ...(pending ? { cancel: () => void cancelWithUndo(sessionId) } : {}),
   }
 }

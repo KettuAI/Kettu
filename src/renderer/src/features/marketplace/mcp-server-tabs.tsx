@@ -43,6 +43,7 @@ import {
   SelectValue,
 } from '@renderer/components/ui/select'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { bytes, clockTime, exactCount, mediumAgo, monthDayTime, tokens } from '@renderer/lib/format'
@@ -806,10 +807,7 @@ export function McpLogsTab({ server }: { server: MarketServer }) {
       item.running ? t('mcp.page.live') : t('mcp.page.ended'),
     ].join(' · ')
   const copy = () => {
-    navigator.clipboard
-      .writeText(log.text)
-      .then(() => toast(t('mcp.page.copied'), undefined, { tone: 'success' }))
-      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+    void copyOrTell(log.text, () => toast(t('mcp.page.copied'), undefined, { tone: 'success' }))
   }
   return (
     <section className="k-mcp-server-card">

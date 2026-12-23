@@ -26,9 +26,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
-import { useTimeAsk, type TimeAsk } from './model'
+import { pickFromDialog, useTimeAsk, type TimeAsk } from './model'
 import { TimeItems } from './time-items'
-import { customStart, momentOf, partsOf, reminderDate } from './times'
+import { choiceOf, customStart, dayStart, partsOf, reminderDate, reminderTime } from './times'
 
 export function ReminderLayer() {
   return (
@@ -60,7 +60,12 @@ function TimeMenu() {
             <DropdownMenuSeparator />
           </>
         )}
-        <TimeItems ask={shown.ask} />
+        {/* Asked again in the open menu, its times are of the new moment. */}
+        <TimeItems
+          key={shown.ask.changed ? shown.ask.current?.at : undefined}
+          ask={shown.ask}
+          anchor={shown.anchor}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -80,31 +85,57 @@ function CustomTime() {
   )
 }
 
+interface Entered {
+  date: string
+  time: string
+  note: string
+}
+
+/** What the form starts at: the time set now, or tomorrow when there is none to come. */
+function enteredOf({ current }: TimeAsk): Entered {
+  const now = Date.now()
+  return {
+    ...(current && current.at > now ? partsOf(current.at) : customStart(now)),
+    note: current?.note ?? '',
+  }
+}
+
+const sameEntered = (a: Entered, b: Entered): boolean =>
+  a.date === b.date && a.time === b.time && a.note === b.note
+
 function CustomTimeForm({ ask, onClose }: { ask: TimeAsk; onClose: () => void }) {
   const { t } = useTranslation(['sidebar', 'common'])
   const now = useNow()
-  const [start] = useState(() => {
-    const at = ask.current?.at ?? 0
-    return at > Date.now() ? partsOf(at) : customStart(Date.now())
-  })
-  const [date, setDate] = useState(start.date)
-  const [time, setTime] = useState(start.time)
-  const [note, setNote] = useState(ask.current?.note ?? '')
+  const [start, setStart] = useState(() => enteredOf(ask))
+  const [entered, setEntered] = useState(start)
+  /** What the user had entered when the reminder turned out to be changed elsewhere. */
+  const [mine, setMine] = useState<Entered | null>(null)
+  const [saving, setSaving] = useState(false)
   const [picking, setPicking] = useState(false)
   const [checkedAt, setCheckedAt] = useState(now)
-  const at = momentOf(date, time)
-  const past = at !== null && at <= Math.max(now, checkedAt)
-  const day = momentOf(date, '00:00') ?? now
-  const submit = (event: FormEvent) => {
+  const { date, time, note } = entered
+  const enter = (part: Partial<Entered>) => setEntered((last) => ({ ...last, ...part }))
+  const choice = choiceOf(entered, ask.current)
+  const past = choice !== null && choice.at <= Math.max(now, checkedAt)
+  const day = dayStart(date) ?? now
+  const mineAt = mine && choiceOf(mine)?.at
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
     setCheckedAt(Date.now())
-    if (at === null || at <= Date.now()) return
-    ask.pick({ at, wall: `${date}T${time}`, ...(ask.note ? { note } : {}) })
-    onClose()
+    if (saving || choice === null || choice.at <= Date.now()) return
+    setSaving(true)
+    const next = await pickFromDialog(ask, { ...choice, ...(ask.note ? { note } : {}) })
+    setSaving(false)
+    if (!next) return
+    const theirs = enteredOf(next)
+    if (!sameEntered(entered, start)) setMine(entered)
+    setStart(theirs)
+    setEntered(theirs)
+    setCheckedAt(Date.now())
   }
   const label = 'text-hint font-medium text-(--shell-muted)'
   return (
-    <form onSubmit={submit} noValidate className="contents">
+    <form onSubmit={(event) => void submit(event)} noValidate className="contents">
       <DialogHeader>
         <DialogTitle>{t('remind.menu')}</DialogTitle>
         <DialogDescription className="truncate" dir="auto">
@@ -112,6 +143,45 @@ function CustomTimeForm({ ask, onClose }: { ask: TimeAsk; onClose: () => void })
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-3.5">
+        {ask.changed && (
+          <div
+            role="alert"
+            className="flex flex-col gap-1 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-small text-secondary"
+          >
+            <p className="font-medium text-primary">{t('remind.changed.title')}</p>
+            <p>
+              {sameEntered(entered, start) || !ask.current
+                ? t('remind.changed.below')
+                : t('remind.changed.replaces', { time: reminderTime(ask.current.at, now) })}
+            </p>
+            {mine && (
+              <div className="mt-1 flex items-start gap-3">
+                <p className="min-w-0 flex-1 wrap-anywhere">
+                  {t('remind.changed.mine', {
+                    time: mineAt == null ? mine.time : reminderTime(mineAt, now),
+                  })}
+                  {mine.note && (
+                    <span className="block text-primary" dir="auto">
+                      {mine.note}
+                    </span>
+                  )}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setEntered(mine)
+                    setMine(null)
+                    setCheckedAt(Date.now())
+                  }}
+                >
+                  {t('remind.changed.useMine')}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] items-start gap-2.5">
           <div className="flex min-w-0 flex-col gap-1.5">
             <span className={label}>{t('remind.date')}</span>
@@ -142,7 +212,7 @@ function CustomTimeForm({ ask, onClose }: { ask: TimeAsk; onClose: () => void })
                   }}
                   locale={currentLocale() === 'zh-CN' ? zhCN : enUS}
                   onSelect={(next: Date) => {
-                    setDate(partsOf(next.getTime()).date)
+                    enter({ date: partsOf(next.getTime()).date })
                     setPicking(false)
                     setCheckedAt(Date.now())
                   }}
@@ -165,7 +235,7 @@ function CustomTimeForm({ ask, onClose }: { ask: TimeAsk; onClose: () => void })
               aria-invalid={past || undefined}
               aria-describedby={past ? 'reminder-time-past' : undefined}
               onChange={(event) => {
-                setTime(event.target.value)
+                enter({ time: event.target.value })
                 setCheckedAt(Date.now())
               }}
             />
@@ -187,7 +257,7 @@ function CustomTimeForm({ ask, onClose }: { ask: TimeAsk; onClose: () => void })
               maxLength={REMINDER_LIMITS.maxNoteChars}
               placeholder={t('remind.notePlaceholder')}
               dir="auto"
-              onChange={(event) => setNote(event.target.value)}
+              onChange={(event) => enter({ note: event.target.value })}
             />
             <p className="text-small text-(--shell-muted)">{t('remind.hint')}</p>
           </div>
@@ -197,7 +267,7 @@ function CustomTimeForm({ ask, onClose }: { ask: TimeAsk; onClose: () => void })
         <Button type="button" variant="outline" size="md" onClick={onClose}>
           {t('common:actions.cancel')}
         </Button>
-        <Button type="submit" size="md" disabled={at === null || past}>
+        <Button type="submit" size="md" disabled={choice === null || past || saving}>
           {t('remind.confirm')}
         </Button>
       </DialogFooter>

@@ -1442,9 +1442,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   let layout: 'float' | 'beside' = 'beside'
   let ground: 'dots' | 'plain' = 'plain'
   if (states.error === 'previewOnly') {
-    body = (
-      <PreviewOnly id={id} title={title} canvas={kind === 'canvas'} summary={summary ?? null} />
-    )
+    body = <PreviewOnly id={id} canvas={kind === 'canvas'} summary={summary ?? null} />
   } else if (states.error) {
     if (kind === 'canvas' || kind === 'slides' || kind === 'diagram') ground = 'dots'
     // The shell stays: the kind's sketch, why, Retry or what else may open, and the agent's repair.

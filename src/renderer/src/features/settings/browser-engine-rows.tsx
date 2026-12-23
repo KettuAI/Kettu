@@ -34,6 +34,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SignInBrowserId } from '@shared/signins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
@@ -413,9 +414,10 @@ export function BrowserExternalConnectionRow() {
   }
 
   const copyUrl = (): void => {
-    void navigator.clipboard?.writeText(REMOTE_DEBUGGING_URL)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1600)
+    void copyOrTell(REMOTE_DEBUGGING_URL, () => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    })
   }
 
   const testing = testRefresh.phase === 'turning'

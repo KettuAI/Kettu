@@ -610,6 +610,7 @@ async function showOnHosts(
 ): Promise<void> {
   const payload = (ids: string[]): HostParams<'sessions.show'> => ({
     sessionIds: ids,
+    ...(ids.length > 0 ? { reminders: true } : {}),
     ...(focused !== undefined && ids.length > 0 ? { focused } : {}),
     ...(opened !== undefined && ids.length > 0
       ? { opened: opened.filter((id) => ids.includes(id)) }

@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import type { ArtifactSummary, ArtifactWritingPlace, ThumbnailPart } from '@shared/artifacts'
+import { shownAccess } from '@shared/sharing'
 import type { AgentId } from '@shared/thread'
 import { Icon, MenuList, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -161,7 +162,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   const [contextPos, setContextPos] = useState<{ x: number; y: number } | null>(null)
   const [tipOpen, setTipOpen] = useState(false)
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Mounted once Share... is chosen and kept, so its question about unpublishing outlives the panel.
+  // Mounted once Share... is chosen and kept, so a change under way outlives the closed panel.
   const [sharing, setSharing] = useState<boolean | null>(null)
   const kind = summary ? artifactKind(summary) : null
   const live = standing === 'live'
@@ -539,7 +540,6 @@ export const ArtifactCard = memo(function ArtifactCard({
       <PartBoundary>
         <ShareButton
           id={id}
-          title={title}
           shown={summary.version}
           head={summary.version}
           canvas={target.kind === 'canvas'}
@@ -897,8 +897,9 @@ function useAccess(id: string): Access | null {
     for (let i = 0; i < pages.length; i++) {
       const page = pages[i]!
       if (page.id !== id) continue
-      if (page.access === 'public') return 'public'
-      if (page.access === 'code') hasCode = true
+      const access = shownAccess(page)
+      if (access === 'public') return 'public'
+      if (access === 'code') hasCode = true
     }
     return hasCode ? 'code' : null
   })

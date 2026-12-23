@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { AgentId } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
+import { copyText } from '@renderer/lib/copy-text'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { createSignInTerminal, forgetTerminal, killTerminal } from '@renderer/stores/terminals'
@@ -35,11 +36,10 @@ onAppEvent((event) => {
  * Puts the command on the clipboard for when no terminal opens, and says so with the reason why
  * none did.
  */
-export function copySignInCommand(command: string, reason: string): Promise<string> {
-  return navigator.clipboard.writeText(command).then(
-    () => i18n.t('settings:agents.signInTerminal.copied', { reason }),
-    () => i18n.t('settings:agents.signInTerminal.copyFailed', { reason }),
-  )
+export async function copySignInCommand(command: string, reason: string): Promise<string> {
+  return (await copyText(command))
+    ? i18n.t('settings:agents.signInTerminal.copied', { reason })
+    : i18n.t('settings:agents.signInTerminal.copyFailed', { reason })
 }
 
 /**
