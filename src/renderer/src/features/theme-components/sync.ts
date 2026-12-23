@@ -1,6 +1,7 @@
 // Which theme draws which part, and bringing those parts in when that changes.
 
 import type { ComponentId } from '@shared/theme-components/catalog'
+import { workingComponents } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, type ThemesState } from '@shared/themes'
 import { applyComponentStyle } from '@renderer/lib/theme-style'
 import { useThemeComponentsStore } from './active'
@@ -14,8 +15,10 @@ export function componentSources(
 ): ReadonlyMap<ComponentId, string> {
   const sources = new Map<ComponentId, string>()
   if (state.safeMode?.active) return sources
-  const holds = (themeId: string): readonly ComponentId[] =>
-    state.installed.find((item) => item.id === themeId)?.components ?? []
+  const holds = (themeId: string): readonly ComponentId[] => {
+    const item = state.installed.find(({ id }) => id === themeId)
+    return item ? workingComponents(item) : []
+  }
   if (shownId) for (const id of holds(shownId)) sources.set(id, shownId)
   for (const [name, themeId] of Object.entries(picks)) {
     const id = name as ComponentId
