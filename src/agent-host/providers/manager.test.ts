@@ -1657,6 +1657,74 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(reenabled.officialDisabled).toBeUndefined()
   })
 
+  it('keeps one binding, the user own, when a provider gets the id of another one', async () => {
+    const root = await makeTempDir()
+    const listed = new Set(['new', 'same-name'])
+    const own = { mainModel: 'model-a', fastModel: 'model-b', convert: false }
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      'claude-code': {
+        bindings: [
+          { providerId: 'old', ...own },
+          { providerId: 'same-name', auto: true },
+          { providerId: 'new', auto: true },
+        ],
+        defaultSelection: { kind: 'provider', providerId: 'old', model: 'model-a' },
+      },
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: () => 'claude-code',
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [],
+        getProvider: async (id) => (listed.has(id) ? makeProvider({ id }) : null),
+        listPresets: async () => [],
+        readProviderKey: async () => null,
+        importProvider: async () => makeProvider(),
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => null,
+      }),
+    })
+
+    await manager.handleProviderMoved('old', 'new')
+    expect(persisted['claude-code']).toEqual({
+      bindings: [
+        { providerId: 'new', ...own },
+        { providerId: 'same-name', auto: true },
+      ],
+      defaultSelection: { kind: 'provider', providerId: 'new', model: 'model-a' },
+    })
+
+    // One that is gone is never given to an agent.
+    await manager.bindByDefault('claude-code', ['gone'])
+    expect(persisted['claude-code']?.bindings.map((b) => b.providerId)).toEqual([
+      'new',
+      'same-name',
+    ])
+
+    // With the list unread, changing one provider does not take the others away.
+    listed.delete('new')
+    await manager.disconnectProvider('claude-code', 'same-name')
+    expect(persisted['claude-code']?.bindings).toEqual([{ providerId: 'new', ...own }])
+  })
+
   it('prepareLightTaskLaunch never falls back to official when officialDisabled is true', async () => {
     const root = await makeTempDir()
     const key = randomBytes(32)
