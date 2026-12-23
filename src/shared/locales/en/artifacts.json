@@ -605,6 +605,7 @@
       "code": "Anyone with the link and the code can open it.",
       "public": "Anyone with the link can open it."
     },
+    "codeCopied": "Anyone with the link and the code can open it. Copy includes the code.",
     "cloudflarePublic": "Pages on Cloudflare are public: anyone with the link can open them.",
     "targets": {
       "kettu": "Kettu",
@@ -616,7 +617,7 @@
     "disclosure": "The page loads its scripts and fonts from public CDNs.",
     "publish": "Publish",
     "publishing": "Publishing…",
-    "openSettings": "Open Settings › Sharing",
+    "openSettings": "Open Settings › Artifacts",
     "url": "Published URL",
     "publishedTitle": "Published",
     "copy": "Copy the link",
@@ -640,12 +641,12 @@
     "otherKettu": "This page was published with {{email}}. Sign in with that account to change it.",
     "otherKettuUnnamed": "This page was published with another Kettu account. Sign in with that account to change it.",
     "failures": {
-      "invalid_token": "Cloudflare refused the API token. Check it in Settings › Sharing.",
+      "invalid_token": "Cloudflare refused the API token. Check it in Settings › Artifacts.",
       "invalid_code": "Use 4–16 letters (A–Z) and numbers (0–9).",
       "no_subdomain": "The account has no workers.dev subdomain. Choose one in Cloudflare's dashboard.",
       "worker_limit": "The account already has {{count}} Workers, the most its plan allows. Unpublish one first.",
       "network": "The sharing service could not be reached. Check your connection and try again.",
-      "no_account": "Connect a Cloudflare account in Settings › Sharing.",
+      "no_account": "Connect a Cloudflare account in Settings › Artifacts.",
       "signed_out": "Sign in to Kettu to publish.",
       "other_account": "This page was published with another account.",
       "storage_full": "Your Kettu cloud storage is full. Unpublish a page to free space, then try again.",
@@ -661,17 +662,17 @@
     "autoSkipped": "Not published automatically.",
     "autoNotice": {
       "title": "Auto-publish new artifacts to your Kettu account?",
-      "body": "Each new artifact is published privately so only you can open it when signed in, using your cloud storage. Change this any time in Settings › Sharing.",
+      "body": "Each new artifact is published privately so only you can open it when signed in, using your cloud storage. Change this any time in Settings › Artifacts.",
       "continue": "Auto-publish",
       "turnOff": "Turn off auto-publish",
       "note": "Published pages stay updated with the artifact’s latest version, including pages set to access code or public."
     },
     "selfHosted": {
-      "connect": "Publish to your own Cloudflare account. Connect it in Settings › Sharing.",
+      "connect": "Publish to your own Cloudflare account. Connect it in Settings › Artifacts.",
       "openSettings": "Open Settings",
       "published": "Kettu cloud is off on this computer. Unpublish this page at kettu.sh."
     },
-    "publishedMeta": "Version {{version}} · {{ago}}",
+    "publishedMeta": "v{{version}} · {{ago}}",
     "openInBrowser": "Open in the browser",
     "copyFailed": "Copying is not allowed here, so nothing was copied.",
     "openShared": "Share: {{access}}",
@@ -694,6 +695,7 @@
     "unreachedPage": "Kettu can’t be reached, so this is what it said last. It may have changed on another device.",
     "full": "Your Kettu cloud storage is full ({{used}} of {{limit}}). Stop publishing another page to make room.",
     "stop": "Stop publishing",
+    "stopNow": "Stop",
     "stopAsk": "The link will stop opening.",
     "stopping": "Stopping. It may still open.",
     "stopped": "Stopped. The link no longer opens, and publishing again makes a new one.",

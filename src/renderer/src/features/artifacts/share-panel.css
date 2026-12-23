@@ -4,11 +4,11 @@
 .k-share {
   flex: none;
 }
-/* The words it may say lie on each other, so the widest one sets the width. */
 /* Opened from More, with no button of its own: as tall as one, so the panel clears the bar. */
 .avs-bar__share[data-folded] > .k-share {
   height: calc(24px * var(--ui-scale));
 }
+/* The words it may say lie on each other, so the widest one sets the width. */
 .k-share-word {
   display: inline-grid;
   justify-items: center;
@@ -24,13 +24,15 @@
 }
 .k-share__pop:is(.ui-as-popover, .k-anchored) {
   z-index: var(--layer-menu);
-  width: calc(320px * var(--ui-scale));
+  width: round(320px * var(--ui-scale), 1px);
   padding: 0;
   white-space: normal;
 }
 .k-share-panel {
   --share-edge: calc(14px * var(--spacing-scale));
   --share-gap: calc(10px * var(--spacing-scale));
+  /* What a focus ring takes around a button; the parts clip what is in them. */
+  --share-ring: 4px;
   display: flex;
   flex-direction: column;
   padding: calc(12px * var(--spacing-scale)) 0 var(--share-edge);
@@ -43,7 +45,16 @@
 .k-share-part {
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows var(--duration-base) var(--ease-out-quint);
+  transition:
+    grid-template-rows var(--duration-base) var(--ease-out-quint),
+    margin var(--duration-base) var(--ease-out-quint);
+}
+/* Room for the ring inside the part that takes no room in the panel. */
+.k-share-part[data-open='true']:has(> div > .k-share-row--link) {
+  margin-top: calc(var(--share-ring) * -1);
+}
+.k-share-part[data-open='true']:has(> div > .k-share-act) {
+  margin-bottom: calc(var(--share-ring) * -1);
 }
 .k-share-part[data-open='false'] {
   grid-template-rows: 0fr;
@@ -65,7 +76,7 @@
   padding: 0 var(--share-edge) var(--share-gap);
   font-size: var(--ui-size);
   font-weight: var(--weight-semibold);
-  line-height: calc(20px * var(--ui-scale));
+  line-height: round(20px * var(--ui-scale), 1px);
 }
 .k-share-head h2 {
   margin: 0;
@@ -85,20 +96,31 @@
 .k-share-block + .k-share-block {
   padding-top: var(--share-gap);
 }
-/* The parts clip what is in them, so the rows leave room for a focus ring on both sides. */
+/* As tall as the fields and buttons between them, in whole pixels at every text size, with
+   room for the longest word in a third of the panel. */
+.k-share-panel .ui-segc[data-size='lg'] {
+  --ui-segc-h: var(--button-height);
+  --ui-segc-px: 6px;
+}
 .k-share-row {
   display: flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  padding: 3px var(--share-edge);
+  padding: var(--share-ring) var(--share-edge);
 }
 .k-share-row > [data-slot='input-group'] {
   flex: 1;
   width: auto;
 }
 .k-share-row--link {
-  margin-top: -3px;
   padding-bottom: var(--share-gap);
+}
+/* An outline button's line is drawn around it and a field's within, so the button is smaller by
+   its line: the two are one height outside, with the field's corners. */
+.k-share-row--link > [data-slot='button'] {
+  height: calc(var(--button-height) - 2 * var(--hairline));
+  margin: var(--hairline);
+  border-radius: calc(var(--radius-lg) - var(--hairline));
 }
 .k-share-row--code {
   padding-top: var(--share-gap);
@@ -122,7 +144,7 @@
 .k-share-line {
   margin: 0;
   font-size: var(--text-small);
-  line-height: calc(18px * var(--ui-scale));
+  line-height: round(18px * var(--ui-scale), 1px);
   color: var(--text-secondary);
 }
 .k-share-line[data-tone='bad'] {
@@ -148,12 +170,12 @@
   display: grid;
   justify-items: start;
   gap: calc(8px * var(--spacing-scale));
-  padding: var(--share-gap) var(--share-edge) 3px;
+  padding: var(--share-gap) var(--share-edge) var(--share-ring);
 }
 .k-share-notice p {
   margin: 0;
   font-size: var(--text-small);
-  line-height: calc(18px * var(--ui-scale));
+  line-height: round(18px * var(--ui-scale), 1px);
   color: var(--text-secondary);
 }
 .k-share-notice[data-tone='bad'] p {
@@ -165,23 +187,28 @@
 .k-share-act {
   display: grid;
   gap: var(--share-gap);
-  padding: calc(14px * var(--spacing-scale)) var(--share-edge) 0;
+  padding: calc(14px * var(--spacing-scale)) var(--share-edge) var(--share-ring);
 }
 .k-share-foot {
   display: flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   margin-top: calc(12px * var(--spacing-scale));
-  padding: calc(6px * var(--spacing-scale)) calc(8px * var(--spacing-scale))
-    calc(6px * var(--spacing-scale)) var(--share-edge);
+  padding: calc(6px * var(--spacing-scale)) var(--share-edge);
   border-top: var(--hairline) solid var(--border-default);
   font-size: var(--text-small);
-  line-height: calc(18px * var(--ui-scale));
+  line-height: round(18px * var(--ui-scale), 1px);
   color: var(--text-secondary);
 }
 .k-share-foot > span {
   flex: 1;
   min-width: 0;
+}
+/* Its words end where the fields above do; the wash behind them goes further. */
+.k-share-foot > [data-variant='ghost'] {
+  --share-wash: calc(10px * var(--spacing-scale));
+  margin-right: calc(var(--share-wash) * -1);
+  padding-inline: var(--share-wash);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -2,12 +2,7 @@
 // the link always appears where it will stay. One light blue button at most; the rest are outlines.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import {
-  Copy01Icon,
-  LinkSquare02Icon,
-  ArrowReloadHorizontalIcon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { Copy01Icon, LinkSquare02Icon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
@@ -28,6 +23,7 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyText } from '@renderer/features/settings/remote-web-admin'
 import { longAgo, storageBytes } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -106,7 +102,7 @@ export function SharePanel({ share, onSettings }: { share: Share; onSettings: ()
           <SegmentedControl<SharingTarget>
             aria-label={t('share.publishTo')}
             variant="tray"
-            size="sm"
+            size="lg"
             fullWidth
             value={share.target}
             disabled={doing !== null}
@@ -123,7 +119,7 @@ export function SharePanel({ share, onSettings }: { share: Share; onSettings: ()
           <SegmentedControl<ShareAccess>
             aria-label={t('share.who')}
             variant="tray"
-            size="sm"
+            size="lg"
             fullWidth
             value={share.access}
             disabled={doing !== null}
@@ -180,11 +176,12 @@ function LinkRow({
   }, [copied])
   // A link and code copied before a change no longer count as copied.
   const done = copied === text
+  const row = useRef<HTMLDivElement>(null)
   const copy = (): void => {
-    void navigator.clipboard.writeText(text).then(
-      () => setCopied(text),
-      () => toast(t('share.copyFailed'), undefined, { tone: 'warning' }),
-    )
+    void copyText(text, row.current).then((ok) => {
+      if (ok) setCopied(text)
+      else toast(t('share.copyFailed'), undefined, { tone: 'warning' })
+    })
   }
   // The publisher's own page that is not public opens through a one-time address, so neither its
   // code nor a sign-in in the browser is needed; anything else opens the page's own address. The
@@ -198,7 +195,7 @@ function LinkRow({
   }
   const label = done ? t('share.copied') : t(code ? 'share.copyBoth' : 'share.copy')
   return (
-    <div className="k-share-row k-share-row--link">
+    <div className="k-share-row k-share-row--link" ref={row}>
       <InputGroup>
         <InputGroupInput
           readOnly
@@ -279,7 +276,7 @@ function Hint({ share }: { share: Share }) {
   if (target === 'cloudflare') {
     text = page || share.cloudflare ? t('share.cloudflarePublic') : t('share.selfHosted.connect')
   } else if (page || share.signedIn) {
-    text = t(`share.accessHint.${access}`)
+    text = t(access === 'code' && page?.code ? 'share.codeCopied' : `share.accessHint.${access}`)
   } else {
     text = t('share.needKettu', onHost)
   }
@@ -343,7 +340,7 @@ function CodeRow({ share }: { share: Share }) {
                   />
                 }
               >
-                <Icon icon={ArrowReloadHorizontalIcon} size={14} />
+                <Icon icon={RefreshIcon} size={14} />
               </TooltipTrigger>
               <TooltipContent>{t(page ? 'share.newCodeHint' : 'share.newCode')}</TooltipContent>
             </Tooltip>
@@ -577,7 +574,7 @@ function Foot({ share }: { share: Share }) {
           onClick={share.stop}
         >
           {stopping && <Spinner className="size-3.5" />}
-          {t('share.stop')}
+          {t('share.stopNow')}
         </Button>
       </div>
     )
