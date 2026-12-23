@@ -305,6 +305,26 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(revoked[0]?.level).toBe('reached')
   })
 
+  it('says each workspace of one email on its own, by the agent that is in it', () => {
+    const tracker = new LimitNotices()
+    const workspace = (id: 'codex' | 'codex~2', usedPercent: number) =>
+      makeAgent({
+        id,
+        harnessId: 'codex',
+        name: id === 'codex' ? 'Codex' : 'Codex Work',
+        account: { kind: 'account', label: 'ChatGPT Business', email: 'me@example.com', id },
+        limits: [makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent })],
+      })
+    expect(tracker.observe(workspace('codex', 50), NOW)).toEqual([])
+    expect(tracker.observe(workspace('codex~2', 20), NOW)).toEqual([])
+    const reached = tracker.observe(workspace('codex', 100), NOW)
+    expect(reached.map((notice) => notice.account)).toEqual(['ChatGPT Business · Codex'])
+    expect(tracker.observe(workspace('codex~2', 20), NOW)).toEqual([])
+    const other = tracker.observe(workspace('codex~2', 100), NOW)
+    expect(other.map((notice) => notice.account)).toEqual(['ChatGPT Business · Codex Work'])
+    expect(other[0]?.key).not.toBe(reached[0]?.key)
+  })
+
   it('announces a window rounded to 100% before its reset as reached (#9154)', () => {
     const tracker = new LimitNotices()
     const observe = (usedPercent: number, now = NOW) =>

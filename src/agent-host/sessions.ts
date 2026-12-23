@@ -172,7 +172,7 @@ import {
   inferredAntigravityQuotaLimit,
   isNonLimitTurnError,
   limitLevel,
-  limitsForModel,
+  limitsHoldingModel,
   modelOptionForValue,
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
@@ -37076,7 +37076,7 @@ export class SessionManager {
     if (!this.deps.agents.has(agentId)) return false
     const now = this.now()
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
-    return limitsForModel(this.deps.agents.status(agentId).limits, model).some(
+    return limitsHoldingModel(this.deps.agents.status(agentId).limits, model).some(
       (limit) =>
         !limit.extraUsage &&
         limitLevel(limit) === 'bad' &&

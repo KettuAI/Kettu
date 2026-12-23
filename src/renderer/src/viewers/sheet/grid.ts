@@ -43,7 +43,7 @@ import {
   type BookSelection,
   type BookStats,
 } from '@shared/artifact-runtime/workbook-sheet'
-import { sheetId, univerData, workbookOf } from './univer-data'
+import { richText, sheetId, univerData, workbookOf } from './univer-data'
 
 /** The most cells a selection's sum, average and count read. */
 const STATS_CELLS = 20_000
@@ -386,7 +386,8 @@ export class Grid {
   }
 
   private valueAt(sheet: FWorksheet, at: CellAt): string | number | boolean | null {
-    const value = sheet.getRange(at.row, at.col).getValue()
+    const cell = sheet.getRange(at.row, at.col)
+    const value = richText(cell.getCellData()) ?? cell.getValue()
     if (value === null || value === undefined) return null
     return typeof value === 'number' || typeof value === 'boolean' ? value : String(value)
   }
@@ -606,7 +607,7 @@ export class Grid {
 
   /** What a cell holds as typed: its formula, else its value. */
   private held(cell: FRange): string {
-    const raw = cell.getValue()
+    const raw = richText(cell.getCellData()) ?? cell.getValue()
     return cell.getFormula() || (raw === null || raw === undefined ? '' : String(raw))
   }
 
@@ -623,6 +624,8 @@ export class Grid {
     const cell = address ? this.sheet()?.getRange(address) : this.book?.getActiveCell()
     if (!cell) return false
     const held = this.held(cell)
+    // One typed in place shows its lines without wrapping, which plain text does not.
+    const settled = held.includes('\n') && richText(cell.getCellData()) === null
     const sheet = this.sheetNames()[this.sheetIndex()] ?? ''
     if (!sameBookCell(shown, { sheet, held })) return false
     if (held === text) return true
@@ -633,6 +636,8 @@ export class Grid {
     // The grid would read these as numbers or dates and drop the spaces, breaks and zeros.
     else if (text !== text.trim() || text.includes('\n') || Number.isFinite(Number(text || NaN))) {
       cell.setValue({ v: text, t: CellValueType.STRING, f: null, p: null, si: null })
+      // A cell's first line break has it wrap, or it would show one line; later ones leave it be.
+      if (text.includes('\n') && !settled) cell.setWrap(true)
     } else cell.setValue(text)
     return true
   }

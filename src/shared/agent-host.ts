@@ -596,7 +596,8 @@ export interface AgentAccount {
   tier?: string
   /**
    * An opaque hash of the vendor's own id for the account, the same on every computer, for an agent
-   * whose sign-in may name no email. Only for comparing accounts: never shown, logged or reported.
+   * whose sign-in may name no email or whose email may have several workspaces. Only for comparing
+   * accounts: never shown, logged or reported.
    */
   id?: string
 }

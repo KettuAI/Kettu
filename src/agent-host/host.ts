@@ -143,7 +143,7 @@ import {
   type RemoteComputerCallResult,
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
-import { isNonLimitTurnError, limitsForModel } from '@shared/plan-limits'
+import { isNonLimitTurnError, limitsHoldingModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
@@ -5628,7 +5628,9 @@ export class AgentHost {
               lastTurn.continuesAt === undefined &&
               notice.limit.resetsAt !== null)) &&
           !isNonLimitTurnError(lastTurn.error) &&
-          limitsForModel(candidates, model).some((limit) => limit.window === notice.limit.window)
+          limitsHoldingModel(candidates, model).some(
+            (limit) => limit.window === notice.limit.window,
+          )
         if (applies) {
           sessionId = failed.sessionId
           this.stoppedBy.set(notice.key, sessionId)

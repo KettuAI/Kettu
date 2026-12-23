@@ -415,6 +415,8 @@
         "summaryCommits_other": "当前位于默认分支 {{branch}}，有 {{count}} 个未推送提交。可一步新建特性分支、推送并自动起草 PR。",
         "summaryBoth": "当前位于默认分支 {{branch}}，有 {{changes}} 处未提交改动和 {{commits}} 个未推送提交。可一步新建特性分支、提交、推送并自动起草 PR。",
         "summaryResume": "已切换到分支 {{branch}}，继续完成剩余步骤即可起草 PR。",
+        "notIncluded_other": "有 {{count}} 个改动的文件没有包含在这次提交里。",
+        "nothingTicked": "「更改」里没有勾选任何文件，请先勾选要提交的文件。",
         "branchLabel": "新特性分支名",
         "branchPlaceholder": "例如 feat/my-changes",
         "branchExists": "本地已存在同名分支，请更换名称。",

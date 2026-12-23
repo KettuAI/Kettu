@@ -2,6 +2,7 @@
 // backend the Codex CLI itself asks (CLI 0.170.0+), with the ChatGPT sign-in the CLI keeps in its
 // auth.json. The token is read in memory for the requests and dropped.
 
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { PlanResets, ResetSpendCode } from '@shared/agent-host'
 import { mapRateLimitsResponse, type MappedRateLimits } from '../codex/account'
@@ -63,12 +64,14 @@ function claims(jwt: unknown): Record<string, unknown> | null {
   }
 }
 
-/** The ChatGPT sign-in the CLI keeps; null when it keeps none there, as on an API key. */
-async function signIn(place: CodexPlace): Promise<SignIn | null> {
-  const text = await readSignInFile(path.join(place.folder, 'auth.json'))
-  if (text === null) return null
-  const tokens = object(object(parseSignIn(text))?.tokens)
-  const token = typeof tokens?.access_token === 'string' ? tokens.access_token.trim() : ''
+/** The tokens in the CLI's auth.json; null when it keeps none there. */
+async function storedTokens(folder: string): Promise<Record<string, unknown> | null> {
+  const text = await readSignInFile(path.join(folder, 'auth.json'))
+  return text === null ? null : object(object(parseSignIn(text))?.tokens)
+}
+
+/** The workspace the CLI's sign-in is for, by the vendor's own id. */
+function workspaceOf(tokens: Record<string, unknown> | null): string | null {
   // 多工作空间（含 Enterprise）登录时，CLI 在 `tokens.account_id` 记录当前选中的工作空间 ID。
   const accountFromTokens =
     typeof tokens?.account_id === 'string' && tokens.account_id.trim()
@@ -77,11 +80,43 @@ async function signIn(place: CodexPlace): Promise<SignIn | null> {
   const accountFromClaims = object(
     claims(tokens?.id_token)?.['https://api.openai.com/auth'],
   )?.chatgpt_account_id
-  const account =
+  return (
     accountFromTokens ??
     (typeof accountFromClaims === 'string' && accountFromClaims.trim()
       ? accountFromClaims.trim()
       : null)
+  )
+}
+
+/**
+ * `AgentAccount.id` of the sign-in: a hash of the email and the workspace, since an email may have
+ * several workspaces and a workspace several members. Null when the folder keeps no sign-in of
+ * `email`, as with one in the system's credential store; the email alone tells the account then.
+ */
+export async function readCodexAccountId(
+  folder: string | null,
+  email: string | null,
+): Promise<string | null> {
+  const owner = email?.trim().toLowerCase()
+  if (!folder || !owner) return null
+  try {
+    const tokens = await storedTokens(folder)
+    const workspace = workspaceOf(tokens)
+    if (!workspace) return null
+    const signedIn = claims(tokens?.id_token)?.email
+    // A file left from before the sign-in moved elsewhere may be another account's.
+    if (typeof signedIn === 'string' && signedIn.trim().toLowerCase() !== owner) return null
+    return createHash('sha256').update(['codex', owner, workspace].join('\0')).digest('hex')
+  } catch {
+    return null
+  }
+}
+
+/** The ChatGPT sign-in the CLI keeps; null when it keeps none there, as on an API key. */
+async function signIn(place: CodexPlace): Promise<SignIn | null> {
+  const tokens = await storedTokens(place.folder)
+  const token = typeof tokens?.access_token === 'string' ? tokens.access_token.trim() : ''
+  const account = workspaceOf(tokens)
   if (!token || !account) return null
   return { token, account }
 }

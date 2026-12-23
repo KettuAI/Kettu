@@ -4,6 +4,7 @@
 
 import type { AgentStatus } from '@shared/agent-host'
 import { updateAgents, updateOffer } from '@shared/agent-update-offer'
+import { sharesEmailAcrossWorkspaces } from '@shared/plan-accounts'
 import {
   limitLevel,
   resetTimeText,
@@ -124,6 +125,15 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
   ]
 }
 
+/** The account's plan, with the agent's name when its email has another workspace. */
+function limitAccountName(status: AgentStatus, hosts: readonly HostState[]): string {
+  const label = status.account?.label || status.name
+  const shared = hosts.some(({ agents }) =>
+    [...agents.values()].some((other) => sharesEmailAcrossWorkspaces(status, other)),
+  )
+  return shared ? `${label} · ${status.name}` : label
+}
+
 /**
  * The highest-priority plan limit notice across every online host's agents, using the unified
  * summary selector: a genuinely exhausted or near-limit primary pool ranks ahead of a
@@ -185,7 +195,7 @@ function limitNotice(
       key: 'limit',
       kind: 'limit',
       marks: [markOf(status)],
-      title: status.account?.label || status.name,
+      title: limitAccountName(status, hosts),
       detail: secondaryNote ? limitCompactLabel(primary) : limitLabel(primary),
       meter: {
         percent: reached ? 100 : shown,

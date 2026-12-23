@@ -7,6 +7,7 @@ import {
   compareReachedLimits,
   isResourcePackLimit,
   limitsForModel,
+  limitsHoldingModel,
   modelOptionForValue,
   resetTimeText,
 } from './plan-limits'
@@ -60,6 +61,11 @@ export interface SessionLimitNoticeInput {
 }
 
 export interface ResolvedLimitReachedNotice {
+  /**
+   * `stopped` when the limit stopped the last turn, or `other_models` when the plan's quota is used
+   * up but does not count the session's model, which goes on working.
+   */
+  kind: 'stopped' | 'other_models'
   /** Whether the notice came from a live quota reading or the last failed turn fallback. */
   source: 'live' | 'last_turn'
   /** Window identifier (e.g. `five_hour`, `seven_day`, `seven_day_opus`). */
@@ -182,9 +188,10 @@ function isActiveReachedLimit(limit: PlanLimit, now: number): boolean {
 
 /**
  * Resolves the reached plan-limit notice to display at the end of a session thread.
- * Prefers live plan-limit readings matching the session's active model (picking the reached window
- * that resets last), and falls back to `lastTurn` when the latest turn failed with `reason: 'limit'`
- * and no fresher live reading has cleared or covered that window.
+ * Only a last turn that ended with `reason: 'limit'` counts as stopped: a used-up window the turn
+ * finished under says nothing. The window comes from the live readings matching the session's active
+ * model (the reached one that resets last), else from `lastTurn` when no fresher live reading has
+ * cleared or covered that window. A used-up plan that does not count the model is told as such.
  */
 export function resolveLimitReachedNotice(
   input: SessionLimitNoticeInput,
@@ -210,7 +217,25 @@ export function resolveLimitReachedNotice(
   const configModel = input.config?.find((o) => o.category === 'model' && o.type === 'select')
   const model = configModel ?? modelOptionForValue(undefined, input.summaryModel)
   const liveLimits = input.limits ?? []
-  const modelLiveLimits = limitsForModel(liveLimits, model)
+  const modelLiveLimits = limitsHoldingModel(liveLimits, model)
+  const account = firstNonEmpty(input.accountLabel, input.agentName)
+
+  const uncounted = limitsForModel(liveLimits, model)
+    .filter((limit) => !modelLiveLimits.includes(limit) && isActiveReachedLimit(limit, input.now))
+    .sort(compareReachedLimits)[0]
+  const otherModels: ResolvedLimitReachedNotice | null = uncounted
+    ? {
+        kind: 'other_models',
+        source: 'live',
+        window: uncounted.window,
+        label: uncounted.label,
+        account,
+        resetsAt: validFutureTime(uncounted.resetsAt, input.now),
+        continuesAt: null,
+      }
+    : null
+  const lastTurn = input.lastTurn
+  if (lastTurn?.reason !== 'limit') return otherModels
 
   const anyHasCapacity = modelLiveLimits.some(
     (limit) =>
@@ -227,24 +252,21 @@ export function resolveLimitReachedNotice(
     )
     .sort(compareReachedLimits)[0]
 
-  const continuesAt =
-    input.lastTurn?.reason === 'limit'
-      ? validFutureTime(input.lastTurn.continuesAt, input.now)
-      : null
+  const continuesAt = validFutureTime(lastTurn.continuesAt, input.now)
 
   if (liveReached) {
     return {
+      kind: 'stopped',
       source: 'live',
       window: liveReached.window,
       label: liveReached.label,
-      account: firstNonEmpty(input.accountLabel, input.agentName),
+      account,
       resetsAt: validFutureTime(liveReached.resetsAt, input.now),
       continuesAt,
     }
   }
 
-  const lastTurn = input.lastTurn
-  if (lastTurn?.reason !== 'limit' || !lastTurn.limit) return null
+  if (!lastTurn.limit) return otherModels
 
   const turnLimit = lastTurn.limit
   if (
@@ -262,7 +284,7 @@ export function resolveLimitReachedNotice(
     state: 'reached',
     observedAt: lastTurn.endedAt,
   }
-  if (limitsForModel([synthetic], model).length === 0) return null
+  if (limitsHoldingModel([synthetic], model).length === 0) return otherModels
 
   const coveredByExtraUsage = liveLimits.some(
     (limit) =>
@@ -280,6 +302,7 @@ export function resolveLimitReachedNotice(
   if (latestObservedAt !== null && latestObservedAt > lastTurn.endedAt) return null
 
   return {
+    kind: 'stopped',
     source: 'last_turn',
     window: turnLimit.window,
     label: turnLimit.label,

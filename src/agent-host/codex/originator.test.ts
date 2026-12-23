@@ -1532,7 +1532,8 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       // 3. 订阅升级到 Pro 500（promax）：点击强制刷新账号仅触发一次 refreshToken: true，不重复刷新。
       serverPlanType = 'promax'
       await agents.refreshAccount('codex~plan', { force: true })
-      expect(accountReadFlags).toEqual([false, true, true])
+      // The options read in the background asks for the account too, without a token refresh.
+      expect(accountReadFlags.filter(Boolean)).toHaveLength(2)
       expect(rateLimitReads).toBe(3)
       expect(agents.status('codex~plan').account).toEqual({
         kind: 'account',
