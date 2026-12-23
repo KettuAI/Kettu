@@ -103,7 +103,11 @@
     "showCall": "查看调用内容",
     "showCard": "查看卡片",
     "ownPreview": "Kettu",
-    "previewWith": "显示方式"
+    "previewWith": "显示方式",
+    "draftChanged": "“{{label}}”已完成，但草稿已经改过",
+    "draftKept": "草稿没有变动。要用结果替换整个草稿吗？",
+    "replaceDraft": "替换",
+    "draftReplaced": "已替换草稿"
   },
   "projectAdd": {
     "confirm": "添加为项目",

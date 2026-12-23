@@ -70,7 +70,7 @@ describe('placeWindow', () => {
     expect(placed.bounds).toEqual({ x: -1600, y: 37, width: 1280, height: 820 })
   })
 
-  it('falls back safely to the primary display when the saved side monitor is disconnected', () => {
+  it('centers the window on the current display when its own is disconnected', () => {
     const leftSaved = {
       bounds: { x: -1760, y: 120, width: 1400, height: 900 },
       maximized: false,
@@ -83,9 +83,22 @@ describe('placeWindow', () => {
       MIN_WINDOW_SIZE,
     )
     expect(placed).toEqual({
-      bounds: { width: 1400, height: 900 },
+      bounds: { x: 580, y: 283, width: 1400, height: 900 },
       maximized: false,
     })
+
+    // The user is at the smaller right monitor: the window fits it whole, and stays maximized.
+    const small: Rect = { x: 2560, y: 0, width: 1200, height: 800 }
+    expect(
+      placeWindow(
+        { ...leftSaved, maximized: true },
+        [MIDDLE_PRIMARY, small],
+        MIDDLE_PRIMARY,
+        DEFAULT_WINDOW_SIZE,
+        MIN_WINDOW_SIZE,
+        small,
+      ),
+    ).toEqual({ bounds: small, maximized: true })
   })
 
   it.each([

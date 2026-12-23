@@ -1021,6 +1021,7 @@ import {
 import { planProgress } from './sessions/plan-progress'
 import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
 import { joinNeeds, sessionRole, kettuAhead, compacted } from './sessions/session-values'
+import { RoundBreaks, segmentEnd } from './sessions/round-breaks'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -1468,6 +1469,10 @@ export class SessionManager {
   private readonly sideQuestions: SideQuestions
   private readonly importTimes: ImportTimes
   private readonly replays: Replays
+  private readonly roundBreaks = new RoundBreaks({
+    now: () => this.now(),
+    nextId: (live) => this.nextId(live),
+  })
   /** Which sessions of a routine's old runs stay. */
   readonly runRetention: RunRetention
   private readonly outsideTurns: OutsideTurns
@@ -12647,7 +12652,7 @@ export class SessionManager {
 
   private applyOutput(live: Live, output: MapperOutput): void {
     if (live.closing) return
-    output = withoutIdleActivity(live, output)
+    output = this.roundBreaks.divide(live, withoutIdleActivity(live, output))
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
     const isCodex = harnessOf(live.record.agentId) === 'codex'
@@ -32167,21 +32172,7 @@ export class SessionManager {
     turn.settledByWait = true
     const id = this.nextId(live)
     turn.waitingTurnEndId = id
-    const currentUsage = live.thread.session.usage
-    const used = currentUsage && !currentUsage.pending ? currentUsage.used : undefined
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'turn_end',
-          id,
-          stopReason: 'end_turn',
-          durationMs: Math.max(0, now - turn.segmentStartedAt),
-          after: agentEntryBefore(live.thread),
-          ...(used ? { used } : {}),
-        },
-      },
-    ])
+    this.emit(live, [segmentEnd(live, turn, id, now)])
   }
 
   /**

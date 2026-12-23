@@ -14,6 +14,8 @@ import { type CellRange, parseCell, rangeName } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
 import { type ArtifactTypeName, CONTENT_ENTRIES } from '@shared/artifact-types'
 import type { CanvasDoc } from '@shared/canvas-doc'
+import { nodeName } from '@shared/diagram/drawing'
+import { parseDiagram } from '@shared/diagram/format'
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 type JsonPath = (string | number)[]
@@ -350,6 +352,21 @@ export function writePlace(
         : null)
     return { place: range ? { kind: 'range', sheet, range } : null, path }
   }
+  if (base.type === 'diagram' && path === CONTENT_ENTRIES.diagram) {
+    const parsed = at >= 0 && text !== null ? parseDiagram(text) : null
+    if (!parsed || !('diagram' in parsed)) return { place: null, path }
+    const where = jsonPathAt(text!, at)
+    const page = where[0] === 'pages' ? parsed.diagram.pages[Number(where[1])] : undefined
+    if (!page) return { place: null, path }
+    // An edge is written at the node it leaves.
+    const id =
+      where[2] === 'nodes'
+        ? page.nodes[Number(where[3])]?.id
+        : where[2] === 'edges'
+          ? page.edges[Number(where[3])]?.from
+          : undefined
+    return { place: id ? { kind: 'node', page: page.id, id } : { kind: 'page', id: page.id }, path }
+  }
   if (!base.type && isHtmlPath(path)) return { place: { kind: 'file', path }, path }
   return { place: null, path }
 }
@@ -367,8 +384,13 @@ export function placeName(
   switch (place?.kind) {
     case undefined:
       return null
+    case 'node': {
+      const node = diagramPage(base, path, place.page)?.nodes.find((n) => n.id === place.id)
+      return node ? nodeName(node) : null
+    }
     case 'frame':
     case 'page':
+      if (base.type === 'diagram') return diagramPage(base, path, place.id)?.name ?? null
       return base.canvas?.pages.find((page) => page.id === place.id)?.name ?? null
     case 'section': {
       const text = base.text(path)
@@ -387,4 +409,10 @@ export function placeName(
     case 'file':
       return place.path.split('/').pop() ?? place.path
   }
+}
+
+function diagramPage(base: WriteBase, path: string, id: string) {
+  const text = base.text(path)
+  const parsed = text === null ? null : parseDiagram(text)
+  return parsed && 'diagram' in parsed ? parsed.diagram.pages.find((page) => page.id === id) : null
 }

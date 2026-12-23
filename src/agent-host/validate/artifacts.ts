@@ -3,6 +3,7 @@
 import {
   COMMENT_CHARS,
   COMMENTS_PER_THREAD,
+  NODES_PER_ANCHOR,
   THREAD_ID,
   type CommentAnchor,
   type SentCommentRef,
@@ -12,6 +13,7 @@ import { artifactPathProblem, isHtmlPath } from '@shared/artifact-files'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { SNIPPET_CHARS } from '@shared/artifact-runtime/page-messages'
 import { ARTIFACT_ID, longer } from '@shared/artifacts'
+import { isDiagramId } from '@shared/diagram/format'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import { type Fields, string, ID_CHARS, fields, version } from './fields'
@@ -119,6 +121,22 @@ function anchorPath(o: Fields): string {
   return o.path === DOCUMENT_ENTRY ? DOCUMENT_ENTRY : htmlPath(o, 'path')
 }
 
+function anchorNodes(value: unknown): NonNullable<CommentAnchor['nodes']> {
+  const o = fields(value)
+  const { page, ids } = o
+  if (!isDiagramId(page)) throw invalidParams('anchor.nodes.page must be the id of a page')
+  if (
+    !Array.isArray(ids) ||
+    ids.length === 0 ||
+    ids.length > NODES_PER_ANCHOR ||
+    !ids.every(isDiagramId) ||
+    new Set(ids).size !== ids.length
+  ) {
+    throw invalidParams(`anchor.nodes.ids must be 1 to ${NODES_PER_ANCHOR} different node ids`)
+  }
+  return { page, ids }
+}
+
 /** A new thread's anchor: what the page reported, checked and capped; never already missing. */
 export function commentAnchor(value: unknown): CommentAnchor {
   const o = fields(value)
@@ -148,6 +166,7 @@ export function commentAnchor(value: unknown): CommentAnchor {
     offset: o.offset === null ? null : offset(o, 'offset'),
     tag: tag as string | null,
     text: o.text,
+    ...(o.nodes === undefined ? {} : { nodes: anchorNodes(o.nodes) }),
     missing: false,
   }
 }
