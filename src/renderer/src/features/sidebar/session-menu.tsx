@@ -32,6 +32,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
+import { resumeCommand } from '@shared/resume-command'
 import type { SessionSummary } from '@shared/agent-host'
 import { botWorkVisibility, isActiveBotRequest, resolveShownBotChatSession } from '@shared/bots'
 import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
@@ -156,7 +157,6 @@ import {
   multiSessionMenuGroups,
   PIN_SECONDARY,
   QUICK_DELETE,
-  resumeCommand,
   rootSessionIds,
   rowCopyItems,
   rowWorktreeItems,

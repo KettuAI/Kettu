@@ -54,7 +54,7 @@
       "control": "it holds control characters",
       "invisible": "it holds invisible characters"
     },
-    "noBracketedPaste": "This shell takes no bracketed paste, so the block's lines cannot go in at once"
+    "noMultiline": "{{shell}} cannot run several lines as one. Copy the block and run it a line at a time."
   },
   "devices": {
     "notAllowed": "This computer does not let devices use its mobile devices",
