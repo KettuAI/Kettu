@@ -6057,6 +6057,8 @@
       "baseAddressHint": "Changing the host or port updates all protocol endpoints below.",
       "modelIdLabel": "Model ID",
       "modelIdPlaceholder": "deepseek-chat",
+      "modelIdTaken": "“{{name}}” already has this ID.",
+      "editTakenModel": "Edit that model",
       "contextLengthLabel": "Context length",
       "reasoningLabel": "Reasoning model",
       "reasoningLevelsLabel": "Reasoning effort levels",

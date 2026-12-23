@@ -450,6 +450,8 @@ export interface ProviderUpdatePatch {
   quotaSpec?: ProviderQuotaSpec | null
   budget?: ProviderBudget | null
   models?: readonly ProviderModel[]
+  /** Those of `models` that are new: refused when the provider has one with the same id by now. */
+  addedModelIds?: readonly string[]
   disabled?: boolean
   /** Null goes back to what suits the catalog's size. */
   newModels?: ProviderNewModels | null
