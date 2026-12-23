@@ -538,6 +538,7 @@ import {
   type SessionWorktree,
   type WorktreeFailure,
   type WorktreeKeptRepository,
+  type WorktreeSavedCommits,
 } from '@shared/git'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
@@ -645,12 +646,8 @@ import {
   withinResolvedScope,
 } from './routines/scope'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
-import {
-  worktreeUnsettled,
-  type WorktreeBranchRemoval,
-  type WorktreeInspection,
-  type WorktreeUnsettled,
-} from './worktrees/api'
+import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
+import { worktreeHeld, worktreeUnsettled, type WorktreeUnsettled } from './worktrees/held-work'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
 import {
   carriedContext,
@@ -903,6 +900,7 @@ import {
   isFrozenPromptPrefixCompatible,
   isFolder,
   isExternalWorktreeRecord,
+  worktreeRepositories,
 } from './sessions/worktree-records'
 import {
   formatSessionError,
@@ -1244,6 +1242,7 @@ export class SessionManager {
   private readonly worktreeRemovals = new Map<string, Promise<void>>()
   /** Worktrees an automatic removal passed the check of and could not delete whole. */
   private readonly partlyRemovedWorktrees = new Set<string>()
+  private readonly savedCommits = new Map<string, WorktreeSavedCommits[]>()
   /** What each session was already told about a worktree kept, by path and reason. */
   private readonly keptWorktreesTold = new Map<string, Set<string>>()
   /** Repositories kept behind after a partial task-folder removal, by container path key. */
@@ -1533,6 +1532,8 @@ export class SessionManager {
       worktreeRemovals: this.worktreeRemovals,
       partlyRemovedWorktrees: this.partlyRemovedWorktrees,
       keptWorktrees: this.keptWorktrees,
+      savedCommits: this.savedCommits,
+      notice: (sessionId, notice) => this.addBotNotice(sessionId, notice),
       recordOf: (sessionId) => this.recordOf(sessionId),
       has: (sessionId) => this.has(sessionId),
       effectiveRecordTitle: (record, rawTitle) => this.effectiveRecordTitle(record, rawTitle),
@@ -7041,6 +7042,7 @@ export class SessionManager {
     const outcome = await this.removeBotWorktree(sessionId, op.why, {
       ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
       ...(op.explain ? { explain: true } : {}),
+      ...(op.expected ? { expected: op.expected } : {}),
     })
     return outcome === 'merged_kept' ? { result: 'kept', merged: true } : { result: outcome }
   }
@@ -7194,6 +7196,8 @@ export class SessionManager {
       workEndedAt?: number
       /** Says in the session why its worktree stays, also when the change is just not merged yet. */
       explain?: boolean
+      /** What the user was shown before discarding; without it only what holds nothing goes. */
+      expected?: WorktreeInspection
     } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
@@ -7227,6 +7231,7 @@ export class SessionManager {
       }
       throw error
     }
+    if (state.unreachable) return keep('unknown')
     if (!state.exists && !state.branchExists && !(why === 'merged' && state.unlisted)) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
@@ -7249,13 +7254,16 @@ export class SessionManager {
       if (state.others.length > 0) return 'merged_kept'
     } else if (state.others.length > 0) {
       return 'kept'
+    } else if (!options.expected) {
+      const held = worktreeHeld(state)
+      if (held !== null) return keep(held)
     }
     // Discarded work takes the branch Kettu made for it too, merged or not.
     try {
-      await this.worktrees.removeWorktree(
+      const { worktree: left } = await this.worktrees.removeWorktree(
         sessionId,
         why === 'discarded' ? 'discard' : 'delete',
-        state,
+        options.expected ?? state,
         `bot-${why}`,
         why === 'discarded'
           ? undefined
@@ -7264,7 +7272,7 @@ export class SessionManager {
               options.stillWanted?.() !== false &&
               this.worktreeActiveHold(worktree.path, sessionId) === null,
       )
-      return 'removed'
+      return left?.kept?.length ? 'kept' : 'removed'
     } catch (error) {
       if (error instanceof WorktreeWentOnError) {
         // Without a newer turn it was only held for the moment, such as while its context is read.
@@ -7302,6 +7310,9 @@ export class SessionManager {
           return 'gone'
         }
         if (refreshed.others.length > 0) return 'kept'
+        if (options.expected) throw error
+        const held = worktreeHeld(refreshed)
+        if (held !== null) return keep(held)
         try {
           await this.worktrees.removeWorktree(sessionId, 'discard', refreshed, 'bot-discarded')
           return 'removed'
@@ -45005,6 +45016,7 @@ export class SessionManager {
           ? { stage: 'setup', exitCode: null, message: t('session.worktreeInterrupted') }
           : undefined
     const kept = this.keptWorktrees.get(key)
+    const saved = this.savedCommits.get(key)
     return {
       path,
       ...(cwd !== undefined ? { cwd } : {}),
@@ -45015,6 +45027,7 @@ export class SessionManager {
         ? { repositories: repositories.map((entry) => ({ ...entry })) }
         : {}),
       ...(kept && kept.length > 0 ? { kept: kept.map((entry) => ({ ...entry })) } : {}),
+      ...(saved ? { saved } : {}),
       state,
       ...(failure ? { failure } : {}),
       ...(worktree.externalWorktree ? { externalWorktree: true as const } : {}),
@@ -45202,6 +45215,7 @@ export class SessionManager {
   /** Marks worktrees whose folders are gone, so their sessions say so; run at load. */
   async checkWorktrees(): Promise<void> {
     const seen = new Set<string>()
+    void this.deps.worktrees?.sweepSaved?.(worktreeRepositories(this.allRecords()))
     for (const record of this.allRecords()) {
       const { worktree } = record
       if (!worktree || worktree.path === '' || worktree.removed !== undefined) continue

@@ -258,6 +258,10 @@
   "notice": {
     "pluginRouted": "{{plugin}} 把这一轮交给了 {{to}}",
     "pluginHeld": "{{plugin}} 拦下了这条消息",
+    "commitsSaved": {
+      "title_other": "保留了已删除工作树的 {{count}} 个提交",
+      "description": "它们已经不在任何分支上，会在 {{repo}} 里以 {{ref}} 保留 {{days}} 天。要找回，在那里运行：git branch recovered {{ref}}"
+    },
     "worktreeKept": {
       "title": "工作树已保留",
       "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
@@ -960,6 +964,7 @@
     "outsideRoot": "工作树的文件夹超出了它的根目录",
     "namesTaken": "从 {{first}} 到 {{last}} 的名称都已被占用",
     "changedSinceInspected": "检查之后，这个工作树又有了变化",
+    "unsavedCommits": "工作树里有不在它自己分支上的提交，删除可能会丢掉它们。请用最新版本的 Kettu 重新查看。",
     "notOfProject": "这个文件夹不是该项目的工作树",
     "branchGone": "分支 {{branch}} 已不存在",
     "setupStopped": "已停止",

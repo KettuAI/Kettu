@@ -48,6 +48,7 @@ import {
   TASK_TITLE_CHARS,
 } from '@shared/workflow'
 import { type WorkflowPermissionMode, isWorkflowPermissionMode } from '@shared/permission-modes'
+import { inspection } from '../git'
 import { autoFixPullRequest } from '../autofix'
 import { githubReferenceOf, GITHUB_PULL_REQUEST_URL } from '@shared/git'
 import type { ValidatorsOf } from './types'
@@ -278,6 +279,18 @@ export function tasksValidators(
       return { taskId: taskId(o), stepId: stepId(o) }
     },
     'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.inspectWorktree': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), lane: string(o, 'lane', ID_CHARS) }
+    },
+    'tasks.removeWorktree': (params) => {
+      const o = fields(params)
+      return {
+        taskId: taskId(o),
+        lane: string(o, 'lane', ID_CHARS),
+        expected: inspection(o.expected, platform),
+      }
+    },
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.note': (params) => {
       const o = fields(params)

@@ -1726,7 +1726,9 @@
       "kept": "工作树保留"
     },
     "waitsTitle": "{{project}} 改好了，怎么交付",
-    "stuckTitle": "{{project}} 没交付完"
+    "stuckTitle": "{{project}} 没交付完",
+    "discardTitle": "丢弃「{{summary}}」？",
+    "discardBody": "会删除它的工作树和分支。这些改动没有保存在别处。"
   },
   "workflow": {
     "step": "第 {{at}} 步 / {{total}} · {{name}}",

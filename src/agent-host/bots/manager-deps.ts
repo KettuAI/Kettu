@@ -1,5 +1,6 @@
 // What the Bot manager is given, and the parameters of what it starts.
 
+import type { WorktreeInspection } from '@shared/git'
 import type { Stats } from 'node:fs'
 import type {
   AgentOptions,
@@ -424,7 +425,12 @@ export interface BotSessionBridge {
   removeBotWorktree?(
     sessionId: string,
     why: 'merged' | 'discarded',
-    options?: { stillWanted?: () => boolean; workEndedAt?: number; explain?: boolean },
+    options?: {
+      stillWanted?: () => boolean
+      workEndedAt?: number
+      explain?: boolean
+      expected?: WorktreeInspection
+    },
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   /** Appends an @Bot handoff row inside a regular session or Bot main chat. */
   addHandoffEntry(

@@ -6,9 +6,11 @@ import { HostError, invalidParams, isHostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import {
+  SAVED_COMMITS_DAYS,
   isWorktreeUnreadable,
   type SessionWorktree,
   type WorktreeKeptRepository,
+  type WorktreeSavedCommits,
 } from '@shared/git'
 import { pathKey, samePath } from '../paths'
 import type { HiddenRuntime } from '../reports'
@@ -17,6 +19,7 @@ import type {
   WorktreeBranchRemoval,
   WorktreeInspection,
 } from '../worktrees/api'
+import { worktreeHeld } from '../worktrees/held-work'
 import type { PrepareState, WorktreeManager } from '../worktrees/manager'
 import { BranchNaming } from '../worktrees/naming'
 import type { JsonFileSaveOptions, SessionRecord, WorktreeRecord } from '../storage'
@@ -47,6 +50,11 @@ export interface SessionWorktreesHost {
   readonly worktreeRemovals: Map<string, Promise<void>>
   readonly partlyRemovedWorktrees: Set<string>
   readonly keptWorktrees: Map<string, WorktreeKeptRepository[]>
+  readonly savedCommits: Map<string, WorktreeSavedCommits[]>
+  notice(
+    sessionId: string,
+    notice: { severity: 'info'; title: string; description: string },
+  ): Promise<void>
   recordOf(sessionId: string): SessionRecord
   has(sessionId: string): boolean
   effectiveRecordTitle(
@@ -237,7 +245,8 @@ export class SessionWorktrees {
     if (!manager) return
     try {
       const state = await manager.inspect(projectPath, worktree)
-      if (state.uncommitted > 0) return
+      // The removal checks again, and refuses anything that would be lost.
+      if (worktreeHeld(state) !== null) return
       if (worktree.repositories && worktree.repositories.length > 0) {
         const byPath = new Map(
           (state.repositories ?? []).map((entry) => [
@@ -716,7 +725,7 @@ export class SessionWorktrees {
         result = await manager.remove(record.projectPath, worktree, {
           branch,
           expected,
-          ...(settled ? { onlySettled: true as const } : {}),
+          ...(settled ? { onlySettled: true as const } : { confirmed: true as const }),
           ...(settled && finishLeftover ? { finishLeftover: true as const } : {}),
           ...(settled
             ? {
@@ -736,6 +745,7 @@ export class SessionWorktrees {
         throw error
       }
       this.settleRemovedWorktree(worktree, result)
+      this.tellSaved(sessionId, worktree.path, result.saved ?? [])
     } finally {
       this.host.worktreeRemovals.delete(key)
       release()
@@ -745,6 +755,27 @@ export class SessionWorktrees {
       `Removed worktree for session ${sessionId} (branch=${worktree.branch}, path=${worktree.path}, mode=${branch}, branchDeleted=${result.branchDeleted}, reason=${reason})`,
     )
     return this.host.summary(sessionId)
+  }
+
+  /** Says in the session where the commits a removal left no branch for can be found. */
+  private tellSaved(sessionId: string, path: string, saved: WorktreeSavedCommits[]): void {
+    const key = pathKey(path, this.host.deps.platform)
+    if (saved.length > 0) this.host.savedCommits.set(key, saved)
+    else this.host.savedCommits.delete(key)
+    for (const { repo, ref, count } of saved) {
+      this.host.deps.diagnostics.log('info', `Kept ${count} commits of ${path} as ${ref} (${repo})`)
+      void this.host
+        .notice(sessionId, {
+          severity: 'info',
+          title: t('notice.commitsSaved.title', { count }),
+          description: t('notice.commitsSaved.description', {
+            repo,
+            ref,
+            days: SAVED_COMMITS_DAYS,
+          }),
+        })
+        .catch(() => {})
+    }
   }
 
   /** Marks what a removal took, before a turn that waited for it looks at the worktree again. */

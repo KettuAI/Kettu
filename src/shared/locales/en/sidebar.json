@@ -1200,7 +1200,18 @@
     "branchKept": "Removed the worktree. Kept the branch {{branch}}, since Git couldn’t confirm it was merged.",
     "worktreeMeta": "Worktree",
     "mergedMeta": "Merged into {{base}}",
-    "notMergedMeta": "Not in {{base}}; branch kept"
+    "notMergedMeta": "Not in {{base}}; branch kept",
+    "onOtherBranch_one": "<files>{{count}} commit</files> isn’t pushed. It stays on the branch {{branch}}.",
+    "onOtherBranch_other": "<files>{{count}} commits</files> aren’t pushed. They stay on the branch {{branch}}.",
+    "lostCommits_one": "<files>{{count}} commit</files> will be on no branch any more:",
+    "lostCommits_other": "<files>{{count}} commits</files> will be on no branch any more:",
+    "moreCommits_one": "and {{count}} more",
+    "moreCommits_other": "and {{count}} more",
+    "unknownState": "Part of it could not be read, so there may be more in it than this.",
+    "recoverable": "They stay in the repository under {{refs}} for {{days}} days, so you can get them back.",
+    "copyRecover": "Copy restore command",
+    "savedToast_one": "{{count}} commit can be restored for {{days}} days",
+    "savedToast_other": "{{count}} commits can be restored for {{days}} days"
   },
   "worktreeSettings": {
     "title": "Worktree settings for “{{project}}”",

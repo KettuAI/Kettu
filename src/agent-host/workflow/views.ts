@@ -20,6 +20,7 @@ import {
 import type { AgentId, TaskDeliveryEntry } from '@shared/thread'
 import { collectStepRoundSessions } from '@shared/workflow-step-rows'
 import { currentLocale } from '../i18n'
+import { keptWorktrees } from './branch-worktrees'
 import { arrowKey, stepOf } from './graph'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
 
@@ -357,6 +358,7 @@ export function deliverablesOf(
 
 export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): TaskView {
   const pins = structuredClone(task.pins)
+  const kept = keptWorktrees(task)
   return {
     ...summaryOf(task),
     text: task.text,
@@ -387,6 +389,7 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
       ? { circuitBreaker: task.circuitBreaker ? structuredClone(task.circuitBreaker) : null }
       : {}),
     deliverables: deliverablesOf(task, pullRequests),
+    ...(kept.length > 0 ? { keptWorktrees: kept } : {}),
   }
 }
 
