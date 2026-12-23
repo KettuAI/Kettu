@@ -449,6 +449,7 @@ export function RoutineCard({
             const run = runs.find((one) => one.id === id)
             return run ? (run.sessionId ? () => viewRunOf(run) : null) : buttonAction(buttons)(id)
           },
+          roving: !tabbable,
           parts: { mark, switch: onSwitch, strip, menu: <span ref={more}>{menu}</span> },
           root: {
             render: (

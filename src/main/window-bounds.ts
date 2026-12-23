@@ -62,6 +62,16 @@ function clampSize(size: Size, area: Rect, min: Size): Size {
   }
 }
 
+function centerIn(area: Rect, size: Size, min: Size): Rect {
+  const { width, height } = clampSize(size, area, min)
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height,
+  }
+}
+
 function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(value, high))
 }
@@ -131,7 +141,8 @@ function fitInto(home: Rect, bounds: Rect, workAreas: readonly Rect[], min: Size
 /**
  * Where to open the window. A saved position is kept on the display with the largest visible
  * overlap so multi-monitor setups (including negative-x side monitors and menu bar/notch offsets)
- * restore onto their previous display, while disconnected monitors fall back cleanly to `primary`.
+ * restore onto their previous display, while a window from a disconnected monitor opens in the
+ * middle of `current`, the display the user is at.
  */
 export function placeWindow(
   saved: SavedWindowState | null,
@@ -139,6 +150,7 @@ export function placeWindow(
   primary: Rect,
   defaults: Size,
   min: Size,
+  current: Rect = primary,
 ): WindowPlacement {
   if (!saved) return { bounds: clampSize(defaults, primary, min), maximized: false }
   const { bounds } = saved
@@ -177,7 +189,7 @@ export function placeWindow(
     }
   }
 
-  return { bounds: clampSize(bounds, primary, min), maximized: saved.maximized }
+  return { bounds: centerIn(current, bounds, min), maximized: saved.maximized }
 }
 
 /**
@@ -222,13 +234,7 @@ export function captureWindowState({
 
   // The remembered normal bounds live on a different display than the maximized window: re-anchor
   // the restored size inside the active display so relaunching stays on that display.
-  const size = clampSize(candidate, currentHome, min)
-  const anchored: Rect = {
-    x: Math.round(currentHome.x + (currentHome.width - size.width) / 2),
-    y: Math.round(currentHome.y + (currentHome.height - size.height) / 2),
-    width: size.width,
-    height: size.height,
-  }
+  const anchored = centerIn(currentHome, candidate, min)
   return {
     state: { bounds: anchored, maximized: true },
     nextLastNormalBounds: anchored,

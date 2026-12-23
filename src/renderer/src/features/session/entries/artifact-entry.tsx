@@ -420,6 +420,9 @@ function ChangedLine({
       text: `${r.sheet} · ${r.range}`,
       mono: true,
     }))
+  } else if (changes.kind === 'nodes') {
+    label = changesLabel(changes)
+    chips = changes.nodes.map((node) => ({ key: `${node.page}/${node.id}`, text: node.name }))
   } else {
     label = t('artifactEntry.changes.slides', { count: changes.slides.length })
     chips = changes.slides.map((slide) => ({

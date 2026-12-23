@@ -170,7 +170,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
   let logs: Array<{ level: string; message: string }>
   const managers: BotManager[] = []
 
-  function makeManager(): BotManager {
+  function makeManager(over: Partial<BotManagerDeps> = {}): BotManager {
     const made = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
@@ -188,6 +188,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       },
       now: () => clock,
       reportDebounceMs: 10,
+      ...over,
     })
     managers.push(made)
     return made
@@ -336,6 +337,136 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(fake.removedWorktrees).toEqual([{ sessionId: req.sessionId!, why: 'merged' }])
     })
     expect(second.hasActiveWorkForMainSession(mainId)).toBe(false)
+  })
+
+  describe('failed work that changed nothing (#10093)', () => {
+    async function start(manager: BotManager) {
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'antigravity',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+      })
+      const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Run work' })
+      return { botId: bot.id, mainId }
+    }
+
+    async function runWork(
+      manager: BotManager,
+      botId: string,
+      reason: 'failed' | 'cancelled',
+    ): Promise<string> {
+      const req = await manager.dispatch({
+        botId,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Fix tests',
+        prompt: 'Fix tests',
+      })
+      expect(req.worktree).toBe(true)
+      clock += 1_000
+      await manager.onLocalSessionUpdate({
+        sessionId: req.sessionId!,
+        status: reason === 'failed' ? 'failed' : 'ready',
+        permissionCount: 0,
+        error: reason === 'failed' ? 'Agent exited unexpectedly' : null,
+        lastTurnEndedAt: clock,
+        lastTurnReason: reason,
+        workPending: false,
+      })
+      await vi.waitFor(() => {
+        expect(fake.removedWorktrees.map((item) => item.sessionId)).toContain(req.sessionId!)
+      })
+      return req.sessionId!
+    }
+
+    const marks = async (manager: BotManager, botId: string) => {
+      const { workFailed, unread } = await manager.get(botId)
+      return { workFailed, unread }
+    }
+
+    it('keeps the mark without its worktree and session and over a restart, until seen', async () => {
+      const first = makeManager()
+      const { botId, mainId } = await start(first)
+      const sessionId = await runWork(first, botId, 'failed')
+      expect(await marks(first, botId)).toEqual({ workFailed: true, unread: true })
+      await first.onLocalSessionRemoved(sessionId)
+      // The Bot's own turn that takes the report in is not the user looking.
+      await first.onSessionSeen(mainId)
+      expect((await marks(first, botId)).workFailed).toBe(true)
+      await first.dispose()
+
+      clock += 60_000
+      const second = makeManager()
+      await second.load()
+      expect(await marks(second, botId)).toEqual({ workFailed: true, unread: true })
+      await second.show(botId, 'port-1', null, true)
+      expect(await marks(second, botId)).toEqual({ workFailed: false, unread: false })
+      await second.dispose()
+
+      const third = makeManager()
+      await third.load()
+      expect((await marks(third, botId)).workFailed).toBe(false)
+    })
+
+    it('ends when the work itself is opened, and marks a later failure again', async () => {
+      const manager = makeManager()
+      const { botId } = await start(manager)
+      const sessionId = await runWork(manager, botId, 'failed')
+      await manager.onSessionViewed('another-session')
+      expect((await marks(manager, botId)).workFailed).toBe(true)
+      await manager.onSessionViewed(sessionId)
+      expect((await marks(manager, botId)).workFailed).toBe(false)
+      await runWork(manager, botId, 'failed')
+      expect((await marks(manager, botId)).workFailed).toBe(true)
+    })
+
+    it('ends when the work is opened on the other computer it ran on', async () => {
+      const manager = makeManager({
+        remote: async ({ kind }) => {
+          if (kind === 'list_targets') {
+            const projects = [{ path: '/srv/app', name: 'app' }]
+            const target = { hostId: 'box', name: 'Box', platform: 'linux', online: true }
+            return { ok: true, data: [{ ...target, self: false, projects }] }
+          }
+          if (kind !== 'dispatch_session') return { ok: true, data: null }
+          return { ok: true, data: { sessionId: 'far-1', branch: null, worktree: false } }
+        },
+      })
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Far Bot',
+        handle: 'far',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: 'box', path: '/srv/app', level: 'commands' }],
+      })
+      const work = { targetHostId: 'box', projectPath: '/srv/app', title: 'Far', prompt: 'Go' }
+      await manager.dispatch({ botId: bot.id, ...work })
+      const failed = {
+        kind: 'session_update',
+        hostId: 'box',
+        sessionId: 'far-1',
+        status: 'failed',
+        permissionCount: 0,
+        error: 'Out of credit',
+        lastTurnEndedAt: (clock += 1_000),
+      } as const
+      await manager.onRemoteEvent(failed)
+      // It closes there without anyone looking.
+      await manager.onRemoteEvent({ ...failed, status: 'closed' })
+      expect((await marks(manager, bot.id)).workFailed).toBe(true)
+      await manager.onRemoteEvent({ ...failed, seen: true })
+      expect((await marks(manager, bot.id)).workFailed).toBe(false)
+    })
+
+    it('never marks cancelled work', async () => {
+      const manager = makeManager()
+      const { botId } = await start(manager)
+      await runWork(manager, botId, 'cancelled')
+      expect(await marks(manager, botId)).toEqual({ workFailed: false, unread: false })
+    })
   })
 
   it('does not leak bot work hold or concurrency slots for superseded non-terminal attempts', async () => {

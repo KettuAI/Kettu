@@ -467,6 +467,24 @@ describe('paired desktops that share a name', () => {
     }
   })
 
+  it('knows a renamed computer by the id it connects as, under its Kettu name', () => {
+    const own = self({ status: reporting([device('d1', 'studio.local', 'desktop')]) })
+    const named = (name: string) => other('h1', name, { deviceId: 'd1' })
+    for (const draw of [localTopology, fleetTopology]) {
+      for (const name of ['Studio', 'Workshop']) {
+        const view = draw({ computers: [own, named(name)] })
+        expect(view.ends.map((end) => end.name)).toEqual(['Mac', name])
+        expect(linkIds(view)).toEqual([into(computerNodeId('h1'))])
+      }
+    }
+  })
+
+  it('takes one for no computer of its name that connects as another device', () => {
+    const own = self({ status: reporting([device('d1', 'Studio', 'desktop')]) })
+    const view = localTopology({ computers: [own, other('h1', 'Studio', { deviceId: 'd2' })] })
+    expect(linkIds(view)).toEqual([into(deviceNodeId('d1'))])
+  })
+
   it('draws two of one name as devices, each with its own link', () => {
     const twins = [device('d1', 'Studio', 'desktop'), device('d2', 'Studio', 'desktop')]
     const computers = [self({ status: reporting(twins) }), other('h1', 'Studio')]

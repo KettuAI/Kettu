@@ -996,20 +996,22 @@ export function collectUnreadTaskIds(
 }
 
 /**
- * Session IDs to mark read when opening a row in the Recently completed section: clears the opened
- * session itself when unread, or falls back to unread sub-sessions if a collapsed parent rolled
- * them up while already read itself.
+ * Session IDs to mark read when opening a row in the Recently completed section: the opened session
+ * itself, and with `rolledUp`, a collapsed parent whose dot stands for its sub-sessions as well,
+ * the unread ones among them.
  */
 export function unreadIdsForOpen(
   item: Pick<ActivitySession, 'node'>,
   opened: Pick<SessionSummary, 'id' | 'attention'>,
+  rolledUp: boolean,
   activeIds?: ReadonlySet<string>,
 ): string[] {
-  if (opened.attention === 'unread') return [opened.id]
-  if (opened.id === item.node.summary.id) {
-    return collectUnreadSessionIds([item], activeIds, true)
+  const ids = new Set<string>()
+  if (opened.attention === 'unread') ids.add(opened.id)
+  if (rolledUp && opened.id === item.node.summary.id) {
+    for (const id of collectUnreadSessionIds([item], activeIds, true)) ids.add(id)
   }
-  return []
+  return [...ids]
 }
 
 /** 收集可由用户忽略的非归档已中断会话 ID（跳过对用户只读的 bot_work 会话）。 */

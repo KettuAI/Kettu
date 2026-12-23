@@ -79,7 +79,7 @@ interface SideChatStore {
   draftVersions: Record<string, SideDraftVersion>
   /** By session id: side-chat agent/model/effort/fast overrides (all null = follow current session). */
   overrides: Record<string, SideConfigOverride>
-  /** Bumped to move the focus into a session's side chat input once it shows. */
+  /** Asks for the focus in a session's side chat input once it shows; gone when it was taken. */
   focus: Record<string, number>
   /** By session id: when the newest answer the side chat has shown ended. */
   seen: Record<string, number>
@@ -661,6 +661,20 @@ export function openSideChat(sessionId: string, quote?: string): void {
       focus,
     }
   })
+}
+
+/**
+ * Whether the focus was asked for in a session's side chat, which holds once: a request kept would
+ * take the focus each time the session is shown again.
+ */
+export function takeSideChatFocus(sessionId: string): boolean {
+  if (!(sessionId in useSideChatStore.getState().focus)) return false
+  useSideChatStore.setState((s) => {
+    const focus = { ...s.focus }
+    delete focus[sessionId]
+    return { focus }
+  })
+  return true
 }
 
 /**

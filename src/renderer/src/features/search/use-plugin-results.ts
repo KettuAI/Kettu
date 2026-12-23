@@ -61,7 +61,7 @@ function rowsOf(entry: PluginEntry, { query, result }: Answer, failed: string): 
 export function usePluginResults(query: string): { rows: SearchEntry[]; searching: boolean } {
   const { t } = useTranslation('plugin-views')
   const sources = useShownWindowEntries('search.source')
-  const asked = query.trim().slice(0, PLUGIN_SEARCH_LIMITS.query)
+  const asked = useMemo(() => query.trim().slice(0, PLUGIN_SEARCH_LIMITS.query), [query])
   const [answers, setAnswers] = useState(NONE)
   const ready = sources.filter(({ plugin }) => plugin.surface.missing.length === 0)
   // The entries are made again on every render; what they are is in their names.
@@ -90,14 +90,16 @@ export function usePluginResults(query: string): { rows: SearchEntry[]; searchin
   }, [asked, names])
   const rows = useMemo(
     () =>
-      query.trim()
+      asked
         ? sources.flatMap((entry) => {
             const answer = answers[entry.key]
+            // An answer to the query before is no result of this one, and must not be run.
+            if (answer?.query !== asked) return []
             const failed = t('slots.failed', { plugin: entry.plugin.title })
-            return answer ? rowsOf(entry, answer, failed) : []
+            return rowsOf(entry, answer, failed)
           })
         : [],
-    [sources, answers, query, t],
+    [sources, answers, asked, t],
   )
   return {
     rows,

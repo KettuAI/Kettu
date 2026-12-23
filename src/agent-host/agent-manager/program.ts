@@ -258,3 +258,20 @@ export function registeredByDefault(harnessId: HarnessId, agents: HostSettings['
   const enabled = agents[harnessId]?.enabled
   return enabled === true || (AUTO_AGENT_HARNESSES.includes(harnessId) && enabled !== false)
 }
+
+export function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+export function sameStringRecord(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) if (a[key] !== b[key]) return false
+  return true
+}

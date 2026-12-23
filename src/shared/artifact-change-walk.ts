@@ -19,7 +19,7 @@ import {
  */
 export type OpenSource = 'created' | 'updated' | 'link' | 'list'
 
-export type ChangeUnit = 'frames' | 'files' | 'passages' | 'slides' | 'cells'
+export type ChangeUnit = 'frames' | 'files' | 'passages' | 'slides' | 'cells' | 'nodes'
 
 /** How many of what changed: a document counts its passages, or its sections when none is left. */
 export function changeCount(changes: ArtifactChanges): { unit: ChangeUnit; count: number } {
@@ -37,6 +37,8 @@ export function changeCount(changes: ArtifactChanges): { unit: ChangeUnit; count
       }
     case 'ranges':
       return { unit: 'cells', count: changes.ranges.reduce((sum, r) => sum + r.cells, 0) }
+    case 'nodes':
+      return { unit: 'nodes', count: changes.nodes.length }
   }
 }
 
@@ -129,6 +131,15 @@ export type WalkPlace =
   | { kind: 'slide'; key: string; number: number; title: string | null }
   | { kind: 'file'; key: string; path: string }
   | { kind: 'range'; key: string; sheet: string; index: number; range: string; cells: number }
+  | {
+      kind: 'node'
+      key: string
+      page: string
+      id: string
+      name: string
+      /** A node that is gone, whose page is all there is to show. */
+      removed: boolean
+    }
 
 function isValidWalkPlace(place: WalkPlace): boolean {
   return place.kind !== 'file' || isWebPageFile(place.path)
@@ -152,6 +163,8 @@ export function hasWalkChanges(changes: ArtifactChanges): boolean {
       return changes.passages.length > 0
     case 'ranges':
       return changes.ranges.length > 0
+    case 'nodes':
+      return changes.nodes.length > 0
     case 'files':
       return changes.paths.length > 0
   }
@@ -189,6 +202,15 @@ export function walkPlaces(changes: ArtifactChanges): WalkPlace[] {
         range: r.range,
         cells: r.cells,
       }))
+    case 'nodes':
+      return changes.nodes.map((n) => ({
+        kind: 'node',
+        key: nodeKey(n.page, n.id),
+        page: n.page,
+        id: n.id,
+        name: n.name,
+        removed: n.change === 'removed',
+      }))
     case 'files':
       return changes.paths.filter(isWebPageFile).map((path) => ({
         kind: 'file',
@@ -217,7 +239,14 @@ export function cardPart(changes: ArtifactChanges, theme: 'light' | 'dark'): Thu
       return first.section === null ? null : { section: first.section, theme }
     case 'range':
       return { sheet: first.index }
+    case 'node':
+      return { page: first.page }
   }
+}
+
+/** The key a diagram's node goes by in a walk and its marks; no id holds a slash. */
+export function nodeKey(page: string, id: string): string {
+  return `${page}/${id}`
 }
 
 /** The key a workbook's range goes by in a walk and its marks. */
@@ -243,6 +272,8 @@ export function markKeys(changes: ArtifactChanges): string[] {
       return changes.paths
     case 'ranges':
       return changes.ranges.map((r) => rangeKey(r.sheet, r.range))
+    case 'nodes':
+      return changes.nodes.map((n) => nodeKey(n.page, n.id))
   }
 }
 
@@ -292,8 +323,10 @@ export interface SheetWalk {
 
 /** Where a place lies, as the kind that shows it is asked for it. */
 export interface AskedPlace {
-  /** A canvas page, a canvas document's canvas by its id. */
+  /** A canvas page, a canvas document's canvas by its id, or a diagram's page. */
   page?: string
+  /** A diagram's node, on `page`. */
+  node?: string
   frame?: string
   slide?: number
   /** A slide's title's slug, which finds it in a version where it moved. */
@@ -345,6 +378,8 @@ export function placeOf(place: WalkPlace, current: boolean): AskedPlace {
       return isWebPageFile(place.path) ? { file: place.path } : { start: true }
     case 'range':
       return { sheet: place.sheet, range: place.range }
+    case 'node':
+      return { page: place.page, node: place.id }
   }
 }
 
@@ -367,6 +402,8 @@ export function askedPlaceOf(place: ArtifactPlace): AskedPlace {
       return isWebPageFile(place.path) ? { file: place.path } : { start: true }
     case 'range':
       return { sheet: place.sheet, range: place.range }
+    case 'node':
+      return { page: place.page, node: place.id }
   }
 }
 
@@ -384,6 +421,8 @@ export function placeKey(place: ArtifactPlace): string {
       return place.path
     case 'range':
       return rangeKey(place.sheet, place.range)
+    case 'node':
+      return nodeKey(place.page, place.id)
   }
 }
 

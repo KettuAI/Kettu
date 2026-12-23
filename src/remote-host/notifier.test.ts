@@ -1213,6 +1213,14 @@ describe('Notifier foreground and background suppression', () => {
     notifier.stop()
   })
 
+  it('says a turn that left background tasks has replied, not that it is done (#9931)', () => {
+    const ended = { kind: 'turn-ended', sessionId: 's-1', title: 'Build', body: 'Started it.' }
+    expect(parseAttention({ ...ended, backgroundTasks: 2 })?.body).toBe(
+      'Replied, 2 background tasks still running \u00b7 Started it.',
+    )
+    expect(parseAttention(ended)?.body).toBe('Started it.')
+  })
+
   it('parses front.local into Attention.localInFront (#5024)', () => {
     const withLocalFalse = parseAttention({
       kind: 'turn-ended',

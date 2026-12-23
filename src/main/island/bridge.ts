@@ -5,7 +5,12 @@
 
 import { hostname } from 'node:os'
 import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
-import { attentionReminder, attentionTarget, attentionText } from '@shared/attention'
+import {
+  attentionBackgroundTasks,
+  attentionReminder,
+  attentionTarget,
+  attentionText,
+} from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
 import { shownPercent, type LimitView } from '@shared/plan-limits'
@@ -479,12 +484,14 @@ export class IslandBridge {
             target: { kind: 'session', hostKey, sessionId: message.sessionId },
           })
         : null
+    const background = attentionBackgroundTasks(message)
     this.send({
       type: 'pop',
       row,
       kind: message.kind,
       title,
-      body,
+      body: background > 0 ? t('notifications.stillRunning', { count: background, body }) : body,
+      ...(background > 0 ? { label: islandT('pop.replied') } : {}),
       ...(fallbackAction ? { action: fallbackAction } : {}),
     })
   }

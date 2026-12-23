@@ -20,6 +20,22 @@ import {
 } from '@shared/thread'
 import type { PromptResult } from './connection'
 
+const TASK_NOTIFICATION = /^\s*<(?:background-)?task-notification[\s>]/
+
+/**
+ * What a message an agent's harness sends it about background work does to the thread; null for
+ * any other message. A monitor reports events while it goes on, and those end nothing.
+ */
+export function taskNotification(
+  text: string,
+): Extract<MapperEffect, { kind: 'roundResumed' }> | null {
+  if (!TASK_NOTIFICATION.test(text)) return null
+  return {
+    kind: 'roundResumed',
+    background: !text.includes('<event>') || text.includes('<status>'),
+  }
+}
+
 /** Per-turn bookkeeping the mapper needs to find "current" entries. */
 
 /** A worktree an agent made on its own, as it reported it. */
@@ -173,6 +189,9 @@ export type MapperEffect =
   | { kind: 'agentTurn'; phase: 'joined' }
   | { kind: 'agentTurn'; phase: 'ended'; result: PromptResult }
   | { kind: 'agentTurn'; phase: 'failed'; error: unknown }
+  // The agent goes on by itself after it gave its reply, which may be within one run of its:
+  // because background work ended, or for something else that spoke to it.
+  | { kind: 'roundResumed'; background: boolean }
   // The session's own thread sent a request to its model, which renews its prompt cache, with what
   // it read from and wrote to that cache when the agent says.
   | { kind: 'request'; cache?: RequestCache }

@@ -4,6 +4,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk/unstable'
+import { DIAGRAM_FILES, DIAGRAM_TITLE, diagramEdit } from './diagram.ts'
 import type { Scenario, Turn } from './turn.ts'
 
 export const CANVAS_TITLE = 'Fake canvas'
@@ -232,6 +233,7 @@ async function editOf(
       ? { old_text: `"${words}"`, new_text: `"${words}, and now it says a little more"` }
       : null
   }
+  if (type === 'diagram') return diagramEdit(text)
   if (type === 'sheet') {
     const m = /"([A-Z]+)(\d+)": \{\s*"v": (\d+),[^}]*\},\s*"([A-Z]+)\2": \{\s*"v": (\d+)/.exec(text)
     if (!m) return null
@@ -287,7 +289,12 @@ async function folderCall(
     .sort()
     .map((rel) => ({ path: rel.split(path.sep).join('/'), source: path.join(root, rel) }))
   const title = typeof spec.title === 'string' ? spec.title : path.basename(root)
-  if (spec.type === 'document' || spec.type === 'slides') {
+  if (
+    spec.type === 'document' ||
+    spec.type === 'slides' ||
+    spec.type === 'sheet' ||
+    spec.type === 'diagram'
+  ) {
     return { name: 'create_artifact_from_type', args: { type: spec.type, title, files } }
   }
   const capabilities = Array.isArray(spec.capabilities) ? { capabilities: spec.capabilities } : {}
@@ -332,7 +339,8 @@ async function say(turn: Turn, text: string): Promise<void> {
  * document` or `--type slides` makes "Fake report" or "Fake deck" from that type, with the
  * `--site` image in it when given, and `--type document` run again revises "Fake report" in a new
  * version; `--type sheet` makes "Fake sheet", and run again raises one of its numbers in a new
- * version. `--from <folder>`, which may repeat, makes one artifact of each
+ * version; `--type diagram` makes "Fake refund flow" from Mermaid, and run again changes the words of
+ * one step. `--from <folder>`, which may repeat, makes one artifact of each
  * folder of the project: an `artifact.json` there may give `title`, `capabilities` and `type`, and
  * every other file is one of its files. Each call shows as a tool call named as Claude Code names MCP
  * tools, and the reply lists what each call returned, or for `--from` names what it made, as an
@@ -558,6 +566,24 @@ export const artifacts: Scenario = async (turn) => {
             files: [{ path: 'workbook.json', content: workbookWith(false) }],
           })
       reply = result.isError ? `Could not write the sheet: ${result.text}` : 'Wrote Fake sheet.'
+    } else if (type === 'diagram') {
+      await call('read_artifact_type', { type })
+      const listed = await call('list_artifacts', { query: DIAGRAM_TITLE })
+      const found = (listed.value.artifacts as { id: string; version: number }[] | undefined)?.[0]
+      const text = found ? await call('read_artifact', { id: found.id }) : null
+      const edit = text ? diagramEdit(String(text.value.text ?? '')) : null
+      const result = found
+        ? await call('update_artifact', {
+            id: found.id,
+            base_version: found.version,
+            edits: edit ? [edit] : [],
+          })
+        : await call('create_artifact_from_type', {
+            type,
+            title: DIAGRAM_TITLE,
+            files: DIAGRAM_FILES,
+          })
+      reply = result.isError ? `Could not write the diagram: ${result.text}` : result.text
     } else if (type === 'document' && !site && (report = await findReport(call))) {
       const result = await call('update_artifact', {
         id: report.id,

@@ -20317,6 +20317,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
               },
             },
           ],
+          effects: [],
         })
         return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
       },
@@ -42693,7 +42694,11 @@ describe('waitingBackground completion notification and unread state (#5478)', (
     const repo = path.join(dir, 'repo-workflow-count')
     await mkdir(repo, { recursive: true })
 
-    const attentions: Array<{ kind: string; backgroundTasks: number | undefined }> = []
+    const attentions: Array<{
+      kind: string
+      title: string
+      backgroundTasks: number | undefined
+    }> = []
     const hold = makeHoldAgent()
     const clock = 1_764_400_300_000
     const { sessions } = manager(
@@ -42702,8 +42707,8 @@ describe('waitingBackground completion notification and unread state (#5478)', (
         agents: hold.agents,
         now: () => clock,
         events: {
-          attention: (_sessionId, kind, _title, _body, _request, _facts, meta) => {
-            attentions.push({ kind, backgroundTasks: meta?.backgroundTasks })
+          attention: (_sessionId, kind, title, _body, _request, _facts, meta) => {
+            attentions.push({ kind, title, backgroundTasks: meta?.backgroundTasks })
           },
         },
       },
@@ -42752,7 +42757,9 @@ describe('waitingBackground completion notification and unread state (#5478)', (
 
     hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
-    expect(attentions).toEqual([{ kind: 'turn-ended', backgroundTasks: 3 }])
+    // The title names the session alone: it is not done.
+    const { title } = sessions.summary(created.id)
+    expect(attentions).toEqual([{ kind: 'turn-ended', title, backgroundTasks: 3 }])
     await sessions.flush()
   })
 

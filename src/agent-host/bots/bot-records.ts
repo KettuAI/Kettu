@@ -23,6 +23,7 @@ import type {
   BotRequestStart,
 } from './records/calls'
 import { BOT_RECORDS_FILE, BotRecordsDb } from './records/db'
+import { isUnseenFailure } from './unseen-failures'
 
 /** Requests the host starts with for each Bot, besides the open ones and those of today. */
 export const BOT_REQUESTS_LOADED = 100
@@ -57,6 +58,7 @@ export interface BotListEntry<T extends object> {
 export function isOpenBotRequest(request: BotRequest): boolean {
   return (
     !BOT_TERMINAL_STATUSES.has(request.status) ||
+    isUnseenFailure(request) ||
     (request.archivedAt === null && !request.supersededBy && botDeliveryWaits(request.delivery))
   )
 }

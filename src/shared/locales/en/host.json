@@ -457,6 +457,7 @@
       "title": "Approved workflow “{{name}}” {{version}}",
       "description": "This session is in Full access, so the version this agent brought in was approved without asking."
     },
+    "backgroundEnded": "Background task ended",
     "restarted": {
       "title": "Session restarted",
       "fewer_one": "{{count}} tool fewer",
@@ -1909,6 +1910,7 @@
     "fileTooLarge": "The file is too large",
     "noArtifact": "No artifact {{id}}",
     "noVersion": "{{id}} has no version {{version}}",
+    "newerType": "{{id}} was made by a newer version of Kettu. Update Kettu to open it.",
     "notDeleted": "{{id}} is not in Recently deleted",
     "noThread": "{{id}} has no thread {{thread}}",
     "noComment": "Thread {{thread}} has no comment {{comment}}",

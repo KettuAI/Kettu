@@ -197,6 +197,17 @@ export type MessageInfo =
     }
   | { type: 'model-switched' | 'agent-switched' | 'location-switched'; id: string }
 
+/** Whether an inbox item or a message is OpenCode's own report of background work that ended. */
+export function reportsBackground(
+  type: string | undefined,
+  metadata: Record<string, unknown> | undefined,
+): boolean {
+  return (
+    type === 'synthetic' &&
+    (typeof metadata?.childID === 'string' || metadata?.source === 'subagent')
+  )
+}
+
 interface OfSession {
   sessionID: string
 }

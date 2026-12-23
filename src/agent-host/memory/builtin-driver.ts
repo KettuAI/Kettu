@@ -43,6 +43,7 @@ import {
 import { MemoryError } from './errors'
 
 const MAX_CREATE_ATTEMPTS = 64
+const PARALLEL_READS = 16
 const PLATFORM = process.platform as Platform
 
 /** A local Markdown layer's folder and index heading. */
@@ -271,14 +272,19 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
   /** The layer's entries, newest updated first; a file that cannot be read is logged and left out. */
   async readLayer(layer: BuiltinLayer): Promise<MemoryEntry[]> {
     const entries: MemoryEntry[] = []
-    for (const id of await this.ids(layer)) {
-      try {
-        const entry = await this.readEntry(layer, id)
-        if (entry) entries.push(entry)
-      } catch (error) {
-        this.warnOnce(path.join(layer.dir, `${id}.md`), (error as Error).message)
+    const ids = (await this.ids(layer)).values()
+    // One file after the other takes seconds for many projects where opening a file is slow.
+    const readNext = async (): Promise<void> => {
+      for (const id of ids) {
+        try {
+          const entry = await this.readEntry(layer, id)
+          if (entry) entries.push(entry)
+        } catch (error) {
+          this.warnOnce(path.join(layer.dir, `${id}.md`), (error as Error).message)
+        }
       }
     }
+    await Promise.all(Array.from({ length: PARALLEL_READS }, readNext))
     return entries.sort(newestFirst)
   }
 
