@@ -103,6 +103,7 @@ import {
 } from '@shared/themes'
 import { readJsonFile, writeFileAtomic } from './json-file'
 import { createLogger, describeError } from './log'
+import { readContents, type ThemeContents } from './theme-contents'
 
 const log = createLogger('themes')
 
@@ -606,6 +607,9 @@ interface PluginThemesCache {
   indexFingerprint: string | null
   entries: ReadonlyMap<string, CachedPluginThemeEntry>
   hasFailures: boolean
+  contents?: ReadonlyMap<string, ThemeContents> | undefined
+  /** Read the index and every file again even when the fingerprints are the same. */
+  reread: boolean
 }
 
 interface CachedTweakEntry {
@@ -1005,6 +1009,8 @@ export interface ThemeFolder {
   indexFingerprint?: string | null
   /** Validated plugin index entries keyed by theme id, used to avoid re-reading an unchanged index. */
   pluginEntries?: Map<string, PluginThemeEntry>
+  /** What plugins' themes held when last read, kept for those that are off, gone or broken now. */
+  contents?: Map<string, ThemeContents>
   /** Set when `readdir(dir)` failed with a non-ENOENT error so callers never wipe known themes. */
   dirReadError?: boolean
 }
@@ -1495,6 +1501,7 @@ export async function readPluginThemes(
   const packageRoots = new Map<string, string>()
   const fingerprints = new Map<string, string>()
   const pluginEntries = new Map<string, PluginThemeEntry>()
+  const contents = new Map(cache?.contents)
   const indexFp = await statIndexFingerprint(indexFile)
   const folder: ThemeFolder = {
     installed: [],
@@ -1504,12 +1511,14 @@ export async function readPluginThemes(
     fingerprints,
     indexFingerprint: indexFp,
     pluginEntries,
+    contents,
   }
   if (indexFp === 'enoent') return folder
 
   let entries: PluginThemeEntry[]
   if (
     cache &&
+    !cache.reread &&
     indexFp !== null &&
     cache.indexFingerprint !== null &&
     indexFp === cache.indexFingerprint &&
@@ -1547,6 +1556,7 @@ export async function readPluginThemes(
       const cached = cache?.entries.get(entry.id)
       if (
         cached &&
+        !cache?.reread &&
         cached.file === entry.file &&
         cached.pluginId === entry.pluginId &&
         cached.plugin === entry.plugin
@@ -1565,9 +1575,15 @@ export async function readPluginThemes(
         : await readSingleJsonThemeDetailed(entry.file, stats?.counters)
       const plugin = { id: entry.pluginId, title: entry.plugin }
       if (detailed.result.ok) {
+        const held = readContents(detailed.result.payload, contents.get(entry.id))
+        contents.set(entry.id, held)
         return {
           ok: true,
-          installed: { ...toInstalled(entry.id, detailed.result), plugin },
+          installed: {
+            ...toInstalled(entry.id, detailed.result),
+            plugin,
+            ...(held.edits > 0 ? { edits: held.edits } : {}),
+          },
           ...(detailed.fingerprint ? { fingerprint: detailed.fingerprint } : {}),
         }
       }
@@ -2260,8 +2276,8 @@ export class ThemeStore {
     return cache
   }
 
-  private pluginThemesCache(): PluginThemesCache | undefined {
-    const { fingerprints, indexFingerprint, pluginEntries, packageRoots } = this.plugin
+  private pluginThemesCache(reread: boolean): PluginThemesCache | undefined {
+    const { fingerprints, indexFingerprint, pluginEntries, packageRoots, contents } = this.plugin
     if (indexFingerprint === undefined) return undefined
     const entries = new Map<string, CachedPluginThemeEntry>()
     if (fingerprints && pluginEntries) {
@@ -2281,7 +2297,7 @@ export class ThemeStore {
       }
     }
     const hasFailures = this.plugin.failed.size > 0 || (this.plugin.failedPlugins?.length ?? 0) > 0
-    return { indexFingerprint, entries, hasFailures }
+    return { indexFingerprint, entries, hasFailures, contents, reread }
   }
 
   private themeTweaksCache(): Map<string, CachedTweakEntry> {
@@ -2375,7 +2391,7 @@ export class ThemeStore {
         all: force,
         reread: confirmedTransientLoss ? chosenId : undefined,
       })
-      const pluginCache = force || confirmedTransientLoss ? undefined : this.pluginThemesCache()
+      const pluginCache = this.pluginThemesCache(force || confirmedTransientLoss)
       const [scannedFolder, plugin] = await Promise.all([
         readThemeFolder(this.deps.dir, folderCache, userStats),
         readPluginThemes(this.deps.pluginFile, process.platform, pluginCache, pluginStats),
