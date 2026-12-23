@@ -19,6 +19,7 @@ import type { HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import {
   Collapsible,
   CollapsibleContent,
@@ -1543,6 +1544,7 @@ export function HarnessUpdateCheck() {
   const { useAgentsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'updates'])
   const check = useAgentsStore((s) => s.updateCheck)
+  const { phase } = useRefresh({ busy: check.running })
   const count = useAgentsStore(
     (s) =>
       harnessStatuses(s.order, s.byId).filter(
@@ -1572,7 +1574,8 @@ export function HarnessUpdateCheck() {
       )}
       <SetButton
         size="sm"
-        loading={check.running}
+        icon={<RefreshMark phase={phase} className="size-3.5" />}
+        aria-busy={check.running}
         onClick={() => void useAgentsStore.getState().checkUpdates()}
       >
         {t('agents.update.check')}
