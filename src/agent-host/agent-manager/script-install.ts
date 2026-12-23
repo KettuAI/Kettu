@@ -1,7 +1,7 @@
 // Updating a program its vendor's script installed: into the folder it is in, from the address it
 // came from.
 
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { BinaryInstalls } from '../binary-install'
@@ -15,6 +15,8 @@ export interface ScriptContext {
   env: Env
   home: string
 }
+
+const realOf = (file: string): Promise<string> => realpath(file).catch(() => file)
 
 const pathOf = (platform: Platform): typeof path.posix =>
   platform === 'win32' ? path.win32 : path.posix
@@ -54,13 +56,13 @@ export class ScriptRegions {
     const noted = await readFile(p.join(dataFolder, regions.file), 'utf8').catch(() => '')
     const chosen =
       regions.scripts[noted.trim()] ?? (await this.reachable(Object.values(regions.scripts), ctx))
-    const folder = p.dirname(p.dirname(program))
+    const folder = p.dirname(p.dirname(await realOf(program)))
     const [variable] = installs.scriptFolderVariables ?? []
     const target =
       (variable && getEnv(env, variable, platform)?.trim()) || p.join(home, ...regions.home)
     const fold = (file: string): string =>
       platform === 'win32' ? p.resolve(file).toLowerCase() : p.resolve(file)
-    const moved = variable && fold(folder) !== fold(target)
+    const moved = variable && fold(folder) !== fold(await realOf(target))
     return {
       ...installs,
       ...chosen,

@@ -23,6 +23,11 @@ export function failureLine(lines: readonly string[]): string | null {
   return lines.findLast((line) => TELLING.some((pattern) => pattern.test(line))) ?? null
 }
 
+/** What to say of a program that ended before it was ready: that line, else the last it printed. */
+export function startFailure(lines: readonly string[]): string {
+  return failureLine(lines) ?? lines.slice(-3).join(' ')
+}
+
 // Node.js lacks what the program uses, or the program names the versions it needs.
 const NODE_TOO_OLD =
   /No such built-in module|Cannot find (?:module|package) 'node:|Unsupported engine|requires? (?:at least )?Node(?:\.js)?\b|unsupported Node(?:\.js)? version|ERR_REQUIRE_ESM|^SyntaxError: /im

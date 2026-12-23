@@ -279,7 +279,7 @@ import { proxyFetch, type Fetch } from './proxy-fetch'
 import { isTransientOrProxyNetworkError } from './proxy-health'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
-import { failureLine } from './failure-output'
+import { startFailure } from './failure-output'
 import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
 import {
   fetchRegistry,
@@ -1743,8 +1743,7 @@ export class AgentManager {
         lost.catch(() => {})
         try {
           const failExited = (info: ExitInfo): never => {
-            const lines = slot.progress.lastLines(200)
-            const tail = failureLine(lines) ?? lines.slice(-3).join(' ')
+            const tail = startFailure(slot.progress.lastLines(200))
             const exit = exitText(slot.name, info)
             throw new Error(`${t('agent.exitedBeforeReady', { exit })}${tail ? ` ${tail}` : ''}`)
           }
@@ -4183,8 +4182,9 @@ export class AgentManager {
     // The updater of a program another manager installed would put a second copy beside it.
     if (h.detection?.cliCustomLauncher || h.cliExternallyManaged || h.cliOtherManager) return null
     const mine = this.userProgram(h)
-    if (!mine) return null
     const reinstall = programBroken(h)
+    // Without a version there is none to keep to a range the harness needs.
+    if (!mine || (reinstall && this.ownRange(h))) return null
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
     const channel = await this.readClaudeUpdateChannel(h)
@@ -4236,16 +4236,14 @@ export class AgentManager {
         : method === 'script' && installs.selfUpdateVersion
           ? pinnedVersion
           : null
-      // Without a version there is none to keep to a range the harness needs.
-      if (reinstall && this.ownRange(h)) return null
       const env = this.deps.env.agentEnv()
       const scripted =
         method === 'script'
-          ? await this.scriptRegions.installsFor(
-              installs,
-              await realpath(mine.path).catch(() => mine.path),
-              { platform, env, home: os.homedir() },
-            )
+          ? await this.scriptRegions.installsFor(installs, mine.path, {
+              platform,
+              env,
+              home: os.homedir(),
+            })
           : installs
       const plan = await updatePlan(scripted, method, {
         platform,
@@ -9531,7 +9529,6 @@ export class AgentManager {
     const cliVersion =
       hidden && detection?.cli?.problem?.kind !== 'too-old' ? null : this.cliUpdateVersion(h)
     const cliCommand = cliVersion ? (this.cliCommands.get(h) ?? null) : null
-    const reinstall = programBroken(h) ? this.cliCommands.get(h) : undefined
     const own = this.ownProgram(h, init?.version ?? null)
     const replaces = this.replacesInstall(h)
     const program = programOf(slot.def)
@@ -9787,7 +9784,7 @@ export class AgentManager {
             checkable: this.canCheckProgram(h),
             newerVersion: cliVersion,
             ...(cliVersion && !cliCommand ? { manual: manualUpdate(h) } : {}),
-            ...(reinstall ? { reinstall } : {}),
+            reinstall: programBroken(h) ? this.cliCommands.get(h) : undefined,
           }
         : null,
       configDir: config
