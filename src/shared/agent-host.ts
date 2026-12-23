@@ -217,7 +217,7 @@ import type { ArtifactEditsContract } from './artifact-edits'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
-import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
+import type { ArtifactExportFormat, ArtifactOf, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
@@ -4642,16 +4642,12 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: ExternalQuotaSnapshot
   }
   // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
-  // `types` names the types the caller has a viewer for, here and in the two calls below: an
-  // artifact of another is given to a paired device as a plain page, whose viewer page it can open.
+  // `types`: those the caller has a viewer for; a device is given any other as a plain page.
   'artifacts.list': { params: { deleted?: boolean; types?: string[] }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
   // The latest version without `version`.
-  'artifacts.read': {
-    params: { id: string; version?: number; types?: string[] }
-    result: ArtifactContent
-  }
+  'artifacts.read': { params: ArtifactOf; result: ArtifactContent }
   // The bytes of one file of a version, as an export takes them.
   'artifacts.file': {
     params: { id: string; version: number; path: string }

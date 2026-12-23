@@ -12,31 +12,29 @@ import {
 /** The types every app that names none knows. */
 const FIRST_TYPES: readonly string[] = ['document', 'slides', 'sheet']
 
-/**
- * The types a caller knows: undefined for a window of this same app, which knows them all, and
- * null for a device that did not say.
- */
-export type KnownTypes = readonly string[] | null | undefined
-
-function knows(known: KnownTypes, type: string): boolean {
-  return known === undefined || (known ?? FIRST_TYPES).includes(type)
+/** Whether the caller has a viewer for `type`: a window of this same app, which is no device, has. */
+function knows(device: unknown, known: readonly string[] | undefined, type: string): boolean {
+  return !device || (known ?? FIRST_TYPES).includes(type)
 }
 
-/** The type as the caller is given it, null when it has no viewer for it. */
-export function typeFor<T extends ArtifactTypeName | ArtifactTypeInfo>(
-  type: T | null | undefined,
-  known: KnownTypes,
-): T | null {
-  if (!type) return null
-  return knows(known, typeof type === 'string' ? type : type.name) ? type : null
+/** What has a type as the caller is given it: with none when the caller has no viewer for it. */
+export function forCaller<T extends { type?: ArtifactTypeName | ArtifactTypeInfo | null }>(
+  typed: T,
+  device: unknown,
+  known: readonly string[] | undefined,
+): T {
+  const { type } = typed
+  if (!type || knows(device, known, typeof type === 'string' ? type : type.name)) return typed
+  return { ...typed, type: null }
 }
 
 /** The changes as the caller can count and walk them. */
 export function changesFor(
   changes: ArtifactChanges | null,
-  known: KnownTypes,
+  device: unknown,
+  known: readonly string[] | undefined,
 ): ArtifactChanges | null {
-  return changes?.kind === 'nodes' && !knows(known, 'diagram')
+  return changes?.kind === 'nodes' && !knows(device, known, 'diagram')
     ? { kind: 'files', paths: [CONTENT_ENTRIES.diagram] }
     : changes
 }

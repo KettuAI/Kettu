@@ -363,6 +363,7 @@ Each kind's `-tint` and `-glow` variables derive automatically from its primary 
 | `kind-document` | `#2f6bd1`     | `#7fa9f2`    | `ansi-blue`                   |
 | `kind-slides`   | `#c65a14`     | `#f2a066`    | `attention`                   |
 | `kind-sheet`    | `#1f7a4d`     | `#74cf9c`    | `success`                     |
+| `kind-diagram`  | `#a8386b`     | `#ef93b8`    | `ansi-red`                    |
 
 #### Bot Avatar Palettes
 

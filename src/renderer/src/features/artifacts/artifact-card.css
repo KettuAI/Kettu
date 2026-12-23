@@ -26,6 +26,10 @@
   --k-glow-1: var(--kind-sheet-glow);
   --k-glow-2: var(--kind-web-glow);
 }
+.k-art[data-kind='diagram'] {
+  --k-glow-1: var(--kind-diagram-glow);
+  --k-glow-2: var(--kind-canvas-glow);
+}
 .k-art__open {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -319,6 +323,10 @@
 .k-art__kmark[data-kind='sheet'] {
   background: var(--kind-sheet-tint);
   color: var(--kind-sheet);
+}
+.k-art__kmark[data-kind='diagram'] {
+  background: var(--kind-diagram-tint);
+  color: var(--kind-diagram);
 }
 .k-art__kmark[data-kind='web'] {
   background: var(--kind-web-tint);
@@ -785,6 +793,12 @@
   object-fit: cover;
   object-position: top;
 }
+/* A diagram's page, drawn in the theme rather than pictured. */
+.k-th--diagram {
+  display: grid;
+  place-items: center;
+  background: var(--bg-app);
+}
 /* A canvas's pages lie on a light desk in either theme, as their content is light. */
 .k-th--image[data-canvas] {
   background: color-mix(in oklab, var(--canvas-ink) 5%, var(--canvas));
@@ -969,6 +983,14 @@
   height: 4px;
   border-radius: var(--radius-xs);
   background: var(--chip, var(--shell-chip));
+}
+.k-th__node {
+  position: absolute;
+  width: 20%;
+  height: 24%;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: color-mix(in srgb, var(--t) 14%, var(--shell-card));
+  box-shadow: var(--card-shadow, var(--shell-card-shadow));
 }
 .k-th__wire {
   position: absolute;

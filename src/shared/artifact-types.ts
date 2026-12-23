@@ -13,6 +13,13 @@ export function isArtifactTypeName(value: unknown): value is ArtifactTypeName {
   return (ARTIFACT_TYPES as readonly unknown[]).includes(value)
 }
 
+/** A version asked for, the latest without one, by a caller with viewers for `types`. */
+export interface ArtifactOf {
+  id: string
+  version?: number
+  types?: string[]
+}
+
 /** A version's type and the version of the type's content format it was written in. */
 export interface ArtifactTypeInfo {
   name: ArtifactTypeName

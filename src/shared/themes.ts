@@ -266,6 +266,7 @@ export const THEME_TOKENS = [
   'kind-document',
   'kind-slides',
   'kind-sheet',
+  'kind-diagram',
   // Bot avatar palettes.
   'bot-avatar-fox-paper',
   'bot-avatar-slate-paper',
@@ -450,6 +451,7 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['kind-document', 'ansi-blue'],
   ['kind-slides', 'attention'],
   ['kind-sheet', 'success'],
+  ['kind-diagram', 'ansi-red'],
   // Bot avatar palettes.
   ['bot-avatar-fox-paper', 'attention-dot'],
   ['bot-avatar-slate-paper', 'text-tertiary'],

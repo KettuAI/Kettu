@@ -77,7 +77,7 @@ export type PanelPlace =
   | { kind: 'legacy-canvas'; page: BarPage }
   | { kind: 'web'; files: BarFiles }
   | { kind: 'document'; section: { text: string; index: number; count: number } }
-  | { kind: 'slides'; title: string; current: number; count: number }
+  | { kind: 'slides' | 'diagram'; title: string; current: number; count: number }
 
 /** Web page tools housed in the side panel's context bar instead of a bottom dock. */
 export interface PanelWebTools {
@@ -531,7 +531,8 @@ function PanelBar(props: RowProps) {
           </>
         )
       }
-      case 'slides': {
+      case 'slides':
+      case 'diagram': {
         const open = leftCard?.shown ?? false
         const toggle = () => leftCard?.setShown(!open)
         const countText = t('canvas.counter', {
@@ -543,7 +544,7 @@ function PanelBar(props: RowProps) {
             {!tight && leftCard && (
               <CtxIconButton
                 icon={SidebarLeftIcon}
-                label={t('deck.slides')}
+                label={t(panelPlace.kind === 'slides' ? 'deck.slides' : 'diagram.contents')}
                 pressed={open}
                 className="avs-ctx__nav"
                 onClick={toggle}

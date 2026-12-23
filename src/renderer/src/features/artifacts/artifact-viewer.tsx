@@ -8,19 +8,10 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  ArrowShrink01Icon,
   Cancel01Icon,
   Delete02Icon,
   Layers01Icon,
-  LeftToRightListDashIcon,
-  MinusSignIcon,
-  PlusSignIcon,
   RotateLeft01Icon,
-  ArrowReloadHorizontalIcon,
-  LinkSquare02Icon,
-  SparklesIcon,
 } from '@hugeicons/core-free-icons'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
@@ -127,15 +118,16 @@ import {
 } from './change-walk'
 import { keepPosition } from './positions'
 import { ChangePill } from './change-pill'
-import { atMaxZoom, atMinZoom } from './camera'
 import { CanvasEditor, type CanvasStates } from './canvas-editor'
 import { CanvasControls, useCanvasState } from './canvas-controls'
 import { saveCanvas, useCanvasUnsaved } from './canvas-unsaved'
 import { changeCount } from './change-words'
-import { canInlineDeckThread, canInlineDocThread } from './comment-threads'
+import { canInlineDeckThread, canInlineDiagramThread, canInlineDocThread } from './comment-threads'
 import type { PageActions } from './canvas-view'
 import { DeckPresent } from './deck-present'
 import { DeckSheet } from './deck-sheet'
+import { DiagramPresent } from './diagram-present'
+import { DiagramSheet } from './diagram-sheet'
 import { DocumentSheet } from './document-sheet'
 import { useWorkbook } from './use-workbook'
 import { WorkbookSheet } from './workbook-sheet'
@@ -166,6 +158,8 @@ import {
 } from './use-artifact'
 import { useComments } from './use-comments'
 import { useDeck, slideName } from './use-deck'
+import { pageIndexOf, useDiagram } from './use-diagram'
+import { AskDock, LegacyCanvasDock, OpeningDock } from './viewer-docks'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
 import {
@@ -190,7 +184,7 @@ import {
 import { modesOf } from './viewer-modes'
 import { useSwitcher } from './use-switcher'
 import { ArtifactSurface, ViewerEmpty } from './viewer-parts'
-import { ArtifactShell, DockButton, DockRule, ViewerSlot, type RightContent } from './viewer-shell'
+import { ArtifactShell, ViewerSlot, type RightContent } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import { SkeletonRows, StageNote } from './viewer-states'
 import './viewer.css'
@@ -258,6 +252,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const isDocument = !!shown && summary?.type === 'document'
   const isDeck = !!shown && summary?.type === 'slides'
   const isBook = !!shown && summary?.type === 'sheet'
+  const isDiagram = !!shown && summary?.type === 'diagram'
   // Where a sheet's formula bar keeps the mode, at its end.
   const [sheetEnd, setSheetEnd] = useState<HTMLElement | null>(null)
   const [sheetPill, setSheetPill] = useState<HTMLElement | null>(null)
@@ -265,6 +260,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const [bookSheet, setBookSheet] = useState(0)
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
   const deckSlide = useDeckSlide(id)
+  const diagram = useDiagram(id, isDiagram && shown ? shown.version : null)
+  const diagramPage = diagram ? pageIndexOf(diagram.diagram, state.page) : 0
+  const diagramPageId = diagram?.diagram.pages[diagramPage]?.id ?? null
   // An agent's newest version, which what it changed compares with the version before: a frame,
   // the web page, a slide.
   const lastWrite = versions?.[0] ?? null
@@ -365,7 +363,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         page: `frame:${state.opened}`,
       }
     }
-    if (!shown.canvas && summary?.type && !isDeck && !isBook) {
+    if (!shown.canvas && summary?.type && !isDeck && !isBook && !isDiagram) {
       return { panel: viewerPanel, artifactId: id, version: shown.version, page: ARTIFACT_ENTRY }
     }
     return null
@@ -378,6 +376,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     summary?.type,
     isDeck,
     isBook,
+    isDiagram,
     viewerPanel,
     id,
   ])
@@ -518,6 +517,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       }
     }
     if (webFile !== null) return { kind: 'file', path: webFile }
+    if (diagramPageId !== null) return { kind: 'page', id: diagramPageId }
     if (isDocument && docHereKey) return JSON.parse(docHereKey) as ArtifactPosition['place']
     return null
   }, [
@@ -532,6 +532,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     deckSlide,
     slideTitle,
     webFile,
+    diagramPageId,
   ])
   // The camera moves without a render: what it is when the place changes, zooms or the viewer
   // closes is kept.
@@ -773,12 +774,22 @@ export default function ArtifactViewer(place: ViewerPlace) {
                   return 'inline'
                 },
               }
-            : {
-                reveal: (thread) =>
-                  !thread.anchor.missing && thread.anchor.offset !== null && editor
-                    ? editor.revealPin(null, thread.anchor.offset)
-                    : null,
-              },
+            : isDiagram
+              ? {
+                  reveal: (thread) => {
+                    if (!canInlineDiagramThread(thread, { latest, commentsOpen: commentsShown })) {
+                      return null
+                    }
+                    setDocFocus((was) => ({ thread: thread.id, seq: (was?.seq ?? 0) + 1 }))
+                    return 'inline'
+                  },
+                }
+              : {
+                  reveal: (thread) =>
+                    !thread.anchor.missing && thread.anchor.offset !== null && editor
+                      ? editor.revealPin(null, thread.anchor.offset)
+                      : null,
+                },
     [
       id,
       doc,
@@ -788,6 +799,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       controls,
       isDocument,
       isDeck,
+      isDiagram,
       latest,
       commentsShown,
       deckSlides,
@@ -1434,7 +1446,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       <PreviewOnly id={id} title={title} canvas={kind === 'canvas'} summary={summary ?? null} />
     )
   } else if (states.error) {
-    if (kind === 'canvas' || kind === 'slides') ground = 'dots'
+    if (kind === 'canvas' || kind === 'slides' || kind === 'diagram') ground = 'dots'
     // The shell stays: the kind's sketch, why, Retry or what else may open, and the agent's repair.
     const missing = states.error === 'missing'
     const shownNumber = picked ?? head
@@ -1520,8 +1532,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
     )
   } else if (url && shown) {
     const typed = !!summary?.type
-    // A canvas document draws its own dots, which follow its camera.
-    if (docShown) layout = 'float'
+    // A canvas document and a diagram draw their own dots, which follow their camera.
+    if (docShown || isDiagram) layout = 'float'
     else if (shown.canvas || isDeck) {
       layout = 'float'
       ground = 'dots'
@@ -1654,6 +1666,36 @@ export default function ArtifactViewer(place: ViewerPlace) {
             follow={agentFollow}
             onSheet={setBookSheet}
           />
+        ) : isDiagram && diagram !== null ? (
+          diagram ? (
+            <DiagramSheet
+              id={id}
+              read={diagram}
+              pageId={state.page}
+              latest={latest}
+              mode={mode}
+              walk={sheetWalk}
+              comments={{
+                threads,
+                shown: latest && (state.right === 'comments' || mode === 'comment'),
+                draft: tools.docDraft,
+                thread: tools.docThread,
+              }}
+              agent={sheetAgent}
+              onAsk={latest ? (anchor) => toolsNow.current.askAnchor(anchor, null) : null}
+              asked={
+                diagram.version !== shown.version
+                  ? null
+                  : (walkAsk ??
+                    (pageAsked && { seq: pageAsked.seq, page: pageAsked.pageId, flash: false }))
+              }
+              onAsked={askShown}
+              focusThread={docFocus}
+              follow={agentFollow}
+            />
+          ) : (
+            <Waiting since={since} id={id} look="card" />
+          )
         ) : isDocument ? (
           <DocumentSheet
             id={id}
@@ -1761,14 +1803,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}
         {/* A document's and a sheet's own capsules ask, with or without a session beside them; a
             deck's asks the agent beside it, so this is its Ask only without one. */}
-        {typed && latest && summary && !isDocument && !isBook && !(isDeck && target) && (
-          <AskDock onAsk={() => tools.askWhole()} />
-        )}
+        {typed &&
+          latest &&
+          summary &&
+          !isDocument &&
+          !isBook &&
+          !(isDiagram && diagram !== null) &&
+          !(isDeck && target) && <AskDock onAsk={() => tools.askWhole()} />}
       </>
     )
   } else {
     // The ground the canvas opens on, so nothing jumps when it arrives.
-    if (kind === 'canvas' || kind === 'slides') ground = 'dots'
+    if (kind === 'canvas' || kind === 'slides' || kind === 'diagram') ground = 'dots'
     body = (
       <Waiting
         since={since}
@@ -1841,6 +1887,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }
 
   const present = (): void => {
+    if (isDiagram) return setPresenting(diagramPageId)
     if (isDeck) {
       if (deck) setPresenting(String(Math.min(deckSlide, deck.slides.length)))
       return
@@ -1940,14 +1987,32 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 open: state.left,
                 onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
               }
-            : opening && summary && kind !== 'web' && kind !== 'slides'
+            : showing && diagram
               ? {
-                  title: kind === 'document' ? t('outline.short') : t('pages.title'),
+                  title: (
+                    <>
+                      {t('diagram.contents')}
+                      <small className="ads-count">
+                        {t('diagram.nodes', {
+                          count: diagram.diagram.pages.reduce((n, p) => n + p.nodes.length, 0),
+                        })}
+                      </small>
+                    </>
+                  ),
+                  width: PAGES_CARD_W,
+                  pop: true,
                   byDefault: false,
                   open: state.left,
                   onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
                 }
-              : null,
+              : opening && summary && kind !== 'web' && kind !== 'slides'
+                ? {
+                    title: kind === 'document' ? t('outline.short') : t('pages.title'),
+                    byDefault: false,
+                    open: state.left,
+                    onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
+                  }
+                : null,
     [
       opening,
       summary,
@@ -1956,6 +2021,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       isDocument,
       isDeck,
       deck,
+      diagram,
       docHeadings,
       rightKey,
       closeRight,
@@ -2017,7 +2083,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
                     count: deck.slides.length,
                   }
                 })()
-              : null
+              : showing && diagram
+                ? {
+                    kind: 'diagram',
+                    title: diagram.diagram.pages[diagramPage]!.name,
+                    current: diagramPage + 1,
+                    count: diagram.diagram.pages.length,
+                  }
+                : null
     : null
   const versionTone: 'earlier' | 'new' | null =
     earlier !== null && head !== null
@@ -2182,7 +2255,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
       place.where === 'main' && chatSession
         ? () => openSessionWithArtifact(chatSession.id, chatSession.projectPath, id)
         : null,
-    onPresent: showing && !states.gone && (shown?.canvas || (isDeck && deck)) ? present : null,
+    onPresent:
+      showing && !states.gone && (shown?.canvas || (isDeck && deck) || diagram) ? present : null,
     onOpenMain: panel ? () => openArtifact(id) : null,
     share:
       showing && shown && shares && !states.gone && !states.inTrash
@@ -2208,7 +2282,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           project={summary.scratch ? null : summary.project}
           projectFile={summary.projectFile ?? null}
           officeFile={summary.officeFile ?? null}
-          sheet={isBook ? bookSheet : undefined}
+          sheet={isBook ? bookSheet : isDiagram ? diagramPage : undefined}
           size={panel ? 'sm' : 'md'}
           onDownloadPng={renders && !shown.canvas ? () => downloadPng(null) : undefined}
         />
@@ -2230,6 +2304,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             type: summary.type,
             officeFile: summary.officeFile ?? null,
             ...(isBook && { sheet: bookSheet }),
+            ...(isDiagram && { sheet: diagramPage }),
           },
           options: {
             onReference,
@@ -2307,7 +2382,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           {!(panel && kind === 'web') && (
             <OpeningDock
               kind={
-                kind === 'canvas' || kind === 'slides'
+                kind === 'canvas' || kind === 'slides' || kind === 'diagram'
                   ? 'canvas'
                   : kind === 'document'
                     ? 'document'
@@ -2344,7 +2419,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
           }}
         />
       )}
-      {presenting !== null && url && shown && !isDeck && (
+      {presenting !== null && diagram && (
+        <DiagramPresent
+          read={diagram}
+          title={title}
+          start={presenting}
+          onExit={(last) => {
+            setViewerState(id, { page: last })
+            setPresenting(null)
+          }}
+        />
+      )}
+      {presenting !== null && url && shown && !isDeck && !isDiagram && (
         <CanvasPresent
           artifactId={id}
           url={url}
@@ -2504,150 +2590,4 @@ function DaysLeft({ deletedAt }: { deletedAt: number }) {
   const { t } = useTranslation('artifacts')
   const now = useNow()
   return <span>{t('viewer.daysLeft', { count: daysLeft(deletedAt, now) })}</span>
-}
-
-/** A canvas of one file's dock: its zoom on the overview, or the pages around the one in focus. */
-function LegacyCanvasDock({ controls }: { controls: CanvasControls }) {
-  const { t } = useTranslation('artifacts')
-  const state = useCanvasState(controls)
-  const commands = controls.commands
-  const focused = state.focused
-  return (
-    <ViewerSlot slot="dock">
-      {focused === null ? (
-        <>
-          <DockButton
-            label={t('canvas.zoomOut')}
-            icon={MinusSignIcon}
-            disabled={atMinZoom(state.zoom)}
-            onClick={() => commands?.zoomStep(-1)}
-          />
-          <DockButton label={t('canvas.fitAll')} onClick={() => commands?.fitAll()}>
-            <span className="avs-dock__pct">
-              {t('canvas.zoom', { percent: Math.round(state.zoom * 100) })}
-            </span>
-          </DockButton>
-          <DockButton
-            label={t('canvas.zoomIn')}
-            icon={PlusSignIcon}
-            disabled={atMaxZoom(state.zoom)}
-            onClick={() => commands?.zoomStep(1)}
-          />
-        </>
-      ) : (
-        <>
-          <DockButton
-            label={t('canvas.previous')}
-            icon={ArrowLeft01Icon}
-            disabled={focused === 0}
-            onClick={() => commands?.focus(focused - 1)}
-          />
-          <span className="avs-dock__count">
-            {t('canvas.counter', { number: focused + 1, count: state.count })}
-          </span>
-          <DockButton
-            label={t('canvas.next')}
-            icon={ArrowRight01Icon}
-            disabled={focused === state.count - 1}
-            onClick={() => commands?.focus(focused + 1)}
-          />
-          <DockRule />
-          <DockButton
-            label={t('canvas.backToCanvas')}
-            icon={ArrowShrink01Icon}
-            onClick={() => commands?.focus(null)}
-          />
-        </>
-      )}
-    </ViewerSlot>
-  )
-}
-/** The dock while the content loads: what its kind will offer, dimmed and out of reach. */
-function OpeningDock({ kind }: { kind: 'canvas' | 'document' | 'web' }) {
-  const { t } = useTranslation('artifacts')
-  const none = () => {}
-  const { tier, leftCard: left } = useShell()
-  const narrow = tier === 'narrow'
-  const ask = (
-    <>
-      <DockRule />
-      <DockButton label={t('ask.whole')} icon={SparklesIcon} disabled onClick={none}>
-        {t('ask.short')}
-      </DockButton>
-    </>
-  )
-  return (
-    <ViewerSlot slot="dock">
-      {kind === 'document' && left && (
-        <>
-          <DockButton
-            label={t('outline.title')}
-            icon={LeftToRightListDashIcon}
-            pressed={left.shown}
-            onClick={() => left.setShown(!left.shown)}
-          />
-          <DockRule />
-        </>
-      )}
-      <span className="avs-dock__off" aria-disabled>
-        {kind === 'canvas' ? (
-          <>
-            {tier === 'wide' && (
-              <DockButton label={t('canvas.fitWidth')} disabled onClick={none}>
-                {t('canvas.fitWidth')}
-              </DockButton>
-            )}
-            <DockButton label={t('canvas.zoomOut')} icon={MinusSignIcon} disabled onClick={none} />
-            <span className="avs-dock__pct">{t('canvas.zoom', { percent: 100 })}</span>
-            <DockButton label={t('canvas.zoomIn')} icon={PlusSignIcon} disabled onClick={none} />
-          </>
-        ) : kind === 'document' ? (
-          <>
-            {!narrow && (
-              <DockButton label={t('doc.smaller')} icon={MinusSignIcon} disabled onClick={none} />
-            )}
-            <span className="avs-dock__pct">{t('doc.size', { percent: 100 })}</span>
-            {!narrow && (
-              <DockButton label={t('doc.larger')} icon={PlusSignIcon} disabled onClick={none} />
-            )}
-            {!narrow && ask}
-          </>
-        ) : (
-          <>
-            <DockButton label={t('sheet.width.label')} disabled onClick={none}>
-              {t('sheet.width.fill')}
-            </DockButton>
-            <DockRule />
-            <DockButton
-              label={t('viewer.reload')}
-              icon={ArrowReloadHorizontalIcon}
-              disabled
-              onClick={none}
-            />
-            {!narrow && (
-              <DockButton
-                label={t('viewer.openInBrowser')}
-                icon={LinkSquare02Icon}
-                disabled
-                onClick={none}
-              />
-            )}
-            {!narrow && ask}
-          </>
-        )}
-      </span>
-    </ViewerSlot>
-  )
-}
-
-/** A document's or a deck's dock: asking an agent about the whole of it. */
-function AskDock({ onAsk }: { onAsk: () => void }) {
-  const { t } = useTranslation('artifacts')
-  return (
-    <ViewerSlot slot="dock">
-      <DockButton label={t('ask.whole')} icon={SparklesIcon} onClick={onAsk}>
-        {t('ask.short')}
-      </DockButton>
-    </ViewerSlot>
-  )
 }

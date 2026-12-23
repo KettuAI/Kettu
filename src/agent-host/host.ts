@@ -23,7 +23,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
-import { changesFor, typeFor } from './artifacts/known-types'
+import { changesFor, forCaller } from './artifacts/known-types'
 import { officeFileLost, officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import type nodeNet from 'node:net'
@@ -12800,8 +12800,7 @@ export class AgentHost {
           this.artifactProjectFiles.allOffice(),
         ])
         return list.map((artifact) => ({
-          ...artifact,
-          type: typeFor(artifact.type, device ? (types ?? null) : undefined),
+          ...forCaller(artifact, device, types),
           scratch: this.scratch.contains(artifact.project),
           projectFile: synced.get(artifact.id) ?? null,
           officeFile: office.get(artifact.id) ?? null,
@@ -12822,7 +12821,7 @@ export class AgentHost {
             read.type || !read.files.some((f) => f.path === ARTIFACT_ENTRY)
               ? ''
               : await artifacts.entryText(read),
-          type: typeFor(read.type, device ? (types ?? null) : undefined),
+          type: forCaller(read, device, types).type,
           strict,
           seen: read.artifact.seen,
           files: read.files.map((file) => ({
@@ -12851,10 +12850,7 @@ export class AgentHost {
       },
       'artifacts.versions': async ({ id }) => (await artifacts.versions(id)).map(versionSummary),
       'artifacts.changes': async ({ id, from, to, types }, { device }) => ({
-        changes: changesFor(
-          await artifacts.changes(id, from, to),
-          device ? (types ?? null) : undefined,
-        ),
+        changes: changesFor(await artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
       'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({

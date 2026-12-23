@@ -16,7 +16,8 @@ import { ArtifactTypes } from './types/registry'
 import { contentCapability } from './types/capability'
 import { writeContent } from './types/writes'
 import { exportVersion } from './types/export'
-import { changesFor, typeFor } from './known-types'
+import { changesFor, forCaller } from './known-types'
+import type { ArtifactTypeName } from '@shared/artifact-types'
 import { type Diagram, isPlaced, parseDiagram } from '@shared/diagram/format'
 import { readMermaid } from '@shared/diagram/mermaid'
 
@@ -711,12 +712,18 @@ describe('a diagram', () => {
 
   it('shows as a plain page of files to an app that has no viewer for it', () => {
     const nodes = { kind: 'nodes' as const, nodes: [] }
-    expect(typeFor('diagram', undefined)).toBe('diagram')
-    expect(typeFor('diagram', null)).toBeNull()
-    expect(typeFor({ name: 'diagram', format: 1 }, ['document'])).toBeNull()
-    expect(typeFor('sheet', null)).toBe('sheet')
-    expect(changesFor(nodes, null)).toEqual({ kind: 'files', paths: ['diagram.json'] })
-    expect(changesFor(nodes, ['diagram'])).toBe(nodes)
+    const typeFor = (type: ArtifactTypeName, device: string | null, known?: string[]) =>
+      forCaller({ type }, device, known).type
+    expect(typeFor('diagram', null)).toBe('diagram')
+    expect(typeFor('diagram', 'phone')).toBeNull()
+    expect(typeFor('diagram', 'phone', ['document'])).toBeNull()
+    expect(typeFor('diagram', 'laptop', ['diagram'])).toBe('diagram')
+    expect(typeFor('sheet', 'phone')).toBe('sheet')
+    expect(changesFor(nodes, 'phone', undefined)).toEqual({
+      kind: 'files',
+      paths: ['diagram.json'],
+    })
+    expect(changesFor(nodes, 'laptop', ['diagram'])).toBe(nodes)
   })
 })
 

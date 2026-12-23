@@ -130,6 +130,16 @@ export function threadRowMenuKinds(
   return actions
 }
 
+/** A diagram's nodes are told by their ids, since any number of them may say the same words. */
+function sameNodes(a: CommentAnchor['nodes'], b: NonNullable<CommentAnchor['nodes']>): boolean {
+  return (
+    !!a &&
+    a.page === b.page &&
+    a.ids.length === b.ids.length &&
+    a.ids.every((id) => b.ids.includes(id))
+  )
+}
+
 /**
  * Finds an existing open, anchored thread on the same element as `anchor`:
  * - For source-anchored elements (`offset !== null`), matches exact `(path, page.number, offset)`
@@ -154,7 +164,9 @@ export function matchingOpenThread(
         ? thread.anchor.offset === anchor.offset
         : thread.anchor.offset === null &&
           thread.anchor.tag === anchor.tag &&
-          (anchor.tag === null || thread.anchor.text === anchor.text)
+          (anchor.nodes
+            ? sameNodes(thread.anchor.nodes, anchor.nodes)
+            : anchor.tag === null || thread.anchor.text === anchor.text)
     if (!sameElement) continue
     if (preferredId !== null && thread.id === preferredId) return thread
     fallback = thread
@@ -191,6 +203,20 @@ export function canInlineDeckThread(
     slide !== null &&
     slide >= 1 &&
     slide <= options.slideCount
+  )
+}
+
+/** Whether `DiagramSheet` renders a pin for `thread` on its nodes and can open it inline there. */
+export function canInlineDiagramThread(
+  thread: CommentThread,
+  options: { latest: boolean; commentsOpen: boolean },
+): boolean {
+  return (
+    options.latest &&
+    options.commentsOpen &&
+    thread.resolvedAt === null &&
+    !!thread.anchor.nodes &&
+    !thread.anchor.missing
   )
 }
 

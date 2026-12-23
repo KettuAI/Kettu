@@ -2566,6 +2566,11 @@
   color: var(--kind-sheet);
 }
 
+.k-ov-kind-tag[data-kind='diagram'] {
+  background: var(--kind-diagram-tint);
+  color: var(--kind-diagram);
+}
+
 .k-ov-art-card__title {
   overflow: hidden;
   font-size: calc(12px * var(--ui-scale));

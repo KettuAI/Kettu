@@ -1,0 +1,160 @@
+/* A diagram's page. Its colors are the theme's, so it follows every theme in light and in dark. */
+.kdg {
+  --kdg-line: var(--diagram-node-border);
+  --kdg-fill: var(--diagram-node-bg);
+  --kdg-ground: var(--bg-app);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+.kdg [data-color] {
+  --kdg-line: color-mix(in srgb, var(--kdg-ink) 62%, var(--bg-surface));
+  --kdg-fill: color-mix(in srgb, var(--kdg-ink) 13%, var(--bg-surface));
+}
+.kdg [data-color='gray'] {
+  --kdg-ink: var(--text-tertiary);
+}
+.kdg [data-color='blue'] {
+  --kdg-ink: var(--diagram-blue);
+}
+.kdg [data-color='green'] {
+  --kdg-ink: var(--diagram-green);
+}
+.kdg [data-color='amber'] {
+  --kdg-ink: var(--diagram-amber);
+}
+.kdg [data-color='red'] {
+  --kdg-ink: var(--diagram-red);
+}
+.kdg [data-color='violet'] {
+  --kdg-ink: var(--diagram-violet);
+}
+.kdg text {
+  fill: var(--text-primary);
+  pointer-events: none;
+  user-select: none;
+}
+
+.kdg-lane__band {
+  fill: color-mix(in srgb, var(--diagram-cluster-bg) 70%, transparent);
+  stroke: var(--border-default);
+}
+.kdg-lane__strip {
+  fill: var(--kdg-fill);
+  stroke: var(--border-default);
+}
+.kdg-lane[data-color] :is(.kdg-lane__band, .kdg-lane__strip) {
+  stroke: var(--kdg-line);
+}
+.kdg-lane text {
+  font-weight: 600;
+}
+
+.kdg-edge {
+  --kdg-line: var(--diagram-edge);
+}
+.kdg-edge__line {
+  fill: none;
+  stroke: var(--kdg-line);
+  stroke-width: 1.5;
+}
+.kdg-edge[data-dashed] .kdg-edge__line {
+  stroke-dasharray: 5 4;
+}
+.kdg-edge__head {
+  fill: var(--kdg-line);
+}
+.kdg-edge[data-lit] {
+  --kdg-line: var(--control-on);
+}
+
+.kdg-node__box {
+  fill: var(--kdg-fill);
+  stroke: var(--kdg-line);
+  stroke-width: 1.25;
+}
+.kdg-node__detail {
+  fill: none;
+  stroke: var(--kdg-line);
+  stroke-width: 1.25;
+}
+.kdg-node__hit {
+  fill: transparent;
+}
+.kdg-node[data-shape='text'] text {
+  fill: var(--kdg-ink, var(--text-secondary));
+}
+
+.kdg-label path {
+  fill: var(--kdg-ground);
+}
+.kdg-label text {
+  font-size: 12px;
+  fill: var(--text-secondary);
+}
+
+/* What is not on the way of the node chosen steps back. */
+.kdg [data-back] {
+  opacity: 0.32;
+}
+.kdg :is(.kdg-node, .kdg-edge, .kdg-label) {
+  transition: opacity var(--duration-fast) ease;
+}
+
+.kdg[data-live] :is(.kdg-node, .kdg-lane__head) {
+  cursor: pointer;
+  outline: none;
+}
+.kdg[data-live] .kdg-node:hover :is(.kdg-node__box, .kdg-node__detail),
+.kdg[data-live] .kdg-lane__head:hover .kdg-lane__strip {
+  stroke: color-mix(in srgb, var(--control-on) 60%, var(--kdg-line));
+}
+.kdg [data-selected] > :is(.kdg-node__box, .kdg-lane__band),
+.kdg [data-selected] > .kdg-node__hit,
+.kdg
+  :is(.kdg-node, .kdg-lane__head):focus-visible
+  > :is(.kdg-node__box, .kdg-node__hit, .kdg-lane__strip) {
+  stroke: var(--control-on);
+  stroke-width: 2;
+}
+
+.kdg-picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kdg :is(.kdg-node, .kdg-edge, .kdg-label) {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kdg :is(.kdg-node, .kdg-edge, .kdg-label) {
+  transition: none;
+}
+
+/* A page under its camera. */
+.kdg-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+  background-image: radial-gradient(circle at 1px 1px, var(--canvas-dot) 0.7px, transparent 1.05px);
+}
+.kdg-stage:focus-visible {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--control-on) 45%, transparent);
+}
+.kdg-stage[data-panning],
+.kdg-stage[data-panning] * {
+  cursor: grabbing;
+}
+.kdg-stage[data-area] {
+  cursor: crosshair;
+}
+.kdg-stage__svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}

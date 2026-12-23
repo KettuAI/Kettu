@@ -46,7 +46,7 @@ import { artifactSharing, useArtifactShares, usePartThumbnails } from './artifac
 import { ArtifactMenuItems } from './artifact-menu'
 import { artifactData } from './artifact-data'
 import { ArtifactRoot, ThemedArtifact } from './artifact-part'
-import { DarkDocument, TileThumb, type OpenAt } from './artifact-tile'
+import { DarkDocument, DiagramThumb, TileThumb, type OpenAt } from './artifact-tile'
 import { useMetaFit } from './meta-fit'
 import { useOutline } from './card-contents'
 import { changeNames } from './change-words'
@@ -189,19 +189,31 @@ export const ArtifactCard = memo(function ArtifactCard({
   const seenFrom = unseen && seen != null ? seen : null
   const changes = useChanges(id, seenFrom, summary?.version ?? null, seenFrom !== null && inView)
   const outlined =
-    kind === 'slides' ? 'slides' : kind === 'canvas' && summary?.canvas ? 'canvas' : null
+    kind === 'slides' || kind === 'diagram'
+      ? kind
+      : kind === 'canvas' && summary?.canvas
+        ? 'canvas'
+        : null
   const outline = useOutline(id, summary?.version ?? 0, tile ? outlined : null, inView)
   const dark = useDark()
   // A document follows the theme as its sheet does; the version's own picture is the light one.
   const preview = <Preview thumbnail={thumbnail} kind={kind} title={title} />
   // A section's part is already in the theme.
   const picture =
-    parts &&
-    dark &&
-    kind === 'document' &&
-    still !== null &&
-    standing !== 'erased' &&
-    !(ownShown && part && 'section' in part) ? (
+    kind === 'diagram' && still !== null && standing !== 'erased' ? (
+      <DiagramThumb
+        id={id}
+        version={still}
+        page={part && 'page' in part ? part.page : null}
+        inView={inView}
+        fallback={preview}
+      />
+    ) : parts &&
+      dark &&
+      kind === 'document' &&
+      still !== null &&
+      standing !== 'erased' &&
+      !(ownShown && part && 'section' in part) ? (
       <DarkDocument id={id} version={still} inView={inView} fallback={preview} />
     ) : (
       preview

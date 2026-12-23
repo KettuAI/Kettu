@@ -644,6 +644,14 @@
   --kind-slides-tint: color-mix(in srgb, var(--kind-slides) 11%, var(--bg-surface));
   --kind-sheet: #1f7a4d;
   --kind-sheet-tint: color-mix(in srgb, var(--kind-sheet) 11%, var(--bg-surface));
+  /* The colors a diagram's nodes and edges are named by. */
+  --diagram-blue: var(--ansi-blue);
+  --diagram-green: var(--ansi-green);
+  --diagram-amber: var(--ansi-yellow);
+  --diagram-red: var(--ansi-red);
+  --diagram-violet: var(--ansi-magenta);
+  --kind-diagram: #a8386b;
+  --kind-diagram-tint: color-mix(in srgb, var(--kind-diagram) 11%, var(--bg-surface));
   /* The glow behind an artifact card's page: each kind's light color, faint in light and none in
      dark, where it muddied the page. */
   --kind-web-glow: color-mix(in srgb, var(--kind-web) 62%, var(--bg-surface));
@@ -651,6 +659,7 @@
   --kind-document-glow: color-mix(in srgb, var(--kind-document) 62%, var(--bg-surface));
   --kind-slides-glow: color-mix(in srgb, var(--kind-slides) 62%, var(--bg-surface));
   --kind-sheet-glow: color-mix(in srgb, var(--kind-sheet) 62%, var(--bg-surface));
+  --kind-diagram-glow: color-mix(in srgb, var(--kind-diagram) 62%, var(--bg-surface));
   --artifact-glow: 0.34;
   --artifact-glow-hover: 0.5;
   --artifact-card-shadow:
@@ -1443,11 +1452,19 @@
     --kind-slides-tint: color-mix(in srgb, var(--kind-slides) 17%, var(--bg-app));
     --kind-sheet: #74cf9c;
     --kind-sheet-tint: color-mix(in srgb, var(--kind-sheet) 17%, var(--bg-app));
+    --diagram-blue: var(--ansi-blue);
+    --diagram-green: var(--ansi-green);
+    --diagram-amber: var(--ansi-yellow);
+    --diagram-red: var(--ansi-red);
+    --diagram-violet: var(--ansi-magenta);
+    --kind-diagram: #ef93b8;
+    --kind-diagram-tint: color-mix(in srgb, var(--kind-diagram) 17%, var(--bg-app));
     --kind-web-glow: var(--kind-web);
     --kind-canvas-glow: var(--kind-canvas);
     --kind-document-glow: var(--kind-document);
     --kind-slides-glow: var(--kind-slides);
     --kind-sheet-glow: var(--kind-sheet);
+    --kind-diagram-glow: var(--kind-diagram);
     --artifact-glow: 0;
     --artifact-glow-hover: 0;
     --artifact-card-shadow:
@@ -2170,11 +2187,19 @@
   --kind-slides-tint: color-mix(in srgb, var(--kind-slides) 17%, var(--bg-app));
   --kind-sheet: #74cf9c;
   --kind-sheet-tint: color-mix(in srgb, var(--kind-sheet) 17%, var(--bg-app));
+  --diagram-blue: var(--ansi-blue);
+  --diagram-green: var(--ansi-green);
+  --diagram-amber: var(--ansi-yellow);
+  --diagram-red: var(--ansi-red);
+  --diagram-violet: var(--ansi-magenta);
+  --kind-diagram: #ef93b8;
+  --kind-diagram-tint: color-mix(in srgb, var(--kind-diagram) 17%, var(--bg-app));
   --kind-web-glow: var(--kind-web);
   --kind-canvas-glow: var(--kind-canvas);
   --kind-document-glow: var(--kind-document);
   --kind-slides-glow: var(--kind-slides);
   --kind-sheet-glow: var(--kind-sheet);
+  --kind-diagram-glow: var(--kind-diagram);
   --artifact-glow: 0;
   --artifact-glow-hover: 0;
   --artifact-card-shadow:

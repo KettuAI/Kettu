@@ -6,21 +6,24 @@
       "slides": "Slides",
       "web": "Page",
       "canvas": "Canvas",
-      "sheet": "Sheet"
+      "sheet": "Sheet",
+      "diagram": "Diagram"
     },
     "kindsPlural": {
       "document": "Documents",
       "slides": "Slide decks",
       "web": "Pages",
       "canvas": "Canvases",
-      "sheet": "Sheets"
+      "sheet": "Sheets",
+      "diagram": "Diagrams"
     },
     "askLine": {
       "document": "Make a document artifact: ",
       "slides": "Make a slide deck artifact: ",
       "web": "Make a web page artifact: ",
       "canvas": "Make a canvas artifact with several pages: ",
-      "sheet": "Make a spreadsheet artifact: "
+      "sheet": "Make a spreadsheet artifact: ",
+      "diagram": "Make a diagram artifact: "
     },
     "filterMenu": "Filter: {{value}}",
     "agent": "Agent",
@@ -122,6 +125,10 @@
       "sheet": {
         "name": "Spreadsheet",
         "line": "A table of numbers, with formulas"
+      },
+      "diagram": {
+        "name": "Diagram",
+        "line": "A flow or how parts connect"
       }
     },
     "importLine": "Or bring in a page you already have",
@@ -187,7 +194,10 @@
       "pptx": "Export as PowerPoint…",
       "pdf": "Export as PDF…",
       "xlsx": "Export as Excel…",
-      "csv": "Export as CSV…"
+      "csv": "Export as CSV…",
+      "png": "Export as PNG…",
+      "svg": "Export as SVG…",
+      "mmd": "Export as Mermaid…"
     },
     "rename": "Rename…",
     "versionHistory": "Version history",
@@ -376,7 +386,8 @@
       "web": "Couldn't open this page",
       "document": "Couldn't open this document",
       "slides": "Couldn't open this deck",
-      "sheet": "Couldn't open this sheet"
+      "sheet": "Couldn't open this sheet",
+      "diagram": "Couldn't open this diagram"
     },
     "openVersion": "Open v{{version}}",
     "repair": "Ask {{agent}} to repair it",
@@ -415,6 +426,11 @@
           "comment": "Click a cell or select a range to pin a comment.",
           "edit": "Type into cells and formulas, format and sort. Every pause saves a version."
         },
+        "diagram": {
+          "view": "Look around the diagram; click a node to see what leads to it and on from it.",
+          "comment": "Click a node, or drag over several, to pin a comment.",
+          "edit": "Add, move and change nodes. Every pause saves a version."
+        },
         "document": {
           "edit": "Type straight into the document. Every pause saves a version you can undo.",
           "view": "Read without changing anything. Select text to comment or ask the agent.",
@@ -431,7 +447,8 @@
         "slides": "Ask an agent for a new deck…",
         "web": "Ask an agent for a new web page…",
         "canvas": "Ask an agent for a new canvas…",
-        "sheet": "Ask an agent for a new spreadsheet…"
+        "sheet": "Ask an agent for a new spreadsheet…",
+        "diagram": "Ask an agent for a new diagram…"
       }
     },
     "files": {
@@ -698,7 +715,9 @@
   "anchor": {
     "element": "{{tag}} “{{text}}”",
     "inPage": "{{page}} › {{element}}",
-    "page": "The page"
+    "page": "The page",
+    "node": "node “{{text}}”",
+    "nodes": "“{{text}}” and {{count}} more"
   },
   "selection": {
     "label": "{{title}} › {{anchor}}",
@@ -1021,7 +1040,9 @@
     "slides_one": "{{count}} slide changed",
     "slides_other": "{{count}} slides changed",
     "cells_one": "{{count}} cell changed",
-    "cells_other": "{{count}} cells changed"
+    "cells_other": "{{count}} cells changed",
+    "nodes_one": "{{count}} node changed",
+    "nodes_other": "{{count}} nodes changed"
   },
   "pages": {
     "title": "Pages",
@@ -1238,6 +1259,9 @@
     "powerpoint": "PowerPoint",
     "excel": "Excel workbook",
     "csv": "CSV",
+    "png": "PNG image",
+    "svg": "SVG image",
+    "mermaid": "Mermaid",
     "files": "Files",
     "fileCount_one": "{{count}} file",
     "fileCount_other": "{{count}} files"
@@ -1425,5 +1449,16 @@
       "more_one": "{{count}} more kind",
       "more_other": "{{count}} more kinds"
     }
+  },
+  "diagram": {
+    "contents": "Pages and nodes",
+    "search": "Find a node",
+    "find": "Find a node…",
+    "noMatch": "No nodes match “{{query}}”",
+    "noChanged": "No node changed in this version",
+    "noComments": "No node has comments",
+    "empty": "No nodes",
+    "nodes_one": "{{count}} node",
+    "nodes_other": "{{count}} nodes"
   }
 }

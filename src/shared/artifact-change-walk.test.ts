@@ -347,7 +347,7 @@ describe('web artifact change-walk and entry resolution', () => {
     const changes: ArtifactChanges = {
       kind: 'nodes',
       nodes: [
-        { page: 'p1', id: 'pay', name: 'Refund', change: 'edited' },
+        { page: 'p1', id: 'pay', name: 'Refund', change: 'changed' },
         { page: 'p2', id: 'old', name: 'Old', change: 'removed' },
       ],
     }

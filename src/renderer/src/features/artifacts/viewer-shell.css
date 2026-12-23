@@ -420,6 +420,11 @@ button.avs-bar__switch:hover,
   background: var(--kind-sheet-tint);
   color: var(--kind-sheet);
 }
+.avs-bar__mark[data-kind='diagram'],
+.avs-switcher__mark[data-kind='diagram'] {
+  background: var(--kind-diagram-tint);
+  color: var(--kind-diagram);
+}
 .avs-bar__mark[data-kind='web'],
 .avs-switcher__mark[data-kind='web'] {
   background: var(--kind-web-tint);

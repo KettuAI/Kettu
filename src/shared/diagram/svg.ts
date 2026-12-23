@@ -93,3 +93,13 @@ export function diagramSvg(
   out.push('</svg>', '')
   return { svg: out.join('\n'), width, height }
 }
+
+/** The size a picture made here says it has, for turning it into pixels. */
+export function svgSize(svg: string): { width: number; height: number } | null {
+  const size = /^<svg [^>]*?width="([\d.]+)" height="([\d.]+)"/.exec(svg)
+  return size ? { width: Number(size[1]), height: Number(size[2]) } : null
+}
+
+/** How many pixels of a PNG stand for one of the page, and the most either side may have. */
+export const PNG_SCALE = 2
+export const PNG_EDGE = 4096

@@ -14,6 +14,8 @@ import {
   Pdf01Icon,
   PresentationBarChart01Icon,
   RefreshIcon,
+  SourceCodeIcon,
+  Svg01Icon,
   Unlink04Icon,
   Xls01Icon,
 } from '@hugeicons/core-free-icons'
@@ -45,6 +47,9 @@ const FORMATS = {
   csv: { label: 'export.csv', icon: Csv01Icon },
   pdf: { label: 'doc.export.pdf', icon: Pdf01Icon },
   md: { label: 'doc.export.markdown', icon: File02Icon },
+  png: { label: 'export.png', icon: Image01Icon },
+  svg: { label: 'export.svg', icon: Svg01Icon },
+  mmd: { label: 'export.mermaid', icon: SourceCodeIcon },
 } as const satisfies Record<ArtifactExportFormat, { label: string; icon: IconSvgElement }>
 
 export function ArtifactExport({
@@ -79,7 +84,7 @@ export function ArtifactExport({
   projectFile: string | null
   /** The Office file of the project it was opened from, which it saves back to. */
   officeFile?: ArtifactOfficeFile | null
-  /** The workbook's sheet shown, from 0, which CSV writes. */
+  /** The workbook's sheet shown, from 0, which CSV writes, or the diagram's page. */
   sheet?: number
   /** `sm`: 24 px button for the side panel's context bar; `md`: 30 px for the main area. */
   size?: 'md' | 'sm'
@@ -133,7 +138,7 @@ export function ArtifactExport({
               artifactRefOf(id),
               await savedVersion(taken),
               format,
-              format === 'csv' ? sheet : undefined,
+              type === 'diagram' || format === 'csv' ? sheet : undefined,
             ),
           ),
       })
