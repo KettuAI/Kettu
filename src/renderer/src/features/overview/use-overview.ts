@@ -419,6 +419,7 @@ interface OverviewUiStore {
   drawerOpen: boolean
   drawerTab: ContextDrawerTab
   drawerArtifactId: string | null
+  /** Until when each request was put off. */
   deferredBlocking: Record<string, number>
   recentDoneBlocking: DoneBlockingItem[]
   dismissedAlerts: string[]
@@ -431,7 +432,8 @@ interface OverviewUiStore {
   setDrawerTab(tab: ContextDrawerTab): void
   openDrawer(tab: ContextDrawerTab, artifactId?: string | null): void
   toggleDrawer(): void
-  deferBlocking(key: string): void
+  /** Puts a request at the end of the queue until a time. */
+  deferBlocking(key: string, until: number): void
   recordDoneBlocking(item: DoneBlockingItem): void
   dismissAlert(key: string): void
   resetSessionView(): void
@@ -473,9 +475,9 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
       ...(artifactId !== null ? { drawerArtifactId: artifactId } : {}),
     }),
   toggleDrawer: () => set((s) => ({ drawerOpen: !s.drawerOpen })),
-  deferBlocking: (key) =>
+  deferBlocking: (key, until) =>
     set((s) => ({
-      deferredBlocking: { ...s.deferredBlocking, [key]: Date.now() },
+      deferredBlocking: { ...s.deferredBlocking, [key]: until },
     })),
   recordDoneBlocking: (item) =>
     set((s) => ({

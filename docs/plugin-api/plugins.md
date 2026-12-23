@@ -141,7 +141,7 @@ List the plugins yours cannot work without under `requires`, by name:
 }
 ```
 
-When someone installs yours, the dialog lists each with the permissions it asks for itself, and Install installs the missing ones too, those they need in turn included, at most 8. A `local:` plugin cannot be fetched, so the user has to add it first. One that cannot be found, or was recalled, is shown as unavailable; yours can still be installed, and its page shows what is missing.
+When someone installs yours, the dialog lists each with the permissions it asks for itself, and Install installs the missing ones too, those they need in turn included, at most 8. From Kettu 0.1.99 that covers what a plugin the user already has is missing. A `local:` plugin cannot be fetched, so the user has to add it first. One that cannot be found, or was recalled, is shown as unavailable; yours can still be installed, and its page shows what is missing.
 
 - An update that adds something to `requires` does not install it by itself. The plugin's page shows it as missing, and the user adds it.
 - Removing a plugin that others need says which ones need it.

@@ -6,7 +6,7 @@ import {
   type DiscoveredImportSession,
   type SessionImportItemErrorCode,
 } from '@shared/session-import'
-import { basename, monthDay } from '@renderer/lib/format'
+import { basename, monthDay, monthDayTime } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { AGENT_NAMES } from '@renderer/stores/agents'
@@ -124,6 +124,17 @@ export function isSessionPickable(
   session: Pick<DiscoveredImportSession, 'imported' | 'held' | 'unregisteredConfigDir'>,
 ): boolean {
   return !session.imported && !session.held && !session.unregisteredConfigDir
+}
+
+/** What a row calls its session: without a title, when it began and its project. */
+export function importSessionTitle(
+  session: Pick<DiscoveredImportSession, 'title' | 'createdAt' | 'updatedAt'>,
+  projectName: string | null,
+): string {
+  if (session.title) return session.title
+  const at = Date.parse(session.createdAt ?? session.updatedAt ?? '')
+  const parts = [Number.isFinite(at) ? monthDayTime(at) : null, projectName].filter(Boolean)
+  return parts.length > 0 ? parts.join(' · ') : i18n.t('common:untitledSession')
 }
 
 /** Whether a session belongs to the scoped `projectPath` (directly or via an attributed worktree). */

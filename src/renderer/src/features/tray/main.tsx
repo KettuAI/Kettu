@@ -7,6 +7,7 @@ import type { TrayPanelApi } from '@shared/tray'
 import { applyAppearance, applyTheme, followSystemMode } from './appearance'
 import { showLanguage } from './i18n'
 import { trayController, useTrayStore } from './store'
+import { followThemeParts } from './theme-parts'
 import { TrayRoot } from './tray-panel'
 
 // The panel's page has its own preload, which exposes these calls alone.
@@ -27,6 +28,7 @@ useTrayStore.subscribe((state, previous) => {
     }
   }
   if (themes && themes !== previous.themes) applyTheme(themes)
+  if (settings !== previous.settings || themes !== previous.themes) followThemeParts(state)
 })
 followSystemMode(() => {
   const { shown, settings } = useTrayStore.getState()

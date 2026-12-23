@@ -21637,6 +21637,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const thirdPartyState = (
           marketVersion = '1.0.0',
           manifestVersion = '1.0.0',
+          edits = 0,
         ): import('@shared/themes').ThemesState => ({
           installed: [
             {
@@ -21652,6 +21653,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
                 dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
               },
               ignored: [],
+              edits,
               hasCss: true,
               assets: ['assets/aurora.woff2'],
               marketplace: {
@@ -21674,7 +21676,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const themesGet = vi.fn(async () => nextGetState)
         const installMarketplace = vi.fn(async () => {
           activeCss = '.surface { opacity: 0.99; }'
-          nextGetState = thirdPartyState('1.1.0', '1.0.0')
+          nextGetState = thirdPartyState('1.1.0', '1.0.0', 1)
           listenerRef.current?.(nextGetState)
           return { status: 'installed' as const, id: 'aurora-pack', ignored: [] }
         })
@@ -21734,7 +21736,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(customEl.textWrites).toEqual(['.surface { opacity: 0.96; }'])
         expect(fontEl.textWrites).toHaveLength(1)
 
-        // 3. Updating the active third-party theme (even when only marketplace.version & CSS changed)
+        // 3. Updating the active third-party theme (even when only its CSS changed)
         // keeps the old bundled FontFace and font CSS active while the replacement font loads,
         // and skips redundant themes.get() because themes:changed already delivered the update.
         const getCallsBeforeUpdate = themesGet.mock.calls.length
@@ -21767,7 +21769,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const staleRead = deferred<import('@shared/themes').ThemesState>()
         themesGet.mockImplementationOnce(() => staleRead.promise)
         const refreshInFlight = themesMod.loadLocalThemes({ force: true })
-        listenerRef.current?.(thirdPartyState('1.2.0', '1.0.0'))
+        listenerRef.current?.(thirdPartyState('1.2.0', '1.0.0', 2))
         staleRead.resolve({
           installed: [],
           chosen: 'aurora-pack',

@@ -148,6 +148,7 @@ async function syncActivePackageRuntime(
 
   componentsReady = syncThemeComponents(
     componentSources(state, shownId, mix.components),
+    state.installed,
     revision,
     () => generation === syncGeneration,
   )
@@ -183,10 +184,9 @@ export function receiveThemes(
       hasCss: activeInstalled.hasCss === true,
       components: activeInstalled.components ?? null,
       assets: activeInstalled.assets ?? null,
-      marketVersion: activeInstalled.marketplace?.version ?? null,
-      githubCommit: activeInstalled.github?.commit ?? null,
     },
-    // Any theme may lend a component, its icons or its sounds.
+    // Any theme may lend a component, its icons or its sounds. The count alone says that files
+    // changed: a version may stay the same with other files, or change with none.
     state.installed.map(({ edits = 0 }) => edits),
   ])
   // Main's answers are new objects each time; a theme that stays the same keeps its own.

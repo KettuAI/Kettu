@@ -1337,6 +1337,96 @@ describe('the recalls of malicious plugins', () => {
   })
 })
 
+describe('the listing a shared address names', () => {
+  const shared = {
+    id: 'abcdefgh23',
+    handle: 'alex',
+    slug: 'weekly-report',
+    name: 'Weekly report',
+    kind: 'agent-plugin',
+    official: false,
+    visibility: 'public',
+    shareUrl: 'https://kettu.sh/marketplace/@alex/weekly-report',
+    description: 'A report.',
+    version: '1.2.0',
+  }
+  const run = (address: string, fetch: Fetch, catalogOn = true) =>
+    runMarketCall(
+      { kind: 'shared', address },
+      {
+        base: BASE,
+        fetch: () => Promise.reject(new Error('with the account')),
+        anonymousFetch: guardKettuFetch(fetch, () => false, [BASE], {
+          publicMarketplace: () => catalogOn,
+        }),
+        withToken: () => Promise.reject(new Error('the token was read')),
+        signedOut: () => false,
+        allowAnonymous: () => catalogOn,
+      },
+    )
+
+  it('is read with one request, without the account', async () => {
+    const { fetch, sent } = fake(() => json(200, { listing: shared }))
+    expect(await run('@alex/weekly-report', fetch)).toEqual({
+      result: { state: 'found', id: 'abcdefgh23' },
+    })
+    expect(await run('s/8hQ2mK7xLpRt', fetch)).toEqual({
+      result: { state: 'found', id: 'abcdefgh23' },
+    })
+    expect(sent.map(({ url, init }) => [init.method ?? 'GET', url])).toEqual([
+      ['GET', `${BASE}/api/v1/marketplace/share/@alex/weekly-report`],
+      ['GET', `${BASE}/api/v1/marketplace/share/s/8hQ2mK7xLpRt`],
+    ])
+    for (const { init } of sent) {
+      expect(new Headers(init.headers).get('authorization')).toBeNull()
+    }
+  })
+
+  it('sends nothing while the catalog is off in Local mode', async () => {
+    const { fetch, sent } = fake(() => json(200, { listing: shared }))
+    expect(await run('@alex/weekly-report', fetch, false)).toHaveProperty('error')
+    expect(sent).toHaveLength(0)
+  })
+
+  it('tells taken down from not there, which is what an older service answers', async () => {
+    const state = async (answer: () => Response) =>
+      await run('@alex/weekly-report', fake(answer).fetch)
+    expect(await state(() => json(410, { error: 'taken_down' }))).toEqual({
+      result: { state: 'taken-down' },
+    })
+    for (const answer of [
+      () => json(404, { error: 'not_found' }),
+      () => json(401, { error: 'unauthorized' }),
+      () => new Response('<html>', { status: 404 }),
+      () => new Response('<html>', { status: 200 }),
+      () => json(200, { listing: { ...shared, id: '../me' } }),
+    ]) {
+      expect(await state(answer)).toEqual({ result: { state: 'gone' } })
+    }
+    for (const status of [429, 503]) {
+      expect(await state(() => json(status, {}))).toHaveProperty('error')
+    }
+  })
+
+  it('of a kind this version does not know still has a name, and no link but its own', async () => {
+    const newer = (over: object) =>
+      run('@alex/weekly-report', fake(() => json(200, { listing: { ...shared, ...over } })).fetch)
+    expect(await newer({ kind: 'hologram' })).toMatchObject({
+      result: { state: 'newer', name: 'Weekly report', shareUrl: shared.shareUrl },
+    })
+    expect(
+      await newer({ kind: 'hologram', shareUrl: 'https://evil.example/marketplace/@alex/x' }),
+    ).toMatchObject({ result: { state: 'newer', shareUrl: null } })
+  })
+
+  it('is asked for only by an address of the two forms', () => {
+    expect(marketCallOf({ kind: 'shared', address: '@alex/weekly-report' })).not.toBeNull()
+    for (const address of ['@alex/weekly-report?install=1', '../me', '', null]) {
+      expect(marketCallOf({ kind: 'shared', address })).toBeNull()
+    }
+  })
+})
+
 describe('a report of a plugin', () => {
   const activity = [{ kind: 'network', target: 'a.example.com', count: 1, firstAt: 1, lastAt: 1 }]
   const report = {

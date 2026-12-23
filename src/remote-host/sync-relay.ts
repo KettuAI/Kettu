@@ -17,6 +17,7 @@ import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { PairedDevice } from '@shared/remote/device'
 import type { MuxStream } from '@shared/remote/stream-mux'
+import { wholeJson } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import {
   decodeKeyHandoff,
@@ -194,7 +195,7 @@ function encodeNotificationWire(notification: SyncPeerChangeNotification): Uint8
       updatedAt: entry.updatedAt,
     })),
   }
-  return textEncoder.encode(JSON.stringify(wire))
+  return textEncoder.encode(wholeJson(JSON.stringify(wire)))
 }
 
 function parseNotificationWire(raw: unknown): SyncPeerChangeNotification | null {
@@ -361,7 +362,7 @@ async function readStreamJson(
 
 async function writeStreamJsonAndEnd(stream: MuxStream, payload: unknown): Promise<void> {
   if (stream.closed || stream.localEnded) return
-  await stream.write(textEncoder.encode(JSON.stringify(payload)))
+  await stream.write(textEncoder.encode(wholeJson(JSON.stringify(payload))))
   await stream.end()
 }
 

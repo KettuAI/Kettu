@@ -8,6 +8,7 @@ import { isNotificationSoundScenario, type NotificationSoundScenario } from './n
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { HostAttention } from './remote/host-admin'
 import type { SettingsFile } from './settings'
+import { cutText } from './whole-text'
 
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
 export type NotificationToggleKey = Exclude<
@@ -27,11 +28,32 @@ export const ATTENTION_SETTING = {
   'task-ended': 'turnEnded',
 } as const satisfies Record<HostAttention['kind'], NotificationToggleKey>
 
+/** The reminder a notice is about, with the note its user left. */
+export interface AttentionReminder {
+  id: string
+  note?: string
+}
+
+/** The well-formed reminder of an attention message, or null. */
+export function attentionReminder(message: HostAttention): AttentionReminder | null {
+  if (message.kind !== 'turn-ended') return null
+  const reminder: unknown = message.reminder
+  if (typeof reminder !== 'object' || reminder === null) return null
+  const { id, note } = reminder as Record<string, unknown>
+  if (!isId(id)) return null
+  return { id, ...(typeof note === 'string' && note ? { note: clip(note, MAX_BODY) } : {}) }
+}
+
+/** The switch of a message: a reminder waits for the user as a request does. */
+export function attentionSetting(message: HostAttention): NotificationToggleKey {
+  return attentionReminder(message) ? 'permission' : ATTENTION_SETTING[message.kind]
+}
+
 const MAX_TITLE = 120
 const MAX_BODY = 400
 
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  return text.length > max ? `${cutText(text, max - 1)}…` : text
 }
 
 function isId(value: unknown): value is string {
@@ -75,6 +97,13 @@ export function attentionTarget(
       ? { key: `task:${message.taskId}`, command: { kind: 'open-task', taskId: message.taskId } }
       : null
   }
+  const reminder = attentionReminder(message)
+  if (reminder && 'sessionId' in message && isId(message.sessionId)) {
+    return {
+      key: `reminder:${message.sessionId}`,
+      command: { kind: 'open-session', sessionId: message.sessionId, reminderId: reminder.id },
+    }
+  }
   return 'sessionId' in message && isId(message.sessionId)
     ? { key: message.sessionId, command: { kind: 'open-session', sessionId: message.sessionId } }
     : null
@@ -109,6 +138,7 @@ export type AttentionNotice =
   | {
       sessionId: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
+      reminder?: AttentionReminder
       title: string
       body: string
     }
@@ -150,6 +180,7 @@ export function attentionNotice(
   title: string = message.title,
 ): AttentionNotice | null {
   if (!attentionTarget(message)) return null
+  const reminder = attentionReminder(message)
   switch (message.kind) {
     case 'permission':
     case 'turn-ended':
@@ -159,6 +190,7 @@ export function attentionNotice(
         ? {
             sessionId: message.sessionId,
             kind: message.kind,
+            ...(reminder ? { reminder } : {}),
             ...attentionText({ ...message, title }),
           }
         : null

@@ -50,17 +50,26 @@
   syntax: '*';
   inherits: false;
 }
+@property --kp-glide-from-opacity {
+  syntax: '*';
+  inherits: false;
+}
 .kettu-pane-area > *,
+.kettu-pane-area > * > *,
+.kp-main-col,
+.kp-pane,
 .kp-glide-wing-clip,
 .kp-glide-wing {
   --kp-glide-w: inherit;
   --kp-glide-open-x: inherit;
   --kp-glide-from-x: inherit;
+  --kp-glide-from-opacity: inherit;
 }
 /* Opening or closing the side panel lays out both columns at their target width once and animates
-   purely on compositor properties (transform, clip-path, opacity). During open, a lightweight wing
-   behind #content bridges the 8px sheet gap as the side panel slides in; during close, #content
-   immediately claims full width while clip-path reveals it in lockstep with the sliding panel. */
+   purely on compositor properties (transform, opacity). During open, a lightweight wing behind
+   #content bridges the 8px sheet gap as the side panel slides in; during close, #content
+   immediately claims full width and slides in lockstep with the panel, cut to the title row over a
+   card with round right corners, while its column moves back by as much and so stays in place. */
 .kettu-pane-area[data-glide][data-glide-ready] {
   overflow: clip !important;
 }
@@ -109,9 +118,43 @@
   animation: kp-glide-open-fade var(--duration-lg) ease both;
 }
 .kettu-pane-area[data-glide='close'][data-glide-ready='split'] > #content {
+  position: relative;
   flex: 1 1 0% !important;
-  will-change: clip-path;
+  clip-path: shape(
+    from 0 0,
+    hline to 100%,
+    vline to var(--title-row),
+    hline to calc(100% - var(--radius-card)),
+    arc to 100% calc(var(--title-row) + var(--radius-card)) of var(--radius-card) cw,
+    vline to calc(100% - var(--radius-card)),
+    arc to calc(100% - var(--radius-card)) 100% of var(--radius-card) cw,
+    hline to 0,
+    close
+  );
+  will-change: transform;
   animation: kp-glide-close-content calc(420ms * var(--motion-scale)) var(--ease) both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split'] > #content .kp-main-col {
+  will-change: transform;
+  animation: kp-glide-close-hold calc(420ms * var(--motion-scale)) var(--ease) both;
+}
+/* The right half of the card's edge, on the edge of what the clip shows. As in .kettu-slide, a line
+   of the sheet's color under it keeps the sheet's own line from darkening it as the two meet. */
+.kp-glide-edge {
+  display: none;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split'] > #content .kp-glide-edge {
+  position: absolute;
+  inset: var(--title-row) 0 0 auto;
+  z-index: 1;
+  display: block;
+  width: calc(2 * (var(--radius-card) + var(--border-width)));
+  border-radius: var(--radius-card);
+  box-shadow:
+    inset 0 0 0 var(--border-width) var(--border-subtle),
+    inset 0 0 0 var(--border-width) var(--bg-app);
+  clip-path: inset(0 0 0 50%);
+  pointer-events: none;
 }
 .kettu-pane-area[data-glide='close'][data-glide-ready='split'] > .kp-resizer {
   position: absolute;
@@ -193,7 +236,7 @@
 }
 @keyframes kp-glide-open-fade {
   from {
-    opacity: 0;
+    opacity: var(--kp-glide-from-opacity, 0);
   }
   to {
     opacity: 1;
@@ -201,13 +244,26 @@
 }
 @keyframes kp-glide-close-content {
   from {
-    clip-path: inset(
-      0 calc(var(--kp-glide-w, 0px) + var(--sheet-gap) - var(--kp-glide-from-x, 0px)) 0 0 round
-        var(--radius-card)
+    transform: translate3d(
+      calc(var(--kp-glide-from-x, 0px) - var(--kp-glide-w, 0px) - var(--sheet-gap)),
+      0,
+      0
     );
   }
   to {
-    clip-path: inset(0 0 0 0 round var(--radius-card));
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes kp-glide-close-hold {
+  from {
+    transform: translate3d(
+      calc(var(--kp-glide-w, 0px) + var(--sheet-gap) - var(--kp-glide-from-x, 0px)),
+      0,
+      0
+    );
+  }
+  to {
+    transform: translate3d(0, 0, 0);
   }
 }
 @keyframes kp-glide-close-panel {
@@ -220,7 +276,7 @@
 }
 @keyframes kp-glide-close-fade {
   from {
-    opacity: 1;
+    opacity: var(--kp-glide-from-opacity, 1);
   }
   to {
     opacity: 0;
@@ -228,7 +284,7 @@
 }
 @keyframes kp-glide-overlay-in {
   from {
-    transform: translate3d(16px, 0, 0);
+    transform: translate3d(var(--kp-glide-open-x, 16px), 0, 0);
   }
   to {
     transform: translate3d(0, 0, 0);
@@ -236,7 +292,7 @@
 }
 @keyframes kp-glide-overlay-out {
   from {
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(var(--kp-glide-from-x, 0px), 0, 0);
   }
   to {
     transform: translate3d(16px, 0, 0);
@@ -245,6 +301,7 @@
 @media (prefers-reduced-motion: reduce) {
   .kettu-pane-area[data-glide],
   .kettu-pane-area[data-glide] > #content,
+  .kettu-pane-area[data-glide] > #content .kp-main-col,
   .kettu-pane-area[data-glide] > [data-panel]:not(#content),
   .kettu-pane-area[data-glide] > [data-panel]:not(#content) .kp-pane,
   .kettu-pane-area[data-glide] .kp-glide-wing {
@@ -253,7 +310,7 @@
     clip-path: none !important;
     transform: none !important;
   }
-  .kettu-pane-area[data-glide] .kp-glide-wing-clip {
+  .kettu-pane-area[data-glide] :is(.kp-glide-wing-clip, .kp-glide-edge) {
     display: none !important;
   }
 }
@@ -261,6 +318,7 @@
   :is(
     .kettu-pane-area[data-glide],
     .kettu-pane-area[data-glide] > #content,
+    .kettu-pane-area[data-glide] > #content .kp-main-col,
     .kettu-pane-area[data-glide] > [data-panel]:not(#content),
     .kettu-pane-area[data-glide] > [data-panel]:not(#content) .kp-pane,
     .kettu-pane-area[data-glide] .kp-glide-wing
@@ -270,7 +328,9 @@
   clip-path: none !important;
   transform: none !important;
 }
-:root[data-reduce-motion='always'] .kettu-pane-area[data-glide] .kp-glide-wing-clip {
+:root[data-reduce-motion='always']
+  .kettu-pane-area[data-glide]
+  :is(.kp-glide-wing-clip, .kp-glide-edge) {
   display: none !important;
 }
 /* Panel header: a title or a row of tabs, as tall as the session's top bar. In the title row the

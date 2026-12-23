@@ -28,6 +28,7 @@ import {
   type StoredWebPush,
   type WebPushSubscription,
 } from './web-push'
+import { wholeJson } from '../whole-text'
 
 /** The first protocol version in which a device may ask the host for notifications. */
 export const PUSH_VERSION = 4
@@ -527,7 +528,7 @@ export async function sealPush(
   if (devicePublicKey.length !== KEY_BYTES) throw new RangeError('An X25519 key is 32 bytes')
   const primitives = currentPrimitives()
   const pair = ephemeral ?? (await primitives.generateKeyPair(false))
-  const body = encoder.encode(JSON.stringify(content))
+  const body = encoder.encode(wholeJson(JSON.stringify(content)))
   const signature = await hostKey.sign(contentText(devicePublicKey, pair.publicKey, body))
   const shared = await primitives.dh(pair.privateKey, devicePublicKey)
   const { key, nonce } = await envelopeKeys(shared, pair.publicKey, devicePublicKey)

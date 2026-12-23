@@ -48,6 +48,7 @@ const api: TrayPanelApi = {
   themes: {
     get: () => invoke('themes:get'),
     onChanged: subscribe('themes:changed'),
+    readComponents: (id) => invoke('themes:read-components', id),
   },
   remote: {
     status: () => invoke('remote:status'),

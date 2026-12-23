@@ -994,6 +994,13 @@ describe('createValidators', () => {
     }
     expect(posix['market.communityListing']({ id: 'abcdefgh23' })).toEqual({ id: 'abcdefgh23' })
     rejects(() => posix['market.communityListing']({ id: 'abc/../x' }))
+    expect(posix['market.sharedListing']({ address: 's/8hQ2mK7xLpRt' })).toEqual({
+      address: 's/8hQ2mK7xLpRt',
+    })
+    rejects(() => posix['market.sharedListing']({ address: '@alex/report?install=1' }))
+    rejects(() => posix['market.sharedListing']({ address: '@alex/../me' }))
+    expect(posix['market.communityNeeds']({ id: 'abcdefgh23' })).toEqual({ id: 'abcdefgh23' })
+    rejects(() => posix['market.communityNeeds']({ id: 'abc/../x' }))
     expect(posix['market.communityInstalled']({ refresh: true })).toEqual({ refresh: true })
     expect(posix['market.reportCommunity']({ id: 'abcdefgh23', message: ' Broken. ' })).toEqual({
       id: 'abcdefgh23',
@@ -1709,6 +1716,23 @@ describe('createValidators', () => {
         ids: Array.from({ length: 101 }, (_, i) => `g-${i}`),
       }),
     )
+
+    expect(posix['bots.createGroup']({ name: ' Ops ', botIds: [' bot-a '], extra: 1 })).toEqual({
+      name: 'Ops',
+      botIds: ['bot-a'],
+    })
+    rejects(() => posix['bots.createGroup']({ name: ' ' }))
+    rejects(() => posix['bots.createGroup']({ name: 'Ops', botIds: [''] }))
+    rejects(() => posix['bots.renameGroup']({ id: 'bad id', name: 'Ops' }))
+    rejects(() => posix['bots.deleteGroup']({ id: '' }))
+    rejects(() => posix['bots.reorderGroups']({ ids: ['bad id'] }))
+    expect(posix['bots.setGroup']({ botId: 'bot-a', groupId: null, extra: 1 })).toEqual({
+      botId: 'bot-a',
+      groupId: null,
+    })
+    rejects(() => posix['bots.setGroup']({ botId: 'bot-a' }))
+    rejects(() => posix['bots.setGroup']({ botId: '', groupId: 'g1' }))
+
     rejects(() => update({ path: '/a', scripts: 'pnpm dev' }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'bad id', name: 'A', command: 'ls' }] }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'a', name: 'A', command: 'ls\u202e' }] }))
@@ -6793,6 +6817,18 @@ describe('static model provider requests', () => {
     )
   })
 
+  it('validates reminders.* RPC params', () => {
+    const set = { sessionId: 's1', at: 5, wall: '2026-06-10T09:00', note: '', id: 'r1' }
+    expect(posix['reminders.set']({ ...set, extra: 1 })).toEqual(set)
+    rejects(() => posix['reminders.set']({ ...set, at: '5' }))
+    rejects(() => posix['reminders.set']({ ...set, at: Infinity }))
+    rejects(() => posix['reminders.set']({ ...set, wall: '2026-02-30T09:00' }))
+    rejects(() => posix['reminders.set']({ ...set, note: 'x'.repeat(1001) }))
+    rejects(() => posix['reminders.cancel']({}))
+    rejects(() => posix['reminders.complete']({ sessionId: 's1', id: 'r1', how: 'seen' }))
+    rejects(() => posix['reminders.undo']({ sessionId: 's1', id: 'r1' }))
+  })
+
   it('validates all agentInbox.* RPC params', () => {
     // agentInbox.list
     expect(posix['agentInbox.list'](undefined)).toEqual({})
@@ -7632,6 +7668,14 @@ describe('static model provider requests', () => {
     rejects(() => discover({ limit: 0 }))
     rejects(() => discover({ limit: 5000 }))
     rejects(() => discover({ updatedAfter: -5 }))
+
+    const titles = posix['sessions.importableTitles']
+    const key = 'codex\0/Users/dev/.codex\0sid-1'
+    expect(titles({ dedupeKeys: [key], extra: 1 })).toEqual({ dedupeKeys: [key] })
+    rejects(() => titles({}))
+    rejects(() => titles({ dedupeKeys: [1] }))
+    rejects(() => titles({ dedupeKeys: [''] }))
+    rejects(() => titles({ dedupeKeys: Array.from({ length: 9 }, () => key) }))
 
     const preview = posix['sessions.previewImportable']
     expect(

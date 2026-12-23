@@ -237,9 +237,12 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
 export function PluginControls({
   plugin,
   onRemoved,
+  share,
 }: {
   plugin: InstalledKettuPlugin
   onRemoved: () => void
+  /** Copy link, right before the menu as on every listing's page. */
+  share?: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -294,6 +297,7 @@ export function PluginControls({
         disabled={busy || offline}
         onChange={setOn}
       />
+      {share}
       <Dropdown
         align="end"
         items={[

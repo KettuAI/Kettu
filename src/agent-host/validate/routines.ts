@@ -22,6 +22,7 @@ import {
   type RoutineOption,
   type RoutineReportPolicy,
 } from '@shared/routines'
+import type { RoutineChat } from '@shared/routine-delivery'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import { isAbsolutePath } from '../paths'
@@ -41,6 +42,17 @@ export function routineId(o: Fields, key = 'routineId'): string {
   const value = string(o, key, ID_CHARS)
   if (!ROUTINE_ID.test(value)) throw invalidParams(`${key} is not a routine id`)
   return value
+}
+
+/** The chat a routine's results go to, by its ids alone; null for none. */
+export function routineChat(value: unknown): RoutineChat | null {
+  if (value === null) return null
+  const o = fields(value)
+  return {
+    botId: string(o, 'botId', ID_CHARS),
+    channelKey: string(o, 'channelKey', ID_CHARS),
+    chatId: string(o, 'chatId', ID_CHARS),
+  }
 }
 
 /** A routine's option values, by id. */

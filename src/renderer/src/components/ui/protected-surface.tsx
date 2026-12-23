@@ -43,10 +43,10 @@ import {
   ProtectedHostModeContext,
   ProtectedPortalContext,
   TrustSurfaceContext,
-  useIsolatesTrust,
   useProtectedContainer,
   useProtectedHostMode,
 } from './protected-surface-context'
+import { useIsolatesTrust } from './isolates-trust'
 import { useHostModalLayerId } from './top-layer-context'
 
 export {

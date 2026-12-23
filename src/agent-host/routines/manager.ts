@@ -16,7 +16,7 @@ import {
   receiveNewKeptRuns,
   withKeptRuns,
 } from '@shared/kept-runs'
-import { markdownFirstLine } from '@shared/markdown-line'
+import type { RoutineDelivery, RunDelivery } from '@shared/routine-delivery'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from '@shared/schedule'
@@ -30,7 +30,6 @@ import {
   isTimeLimit,
   revisedAt,
   ROUTINE_ID,
-  RUN_OUTPUT_BYTES,
   RUNS_PAGE,
   ROUTINE_NAME_CHARS,
   ROUTINE_NAME_FROM_PROMPT,
@@ -75,7 +74,9 @@ import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
+import { deliverRun } from './deliver'
 import { OldRuns } from './old-runs'
+import { cutOutput, fullResult, resultLine } from './results'
 import { askingModeForScope } from './scope'
 import {
   LIMITS_FRESH_MS,
@@ -107,6 +108,8 @@ export interface RoutineEvents {
     sessionId: string,
     title: string,
     body: string,
+    /** All of what a run that ended says, for the plugin channels alone. */
+    full?: string,
   ): void
   /** An agent's routines paused at a plan limit, announced once per pause. */
   paused(agentId: AgentId, title: string, body: string): void
@@ -175,6 +178,12 @@ export interface RoutineBotBridge {
   }): Promise<void>
   /** Updates Bot ledger on completion and alerts owner's paired IM on failure or timeout. */
   notifyRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void>
+  /** Sends all of a run's result to the chat the owner picked; resolves with what became of it. */
+  deliverResult?(
+    routine: Routine & { deliverTo: RoutineDelivery },
+    run: RoutineRun,
+    text: string,
+  ): Promise<RunDelivery>
 }
 
 export interface RoutinesDeps {
@@ -641,6 +650,8 @@ export class RoutinesManager {
       updatedAt: now,
       checkedThrough: now,
     }
+    // Only the owner's own pick sets it, whatever a draft holds.
+    delete made.deliverTo
     const routine = withHold(made, by)
     this.routines.set(routine.id, routine)
     this.save()
@@ -648,6 +659,24 @@ export class RoutinesManager {
     this.lastViews.set(routine.id, JSON.stringify(view))
     this.deps.events.changed(view)
     this.scheduler.refresh()
+    return view
+  }
+
+  /** The owner's pick of the chat the results go to, null for none. No other call sets it. */
+  async setDelivery(routineId: string, to: RoutineDelivery | null): Promise<RoutineView> {
+    if (!this.loaded) await this.load()
+    const routine = this.presentOf(routineId)
+    if (to && to.botId !== routine.botId) {
+      throw new HostError('invalid_params', t('routines.chatGone'))
+    }
+    const next: Routine = { ...routine, updatedAt: revisedAt(routine, this.now()) }
+    if (to) next.deliverTo = to
+    else delete next.deliverTo
+    this.routines.set(routineId, next)
+    this.save()
+    const view = await this.viewOf(next)
+    this.lastViews.set(routineId, JSON.stringify(view))
+    this.deps.events.changed(view)
     return view
   }
 
@@ -697,6 +726,8 @@ export class RoutinesManager {
       } else {
         next.botId = changes.botId
       }
+      // Another Bot has other chats. An agent's change leaves the owner's pick, which then sends none.
+      if (by === undefined && next.botId !== routine.botId) delete next.deliverTo
     }
     if (changes.inheritBotAgent !== undefined) {
       if (changes.inheritBotAgent === true && next.botId) next.inheritBotAgent = true
@@ -1784,12 +1815,21 @@ export class RoutinesManager {
     this.emit(run)
     void this.publish(run.routineId)
     this.setWorking()
-    this.notify(run)
+    this.notify(run, result.output ?? null)
     const finishedRoutine = this.routines.get(run.routineId)
     if (finishedRoutine?.botId && this.deps.bots) {
       void this.deps.bots
         .notifyRunEnded(finishedRoutine.botId, finishedRoutine, run)
         .catch(() => {})
+    }
+    if (finishedRoutine) {
+      const { bots, log } = this.deps
+      void deliverRun(
+        { bots, log, now: this.now, note: (params) => this.call('deliver', params) },
+        finishedRoutine,
+        run,
+        fullResult(run, result.output ?? null),
+      ).then((noted) => noted && this.emit(noted))
     }
     if (finishedRoutine && this.shouldFinishOnce(finishedRoutine, live)) {
       this.finishOnce(run.routineId)
@@ -1853,25 +1893,20 @@ export class RoutinesManager {
     this.startNext()
   }
 
-  private notify(run: RoutineRun): void {
+  /** `output` is the whole answer, of which the run's record may keep only the start. */
+  private notify(run: RoutineRun, output: string | null): void {
     if (!run.sessionId) return
     const name = this.nameOf(run.routineId)
-    if (run.status === 'succeeded') {
-      this.deps.events.attention(
-        'routine-ended',
-        run.sessionId,
-        name,
-        firstLine(run.output) ?? t('routines.ended'),
-      )
-    } else if (run.status === 'failed' || run.status === 'timed_out') {
-      // A failed run ends too, so it follows the same switch and says why it failed.
-      this.deps.events.attention(
-        'routine-ended',
-        run.sessionId,
-        t('routines.failed', { name }),
-        run.error?.message ?? t('routines.timedOut'),
-      )
-    }
+    // A failed run ends too, so it follows the same switch and says why it failed.
+    const failed = run.status === 'failed' || run.status === 'timed_out'
+    if (!failed && run.status !== 'succeeded') return
+    this.deps.events.attention(
+      'routine-ended',
+      run.sessionId,
+      failed ? t('routines.failed', { name }) : name,
+      resultLine(run, output),
+      fullResult(run, output),
+    )
   }
 
   private startNext(): void {
@@ -2247,27 +2282,6 @@ export function routineName(name: string, prompt: string): string {
   return chars.length > ROUTINE_NAME_FROM_PROMPT
     ? chars.slice(0, ROUTINE_NAME_FROM_PROMPT).join('').trimEnd()
     : line
-}
-
-/** The first line of an output, as plain text, to say what a finished run found. */
-function firstLine(output: string | null): string | null {
-  if (!output) return null
-  return markdownFirstLine(output) || null
-}
-
-/** A run keeps at most 64 KB of output, on a character boundary. */
-function cutOutput(output: string | null): string | null {
-  if (output === null || output === '') return null
-  if (Buffer.byteLength(output, 'utf8') <= RUN_OUTPUT_BYTES) return output
-  let bytes = 0
-  let cut = ''
-  for (const char of output) {
-    const size = Buffer.byteLength(char, 'utf8')
-    if (bytes + size > RUN_OUTPUT_BYTES) break
-    bytes += size
-    cut += char
-  }
-  return cut
 }
 
 function messageOf(error: unknown): string {

@@ -38,6 +38,7 @@ import {
   type AutoArchiveSettings,
 } from '@shared/session-auto-archive'
 import type { AgentId, FromBot, FromSession, SessionUsage } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { folded, type Caller } from './artifacts/tools'
 import { formatHistoryTurn, HISTORY_TOOL } from './carried-context'
 import { allowsBypassPermissions as allowsClaudeBypass } from './claude/config'
@@ -3456,7 +3457,7 @@ export class SessionTools {
         resolvedRoleRef = params.roleRef
       }
     }
-    const dispatchTitle = params.title ?? params.prompt.replace(/\s+/g, ' ').trim().slice(0, 80)
+    const dispatchTitle = params.title ?? cutText(params.prompt.replace(/\s+/g, ' ').trim(), 80)
     const outcome = await this.deps.botDispatch!({
       botId,
       hostId: targetHost.hostId,

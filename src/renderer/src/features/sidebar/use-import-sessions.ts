@@ -38,6 +38,7 @@ import {
   filterDiscoveredSessions,
   foldEarlierVersions,
   groupDiscoveredByProject,
+  importSessionTitle,
   isSessionPickable,
   mergeDiscoveredSessions,
   refreshPicks,
@@ -52,6 +53,7 @@ import {
   type ImportSessionRow,
   type SessionPicks,
 } from './import-sessions-model'
+import { useImportTitles } from './use-import-titles'
 
 interface ScopeDiscoveryCache {
   sessions: DiscoveredImportSession[]
@@ -606,13 +608,15 @@ export function useImportSessions({
   const searching = trimmedQuery.length > 0 && !useServerSearch
 
   // The host matches fewer fields than the search here, so loaded sessions stay candidates.
-  const rawSessions = useMemo(
+  const listedSessions = useMemo(
     () =>
       useServerSearch
         ? mergeDiscoveredSessions(serverSearchResult.sessions, activeScopeData.sessions)
         : activeScopeData.sessions,
     [useServerSearch, serverSearchResult, activeScopeData.sessions],
   )
+  const withTitle = useImportTitles({ openToken, hostId, sessions: listedSessions })
+  const rawSessions = useMemo(() => listedSessions.map(withTitle), [listedSessions, withTitle])
   const rawProjects = useMemo(
     () =>
       useServerSearch
@@ -683,6 +687,11 @@ export function useImportSessions({
   }, [orderedVisibleSessions, focusedKey])
 
   const effectiveFocusedKey = focusedSession?.dedupeKey ?? null
+  // The focused session as listed, so that a title read later does not ask for its preview again.
+  const previewSession = useMemo(
+    () => listedSessions.find((s) => s.dedupeKey === effectiveFocusedKey) ?? null,
+    [listedSessions, effectiveFocusedKey],
+  )
 
   // The picks of the scope on screen: the count, the batch and the marked rows all come from here.
   const selectedKeys = useMemo<ReadonlySet<string>>(
@@ -782,8 +791,8 @@ export function useImportSessions({
   )
 
   useEffect(() => {
-    if (!open || batchActive || !focusedSession) {
-      if (!focusedSession) {
+    if (!open || batchActive || !previewSession) {
+      if (!previewSession) {
         previewKeyRef.current = null
         setPreview(null)
         setPreviewLoading(false)
@@ -791,8 +800,8 @@ export function useImportSessions({
       }
       return
     }
-    void loadPreview(focusedSession)
-  }, [open, batchActive, focusedSession, loadPreview])
+    void loadPreview(previewSession)
+  }, [open, batchActive, previewSession, loadPreview])
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
@@ -1480,6 +1489,14 @@ export function useImportSessions({
     [registeredProjects, t],
   )
 
+  const sessionTitle = useCallback(
+    (listed: DiscoveredImportSession): string => {
+      const folder = attributedPathOf(listed)
+      return importSessionTitle(withTitle(listed), folder ? projectDisplayName(folder) : null)
+    },
+    [projectDisplayName, withTitle],
+  )
+
   const hasActiveFilter = trimmedQuery.length > 0 || selectedHarnesses.size > 0
   const viewState = resolveImportDialogViewState({
     batchActive,
@@ -1549,5 +1566,6 @@ export function useImportSessions({
     openBatchImportedSession,
     openMigrationSettings,
     projectDisplayName,
+    sessionTitle,
   }
 }

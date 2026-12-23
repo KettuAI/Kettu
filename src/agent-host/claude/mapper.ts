@@ -2273,10 +2273,18 @@ export class ClaudeMapper {
     messages: readonly StoredMessage[],
     prompter: { parentId: string; messageId: string } | null = null,
   ): Delivery[] {
+    return [...this.replayBatches(messages, prompter)].flat()
+  }
+
+  /** What `replay` gives, message by message. */
+  *replayBatches(
+    messages: readonly StoredMessage[],
+    prompter: { parentId: string; messageId: string } | null = null,
+  ): Generator<Delivery[]> {
     this.prompter = prompter
-    const deliveries: Delivery[] = []
     for (const message of messages) {
       if (message.parent_tool_use_id && !prompter) continue
+      const deliveries: Delivery[] = []
       const common = {
         parent_tool_use_id: null,
         uuid: message.uuid,
@@ -2289,8 +2297,8 @@ export class ClaudeMapper {
         const inner = message.message as UserMessage['message']
         deliveries.push(...this.user({ type: 'user', message: inner, ...common }, true))
       }
+      yield deliveries.filter((delivery) => delivery.sessionId === this.sessionId)
     }
-    return deliveries.filter((delivery) => delivery.sessionId === this.sessionId)
   }
 }
 

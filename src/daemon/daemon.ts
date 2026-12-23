@@ -1606,6 +1606,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           name: backend.name,
           kind: 'plugin',
           pluginId: backend.pluginId,
+          settingsRevision: backend.settingsRevision,
           ...(backend.description ? { description: backend.description } : {}),
           requiresPro: false,
         })),

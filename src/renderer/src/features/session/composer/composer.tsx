@@ -1609,6 +1609,7 @@ function ComposerInner({
     ...(botModeOptions ?? {}),
     explain: (value) => (
       <SessionModeEffect
+        hostId={hostId}
         sessionId={sessionId}
         agentId={modeAgentId}
         mode={value}

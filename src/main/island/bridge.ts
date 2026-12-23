@@ -5,7 +5,7 @@
 
 import { hostname } from 'node:os'
 import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
-import { attentionTarget, attentionText } from '@shared/attention'
+import { attentionReminder, attentionTarget, attentionText } from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
 import { shownPercent, type LimitView } from '@shared/plan-limits'
@@ -295,9 +295,12 @@ export class IslandBridge {
     return this.phase === 'running'
   }
 
-  /** Whether it shows this in place of a notification: all but a workflow task's, while it runs. */
+  /**
+   * Whether it shows this in place of a notification while it runs: all but a workflow task's,
+   * and a reminder, whose notification can put it off.
+   */
   shows(message: HostAttention): boolean {
-    return this.showing() && !('taskId' in message)
+    return this.showing() && !('taskId' in message) && !attentionReminder(message)
   }
 
   state(): IslandState {
@@ -433,6 +436,7 @@ export class IslandBridge {
     if (this.phase !== 'running' || !attentionTarget(message)) return
     if (!this.deps.allowed(message.kind)) return
     if (message.kind !== 'plan-limit' && 'taskId' in message) return
+    if (attentionReminder(message)) return
     const front = 'front' in message ? message.front : undefined
     if (this.deps.windowFocused() && front?.any) return
     // Flush deferred collapsed diffs or queued 50ms batches before emitting a pop so the helper's

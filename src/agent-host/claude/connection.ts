@@ -121,6 +121,8 @@ import {
   REJECTED,
 } from './permissions'
 import { findClaudeTranscript } from '../prompt-cache'
+import { ReplayGate } from '../replay-pace'
+import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { readSettings } from '../settings-file'
@@ -1047,6 +1049,7 @@ export class ClaudeConnection implements AgentConnection {
    */
   private readonly modelWindows = new Map<string, number>()
   private readonly targets = new Map<string, SessionTarget>()
+  private readonly gate = new ReplayGate(() => {})
   private readonly pending = new Map<string, Pending>()
   /** Prompts awaiting `ready()` by session id so `cancel()` aborts dispatch even across reopens. */
   private readonly pendingPrompts = new Map<string, PendingPrompt>()
@@ -1326,25 +1329,19 @@ export class ClaudeConnection implements AgentConnection {
     }
     const session = await this.open(sessionId, cwd, options, { resume: true })
     this.rememberUuids(session, history)
-    for (const delivery of session.mapper.replay(history)) this.deliver(delivery, true)
-    // Each subagent's history is its own, replayed into its session after its parent's.
-    for (const child of session.mapper.replayed) {
-      this.children.set(child.taskId, sessionId)
-      let messages: StoredMessage[] = []
-      try {
-        messages = await this.withConfigDir(() =>
-          sdk.getSubagentMessages(sessionId, child.taskId, { dir: cwd }),
-        )
-      } catch (error) {
-        this.context.hooks.log(
-          'warn',
-          `Could not read subagent ${child.taskId}: ${errorText(error)}`,
-        )
-      }
-      const mapper = new ClaudeMapper(child.taskId, cwd, undefined, this.plansFolder())
-      const prompter = { parentId: sessionId, messageId: child.toolUseId }
-      for (const delivery of mapper.replay(messages, prompter)) this.deliver(delivery, true)
+    const host = {
+      sessionId,
+      cwd,
+      plans: this.plansFolder(),
+      mapper: session.mapper,
+      deliver: (delivery: Delivery) => this.deliver(delivery, true),
+      child: (taskId: string) => void this.children.set(taskId, sessionId),
+      subagentMessages: (taskId: string) =>
+        this.withConfigDir(() => sdk.getSubagentMessages(sessionId, taskId, { dir: cwd })),
+      log: this.context.hooks.log,
     }
+    const pace = { signal: options.signal, check: () => void this.requireSdk() }
+    await this.gate.run(sessionId, () => replayHistory(host, history, pace))
     return setupOf(session)
   }
 
@@ -2299,6 +2296,9 @@ export class ClaudeConnection implements AgentConnection {
       for await (const message of query) {
         if (session.query !== query) break
         this.context.hooks.traffic('in', message)
+        const replayed = this.gate.released(session.id)
+        if (replayed) await replayed
+        if (session.query !== query) break
         this.handle(session, message)
       }
     } catch (error) {

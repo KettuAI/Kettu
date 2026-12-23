@@ -27,16 +27,19 @@ import type { TurnSender } from '../sessions/outside-turns'
 import type { BotTargets } from './bot-targets'
 import type { BotChannelManager } from './channels/manager'
 import type { BotManagerDeps } from './manager-deps'
+import type { BotHandoffRecord } from './storage'
 
 /** What it needs of the Bot manager. */
 export interface WorkLevelsHost {
   readonly deps: BotManagerDeps
   readonly bots: Map<string, Bot>
   readonly requests: Map<string, BotRequest>
+  readonly handoffs: ReadonlyMap<string, BotHandoffRecord>
   readonly targets: BotTargets
   readonly channels: BotChannelManager
   outsideChatOf(bot: Bot, sessionId: string | null | undefined): BotChat | null
   isRequestFromOutside(request: BotRequest): boolean
+  handoffServing(requestId: string): BotHandoffRecord | undefined
   assertReadHeld(request: BotRequest): void
   findLatestRequestForSession(hostId: string | null, sessionId: string): BotRequest | undefined
   requestTemporaryGrants(bot: Bot, request: BotRequest): BotTemporaryGrant[]
@@ -53,6 +56,9 @@ export interface WorkLevelsHost {
     temporary: readonly BotTemporaryGrant[],
   ): BotGrantLevel | null
 }
+
+/** The most requests one is followed back through to where it came in. */
+const MAX_LINE = 100
 
 /** Opened to ask before each change, so right in the project; work that acts needs its own copy. */
 export function lacksOwnCopy(request: BotRequest, level: BotGrantLevel): boolean {
@@ -106,45 +112,79 @@ export class WorkLevels {
   }
 
   /**
+   * The session that handed `request` on, before the main chats of the Bots it passed through, and
+   * the work that ran in it, if any.
+   */
+  private handedOnBy(request: BotRequest): { sessionId: string; work: BotRequest | undefined } {
+    const { handoffs, requests } = this.host
+    const { handoffId, sessionId: asking = '' } = request.source
+    let record = (handoffId && handoffs.get(handoffId)) || this.host.handoffServing(request.id)
+    const passed = new Set<string>()
+    while (record?.parentHandoffId && !passed.has(record.id)) {
+      passed.add(record.id)
+      record = handoffs.get(record.parentHandoffId)
+    }
+    const sessionId = record?.sourceSessionId ?? asking
+    const named = record?.sourceRequestId ? requests.get(record.sourceRequestId) : undefined
+    return { sessionId, work: named ?? this.host.findLatestRequestForSession(null, sessionId) }
+  }
+
+  /**
    * What the entries `request` came in through allow now, its own and those of the work it is part
-   * of or was handed on from: a webhook's, a channel's or a group chat's, read once it is gone. Null when it came in
-   * through none.
+   * of or was handed on from: a webhook's, a channel's or a group chat's. Work from outside whose
+   * entry is gone, or cannot be found, only reads. Null when it came in through none.
    */
   private entryCeilingNow(request: BotRequest): BotGrantLevel | null {
     let ceiling: BotGrantLevel | null = null
+    // Whether work from outside was passed whose entry has not been found since.
+    let sought = false
     const lower = (level: BotGrantLevel) => {
       ceiling = ceiling === null ? level : minGrantLevel(ceiling, level)
     }
+    const found = (level: BotGrantLevel) => {
+      lower(level)
+      sought = false
+    }
     const seen = new Set<string>()
     let cur: BotRequest | undefined = request
-    while (cur && !seen.has(cur.id)) {
+    while (cur && !seen.has(cur.id) && seen.size < MAX_LINE) {
       seen.add(cur.id)
       const { source }: BotRequest = cur
       const bot = this.host.bots.get(cur.botId)
+      const handedOn: boolean = cur.handoffOrigin === 'outside'
+      if (source.access || handedOn) sought = true
       if (source.kind === 'webhook') {
         const hook = bot?.webhooks?.find((item) => item.id === source.webhookId)
-        lower(bot && hook ? botWebhookCeiling(bot, hook) : 'read')
+        found(bot && hook ? botWebhookCeiling(bot, hook) : 'read')
       } else if (source.kind === 'channel') {
         const { channelKey, chatId = '' } = source
-        const asker = bot && channelKey && this.askerCeiling(bot, source, { channelKey, chatId })
-        lower(asker || (bot && channelKey ? botChannelCeiling(bot, channelKey) : 'read'))
+        if (bot && channelKey) {
+          const asker = this.askerCeiling(bot, source, { channelKey, chatId })
+          found(asker ?? botChannelCeiling(bot, channelKey))
+        } else {
+          // Work of the Bot's own folder names no channel; the work it is part of does.
+          sought = true
+          if (source.access) lower(levelOfTurnAccess(source.access))
+        }
       } else if (source.outside) {
-        lower(effectiveBotRequestLevel(cur))
+        found(effectiveBotRequestLevel(cur))
       }
-      const handedOn: boolean = source.kind === 'handoff' && cur.handoffOrigin === 'outside'
+      const direct = handedOn && source.kind === 'handoff'
       // Another Bot's chat or work handed it on.
-      const chat = this.chatOf(handedOn ? this.host.bots.values() : bot ? [bot] : [], source)
-      if (chat !== null) lower(chat)
+      const chat = this.chatOf(direct ? this.host.bots.values() : bot ? [bot] : [], source)
+      if (chat !== null) found(chat)
       let next: BotRequest | undefined = cur.parentRequestId
         ? this.host.requests.get(cur.parentRequestId)
         : undefined
-      if (handedOn && chat === null) {
-        next = this.host.findLatestRequestForSession(null, source.sessionId ?? '')
-        if (!next) lower('read')
+      if (!next && handedOn && chat === null) {
+        const { sessionId, work } = this.handedOnBy(cur)
+        const from = this.chatOf(this.host.bots.values(), { kind: 'handoff', sessionId })
+        if (from !== null) found(from)
+        else next = work
       }
       cur = next
     }
-    return ceiling
+    return sought ? 'read' : ceiling
   }
 
   /** Holds work that runs for people outside to what the owner lets them do now. */
@@ -155,13 +195,18 @@ export class WorkLevels {
       if (!sessionId || targetHostId !== null || BOT_TERMINAL_STATUSES.has(status)) continue
       const level = this.ceilingOf(sessionId)
       if (level === null) continue
-      if (grantLevelRank(level) < grantLevelRank(effectiveBotRequestLevel(request))) {
-        this.capToEntry(request)
-        if (!(await sessions.lowerBotWork?.(sessionId, level))) {
-          this.host.deps.log('warn', `Work ${request.id} goes on above its entry until it ends.`)
+      try {
+        if (grantLevelRank(level) < grantLevelRank(effectiveBotRequestLevel(request))) {
+          this.capToEntry(request)
+          if (!(await sessions.lowerBotWork?.(sessionId, level))) {
+            this.host.deps.log('warn', `Work ${request.id} goes on above its entry until it ends.`)
+          }
         }
+        await sessions.capBotChat?.(sessionId)
+      } catch (error) {
+        // One session that cannot change now does not keep the others at their level.
+        this.host.deps.log('warn', `Could not lower work ${request.id}: ${String(error)}`)
       }
-      await sessions.capBotChat?.(sessionId)
     }
   }
 

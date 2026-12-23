@@ -328,6 +328,7 @@ function MainAreaContent() {
             example={main.example ?? null}
             prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}
+            groupName={main.groupName ?? null}
           />
         </PartBoundary>
       </PageSheet>

@@ -8,6 +8,7 @@
     "cline": "Cline 的会话记录",
     "antigravity": "Antigravity 的会话记录",
     "pi": "Pi 的会话记录",
+    "omp": "OMP 的会话记录",
     "acp": "Kettu 这次启动以来的消息"
   },
   "totals": {
@@ -118,6 +119,9 @@
     "groups_other": "消息 · {{count}}",
     "grouped": "按种类归在一起",
     "raw": "Kettu 收发的 JSON-RPC",
+    "cut": "开头未保留",
+    "dropped_other": "这一轮最前面的 {{count}} 条消息没有保留，这里的数量和内容都不含它们。",
+    "summaryLatest_other": "最近 {{count}} 轮 · 更早的没有保留",
     "summary_other": "{{count}} 轮 · Kettu 这次启动以来的消息"
   }
 }

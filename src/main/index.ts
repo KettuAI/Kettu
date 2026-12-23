@@ -196,6 +196,8 @@ import { installMenu, syncAlwaysOnTopMenu } from './menu'
 import { applyLoginItemChange, loginStart, syncLoginItemOnStartup } from './login-item'
 import { moveLocalState } from './local-state'
 import {
+  closeReminder,
+  closeRemoteReminder,
   configureThemeSoundResolver,
   notifyAttention,
   notifyDiscovery,
@@ -281,7 +283,7 @@ import { DeviceHost } from './device-host'
 import { PluginHost } from './plugin-host'
 import { desktopPluginSystem } from './plugin-system-desktop'
 import { TerminalHost } from './terminal-host'
-import { serveThemeAssets, themeScheme } from './theme-protocol'
+import { drawsThemes, serveThemeAssets, themeScheme } from './theme-protocol'
 import {
   hasSafeThemeFlag,
   THEME_STABILITY_MS,
@@ -1734,7 +1736,10 @@ async function start(): Promise<void> {
     onSound: (scenario) => playScenarioSound(scenario, settings.get()),
     onWaiting: (sessions) => remoteHost.setWaiting(sessions),
     onLiveActivity: (activity) => remoteHost.setLiveActivity(activity),
-    onSeen: (sessionId) => remoteHost.seen(sessionId),
+    onSeen: (sessionId) => {
+      closeReminder(sessionId)
+      remoteHost.seen(sessionId)
+    },
     onBadge: (count) => setBadgeCount(count),
     onBusy: (counts) => tray.setBusy(counts),
     onProjects: (paths) => terminalHost.setProjects(paths),
@@ -2201,6 +2206,7 @@ async function start(): Promise<void> {
     },
     event: (hostId, event) => {
       island.remoteEvent(hostId, event)
+      closeRemoteReminder(hostId, event)
       trayHostAgents?.event(hostId, event)
       const wantsBot = agentHost.wantsBotRemoteEvents
       const wantsBridge = agentHost.wantsHostBridgeEvents
@@ -2791,6 +2797,7 @@ async function start(): Promise<void> {
         name: backend.name,
         kind: 'plugin',
         pluginId: backend.pluginId,
+        settingsRevision: backend.settingsRevision,
         ...(backend.description ? { description: backend.description } : {}),
         requiresPro: false,
       })),
@@ -2902,7 +2909,7 @@ async function start(): Promise<void> {
       isPreviewAsset: (id, asset) => themes.isPreviewAsset(id, asset),
       resolveAssetPath: (id, asset) => themes.resolvePackageAssetPath(id, asset),
     },
-    (url) => rendererPage(url) === 'index',
+    (url) => drawsThemes(rendererPage(url)),
   )
   // A session of its own, so publishing follows the proxy setting rather than the artifacts'
   // window proxy, and keeps no cookies or storage of its own.

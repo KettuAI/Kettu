@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isThemePreviewAsset } from '@shared/theme-protocol'
 import type { Theme } from '@shared/themes'
-import { mayRequestThemeAsset, respondThemeAsset } from './theme-protocol'
+import { drawsThemes, mayRequestThemeAsset, respondThemeAsset } from './theme-protocol'
 import { resolveSafeFileInRoot } from './themes'
 
 const tempDirs: string[] = []
@@ -219,8 +219,17 @@ describe('main theme-protocol security boundary', () => {
     ).toBe(false)
   })
 
-  it('allows kettu-theme: in renderer CSP strictly for img-src, media-src, and font-src', () => {
-    const html = readFileSync(join(process.cwd(), 'src/renderer/index.html'), 'utf8')
+  it("serves the window's page and the menu bar panel's, and no other page of Kettu's", () => {
+    expect(
+      (['index', 'tray', 'overlay', 'computer-overlay', null] as const).map(drawsThemes),
+    ).toEqual([true, true, false, false, false])
+  })
+
+  it.each([
+    ['index.html', ['img-src', 'media-src', 'font-src']],
+    ['tray.html', ['img-src', 'font-src']],
+  ])('allows kettu-theme: in the CSP of %s strictly for %j', (page, open) => {
+    const html = readFileSync(join(process.cwd(), 'src/renderer', page), 'utf8')
     const match = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(html)
     expect(match).not.toBeNull()
     const directives = new Map(
@@ -233,12 +242,15 @@ describe('main theme-protocol security boundary', () => {
           return [name!, values]
         }),
     )
-    expect(directives.get('img-src')).toContain('kettu-theme:')
-    expect(directives.get('media-src')).toContain('kettu-theme:')
-    expect(directives.get('font-src')).toContain('kettu-theme:')
+    for (const name of open) expect(directives.get(name)).toContain('kettu-theme:')
     for (const [name, values] of directives) {
-      if (name === 'img-src' || name === 'media-src' || name === 'font-src') continue
+      if (open.includes(name)) continue
       expect(values, `unexpected kettu-theme: in ${name}`).not.toContain('kettu-theme:')
     }
+    // Nothing of a theme may bring in code or reach another address.
+    expect(directives.get('default-src')).toEqual(["'self'"])
+    expect(directives.get('script-src')?.filter((value) => /unsafe|:\/\/|\*/.test(value))).toEqual(
+      [],
+    )
   })
 })

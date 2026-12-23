@@ -118,6 +118,15 @@ describe("a push's signature", () => {
     expect(await openWebPush(payload, t.browser, t.keys)).toEqual(t.content)
   })
 
+  it('sends half a character as U+FFFD', async () => {
+    const t = await setup()
+    const payload = await signWebPush({ ...t.content, title: 'Done \ud83e' }, t.browser, t.key)
+    expect(await openWebPush(payload, t.browser, t.keys)).toEqual({
+      ...t.content,
+      title: 'Done \ufffd',
+    })
+  })
+
   it('drops one another host signed in its name', async () => {
     const t = await setup()
     const forged = await signWebPush(t.content, t.browser, t.other)

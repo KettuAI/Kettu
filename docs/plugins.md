@@ -47,7 +47,9 @@ my-plugin/
 `mcp.json` must match the schema version declared in `plugin.json` (`1.0.0` or `1.1.0`) and declare explicit server transports (`stdio`, `streamable-http`, or `sse`, up to 50 servers):
 
 - `stdio`: bare executable name on `PATH` or bundled path starting with `./` (must exist in the package; executable bit preserved). Supports `args` (up to 100), `env` (up to 60; `PLUGIN_ROOT` and `PLUGIN_DATA` are reserved and injected by Kettu), and `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` placeholder expansion.
-- `streamable-http` / `sse`: requires `https://` (or `http://` on loopback `localhost` / `127.x.x.x` / `[::1]`) without embedded credentials or URL fragments, plus optional `headers`.
+- `streamable-http` / `sse`: requires `https://` (or `http://` on loopback `localhost` / `127.x.x.x` / `[::1]`) without embedded credentials or URL fragments, plus optional `headers`. An address on this computer is reached from Kettu 0.1.99, and only at the host and port written here: a redirect is not followed, and OAuth sign-in is not available for it. Any other address has to be a public one.
+
+A value of `env` or `headers` may name one of the plugin's own `secret` settings as `{{secret:key}}`, such as `"Authorization": "Bearer {{secret:apiKey}}"` (from Kettu 0.1.99), or a variable of the user's environment as `${VARIABLE}`. Kettu keeps the name and fills in the value only when it starts or connects to the server; see [a server that needs a key](./plugin-api/extensions.md#a-server-that-needs-a-key).
 
 ## 3. Manifest Reference (`plugin.json`)
 
@@ -335,6 +337,8 @@ Handle six hooks (activated via `syncBackend:<id>`):
 - `sync.deleteItem` (`{ domain, itemId, generation, expectedEtag, deviceId? }`) -> `{ ok: true, revision, etag, tombstoneExpiresAt }` or conflict
 - `sync.resetVault` -> `{ generation, nextRevision, updatedAt }`
 
+To report a failure, throw an error from the handler. When the last answer to the script's `network.fetch` in that call was a `401`, Kettu takes it as a refused sign-in (from Kettu 0.1.99): automatic sync stops until the user changes a setting of the plugin or starts a sync. After any other failure it tries again at growing intervals.
+
 ### Memory Backend (`memoryBackend`)
 
 A plugin declaring `memoryBackend: { id, title, description?, layers, capabilities }` can back any subset of `global`, `project`, and `bot` memory layers in **Settings > Memory**. Project scopes carry portable `projectKey` + `projectName` identifiers (never local paths).
@@ -349,6 +353,22 @@ Handle seven hooks (activated via `memoryBackend:<id>`):
 - `memory.get` (`{ scope, id }`) -> `MemoryBackendEntry | null`
 - `memory.create` / `memory.update` -> `{ ok: true, entry }` or `{ ok: false, code, message }`
 - `memory.delete` -> `{ ok: true, deleted }` or `{ ok: false, code, message }`
+
+### Notification Channels (`channels`)
+
+Each entry under `channels` has an `id`, a `title` and an optional `description`. The user picks on the plugin's page which kinds of notices go to it, and each one reaches the script as `channel.notice` with `channel`, `kind`, `title` and, with `sessions.content`, `text` of at most 500 characters.
+
+From Kettu 0.1.99 the notice of a Routine's run that ended also has `fullText`, wherever it has `text`: the whole answer, or the whole error of a run that failed, as Markdown of up to 64 KB with secrets masked. `text` is still its first line, so a plugin that does not know the field works as before. Send all of it, and cut it only where the service does, saying so:
+
+```js
+const LIMIT = 4000
+const CUT = '\n\n(cut, open Kettu to read the rest)'
+
+kettu.on('channel.notice', async (notice) => {
+  const text = notice.fullText ?? notice.text ?? ''
+  await send(notice.title, text.length > LIMIT ? text.slice(0, LIMIT - CUT.length) + CUT : text)
+})
+```
 
 ### Bidirectional Bot Channels (`botChannels`, requires `bots.bridge`)
 
@@ -522,11 +542,13 @@ A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota*
 
 Ask an agent in Kettu for the plugin. Its `kettu-plugins` skill has it read this guide first and gives it three tools:
 
-| Tool            | What it does                                                                                                                                                                                                                                                                                                                           |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_plugin` | Writes a plugin that already works into a new folder inside the session's: manifest, script, test, `AGENTS.md`, and the types and test harness of this version of Kettu under `node_modules/@kettuai/plugin-api`. In a folder that holds a plugin it only writes the types and harness again                                           |
-| `reload_plugin` | Loads an installed plugin from its folder again, starts its script and returns its state and what it logged. When the folder now asks for more permissions, has a new script or MCP server, or holds a high-risk permission, the user agrees first in the card of `install_extension`, unless the session's mode lets installs through |
-| `check_plugin`  | Returns a plugin's state, what it still needs and its log. For one loaded from a folder, `view` returns what that view shows and `action` runs a Search action                                                                                                                                                                         |
+| Tool            | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `create_plugin` | Writes a plugin that already works into a new folder inside the session's: manifest, script, test, `AGENTS.md`, and the types and test harness of this version of Kettu under `node_modules/@kettuai/plugin-api`. In a folder that holds a plugin it only writes the types and harness again                                                                                                                                                                                                                                                                             |
+| `reload_plugin` | Loads an installed plugin from its folder again, starts its script and returns its state and what it logged. When the folder now asks for more permissions, has a new script or MCP server, or holds a high-risk permission, or when a skill, command, role or workflow in it is new or changed (from 0.1.99), the user agrees first in the card of `install_extension`, unless the session's mode lets installs through. Outside Full access it loads only a folder inside the session's (from 0.1.99); for any other, the user presses **Reload** on the plugin's page |
+| `check_plugin`  | Returns a plugin's state, what it still needs and its log. For one loaded from a folder, `view` returns what that view shows and `action` runs a Search action; both need a session that may act without asking (for `view` from 0.1.99)                                                                                                                                                                                                                                                                                                                                 |
+
+An MCP client outside Kettu can read a plugin's state with `check_plugin`, but it has no session: it cannot create, reload or try a plugin (trying a view is refused from 0.1.99).
 
 ### By hand
 

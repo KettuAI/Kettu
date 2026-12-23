@@ -21,6 +21,6 @@ Use only calls, events and manifest fields that are there. Do not guess names.
 
 1. Change the manifest or the script.
 2. `node --test` runs `test/` against a fake Kettu. `npm run check` checks the types.
-3. In Kettu, load the folder once with `install_extension` (`kind: plugin`, `source`: this folder), then use `reload_plugin` after each change.
+3. In Kettu, load the folder once with `install_extension` (`kind: plugin`, `source`: this folder), then use `reload_plugin` after each change. When the change adds or edits a skill, command, role or workflow, or asks for more, the user agrees first: call `install_extension` again.
 4. `check_plugin` gives the plugin's state and log, and with `view` or `action` what that answers. Fix what it reports and go on until each view and action does what it should.
 5. To publish, when the user asks: raise `version`, then `marketplace_check` and `marketplace_publish` with this folder.

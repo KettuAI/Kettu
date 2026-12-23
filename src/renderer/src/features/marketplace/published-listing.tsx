@@ -58,6 +58,7 @@ import {
   VISIBILITY_ICON,
 } from './published-model'
 import { ListingFrame, ListingSkeleton } from './parts'
+import { CopyLinkButton } from './share-link'
 import { RevokedNote, SourceBox, SourceDraftRows } from './source-drafts'
 import { ItemTile } from './tiles'
 
@@ -142,7 +143,9 @@ function ListingDetail({
       ? t('redesign.you.visPublic')
       : listing.visibility === 'private'
         ? t('redesign.you.visPrivate')
-        : t('redesign.you.visUnlisted')
+        : listing.visibility === 'link'
+          ? t('published.visibility.link')
+          : t('redesign.you.visUnlisted')
 
   const visibilityDesc =
     listing.visibility === 'public'
@@ -246,6 +249,7 @@ function ListingDetail({
               )}
             />
           )}
+          {!listing.takenDown && <CopyLinkButton url={listing.shareUrl} size="sm" />}
           <MoreMenu label={t('published.table.more', { name: listing.name })} items={menu} />
         </div>
       </header>

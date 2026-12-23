@@ -126,7 +126,7 @@ import {
   antigravityTierSignIn,
   parseAntigravityAcpUsage,
 } from '../vendor-usage/antigravity'
-import { AcpMetrics } from './acp-metrics'
+import { AcpMetrics, type RequestLog } from './acp-metrics'
 import { geminiOAuthAuthError, inspectGeminiSavedAuth } from './gemini-auth'
 import {
   GOOSE_SESSION_UPDATE,
@@ -554,6 +554,8 @@ export interface AcpOptions {
   agyAdminSettings?: string
   /** 读取 agy transcript 单步用量的函数，便于单元测试注入。 */
   agyStepReader?: AgyStepReader
+  /** The agent's own record of its model requests, for one that reports only a turn's total. */
+  requestLog?: RequestLog
   /** agy 上下文定义估算器，便于单元测试注入。 */
   agyContext?: AgyContextEstimator
   /** Optional agy transcript tail reader for background-wait detection, injectable for tests. */
@@ -1759,6 +1761,7 @@ export class AcpConnection implements AgentConnection {
     if (!this.agy) {
       this.acpMetrics = new AcpMetrics({
         target: (id) => this.targets.get(id),
+        ...(hooks.requestLog ? { log: hooks.requestLog } : {}),
       })
     }
     if (this.agy) {
@@ -7219,6 +7222,7 @@ export class AcpConnection implements AgentConnection {
           sessionId: located.sessionId,
           cwd,
           platform,
+          signal: options.signal,
           deliver: (build) => {
             const out = build(target.context())
             if (!out || (out.patches.length === 0 && out.effects.length === 0)) return false

@@ -72,6 +72,8 @@ export interface ProviderModel {
   protocols?: readonly ProviderProtocol[]
   /** Price per million tokens in the provider's currency, or null when unpriced. */
   price: ModelPrice | null
+  /** True when the user took the price out, so no listing or preset fills it in again. */
+  priceCleared?: boolean
   /** Whether this model is shown in session model menus. */
   enabled: boolean
   /** Highlighted during preset setup. */

@@ -31,6 +31,7 @@ import {
 } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { DEFAULT_INBOX_DIR_NAME, type RemoteInboxSettings } from '@shared/settings'
+import { wholeJson } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
 import { askToReceive, type RequestInboxConfirmation } from './inbox'
@@ -200,7 +201,7 @@ async function isSameFolder(a: string, b: string): Promise<boolean> {
 }
 
 function encodeNdjson(frame: unknown): Uint8Array<ArrayBuffer> {
-  return textEncoder.encode(`${JSON.stringify(frame)}\n`)
+  return textEncoder.encode(`${wholeJson(JSON.stringify(frame))}\n`)
 }
 
 function expandAbsoluteOrHomeHostPath(targetPath: string): string | null {

@@ -5,7 +5,7 @@
 import type { CSSProperties, ReactNode, RefObject } from 'react'
 import {
   Alert02Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowExpand01Icon,
   ArrowShrink01Icon,
   ArrowUpRight01Icon,
@@ -64,7 +64,7 @@ function linkHostOf(url: string): string {
   }
 }
 
-function HomeContextMarkdown({
+export function HomeContextMarkdown({
   markdown,
   projectPath,
   sessionId,
@@ -493,7 +493,7 @@ export function HomeAgentMessageBody({
             disabled={busy}
             onClick={onArchive}
           >
-            <Icon icon={Archive01Icon} size={13} />
+            <Icon icon={Archive03Icon} size={13} />
             <span>{t('home.actions.archive')}</span>
           </Button>
         ) : null}

@@ -432,6 +432,7 @@ function convertServers(run: Run, source: Fields): void {
       JSON.stringify({ $schema: MCP_SCHEMA, mcpServers: { [name]: made.entry } }),
       SPEC,
       [...run.out.values(), ...run.files].map((file) => ({ path: file.path })),
+      [],
       warnings,
     )
     if (read.length === 0) {

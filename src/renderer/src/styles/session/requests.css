@@ -810,6 +810,34 @@
   box-shadow: none;
 }
 
+/* What follows a question's first line. It scrolls on its own, so the answers stay in view. */
+.ks-question-text {
+  max-height: min(240px * var(--ui-scale), 32vh);
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:is(.ui-xcc__switch, .ks-question-round__head) + .ks-question-text {
+  margin-top: calc(8px * var(--spacing-scale));
+}
+/* Once answered it already stands on that surface. */
+.ks-question-text--answered {
+  margin-block: calc(4px * var(--spacing-scale));
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--thread-muted);
+}
+
 /* Final review step on multi-question cards: each question over its full answer, clickable to edit. */
 .ks-question .ui-xcc__rows {
   position: relative;

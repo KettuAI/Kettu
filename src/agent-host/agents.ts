@@ -9231,7 +9231,12 @@ export class AgentManager {
     }))
     const { keySignIn, terminalSignIn } = slot.def
     if (keySignIn) {
-      const method = authMethods.find((item) => item.id === keySignIn.method)
+      let method = authMethods.find((item) => item.id === keySignIn.method)
+      if (!method && !init && this.has(agentId) && h.detection?.state === 'available') {
+        // The key can be set before the first start, which then signs in with it.
+        method = { id: keySignIn.method, name: keySignIn.name, type: 'env' }
+        authMethods.push(method)
+      }
       if (method) {
         method.type = 'env'
         method.envVars = [

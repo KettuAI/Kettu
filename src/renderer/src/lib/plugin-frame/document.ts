@@ -5,6 +5,7 @@ import script from 'virtual:kettu-plugin-frame'
 import { PLUGIN_FRAME_CSP } from '@shared/plugin-frame/policy'
 import type { PluginFrameConfig } from '@shared/plugin-frame/protocol'
 import { safeInlineJson } from '@shared/sandbox-html-inject'
+import { withoutFrames } from './no-frames'
 
 /** What a page looks like before it says otherwise; any rule of its own wins. */
 const BASE = [
@@ -16,11 +17,8 @@ const BASE = [
   ':where(a){color:var(--primary-foreground)}',
 ].join('')
 
-/**
- * No frame is written into the page, not even by its own HTML: one inside would come with the
- * connections that were taken from this one. A word no page needs is made one that means nothing.
- */
-const noFrames = (html: string): string => html.replace(/srcdoc/gi, 'srcdoc_')
+/** No frame is written into the page, not even by its own HTML, and no document for one. */
+const noFrames = (html: string): string => withoutFrames(html).replace(/srcdoc/gi, 'srcdoc_')
 
 export function frameDocument(html: string, config: PluginFrameConfig): string {
   const run = `(()=>{${script};__kettuPluginFrame.start(${safeInlineJson(config)})})()`

@@ -1,0 +1,74 @@
+/* Loaded with the first theme that draws a part of the panel: the place each part keeps in the grid
+   whatever its template draws, and the window's variables templates are written with. */
+@import '../../styles/affect/shell-variables.css';
+
+/* As Tailwind's, which the panel's own stylesheet does not have. */
+[data-kc-part] {
+  display: contents;
+}
+
+/* No template moves another widget, covers the handles or grows out of its place. */
+.tray-themed {
+  position: relative;
+  isolation: isolate;
+  contain: layout;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 100%;
+  overflow: clip;
+  overflow-clip-margin: calc(var(--space-2) / 2);
+  border-radius: var(--tray-tile-r);
+}
+.tray-themed > [data-kc] {
+  box-sizing: border-box;
+  min-width: 0;
+}
+:where(.tray-themed) > :where([data-kc]) {
+  display: block;
+  height: 100%;
+}
+.tray-themed[data-size='1x1'],
+.tray-themed[data-size='2x1'],
+.tray-themed[data-size='4x1'] {
+  height: 50px;
+}
+.tray-themed[data-size='4x1'][data-low],
+.tray-themed[data-size='4x1']:has(> [data-low]) {
+  height: 40px;
+}
+.tray-themed[data-size='2x2'] {
+  min-height: 108px;
+}
+.tray-themed[data-size^='4x2'] {
+  min-height: 50px;
+  max-height: 480px;
+}
+.tray-themed[data-account] {
+  overflow-clip-margin: 0px;
+  border-radius: calc(var(--radius) * 4 / 3);
+}
+.tray-themed[data-account='4x1'] {
+  height: 40px;
+}
+.tray-themed[data-account='4x2'] {
+  min-height: 42px;
+  max-height: 180px;
+}
+.tray-themed[data-account='4x2-bars'] {
+  border-radius: 0;
+  min-height: 18px;
+  max-height: 180px;
+}
+
+.tray-root.is-editing .tray-slot:hover:not(.is-placeholder) > .tray-themed,
+.tray-drag-ghost-inner > .tray-themed {
+  outline: 1.5px solid var(--tray-accent);
+  outline-offset: -1.5px;
+}
+.tray-drag-ghost-inner > .tray-themed {
+  box-shadow: var(--tray-ghost-shadow);
+}
+.tray-drag-ghost.is-settling .tray-themed {
+  outline: none;
+  box-shadow: none;
+}

@@ -2,10 +2,13 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { pluginCallerId } from '@shared/plugin-caller'
 import type { InstalledKettuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
 import type { Caller } from '../artifacts/tools'
+import type { ChangedItem } from '../plugins/changes'
 import { readPackage, readPackageFolder } from '../plugins/package'
 import {
+  AuthoringRefusal,
   CHECK_PLUGIN,
   CREATE_PLUGIN,
   PluginAuthoring,
@@ -50,6 +53,11 @@ function setup(
     installed?: PluginContents
     now?: PluginContents
     development?: boolean
+    /** Ordinary installs pass without a card, as in Auto. */
+    auto?: boolean
+    at?: string
+    changed?: ChangedItem[]
+    fails?: boolean
   } = {},
 ) {
   const loaded: string[] = []
@@ -57,7 +65,7 @@ function setup(
   const asked: string[] = []
   const plugin = {
     id: 'p1',
-    source: { kind: 'local', path: '/plugins/demo' },
+    source: { kind: 'local', path: about.at ?? path.join(folder, 'demo') },
     development: about.development ?? true,
     enabled: true,
     values: {},
@@ -68,13 +76,16 @@ function setup(
     listPlugins: async () => [plugin],
     inspectPlugin: async (source) =>
       ({ token: 'plan', source, contents: about.now ?? contents() }) as unknown as PluginPlan,
+    pluginChanges: async () => about.changed ?? [],
     installPlugin: async (token) => {
+      if (about.fails) throw new Error('the disk is full')
       loaded.push(token)
       return { ...plugin, contents: about.now ?? contents() }
     },
     discardPlugin: (token) => void discarded.push(token),
     directAccess: () => about.direct ?? true,
-    gate: () => (about.full ? 'allow' : 'default'),
+    gate: () => (about.full || about.auto ? 'allow' : 'default'),
+    fullAccess: () => about.full ?? false,
     startPlugin: async () => 'started',
     pluginLogs: () => [],
     pluginView: async (_id, view) => {
@@ -170,8 +181,10 @@ describe('reload_plugin', () => {
         }),
       },
     ],
+    ['a skill that is new or changed', { changed: [{ kind: 'skill', name: 'review' }] }],
+    ['a workflow that is new or changed', { changed: [{ kind: 'workflow', name: 'quick' }] }],
     ['any change in a session that asks', { direct: false }],
-  ])('leaves %s to the user', async (_what, about) => {
+  ] as [string, Parameters<typeof setup>[0]][])('leaves %s to the user', async (_what, about) => {
     const { run, loaded, discarded } = reload(about)
     await expect(run).rejects.toThrow('install_extension')
     expect(loaded).toEqual([])
@@ -179,6 +192,64 @@ describe('reload_plugin', () => {
     const full = reload({ ...about, full: true })
     await full.run
     expect(full.loaded).toEqual(['plan'])
+  })
+
+  it('loads outside the session’s folder only in Full access', async () => {
+    for (const about of [{}, { auto: true }]) {
+      const { run, loaded } = reload({ at: outside, ...about })
+      await expect(run).rejects.toThrow('not inside this session')
+      expect(loaded).toEqual([])
+    }
+    const full = reload({ at: outside, full: true })
+    await full.run
+    expect(full.loaded).toEqual(['plan'])
+  })
+
+  it('goes by where the folder really is, past links and `..`', async () => {
+    const real = path.join(outside, 'demo')
+    await mkdir(real)
+    await mkdir(path.join(folder, 'demo'))
+    await symlink(outside, path.join(folder, 'link'), 'junction')
+    for (const at of [
+      path.join(folder, 'link'),
+      path.join(folder, 'link', 'demo'),
+      `${folder}/demo/../../${path.basename(outside)}/demo`,
+      // The system reads this as a folder beside the link's target, the text as one in the session's.
+      `${folder}/link/../demo`,
+      `${folder}-beside`,
+    ]) {
+      const { run, loaded } = reload({ at })
+      await expect(run, at).rejects.toThrow('not inside this session')
+      expect(loaded).toEqual([])
+    }
+    // A link from elsewhere into the session's folder ends in it.
+    await symlink(folder, path.join(outside, 'back'), 'junction')
+    for (const at of [
+      folder,
+      `${folder}/demo/../demo`,
+      path.join(outside, 'back', 'demo'),
+      path.join(folder, '..demo'),
+    ]) {
+      const { run, loaded } = reload({ at })
+      await run
+      expect(loaded, at).toEqual(['plan'])
+    }
+  })
+
+  it('goes by the folder the session works in, not its project’s', async () => {
+    const worktree = { ...caller(), folder: outside }
+    const { tools, loaded } = setup()
+    await expect(tools.call(worktree, RELOAD_PLUGIN, { plugin: 'demo' })).rejects.toThrow(
+      'not inside this session',
+    )
+    expect(loaded).toEqual([])
+  })
+
+  it('lets go of the plan when loading it fails, and says why', async () => {
+    const { run, discarded } = reload({ fails: true })
+    await expect(run).rejects.toThrow(AuthoringRefusal)
+    await expect(run).rejects.toThrow('the disk is full')
+    expect(discarded).toEqual(['plan'])
   })
 
   it('refuses a plugin that came from the Marketplace', async () => {
@@ -197,11 +268,37 @@ describe('check_plugin', () => {
     expect(other.asked).toEqual([])
   })
 
-  it('runs no action in a session that asks', async () => {
-    const { tools, asked } = setup({ direct: false })
-    await expect(
-      tools.call(caller(), CHECK_PLUGIN, { plugin: 'demo', action: 'open' }),
-    ).rejects.toThrow('without asking')
-    expect(asked).toEqual([])
+  it.each([{ view: 'sessions' }, { action: 'open' }, { view: 'sessions', action: 'open' }])(
+    'tries nothing in a session that asks: %o',
+    async (what) => {
+      const { tools, asked } = setup({ direct: false })
+      await expect(tools.call(caller(), CHECK_PLUGIN, { plugin: 'demo', ...what })).rejects.toThrow(
+        'without asking',
+      )
+      expect(asked).toEqual([])
+      const state = await tools.call(caller(), CHECK_PLUGIN, { plugin: 'demo' })
+      expect(state.structuredContent).toMatchObject({ state: 'ready' })
+    },
+  )
+})
+
+describe('a call from no session', () => {
+  const external = { starterId: 'external', label: 'Client', transport: 'http' } as const
+  it.each([
+    ['a client outside Kettu', () => ({ ...caller(), external })],
+    ['a plugin', () => ({ ...caller(), sessionId: pluginCallerId('p2', 1) })],
+  ])('loads and tries nothing for %s, whatever its mode counts as', async (_who, from) => {
+    const { tools, loaded, asked } = setup({ direct: true, full: true })
+    const call = (name: string, input: object) => tools.call(from(), name, input)
+    await expect(call(RELOAD_PLUGIN, { plugin: 'demo' })).rejects.toThrow('only a session')
+    for (const what of [{ view: 'sessions' }, { action: 'open' }]) {
+      await expect(call(CHECK_PLUGIN, { plugin: 'demo', ...what })).rejects.toThrow(
+        'without asking',
+      )
+    }
+    await expect(call(CREATE_PLUGIN, { path: 'new' })).rejects.toThrow('nothing was written')
+    expect([...loaded, ...asked]).toEqual([])
+    const state = await call(CHECK_PLUGIN, { plugin: 'demo' })
+    expect(state.structuredContent).toMatchObject({ state: 'ready' })
   })
 })

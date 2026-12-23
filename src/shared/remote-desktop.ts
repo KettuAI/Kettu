@@ -3,6 +3,7 @@
 
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
+import { wholeJson } from './whole-text'
 
 /**
  * Tier 3 native plugin IPC protocol version used in the signed channel manifest
@@ -1209,7 +1210,7 @@ export function encodeRemoteDesktopControlMessage(message: unknown): Uint8Array 
       message: 'Remote desktop control message cannot be undefined',
     })
   }
-  const body = textEncoder.encode(json)
+  const body = textEncoder.encode(wholeJson(json))
   if (body.byteLength === 0 || body.byteLength > REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES) {
     throw new PortRequestError({
       code: 'invalid_params',

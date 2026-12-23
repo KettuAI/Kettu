@@ -246,7 +246,7 @@ export function SyncPendingConflictsRow() {
         <small>
           {t('sync.pending.conflictSummary', {
             title: syncConflictTitle(t, first),
-            remote: first.remoteDeviceName,
+            remote: first.remoteDeviceName || t('sync.pending.unnamedComputer'),
           })}
         </small>
       </span>

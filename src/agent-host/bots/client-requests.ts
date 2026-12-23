@@ -1,6 +1,7 @@
 // A Bot's request as a client gets it.
 
 import type { BotRequest } from '@shared/bots'
+import { cutText } from '@shared/whole-text'
 
 /** `bots.list` 与 `bot.request` 下发给客户端时的单字段预览上限，防止 500 条历史请求整包膨胀至数 MB；宿主内存与落盘始终保留原文。 */
 const CLIENT_PROMPT_PREVIEW_CHARS = 512
@@ -13,7 +14,7 @@ const CLIENT_ASKED_PREVIEW_CHARS = 512
 
 function clipClientText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars - 1)}…`
+  return `${cutText(text, maxChars - 1)}…`
 }
 
 /** 构造面向客户端的轻量 `BotRequest` 视图（结构完全兼容四端，仅裁剪超长文本字段）。 */

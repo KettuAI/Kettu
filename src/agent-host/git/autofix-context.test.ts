@@ -11,8 +11,8 @@ import {
   classifyCheckFailure,
   extractRunIdFromUrl,
   logFailedArgs,
-  mapBranchPullRequests,
   mapPullRequest,
+  mapPullRequestHeads,
   mapPullRequestReviewContext,
   parseFailedRunLog,
   redactSensitiveLog,
@@ -108,7 +108,7 @@ describe('AutoFix GitHub parsing and sanitization', () => {
     })
     expect(openPr.headOid).toBe('deadbeef1234')
 
-    const branches = mapBranchPullRequests([
+    const heads = mapPullRequestHeads([
       {
         number: 11,
         title: 'Draft PR',
@@ -128,8 +128,10 @@ describe('AutoFix GitHub parsing and sanitization', () => {
         statusCheckRollup: [{ name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }],
       },
     ])
-    expect(branches.get('feat/wip')?.failing).toBe(false)
-    expect(branches.get('feat/ready')?.failing).toBe(true)
+    expect(heads.map(({ branch, pullRequest }) => [branch, pullRequest.failing])).toEqual([
+      ['feat/wip', false],
+      ['feat/ready', true],
+    ])
   })
 
   it('filters resolved review threads and untrusted commenters while keeping maintainer feedback', () => {

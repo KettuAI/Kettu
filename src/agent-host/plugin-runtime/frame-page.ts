@@ -5,7 +5,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { artifactFileType } from '@shared/artifact-files'
-import { inlineHtml, toDataUrl } from '@shared/inline-html'
+import { inlineHtml, InlineLimitError, toDataUrl } from '@shared/inline-html'
 import { PLUGIN_FRAME_FOLDER, PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 
 /** A page that cannot be drawn, for a reason its author can act on. */
@@ -35,44 +35,53 @@ async function pageFiles(packageDir: string): Promise<Map<string, string>> {
   return files
 }
 
-/** `entry` is the view's, as its manifest names it. */
-export async function framePage(packageDir: string, entry: string): Promise<string> {
+/** What `read` gives for a name, which it is asked for once. */
+function once<T>(read: (name: string) => Promise<T>): (name: string) => Promise<T> {
+  const known = new Map<string, Promise<T>>()
+  return (name) => {
+    const value = known.get(name) ?? read(name)
+    known.set(name, value)
+    return value
+  }
+}
+
+/** `entry` is the view's, as its manifest names it; the page is at most `limit` bytes. */
+export async function framePage(
+  packageDir: string,
+  entry: string,
+  limit: number = PLUGIN_FRAME_LIMITS.html,
+): Promise<string> {
   const files = await pageFiles(packageDir).catch((error: unknown) => {
     if (error instanceof FramePageError) throw error
     return new Map<string, string>()
   })
   const page = entry.slice(`./${PLUGIN_FRAME_FOLDER}`.length)
-  let room = PLUGIN_FRAME_LIMITS.html
-  // Counted as it is read: a small file named a thousand times makes a page no window can hold.
   const read = async (name: string): Promise<Buffer | null> => {
     const file = files.get(name)
-    const data = file === undefined ? null : await readFile(file).catch(() => null)
-    room -= data?.length ?? 0
-    if (room < 0) {
-      throw new FramePageError(
-        `${entry} and what it uses are larger than ${mb(PLUGIN_FRAME_LIMITS.html)} together`,
-      )
-    }
-    return data
+    return file === undefined ? null : readFile(file).catch(() => null)
   }
-  const readText = async (name: string): Promise<string | null> =>
-    (await read(name))?.toString('utf8') ?? null
+  const readText = once(async (name) => (await read(name))?.toString('utf8') ?? null)
+  const readDataUrl = once(async (name) => {
+    const data = await read(name)
+    return data && toDataUrl(data, artifactFileType(name))
+  })
   const html = await readText(page)
   if (html === null) throw new FramePageError(`${entry} is not in the package`)
+  const tooLarge = (): FramePageError =>
+    new FramePageError(
+      `${entry} with everything it uses put into it is larger than ${mb(limit)}, or uses the same files too many times`,
+    )
+  // No character takes less than a byte, so a page with too many of them is too large.
   const whole = await inlineHtml({
     html,
     path: page,
     files: new Set(files.keys()),
     readText,
-    readDataUrl: async (name) => {
-      const data = await read(name)
-      return data && toDataUrl(data, artifactFileType(name))
-    },
+    readDataUrl,
+    maxChars: limit,
+  }).catch((error: unknown) => {
+    throw error instanceof InlineLimitError ? tooLarge() : error
   })
-  if (Buffer.byteLength(whole) > PLUGIN_FRAME_LIMITS.html) {
-    throw new FramePageError(
-      `${entry} with what it uses in it is larger than ${mb(PLUGIN_FRAME_LIMITS.html)}`,
-    )
-  }
+  if (Buffer.byteLength(whole) > limit) throw tooLarge()
   return whole
 }

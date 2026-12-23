@@ -1,9 +1,9 @@
 // Loaded with the first theme that draws a part itself: turns its files into what the page shows.
 
 import type { ComponentId } from '@shared/theme-components/catalog'
-import { COMPONENT_IDS, componentId, componentSpec } from '@shared/theme-components/catalog'
-import { checkTemplate } from '@shared/theme-components/check'
+import { COMPONENT_IDS, componentId } from '@shared/theme-components/catalog'
 import {
+  checkComponent,
   COMPONENTS_DIR,
   componentAssets,
   type ThemeComponentSource,
@@ -12,7 +12,8 @@ import { scopeComponentCss } from '@shared/theme-components/scope-css'
 import { parseTemplate } from '@shared/theme-components/template'
 import { rewriteThemeCssUrls } from '@shared/theme-css'
 import { keepTextOffTrust } from '@shared/theme-css-text'
-import { BUILTIN_THEME_ID } from '@shared/themes'
+import { themeAssetKinds } from '@shared/theme-paths'
+import { BUILTIN_THEME_ID, type InstalledTheme } from '@shared/themes'
 import { resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { KIT_CSS } from './kit-css'
 import type { ActiveComponent } from './active'
@@ -35,9 +36,13 @@ export function readStarters(ids: readonly ComponentId[]): Promise<ThemeComponen
   )
 }
 
-/** `every` also draws the parts no theme does, from Kettu's templates to start from. */
+/**
+ * `installed` says which assets each theme holds, which its parts are checked against.
+ * `every` also draws the parts no theme does, from Kettu's templates to start from.
+ */
 export async function compileComponents(
   given: ReadonlyMap<ComponentId, string>,
+  installed: readonly InstalledTheme[],
   revision: number,
   every = false,
 ): Promise<{ active: Partial<Record<ComponentId, ActiveComponent>>; css: string }> {
@@ -57,15 +62,19 @@ export async function compileComponents(
   const active: Partial<Record<ComponentId, ActiveComponent>> = {}
   const css: string[] = []
   await Promise.all(
-    read.flatMap(({ by, files }) =>
-      files.map(async (file) => {
+    read.flatMap(({ by, files }) => {
+      const assets = themeAssetKinds(installed.find((item) => item.id === by)?.assets)
+      return files.map(async (file) => {
         // Another version of Kettu may have sent it, so it is checked by what this one gives.
         const id = componentId(file.id)
         if (!id || sources.get(id) !== by) return
         try {
+          const [wrong] = checkComponent({ ...file, id }, assets)
+          if (wrong) {
+            console.warn(`${by}: Kettu draws ${id} itself`, wrong)
+            return
+          }
           const template = parseTemplate(file.html)
-          const wrong = checkTemplate(template, componentSpec(id))[0]
-          if (wrong) throw wrong
           const urls = new Map<string, string>()
           const cssAssets = componentAssets(`${COMPONENTS_DIR}${id}.css`, file.css)
           await Promise.all(
@@ -87,8 +96,8 @@ export async function compileComponents(
         } catch (error) {
           console.warn(`${by}: ${COMPONENTS_DIR}${id} does not read, so Kettu draws it`, error)
         }
-      }),
-    ),
+      })
+    }),
   )
   return { active, css: [KIT_CSS, ...css].join('\n') }
 }

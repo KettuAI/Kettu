@@ -4,6 +4,7 @@
 
 import { keptRunsOf, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import type { RoutineDelivery } from '@shared/routine-delivery'
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCHEDULE,
@@ -53,6 +54,8 @@ export interface NewRoutineFormState {
   permissionMode: WorkflowPermissionMode | null
   allowSubsessions: boolean
   botId: string | null
+  /** The picked chat of that Bot, set by a call of its own once the Routine is made. */
+  deliverTo?: RoutineDelivery | null
   schedule: Schedule
 }
 
@@ -499,6 +502,7 @@ export function resolveInitialNewRoutineForm(
         permissionMode: scopedDraft.permissionMode,
         allowSubsessions: scopedDraft.allowSubsessions,
         botId,
+        deliverTo: botId === null ? null : (scopedDraft.deliverTo ?? null),
         schedule: cloneRoutineSchedule(scopedDraft.schedule),
       },
     }

@@ -8,6 +8,7 @@ import type {
   MarketCall,
   MarketIcon,
   MarketListing,
+  MarketSharedListing,
   MineListing,
   VersionFile,
 } from '@shared/market-publish'
@@ -77,6 +78,7 @@ const sha = (data: string | Buffer) => createHash('sha256').update(data).digest(
 const SKILL = '---\nname: changelog-writer\ndescription: One line per change.\n---\n\nWrite it.\n'
 
 interface Fake {
+  shared?: MarketSharedListing
   calls: MarketCall[]
   listings: Record<string, MarketListing | MarketCallError>
   files: Record<string, string>
@@ -107,6 +109,8 @@ function service(
     workflows?: WorkflowLibrary
     now?: () => number
     icon?: (icon: MarketIcon | null | undefined) => Promise<string | null>
+    appVersion?: string
+    catalogEnabled?: () => boolean
   } = {},
 ) {
   return new MarketCommunityService({
@@ -114,6 +118,8 @@ function service(
     log,
     now: extra.now,
     icon: extra.icon,
+    appVersion: extra.appVersion,
+    catalogEnabled: extra.catalogEnabled,
     account: () => (extra.account === undefined ? ACCOUNT : extra.account),
     kept: () => [],
     call: (async (call: MarketCall) => {
@@ -161,6 +167,8 @@ function service(
             sha256: f.sent?.[call.path] ?? sha(data),
           }
         }
+        case 'shared':
+          return f.shared ?? { state: 'gone' }
         case 'install':
         case 'report':
           return null
@@ -1444,5 +1452,50 @@ steps:
       expect(dir.items[0]?.avatarPack?.count).toBe(6)
       expect(dir.items[0]?.avatarPackPreviews?.mochi?.idle).toBe(okDataUrl)
     })
+  })
+})
+
+describe('a listing opened from a link', () => {
+  it('is only looked up: nothing is installed, counted or written', async () => {
+    const f = fake({ shared: { state: 'found', id: 'abcdefgh23' } })
+    const community = service(f, { account: null })
+    expect(await community.shared('@amigoer/changelog-writer')).toEqual({
+      state: 'found',
+      id: 'abcdefgh23',
+    })
+    await community.listing('abcdefgh23')
+    await community.needs('abcdefgh23')
+    expect(new Set(f.calls.map((call) => call.kind))).toEqual(new Set(['shared', 'listing']))
+    expect(await written()).toEqual([])
+  })
+
+  it('asks the service nothing while the catalog is off', async () => {
+    const f = fake({ shared: { state: 'found', id: 'abcdefgh23' } })
+    const community = service(f, { catalogEnabled: () => false })
+    await expect(community.shared('@amigoer/changelog-writer')).rejects.toMatchObject({
+      code: 'auth_required',
+    })
+    expect(f.calls).toEqual([])
+  })
+
+  it('says which Kettu it needs when this one is older', async () => {
+    const needs = async (kind: MarketListing['kind'], file: string, manifest: object) => {
+      const f = fake({
+        listings: { abcdefgh23: listing({ kind }) },
+        files: { [file]: JSON.stringify(manifest) },
+      })
+      const answer = await service(f, { appVersion: '0.1.99' }).needs('abcdefgh23')
+      expect(f.calls.map((call) => call.kind)).not.toContain('install')
+      expect(answer.current).toBe('0.1.99')
+      return answer.kettu
+    }
+    const plugin = (kettu: string) =>
+      needs('agent-plugin', 'plugin.json', { extensions: { 'sh.kettu': { kettu } } })
+    expect(await plugin('>=0.2.0')).toBe('0.2.0')
+    expect(await plugin('^0.1.90')).toBeNull()
+    expect(await plugin('<0.1.50')).toBeNull()
+    expect(await plugin('nonsense')).toBeNull()
+    expect(await needs('theme', 'theme.json', { minKettuVersion: '0.3.0' })).toBe('0.3.0')
+    expect(await needs('theme', 'theme.json', {})).toBeNull()
   })
 })

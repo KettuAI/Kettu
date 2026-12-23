@@ -38,6 +38,7 @@
     "move_other": "移动了 {{count}} 个文件",
     "moveNamed": "移动了 {{names}}",
     "moveMore": "移动了 {{names}} 及另外 {{more}} 个文件",
+    "done": "已完成 {{done}} 项",
     "failed": "{{failed}} 项失败"
   },
   "turnCollapse": {
@@ -3423,6 +3424,7 @@
     "cancel": "取消",
     "sentAuto": "已发回 <b>{{place}}</b> · {{time}}",
     "sentReport": "结果已发回 <b>{{place}}</b> · {{time}}",
+    "sentRoutine": "<b>{{routine}}</b> 的结果已发到 <b>{{place}}</b> · {{time}}",
     "sentGroup": "已发到 <b>{{place}}</b> · {{time}}",
     "sentOwner": "已发到 <b>{{place}}</b> · 你 {{time}} 点了发出",
     "sentEdited": "已发到 <b>{{place}}</b> · 你 {{time}} 改过后发出",
