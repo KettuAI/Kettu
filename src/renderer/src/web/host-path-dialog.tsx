@@ -109,7 +109,7 @@ function PathForm({ asked }: { asked: AskedPath }) {
         ? kind === 'folder'
           ? t('path.notFolder')
           : exact.kind === 'folder'
-            ? t('path.folderNotProgram')
+            ? t(kind === 'file' ? 'path.folderNotFile' : 'path.folderNotProgram')
             : t('path.notRunnable', { host: hostName })
         : null)
 

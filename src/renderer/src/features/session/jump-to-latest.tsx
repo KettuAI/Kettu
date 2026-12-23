@@ -56,6 +56,7 @@ const AFTER_END = new Set([
   'bot_delivery',
   'task_delivery',
   'plugin_denial',
+  'plugin_approval',
   'remote_delegation',
   'session_started',
   'ssh_access',

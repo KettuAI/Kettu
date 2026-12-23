@@ -144,12 +144,21 @@
       "title": "选择无项目会话根目录",
       "description": "输入 {{host}} 上新建无项目会话默认存放工作目录的文件夹路径。"
     },
+    "folder": {
+      "title": "选择文件夹",
+      "description": "输入 {{host}} 上一个文件夹的路径。"
+    },
+    "file": {
+      "title": "选择文件",
+      "description": "输入 {{host}} 上一个文件的路径。"
+    },
     "label": "{{host}} 上的路径",
     "start": "输入完整路径，或以 ~ 开头表示你的主目录。",
     "keys": "Tab 补全名字；↑ 和 ↓ 在列表里移动，Enter 选中当前那一项。",
     "list": "这里的文件夹和文件",
     "notFolder": "这是一个文件，请选文件夹。",
     "folderNotProgram": "这是一个文件夹，请选其中的程序。",
+    "folderNotFile": "这是一个文件夹，请选其中的文件。",
     "notRunnable": "{{host}} 不能运行这个文件。",
     "noMatch": "这里没有以“{{name}}”开头的。",
     "empty": "这个文件夹里没有可选的。",

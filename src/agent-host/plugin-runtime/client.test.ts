@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import type WebSocket from 'ws'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { redactLogText } from '@shared/log/process-log'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
@@ -642,6 +643,9 @@ function apiDeps() {
     project: vi.fn(),
     start: vi.fn(async () => 'new'),
     send: vi.fn(async () => ({ delivered: 'sent' as const })),
+    fork: vi.fn(async () => 'fork'),
+    limits: () => ({ atOnce: null, perDay: null }),
+    widestMode: () => 'default' as const,
     now: () => 0,
   }
   const transport = vi.fn<HttpTransport>(async () => ({
@@ -676,11 +680,18 @@ describe('the plugin API', () => {
     for (const [name, call] of Object.entries(api)) {
       if (call.permission === null) continue
       gated++
-      const needs = call.permission === 'network' ? 'network:<domain>' : call.permission
+      // A call that takes any of several names them all.
+      const needs =
+        call.permission === 'network'
+          ? '"network:<domain>"'
+          : [call.permission]
+              .flat()
+              .map((permission) => `"${permission}"`)
+              .join(' or ')
       expect(
         await client.call('bare', 'call', [name, 'https://api.example.com/', {}]),
         name,
-      ).toEqual({ error: expect.stringContaining(`"${needs}"`) })
+      ).toEqual({ error: expect.stringContaining(needs) })
     }
     expect(gated).toBeGreaterThan(0)
     expect(transport).not.toHaveBeenCalled()
@@ -693,13 +704,16 @@ describe('the plugin API', () => {
     const { deps } = apiDeps()
     const api = createPluginApi(deps)
     const { client, add } = setup(api)
-    for (const permission of PLUGIN_PERMISSIONS) {
-      add(`only-${permission}`, RELAY, ['command:run'], [permission])
-      await client.activate(`only-${permission}`, 'command:run')
+    const network = ['network.custom', 'network:*']
+    for (const [index, permission] of PLUGIN_PERMISSIONS.entries()) {
+      const id = `only-${index}`
+      add(id, RELAY, ['command:run'], [permission])
+      await client.activate(id, 'command:run')
       for (const [name, call] of Object.entries(api)) {
-        if (call.permission === null || call.permission === permission) continue
-        if (permission === 'network.custom' && call.permission === 'network') continue
-        const answer = (await client.call(`only-${permission}`, 'call', [name, {}])) as {
+        if (call.permission === null) continue
+        if ([call.permission].flat().includes(permission)) continue
+        if (network.includes(permission) && call.permission === 'network') continue
+        const answer = (await client.call(id, 'call', [name, {}])) as {
           error?: string
         }
         expect(answer.error, `${permission} for ${name}`).toContain('needs the permission')
@@ -708,7 +722,9 @@ describe('the plugin API', () => {
     // Every call asks for a permission a plugin can declare.
     for (const call of Object.values(api)) {
       if (call.permission === null || call.permission === 'network') continue
-      expect(PLUGIN_PERMISSIONS as readonly string[]).toContain(call.permission)
+      for (const permission of [call.permission].flat()) {
+        expect(PLUGIN_PERMISSIONS as readonly string[]).toContain(permission)
+      }
     }
   })
 
@@ -834,7 +850,8 @@ describe('the plugin API', () => {
   })
 
   it('only adds calls within a version', () => {
-    // The calls version 1 shipped with; one that goes missing or changes its permission breaks plugins.
+    // The calls version 1 shipped with; one that goes missing or no longer takes its permission
+    // breaks plugins.
     const shipped: Record<string, string | null> = {
       'api.version': null,
       'app.locale': null,
@@ -854,7 +871,7 @@ describe('the plugin API', () => {
     }
     const api = createPluginApi(apiDeps().deps)
     for (const [name, permission] of Object.entries(shipped)) {
-      expect(api[name]?.permission, name).toBe(permission)
+      expect([api[name]?.permission].flat(), name).toContain(permission)
     }
     expect(api['crypto.sha256']?.permission).toBeNull()
     expect(api['crypto.hmacSha256']?.permission).toBeNull()
@@ -1291,6 +1308,37 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     expect(joined).not.toContain('/Users/alice')
     expect(joined).toContain(REDACTED)
     expect(joined).toContain('~/work')
+  })
+
+  it('masks in the plugin host’s own log the secrets a script was given', async () => {
+    const key = 'entered-by-the-user-0123'
+    const secret = 'Zq3v'.repeat(8)
+    const { client, add, logs } = setup({
+      'settings.secret': { permission: null, run: () => key },
+      'network.listen': {
+        permission: null,
+        run: () => ({
+          handle: 'h1',
+          name: 'Hook',
+          port: 4100,
+          url: `http://127.0.0.1:4100/${secret}`,
+        }),
+      },
+    })
+    add(
+      'talker',
+      `exports.talk = async () => {
+        console.log('key', await kettu.call('settings.secret', 'key'))
+        const { url } = await kettu.call('network.listen', { name: 'Hook' })
+        console.log('listening on ' + url)
+      }`,
+    )
+    await client.activate('talker', 'command:run')
+    await client.call('talker', 'talk', [])
+    const written = redactLogText(logs.join('\n'))
+    expect(written).toContain(`key ${REDACTED}`)
+    expect(written).toContain(`listening on http://127.0.0.1:4100/${REDACTED}`)
+    expect(written).not.toContain(key)
   })
 
   it('records crash and circuit breaker disable events and retains them across host idle stop', async () => {

@@ -53,12 +53,13 @@ describe('plugin-sessions', () => {
   })
 
   const PLUGIN = 'p0123456789ab'
+  const OWN = { any: false, now: false }
 
   async function started() {
     const host = await startTestHost()
     hosts.push(host)
     const window = host.connect()
-    const id = await host.host.sessions.startFromPlugin(PLUGIN, {
+    const id = await host.host.sessions.steering.start(PLUGIN, {
       prompt: 'Look at it',
       projectPath: host.project,
       agentId: 'fake-agent',
@@ -80,14 +81,14 @@ describe('plugin-sessions', () => {
   it('lets a plugin message the sessions it started and no other', async () => {
     const { host, window, id } = await started()
     const sessions = host.host.sessions
-    await expect(sessions.sendFromPlugin(PLUGIN, id, 'And the tests?')).resolves.toMatchObject({
+    await expect(sessions.steering.send(PLUGIN, id, 'And the tests?', OWN)).resolves.toMatchObject({
       delivered: 'sent',
     })
     await window.untilStatus(id, 'running')
     await window.untilStatus(id, 'ready')
 
     // Another plugin's session, one the user made and one that does not exist are all out of reach.
-    await expect(sessions.sendFromPlugin('p00000000000a', id, 'x')).rejects.toMatchObject({
+    await expect(sessions.steering.send('p00000000000a', id, 'x', OWN)).rejects.toMatchObject({
       code: 'restricted',
     })
     const user = await window.request('sessions.create', {
@@ -96,10 +97,10 @@ describe('plugin-sessions', () => {
     })
     await window.open(user.id)
     await window.untilStatus(user.id, 'ready')
-    await expect(sessions.sendFromPlugin(PLUGIN, user.id, 'x')).rejects.toMatchObject({
+    await expect(sessions.steering.send(PLUGIN, user.id, 'x', OWN)).rejects.toMatchObject({
       code: 'restricted',
     })
-    await expect(sessions.sendFromPlugin(PLUGIN, 'ghost', 'x')).rejects.toThrow()
+    await expect(sessions.steering.send(PLUGIN, 'ghost', 'x', OWN)).rejects.toThrow()
     expect(window.entries(user.id).some((entry) => entry.kind === 'user')).toBe(false)
   })
 })

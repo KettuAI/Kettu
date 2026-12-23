@@ -982,6 +982,7 @@ const SECTION_FIELDS = {
     botWork: isBoolean,
     updates: isBoolean,
     planLimits: isBoolean,
+    plugins: isBoolean,
     sound: isBoolean,
     soundTiming: oneOf(...NOTIFICATION_SOUND_TIMINGS),
     sounds: isNotificationSoundMap,

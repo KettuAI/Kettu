@@ -6,6 +6,7 @@ import {
   parseClosing,
   parseHello,
   parseWelcome,
+  PLUGIN_AGENTS_FEATURE,
   STRUCTURED_DIFF_FEATURE,
 } from './protocol'
 
@@ -99,6 +100,17 @@ describe('structured-diff feature negotiation', () => {
       id,
       name: 'Legacy',
     })
+  })
+})
+
+describe('plugin-agents feature negotiation', () => {
+  it('is in the hello of this version, and names a port only when it is true', () => {
+    const own = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    expect(own.features).toContain(PLUGIN_AGENTS_FEATURE)
+    const device = { id: '0123456789abcdef0123456789abcdef', name: 'Web' }
+    const parsed = { ...device, pluginAgents: true }
+    expect(parsePortDevice(parsed)).toEqual(parsed)
+    expect(parsePortDevice({ ...device, pluginAgents: 'yes' })).toEqual(device)
   })
 })
 

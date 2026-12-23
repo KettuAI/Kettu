@@ -10,6 +10,7 @@ import {
   PlugSocketIcon,
   RoboticIcon,
   Search01Icon,
+  PuzzleIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
@@ -54,7 +55,7 @@ import {
   SettingSwitch,
   Skel,
 } from './controls'
-import { useImportScan, writerName, type FailedProjectRead } from './memory-data'
+import { useImportScan, useWriter, type FailedProjectRead } from './memory-data'
 import { memoryItemKey, NEW_MEMORY } from './memory-items'
 import {
   backendDisplayName,
@@ -611,7 +612,7 @@ export function EntryRow({
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const now = useNow()
-  const who = writerName(entry, hostId) ?? t('memory.you')
+  const who = useWriter(entry, hostId)
   const projectLabel = project ? project.name || basename(project.path) : null
   return (
     <div className="ui-sg-row k-item k-mem-row">
@@ -643,11 +644,7 @@ export function EntryRow({
           </button>
         )}
         <span className="k-mem-row__who" title={who}>
-          {entry.source.agentId !== null ? (
-            <AgentMark agent={entry.source.agentId} size={14} hostId={hostId} mono />
-          ) : (
-            <Icon icon={UserIcon} size={14} />
-          )}
+          <WriterMark entry={entry} hostId={hostId} mono />
         </span>
         <span className="k-num">{mediumAgo(entry.updatedAt, now)}</span>
         <span className="k-chevron">
@@ -656,6 +653,21 @@ export function EntryRow({
       </span>
     </div>
   )
+}
+
+/** Whose mark an entry carries: its agent's, a plugin's or the user's. */
+export function WriterMark({
+  entry,
+  hostId,
+  mono,
+}: {
+  entry: MemoryEntry
+  hostId: string | null
+  mono?: boolean
+}) {
+  const { agentId, sessionId } = entry.source
+  if (agentId !== null) return <AgentMark agent={agentId} size={14} hostId={hostId} mono={mono} />
+  return <Icon icon={sessionId === null ? UserIcon : PuzzleIcon} size={14} />
 }
 
 const add = (scope: MemoryScope) => openSettingsItem('memory', memoryItemKey(scope, NEW_MEMORY))

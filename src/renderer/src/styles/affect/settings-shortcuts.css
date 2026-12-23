@@ -141,7 +141,7 @@
   background: var(--hover);
   color: var(--ink);
 }
-.kettu-settings .k-sc-btn {
+:is(.kettu-settings, .kettu-sd) .k-sc-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -162,23 +162,23 @@
     background-color var(--duration-xs) ease,
     box-shadow var(--duration-xs) ease;
 }
-.kettu-settings .k-sc-btn:hover:not(:disabled) {
+:is(.kettu-settings, .kettu-sd) .k-sc-btn:hover:not(:disabled) {
   background: var(--hover);
 }
-.kettu-settings .k-sc-btn:focus-visible {
+:is(.kettu-settings, .kettu-sd) .k-sc-btn:focus-visible {
   box-shadow: 0 0 0 2px var(--control-on-tint);
   border-color: var(--control-on);
 }
-.kettu-settings .k-sc-btn[data-recording] {
+:is(.kettu-settings, .kettu-sd) .k-sc-btn[data-recording] {
   border-color: var(--control-on);
   background: var(--control-on-tint);
   box-shadow: 0 0 0 2px var(--control-on-tint);
 }
-.kettu-settings .k-sc-btn[data-conflict] {
+:is(.kettu-settings, .kettu-sd) .k-sc-btn[data-conflict] {
   border-color: var(--danger);
   color: var(--danger);
 }
-.kettu-settings .k-sc-btn__rec {
+:is(.kettu-settings, .kettu-sd) .k-sc-btn__rec {
   font-family: var(--ui-face);
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--control-on);

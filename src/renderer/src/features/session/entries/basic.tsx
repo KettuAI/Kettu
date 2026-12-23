@@ -71,6 +71,7 @@ import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { WorkflowApprovedNotice } from './workflow-approved-notice'
 import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
+import { RewrittenNote } from './plugin-marks'
 import { ChannelSource } from './channel-source'
 import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
@@ -213,6 +214,14 @@ export const UserEntry = memo(function UserEntry({
   const notes = (
     <>
       {command && !externalInput && <SentCommandNote command={command} />}
+      {entry.rewritten && (
+        <RewrittenNote
+          sessionId={sessionId}
+          entryId={entryId}
+          rewritten={entry.rewritten}
+          content={rest}
+        />
+      )}
       {entry.attached?.map((attached) => (
         <AttachedNote key={attached.pluginId} attached={attached} />
       ))}

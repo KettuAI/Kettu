@@ -498,7 +498,7 @@
       },
       "requestsCheck": {
         "name": "预检授权请求",
-        "description": "先看一遍智能体的授权请求，可以拒绝或交给你，不能批准。"
+        "description": "先看一遍智能体的授权请求和要用的工具，可以拦下或交给你，不能批准。"
       },
       "sessionsContent": {
         "name": "读取对话",
@@ -510,7 +510,7 @@
       },
       "sessionsStart": {
         "name": "开会话、发消息",
-        "description": "开会话并给它们发消息，智能体最多在 Auto 模式下工作。"
+        "description": "开会话并给它们发消息。权限不会比你自己的新会话更宽，除非你在插件主页放宽。"
       },
       "botsBridge": {
         "name": "能代表你给 Bot 下指令",
@@ -554,15 +554,15 @@
       },
       "sessionsControl": {
         "name": "控制任何会话",
-        "description": "给你的任何会话发消息，停止、归档、改名，换智能体、模型和权限模式。它发的消息会写明来自这个插件。"
+        "description": "给你的任何会话发消息，停止、归档、改名、另开分支会话，换智能体、模型和权限模式，但不会比你在插件主页允许的更宽。它发的消息会写明来自这个插件。"
       },
       "promptRewrite": {
         "name": "改写要发出的消息",
         "description": "改写或拦下你要发出的消息。消息上看得到改了什么，也能换回你写的原文。"
       },
       "routingChoose": {
-        "name": "选择账号和模型",
-        "description": "为一条消息建议或决定用你的哪个账号和模型。你自己选过的优先。"
+        "name": "选择账号",
+        "description": "决定一条消息由哪个账号回答，只在你允许互相接替、用同一模型的账号里选。你自己选过的优先。"
       },
       "requestsDecide": {
         "name": "按规则替你批准",
@@ -578,7 +578,7 @@
       },
       "filesAnywhere": {
         "name": "这台电脑上的任何文件",
-        "description": "项目之外的文件也能碰，只要你的账号能打开。"
+        "description": "项目之外的文件也能碰，只要你的账号能打开。Kettu 自己的数据和保存密钥、登录信息的地方除外。"
       },
       "processRun": {
         "name": "运行程序",
@@ -590,11 +590,11 @@
       },
       "gitRead": {
         "name": "查看 Git",
-        "description": "查看你项目的分支、改动、历史和 Pull Request。"
+        "description": "查看你项目的分支、改动过的文件内容、历史和 Pull Request。"
       },
       "gitWrite": {
         "name": "操作 Git",
-        "description": "以你的身份提交、推送、拉取、切换分支，创建和合并 Pull Request。"
+        "description": "以你的身份提交、推送、拉取、切换分支、丢弃改动，创建和合并 Pull Request。"
       },
       "systemNotify": {
         "name": "发送通知",
@@ -602,7 +602,7 @@
       },
       "systemOpen": {
         "name": "打开链接和文件",
-        "description": "在浏览器里打开网页，用你常用的应用打开文件。"
+        "description": "你点了它的内容之后，在浏览器里打开网页，或用常用的应用打开文件。"
       },
       "systemClipboard": {
         "name": "使用剪贴板",
@@ -634,11 +634,11 @@
       },
       "agentsRegister": {
         "name": "添加智能体",
-        "description": "添加一个由 Kettu 在这台电脑上启动、开会话时能选的智能体。"
+        "description": "添加开会话时可以选的智能体。它是插件指定的程序，由 Kettu 在这台电脑上以你的权限启动。"
       },
       "extensionsRegister": {
         "name": "添加扩展",
-        "description": "给你的智能体添加 MCP 服务器、技能和斜杠命令。卸载插件时一起移除。"
+        "description": "添加技能、斜杠命令和 MCP 服务器（可以运行程序），安装或开关其他扩展。它添加的随它一起移除。"
       },
       "pluginsCall": {
         "name": "调用其他插件",
@@ -662,15 +662,15 @@
       },
       "automation": {
         "name": "自动执行任务",
-        "description": "创建、修改和运行定时任务、Workflow 和任务。"
+        "description": "创建、修改和运行定时任务、工作流和任务，权限不会比你在插件主页允许的更宽。"
       },
       "botsManage": {
         "name": "管理 Bot",
-        "description": "创建、修改你的 Bot，给它们派活。"
+        "description": "创建、修改你的 Bot，给它们派活，读取它们的工作。权限不会比你在插件主页允许的更宽。"
       },
       "settingsWrite": {
         "name": "修改 Kettu 的设置",
-        "description": "读取和修改 Kettu 的设置、智能体和项目。"
+        "description": "读取和修改 Kettu 的设置，包括智能体。远程连接和安全相关的除外。"
       },
       "browserControl": {
         "name": "使用内置浏览器",
@@ -857,6 +857,8 @@
       "noPermissions": "除了它自己的设置和存储，不要求任何权限",
       "runs": "在这台电脑上运行脚本",
       "runsNote": "在它自己的隔离沙盒里，只能用到下面的权限允许的东西。",
+      "stopsTools": "在工具运行前拦下它，只对 {{agents}} 有效",
+      "stopsToolsNote": "其他智能体用工具前不会等 Kettu，只有请求授权时它才拦得住。",
       "listedNote": "安装前会列出它要的权限，要求更多权限的更新会等你决定。",
       "none": "不运行代码",
       "noneNote": "它只添加自己的内容，自己不会运行任何东西。"
@@ -924,6 +926,7 @@
     },
     "item": {
       "heading": "这个插件里有",
+      "added": "脚本添加的",
       "skill": "技能",
       "server": "MCP 服务器",
       "command": "命令",
@@ -1007,6 +1010,27 @@
       "where": "出现在哪",
       "uninstall": "卸载",
       "crashed": "它的脚本一分钟内崩溃了三次，已被停下。把插件关掉再打开，就会重新启动。"
+    },
+    "controls": {
+      "heading": "允许它自己做的事",
+      "sessionsAtOnce": {
+        "name": "同时进行的会话",
+        "description": "它开的会话最多同时进行几个。"
+      },
+      "sessionsPerDay": {
+        "name": "每天开的会话",
+        "description": "它在 24 小时内最多开几个会话。"
+      },
+      "widestMode": {
+        "name": "最宽的权限模式",
+        "description": "它开的或改动的会话、定时任务和 Bot，权限都不会比这更宽。",
+        "default": "和我的新会话一样",
+        "default-to-auto": "同我的新会话，最高自动"
+      },
+      "approves": {
+        "name": "按它的规则替我批准",
+        "description": "它的规则可以直接批准智能体的一次请求，不再问你。有任何拒绝时以拒绝为准，每次批准都会写在会话里。"
+      }
     },
     "where": {
       "sidePanel": "侧边面板",
@@ -1095,6 +1119,65 @@
       "switch": "显示“{{title}}”",
       "macOnly": "仅 Mac 版"
     },
+    "field": {
+      "notSet": "未设置",
+      "choose": "选择…",
+      "change": "更换…",
+      "clear": "清空{{name}}",
+      "nonePicked": "未选",
+      "notNumber": "请输入数字。",
+      "range": "取值 {{min}} 到 {{max}}。",
+      "atLeast": "最小 {{min}}。",
+      "atMost": "最大 {{max}}。",
+      "step": "从 {{from}} 起，每次加减 {{step}}。",
+      "hex": "{{name}}（十六进制）",
+      "providers": "模型服务商",
+      "agents": "智能体"
+    },
+    "opens": {
+      "folder": {
+        "both": "插件可以读取和更改这个文件夹里的内容。",
+        "read": "插件可以读取这个文件夹里的内容。",
+        "write": "插件可以更改这个文件夹里的内容。",
+        "nothing": "插件打不开主文件夹、整个磁盘或网络路径，请选择别的文件夹。",
+        "unchosen": "由你亲自选择后，插件才能打开这个文件夹。"
+      },
+      "file": {
+        "both": "插件可以读取和更改这个文件。",
+        "read": "插件可以读取这个文件。",
+        "write": "插件可以更改这个文件。",
+        "nothing": "插件打不开网络路径上的文件，请选择别的文件。",
+        "unchosen": "由你亲自选择后，插件才能打开这个文件。"
+      }
+    },
+    "background": {
+      "heading": "后台运行",
+      "start": "随 Kettu 启动",
+      "startNote": "Kettu 启动时加载它的脚本，并一直保持运行。",
+      "everyMinutes_other": "每 {{count}} 分钟唤醒一次",
+      "everyHours_other": "每 {{count}} 小时唤醒一次",
+      "once": "唤醒一次",
+      "next": "下次：{{when}}",
+      "waits": "打开这个插件后重新开始。",
+      "notYet": "还没有唤醒过",
+      "lastWoke": "上次唤醒：{{when}}",
+      "shortcut": "快捷键",
+      "shortcutNote": "插件打开时，在任何应用里都能用。"
+    },
+    "needs": {
+      "heading": "需要的插件",
+      "installed": "已安装",
+      "off": "已安装，但已关闭。打开后这个插件才能正常工作。",
+      "missing": "没有安装，这个插件可能无法正常工作。",
+      "unavailable": "没有找到可安装的版本，需要你自己添加后这个插件才能正常工作。",
+      "alsoInstalls": "同时安装 {{name}}",
+      "install_other": "安装 {{count}} 个插件"
+    },
+    "offers": {
+      "heading": "供其他插件使用",
+      "address": "其他插件用这个名字调用它：",
+      "copy": "复制名字"
+    },
     "secret": {
       "set": "已设置",
       "notSet": "未设置",
@@ -1127,6 +1210,16 @@
       "crashBannerTitle": "因多次崩溃已自动停用",
       "latestError": "最近错误：{{error}}",
       "reEnable": "重新启用"
+    },
+    "listen": {
+      "title": "接收请求",
+      "none": "没有打开的地址",
+      "noneNote": "插件的脚本需要时会打开一个。",
+      "off": "开启插件后才能使用。",
+      "onNetwork": "{{name}}（局域网）",
+      "copy": "复制 {{name}} 的地址",
+      "lan": "允许局域网访问",
+      "lanNote": "同一网络里的其他设备知道地址就能发请求。"
     }
   },
   "skill": {
@@ -2748,6 +2841,7 @@
       "instructionsOnly": "仅包含提示指令",
       "instructionsOnlyDetail": "不运行代码，也不请求工具权限。",
       "runsInSandbox": "运行在 Kettu 沙箱中",
+      "programsOutsideSandbox": "会在 Kettu 沙箱之外运行程序",
       "sandboxDomains": "仅可访问 {{domains}}，无法连接其他地址。"
     },
     "skill": {
@@ -3880,6 +3974,7 @@
       "itAdds": "它会添加",
       "itsScriptCan": "它的脚本可以",
       "runsInSandbox": "运行在 Kettu 的沙箱中。",
+      "programsOutsideSandbox": "它运行的程序不受 Kettu 沙箱限制。",
       "noScriptRuns": "不会在这台电脑上运行任何脚本。",
       "connectDomainTitle": "连接到 {{domain}}",
       "connectDomainDetail": "仅通过 HTTPS 连接，不访问其他地址。",
@@ -4811,12 +4906,13 @@
       "removes": "会一起删掉",
       "nothingElse": "只删掉它自己，别的都不动。",
       "secrets": "{{names}}",
+      "neededBy_other": "{{names}}需要这个插件。卸载后，用到它的功能会失败。",
       "secretsNote": "钥匙串里保存的那一份。",
       "settings": "它的设置",
-      "settingsNote": "你填过的 {{count}} 项设置。",
-      "skills": "它带的 {{count}} 个技能",
-      "servers": "它带的 {{count}} 个 MCP 服务器",
-      "workflows": "它带的 {{count}} 个工作流",
+      "settingsNote_other": "你填过的 {{count}} 项设置。",
+      "skills_other": "它带的 {{count}} 个技能",
+      "servers_other": "它带的 {{count}} 个 MCP 服务器",
+      "workflows_other": "它带的 {{count}} 个工作流",
       "channels": "它给 Bot 加的渠道",
       "channelsNote": "用这个渠道的 Bot 不再从这里收消息。",
       "memory": "交给它保管的记忆",
@@ -5258,6 +5354,7 @@
       "model_other": "调用过 {{n}} 个模型",
       "setting_other": "改过 {{n}} 项设置",
       "plugin_other": "用过 {{n}} 个其他插件",
+      "called_other": "被 {{n}} 个其他插件调用过",
       "system_other": "用过 {{n}} 项系统功能"
     }
   },

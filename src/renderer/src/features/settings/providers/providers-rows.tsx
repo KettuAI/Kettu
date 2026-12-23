@@ -15,6 +15,8 @@ import { formatNameList } from './helpers'
 import { ProviderCatalog } from './provider-catalog'
 import { ProviderProblemLabel } from './provider-problem'
 import { providerProblemOf, type ProviderProblem } from './provider-problem-kind'
+import { useUnusedOfPlugin } from './provider-owner'
+import { ProviderRowName } from './provider-plugin'
 import { attachProviderCatalogGlide, attachProviderTableGlide } from './providers-glide'
 
 export function DiscoveredStrip({
@@ -78,9 +80,11 @@ export function TurnedOnNotice({
 /** What a provider puts into the menus: its first model and how many more, and what changed. */
 function MenuModels({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
+  const unused = useUnusedOfPlugin(provider.id)
   if (provider.disabled) {
     return <span className="kmp-faint">{t('providers.list.switchedOff')}</span>
   }
+  if (unused) return <span className="kmp-faint">{t('providers.list.notConnected')}</span>
   const inMenu = provider.models.filter((model) => model.enabled)
   if (inMenu.length === 0)
     return <span className="kmp-faint">{t('providers.list.noneInMenu')}</span>
@@ -169,7 +173,7 @@ function ProviderRow({
           size={20}
           boxSize={20}
         />
-        <b>{provider.name}</b>
+        <ProviderRowName providerId={provider.id} name={provider.name} />
       </span>
       <span role="cell" className="kmp-tr__models">
         {problem ? <ProviderProblemLabel problem={problem} /> : <MenuModels provider={provider} />}

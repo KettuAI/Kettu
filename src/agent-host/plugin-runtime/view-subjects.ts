@@ -37,7 +37,7 @@ export interface ViewSubjectDeps {
 
 /** A file as the host read it: its text, its bytes, or neither for one too large. */
 export interface SubjectFile {
-  /** Where it is, for the plugin's activity. */
+  /** Where it is, for the plugin's activity: its project and the path in it, as `files.*` say it. */
   at: string
   size: number
   text?: string

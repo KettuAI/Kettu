@@ -32,7 +32,7 @@ export type MemoryLayer = 'global' | 'project' | 'bot'
 export type MemoryScope =
   { layer: 'global' } | { layer: 'project'; project: string } | { layer: 'bot'; botId: string }
 
-/** Who last wrote an entry: an agent in a session, or the user when both are null. */
+/** Who last wrote an entry: an agent in a session, a plugin (`plugin:<id>`), or the user when both are null. */
 export interface MemorySource {
   agentId: AgentId | null
   sessionId: string | null
