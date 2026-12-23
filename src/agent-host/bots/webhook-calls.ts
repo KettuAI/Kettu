@@ -21,6 +21,8 @@ export interface WebhookCallStore {
   removeWebhookCalls(webhookId: string): Promise<void>
 }
 
+type Change = (call: BotWebhookDelivery) => BotWebhookDelivery
+
 const keyOf = (call: Pick<BotWebhookDelivery, 'webhookId' | 'id'>) =>
   `${call.webhookId}\n${call.id}`
 const callCursor = (call: BotWebhookDelivery): BotPageCursor => ({ at: call.at, id: call.id })
@@ -29,6 +31,11 @@ export class WebhookCallLog {
   /** The latest calls of each webhook, by Bot, in the order they were recorded, newest first. */
   private readonly recent = new Map<string, Map<string, BotWebhookDelivery[]>>()
   private readonly unsaved = new Map<string, { botId: string; call: BotWebhookDelivery }>()
+  /** Changes waiting for their call to be read from the database, in the order they were made. */
+  private readonly reading = new Map<
+    string,
+    { botId: string; webhookId: string; changes: Change[]; done: Promise<void> }
+  >()
   private saving: Promise<void> | null = null
   private failing = false
 
@@ -99,11 +106,7 @@ export class WebhookCallLog {
   }
 
   /** Changes a call among the latest; false when none matches or it stays as it is. */
-  change(
-    botId: string,
-    match: (call: BotWebhookDelivery) => boolean,
-    change: (call: BotWebhookDelivery) => BotWebhookDelivery,
-  ): boolean {
+  change(botId: string, match: (call: BotWebhookDelivery) => boolean, change: Change): boolean {
     for (const list of this.recent.get(botId)?.values() ?? []) {
       const at = list.findIndex(match)
       if (at < 0) continue
@@ -153,15 +156,71 @@ export class WebhookCallLog {
     return false
   }
 
-  /** As `change`, for one call that may have left the latest since. */
-  async changeStored(
+  /** As `amend`, also for a call that left the latest since; true when it is among them. */
+  amendStored(
     botId: string,
     webhookId: string,
     id: string,
-    change: (call: BotWebhookDelivery) => BotWebhookDelivery,
-  ): Promise<void> {
-    const call = await this.store.webhookCall(webhookId, id)
-    if (call) this.save(botId, change(call))
+    fields: Partial<BotWebhookDelivery>,
+  ): boolean {
+    if (this.amend(botId, id, fields)) return true
+    void this.changeStored(botId, webhookId, id, (call) => ({ ...call, ...fields }))
+    return false
+  }
+
+  /** A call as it is now, also one that left the latest; null when it was never recorded. */
+  async stored(botId: string, webhookId: string, id: string): Promise<BotWebhookDelivery | null> {
+    await this.reading.get(keyOf({ webhookId, id }))?.done
+    const held = this.held(botId, webhookId, id)
+    if (held) return held
+    const read = await this.store.webhookCall(webhookId, id)
+    return this.held(botId, webhookId, id) ?? read
+  }
+
+  /** A call among the latest or not saved yet, which is newer than what the database has of it. */
+  private held(botId: string, webhookId: string, id: string): BotWebhookDelivery | undefined {
+    return this.find(botId, webhookId, id) ?? this.unsaved.get(keyOf({ webhookId, id }))?.call
+  }
+
+  /**
+   * As `change`, for one call that may have left the latest since. Changes made while it is read
+   * are put on top of each other, and a call not saved yet is changed as it waits.
+   */
+  async changeStored(botId: string, webhookId: string, id: string, change: Change): Promise<void> {
+    const key = keyOf({ webhookId, id })
+    const before = this.reading.get(key)
+    if (before) {
+      before.changes.push(change)
+      return before.done
+    }
+    const held = this.held(botId, webhookId, id)
+    if (held) return this.put(botId, held, change)
+    const changes = [change]
+    const read = async (): Promise<void> => {
+      let kept: boolean
+      let call: BotWebhookDelivery | null
+      try {
+        call = await this.store.webhookCall(webhookId, id)
+      } finally {
+        // Removing its webhook or Bot takes it out, and it must not be saved again.
+        kept = this.reading.get(key)?.changes === changes
+        if (kept) this.reading.delete(key)
+      }
+      const now = this.held(botId, webhookId, id) ?? call
+      if (kept && now) {
+        this.put(botId, now, (item) => changes.reduce((last, next) => next(last), item))
+      }
+    }
+    // Set before it runs, so that it finds itself here.
+    const done = Promise.resolve().then(read)
+    this.reading.set(key, { botId, webhookId, changes, done })
+    return done
+  }
+
+  private put(botId: string, call: BotWebhookDelivery, change: Change): void {
+    if (this.change(botId, (item) => item === call, change)) return
+    const next = change(call)
+    if (next !== call) this.save(botId, next)
   }
 
   async page(
@@ -182,12 +241,16 @@ export class WebhookCallLog {
     for (const [key, item] of this.unsaved) {
       if (item.call.webhookId === webhookId) this.unsaved.delete(key)
     }
+    for (const [key, item] of this.reading) {
+      if (item.webhookId === webhookId) this.reading.delete(key)
+    }
     void this.settled().then(() => this.store.removeWebhookCalls(webhookId))
   }
 
   removeBot(botId: string): void {
     this.recent.delete(botId)
     for (const [key, item] of this.unsaved) if (item.botId === botId) this.unsaved.delete(key)
+    for (const [key, item] of this.reading) if (item.botId === botId) this.reading.delete(key)
   }
 
   /** The latest calls of every webhook, for the file an older version reads. */
@@ -207,8 +270,11 @@ export class WebhookCallLog {
     return out
   }
 
-  settled(): Promise<void> {
-    return this.saving ?? Promise.resolve()
+  /** Resolves once every change made so far is saved, or waits in the file for the database. */
+  async settled(): Promise<void> {
+    while (this.reading.size > 0 || this.saving) {
+      await Promise.all([this.saving, ...[...this.reading.values()].map((item) => item.done)])
+    }
   }
 
   private save(botId: string, call: BotWebhookDelivery): void {

@@ -671,9 +671,12 @@
 
 /* ==================== Model Picker Configurable Effort Controls ==================== */
 
+/* Beside the rail the glow ends at the divider, so only its right corners are the popup's. */
 .kettu-agent-picker .ui-mdpc__pop[data-rail] > .ui-mdpc__glow {
   grid-column: 2;
   grid-row: 1 / span 2;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
 }
 
 /* Ambient floor depth glow (scales softly with effort rank 1..3) */

@@ -4180,15 +4180,10 @@ export class AgentHost {
         },
         run: (run) => this.broadcast({ type: 'routine.run', run }),
         working: (working) => options.send({ type: 'host:routines-working', working }),
-        attention: (kind, sessionId, title, body) =>
-          this.attend({
-            type: 'host:attention',
-            sessionId,
-            kind,
-            title,
-            body,
-            front: this.front(sessionId),
-          }),
+        attention: (kind, sessionId, title, body, full) => {
+          const front = this.front(sessionId)
+          this.attend({ type: 'host:attention', sessionId, kind, title, body, front }, null, full)
+        },
         paused: (agentId, title, body) =>
           this.attend({ type: 'host:attention', kind: 'routine-paused', agentId, title, body }),
       },
@@ -5562,11 +5557,12 @@ export class AgentHost {
   /** Tells main, which shows the notice and pushes it to devices, then the plugin channels. */
   private attend(
     message: Extract<HostToMain, { type: 'host:attention' }>,
-    facts?: RequestFacts,
+    facts?: RequestFacts | null,
+    full?: string,
   ): void {
     this.options.send(message)
     try {
-      this.pluginChannels.notice(message, facts)
+      this.pluginChannels.notice(message, facts, full)
     } catch (error) {
       writeLog(
         'warn',

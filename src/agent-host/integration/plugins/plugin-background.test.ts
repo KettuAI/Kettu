@@ -71,10 +71,11 @@ const WATCH = {
       const hidden = await kettu.call('plugins.call', 'local:words', 'hidden').catch((error) => error.message)
       await kettu.call('background.schedule', 'later', { every: '5m' })
       const { schedules } = await kettu.call('background.list')
+      const [limit, days, folder] = await settings()
       await kettu.call('system.notify', { id: 'n', title: loud, onClick: 'https://example.com/clicked' })
       const { shown } = await kettu.call('system.notify', { id: 'k', kind: 'loud', title: loud })
       const kind = await kettu.call('system.notify', { kind: 'words', title: loud }).catch((error) => error.message.slice(0, 40))
-      return { notice: JSON.stringify({ loud, shown, kind, hidden, names: schedules.map((s) => s.name), settings: await settings(), text: (await kettu.call('files.read', { setting: 'folder', path: 'notes.txt' })).text }) }
+      return { notice: JSON.stringify({ loud, shown, kind, hidden, names: schedules.map((s) => s.name), settings: [limit, days, folder === 'PROJECT'], text: (await kettu.call('files.read', { setting: 'folder', path: 'notes.txt' })).text }) }
     })
   `,
 }
@@ -129,7 +130,7 @@ async function started() {
         extensions: { 'sh.kettu': { format: 1, api: 1, script: './main.js', ...entry } },
       }),
     )
-    await writeFile(path.join(folder, 'main.js'), script.replace('PROJECT', host.project))
+    await writeFile(path.join(folder, 'main.js'), script.replaceAll('PROJECT', host.project))
     return window.request('plugins.inspect', { source: { kind: 'local', path: folder } })
   }
   return { host, window, asked, inspect }
@@ -184,7 +185,8 @@ describe('a plugin that runs in the background', () => {
       kind: 'words is not a kind of notification in t',
       hidden: expect.stringContaining('offers no function'),
       names: ['later', 'default'],
-      settings: [4, ['tue'], host.project],
+      // Only whether the folder matches: a notice is cut at 300 characters, and a path can be long.
+      settings: [4, ['tue'], true],
       text: 'Buy milk',
     })
     // The page says what the folder opens: a whole disk is too much.

@@ -51,7 +51,7 @@ export const ANTIGRAVITY: AgentDefinition = {
   sharesSignIn: true,
   // `authenticate` with this method switches agy to the key in its environment; the key alone
   // does not (agy 1.5.9).
-  keySignIn: { method: 'gemini-api-key', variable: 'GEMINI_API_KEY' },
+  keySignIn: { method: 'gemini-api-key', variable: 'GEMINI_API_KEY', name: 'Gemini API key' },
   // Google and Gemini Enterprise sign in through agy's own terminal sign-in.
   terminalSignIn: { replaces: ['oauth-personal', 'oauth-business'] },
   // agy 1.5.14 drops the largest MCP tools past its customization budget, and over ACP gives the
