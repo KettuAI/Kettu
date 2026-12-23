@@ -562,6 +562,7 @@ import {
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { ProviderAutoBind } from './providers/auto-bind'
+import { CodexTerminalCatalogs } from './providers/codex-terminal-catalog'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { ProviderModelWatch } from './providers/model-watch'
@@ -3275,6 +3276,11 @@ export class AgentHost {
         key: () => this.backupKey,
         ensureKey: () => this.ensureBackupKey(),
       }),
+      codexCatalogs: new CodexTerminalCatalogs({
+        userDataPath: options.userDataPath,
+        platform,
+        programOf: (agentId) => this.agents.harnessProgram(agentId),
+      }),
       bridge: this.protocolBridge,
       log: (level, message) => this.diagnostics.log(level, message),
       onChange: (agentId, config) => {
@@ -5251,20 +5257,13 @@ export class AgentHost {
     })
     await host.providerAutoBind.start()
     host.agents.refreshProviderStates()
-    await host.agentProviders.refreshOpenCodeCache(false).catch((error: unknown) => {
-      writeLog(
-        'warn',
-        'providers',
-        `初始化 OpenCode 服务商注入缓存失败: ${(error as Error).message}`,
-      )
-    })
-    await host.agentProviders.refreshAddedCodexConfigs().catch((error: unknown) => {
-      writeLog(
-        'warn',
-        'providers',
-        `Could not initialize added Codex provider configs: ${(error as Error).message}`,
-      )
-    })
+    const notReady = (what: string) => (error: unknown) =>
+      writeLog('warn', 'providers', `${what}: ${(error as Error).message}`)
+    await host.agentProviders
+      .refreshOpenCodeCache(false)
+      .catch(notReady('初始化 OpenCode 服务商注入缓存失败'))
+    // Not waited for, as it looks for Codex; a session on such an agent waits for its own.
+    void host.agentProviders.refreshAddedCodexConfigs().catch(notReady('Codex configurations'))
     host.routines.start()
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
