@@ -166,6 +166,7 @@ import {
   validateSettingsPatch,
 } from './settings-schema'
 import { parseScreenHandover, screenHostId } from '@shared/screen-window'
+import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import type { ScreenWindows } from './remote-desktop/screen-windows'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
@@ -422,6 +423,8 @@ const SCREEN_CHANNELS = new Set<string>([
   'themes:read-css',
   'themes:read-components',
   'remote-desktop:open-viewer',
+  'remote-desktop:read-clipboard',
+  'remote-desktop:write-clipboard',
   'screen-window:target',
   'screen-window:taken',
   'screen-window:give-back',
@@ -2581,6 +2584,7 @@ export function registerIpcHandlers({
       params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
     )
   })
+  registerPageClipboardIpc(handle, clipboard)
   handle('screen-windows:list', 0, () => screenWindows.list())
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
   on('screen-window:open', (_, value) => {

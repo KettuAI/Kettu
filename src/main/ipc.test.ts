@@ -448,6 +448,8 @@ describe('mayUse', () => {
       'themes:get',
       'themes:read-css',
       'remote-desktop:open-viewer',
+      'remote-desktop:read-clipboard',
+      'remote-desktop:write-clipboard',
       'screen-window:target',
       'screen-window:taken',
       'screen-window:give-back',

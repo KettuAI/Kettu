@@ -112,6 +112,14 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
       ),
     },
     {
+      id: 'remote-desktop-clipboard',
+      setting: 'remote.remote-desktop-clipboard',
+      group,
+      render: () => (
+        <Toggle setting="shareClipboard" label={t('remote.remoteDesktop.clipboard.name')} />
+      ),
+    },
+    {
       id: 'remote-desktop-modifiers',
       setting: 'remote.remote-desktop-modifiers',
       group,
