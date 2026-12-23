@@ -209,12 +209,12 @@ function installedWorkflowByListing(
   return map
 }
 
-/** 若该社区工作流已在本地安装且自带 workflow.yaml 多语言字段，合并补充到 item.locales 缺失项。 */
+/** A workflow listing with the text its installed file gives, for its name in lists and search. */
 function withInstalledWorkflowLocales(
   item: CommunityItem,
   installed: WireWorkflowEntry | undefined,
 ): CommunityItem {
-  const wf = item.kind === 'workflow' ? installed?.workflow : null
+  const wf = item.kind === 'workflow' && !installed?.edited ? installed?.workflow : null
   if (!wf) return item
   return mergeCommunityLocales(item, workflowLocalesToMarket(wf.locales))
 }

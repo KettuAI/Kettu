@@ -1,9 +1,10 @@
 // Marketplace theme cards: drawn from MarketThemeSummary without downloading the package.
 
+import { useListingText } from './use-item-text'
 import { type KeyboardEvent } from 'react'
 import { Alert02Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
+import { type CommunityItem } from '@shared/market-community'
 import type { MarketThemeSummary } from '@shared/market-publish'
 import { themeVariant } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -85,10 +86,8 @@ export function ThemeDiscoverCard({
   hideKind?: boolean
   variant?: ThemeCardVariant
 }) {
-  const { t, i18n } = useTranslation('marketplace')
-  const locale = i18n.language
-  const name = communityName(item, locale)
-  const description = communityDescription(item, locale)
+  const { t } = useTranslation('marketplace')
+  const { name, description } = useListingText(item)
   const publisher = formatPublisherLabel(item.handle, item.official)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
 

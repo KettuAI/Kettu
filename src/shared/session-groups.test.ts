@@ -343,7 +343,9 @@ describe('session-groups waiting_background sub-agent handling (#7220)', () => {
 
     expect(groups.needsYou.map((s) => s.id)).toEqual(['sess-perm'])
     expect(groups.running.map((s) => s.id)).toEqual(['sess-a', 'sess-b', 'sess-old', 'sess-swarm'])
-    expect(groups.finished.map((s) => s.id)).toEqual(['sess-ready-unread'])
+    // A reply with background work left is not finished yet.
+    expect(groups.background.map((s) => s.id)).toContain('sess-ready-unread')
+    expect(groups.finished).toEqual([])
   })
 
   it('honors custom subagentCount override for offline and host-scoped callers', () => {

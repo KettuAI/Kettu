@@ -1,6 +1,5 @@
 import type { KeyboardEvent } from 'react'
 import type { BaseUIEvent } from '@base-ui/react/types'
-import { isDefaultAgent } from '@shared/agents'
 import type { SessionPinScope, SessionSummary } from '@shared/agent-host'
 import type { BotWorkVisibility } from '@shared/bots'
 import { canCreateChildSession } from '@shared/delegation'
@@ -580,39 +579,6 @@ export function canDeleteAtOnce(
 ): boolean {
   if (!work || work.unverified || work.items.length > 0) return false
   return !withChildren && files.every((count) => count === 0)
-}
-
-/**
- * The command that resumes the session in its harness's own CLI, run from its folder as its host
- * writes it, quoted for that host's shell by the path's form; null for a harness without one, or
- * an added agent, whose CLI reads another config folder.
- */
-export function resumeCommand(
-  summary: Pick<SessionSummary, 'agentId' | 'acpSessionId'>,
-  folder: string,
-): string | null {
-  const id = summary.acpSessionId
-  if (!id || !isDefaultAgent(summary.agentId)) return null
-  const windows = /^[a-z]:[\\/]/i.test(folder) || folder.startsWith('\\\\')
-  const quote = windows ? quoteWindows : quotePosix
-  // cmd's cd keeps the shell's drive and refuses a network path; pushd does neither.
-  const cd = `${windows ? 'pushd' : 'cd'} ${quote(folder)} && `
-  switch (summary.agentId) {
-    case 'claude-code':
-      return `${cd}claude --resume ${quote(id)}`
-    case 'codex':
-      return `${cd}codex resume ${quote(id)}`
-    default:
-      return null
-  }
-}
-
-function quotePosix(arg: string): string {
-  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
-}
-
-function quoteWindows(arg: string): string {
-  return /^[\w@%+=:,./\\-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '""')}"`
 }
 
 /** Whether a key press is the shortcut, written in `formatShortcut`'s notation. */

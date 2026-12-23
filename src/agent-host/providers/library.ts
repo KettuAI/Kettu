@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
+import { hostFetch } from '../network'
 import { uniqueAtomicTempPath } from '../settings-file'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import { pluginProvider } from '@shared/plugin-additions'
@@ -487,7 +488,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.bundledManifest = deps.bundledManifest ?? loadBundledProviderManifest()
     this.manifestKeys = deps.manifestKeys ?? PROVIDERS_MANIFEST_KEYS
     this.manifestUrl = deps.manifestUrl ?? PROVIDERS_MANIFEST_URL
-    this.fetchFn = deps.fetch ?? fetch
+    this.fetchFn = deps.fetch ?? hostFetch
     this.now = deps.now ?? (() => Date.now())
     this.log = deps.log ?? (() => {})
   }

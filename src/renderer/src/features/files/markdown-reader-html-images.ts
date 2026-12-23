@@ -3,6 +3,7 @@
 // the host through previewImagePath.
 
 import type { JSONContent } from '@tiptap/core'
+import { inlineImage } from '@shared/inline-image'
 import type { MediaGrant } from '@shared/media'
 import {
   imageSizeStyle,
@@ -549,22 +550,47 @@ export function collectReaderImages(content: JSONContent, out: string[] = []): s
   return out
 }
 
+/** What stands in for a picture written into the file that is not drawn. */
+export interface InlineImageFallback {
+  /** Said of one past the size limit. */
+  tooLarge?: string
+  /** The URLs of those that turned out not to be pictures, which show their alt text. */
+  failed?: ReadonlySet<string>
+}
+
+/** The words for an inline picture past the size limit. */
+export function tooLargeText(alt: string, tooLarge: string | undefined): string {
+  return [alt, tooLarge].filter(Boolean).join(' · ')
+}
+
 /**
- * Replaces each Markdown `image` node's `src` with the granted media URL for its raw source, or
- * `null` for any other URL, so an image never loads beside the page or directly from the network.
+ * Replaces each Markdown `image` node's `src` with the granted media URL for its raw source, its
+ * own data for a picture written into the file, or `null` for any other URL, so an image never
+ * loads beside the page or directly from the network.
  */
 export function withGrantedReaderImages(
   content: JSONContent,
   granted: ReadonlyMap<string, MediaGrant>,
+  fallback: InlineImageFallback = {},
 ): JSONContent {
   if (content.type === 'image') {
     const src = typeof content.attrs?.src === 'string' ? content.attrs.src : ''
-    return { ...content, attrs: { ...content.attrs, src: granted.get(src)?.url ?? null } }
+    const inline = inlineImage(src)
+    const alt = typeof content.attrs?.alt === 'string' ? content.attrs.alt : ''
+    const text =
+      inline === 'too-large'
+        ? tooLargeText(alt, fallback.tooLarge)
+        : inline && fallback.failed?.has(inline.url)
+          ? alt
+          : ''
+    if (text) return { type: 'paragraph', content: [{ type: 'text', text }] }
+    const own = inline && inline !== 'too-large' ? inline.url : null
+    return { ...content, attrs: { ...content.attrs, src: granted.get(src)?.url ?? own } }
   }
   if (!content.content) return content
   return {
     ...content,
-    content: content.content.map((child) => withGrantedReaderImages(child, granted)),
+    content: content.content.map((child) => withGrantedReaderImages(child, granted, fallback)),
   }
 }
 
@@ -624,6 +650,31 @@ export function createLocalHtmlImage(
 }
 
 /**
+ * The node for an HTML `<img>` whose picture is written into the file: the image, which gives way
+ * to its alt text when it cannot be drawn, or words for one past the size limit. Null for any
+ * other image.
+ */
+export function createInlineHtmlImage(
+  parsed: Pick<ParsedHtmlImage, 'src' | 'alt' | 'title' | 'width' | 'height'>,
+  tooLarge: string | undefined,
+  inline: boolean,
+  doc: Document = document,
+): HTMLImageElement | Text | null {
+  const picture = inlineImage(parsed.src)
+  if (picture === null) return null
+  if (picture === 'too-large') return doc.createTextNode(tooLargeText(parsed.alt, tooLarge))
+  const img = doc.createElement('img')
+  if (inline) img.dataset.inlineHtmlImage = ''
+  img.alt = parsed.alt
+  if (parsed.title) img.title = parsed.title
+  img.decoding = 'async'
+  applyImageDimensions(img, parsed.width, parsed.height, undefined)
+  img.addEventListener('error', () => img.replaceWith(doc.createTextNode(parsed.alt)))
+  img.src = picture.url
+  return img
+}
+
+/**
  * Builds a safe DOM container for local HTML `<img>` elements found in `source`, or returns null
  * when `source` contains no local `<img>` elements.
  */
@@ -654,11 +705,12 @@ export function buildHtmlImageBlock(
 
 /**
  * Replaces literal `<img ...>` tags inside text nodes of `root` (skipping `<code>` and `<pre>`)
- * with safe local `<img>` elements or plain alt text.
+ * with safe local or inline `<img>` elements or plain alt text.
  */
 export function replaceInlineHtmlImages(
   root: HTMLElement,
   granted: ReadonlyMap<string, MediaGrant>,
+  tooLarge?: string,
 ): void {
   const textNodes: Text[] = []
   const collect = (node: Node): void => {
@@ -686,7 +738,10 @@ export function replaceInlineHtmlImages(
       if (parsed.start > cursor) {
         fragment.append(document.createTextNode(text.slice(cursor, parsed.start)))
       }
-      if (isLocalImage(parsed.src)) {
+      const picture = createInlineHtmlImage(parsed, tooLarge, true)
+      if (picture) {
+        fragment.append(picture)
+      } else if (isLocalImage(parsed.src)) {
         fragment.append(createLocalHtmlImage(parsed, granted, true))
       } else if (parsed.alt) {
         fragment.append(document.createTextNode(parsed.alt))

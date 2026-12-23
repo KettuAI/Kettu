@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
 import path from 'node:path'
+import { hostFetch } from '../network'
 import { LocalizedError } from '../localized-error'
 import { mapLimit } from '../map-limit'
 import { entryPath } from './tarball'
@@ -160,7 +161,7 @@ const api = (
 export async function commitAt(
   repository: GithubRepository,
   ref: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<string> {
   const path = `commits/${encodeURIComponent(ref)}`
   const body = await api(repository, path, 'application/vnd.github.sha', 1024, fetcher)
@@ -201,7 +202,7 @@ const filled = (value: unknown): string | null =>
 /** A repository's description, homepage, topics and license, in one request of GitHub's API. */
 export async function repositoryInfo(
   repository: GithubRepository,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<RepositoryInfo> {
   const answer = parsed(
     await api(repository, '', 'application/vnd.github+json', INFO_BYTES, fetcher),
@@ -220,7 +221,7 @@ export async function repositoryInfo(
 /** The newest release that is out and no pre-release; null for a repository without one. */
 export async function latestRelease(
   repository: GithubRepository,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<RepositoryRelease | null> {
   const answer = parsed(
     await api(repository, 'releases/latest', 'application/vnd.github+json', INFO_BYTES, fetcher),
@@ -233,7 +234,7 @@ export async function latestRelease(
 export async function releaseAt(
   repository: GithubRepository,
   tag: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<RepositoryRelease> {
   const path = `releases/tags/${tag.split('/').map(encodeURIComponent).join('/')}`
   const answer = parsed(
@@ -249,7 +250,7 @@ const isSize = (value: unknown): value is number =>
 export async function treeAt(
   repository: GithubRepository,
   commit: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<RepositoryTree> {
   const path = `git/trees/${commit}?recursive=1`
   const body = await api(repository, path, 'application/vnd.github+json', TREE_BYTES, fetcher)
@@ -290,7 +291,7 @@ export async function fileAt(
   repository: GithubRepository,
   commit: string,
   file: Pick<TreeFile, 'path' | 'sha' | 'size'>,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
   stop?: AbortSignal,
 ): Promise<Buffer> {
   const data = await get(rawUrl(repository, commit, file.path), file.size, {}, fetcher, stop)
@@ -371,7 +372,7 @@ export async function filesAt(
   repository: GithubRepository,
   commit: string,
   files: readonly Pick<TreeFile, 'path' | 'sha' | 'size'>[],
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<Map<string, Buffer>> {
   const wanted = [...new Map(files.map((file) => [file.sha, file])).values()]
   const read = new Map<string, Buffer>()
@@ -396,7 +397,7 @@ export async function saveFilesAt(
   files: readonly Pick<TreeFile, 'path' | 'sha' | 'size'>[],
   dir: string,
   take: (sha: string, saved: string) => Promise<void>,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
   stop?: AbortSignal,
 ): Promise<void> {
   const wanted = [...new Map(files.map((file) => [file.sha, file])).values()]

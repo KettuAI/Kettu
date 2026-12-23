@@ -1169,7 +1169,7 @@ export function place(
       height: Math.max(top + rows * least, bottom) + 20,
     }
   }
-  const top = cloud.y + cloud.h + (compact ? 38 : 84)
+  const top = cloud.y + cloud.h + (compact ? 52 : 84)
   const rowStep = compact ? 48 : 112
   const least = Math.max(compact ? 44 : 62, tallest([...columns.left, ...columns.right]) + 6)
   const fit = (count: number): number =>
@@ -1238,13 +1238,14 @@ export function place(
       columns.moreRight > 0
         ? { x: width - pad, y: rightTop + columns.right.length * rightStep + 4 }
         : null,
-    zones: compact
-      ? { left: null, right: null }
-      : { left: { x: pad, y: leftTop - 28 }, right: { x: width - pad, y: rightTop - 28 } },
+    zones: {
+      left: { x: pad, y: leftTop - (compact ? 20 : 28) },
+      right: { x: width - pad, y: rightTop - (compact ? 20 : 28) },
+    },
     top: leftTop,
     ways: {
       band: bottomOfBand,
-      lanes: { from: bottomOfBand + 4, to: top - (compact ? 4 : 30) },
+      lanes: { from: bottomOfBand + 4, to: top - (compact ? 22 : 30) },
       gutters,
       reach,
       foot: !beside,

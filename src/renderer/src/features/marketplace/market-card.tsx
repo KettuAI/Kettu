@@ -1,17 +1,11 @@
 // The single Marketplace card (D2): tile, name with one trust signal (verified badge OR community
 // installs, never both), publisher · kind, description, and one action (Install or ✓ Installed).
 
+import { useInstalledText, useListingText } from './use-item-text'
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  communityDescription,
-  communityName,
-  kettuId,
-  mergeCommunityLocales,
-  pluginContentsLocales,
-  type CommunityItem,
-} from '@shared/market-community'
+import { kettuId, type CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
@@ -63,12 +57,7 @@ import { useListingWorkflow, useWorkflowStanding } from './workflow-actions'
 import { WorkflowUpdateButton } from './workflows'
 import { MarketCardPart, type MarketCardKind } from './item-parts'
 import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
-import {
-  communityWorkflowDescription,
-  communityWorkflowName,
-  kettuPublisher,
-  workflowName,
-} from './workflow-model'
+import { kettuPublisher } from './workflow-model'
 
 /** Unified publisher field: publisher name followed by the blue verified check when verified. */
 export function PublisherField({
@@ -426,7 +415,7 @@ function WorkflowDiscoverCard({
   hideKind?: boolean
 }) {
   const { t, i18n } = useTranslation('marketplace')
-  const name = workflowName(entry, i18n.language)
+  const { name } = useInstalledText().workflow(entry)
   const kettu = kettuPublisher(entry)
   const publisher = kettu
     ? 'Kettu'
@@ -505,22 +494,8 @@ function CommunityItemCard({
   tab: MarketplaceTab
   hideKind?: boolean
 }) {
-  const { t, i18n } = useTranslation('marketplace')
-  const locale = i18n.language
-  const addedWorkflow = useListingWorkflow(item.kind === 'workflow' ? item.id : null)
-  const installedPlugin = usePluginOfListing(item.kind === 'agent-plugin' ? item.id : null)
-  const localizedItem =
-    item.kind === 'agent-plugin'
-      ? mergeCommunityLocales(item, pluginContentsLocales(installedPlugin?.contents))
-      : item
-  const name =
-    item.kind === 'workflow'
-      ? communityWorkflowName(item, addedWorkflow?.workflow, locale)
-      : communityName(localizedItem, locale)
-  const description =
-    item.kind === 'workflow'
-      ? communityWorkflowDescription(item, addedWorkflow?.workflow, locale)
-      : communityDescription(localizedItem, locale)
+  const { t } = useTranslation('marketplace')
+  const { name, description } = useListingText(item)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const publisher = formatPublisherLabel(item.handle, item.official)
   const kindKey = COMMUNITY_KIND_KEY[item.kind]

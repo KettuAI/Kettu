@@ -2,6 +2,7 @@
 // package's picture for the mode when it has one), then the header, the facts grid, contrast and
 // custom CSS notes, what installing changes and the description.
 
+import { useListingText } from './use-item-text'
 import { useMemo, useState, type CSSProperties } from 'react'
 import {
   Alert02Icon,
@@ -20,7 +21,6 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { communityDescription, communityName } from '@shared/market-community'
 import type { MarketListing, MarketThemePart } from '@shared/market-publish'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import {
@@ -94,17 +94,17 @@ export function ThemeListingPage({
   back: () => void
   preview?: boolean
 }) {
-  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
+  const { t } = useTranslation(['marketplace', 'settings', 'common', 'files'])
   const scope = useHostScope()
   const formatReason = useReason()
-  const locale = i18n.language
   const appDark = useDark()
   const [reporting, setReporting] = useState(false)
   const [savePackageOpen, setSavePackageOpen] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
 
-  const localizedName = communityName(listing, locale)
-  const localizedDescription = communityDescription(listing, locale)
+  const { name: localizedName, description: localizedDescription } = useListingText(listing, {
+    preview,
+  })
   const publisherName = formatPublisherLabel(listing.handle, listing.official)
   const updated = Date.parse(listing.updatedAt)
 

@@ -1,10 +1,12 @@
 // What the remote desktop host asks of the computer it runs on, through Electron.
 
-import { powerMonitor, powerSaveBlocker } from 'electron'
+import { clipboard, powerMonitor, powerSaveBlocker } from 'electron'
+import { ownClipboard } from './clipboard'
 import type { DisplaySleepBlocker } from './display-wake'
 import { isMacScreenLocked } from './screen-lock'
 
 export const hostSystem = {
+  clipboard: ownClipboard(clipboard),
   displaySleepBlocker: {
     start: () => powerSaveBlocker.start('prevent-display-sleep'),
     stop: (id) => powerSaveBlocker.stop(id),
