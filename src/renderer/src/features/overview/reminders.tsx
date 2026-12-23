@@ -25,12 +25,13 @@ import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { HomeContextMarkdown, HomeFacts } from './home-agent-message'
 import { StageActionDock } from './home-blocking-detail'
 import { OverviewRow } from './overview-parts'
+import { HomeMark } from './queue-rows'
 import { useProjectName, type RemindedSession } from './use-reminders'
 
 const glideReminders = pageGlide('.k-ov-routine-row')
 
 export const QueueReminderRow = memo(function QueueReminderRow({
-  item: { key, summary, title, askedAt },
+  item: { key, summary, title, hostId, askedAt },
   selected,
   remoteHost,
   now,
@@ -44,6 +45,9 @@ export const QueueReminderRow = memo(function QueueReminderRow({
 }) {
   const { t } = useTranslation('overview')
   const project = useProjectName()(summary)
+  const mark = (
+    <HomeMark size={14} agentId={summary.agentId} agentHostId={hostId} sessionId={summary.id} />
+  )
   const root = { 'data-home-row-key': key, role: 'option', 'aria-selected': selected } as const
   return (
     <OverviewRow
@@ -57,7 +61,7 @@ export const QueueReminderRow = memo(function QueueReminderRow({
       time={shortAgo(askedAt, now)}
       selected={selected}
       onOpen={() => onSelect(key)}
-      mark={<Icon icon={Clock01Icon} size={14} />}
+      mark={mark}
       root={root}
     >
       <div
@@ -75,9 +79,7 @@ export const QueueReminderRow = memo(function QueueReminderRow({
         }}
       >
         <span className="k-ov-q-row__slot">
-          <span className="k-ov-q-row__mark">
-            <Icon icon={Clock01Icon} size={14} />
-          </span>
+          <span className="k-ov-q-row__mark">{mark}</span>
         </span>
         <div className="k-ov-q-row__content">
           <div className="k-ov-q-row__top">
@@ -88,7 +90,7 @@ export const QueueReminderRow = memo(function QueueReminderRow({
           </div>
           <div className="k-ov-q-row__sub">
             <span className="k-ov-q-row__kind">
-              <span className="k-ov-dot" data-tone="primary" aria-hidden="true" />
+              <Icon icon={Clock01Icon} size={12} />
               <span>{t('reminder.tag')}</span>
             </span>
             <span aria-hidden="true">·</span>
@@ -246,7 +248,6 @@ export function PendingReminders({
           const change = (at: Element | null) =>
             openTimeMenu({ ...sessionTimeAsk(summary.id, title), named: at === null }, at)
           const cancel = () => void cancelWithUndo(summary.id)
-          const meta = [time, countdown, reminder.note, project, remote].filter(Boolean)
           return (
             <OverviewRow
               key={key}
@@ -271,9 +272,15 @@ export function PendingReminders({
                     {title}
                   </div>
                   <div className="k-ov-routine-row__meta">
-                    <span className="truncate" dir="auto">
-                      {meta.join(' · ')}
-                    </span>
+                    <span className="k-ov-mono shrink-0">{time}</span>
+                    {reminder.note ? (
+                      // A long note leaves room for where the session is.
+                      <MetaPart className="max-w-1/2 shrink-0 truncate">{reminder.note}</MetaPart>
+                    ) : (
+                      countdown && <MetaPart className="shrink-0">{countdown}</MetaPart>
+                    )}
+                    <MetaPart className="truncate">{project}</MetaPart>
+                    {remote && <MetaPart className="truncate">{remote}</MetaPart>}
                   </div>
                 </button>
                 <Button
@@ -285,7 +292,7 @@ export function PendingReminders({
                   {t('reminder.change')}
                 </Button>
                 <Button
-                  variant="ghost"
+                  variant="outline"
                   size="xs"
                   className="k-ov-routine-row__run"
                   onClick={cancel}
@@ -298,6 +305,17 @@ export function PendingReminders({
         })}
       </div>
     </section>
+  )
+}
+
+function MetaPart({ className, children }: { className: string; children: string }) {
+  return (
+    <>
+      <span aria-hidden="true">·</span>
+      <span className={className} dir="auto">
+        {children}
+      </span>
+    </>
   )
 }
 
