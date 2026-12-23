@@ -363,7 +363,7 @@ import { resultsSinceMessage } from './bots/routine-results'
 import type { BotRecordStore } from './bots/records/calls'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
-import { BotTools } from './bots/tools'
+import { BotTools, HANDOFF_TO_BOT } from './bots/tools'
 import { BotWorkUserSends } from './bots/user-send'
 import { memoryRowPatch } from './settings/memory-rows'
 import {
@@ -565,6 +565,7 @@ import {
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { ProviderAutoBind } from './providers/auto-bind'
+import { CodexTerminalCatalogs } from './providers/codex-terminal-catalog'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { ProviderModelWatch } from './providers/model-watch'
@@ -2989,6 +2990,11 @@ export class AgentHost {
           this.bots.rearmForRework(targetHostId, sessionId),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
+        botFollowUpReport: (targetHostId, sessionId, options) =>
+          this.bots.keepFollowUpReport(targetHostId, sessionId, options),
+        canHandOff: (sessionId) =>
+          this.settings.bots?.allowAgentHandoff !== false &&
+          this.artifactService.offersTool(sessionId, HANDOFF_TO_BOT),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           const started = await this.bots.dispatchAsking(
@@ -3012,6 +3018,7 @@ export class AgentHost {
               ...(params.visibility ? { visibility: params.visibility } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
+              ...(params.report === false ? { report: false as const } : {}),
               ...(params.fromFolderWork
                 ? { parentSessionId: params.sourceSessionId }
                 : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
@@ -3276,6 +3283,11 @@ export class AgentHost {
         log,
         key: () => this.backupKey,
         ensureKey: () => this.ensureBackupKey(),
+      }),
+      codexCatalogs: new CodexTerminalCatalogs({
+        userDataPath: options.userDataPath,
+        platform,
+        programOf: (agentId) => this.agents.harnessProgram(agentId),
       }),
       bridge: this.protocolBridge,
       log: (level, message) => this.diagnostics.log(level, message),
@@ -5246,20 +5258,13 @@ export class AgentHost {
     })
     await host.providerAutoBind.start()
     host.agents.refreshProviderStates()
-    await host.agentProviders.refreshOpenCodeCache(false).catch((error: unknown) => {
-      writeLog(
-        'warn',
-        'providers',
-        `初始化 OpenCode 服务商注入缓存失败: ${(error as Error).message}`,
-      )
-    })
-    await host.agentProviders.refreshAddedCodexConfigs().catch((error: unknown) => {
-      writeLog(
-        'warn',
-        'providers',
-        `Could not initialize added Codex provider configs: ${(error as Error).message}`,
-      )
-    })
+    const notReady = (what: string) => (error: unknown) =>
+      writeLog('warn', 'providers', `${what}: ${(error as Error).message}`)
+    await host.agentProviders
+      .refreshOpenCodeCache(false)
+      .catch(notReady('初始化 OpenCode 服务商注入缓存失败'))
+    // Not waited for, as it looks for Codex; a session on such an agent waits for its own.
+    void host.agentProviders.refreshAddedCodexConfigs().catch(notReady('Codex configurations'))
     host.routines.start()
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
@@ -11250,7 +11255,7 @@ export class AgentHost {
         void projects.refreshMissing()
         return projects.listScanned()
       },
-      'projects.add': ({ path }) => projects.add(path),
+      'projects.add': ({ path, asNew }) => projects.add(path, { asNew }),
       'projects.update': ({
         path,
         name,
@@ -11283,10 +11288,7 @@ export class AgentHost {
         projects.cancelDeepScan(projects.matchPrimary(path), scanId),
       'projects.addRepository': ({ path, repositoryPath }) =>
         projects.addRepository(projects.matchPrimary(path), repositoryPath),
-      'projects.checkFolder': ({ path, to }) => this.folderChange.check(path, to),
-      'projects.changeFolder': ({ path, to }) => this.folderChange.start(mcpId(), path, to),
-      'projects.folderChange': () => this.folderChange.state(),
-      'projects.cancelFolderChange': () => ({ cancelled: this.folderChange.cancel() }),
+      ...this.folderChange.handlers(mcpId),
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)

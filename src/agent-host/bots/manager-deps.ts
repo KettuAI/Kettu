@@ -614,6 +614,8 @@ export interface DispatchParams {
   retryOf?: string
   /** Earlier work of this Bot that must be done before this work starts. */
   after?: string
+  /** Wake the chat only when the work fails, expires or needs an answer. */
+  report?: false
 }
 
 export interface BotHandoffParams {
