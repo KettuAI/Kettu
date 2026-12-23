@@ -1076,10 +1076,7 @@ export function SessionMenuItems({
     newInWorktree: context.newInWorktree,
     removeWorktree: context.removeWorktree,
   })
-  const copyItems = rowCopyItems({
-    resume: context.resume,
-    rename: context.rename && place === 'row' && summary.origin !== 'bot_work',
-  })
+  const copyItems = rowCopyItems({ resume: context.resume })
   const groups = sessionMenuGroups(summary, context)
   return (
     <>
