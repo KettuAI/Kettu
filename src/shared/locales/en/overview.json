@@ -224,6 +224,7 @@
           "document": "Doc",
           "slides": "Slides",
           "sheet": "Sheet",
+          "diagram": "Diagram",
           "web": "Web",
           "canvas": "Canvas"
         }

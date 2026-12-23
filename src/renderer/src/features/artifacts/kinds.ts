@@ -2,6 +2,7 @@ import {
   BrowserIcon,
   File01Icon,
   GridTableIcon,
+  HierarchySquare02Icon,
   PaintBoardIcon,
   Presentation01Icon,
 } from '@hugeicons/core-free-icons'
@@ -13,6 +14,7 @@ export const KIND_ICON: Record<ArtifactKind, NonNullable<MenuItem['icon']>> = {
   document: File01Icon,
   slides: Presentation01Icon,
   sheet: GridTableIcon,
+  diagram: HierarchySquare02Icon,
   web: BrowserIcon,
   canvas: PaintBoardIcon,
 }

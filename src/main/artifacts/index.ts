@@ -24,9 +24,11 @@ import type { ArtifactContentResult, ArtifactExportResult } from '@shared/host-c
 import type { ArtifactOpenResult } from '@shared/ipc'
 import { PortRequestError } from '@shared/port-rpc'
 import type { CustomShortcutOverrides } from '@shared/shortcuts'
+import { PNG_SCALE, svgSize } from '@shared/diagram/svg'
 import { sendEvent } from '../events'
 import { writeExportFileAtomic } from '../export-write'
 import { locale, t } from '../i18n'
+import { rasterizeImageToPng } from '../media-rasterize'
 import { ArtifactFiles, parseVersion } from './files'
 import { filterArtifactRequests, guardArtifactFrames } from './guards'
 import { ARTIFACT_SCHEME, ArtifactOrigins, originId } from './origins'
@@ -331,6 +333,7 @@ export class Artifacts {
           message: 'Not a format this type exports to',
         })
       }
+      if (as === 'png') return this.diagramPng(wanted.id, wanted.version, (sheet ?? 0) as number)
       return this.converted(
         wanted.id,
         wanted.version,
@@ -339,6 +342,20 @@ export class Artifacts {
         type.name === 'sheet' ? await this.sheetResults(wanted.id, wanted.version) : undefined,
       )
     })
+  }
+
+  /** A diagram's page as a PNG, drawn from its SVG in the sealed session pictures are drawn in. */
+  private async diagramPng(id: string, version: number, page: number): Promise<ExportedFile[]> {
+    const [made] = await this.converted(id, version, 'svg', page)
+    const size = made && svgSize(Buffer.from(made.bytes).toString('utf8'))
+    const png =
+      size &&
+      (await rasterizeImageToPng(made.bytes, 'image/svg+xml', {
+        width: size.width * PNG_SCALE,
+        height: size.height * PNG_SCALE,
+      }))
+    if (!png) throw new Error(t('artifacts.exportFailed', { reason: 'PNG' }))
+    return [{ path: 'diagram.png', bytes: png }]
   }
 
   /** A version's PDF, for a paired device to save: typed PDF-capable versions and HTML pages. */

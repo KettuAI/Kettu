@@ -32,6 +32,7 @@ import type { CanvasEvent } from '@shared/artifact-canvas'
 import type { ArtifactBrief } from '@shared/host-control'
 import { withParamValues, type ParamValue } from '@shared/artifact-params'
 import { compareVersions, type ArtifactChanges } from '@shared/artifact-changes'
+import { DIAGRAM_FILE } from '@shared/diagram/format'
 import { HostError } from '../errors'
 import { t, tEnglish } from '../i18n'
 import type { LogFn } from '../storage'
@@ -41,6 +42,7 @@ import { editElement, EditError, type ElementChange } from './element-edit'
 import { newArtifactId, ulid } from './ids'
 import { LiveCanvases, type DetachedCanvas } from './live-canvas'
 import { ViewerEdits } from './viewer-edits'
+import { currentNodeAnchors } from './node-anchors'
 import { countPages } from './pages'
 import type {
   ArtifactCallName,
@@ -832,16 +834,23 @@ export class ArtifactStore {
    * later version has it again.
    */
   async threads(id: string, { project }: Reach = {}): Promise<CommentThread[]> {
-    const threads = await this.call('threads', {
+    const kept = await this.call('threads', {
       id,
       project: project ?? null,
       accountId: this.currentAccountId,
     })
-    const stale = threads.filter((t) => t.anchor.offset !== null)
-    if (stale.length === 0) return threads
+    const stale = kept.filter((t) => t.anchor.offset !== null)
+    const onNodes = kept.some((t) => t.anchor.nodes)
+    if (stale.length === 0 && !onNodes) return kept
     const found = await this.get(id, project ? { project } : {}).catch(() => null)
-    if (!found) return threads
+    if (!found) return kept
     const head = found.version.version
+    if (onNodes) {
+      const file = found.files.find((f) => f.path === DIAGRAM_FILE)
+      const text = file ? (await this.bytes(found, file)).toString('utf8') : null
+      return currentNodeAnchors(kept, text, head)
+    }
+    const threads = kept
     const texts = new Map<string, string | null>()
     // A frame removed from a canvas leaves its file in the version, so the file alone cannot tell.
     const sheet = found.type ? undefined : found.files.find((f) => f.path === CANVAS_FILE)
@@ -1243,6 +1252,8 @@ export class ArtifactStore {
           return changes.sections.map(({ slug }) => ({ kind: 'section', slug: slug ?? '' }))
         case 'slides':
           return changes.slides.map(({ number }) => ({ kind: 'slide', number }))
+        case 'nodes':
+          return changes.nodes.map(({ page, id: node }) => ({ kind: 'node', page, id: node }))
         case 'ranges':
           // A workbook's cells move with the edits around them, so it is held whole.
           return [{ kind: 'whole' }]
@@ -1461,6 +1472,8 @@ function pieceKey(piece: ArtifactPiece): string {
       return `section:${piece.slug}`
     case 'slide':
       return `slide:${piece.number}`
+    case 'node':
+      return `node:${piece.page}/${piece.id}`
     case 'whole':
       return 'whole'
   }

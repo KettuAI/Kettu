@@ -1,6 +1,6 @@
 // Exports of typed artifacts made on the host: a document to Word and Markdown, a deck to
-// PowerPoint, a workbook to Excel and one of its sheets to CSV. A deck's and a workbook's PDF is
-// printed by a client that renders its viewer.
+// PowerPoint, a workbook to Excel and one of its sheets to CSV, a diagram's page to SVG and Mermaid. A deck's and a workbook's PDF is
+// printed by a client that renders its viewer, and a diagram's PNG drawn by one.
 
 import { isImagePath } from '@shared/artifact-document'
 import {
@@ -18,6 +18,9 @@ import {
   type ExportedFile,
   isExportFormat,
 } from '@shared/artifact-types'
+import { parseDiagram } from '@shared/diagram/format'
+import { writeMermaid } from '@shared/diagram/mermaid-write'
+import { diagramSvg } from '@shared/diagram/svg'
 import type { ArtifactStore, FoundVersion } from '../store'
 
 /** An export this host cannot make: of a plain artifact, or to a format the type has not. */
@@ -30,7 +33,7 @@ export class ExportError extends Error {
 
 /** The formats the host converts to itself. */
 export function exportsOnHost(format: ArtifactExportFormat): boolean {
-  return format !== 'pdf'
+  return format !== 'pdf' && format !== 'png'
 }
 
 /**
@@ -41,7 +44,10 @@ export async function exportVersion(
   store: ArtifactStore,
   found: FoundVersion,
   format: ArtifactExportFormat,
-  /** For CSV, the sheet to write, from 0; one that shows when it is hidden or past the last. */
+  /**
+   * For CSV, the sheet to write, from 0; one that shows when it is hidden or past the last. For a
+   * diagram, the page.
+   */
   sheet = 0,
   /**
    * For a workbook, its formula cells' results as a viewer worked them out, since the host has no
@@ -93,6 +99,14 @@ export async function exportVersion(
       }
       const { workbookXlsx } = await import('./xlsx')
       return [{ path: name, bytes: await workbookXlsx(title, book) }]
+    }
+    case 'svg':
+    case 'mmd': {
+      const parsed = parseDiagram(text)
+      if ('problems' in parsed) throw new ExportError(parsed.problems.join(' '))
+      const page = parsed.diagram.pages[sheet] ?? parsed.diagram.pages[0]!
+      const made = format === 'svg' ? diagramSvg(page).svg : writeMermaid(page)
+      return [{ path: name, bytes: Buffer.from(made, 'utf8') }]
     }
     default:
       throw new ExportError(`${format} is not made on the host`)

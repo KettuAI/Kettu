@@ -1,3 +1,4 @@
+import { withArtifactTypes } from './artifact-types-asked'
 import type {
   HostEvent,
   HostMethod,
@@ -537,8 +538,9 @@ export function host<M extends HostMethod>(
 export function hostAt<M extends HostMethod>(
   hostId: string | null,
   method: M,
-  params: HostParams<M>,
+  given: HostParams<M>,
 ): Promise<HostResult<M>> {
+  const params = withArtifactTypes(method, given)
   const contextSessionId =
     typeof params === 'object' &&
     params !== null &&

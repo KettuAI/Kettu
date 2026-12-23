@@ -38,6 +38,14 @@ export function anchorsOfGroup(group: PickedGroup, shown: ShownVersion): Comment
   }))
 }
 
+/** "node “Refund”", or "“Refund” and 2 more" for several. */
+function nodesLabel({ nodes, text }: CommentAnchor): string {
+  const more = nodes!.ids.length - 1
+  return more > 0
+    ? i18n.t('artifacts:anchor.nodes', { text: snippet(text), count: more })
+    : i18n.t('artifacts:anchor.node', { text: snippet(text) || nodes!.ids[0]! })
+}
+
 /** "General › button “Save changes”", or the page alone, or the element alone. */
 export function anchorLabel(anchor: CommentAnchor): string {
   const page = anchor.page
@@ -46,9 +54,11 @@ export function anchorLabel(anchor: CommentAnchor): string {
   const element =
     anchor.tag === null
       ? null
-      : anchor.text
-        ? i18n.t('artifacts:anchor.element', { tag: anchor.tag, text: snippet(anchor.text) })
-        : anchor.tag
+      : anchor.nodes
+        ? nodesLabel(anchor)
+        : anchor.text
+          ? i18n.t('artifacts:anchor.element', { tag: anchor.tag, text: snippet(anchor.text) })
+          : anchor.tag
   if (page && element) return i18n.t('artifacts:anchor.inPage', { page, element })
   return element ?? page ?? i18n.t('artifacts:anchor.page')
 }
@@ -69,7 +79,9 @@ function dataLine(anchor: CommentAnchor): string {
     const name = anchor.page.name === null ? '' : ` "${snippet(anchor.page.name)}"`
     parts.push(`page ${anchor.page.number}${name}`)
   }
-  if (anchor.tag !== null) {
+  if (anchor.nodes) {
+    parts.push(`page id ${anchor.nodes.page}, node ids ${anchor.nodes.ids.join(', ')}`)
+  } else if (anchor.tag !== null) {
     const at =
       anchor.offset === null || anchor.missing
         ? ', made by a script'

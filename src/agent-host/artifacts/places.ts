@@ -1,13 +1,16 @@
 // The places in a version that an agent may link to in a reply: a canvas's frames, a document's
-// sections, a deck's slides and a workbook's sheets, each with its name and link.
+// sections, a deck's slides, a workbook's sheets and a diagram's pages and nodes, each with its name and link.
 
 import type { ArtifactChanges } from '@shared/artifact-changes'
 import { documentSections, slideTitle } from '@shared/artifact-changes'
 import { artifactLink, slidePlace } from '@shared/artifact-links'
 import { parseWorkbook } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
+import { nodeKey } from '@shared/artifact-change-walk'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
+import { nodeName } from '@shared/diagram/drawing'
+import { parseDiagram } from '@shared/diagram/format'
 import type { ArtifactStore, FoundVersion } from './store'
 
 /** The most places a result lists; the rest are counted. */
@@ -16,11 +19,11 @@ export const PLACES = 100
 const PLACES_IN_TEXT = 20
 
 export interface Place {
-  kind: 'frame' | 'section' | 'slide' | 'sheet'
+  kind: 'frame' | 'section' | 'slide' | 'sheet' | 'page' | 'node'
   /** A frame with its canvas page's name, such as "Home · Streak card". */
   name: string
   link: string
-  /** What a comparison names it by: a frame's id, a section's slug, a slide's number, a sheet's name. */
+  /** What a comparison names it by: a frame's id, a section's slug, a slide's number, a sheet's name, a node with its page. */
   key: string
 }
 
@@ -81,6 +84,30 @@ export async function placesOf(store: ArtifactStore, found: FoundVersion): Promi
           key: sheet.name,
         }))
     }
+    if (found.type?.name === 'diagram') {
+      const json = await text(store, found, CONTENT_ENTRIES.diagram)
+      const parsed = json === null ? null : parseDiagram(json)
+      if (!parsed || !('diagram' in parsed)) return []
+      const { pages } = parsed.diagram
+      return pages.flatMap((page) => [
+        ...(pages.length > 1
+          ? [
+              {
+                kind: 'page' as const,
+                name: page.name,
+                link: artifactLink(id, { kind: 'page', id: page.id }),
+                key: page.id,
+              },
+            ]
+          : []),
+        ...page.nodes.map((node) => ({
+          kind: 'node' as const,
+          name: pages.length > 1 ? `${page.name} · ${nodeName(node, 60)}` : nodeName(node, 60),
+          link: artifactLink(id, { kind: 'node', page: page.id, id: node.id }),
+          key: nodeKey(page.id, node.id),
+        })),
+      ])
+    }
     const json = await text(store, found, CANVAS_FILE)
     if (json === null) return []
     const doc = parseCanvasDoc(json)
@@ -112,7 +139,9 @@ export function changedPlaces(places: readonly Place[], changes: ArtifactChanges
           ? changes.slides.map((slide) => String(slide.number))
           : changes.kind === 'ranges'
             ? changes.ranges.map((range) => range.sheet)
-            : [],
+            : changes.kind === 'nodes'
+              ? changes.nodes.map((node) => nodeKey(node.page, node.id))
+              : [],
   )
   return places.filter((place) => keys.has(place.key))
 }
