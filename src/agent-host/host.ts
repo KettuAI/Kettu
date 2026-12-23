@@ -2196,6 +2196,7 @@ export class AgentHost {
     })
     this.marketCommunity = new MarketCommunityService({
       userDataPath: options.userDataPath,
+      appVersion: options.appVersion,
       log,
       account: () => this.marketAccount,
       catalogEnabled: () => this.settings.marketplaceCatalog !== false,
@@ -11206,6 +11207,8 @@ export class AgentHost {
       'market.community': ({ refresh, ...query }) =>
         this.marketCommunity.directory(query, refresh === true),
       'market.communityListing': ({ id }) => this.marketCommunity.listing(id),
+      'market.sharedListing': ({ address }) => this.marketCommunity.shared(address),
+      'market.communityNeeds': ({ id }) => this.marketCommunity.needs(id),
       'market.communityFeatured': ({ refresh }) => this.marketCommunity.featured(refresh === true),
       'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
@@ -12078,6 +12081,12 @@ export class AgentHost {
           createdBotId,
         ),
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
+      'bots.groups': () => this.bots.groups.list(),
+      'bots.createGroup': ({ name, botIds }) => this.bots.groups.create(name, botIds),
+      'bots.renameGroup': ({ id, name }) => this.bots.groups.rename(id, name),
+      'bots.deleteGroup': ({ id }) => this.bots.groups.delete(id),
+      'bots.reorderGroups': ({ ids }) => this.bots.groups.reorder(ids),
+      'bots.setGroup': ({ botId, groupId }) => this.bots.groups.assign(botId, groupId),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.applyPackAvatar': ({ botId, packId, avatarId, palette, bundle }) =>

@@ -1,5 +1,4 @@
 import {
-  Add01Icon,
   Archive03Icon,
   Clock01Icon,
   ComputerTerminal01Icon,
@@ -7,8 +6,6 @@ import {
   Delete02Icon,
   Folder01Icon,
   FolderEditIcon,
-  FolderMinusIcon,
-  FolderTransferIcon,
   InboxDownloadIcon,
   PencilEdit02Icon,
   PinIcon,
@@ -22,7 +19,6 @@ import {
   PINNED_SESSION_SORT_MODES,
   type PinnedSessionSortMode,
   type Project,
-  type ProjectGroup,
 } from '@shared/agent-host'
 import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
 import { PROJECT_FOLDER_CHANGE_SINCE } from '@shared/project-move'
@@ -80,6 +76,7 @@ import {
   type ProjectOpenWithItem,
 } from './project-menu-model'
 import { runSessionMenuAccelerator } from './session-menu-model'
+import { GroupSubMenu } from './group-sub-menu'
 import { MenuWhat } from './sidebar-menu-parts'
 
 /** The keys that run an Open with item while its submenu is open. */
@@ -246,7 +243,7 @@ export function ProjectMenuItems({
         )
       case 'group':
         return (
-          <ProjectGroupSubMenu
+          <GroupSubMenu
             key={item}
             groups={hostGroups}
             currentGroupId={project.groupId ?? null}
@@ -458,62 +455,6 @@ export function NoProjectMenuItems({
         </DropdownMenuGroup>
       ))}
     </>
-  )
-}
-
-/** Submenu for moving a project into an existing group, creating a new group, or ungrouping it. */
-function ProjectGroupSubMenu({
-  groups,
-  currentGroupId,
-  disabled,
-  onAssign,
-  onCreateGroup,
-}: {
-  groups: readonly ProjectGroup[]
-  currentGroupId: string | null
-  disabled: boolean
-  onAssign: (groupId: string | null) => void
-  onCreateGroup: () => void
-}) {
-  const { t } = useTranslation('sidebar')
-  const inValidGroup =
-    currentGroupId !== null && groups.some((group) => group.id === currentGroupId)
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger disabled={disabled}>
-        <MenuGlyph icon={FolderTransferIcon} />
-        {t('project.menu.moveToGroup')}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent>
-        {groups.length > 0 && (
-          <>
-            <DropdownMenuRadioGroup
-              value={inValidGroup ? currentGroupId : ''}
-              onValueChange={(next) => {
-                if (next && next !== currentGroupId) onAssign(next)
-              }}
-            >
-              {groups.map((group) => (
-                <DropdownMenuRadioItem key={group.id} value={group.id}>
-                  <span className="truncate">{group.name}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-          </>
-        )}
-        {inValidGroup && (
-          <DropdownMenuItem onClick={() => onAssign(null)}>
-            <MenuGlyph icon={FolderMinusIcon} />
-            {t('project.menu.removeFromGroup')}
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem onClick={onCreateGroup}>
-          <MenuGlyph icon={Add01Icon} />
-          {t('project.menu.newGroup')}
-        </DropdownMenuItem>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   )
 }
 

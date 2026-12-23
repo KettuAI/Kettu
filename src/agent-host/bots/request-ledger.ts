@@ -103,6 +103,13 @@ export class RequestLedger extends Map<string, BotRequest> {
     return id !== undefined && this.isAway(id) ? id : null
   }
 
+  /** Adds a request, also one deleted before, such as when its Bot moves back here. */
+  override set(id: string, request: BotRequest): this {
+    this.deleted.delete(id)
+    this.absent.delete(id)
+    return super.set(id, request)
+  }
+
   /** Deletes a request for good; one that only leaves memory goes through `evict`. */
   override delete(id: string): boolean {
     const had = super.delete(id)
@@ -117,10 +124,8 @@ export class RequestLedger extends Map<string, BotRequest> {
   }
 
   removalsSaved(ids: readonly string[]): void {
-    for (const id of ids) {
-      this.deleted.delete(id)
-      this.absent.add(id)
-    }
+    // One added again while that was saved is not gone.
+    for (const id of ids) if (this.deleted.delete(id)) this.absent.add(id)
   }
 
   /** Whether a request may still be in the database although memory does not have it. */
