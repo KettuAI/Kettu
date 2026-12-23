@@ -389,7 +389,7 @@
     },
     "autoArchiveFinishedSessions": {
       "name": "允许智能体归档会话",
-      "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话。",
+      "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话；智能体自己派出的子会话不受影响。",
       "keywords": "归档 权限 智能体 会话 侧栏 保留 手动 自动归档 archive agent session permission"
     },
     "archiveInactive": {

@@ -72,7 +72,8 @@ export function autoArchiveRefusalMessage(
       return (
         `Cannot archive "${sessionTitle}" because allowing agents to archive sessions is turned off ` +
         'in Settings > Agents > Sessions agents start > Allow agents to archive sessions ' +
-        '(setting id: conversation.auto-archive-finished-sessions). Leave it in the sidebar for the user to archive manually.'
+        '(setting id: conversation.auto-archive-finished-sessions). Leave it in the sidebar for the user to archive manually. ' +
+        'Sub-sessions an agent started itself are not affected: they can still be archived once finished.'
       )
   }
 }
