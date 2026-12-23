@@ -177,7 +177,7 @@ import {
   RemoteDesktopHostService,
   type RemoteDesktopLanePortMessage,
 } from './remote-desktop/host-service'
-import { isMacScreenLocked } from './remote-desktop/screen-lock'
+import { followScreenLock, hostSystem } from './remote-desktop/host-system'
 import { mainDiagnostics } from './diagnostics'
 import {
   appInfo,
@@ -1460,21 +1460,12 @@ async function start(): Promise<void> {
     onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
     onPointerInput: (event, onPrimaryDisplay) =>
       computerOverlay.remotePointerInput(event, onPrimaryDisplay),
-    displaySleepBlocker: {
-      start: () => powerSaveBlocker.start('prevent-display-sleep'),
-      stop: (id) => powerSaveBlocker.stop(id),
-      isStarted: (id) => powerSaveBlocker.isStarted(id),
-    },
-    isScreenLocked: async () =>
-      process.platform === 'darwin'
-        ? isMacScreenLocked()
-        : powerMonitor.getSystemIdleState(1) === 'locked',
+    ...hostSystem,
     socketDir: join(app.getPath('userData'), 'native-plugins', '.sockets'),
     log: createLogger('remote-desktop'),
   })
   remoteDesktopRef = remoteDesktop
-  powerMonitor.on('lock-screen', () => remoteDesktop.onScreenLockChanged(true))
-  powerMonitor.on('unlock-screen', () => remoteDesktop.onScreenLockChanged(false))
+  followScreenLock((locked) => remoteDesktop.onScreenLockChanged(locked))
   nativePlugins.registerDriver(remoteDesktop.createNativePluginDriver())
 
   function portChannelOf<T = unknown>(port: MessagePortMain): PortChannel<T> {
