@@ -6,6 +6,7 @@
 
 import { AccountNetworkError, type AccountFetch } from './account-api'
 import { LISTING_ID, VERSION } from './market-publish'
+import { marketplaceAddress } from './marketplace-links'
 
 const KETTU_DOMAINS = ['kettu.sh', 'kettu.page']
 const PUBLIC_MARKET_HOSTS = new Set(['kettu.sh', 'www.kettu.sh'])
@@ -108,7 +109,8 @@ function hasOnlyAnonymousHeaders(headers: RequestInit['headers']): boolean {
 
 /**
  * Whether `url` + `init` is one of the anonymous, public, read-only Marketplace catalog calls
- * (`directory`, `listing`, `standings`, `version`, `file`, `icon`/`preview`, `plugin-recalls`)
+ * (`directory`, `listing`, `share`, `standings`, `version`, `file`, `icon`/`preview`,
+ * `plugin-recalls`)
  * with no credentials and no identifying headers.
  */
 export function isPublicMarketplaceRequest(
@@ -138,6 +140,9 @@ export function isPublicMarketplaceRequest(
   if (!readOnly) return false
   // The recalls of malicious plugins: one list for everyone, matched on this computer.
   if (rest === '/plugin-recalls') return true
+
+  // The listing a shared address names.
+  if (rest.startsWith('/share/')) return marketplaceAddress(rest.slice('/share/'.length)) !== null
 
   const segments = rest.slice(1).split('/')
   if (segments[0] === 'icons') {

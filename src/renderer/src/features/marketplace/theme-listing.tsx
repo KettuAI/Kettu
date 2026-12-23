@@ -64,6 +64,8 @@ import {
 import { ListingReadme, ScreenshotsSection, WhatHappensSection } from './item-page-sections'
 import { publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
+import { useInstalledLine, useNeededKettu } from './share-hooks'
+import { CopyLinkButton, UpdateKettuButton } from './share-link'
 import { SaveThemeDialog } from './save-theme-dialog'
 import {
   summaryContrastTotal,
@@ -109,6 +111,8 @@ export function ThemeListingPage({
   const action = useMarketplaceThemeAction(listing.id, localizedName)
   const installed = preview ? undefined : action.installed
   const summary = listing.theme
+  const installedLine = useInstalledLine()
+  const needsKettu = useNeededKettu(listing, !preview && !installed)
 
   const supportedModes: ThemeMode[] = useMemo(() => {
     if (summary?.modes && summary.modes.length > 0) return [...summary.modes]
@@ -403,6 +407,14 @@ export function ThemeListingPage({
         verified={listing.official}
         kindLabel={t('marketplace:kind.theme')}
         description={localizedDescription}
+        note={
+          needsKettu
+            ? t('marketplace:share.needsKettu', {
+                needed: needsKettu.kettu,
+                current: needsKettu.current,
+              })
+            : installedLine(installed?.marketplace?.version, action.updateVersion)
+        }
         onPublisher={
           preview ? undefined : () => openMarketplace({ item: publisherItem(listing.handle), tab })
         }
@@ -445,6 +457,8 @@ export function ThemeListingPage({
                   {t('marketplace:listing.installed')}
                 </span>
               )
+            ) : needsKettu ? (
+              <UpdateKettuButton />
             ) : (
               <Button
                 size="md"
@@ -456,6 +470,7 @@ export function ThemeListingPage({
                 {t('marketplace:get.verb.use')}
               </Button>
             )}
+            <CopyLinkButton url={listing.shareUrl} />
             {overflowItems.length > 0 && (
               <Dropdown
                 align="end"

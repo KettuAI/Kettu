@@ -38,6 +38,7 @@ import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { InstalledView, YourListingsPage } from './lazy-views'
 import { Directory } from './directory'
 import { useAttentionSummary } from './hooks'
+import { useLinkHeld } from './link-held'
 import { SkillSheetHost } from './skill-sheet'
 import { BotAvatarChooserHost } from './bot-avatar-chooser'
 import { QuickAgentsHost } from './install-dialogs'
@@ -192,7 +193,11 @@ function MarketplaceShell({
     .map((h) => h.id ?? '')
     .join('\0')
 
+  // A link opened while the catalog is off is asked about first: nothing is read from the network.
+  const linkHeld = useLinkHeld(item)
+
   useEffect(() => {
+    if (linkHeld) return
     if (scopeInfo.hasMultipleComputers) {
       for (const target of scopeInfo.allHosts) {
         if (!target.online) continue
@@ -226,6 +231,7 @@ function MarketplaceShell({
     scope.hostId,
     chosenOffline,
     isListing,
+    linkHeld,
   ])
 
   // Account & publisher status for the Publishing group in the rail.
@@ -235,6 +241,7 @@ function MarketplaceShell({
   const published = publishedStore((s) => s.published)
 
   useEffect(() => {
+    if (linkHeld) return
     const state = publishedStore.getState()
     if (state.account === undefined) void state.loadAccount()
     else if (
@@ -244,7 +251,7 @@ function MarketplaceShell({
     ) {
       void state.load()
     }
-  }, [publishedStore, hostAccount])
+  }, [publishedStore, hostAccount, linkHeld])
 
   const localSignedIn = scope.hostId === null && accountStatus?.state === 'signed-in' && !cloudOff
   const signedIn = localSignedIn || Boolean(hostAccount)

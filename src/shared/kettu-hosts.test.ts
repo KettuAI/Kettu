@@ -142,6 +142,11 @@ describe('the fetch guard', () => {
         { method: 'GET' },
       ],
       ['https://www.kettu.sh/api/v1/marketplace/icons/a.png', { method: 'GET' }],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/share/@alex/weekly-report',
+        { method: 'GET', headers: { accept: 'application/json' } },
+      ],
+      ['https://www.kettu.sh/api/v1/marketplace/share/s/8hQ2mK7xLpRt', { method: 'GET' }],
     ]
 
     // With catalog off in Local mode, even public Marketplace calls are blocked.
@@ -184,6 +189,11 @@ describe('the fetch guard', () => {
         { method: 'GET', headers: { authorization: 'Bearer tok' } },
       ],
       ['https://www.kettu.sh/api/v1/marketplace/listings/standings', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/share/s/8hQ2mK7xLpRt', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/share/s/8hQ2mK7xLpRt?v=1', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/share/s/short', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/share/@alex/report/files', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/share/@alex%2Freport', { method: 'GET' }],
       ['https://www.kettu.sh/api/v1/me', { method: 'GET' }],
       ['https://www.kettu.sh/api/oauth/token', { method: 'POST' }],
       ['https://www.kettu.sh/api/v1/shares', { method: 'POST' }],

@@ -2,6 +2,7 @@
 
 import type { AppCommand } from '@shared/ipc'
 import { parseNavigationDeepLink } from '@shared/deep-links'
+import { parseMarketplaceLink } from '@shared/marketplace-links'
 import {
   KETTU_URL_SCHEME,
   extractDeepLinkSecrets,
@@ -98,6 +99,12 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
       }
 
       const safeUrl = redactKettuDeepLink(rawUrl)
+      const listing = parseMarketplaceLink(rawUrl)
+      if (listing !== null) {
+        options.log.info('Received Marketplace listing deep link', { url: safeUrl })
+        dispatch({ kind: 'open-marketplace-listing', address: listing })
+        return true
+      }
       const navigation = parseNavigationDeepLink(rawUrl)
       if (navigation.ok) {
         if (navigation.target.kind === 'session') {
