@@ -23,7 +23,7 @@
     "stop": "停止",
     "send": "发送",
     "historyFailed": "无法加载更早的输入，按 ↑ 重试。",
-    "sendUnsure": "没有及时得到响应，还不确定消息有没有送达。内容先留在这里，确认送达后会自动清掉。",
+    "sendUnsure": "不确定是否已送达，正在确认，内容先留在这里。",
     "waitForStart": "等 {{agent}} 启动后再发送",
     "stopTooltip": "停止 <shortcut>{{shortcut}}</shortcut>",
     "queueTooltip": "排队 <shortcut>{{shortcut}}</shortcut>",

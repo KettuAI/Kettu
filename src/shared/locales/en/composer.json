@@ -23,7 +23,7 @@
     "stop": "Stop",
     "send": "Send",
     "historyFailed": "Could not load earlier input. Press Up to try again.",
-    "sendUnsure": "No answer in time, so it is not certain yet that your message arrived. It stays here until Kettu knows it did.",
+    "sendUnsure": "May have arrived. Still checking, so it stays here.",
     "waitForStart": "Wait for {{agent}} to start",
     "stopTooltip": "Stop <shortcut>{{shortcut}}</shortcut>",
     "queueTooltip": "Queue <shortcut>{{shortcut}}</shortcut>",
