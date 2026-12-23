@@ -172,6 +172,8 @@ const UNCHANGED: ModelsRefreshOutcome = { changed: false }
 interface StoredProvidersFile {
   version: typeof STORE_VERSION
   providers: StoredProvider[]
+  /** Written after a start that could not read the whole list, so providers may be missing. */
+  partial?: true
 }
 
 interface StoredManifestCache {
@@ -444,6 +446,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   /** Ids given to providers whose key is still being saved, so another create picks its own. */
   private readonly creatingIds = new Set<string>()
   private secretKeysHydrated = false
+  private wholeList = false
   private keysPlainText = false
   private readonly listeners = new Set<() => void>()
   private readonly checkedListeners = new Set<() => void>()
@@ -571,8 +574,10 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.inFlightBalances.clear()
       this.pendingRemovalNotify.clear()
       this.loadedAddresses.clear()
+      let whole = parsed.partial !== true
       for (const item of parsed.providers) {
         const sanitized = this.sanitizeStored(item)
+        if (!sanitized) whole = false
         if (sanitized && !this.entries.has(sanitized.id)) {
           this.entries.set(sanitized.id, sanitized)
           this.loadedAddresses.set(sanitized.id, providerKeyAddresses(sanitized.endpoints))
@@ -580,6 +585,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       }
       this.adoptEarlierKeys()
+      this.wholeList = whole
     } catch {
       // First start without providers.json starts empty.
     }
@@ -860,6 +866,16 @@ export class ProviderLibrary implements ProviderLibraryService {
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
+  }
+
+  /** Whether the saved list was read in full, so that a provider not in it is really gone. */
+  get listComplete(): boolean {
+    return this.wholeList
+  }
+
+  /** Call when nothing refers to a provider that is not in the list. */
+  trustList(): void {
+    this.wholeList = true
   }
 
   /** Whether the saved keys have arrived, so that a provider without one really has none. */
@@ -2486,6 +2502,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const snapshot: StoredProvidersFile = {
       version: STORE_VERSION,
       providers,
+      ...(this.wholeList ? {} : { partial: true }),
     }
     await writeAtomicJson(this.providersFile, snapshot)
   }

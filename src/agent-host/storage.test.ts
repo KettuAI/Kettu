@@ -3188,6 +3188,22 @@ describe('the host files', () => {
         { providerId: 'my-gemini', auto: true },
       ])
       expect(reloadedGiven.decided).toEqual({ gemini: ['my-gemini', 'glm'] })
+
+      // One provider twice, as a move left it once: the user's own binding stays, in its place.
+      const own = { providerId: 'glm', mainModel: 'glm-5', convert: false }
+      const twice = agentProvidersFile(dir, log)
+      twice.save({
+        version: 1,
+        legacyMigrated: true,
+        agents: {
+          gemini: { bindings: [{ providerId: 'glm', auto: true }, { providerId: 'glm-2' }, own] },
+          codex: { bindings: [own, { providerId: 'glm', auto: true }] },
+        },
+      })
+      await twice.flush()
+      const merged = await agentProvidersFile(dir, log).load()
+      expect(merged.agents.gemini?.bindings).toEqual([{ providerId: 'glm-2' }, own])
+      expect(merged.agents.codex?.bindings).toEqual([own])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
