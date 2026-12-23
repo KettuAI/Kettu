@@ -2869,7 +2869,6 @@
     },
     "uninstall": "Uninstall",
     "uninstallHint": "Uninstalling removes {{size}} of plugin files and automatically re-enables system notifications.",
-    "uninstallHintRemoteDesktop": "Uninstalling stops active sessions, removes {{size}} of helper files, and turns off remote desktop access.",
     "uninstallHintGeneric": "Uninstalling stops the plugin and removes {{size}} of plugin files.",
     "state": {
       "running": "Running on Built-in Display",
@@ -2906,36 +2905,6 @@
       "sha256Verified": "SHA-256 Verified",
       "builtin": "Built-in",
       "highRisk": "High risk"
-    },
-    "remoteDesktop": {
-      "enableLabel": "Allow paired owner devices to control this computer",
-      "enableDesc": "Paired desktop, web, and mobile devices on your account can view or control this screen while Kettu is running.",
-      "enableLocalOnly": "Remote desktop can only be turned on directly from this computer.",
-      "permissionsCardTitle": "macOS system permissions",
-      "permissionsCardDesc": "Grant both permissions to the isolated Kettu Remote Desktop helper so screen capture and input work reliably.",
-      "stepScreenTitle": "1. Screen Recording",
-      "stepScreenDesc": "Required to capture and hardware-encode your displays.",
-      "stepAccessibilityTitle": "2. Accessibility",
-      "stepAccessibilityDesc": "Required to inject remote mouse clicks, scrolling, and keyboard input.",
-      "permissionGranted": "Granted",
-      "permissionPending": "Not granted",
-      "openSystemSettings": "Open System Settings",
-      "turnOnFirst": "Turn on the plugin and “Allow paired owner devices to control this computer” first.",
-      "pollingHint": "Checking permissions automatically while System Settings is open…",
-      "defaultQuality": "Default encoding quality",
-      "defaultQualityDesc": "Balance smoothness and sharpness for new viewer sessions; viewers can still override per session.",
-      "qualityOptions": {
-        "smooth": "Smooth",
-        "auto": "Auto",
-        "crisp": "Crisp",
-        "native": "Native"
-      },
-      "emergencyShortcut": "Emergency disconnect shortcut",
-      "emergencyShortcutDesc": "Immediately disconnects every active viewer from anywhere on this computer.",
-      "autoLock": "Lock screen automatically on disconnect",
-      "autoLockDesc": "Locks this computer as soon as an active remote control session ends.",
-      "smartModifiers": "Smart modifier mapping",
-      "smartModifiersDesc": "Automatically maps primary shortcut keys between macOS and Windows/Linux keyboards."
     },
     "islandSettings": {
       "cutoutStyle": "Display cutout style",
@@ -2975,11 +2944,9 @@
     "remove": {
       "title": "Uninstall {{name}}?",
       "bodyIsland": "Dynamic Island stops immediately, {{size}} of plugin files are deleted, and system notifications are restored.",
-      "bodyRemoteDesktop": "Active remote connections disconnect immediately, and {{size}} of helper files and the isolated app bundle are deleted.",
       "bodyGeneric": "It stops immediately, and {{size}} of plugin files are deleted.",
       "confirm": "Uninstall",
-      "titleSpaced": "Uninstall {{name}}?",
-      "subRemoteDesktop": "The Remote Desktop toggle turns off automatically."
+      "titleSpaced": "Uninstall {{name}}?"
     },
     "toast": {
       "installed": "{{name}} installed and ready",

@@ -23,7 +23,6 @@ import {
   PROTOCOL_BRIDGE_PLUGIN_ID,
   formatNativePluginBytes,
   nativePluginLocaleText,
-  sharesScreen,
   type NativePluginId,
   type NativePluginWhereDescriptor,
 } from '@shared/native-plugins'
@@ -41,7 +40,6 @@ import {
   Segmented,
   SettingSwitch,
 } from '@renderer/features/settings/controls'
-import { OWN_SLOTS } from '@renderer/features/slots/own-slots'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -280,8 +278,6 @@ export function NativePluginHome({
   const title = texts.title
   const summary = texts.summary ?? texts.description
   const isIsland = plugin.id === DYNAMIC_ISLAND_PLUGIN_ID
-  const isScreen = sharesScreen(plugin)
-  const cards = OWN_SLOTS['plugin.page'].filter((card) => card.matches(plugin))
   // Started by the agent host when a session needs it, so it has nothing to switch or restart.
   const onDemand = plugin.id === PROTOCOL_BRIDGE_PLUGIN_ID
   const installed = chosen.thisComputer && installState === 'installed'
@@ -807,9 +803,6 @@ export function NativePluginHome({
       <div className="k-mkt-body">
         <div className="k-mkt-body__main kettu-sd k-plug-home">
           {isIsland && <DynamicIslandSettingsCard installed={installed} />}
-          {cards.map(({ key, Card }) => (
-            <Card key={key} installed={installed} />
-          ))}
 
           {plugin.where.length > 0 && (
             <section className="k-plug-sec">
@@ -889,9 +882,7 @@ export function NativePluginHome({
               <span className="k-native-foot__hint">
                 {isIsland
                   ? t('nativePlugins.uninstallHint', { size: sizeLabel })
-                  : isScreen
-                    ? t('nativePlugins.uninstallHintRemoteDesktop', { size: sizeLabel })
-                    : t('nativePlugins.uninstallHintGeneric', { size: sizeLabel })}
+                  : t('nativePlugins.uninstallHintGeneric', { size: sizeLabel })}
               </span>
               <DangerButton
                 busy={busy === 'uninstall'}
@@ -908,18 +899,15 @@ export function NativePluginHome({
             open={confirmUninstall}
             onOpenChange={setConfirmUninstall}
             title={
-              isIsland || isScreen
+              isIsland
                 ? t('nativePlugins.remove.title', { name: title })
                 : t('nativePlugins.remove.titleSpaced', { name: title })
             }
             body={
               isIsland
                 ? t('nativePlugins.remove.bodyIsland', { size: sizeLabel })
-                : isScreen
-                  ? t('nativePlugins.remove.bodyRemoteDesktop', { size: sizeLabel })
-                  : t('nativePlugins.remove.bodyGeneric', { name: title, size: sizeLabel })
+                : t('nativePlugins.remove.bodyGeneric', { name: title, size: sizeLabel })
             }
-            sub={isScreen ? t('nativePlugins.remove.subRemoteDesktop') : undefined}
             confirm={t('nativePlugins.remove.confirm')}
             action={handleUninstall}
           />

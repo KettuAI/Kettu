@@ -2,11 +2,11 @@
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
 import { portError } from '@shared/hosts-text'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import {
+  REMOTE_DESKTOP_ID,
   isRemoteDesktopLocalMethod,
   isRemoteDesktopMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -359,14 +359,12 @@ export function bridgeRemoteDesktopDataLane(
   }
 
   const offControl = router.registerPlugin(
-    REMOTE_DESKTOP_PLUGIN_ID,
+    REMOTE_DESKTOP_ID,
     REMOTE_DESKTOP_CONTROL_CHANNEL,
     (req) => handle(req, REMOTE_DESKTOP_CONTROL_CHANNEL),
   )
-  const offVideo = router.registerPlugin(
-    REMOTE_DESKTOP_PLUGIN_ID,
-    REMOTE_DESKTOP_VIDEO_CHANNEL,
-    (req) => handle(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
+  const offVideo = router.registerPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL, (req) =>
+    handle(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
   )
 
   return () => {

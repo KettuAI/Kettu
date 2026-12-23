@@ -22,7 +22,7 @@ import { useRemoteDesktopHostStatus } from './remote-desktop-client'
 type UnavailableReasonKey =
   | 'entry.offlineHint'
   | 'entry.checking'
-  | 'entry.installLocalHint'
+  | 'entry.updateLocalHint'
   | 'entry.enableLocalHint'
   | 'entry.permissionLocalHint'
   | 'sidebar:work.unknown'
@@ -35,7 +35,7 @@ function unavailableReasonKey(
   if (!online) return 'entry.offlineHint'
   if (unknown) return 'sidebar:work.unknown'
   if (!status) return 'entry.checking'
-  if (!status.installed) return 'entry.installLocalHint'
+  if (!status.installed) return 'entry.updateLocalHint'
   if (!status.enabled) return 'entry.enableLocalHint'
   if (!status.permissionsReady) return 'entry.permissionLocalHint'
   return null

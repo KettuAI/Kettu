@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerHold } from '@shared/computer-use'
-import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
+import { type NativePluginRunState } from '@shared/native-plugins'
 import {
   decodeOpenPayload,
   encodeAckPayload,
@@ -21,6 +21,7 @@ import type { PairedDevice } from '@shared/remote/device'
 import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
+  REMOTE_DESKTOP_ID,
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
   decodeRemoteDesktopVideoFrame,
   encodeRemoteDesktopControlMessage,
@@ -313,7 +314,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -374,7 +375,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       getComputerHold: () => currentHold,
       pauseComputerUse: (sessionId) => {
         pausedSessions.push(sessionId)
@@ -524,7 +525,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -622,7 +623,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -767,7 +768,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -806,7 +807,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       lockScreen,
       bridge,
     })
@@ -921,11 +922,6 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       platform: 'darwin',
       socketDir,
       spawnProcess,
-      materializeHelperApp: async (binaryPath) => ({
-        appPath: binaryPath,
-        executablePath: binaryPath,
-        updated: false,
-      }),
     })
 
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
@@ -933,7 +929,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge: realBridge,
     })
 
@@ -968,7 +964,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     }
     const target: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
     }
 
@@ -1010,8 +1006,8 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
 
     expect(accepted).toBe(true)
     expect(pluginVideoStreamId).toBeGreaterThan(0)
-    expect(router.hasPlugin(REMOTE_DESKTOP_PLUGIN_ID, REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(true)
-    expect(router.hasPlugin(REMOTE_DESKTOP_PLUGIN_ID, REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(true)
+    expect(router.hasPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(true)
+    expect(router.hasPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(true)
 
     // Mock plugin writes a raw 24-byte-header video frame into the local Stream Bus socket.
     pluginSocket!.write(
@@ -1046,11 +1042,6 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       platform: 'darwin',
       socketDir,
       quitWaitMs: 5_000,
-      materializeHelperApp: async (binaryPath) => ({
-        appPath: binaryPath,
-        executablePath: binaryPath,
-        updated: false,
-      }),
       spawnProcess: () => {
         const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
         let exitListener: ((code: number | null, signal: string | null) => void) | null = null
@@ -1086,7 +1077,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       },
     })
 
-    await bridge.ensureStarted('/mock/bin', '1.0.0')
+    await bridge.ensureStarted('/mock/bin')
     await new Promise((r) => setTimeout(r, 10))
     const t0 = Date.now()
     await bridge.stop()
@@ -1135,12 +1126,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/mock/bin',
-        version: '1.0.0',
-      }),
+      program: '/mock/bin',
       bridge: realBridge,
     })
 
@@ -1150,8 +1136,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       remotePort.host,
     )
 
-    const driver = service.createNativePluginDriver()
-    const syncPromise = driver.sync({ installed: true, enabled: true, binaryPath: '/mock/bin' })
+    const startPromise = service.start()
     const statusPromise = remotePort.rpc('remoteDesktop.status', {}) as Promise<{
       installed: boolean
       enabled: boolean
@@ -1160,7 +1145,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     }>
 
     releaseStart()
-    const [, firstStatus] = await Promise.all([syncPromise, statusPromise])
+    const [, firstStatus] = await Promise.all([startPromise, statusPromise])
 
     expect(starts).toBe(1)
     expect(probes).toBe(0)
@@ -1208,12 +1193,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/mock/bin',
-        version: '1.0.0',
-      }),
+      program: '/mock/bin',
       bridge: realBridge,
     })
 
@@ -1264,12 +1244,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/mock/bin',
-        version: '1.0.0',
-      }),
+      program: '/mock/bin',
       bridge: realBridge,
     })
 
@@ -1279,8 +1254,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       remotePort.host,
     )
 
-    const driver = service.createNativePluginDriver()
-    await driver.sync({ installed: true, enabled: true, binaryPath: '/mock/bin' })
+    await service.start()
     const disabledStatus = (await remotePort.rpc('remoteDesktop.status', {})) as {
       installed: boolean
       enabled: boolean
@@ -1316,7 +1290,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await realBridge.dispose()
   })
 
-  it('swallows startup errors during initial auto-probe so sync and remoteDesktop.status never reject', async () => {
+  it('swallows startup errors during initial auto-probe so start and remoteDesktop.status never reject', async () => {
     const socketDir = await makeTempDir()
     const realBridge = new LocalRemoteDesktopPluginBridge({
       platform: 'darwin',
@@ -1332,12 +1306,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/mock/broken-bin',
-        version: '1.0.0',
-      }),
+      program: '/mock/broken-bin',
       bridge: realBridge,
       log: {
         info: () => {},
@@ -1346,10 +1315,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       },
     })
 
-    const driver = service.createNativePluginDriver()
-    await expect(
-      driver.sync({ installed: true, enabled: true, binaryPath: '/mock/broken-bin' }),
-    ).resolves.toBeUndefined()
+    await expect(service.start()).resolves.toBeUndefined()
 
     const remotePort = createMemoryPortPair()
     service.connectRemotePort(
@@ -1377,11 +1343,6 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
     const realBridge = new LocalRemoteDesktopPluginBridge({
       platform: process.platform,
       socketDir,
-      materializeHelperApp: async (binaryPath) => ({
-        appPath: binaryPath,
-        executablePath: binaryPath,
-        updated: false,
-      }),
       spawnProcess: (executablePath, env) =>
         spawnManagedNativeProcess(executablePath, env, ['--synthetic-test-source']),
     })
@@ -1391,12 +1352,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       supported: true,
       platform: process.platform,
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: REAL_RD_BIN,
-        version: '1.0.0',
-      }),
+      program: REAL_RD_BIN,
       bridge: realBridge,
     })
 
@@ -1418,7 +1374,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
 
     try {
       // 1. Handshake (protocolVersion 4) + rd.ready + rd.probe
-      const readyState = await realBridge.ensureStarted(REAL_RD_BIN, '1.0.0')
+      const readyState = await realBridge.ensureStarted(REAL_RD_BIN)
       expect(readyState.displays.length).toBeGreaterThanOrEqual(1)
       const probed = await realBridge.probe()
       expect(probed.displays.length).toBeGreaterThanOrEqual(1)
@@ -1441,7 +1397,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       const laneDecoder = new RemoteDesktopVideoStreamDecoder()
       const target: LaneTarget = {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       }
       await router.dispatch({
@@ -1578,7 +1534,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge: new MockPluginBridge(),
     })
 
@@ -1614,7 +1570,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
           acceptVia: c.acceptVia,
           viaMainRelay: c.viaMainRelay,
           viaOfficialRelay: c.viaOfficialRelay,
-          target: { kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel },
+          target: { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel },
           initWindow: 262_144,
           accept: () => {
             throw new Error(`Expected ${channel} over ${c.acceptVia} to be rejected`)
@@ -1641,7 +1597,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge,
     })
 
@@ -1714,12 +1670,12 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
 
     const ctrlTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
     }
     const vidTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
     }
     const ctrlMock = createMockStream(1, ctrlTarget)
@@ -1889,7 +1845,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -1950,7 +1906,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
     for (const [idx, tc] of laneCases.entries()) {
       const target: LaneTarget = {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       }
       const device: PairedDevice = {
@@ -2083,7 +2039,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       getComputerUseEnabled: () => computerUseEnabled,
       getAllowRemoteAgentAutomation: () => allowRemote,
       getHostName: () => 'Studio Mac',
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       getComputerHold: () => computerHold,
       bridge,
       onIndicatorChange: (state) => indicators.push(state),
@@ -2444,19 +2400,14 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       supported: true,
       platform: 'win32',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/fake/bin',
-        version: '1.1.1',
-      }),
+      program: '/fake/bin',
       bridge: modernBridge,
     })
     const router = new DataLaneRouter()
     const unregister = modernService.registerDataLane(router)
     const ctrlTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
     }
 
@@ -2530,12 +2481,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       supported: true,
       platform: 'win32',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/fake/bin',
-        version: '1.1.0',
-      }),
+      program: '/fake/bin',
       bridge: legacyBridge,
     })
     const legacyRouter = new DataLaneRouter()
@@ -3230,7 +3176,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge,
       wakeDisplay,
       inspectDisplayState: async () => (awake ? 'active' : 'asleep'),
@@ -3296,7 +3242,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge,
       wakeDisplay,
       wakeRetryDelaysMs: [0, 0],
@@ -3335,7 +3281,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
         supported: true,
         platform: 'win32',
         getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
-        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+        program: '/fake/rd-bin',
         bridge,
       })
       const port = createMemoryPortPair()
@@ -3415,7 +3361,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       supported: true,
       platform: 'win32',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       isScreenLocked: () => ask(),
       bridge,
     })
@@ -3480,7 +3426,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge,
       wakeDisplay,
       inspectDisplayState: async () => inspectedState,
@@ -3622,7 +3568,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       getComputerUseEnabled: () => true,
       getAllowRemoteAgentAutomation: () => true,
       getHostName: () => 'Mac Mini',
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge,
       wakeDisplay,
       inspectDisplayState: async () => 'asleep' as const,
@@ -3664,7 +3610,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       getComputerUseEnabled: () => true,
       getAllowRemoteAgentAutomation: () => true,
       getHostName: () => 'Mac Mini',
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge: stuckBridge,
       wakeDisplay: async () => true,
       inspectDisplayState: async () => 'asleep' as const,
@@ -3689,121 +3635,6 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
 
     await service.dispose()
     await stuckService.dispose()
-  })
-
-  it('enforces desktop.control permission before granting control, injecting input, or running agent actions', async () => {
-    const bridge = new MockPluginBridge()
-    const settings: RemoteDesktopSettings = {
-      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
-      enabled: true,
-    }
-    let hasControl = false
-    const service = new RemoteDesktopHostService({
-      supported: true,
-      platform: 'darwin',
-      getSettings: () => settings,
-      getComputerUseEnabled: () => true,
-      getAllowRemoteAgentAutomation: () => true,
-      getHostName: () => 'Mac Mini',
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/fake/rd-bin',
-        permissions: hasControl
-          ? ['remote.hosts', 'remote.stream', 'desktop.control']
-          : ['remote.hosts', 'remote.stream'],
-      }),
-      hasPermission: (perm) =>
-        perm === 'remote.stream' ||
-        perm === 'remote.hosts' ||
-        (perm === 'desktop.control' && hasControl),
-      bridge,
-    })
-
-    const caller: RemoteDesktopCaller = {
-      kind: 'remote',
-      deviceId: 'dev-1',
-      deviceName: 'iPad',
-      via: 'direct',
-      role: 'owner',
-    }
-
-    // Without desktop.control, requesting control mode is forbidden, while view-only mode is allowed.
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.open', { mode: 'control' }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-
-    const openedView = (await service.handleRequest(caller, 'remoteDesktop.open', {
-      mode: 'view',
-    })) as { viewerId: string; mode: string }
-    expect(openedView.mode).toBe('view')
-
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.takeOver', { viewerId: openedView.viewerId }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.setMode', {
-        viewerId: openedView.viewerId,
-        mode: 'control',
-      }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-
-    // Agent computer_screen_act is refused without desktop.control.
-    const actDenied = await service.handleAgentCall(
-      'local',
-      {
-        agentId: 'codex',
-        agentName: 'Codex',
-        sourceHostName: 'Mac Mini',
-        sourceSessionId: 'sess-no-control',
-        sessionTitle: 'No control',
-      },
-      'computer_screen_act',
-      { action: 'click', x: 0.5, y: 0.5 },
-    )
-    expect(actDenied.isError).toBe(true)
-    expect(actDenied.content[0]?.type === 'text' && actDenied.content[0].text).toContain(
-      'desktop.control',
-    )
-
-    // Once desktop.control is granted, promoting to control works; if revoked mid-session, input is blocked.
-    hasControl = true
-    const promoted = (await service.handleRequest(caller, 'remoteDesktop.setMode', {
-      viewerId: openedView.viewerId,
-      mode: 'control',
-    })) as { mode: string }
-    expect(promoted.mode).toBe('control')
-
-    hasControl = false
-    const handle = bridge.viewerHandles.get(openedView.viewerId)!
-    const beforeCount = handle.sentControls.length
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.input', {
-        viewerId: openedView.viewerId,
-        event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: [] },
-      }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.releaseAll', { viewerId: openedView.viewerId }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-    expect(handle.sentControls).toHaveLength(beforeCount)
-
-    await service.dispose()
   })
 })
 
@@ -3918,7 +3749,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       getComputerHold: () => computerHold,
       pauseComputerUse: async () => {
         if (pauseGate) await pauseGate.promise
@@ -4120,7 +3951,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       wakeDisplay: async () => {
         await wakeGate.promise
         awake = true
@@ -4184,7 +4015,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       displaySleepBlocker: blockerTracker.blocker,
       lockScreen,
       bridge,
@@ -4205,7 +4036,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
     }
     const ctrlTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
     }
 
@@ -4345,7 +4176,7 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
       getComputerUseEnabled: () => true,
       getAllowRemoteAgentAutomation: () => true,
       getHostName: () => 'Studio Mac',
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       getComputerHold: () => computerHold,
       displaySleepBlocker: {
         start: () => {

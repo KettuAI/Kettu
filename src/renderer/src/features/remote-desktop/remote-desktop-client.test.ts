@@ -2210,12 +2210,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 })
 
 describe('computeRemoteDesktopAvailability conditional sidebar visibility', () => {
-  it('stays hidden when neither local nor any paired host has installed the plugin', () => {
+  it('stays hidden when this computer is off and no paired one has a screen to share', () => {
     const result = computeRemoteDesktopAvailability({
-      localInstalled: false,
+      localAllowed: false,
       cachedStatuses: {
         self: makeStatus({ installed: false }),
-        'host-a': makeStatus({ supported: true, installed: false }),
         'linux-daemon': makeStatus({ supported: false, installed: false }),
       },
       sessions: {},
@@ -2226,32 +2225,32 @@ describe('computeRemoteDesktopAvailability conditional sidebar visibility', () =
     expect(result.agentCount).toBe(0)
   })
 
-  it('appears when only the local host has installed the plugin', () => {
+  it('appears when only this computer may be controlled', () => {
     const result = computeRemoteDesktopAvailability({
-      localInstalled: true,
+      localAllowed: true,
       cachedStatuses: {},
       sessions: {},
     })
     expect(result.available).toBe(true)
-    expect(result.localInstalled).toBe(true)
-    expect(result.anyRemoteInstalled).toBe(false)
+    expect(result.localAllowed).toBe(true)
+    expect(result.anyRemoteSupported).toBe(false)
   })
 
-  it('appears when local host has not installed, but a paired remote host has installed', () => {
+  it('appears when a paired computer has a screen to share, on or off', () => {
     const result = computeRemoteDesktopAvailability({
-      localInstalled: false,
+      localAllowed: false,
       cachedStatuses: {
         'host-win': makeStatus({
-          installed: true,
-          enabled: true,
+          supported: true,
+          enabled: false,
           agentOperator: { sessionId: 's-1', agentName: 'Claude Code' },
         }),
       },
       sessions: {},
     })
     expect(result.available).toBe(true)
-    expect(result.localInstalled).toBe(false)
-    expect(result.anyRemoteInstalled).toBe(true)
+    expect(result.localAllowed).toBe(false)
+    expect(result.anyRemoteSupported).toBe(true)
     expect(result.agentCount).toBe(1)
   })
 })

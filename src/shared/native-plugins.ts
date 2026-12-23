@@ -9,14 +9,8 @@ export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island' as const
 /** Protocol conversion sidecar downloaded only when a provider needs conversion. */
 export const PROTOCOL_BRIDGE_PLUGIN_ID = 'sh.kettu.protocol-bridge' as const
 
-/** Official Tier 3 native plugin for cross-device Remote Desktop streaming and input. */
-export const REMOTE_DESKTOP_PLUGIN_ID = 'sh.kettu.remote-desktop' as const
-
 /** Built-in native plugin IDs recognized by the desktop app. */
-export type KnownNativePluginId =
-  | typeof DYNAMIC_ISLAND_PLUGIN_ID
-  | typeof PROTOCOL_BRIDGE_PLUGIN_ID
-  | typeof REMOTE_DESKTOP_PLUGIN_ID
+export type KnownNativePluginId = typeof DYNAMIC_ISLAND_PLUGIN_ID | typeof PROTOCOL_BRIDGE_PLUGIN_ID
 
 /** Reverse-domain identifier for a native plugin (for example `sh.kettu.dynamic-island`). */
 export type NativePluginId = KnownNativePluginId | (string & {})
@@ -296,11 +290,6 @@ export function isNativePluginHeadless(
   entry: Pick<NativePluginManifestEntry, 'headless'>,
 ): boolean {
   return entry.headless === true
-}
-
-/** Whether a native plugin lets others see and control this computer's screen. */
-export function sharesScreen(plugin: { manifest: Pick<NativePluginManifestEntry, 'permissions'> }) {
-  return plugin.manifest.permissions?.includes('desktop.control') === true
 }
 
 /** Returns true when the entry declares stream bus or `remote.stream` permission. */
