@@ -5092,6 +5092,8 @@
       "all": "All projects",
       "addTarget": "Add to project",
       "filterBy": "Show only {{project}}",
+      "failed_one": "Couldn’t read the latest memory of {{count}} project",
+      "failed_other": "Couldn’t read the latest memory of {{count}} projects",
       "count_one": "{{count}} entry",
       "count_other": "{{count}} entries"
     },
@@ -5111,6 +5113,7 @@
     },
     "loading": "Loading memory",
     "loadFailed": "Memory could not be read: {{error}}",
+    "refreshFailed": "Couldn’t refresh, so this list may be out of date: {{error}}",
     "retry": "Try again",
     "import": {
       "agents_one": "{{count}} agent",
