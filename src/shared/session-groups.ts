@@ -9,7 +9,7 @@ import {
   type PlanLimit,
   type SessionSummary,
 } from './agent-host'
-import { limitsForModel, modelOptionForValue, selectActiveModelLimit } from './plan-limits'
+import { limitsHoldingModel, modelOptionForValue, selectActiveModelLimit } from './plan-limits'
 import type { AgentId, ConfigOption } from './thread'
 
 /** Finished sessions the menu bar panel lists, the latest first. */
@@ -238,7 +238,7 @@ export function reachedLimit(
 ): PlanLimit | null {
   if (!agent || agent.officialDisabled === true) return null
   return (
-    limitsForModel(agent.limits, model).find(
+    limitsHoldingModel(agent.limits, model).find(
       (l) => l.state === 'reached' && !l.extraUsage && (l.resetsAt === null || l.resetsAt > now),
     ) ?? null
   )

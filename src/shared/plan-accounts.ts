@@ -134,6 +134,74 @@ export function planAccountKeys(agents: Iterable<AccountOwner>): PlanAccountKeys
   }
 }
 
+/** Whether two agents are signed in with one email to different workspaces of it. */
+export function sharesEmailAcrossWorkspaces(a: AccountOwner, b: AccountOwner): boolean {
+  if (a.harnessId !== b.harnessId) return false
+  if (a.account?.kind !== 'account' || b.account?.kind !== 'account') return false
+  const email = a.account.email?.trim().toLowerCase()
+  if (!email || email !== b.account.email?.trim().toLowerCase()) return false
+  return Boolean(a.account.id && b.account.id) && a.account.id !== b.account.id
+}
+
+/** An account's entry in a list, as `workspaceNames` names it. */
+export interface NamedAccount extends AccountOwner {
+  key: string
+  name: string
+  /** The plan as the list shows it, such as "Business"; null when unknown. */
+  plan: string | null
+}
+
+/**
+ * The names of the entries whose email has another workspace among `entries`, by key: the plan
+ * follows the name, and a number follows both where they are still alike.
+ */
+export function workspaceNames(entries: readonly NamedAccount[]): Map<string, string> {
+  const names = new Map<string, string>()
+  const byName = new Map<string, string[]>()
+  for (const entry of entries) {
+    if (!entries.some((other) => sharesEmailAcrossWorkspaces(entry, other))) continue
+    const name = entry.plan ? `${entry.name} · ${entry.plan}` : entry.name
+    names.set(entry.key, name)
+    byName.set(name, [...(byName.get(name) ?? []), entry.key])
+  }
+  for (const [name, keys] of byName) {
+    if (keys.length < 2) continue
+    // By key, so each keeps its number whatever order the list is in.
+    keys.sort().forEach((key, index) => names.set(key, `${name} ${index + 1}`))
+  }
+  return names
+}
+
+/**
+ * A saved order of card keys, with the ones saved while only an email told the account moved to
+ * the keys its accounts go by now. Returns `order` itself when nothing in it moves.
+ */
+export function currentCardOrder(
+  order: readonly string[],
+  agents: readonly AccountOwner[],
+): readonly string[] {
+  const keys = planAccountKeys(agents)
+  const inUse = new Set(agents.map((agent) => keys.of(agent)))
+  const moved = new Map<string, Set<string>>()
+  for (const agent of agents) {
+    const id = idKey(agent)
+    const email = emailKey(agent)
+    if (id === null || email === null || inUse.has(email)) continue
+    const from = planAccountCardKey(email)
+    moved.set(from, (moved.get(from) ?? new Set()).add(planAccountCardKey(id)))
+  }
+  if (!order.some((key) => moved.has(key))) return order
+  const saved = new Set(order)
+  return [
+    ...new Set(
+      order.flatMap((key) => {
+        const to = moved.get(key)
+        return to ? [...to].filter((next) => !saved.has(next)) : [key]
+      }),
+    ),
+  ]
+}
+
 /**
  * Collects every active (registered, enabled, non-OpenCode-provider) agent profile per
  * subscription account key across `hosts`, preserving host and agent order while deduplicating

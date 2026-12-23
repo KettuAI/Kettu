@@ -377,13 +377,34 @@ function styleOf(data: IStyleData | null | undefined | void, face: string): Cell
   return style
 }
 
+/**
+ * The text of a cell the grid keeps as rich text, as it does one of several lines typed in place:
+ * its lines end in `\r` and the whole in one more line end, and other control characters mark
+ * places in it. Null for any other cell.
+ */
+export function richText(data: Pick<ICellData, 'p'> | null | undefined): string | null {
+  const stream = data?.p?.body?.dataStream
+  if (!stream) return null
+  return (
+    stream
+      .replace(/\r?\n$/, '')
+      .replace(/\r\n?/g, '\n')
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0008\u000b-\u001f]/g, '')
+  )
+}
+
 function valueOf(data: ICellData): CellValue {
+  const rich = data.f ? null : richText(data)
+  if (rich) return rich.slice(0, SHEET_LIMITS.text)
   const v = data.v
   if (v === null || v === undefined) return null
   if (data.t === CellValueType.BOOLEAN) return v === true || v === 1 || v === 'TRUE' || v === 'true'
   if (typeof v === 'number') return Number.isFinite(v) ? v : null
   if (typeof v === 'boolean') return v
-  return String(v).slice(0, SHEET_LIMITS.text)
+  // Text typed after an apostrophe is kept plain, its lines ended as in rich text.
+  const text = data.t === CellValueType.FORCE_STRING ? String(v).replace(/\r\n?/g, '\n') : String(v)
+  return text.slice(0, SHEET_LIMITS.text)
 }
 
 function savedFilters(data: IWorkbookData): Record<string, unknown> {
@@ -432,6 +453,8 @@ export function workbookOf(
             ? normalFormula(cell.f)
             : null
         const value = valueOf(cell)
+        // Lines typed in place show as lines again only in a cell that wraps, as in Excel.
+        if (value !== cell.v && typeof value === 'string' && value.includes('\n')) style.wrap = true
         if (value === null && formula === null && Object.keys(style).length === 0) continue
         total++
         cells.push({ row: rowIndex, col: colIndex, value, formula, style })

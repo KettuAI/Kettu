@@ -22,6 +22,8 @@ interface AccountSnapshot {
   signIn: AgentStatus['signIn']
   kind: AgentAccount['kind'] | null
   email: string | null
+  /** The vendor's account behind the sign-in, such as one of an email's workspaces. */
+  id: string | null
   label: string | null
   signInMethod: string | null
   /** OpenCode 已连接服务商的结构化身份快照；本进程尚未完成首次读取或非 OpenCode 时为 null。 */
@@ -83,6 +85,7 @@ export function accountSnapshot(slot: Slot): AccountSnapshot {
     signIn: slot.signIn,
     kind: slot.account?.kind ?? null,
     email: slot.account?.email ?? null,
+    id: slot.account?.id ?? null,
     label: slot.account?.label ?? null,
     signInMethod: slot.signInMethod,
     openCodeProviders: openCodeProviderSnapshot(slot),
@@ -124,6 +127,7 @@ export function accountIdentityChanged(before: AccountSnapshot, after: AccountSn
   if (beforeKind !== null && afterKind !== null && beforeKind !== afterKind) return true
   if (beforeKind !== null && afterKind !== null && beforeKind === afterKind) {
     if (before.email !== null && after.email !== null && before.email !== after.email) return true
+    if (before.id !== null && after.id !== null && before.id !== after.id) return true
     if (beforeKind === 'external' && before.label && after.label && before.label !== after.label) {
       return true
     }
@@ -168,9 +172,8 @@ export function accountModelsMayHaveChanged(
   if (before.tier && after.tier && before.tier !== after.tier) return true
   if (
     slot.def.id === 'codex' &&
-    before.email !== null &&
-    after.email !== null &&
-    before.email !== after.email
+    ((before.email !== null && after.email !== null && before.email !== after.email) ||
+      (before.id !== undefined && after.id !== undefined && before.id !== after.id))
   ) {
     return true
   }

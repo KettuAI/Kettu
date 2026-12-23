@@ -1902,6 +1902,8 @@
     "useAnotherProvider": "Use another provider"
   },
   "limitReached": {
+    "otherModels": "Other models' limit is used up; this model still works",
+    "mute": "Don't remind me this period",
     "title": "{{limit}} limit reached",
     "resets": "Resets {{time}}",
     "note": "Another agent can carry on in this session.",

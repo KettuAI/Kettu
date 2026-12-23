@@ -17,7 +17,7 @@ import {
 import { harnessOf } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
-import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
+import { limitsHoldingModel, modelOptionForValue } from '@shared/plan-limits'
 import {
   defaultProviderModelId,
   offeredProviderModels,
@@ -282,7 +282,7 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
           if (officialDisabled) return []
           if (value !== null && decodeProviderModelChoice(value) !== null) return []
           const selected = modelOptionForValue(model, value)
-          return selected ? limitsForModel(status.limits, selected) : [...status.limits]
+          return selected ? limitsHoldingModel(status.limits, selected) : [...status.limits]
         },
         // A step names a tool by its name or its Marketplace entry's id.
         skills: new Set(

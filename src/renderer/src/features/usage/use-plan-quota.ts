@@ -47,7 +47,7 @@ import {
   useHostsExternalQuotas,
 } from '@renderer/stores/external-quotas'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { usePlanOrderStore } from '@renderer/stores/plan-order'
+import { usePlanCardOrder, usePlanOrderStore } from '@renderer/stores/plan-order'
 import {
   planLimitWays,
   readLimitsThrough,
@@ -189,7 +189,7 @@ export function usePlanQuota(
   const readings = usePlanReadings()
   const away = useUsageHostAway() !== null
   const sort = usePlanOrderStore((s) => s.sort)
-  const customOrder = usePlanOrderStore((s) => s.order)
+  const customOrder = usePlanCardOrder(shownHosts)
   const onlineHosts = useHostsStore((s) =>
     otherHosts(s)
       .filter((h) => h.connection.state === 'online')
@@ -534,6 +534,7 @@ export function usePlanQuota(
       harnessId: card.harnessId,
       name: card.name,
       email: card.email,
+      accountId: card.accountId,
       hostId: card.hostId,
       limits: [...card.rings.map((r) => r.limit), ...(card.unmeasured ?? [])],
       balances: card.balances,

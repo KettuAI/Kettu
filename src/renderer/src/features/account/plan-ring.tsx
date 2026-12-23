@@ -73,7 +73,7 @@ import {
 } from '@renderer/stores/external-quotas'
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { movePlanCard, usePlanOrderStore } from '@renderer/stores/plan-order'
+import { movePlanCard, usePlanCardOrder } from '@renderer/stores/plan-order'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough, setUsageView } from '@renderer/stores/usage'
@@ -435,6 +435,7 @@ function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean 
     a.hostId === b.hostId &&
     a.agentId === b.agentId &&
     a.email === b.email &&
+    a.accountId === b.accountId &&
     Boolean(a.external) === Boolean(b.external)
   )
 }
@@ -476,6 +477,7 @@ function useReconciledPlanCards(
       harnessId: card.harnessId,
       name: card.name,
       email: card.account?.email ?? emailByKey.get(card.key) ?? null,
+      accountId: card.account?.id,
       hostId: card.hostId,
       limits: card.limits,
       balances: card.balances,
@@ -793,7 +795,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const now = useNow()
   const { nativeCards: cards, externalSections } = useReconciledPlanCards(now)
   const current = cards.find((card) => card.key === currentKey) ?? null
-  const order = usePlanOrderStore((s) => s.order)
+  const order = usePlanCardOrder(useShownHostAgents())
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
   const wide = fullWidthCards(shown)
