@@ -511,6 +511,13 @@ const api: KettuApi = {
     crashNotice: () => invoke('report:crash-notice'),
     dismissCrashNotice: () => invoke('report:dismiss-crash-notice'),
   },
+  graphics: {
+    get: () => invoke('graphics:get'),
+    setAcceleration: (on) => invoke('graphics:set-acceleration', on),
+    dismissNotice: () => invoke('graphics:dismiss-notice'),
+    restart: () => invoke('graphics:restart'),
+    reportLoad: (load) => send('window:load', load),
+  },
   diagnostics: {
     clearVerbose: () => invoke('diagnostics:clear-verbose'),
     recordActions: (actions) => send('diagnostics:actions', actions),
