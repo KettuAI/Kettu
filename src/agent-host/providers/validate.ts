@@ -38,6 +38,7 @@ import {
   type ProviderTestInput,
   type ProviderUpdatePatch,
 } from '@shared/providers'
+import { parseModelEdits } from '@shared/model-edits'
 import { invalidParams } from '../errors'
 
 type Fields = Record<string, unknown>
@@ -262,6 +263,8 @@ function validateModel(value: unknown): ProviderModel {
   if (typeof o.missingUpstream === 'boolean') out.missingUpstream = o.missingUpstream
   if (isTime(o.missingSince)) out.missingSince = o.missingSince
   if (typeof o.userModified === 'boolean') out.userModified = o.userModified
+  const edits = parseModelEdits(o.edits)
+  if (edits) out.edits = edits
   return out
 }
 

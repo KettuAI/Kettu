@@ -1254,7 +1254,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           routineUpserts.push({ ...structuredClone(opt), enabled: false })
           routineUpsertIds.push(upsert.itemId)
         } else if (opt.kind === 'model_provider') {
-          modelProviderUpserts.push(structuredClone(opt))
+          modelProviderUpserts.push({ ...structuredClone(opt), replaces: upsert.replaces === true })
           modelProviderUpsertIds.push(upsert.itemId)
         }
         continue
@@ -2996,7 +2996,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         ) {
           continue
         }
-        batch.upserts.push({ domain, itemId, value })
+        batch.upserts.push({ domain, itemId, value, replaces: true })
       }
     }
 
