@@ -1,11 +1,13 @@
 // The `item` keys of the Marketplace pages Published adds, and their names for the history.
 
 import type { MarketPublished } from '@shared/market-publish'
+import { marketplaceAddress, type MarketplaceAddress } from '@shared/marketplace-links'
 
 const PUBLISHED_PREFIX = 'published:'
 const PREVIEW_PREFIX = 'preview:'
 const PUBLISHER_PREFIX = 'publisher:'
 const PUBLISH_PREFIX = 'publish:'
+const SHARED_PREFIX = 'share:'
 
 /** The `item` of one of the account's own listings. */
 export function publishedItem(id: string): string {
@@ -32,6 +34,17 @@ export function publishItem(id: string): string {
 
 export function publishIdOf(item: string): string | null {
   return item.startsWith(PUBLISH_PREFIX) ? item.slice(PUBLISH_PREFIX.length) || null : null
+}
+
+/** The `item` of the listing an app link names, until its id is known. */
+export function sharedItem(address: MarketplaceAddress): string {
+  return `${SHARED_PREFIX}${address}`
+}
+
+export function sharedAddressOf(item: string): MarketplaceAddress | null {
+  return item.startsWith(SHARED_PREFIX)
+    ? marketplaceAddress(item.slice(SHARED_PREFIX.length))
+    : null
 }
 
 /** Public page of a publisher by handle (e.g. @kettu-labs). */

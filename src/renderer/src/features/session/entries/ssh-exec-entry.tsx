@@ -362,7 +362,13 @@ function SshExecRunningCard({ entry, className }: { entry: Entry; className?: st
         <p className="text-ui font-medium text-foreground">
           {entry.phase === 'canary_running'
             ? t('ssh.exec.runningCanary', {
-                alias: shortNameOf(entry, entry.canaryTargetAlias || entry.targets[0]?.alias || ''),
+                alias: shortNameOf(
+                  entry,
+                  entry.progress?.currentAlias ||
+                    entry.canaryTargetAlias ||
+                    entry.targets[0]?.alias ||
+                    '',
+                ),
               })
             : t('ssh.exec.rollingProgress', { completed, total, failed: 0 })}
         </p>

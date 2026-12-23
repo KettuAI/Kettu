@@ -211,6 +211,21 @@
   min-width: 0;
 }
 
+.k-ov-topbar[data-fold~='archive'] .k-ov-archive__label,
+.k-ov-topbar[data-fold~='context'] .k-ov-context__label {
+  display: none;
+}
+
+/* As in a narrow window, below. */
+.k-ov-topbar[data-fold~='name'] {
+  grid-template-columns: auto 1fr auto;
+}
+
+.k-ov-topbar[data-fold~='name'] :is(.k-ov-topbar__icon, .k-ov-topbar__title, .k-ov-host-btn),
+.k-ov-topbar[data-fold~='name'] .k-ov-seg-count--muted {
+  display: none;
+}
+
 /* ==========================================================================
    2. On-Demand 36px System Alert Strip (0px when healthy)
    ========================================================================== */
@@ -900,6 +915,10 @@
   font-size: calc(13px * var(--ui-scale));
   line-height: 1.55;
   color: var(--text-secondary);
+}
+
+.k-ov-quote > .k-ov-context-md {
+  margin-bottom: 0;
 }
 
 /* Bot Delivery Checks Strip (quiet green dot + secondary text, zero noisy green pills) */
@@ -2575,6 +2594,21 @@
 
 .k-ov-bottom-grid[data-single] {
   grid-template-columns: 1fr;
+}
+
+/* As tall as the button some of them have, so the cards side by side start level. */
+.k-ov-bottom-grid .k-ov-sec-head {
+  min-height: calc(24px * var(--ui-scale));
+}
+
+/* The reminders stay beside the routines, over the Bots, which are a section's gap below. */
+.k-ov-bottom-grid[data-three] {
+  row-gap: 24px;
+}
+
+.k-ov-bottom-grid[data-three] > [data-bots] {
+  order: 1;
+  grid-column: 1 / -1;
 }
 
 .k-ov-bot-row {

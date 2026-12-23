@@ -20,6 +20,7 @@ import {
   type PluginSyncBackendAnswer,
   type PluginSyncBackendCall,
   type PluginSyncBackendDecl,
+  type PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
 
 /** 同步后端调度器所依赖的插件宿主最小接口。 */
@@ -54,7 +55,30 @@ function errorCodeOf(error: unknown): string {
 }
 
 export class PluginSyncBackendDispatcher {
+  /** What the servers of the plugins answered last, by plugin. */
+  private readonly answered = new Map<string, number>()
+  private readonly settingsRevisions = new Map<string, number>()
+
   constructor(private readonly deps: PluginSyncBackendDispatcherDeps) {}
+
+  /** Notes the status of an answer to the plugin's `network.fetch`. */
+  noteAnswer(pluginId: string, status: number): void {
+    if (this.deps.syncBackendOf(pluginId)) this.answered.set(pluginId, status)
+  }
+
+  /** Notes that the user changed a setting or a secret; returns whether a backend uses them. */
+  noteSettings(pluginId: string): boolean {
+    if (!this.deps.syncBackendOf(pluginId)) return false
+    this.settingsRevisions.set(pluginId, (this.settingsRevisions.get(pluginId) ?? 0) + 1)
+    return true
+  }
+
+  withRevisions(backends: PluginSyncBackendInfo[]): PluginSyncBackendInfo[] {
+    return backends.map((backend) => {
+      const settingsRevision = this.settingsRevisions.get(backend.pluginId)
+      return settingsRevision === undefined ? backend : { ...backend, settingsRevision }
+    })
+  }
 
   /** 执行一次同步后端插件调用并严格校验返回值，所有异常均安全收敛为结构化错误。 */
   async invoke(call: PluginSyncBackendCall): Promise<PluginSyncBackendAnswer> {
@@ -85,6 +109,7 @@ export class PluginSyncBackendDispatcher {
     const event = PLUGIN_SYNC_EVENTS[call.action]
     const trigger = syncBackendTrigger(backendId)
 
+    this.answered.delete(pluginId)
     let reply: PluginHookReply
     try {
       reply = await this.ask(pluginId, trigger, event, call.payload)
@@ -92,7 +117,7 @@ export class PluginSyncBackendDispatcher {
       const code = errorCodeOf(error)
       const message = error instanceof Error ? error.message : String(error)
       this.deps.log('warn', `${pluginId} failed ${event}: ${code}: ${message}`)
-      return { ok: false, code, message }
+      return { ok: false, code, message, ...this.refusal(pluginId) }
     }
 
     try {
@@ -101,8 +126,14 @@ export class PluginSyncBackendDispatcher {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.deps.log('warn', `${pluginId} returned invalid ${event} result: ${message}`)
-      return { ok: false, code: 'invalid_response', message }
+      return { ok: false, code: 'invalid_response', message, ...this.refusal(pluginId) }
     }
+  }
+
+  /** A plugin only throws a text, so what its server said is read from the answer itself. */
+  private refusal(pluginId: string): { status?: number } {
+    const status = this.answered.get(pluginId)
+    return status !== undefined && status >= 400 ? { status } : {}
   }
 
   private validateRequest(call: PluginSyncBackendCall): string | null {

@@ -20,7 +20,11 @@ function compile(id: ComponentId, by: string, revision: number): Promise<Compile
   const key = `${by}:${id}`
   let read = compiled.get(key)
   if (!read) {
-    read = compileComponents(new Map([[id, by]]), revision)
+    read = compileComponents(
+      new Map([[id, by]]),
+      useThemesStore.getState().state.installed,
+      revision,
+    )
     compiled.set(key, read)
     read.catch(() => compiled.delete(key))
   }

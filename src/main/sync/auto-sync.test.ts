@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
-import { CONFIG_SYNC_CORE_DOMAINS } from '@shared/config-sync'
+import { CONFIG_SYNC_CORE_DOMAINS, type ConfigSyncBackendOption } from '@shared/config-sync'
 import { EXIT_FLUSH_MS, hasNetwork, PULL_INTERVAL_MS, SETTLE_MS } from './auto-sync'
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { ConfigSyncManager } from './manager'
+import { PluginSyncStorageBackend } from './plugin-backend'
 import { ConfigSyncService } from './service'
 import { FakeVault, SettingsAdapter } from './testing/fakes'
 
@@ -94,6 +95,7 @@ async function pass(ms: number, step = 15_000): Promise<void> {
 
 function setup() {
   const vault = new CountingVault()
+  const plugins: ConfigSyncBackendOption[] = []
   let recoveryCode: string | null = null
   const device = async (
     id: string,
@@ -104,6 +106,8 @@ function setup() {
     dirs.push(dir)
     const adapter = new SettingsAdapter(settings)
     const computer = { online: true, hostReady: true, account: SIGNED_IN }
+    const keyStore = new InMemorySyncKeyStore()
+    const warnings: string[] = []
     const service = new ConfigSyncService({
       userDataPath: dir,
       getDeviceId: () => id,
@@ -111,10 +115,12 @@ function setup() {
       getAccountStatus: () => computer.account,
       isCloudEnabled: () => true,
       getAccessToken: async () => 'token',
-      keyStore: new InMemorySyncKeyStore(),
+      keyStore,
       adapter,
       createBackend: () => vault,
+      listPluginBackends: () => plugins.map((plugin) => ({ ...plugin })),
       now: () => Date.now() + clockOffset,
+      log: { info: () => {}, warn: (message) => void warnings.push(message), error: () => {} },
     })
     services.push(service)
     // As the stores do for whoever writes to them, a sync included.
@@ -131,7 +137,9 @@ function setup() {
     return {
       adapter,
       computer,
+      keyStore,
       service,
+      warnings,
       get: (key: string) => {
         const [section, field] = key.split('.') as [string, string]
         return (adapter.settings as Record<string, Record<string, unknown>>)[section]?.[field]
@@ -168,7 +176,7 @@ function setup() {
     vault.writes = 0
     return [a, b] as const
   }
-  return { vault, device, pair }
+  return { vault, plugins, device, pair }
 }
 
 describe('when cloud sync runs by itself (#8680)', () => {
@@ -329,6 +337,52 @@ describe('when an automatic sync fails (#8680)', () => {
     expect(vault.writes).toBe(1)
   })
 
+  it('leaves a sign-in the server of a plugin refused to the user (#9724)', async () => {
+    const { vault, plugins, device } = setup()
+    const id = 'plugin:p0123456789ab:webdav'
+    const plugin: ConfigSyncBackendOption = { id, name: 'WebDAV', kind: 'plugin' }
+    plugins.push(plugin, { id: 'plugin:pba9876543210:other', name: 'Other', kind: 'plugin' })
+    const a = await device('a')
+    await a.service.setBackend(id)
+    await a.join()
+    a.automatic()
+    await a.service.onPluginBackendsChanged()
+    await pass(MINUTE)
+    vault.pulls = 0
+    const refused = new PluginSyncStorageBackend({
+      backendId: id,
+      invoke: async () => ({ ok: false, code: 'invalid_response', message: 'No', status: 401 }),
+    })
+    vault.failure = await refused.status().then(
+      () => null,
+      (error: Error) => error,
+    )
+    a.set(TITLES, 'changed')
+    await pass(3 * PULL_INTERVAL_MS, MINUTE)
+    expect(vault.pulls).toBe(1)
+
+    // What changes in another plugin does not make the password right.
+    plugins[1]!.settingsRevision = 1
+    await a.service.onPluginBackendsChanged()
+    a.service.handleIncomingPeerNotification({
+      accountId: 'acc-auto',
+      sourceDeviceId: 'b',
+      vaultGeneration: 1,
+      sentAt: 0,
+      changes: [],
+    })
+    await pass(PULL_INTERVAL_MS, MINUTE)
+    expect(vault.pulls).toBe(1)
+
+    vault.failure = null
+    vault.writes = 0
+    plugin.settingsRevision = 1
+    await a.service.onPluginBackendsChanged()
+    await pass(MINUTE)
+    expect(vault.pulls).toBeGreaterThan(1)
+    expect(vault.writes).toBe(1)
+  })
+
   it('asks for nothing while signed out or without the key', async () => {
     const { vault, device } = setup()
     const a = await device('a')
@@ -350,6 +404,125 @@ describe('when an automatic sync fails (#8680)', () => {
     b.set(TITLES, 'changed')
     await pass(20 * MINUTE, MINUTE)
     expect(vault.pulls).toBe(1)
+  })
+})
+
+describe('when a check before an automatic sync fails (#10023)', () => {
+  type Device = Awaited<ReturnType<ReturnType<typeof setup>['pair']>>[0]
+  const broken = new Error('EIO: i/o error')
+  const failReady = ({ keyStore }: Device) => vi.spyOn(keyStore, 'hasKey').mockRejectedValue(broken)
+  const failManager = ({ service }: Device) =>
+    vi
+      .spyOn(
+        service as unknown as { reconcileManager: () => Promise<ConfigSyncManager | null> },
+        'reconcileManager',
+      )
+      .mockRejectedValue(broken)
+
+  /** One computer whose next regular look at the cloud is a minute or less away. */
+  const beforePull = async () => {
+    const { vault, pair } = setup()
+    const [a, b] = await pair()
+    b.service.stop()
+    await pass(PULL_INTERVAL_MS - 2 * MINUTE, MINUTE)
+    expect(vault.pulls).toBe(0)
+    return { vault, a }
+  }
+
+  it.each([
+    ['the key cannot be read', failReady],
+    ['the sync cannot be prepared', failManager],
+  ])('tries again after the usual waits when %s', async (_, fail) => {
+    const { vault, a } = await beforePull()
+    const check = fail(a)
+    await pass(2 * MINUTE)
+    // The failed pull and those 1, 2, 5, 10 and 30 minutes apart, whatever changes meanwhile.
+    a.set(TITLES, 'changed')
+    await pass(50 * MINUTE, MINUTE)
+    expect(check).toHaveBeenCalledTimes(6)
+    expect(vault.pulls).toBe(0)
+    expect(a.warnings.filter((text) => text.includes('EIO'))).toHaveLength(1)
+
+    check.mockRestore()
+    await pass(PULL_INTERVAL_MS, MINUTE)
+    expect(vault.writes).toBe(1)
+    const { pulls } = vault
+    await pass(PULL_INTERVAL_MS, MINUTE)
+    expect(vault.pulls).toBe(pulls + 1)
+  })
+
+  it('uploads a change although looking for it failed once', async () => {
+    const { vault, pair } = setup()
+    const [a] = await pair()
+    vi.mocked(ConfigSyncManager.prototype.pendingLocalChanges).mockRejectedValueOnce(broken)
+    a.set(TITLES, 'changed')
+    await pass(SETTLE_MS)
+    expect(vault.writes).toBe(0)
+    await pass(MINUTE)
+    expect(vault.writes).toBe(1)
+    // The retry took the place of the regular pull instead of running beside it.
+    vault.pulls = 0
+    await pass(PULL_INTERVAL_MS + MINUTE, MINUTE)
+    expect(vault.pulls).toBe(2)
+  })
+
+  it('does not put off a sync that was asked for while the check ran', async () => {
+    const { vault, a } = await beforePull()
+    let fail!: (error: Error) => void
+    vi.spyOn(a.keyStore, 'hasKey').mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = reject)),
+    )
+    await pass(2 * MINUTE)
+    a.service.resumed()
+    fail(broken)
+    await pass(15_000)
+    expect(vault.pulls).toBe(1)
+  })
+
+  it('stops while sync is off, signed out or offline', async () => {
+    const { vault, a } = await beforePull()
+    const check = failReady(a)
+    await pass(2 * MINUTE)
+    const calls = check.mock.calls.length
+    expect(calls).toBeGreaterThan(0)
+
+    a.computer.online = false
+    await pass(PULL_INTERVAL_MS, MINUTE)
+    expect(check).toHaveBeenCalledTimes(calls)
+    a.computer.online = true
+    await pass(MINUTE)
+    expect(check.mock.calls.length).toBeGreaterThan(calls)
+
+    a.computer.account = { state: 'signed-out', reason: null, failure: null } as AccountStatus
+    await pass(PULL_INTERVAL_MS, MINUTE)
+    check.mockClear()
+    await pass(2 * PULL_INTERVAL_MS, MINUTE)
+    expect(check).not.toHaveBeenCalled()
+
+    a.computer.account = SIGNED_IN
+    await a.service.onAccountChanged()
+    await pass(MINUTE)
+    expect(check).toHaveBeenCalled()
+    await a.service.setEnabled(false)
+    check.mockClear()
+    await pass(2 * PULL_INTERVAL_MS, MINUTE)
+    expect(check).not.toHaveBeenCalled()
+    expect(vault.pulls).toBe(0)
+  })
+
+  it('leaves a sign-in that was refused while the check ran to the user', async () => {
+    const { vault, a } = await beforePull()
+    let fail!: (error: Error) => void
+    vi.spyOn(a.keyStore, 'hasKey').mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = reject)),
+    )
+    await pass(2 * MINUTE)
+    vault.failure = new SyncBackendError('unauthorized', 'Unauthorized', { status: 401 })
+    await a.service.syncNow()
+    const { pulls } = vault
+    fail(broken)
+    await pass(2 * PULL_INTERVAL_MS, MINUTE)
+    expect(vault.pulls).toBe(pulls)
   })
 })
 

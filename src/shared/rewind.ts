@@ -2,6 +2,7 @@
 
 import { harnessOf } from './agents'
 import type { SessionView, StopReason, ThreadEntry, ThreadState, UserContent } from './thread'
+import { cutText } from './whole-text'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 type Thread = Pick<ThreadState, 'order' | 'byId'>
@@ -133,7 +134,7 @@ export function promptLine(content: readonly UserContent[]): string {
       .split('\n')
       .map((part) => part.trim())
       .find((part) => part !== '')
-    if (line) return line.slice(0, 200)
+    if (line) return cutText(line, 200)
   }
   return ''
 }

@@ -385,6 +385,31 @@ describe('ThemeStore per-theme tweaks', () => {
     })
   })
 
+  it('gives the components that pass the check and leaves out only those that do not', async () => {
+    const env = await createStoreEnv(makeTempDir(), BUILTIN_THEME_ID)
+    const files: Record<string, string | Buffer> = {
+      'theme.json': JSON.stringify({ kettuTheme: 2, name: 'Dials' }),
+      'assets/dot.svg': SAFE_SVG,
+      'components/composer.foot.html': '<b>a</b><img src="assets/dot.svg">',
+      'components/composer.foot.css': 'b { background: url("assets/dot.svg") }',
+      'components/composer.send.html': '<b>a</b>',
+      'components/composer.send.css': 'b { color: red } } i { color: blue }',
+      'components/composer.queue.html': '<b>a</b>',
+      'components/composer.queue.css': Buffer.from([0x62, 0xff, 0xfe]),
+      'components/composer.notice.html': '<b>a</b>',
+      'components/composer.notice.css': '@property --bg-app { syntax: "*"; inherits: false }',
+      'components/ui.badge.html': '<b>a</b>',
+    }
+    for (const [file, data] of Object.entries(files)) {
+      const at = join(env.dir, 'dials', file)
+      await mkdir(dirname(at), { recursive: true })
+      await writeFile(at, data)
+    }
+    await env.store.refresh()
+    const read = await env.store.readComponents('dials')
+    expect(read.map(({ id }) => id).sort()).toEqual(['composer.foot', 'ui.badge'])
+  })
+
   it('coalesces concurrent setTweak bursts while preserving validation errors, CSS inheritance, and FIFO barriers', async () => {
     const root = makeTempDir()
     const env = await createStoreEnv(root, BUILTIN_THEME_ID)

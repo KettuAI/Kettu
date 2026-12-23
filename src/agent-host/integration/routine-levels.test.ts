@@ -770,6 +770,24 @@ it('a Routine marked before levels were kept runs as it is set, and nothing is s
   })
 })
 
+it('refuses a session that is gone, rather than take it for one without a limit', async () => {
+  const h = await startHost()
+  const routineId = await ownRoutine(h)
+  const before = await h.routines()
+  const caller = { sessionId: 'gone-session', project: h.host.project }
+  for (const [name, input] of [
+    ['create_routine', wide(h)],
+    ['update_routine', { routine: routineId, prompt: 'another' }],
+    ['delete_routine', { routine: routineId }],
+    ['run_routine', { routine: routineId }],
+  ] as const) {
+    await expect(h.inside.routineTools.call(caller, name, input), name).rejects.toThrow(
+      'This session no longer exists',
+    )
+  }
+  expect(await h.routines()).toEqual(before)
+})
+
 describe('a synced Routine', () => {
   async function synced(change: (item: PortableRoutineItem) => object) {
     const h = await startHost()

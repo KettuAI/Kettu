@@ -308,7 +308,7 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 ## Tidying up
 
-\`rename_session\`, \`mark_session_read\`, \`archive_session\`, \`archive_completed_subsessions\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Do not archive every finished top-level user session automatically—only archive one when appropriate (for example when tidying up or when the user asks), respecting the user's session archive settings (finished Bot work sessions stay in the sidebar unless the user enabled auto-archiving for them). For ordinary delegated sub-sessions you started, archive them once you have their result (\`archive_session\`, \`archive_completed_subsessions\`, or \`start_session(replaces=...)\`; call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
+\`rename_session\`, \`mark_session_read\`, \`archive_session\`, \`archive_completed_subsessions\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Do not archive every finished top-level user session automatically—only archive one when appropriate (for example when tidying up or when the user asks), respecting the user's session archive settings (finished Bot work sessions stay in the sidebar unless the user enabled auto-archiving for them, and regular sessions stay while "Allow agents to archive sessions" is off). That switch does not affect ordinary delegated sub-sessions you started: archive them once you have their result (\`archive_session\`, \`archive_completed_subsessions\`, or \`start_session(replaces=...)\`; call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
 }
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
@@ -672,7 +672,7 @@ Use only what they name. When the guide has no way to do what the user wants, sa
 2. \`create_plugin\` with a new folder writes a plugin that already works, with a test and an \`AGENTS.md\`. Change it into what was asked.
 3. \`node --test\` in the folder runs its tests against a fake Kettu.
 4. \`install_extension\` with \`kind: plugin\` and \`source\` the folder adds it to this Kettu, once. The user agrees to its permissions in a card unless the session's mode lets it through.
-5. \`check_plugin\` with each \`view\` and \`action\` returns what it answers, or why Kettu would not show it, with the log. Fix it, \`reload_plugin\`, and check again until every one does what it should. When a reload needs the user's agreement, the answer says how to ask.
+5. \`check_plugin\` with each \`view\` and \`action\` returns what it answers, or why Kettu would not show it, with the log. Fix it, \`reload_plugin\`, and check again until every one does what it should. A reload that adds or changes a skill, command, role or workflow, or asks for more, needs the user's agreement: the answer says how to ask. Outside Full access the plugin's folder has to be inside the session's.
 6. Tell the user where to find it in Kettu, and that Reload on the plugin's page loads later changes.
 
 ${
@@ -1045,7 +1045,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'the Bot’s own workspace without creating a project worktree—enabling `allowSubsessions` lets ' +
       'that scheduled coordinator call `list_targets` and `start_session` to dispatch isolated ' +
       'worktree sub-sessions, and `reportPolicy` (`always` | `on_error` | `never`) controls ' +
-      'whether completed runs wake the Bot main chat.\n' +
+      'whether completed runs wake the Bot main chat. The user may pick, on the Routine’s page ' +
+      'alone, one paired private chat or joined group that gets the full result of each run; no ' +
+      'tool sets or changes it.\n' +
       '- Self-management (`get_bot`, `create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ' +
       'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +

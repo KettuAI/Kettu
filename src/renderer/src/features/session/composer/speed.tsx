@@ -27,7 +27,7 @@ export function SpeedButton({
   speed,
   trigger,
 }: {
-  speed: OutputSpeed | undefined
+  speed: OutputSpeed | null | undefined
   trigger?: ThemedTrigger
 }) {
   const { t } = useTranslation('composer')

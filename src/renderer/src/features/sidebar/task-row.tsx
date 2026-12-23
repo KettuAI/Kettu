@@ -1,3 +1,5 @@
+import { SessionClock } from '@renderer/features/reminders/row-clock'
+import { usePendingReminder } from '@renderer/stores/reminders'
 import {
   memo,
   useCallback,
@@ -11,7 +13,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   BubbleChatIcon,
@@ -676,7 +678,7 @@ export const TaskRow = memo(function TaskRow({
                       }}
                       className="ui-as-chat-row__tool ui-as-chat-row__archive"
                     >
-                      <Glyph icon={Archive01Icon} size={14} />
+                      <Glyph icon={Archive03Icon} size={14} />
                     </button>
                   </RowToolTooltip>
                 )}
@@ -823,6 +825,7 @@ const OriginRowItem = memo(function OriginRowItem({
               </span>
               <span className="ui-as-side__text text-(--muted)">{t('row.startedHere')}</span>
               {gone && <span className="sr-only">{gone}</span>}
+              <SessionClock sessionId={summary.id} />
               <RowEnd empty={!hasEndContent}>
                 {hasDraft && (
                   <span
@@ -1023,6 +1026,7 @@ const StepRowItem = memo(function StepRowItem({
                 />
               </span>
               {gone && <span className="sr-only">{gone}</span>}
+              {sessionId && <SessionClock sessionId={sessionId} />}
               <RowEnd empty={!hasEndContent}>
                 {hasDraft && (
                   <span
@@ -1077,6 +1081,7 @@ function NestedSessionRow({
   renderButton: (controls: { onOpenMenu: () => void; onBeforeClick: () => void }) => ReactElement
 }) {
   const { t } = useTranslation('sidebar')
+  const reminded = usePendingReminder(sessionId ?? '') !== null
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
   if (moreOpen && !moreMounted) setMoreMounted(true)
@@ -1122,6 +1127,10 @@ function NestedSessionRow({
           what
           onNewSubSession={NOOP}
           onDelete={() => setDeleting(true)}
+          onClose={() => {
+            setMenuOpen(false)
+            setMoreOpen(false)
+          }}
           subagents={subagents}
         />
       ) : (
@@ -1141,6 +1150,7 @@ function NestedSessionRow({
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
         data-has-tools="1"
+        data-has-badges={reminded ? '' : undefined}
       >
         <ContextMenu
           open={menuOpen}

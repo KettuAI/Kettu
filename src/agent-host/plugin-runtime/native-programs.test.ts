@@ -2,6 +2,7 @@ import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { pluginParts, testPlatform } from '../testing/plugin-parts'
+import { tempFolder } from '../testing/temp'
 import { nativeDomain } from './domains/native'
 import { pluginPrograms } from './domains/process'
 import {
@@ -10,13 +11,18 @@ import {
   type NativePlugin,
   type NativeProgramsDeps,
 } from './native-programs'
+import { DRAIN_MS, type AttachedProgram, type ProgramExit } from './programs'
 
 vi.setConfig({ testTimeout: 30_000 })
+
+/** Goes on while the clock of a test stands still. */
+const realTimeout = globalThis.setTimeout
 
 const windows = testPlatform === 'win32'
 
 let dispose: (() => Promise<void>) | null = null
 afterEach(async () => {
+  vi.useRealTimers()
   await dispose?.()
   dispose = null
 })
@@ -441,6 +447,212 @@ describe('one that keeps ending by itself', () => {
     expect(state.started).toHaveLength(1)
     expect(ends()).toEqual([{ exitCode: 1, signal: null, outcome: 'ended' }])
     expect(state.firstStart).toBe('refuses')
+  })
+})
+
+/** Programs that write and end when the test says so. */
+async function scripted(options: Partial<NativePlugin> = {}) {
+  const plugin: NativePlugin = {
+    id: 'p',
+    revision: 'v-1',
+    start: 'demand',
+    script: true,
+    bar: null,
+    ...options,
+  }
+  const cwd = await tempFolder('kettu-native-')
+  const state = { installed: [plugin], loaded: true, loading: false }
+  const heard: Heard[] = []
+  const logs: string[] = []
+  const runs: {
+    held: boolean
+    holds: boolean[]
+    say(...messages: unknown[]): void
+    exit(code: number): Promise<void>
+  }[] = []
+  const native = new NativePrograms({
+    programs: {
+      attach: async (_id, _request, take): Promise<AttachedProgram> => {
+        let end: (exit: ProgramExit) => void = () => {}
+        const ended = new Promise<ProgramExit>((resolve) => (end = resolve))
+        const run = {
+          held: false,
+          holds: [] as boolean[],
+          say: (...messages: unknown[]) =>
+            take.stdout(messages.map((message) => `${JSON.stringify(message)}\n`).join('')),
+          exit: async (code: number) => {
+            end({ code, signal: null })
+            await ended
+            await Promise.resolve()
+          },
+        }
+        runs.push(run)
+        const hold = (held: boolean): void => {
+          run.held = held
+          run.holds.push(held)
+        }
+        return { pid: 1, stdin: null, hold, ended }
+      },
+      stopped: async () => {},
+      dispose: async () => {},
+    },
+    plugins: {
+      installed: () => state.installed,
+      ready: async () => ({ file: 'pulse', app: false, cwd }),
+      firstStart: () => null,
+      ran: () => {},
+    },
+    wake: async () => void (state.loaded = true),
+    loaded: () => state.loaded,
+    loading: () => state.loading,
+    deliver: async (_, event, payload) =>
+      void heard.push({ event, payload: payload as Record<string, unknown> }),
+    started: () => {},
+    log: (_, level, text) => logs.push(`${level} ${text}`),
+    changed: () => {},
+    restartMs: 20,
+  })
+  dispose = () => native.dispose()
+  native.begin()
+  await native.start('p')
+  const load = (): void => {
+    state.loaded = true
+    native.scriptLoaded('p')
+  }
+  const missed = (): string[] => logs.filter((line) => line.includes('did not get'))
+  /** Longer than the script is looked for again. */
+  const settle = () => new Promise((resolve) => realTimeout(resolve, 120))
+  return { native, plugin, state, heard, runs, load, missed, settle }
+}
+
+const MANY = Array.from({ length: 300 }, (_, n) => n)
+
+describe('one that ends while its script is not loaded', () => {
+  it('is told of once at the next load, without what it said', async () => {
+    const { state, heard, runs, load, missed, settle, native } = await scripted()
+    state.loaded = false
+    runs[0]!.say(...MANY)
+    expect(runs[0]!.held).toBe(true)
+    await runs[0]!.exit(3)
+    await settle()
+    expect(heard).toEqual([])
+    expect(missed()).toEqual([expect.stringMatching(/^warn .* 300 /)])
+    load()
+    await settle()
+    const end = { event: 'native.exited', payload: { exitCode: 3, signal: null, outcome: 'ended' } }
+    expect(heard).toEqual([end])
+    native.scriptLoaded('p')
+    await settle()
+    expect(heard).toEqual([end])
+  })
+
+  it('is told of when the script goes before it heard', async () => {
+    const { state, heard, runs, load, settle } = await scripted()
+    runs[0]!.say(...MANY)
+    await runs[0]!.exit(3)
+    state.loaded = false
+    await settle()
+    const before = heard.length
+    expect(before).toBeLessThan(MANY.length)
+    load()
+    await settle()
+    expect(heard.slice(before)).toMatchObject([{ event: 'native.exited' }])
+  })
+
+  it('is not told of once the next one runs', async () => {
+    const { native, state, heard, runs, load, settle } = await scripted()
+    state.loaded = false
+    await runs[0]!.exit(3)
+    // The script starts it again while it is being loaded.
+    state.loading = true
+    await native.start('p')
+    runs[1]!.say('new')
+    state.loading = false
+    load()
+    await settle()
+    expect(heard).toEqual([{ event: 'native.message', payload: { message: 'new' } }])
+    await runs[1]!.exit(4)
+    await settle()
+    expect(heard.slice(1)).toMatchObject([{ payload: { exitCode: 4 } }])
+  })
+
+  it.each(['update', 'uninstall'] as const)('is not told of after an %s', async (how) => {
+    const { native, plugin, state, heard, runs, load, settle } = await scripted()
+    state.loaded = false
+    await runs[0]!.exit(3)
+    if (how === 'update') {
+      state.installed = [{ ...plugin, revision: 'v-2' }]
+      native.sync()
+    } else await native.gone('p')
+    load()
+    await settle()
+    expect(heard).toEqual([])
+  })
+
+  it.each(['turn off', 'script gone', 'quit'] as const)(
+    'can write again before it has to go: %s',
+    async (how) => {
+      const { native, state, runs } = await scripted()
+      state.loaded = false
+      runs[0]!.say(...MANY)
+      expect(runs[0]!.held).toBe(true)
+      if (how === 'turn off') {
+        state.installed = []
+        native.sync()
+      } else if (how === 'script gone') native.scriptStopped('p')
+      else await native.dispose()
+      expect(runs[0]!.held).toBe(false)
+      runs[0]!.say(...MANY)
+      expect(runs[0]!.held).toBe(false)
+      await runs[0]!.exit(0)
+    },
+  )
+})
+
+describe('the output of one that exited', () => {
+  it('is waited for five seconds at most while it is paused', async () => {
+    const user = await pluginParts()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const programs = pluginPrograms(() => user.parts)
+    dispose = () => programs.dispose()
+    const file = path.join(user.home, windows ? 'brief.cmd' : 'brief')
+    const main = path.join(user.home, 'brief.js')
+    // In several pieces, of which a paused reader leaves some.
+    await writeFile(
+      main,
+      `let n = 0
+       const timer = setInterval(() => {
+         process.stdout.write('piece')
+         if (++n === 5) clearInterval(timer)
+       }, 40)`,
+    )
+    await writeFile(
+      file,
+      windows
+        ? `@"${process.execPath}" "${main}"\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${main}"\n`,
+    )
+    await chmod(file, 0o755)
+    const program: AttachedProgram = await programs.attach(
+      'p',
+      { file, app: false, cwd: user.home },
+      // Node.js lets the output flow again at the exit, so a slow reader pauses it once more.
+      { stdout: () => program.hold(true), stderr: () => {} },
+      () => {},
+    )
+    program.hold(true)
+    let exit: ProgramExit | null = null
+    void program.ended.then((how) => (exit = how))
+    const moment = () => new Promise((resolve) => realTimeout(resolve, 25))
+    for (let n = 0; n < 400 && alive(program.pid); n++) await moment()
+    expect(alive(program.pid)).toBe(false)
+    await moment()
+    await vi.advanceTimersByTimeAsync(DRAIN_MS - 1)
+    expect(exit).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(exit).toEqual({ code: 0, signal: null })
+    await programs.dispose()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 

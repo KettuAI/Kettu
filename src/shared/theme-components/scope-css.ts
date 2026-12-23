@@ -9,6 +9,27 @@ export const componentSelector = (id: string, by: string): string =>
 /** Inside a component, what Kettu draws itself and its style sheet does not reach. */
 export const PART_SELECTOR = '[data-kc-part]'
 
+/** What the custom properties a part's style sheet registers with `@property` start with. */
+export const componentPropertyPrefix = (id: string): string => `--kc-${id.replaceAll('.', '-')}-`
+
+const atRuleName = (name: string): string => ident.decode(name).toLowerCase()
+
+/**
+ * The properties `css` registers that are not named after its part. `@property` holds for the whole
+ * page whatever stands around it, so one named otherwise would change what Kettu draws elsewhere.
+ */
+export function foreignProperties(css: string, id: string): { name: string; line: number }[] {
+  const prefix = componentPropertyPrefix(id)
+  const found: { name: string; line: number }[] = []
+  walk(parse(css, { positions: true }), (node) => {
+    if (node.type !== 'Atrule' || atRuleName(node.name) !== 'property') return
+    const name = node.prelude ? ident.decode(generate(node.prelude)) : ''
+    if (name.startsWith(prefix) && name.length > prefix.length) return
+    found.push({ name, line: node.loc?.start.line ?? 1 })
+  })
+  return found
+}
+
 // Rules that name something for the whole page, so they stand outside the scope.
 const GLOBAL_RULES = new Set(['keyframes', '-webkit-keyframes', 'font-face', 'property'])
 
@@ -22,7 +43,7 @@ export function scopeComponentCss(css: string, id: string, by: string): string {
   const prefix = `kc-${by}-${id.replaceAll('.', '-')}-`
   const names = new Set<string>()
   const isKeyframes = (node: CssNode): boolean =>
-    node.type === 'Atrule' && /^(?:-webkit-)?keyframes$/i.test(node.name)
+    node.type === 'Atrule' && /^(?:-webkit-)?keyframes$/.test(atRuleName(node.name))
   walk(ast, (node) => {
     if (node.type !== 'Atrule' || !isKeyframes(node) || !node.prelude) return
     walk(node.prelude, (part) => {
@@ -45,7 +66,7 @@ export function scopeComponentCss(css: string, id: string, by: string): string {
   const outside: string[] = []
   const inside: string[] = []
   ast.children.forEach((node) => {
-    const outer = node.type === 'Atrule' && GLOBAL_RULES.has(node.name.toLowerCase())
+    const outer = node.type === 'Atrule' && GLOBAL_RULES.has(atRuleName(node.name))
     ;(outer ? outside : inside).push(generate(node))
   })
   const scope = `@scope (${componentSelector(id, by)}) to (${PART_SELECTOR})`

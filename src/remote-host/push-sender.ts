@@ -30,9 +30,15 @@ import {
 import { writeLog } from '@shared/log/process-log'
 import { logDevicePush } from '@shared/log/requests'
 import type { RelayKey } from '@shared/remote/relay'
+import { cutText } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
-import { ACTIVITY_SUBJECT, type LiveActivityPayload, type PushJob } from './notifier'
+import {
+  ACTIVITY_SUBJECT,
+  isReminderSubject,
+  type LiveActivityPayload,
+  type PushJob,
+} from './notifier'
 
 export interface PushRetry {
   /** The first wait after a failure, doubling up to `maxMs`. */
@@ -74,6 +80,11 @@ export function alertTtlSeconds(event: PushEvent): number {
     default:
       return IMPORTANT_ALERT_TTL_S
   }
+}
+
+/** A reminder's alert, a turn's end by kind, stays as long as a request's: it waits for the user. */
+export function alertTtl(job: Pick<PushJob, 'subject'> & { event: PushEvent }): number {
+  return isReminderSubject(job.subject) ? IMPORTANT_ALERT_TTL_S : alertTtlSeconds(job.event)
 }
 
 /** Chooses the APNs Live Activity `stale-date` offset in seconds so stale cards never linger indefinitely. */
@@ -186,7 +197,7 @@ function clipQuickOptions(quick: LiveQuickOptions, maxLabel: number): LiveQuickO
 type Failure = { retry: true; afterMs: number | null; reason: string } | { retry: false }
 
 export function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  return text.length > max ? `${cutText(text, max - 1)}…` : text
 }
 
 const REFUSALS: readonly string[] = [
@@ -523,9 +534,7 @@ export class PushSender {
         // A text too long once sealed goes without it, as with details off.
         const sealed =
           (await seal({ ...base, ...text, ...event })) ?? (await seal({ ...base, ...event }))
-        return sealed
-          ? { type: 'alert', sealed, collapse: tag, ttl: alertTtlSeconds(job.event) }
-          : null
+        return sealed ? { type: 'alert', sealed, collapse: tag, ttl: alertTtl(job) } : null
       }
       case 'background': {
         const sealed = await seal({ ...base, ...job.event })

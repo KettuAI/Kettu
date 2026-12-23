@@ -60,6 +60,8 @@ export interface PluginSyncBackendInfo {
   backendId: string
   name: string
   description?: string
+  /** Changes with the settings and secrets of the plugin. */
+  settingsRevision?: number
 }
 
 /** 构造同步后端插件的激活触发器。 */
@@ -199,7 +201,9 @@ export type PluginSyncBackendCall =
 
 /** `agent-host` 返回给主进程的同步后端插件调用结果。 */
 export type PluginSyncBackendAnswer =
-  { ok: true; result: unknown } | { ok: false; code: string; message: string }
+  | { ok: true; result: unknown }
+  /** `status` is what the server answered last, when it refused the plugin's request. */
+  | { ok: false; code: string; message: string; status?: number }
 
 /** 严格 Base64 格式正则（标准 Base64 字符集，4 字节对齐且允许尾部 `=` / `==` 填充）。 */
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/

@@ -169,13 +169,13 @@ export function resolveProjectGroupEmptyState(params: {
   }
 }
 
-export interface ProjectGroupSectionData<T> {
-  group: ProjectGroup
+export interface ProjectGroupSectionData<T, G = ProjectGroup> {
+  group: G
   projects: T[]
 }
 
-export interface PartitionedProjects<T> {
-  grouped: ProjectGroupSectionData<T>[]
+export interface PartitionedProjects<T, G = ProjectGroup> {
+  grouped: ProjectGroupSectionData<T, G>[]
   ungrouped: T[]
 }
 
@@ -184,10 +184,10 @@ export interface PartitionedProjects<T> {
  * ungrouped projects. Projects whose `groupId` does not match any existing group fall back cleanly
  * to `ungrouped` so no project is ever hidden or lost.
  */
-export function partitionProjectsByGroup<T extends { path: string; groupId?: string | null }>(
-  projects: readonly T[],
-  groups: readonly ProjectGroup[],
-): PartitionedProjects<T> {
+export function partitionProjectsByGroup<
+  T extends { path: string; groupId?: string | null },
+  G extends ProjectGroup = ProjectGroup,
+>(projects: readonly T[], groups: readonly G[]): PartitionedProjects<T, G> {
   if (groups.length === 0) {
     return { grouped: [], ungrouped: [...projects] }
   }

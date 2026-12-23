@@ -4,7 +4,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { ComponentData } from '@shared/theme-components/catalog'
-import type { ActiveComponent } from '@renderer/features/theme-components/active'
+import type { ActiveComponent, ThemedPart } from '@renderer/features/theme-components/active'
 import { buttonData, known, type PartButton } from '@renderer/features/theme-components/data'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Themed } from '@renderer/features/theme-components/themed'
@@ -24,6 +24,9 @@ type Data = ComponentData<'usage.limits'>
 
 interface LimitsPartProps {
   place: Data['place']
+  /** The size of the menu bar panel's widget it stands in, and how the account stands there. */
+  panel?: Data['panel']
+  summary?: string
   name: string
   agent?: string | null
   plan?: string | null
@@ -37,9 +40,12 @@ interface LimitsPartProps {
   /** The limits that hold for the session's model, whose group is the current one. */
   holding?: readonly PlanLimit[]
   factsOf?: (limit: PlanLimit) => LimitFacts
+  /** The limit to name where the place has picked one itself. */
+  tightest?: PlanLimit
   balances?: readonly ProviderBalance[]
   resets?: CardResets | null
-  mark: ReactNode
+  mark: ThemedPart
+  rings?: ReactNode
   /** Kettu's switch between used and left, where the place has it. */
   view?: ReactNode
   help?: ReactNode
@@ -62,6 +68,8 @@ export function LimitsPart(props: LimitsPartProps) {
 function ThemedLimits({
   of,
   place,
+  panel,
+  summary,
   name,
   agent,
   plan,
@@ -74,9 +82,11 @@ function ThemedLimits({
   limits,
   holding,
   factsOf,
+  tightest,
   balances = [],
   resets,
   mark,
+  rings,
   view: viewSwitch,
   help,
   onOpen,
@@ -108,8 +118,8 @@ function ThemedLimits({
         view,
         state,
         tags: [...tags],
-        ...known({ agent, plan, host, status, error, age }),
-        ...limitWindows(limits, holding, now, view, t, factsOf),
+        ...known({ panel, summary, agent, plan, host, status, error, age }),
+        ...limitWindows(limits, holding, now, view, t, factsOf, tightest),
         balances: [...remainingOnly(limits, t), ...balancesData(balances, now, t)],
         ...(resets && resets.count > 0 ? { resets: resetsData(resets, t) } : {}),
         buttons: buttons.map(buttonData),
@@ -118,13 +128,16 @@ function ThemedLimits({
         open: onOpen,
         retry: onRetry,
         reset: onReset,
-        view: () =>
-          void useSettingsStore
-            .getState()
-            .update({ usage: { limits: view === 'left' ? 'used' : 'left' } }),
+        // The panel's page cannot change the settings.
+        view: panel
+          ? null
+          : () =>
+              void useSettingsStore
+                .getState()
+                .update({ usage: { limits: view === 'left' ? 'used' : 'left' } }),
       }}
       actionOf={openWindow}
-      parts={{ mark, view: viewSwitch, help }}
+      parts={{ mark, view: viewSwitch, help, rings }}
       root={{ render: root }}
       fallback={children}
     />

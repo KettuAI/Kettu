@@ -123,6 +123,8 @@ export function slotTrigger(entryId: string): string {
 }
 
 export const PLUGIN_SLOT_LIMITS = {
+  /** Entries one plugin declares, for all slots together. */
+  entries: 100,
   title: 60,
   description: 200,
   /** The values of one condition. */

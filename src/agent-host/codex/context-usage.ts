@@ -233,7 +233,7 @@ export function isModelGeneratedItem(item: Rec): boolean {
   )
 }
 
-function isContextualUserText(text: string): boolean {
+export function isContextualUserText(text: string): boolean {
   const lower = text.trimStart().toLowerCase()
   return CONTEXTUAL_USER_PREFIXES.some((prefix) => lower.startsWith(prefix))
 }

@@ -516,6 +516,8 @@
     "ended": "已完成",
     "failed": "{{name}} 失败了",
     "timedOut": "运行达到了时间上限",
+    "chatGone": "Bot 已经不能往这个会话发消息，请重新选择。",
+    "resultCut": "后面的内容已截断，请在 Kettu 里打开会话查看完整结果。",
     "needsApproval": "{{name}} 需要批准",
     "noScopeMode": "{{agent}} 没有提供符合这组权限的模式",
     "modeFailed": "{{agent}} 无法设置符合这组权限的模式",
@@ -2225,6 +2227,7 @@
       "slot": "没有带上 {{entry}}：这个 Kettu 没有叫 {{slot}} 的位置。",
       "slotField": "{{entry}} 有一个在它的位置上没有作用的字段：{{field}}。已忽略。",
       "slotWhen": "{{entry}} 有一个这个 Kettu 不认识的条件：{{name}}。已忽略。",
+      "slotOf": "没有带上 {{entry}}：它是 {{other}} 的另一个入口，而 {{other}} 没有带上。",
       "slotIcon": "{{entry}} 用了一个这个 Kettu 没有的图标。已略去。",
       "slotIconFile": "没有带上图标 {{path}}：{{reason}}",
       "mentionsPermission": "没有带上 @ 引用来源：它们需要权限 prompt.attach，而插件没有申请。",
@@ -2252,6 +2255,10 @@
       "command": "它的命令只能是一个程序的名字，或包里以 ./ 开头的路径",
       "url": "它的网址只能是 https 地址，或这台电脑上的 http 地址",
       "unknownFolder": "Kettu 不认识这个文件夹",
+      "secretUnknown": "它引用了密钥设置 {{key}}，但这个插件没有声明它。在 plugin.json 的设置里加上它，类型写 secret",
+      "secretType": "它把设置 {{key}} 当作密钥引用，但这个设置不是密钥。在 plugin.json 里把它的类型写成 secret",
+      "secretForm": "它引用密钥的写法 Kettu 不认识。写成 {{form}}，key 换成这个插件自己的密钥设置的 key",
+      "secretPlace": "只有 env 或 headers 的值里可以引用密钥，写成 {{form}}",
       "icon": {
         "missing": "包里没有这个文件",
         "tooLarge": "它超过 {{kb}} KB",
@@ -2835,6 +2842,10 @@
   },
   "bot": {
     "mainChat": "主对话",
+    "groups": {
+      "tooMany": "每台电脑最多创建 {{max}} 个 Bot 分组",
+      "missing": "未找到该 Bot 分组"
+    },
     "export": {
       "chat": "对话",
       "you": "你",
@@ -2857,6 +2868,7 @@
     },
     "webhook": {
       "notTaken": "这个地址现在不接收调用。",
+      "removed": "Webhook 已删除。",
       "failedTitle": "「{{name}}」没做成",
       "waitingTitle": "「{{name}}」等你决定",
       "changeWaits": "「{{title}}」改好了，要不要合并等你决定。",
@@ -2942,5 +2954,15 @@
     "pluginGone": "添加这个模型服务商的插件已关闭或移除。重新开启插件，或选择其他模型。",
     "addressChanged": "这个服务商的地址刚刚又变了，请核对后重试。",
     "keyUnconfirmed": "{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」确认或重新填写 key。"
+  },
+  "reminders": {
+    "title": "该看「{{title}}」了",
+    "body": "你设的提醒到点了",
+    "late": "原定 {{time}}",
+    "notFound": "这条提醒已经没了",
+    "handled": "这条提醒已经处理过了",
+    "past": "这个时间已经过了",
+    "tooFar": "这个时间太远了",
+    "archived": "先恢复会话，再设提醒"
   }
 }

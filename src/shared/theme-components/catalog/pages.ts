@@ -44,9 +44,19 @@ const planWindow = {
 export const PAGES_COMPONENTS = {
   'usage.limits': {
     about:
-      'The plan limits of one account. The usage page, the account card and its details, and the usage popover under the composer all draw them with this.',
+      'The plan limits of one account. The usage page, the account card and its details, the usage popover under the composer, and the menu bar panel (from 0.1.99) all draw them with this.',
     fields: {
-      place: text('`usage`, `account`, `details` or `composer`'),
+      place: text(
+        '`usage`, `account`, `details` or `composer`; `account` in the menu bar panel too',
+      ),
+      panel: optional(
+        text(
+          'Only in the menu bar panel: `4x2`, two in a row and 42 pixels high; `4x2-bars`, one under the other; or `4x1`, up to four in a row and 40 pixels high',
+        ),
+      ),
+      summary: optional(
+        text('Only there: how the account stands, such as `28% left` or when it resets'),
+      ),
       name: text('Name of the account or its agent'),
       agent: optional(text('Agent, such as `claude-code`')),
       plan: optional(text('Plan, such as `Max`')),
@@ -91,6 +101,7 @@ export const PAGES_COMPONENTS = {
       mark: 'Mark of the agent or the provider',
       view: 'Switch between percent used and percent left',
       help: 'What to do about a failed reading, with its links',
+      rings: 'Only in the menu bar panel: a ring for each limit around the mark of the agent',
     },
   },
   'usage.totals': {

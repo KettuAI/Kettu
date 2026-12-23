@@ -1,0 +1,191 @@
+<div
+  class="tile {size == '4x2-bars' ? 'card' : size == '4x2' ? 'card' : ''}"
+  data-kind="{kind}"
+  data-size="{size}"
+  data-state="{kind == 'usage' || kind == 'plugin' ? '' : state}"
+>
+  <k-each of="pages" as="page">
+    <button class="page" k-action="{page.id}">
+      <i class="mark" k-if="page.mark" data-mark="{page.mark}"></i>
+      <k-part name="{page.id}" size="15" />
+      <span>{page.label}</span>
+    </button>
+  </k-each>
+
+  <div class="small" k-if="size == '1x1'">
+    <i class="dot"></i>
+    <k-part class="icon" name="icon" size="16" />
+    <span>{short}</span>
+  </div>
+
+  <div class="line" k-if="size == '2x1'">
+    <k-part class="icon" name="icon" size="16" />
+    <div class="words">
+      <b>{title}</b>
+      <span class="note">
+        <span class="keys" k-if="shortcut">{shortcut}</span>
+        <i class="dot"></i>
+        <span class="value" k-if="value" data-tone="{tone}">{value}</span>
+        <span class="said" k-if="note">{note}</span>
+        <span class="cut" k-if="next && state != 'busy'">· {next}</span>
+      </span>
+    </div>
+    <button
+      class="gear"
+      k-if="settings"
+      k-action="settings"
+      title="{settings}"
+      aria-label="{settings}"
+    >
+      <svg viewBox="0 0 24 24" width="13" height="13" fill="none">
+        <path d="M9.00005 6C9.00005 6 15 10.4189 15 12C15 13.5812 9 18 9 18" />
+      </svg>
+    </button>
+  </div>
+
+  <div
+    class="line"
+    k-if="size == '4x1' && (kind == 'new-session' || kind == 'routines' || kind == 'plugin')"
+  >
+    <k-part class="icon" name="icon" size="15" />
+    <b>{title}</b>
+    <span class="cut" k-if="detail || (kind == 'plugin' && note)">{detail ? detail : note}</span>
+    <k-space />
+    <span class="keys" k-if="shortcut">{shortcut}</span>
+    <span class="value" k-if="value" data-tone="{tone}">{value}</span>
+    <span class="pill" k-if="kind == 'routines'">{note}</span>
+  </div>
+
+  <div class="line" k-if="size == '4x1' && kind == 'usage'">
+    <k-part class="icon" k-if="state == 'busy'" name="icon" size="12" />
+    <b k-if="state == 'busy'">{message}</b>
+    <div class="words" k-if="state == 'ready'">
+      <span class="figure"><strong>{value}</strong> {unit} <em k-if="saved">{saved}</em></span>
+      <span class="under">{detail}</span>
+    </div>
+    <div class="words" k-if="state == 'empty' || state == 'failed'">
+      <b class="message">{message}</b>
+      <span class="under">{state == 'failed' ? button : unit}</span>
+    </div>
+    <k-part k-if="state == 'ready'" name="chart" />
+    <span k-if="state == 'empty' || state == 'failed'">
+      <svg class="go" viewBox="0 0 24 24" width="13" height="13" fill="none">
+        <path
+          d="M9 6.65032C9 6.65032 15.9383 6.10759 16.9154 7.08463C17.8924 8.06167 17.3496 15 17.3496 15M16.5 7.5L6.5 17.5"
+        />
+      </svg>
+    </span>
+    <i class="wait" k-if="state == 'busy'" style="width: 64px; height: 18px"></i>
+  </div>
+
+  <div class="square" k-if="size == '2x2'">
+    <div>
+      <div class="head">
+        <span>{title}</span>
+        <k-part k-if="state == 'busy'" name="icon" size="10" />
+        <span k-if="state != 'busy'">
+          <svg class="go" viewBox="0 0 24 24" width="12" height="12" fill="none">
+            <path
+              d="M9 6.65032C9 6.65032 15.9383 6.10759 16.9154 7.08463C17.8924 8.06167 17.3496 15 17.3496 15M16.5 7.5L6.5 17.5"
+            />
+          </svg>
+        </span>
+      </div>
+      <strong>{value ? value : '—'}</strong>
+      <span class="under">
+        {state == 'failed' ? message : detail ? detail : unit}
+        <em k-if="saved">· {saved}</em>
+      </span>
+    </div>
+    <k-part class="wide" name="chart" />
+  </div>
+
+  <div
+    class="line press"
+    k-if="kind == 'limits' && size == '4x1' && state == 'empty'"
+    k-action="open"
+  >
+    <k-part class="icon" name="icon" size="15" />
+    <b>{message}</b>
+    <k-space />
+    <svg class="go" viewBox="0 0 24 24" width="12" height="12" fill="none">
+      <path
+        d="M9 6.65032C9 6.65032 15.9383 6.10759 16.9154 7.08463C17.8924 8.06167 17.3496 15 17.3496 15M16.5 7.5L6.5 17.5"
+      />
+    </svg>
+  </div>
+
+  <div class="head" k-if="size == '4x2' || size == '4x2-bars'">
+    <span>{title}</span>
+    <k-part k-if="state == 'busy' || refreshing" name="icon" size="10" />
+    <span class="age" k-if="age && kind == 'limits'">{age}</span>
+    <span class="age" k-if="state == 'busy'">{message}</span>
+    <k-space />
+    <span class="tabs" k-if="state != 'busy' && ranges.length > 0">
+      <k-each of="ranges" as="range">
+        <button k-action="{range.id}" data-on="{range.selected}">{range.label}</button>
+      </k-each>
+    </span>
+    <button class="link" k-if="state == 'ready' || state == 'busy'" k-action="open">
+      <svg class="go" viewBox="0 0 24 24" width="12" height="12" fill="none">
+        <path
+          d="M9 6.65032C9 6.65032 15.9383 6.10759 16.9154 7.08463C17.8924 8.06167 17.3496 15 17.3496 15M16.5 7.5L6.5 17.5"
+        />
+      </svg>
+    </button>
+  </div>
+
+  <div class="hero" k-if="kind == 'usage' && size == '4x2' && state == 'ready'">
+    <div>
+      <strong>{value}</strong>
+      <span class="under">
+        {detail} <span k-if="saved">·</span> <em k-if="saved">{saved}</em>
+      </span>
+    </div>
+    <k-part name="chart" />
+  </div>
+  <div class="hero" k-if="kind == 'usage' && size == '4x2' && state == 'busy'">
+    <div>
+      <i class="wait" style="width: 74px; height: 22px"></i>
+      <i class="wait" style="width: 116px; height: 11px; margin-top: 7px"></i>
+    </div>
+    <i class="wait" style="width: 60px; height: 26px"></i>
+  </div>
+  <div class="old" k-if="age && kind == 'usage' && size == '4x2'">
+    <span>{age}</span>
+    <button class="link" k-action="retry">{button}</button>
+  </div>
+  <div class="shares" k-if="size == '4x2' && agents.length > 0">
+    <k-each of="agents" as="agent">
+      <i style="flex-grow: {agent.share}; background: {agent.color}"></i>
+    </k-each>
+  </div>
+  <div class="agents" k-if="size == '4x2' && agents.length > 0">
+    <k-each of="agents" as="agent">
+      <button k-action="open">
+        <k-part name="{agent.id}" size="12" />
+        <span class="cut">{agent.name}</span>
+        <k-space />
+        <span class="tokens">{agent.tokens}</span>
+        <b>{agent.cost}</b>
+      </button>
+    </k-each>
+  </div>
+
+  <k-part class="accounts" name="accounts" />
+
+  <div
+    class="nothing"
+    k-if="(size == '4x2' || size == '4x2-bars') && (state == 'empty' || state == 'failed')"
+  >
+    <div class="words">
+      <b class="message">{message}</b>
+      <span class="under">{hint}</span>
+    </div>
+    <button k-action="{state == 'failed' ? 'retry' : 'open'}">{button}</button>
+  </div>
+
+  <span class="progress" k-if="progress >= 0" data-tone="{tone}">
+    <i style="width: {progress}%"></i>
+  </span>
+</div>

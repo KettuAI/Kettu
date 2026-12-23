@@ -21,6 +21,7 @@ import {
   type CommunityInstalled,
   type CommunityItem,
   type CommunityListing,
+  type CommunityNeeds,
   type CommunityStanding,
   type CommunityWorkflow,
 } from '@shared/market-community'
@@ -35,6 +36,7 @@ import {
   type MarketListing,
   type MarketResults,
   type MarketRuntimeTier,
+  type MarketSharedListing,
   type MineListing,
   type PublishableKind,
   type VersionFile,
@@ -51,6 +53,7 @@ import { t } from '../i18n'
 import { renameWithRetry, type LogFn } from '../storage'
 import { parseWorkflow, problemText, workflowHash } from '../workflow/format'
 import type { CommunityOrigin } from '../workflow/library'
+import { NEEDS_FILE_BYTES, neededKettu, needsFile } from './listing-needs'
 import { WORKFLOW_FILE, publishLimitsFor, utf8 } from './publish-check'
 import { MarketCallError } from './publish-tools'
 import { catalogServer } from './registry'
@@ -201,6 +204,8 @@ export async function writeFolder(dir: string, files: readonly DownloadedFile[])
 
 export interface CommunityDeps {
   userDataPath: string
+  /** This Kettu's version, which a listing may be too new for. */
+  appVersion?: string
   log: LogFn
   /** The host's Kettu account, while it is signed in with Kettu's services on. */
   account(): MarketAccount | null
@@ -822,6 +827,31 @@ export class MarketCommunityService {
       ...(themeImage !== null ? { themeImage } : {}),
       ...(avatarPackPreviews ? { avatarPackPreviews } : {}),
     }
+  }
+
+  /** The listing a shared address names. Asked without the account; nothing is installed or counted. */
+  async shared(address: string): Promise<MarketSharedListing> {
+    if (!this.isCatalogEnabled()) {
+      throw new HostError('auth_required', t('marketCommunity.signedOut'))
+    }
+    return this.api(() => this.deps.call({ kind: 'shared', address }))
+  }
+
+  /** Whether this Kettu is too old for a listing's current version, from its manifest alone. */
+  async needs(id: string): Promise<CommunityNeeds> {
+    const current = this.deps.appVersion ?? ''
+    const listing = await this.listed(id)
+    const name = needsFile(listing.kind)
+    if (name === null || current === '') return { kettu: null, current }
+    const { version } = listing
+    const { files } = await this.api(() => this.deps.call({ kind: 'version', id, version }))
+    const file = files.find((item) => item.path === name)
+    if (!file || file.size > NEEDS_FILE_BYTES) return { kettu: null, current }
+    const answer = await this.api(() =>
+      this.deps.call({ kind: 'file', id, version, path: file.path }),
+    )
+    const text = utf8(Buffer.from(answer.data, 'base64'))
+    return { kettu: text === null ? null : neededKettu(listing.kind, text, current), current }
   }
 
   /**

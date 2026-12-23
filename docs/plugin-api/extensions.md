@@ -17,7 +17,7 @@ What the plugin adds is the plugin's, like what its package holds. It shows on t
 | `command` | `stdio`                  | A program on the user's `PATH`, or a file of the package starting with `./` |
 | `args`    | `stdio`, optional        | A list of texts                                                             |
 | `env`     | `stdio`, optional        | Variables by name                                                           |
-| `url`     | `streamable-http`, `sse` | `https:`, or `http:` to this computer                                       |
+| `url`     | `streamable-http`, `sse` | `https:` to a public address, or `http:` to this computer (from 0.1.99)     |
 | `headers` | the same, optional       | Headers by name                                                             |
 
 It is the entry of a package's [`mcp.json`](../plugins.md#portable-mcpjson) with its name beside it, goes through the same check, and `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in `args` and `env` are filled in the same way.
@@ -30,16 +30,36 @@ async function connect() {
     name: 'tracker',
     type: 'streamable-http',
     url,
-    headers: { Authorization: 'Bearer ${TRACKER_TOKEN}' },
+    headers: { Authorization: 'Bearer {{secret:token}}' },
   })
 }
 kettu.on('settings.changed', connect)
 connect()
 ```
 
-`${TRACKER_TOKEN}` is a variable of the user's environment. Kettu keeps only its name and fills it in when it connects, so tell the user which variable to set.
-
 Sessions that start afterwards get the server; one that is running keeps the servers it started with.
+
+### A server that needs a key
+
+A value in `env` or `headers` can name where its key is, alone or after other text such as `Bearer `. Kettu keeps the name and fills in the key only when it starts the server or connects to it.
+
+| Written as         | What it is                                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `{{secret:token}}` | The plugin's own [setting](./settings.md) `token`, which has to be of the type `secret`. From Kettu 0.1.99 |
+| `${TRACKER_TOKEN}` | The variable `TRACKER_TOKEN` of the user's environment, which the user has to set before Kettu starts      |
+
+Use a `secret` setting for a key the user gives your plugin. A variable is for a key that is not the plugin's own, such as one the user has set for other tools already; tell them which.
+
+With a `secret` setting:
+
+- Until the user has filled it in, no agent gets the server. It shows as waiting for the setting, with a button that opens it.
+- When the user changes it, the server restarts or connects again with the new key. The script has nothing to do.
+- Only the plugin's own secrets can be named. A server that names a setting `plugin.json` does not declare, or one of another type, is refused with the reason, and so is a secret in `url`, `command`, `args` or `cwd`.
+- An update of the plugin that no longer declares the setting as a `secret` drops the server the script added.
+- Agents never get the key. They reach such a server through Kettu, also those that otherwise start servers themselves.
+- For a header, spaces and line breaks around the key are left out, and a key that no header can carry, such as one of several lines, counts as not filled in.
+
+The same form works in a package's [`mcp.json`](../plugins.md#portable-mcpjson). A Kettu before 0.1.99 sends `{{secret:token}}` as it is written, so say in [`kettu`](../plugins.md#3-manifest-reference-pluginjson) that the plugin needs 0.1.99.
 
 ## `extensions.addSkill`
 
@@ -94,8 +114,8 @@ An agent asks the user before it does what a skill or a command says, and what a
 
 ## Mistakes to avoid
 
-- Putting a secret in `args`, `env` or `headers`, such as what `settings.secret` gives. They are kept as plain text in Kettu's settings on this computer. Name a variable of the user's environment instead, as above.
+- Putting a secret in `args`, `env` or `headers`, such as what `settings.secret` gives. They are kept as plain text in Kettu's settings on this computer. Name the setting as `{{secret:key}}` instead, [as above](#a-server-that-needs-a-key).
 - Adding what never changes. Put it in the package: it then shows before the user installs the plugin.
 - Removing and adding an item to change it. Add it again under its name; the user's choices stay.
 - Forgetting one that is no longer needed. What the script added is still there the next time it runs, so compare with `extensions.list` and remove the rest.
-- Updating the plugin to a version without `extensions.register`, or without the program a `./` server runs. What no longer fits is dropped with the update.
+- Updating the plugin to a version without `extensions.register`, without the program a `./` server runs, or without the secret a server names. What no longer fits is dropped with the update.

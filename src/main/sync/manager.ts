@@ -35,7 +35,7 @@ import {
 import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { SyncBackendError } from './cloud-backend'
-import { buildConflictBothCopy, canKeepBoth } from './conflict-copy'
+import { buildConflictBothCopy, canKeepBoth, takenCopyIds } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -61,6 +61,7 @@ import {
 } from './merge'
 import { isProjectLeft, mayStillExist, projectsLeft } from './deletions'
 import { MemoryVersions, replacedVersions, type KnownMemoryVersions } from './memory-versions'
+import { SyncPayloads, type DeviceNames } from './payloads'
 import { formatQuotaExceededError } from './quota-error'
 import {
   assertNoSensitiveLeak,
@@ -438,6 +439,8 @@ export interface LocalSyncAdapter {
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
+  /** The ids of all files of the domain here, also of those that are not exported. */
+  listFileIds?(domain: 'commands-roles' | 'workflows'): Promise<string[]>
   /**
    * Gives a local model provider another id, along with its key and everything that refers to it.
    * Rejects, leaving the provider as it was, when it cannot.
@@ -560,11 +563,13 @@ interface PersistedSyncState {
   conflicts: PersistedConflictCopy[]
   stagedExecutables: Record<string, StagedExecutableEntry>
   memoryVersions?: KnownMemoryVersions
+  deviceNames?: DeviceNames
 }
 
 export interface ConfigSyncManagerOptions {
   accountId: string
   deviceId: string
+  getDeviceName?: () => string
   dataDir: string
   keyStore: SyncKeyStore
   backend: SyncStorageBackend
@@ -871,7 +876,10 @@ export class ConfigSyncManager {
     reject: (error: unknown) => void
   } | null = null
 
+  private readonly payloads: SyncPayloads
+
   constructor(private readonly options: ConfigSyncManagerOptions) {
+    this.payloads = new SyncPayloads(options)
     this.now = options.now ?? (() => Date.now())
     this.maxConflictRetries = options.maxConflictRetries ?? DEFAULT_MAX_CONFLICT_RETRIES
     this.statePath = join(options.dataDir, 'state.json')
@@ -1597,6 +1605,11 @@ export class ConfigSyncManager {
     })
   }
 
+  /** The names of the other computers, by their device ids. */
+  get deviceNames(): Readonly<DeviceNames> {
+    return this.state.deviceNames ?? {}
+  }
+
   /** 列出所有尚未解决的并发冲突副本。 */
   async listConflicts(): Promise<SyncConflictCopy[]> {
     await this.ensureLoaded()
@@ -1683,6 +1696,7 @@ export class ConfigSyncManager {
             conflict.itemId,
             sanitizedRemoteCopy,
             conflict.remoteDeviceId || 'remote',
+            await takenCopyIds(conflict.domain, this.options.adapter, this.state),
           )
         }
 
@@ -2334,14 +2348,13 @@ export class ConfigSyncManager {
           if (meta.deleted) continue
           const fetched = await this.options.backend.get('settings', meta.itemId)
           if (!fetched || fetched.deleted) continue
-          const payload = decryptSyncJson<SyncedSettingsGroupPayload>({
+          const payload = this.payloads.open<SyncedSettingsGroupPayload>(
             masterKey,
-            accountId: this.options.accountId,
-            domain: 'settings',
-            schemaVersion: fetched.schemaVersion,
-            itemId: meta.itemId,
-            ciphertext: fetched.ciphertext,
-          })
+            'settings',
+            meta.itemId,
+            fetched,
+            draftState,
+          )
           const splitFields = splitRecords(payload.fields)
           // Uploaded again even when nothing else changed, since released versions refuse it.
           const wasUnsplit = splitFields !== payload.fields
@@ -2632,14 +2645,13 @@ export class ConfigSyncManager {
           continue
         }
 
-        const decrypted = decryptSyncJson<SyncedCollectionItemPayload>({
+        const decrypted = this.payloads.open<SyncedCollectionItemPayload>(
           masterKey,
-          accountId: this.options.accountId,
-          domain: meta.domain,
-          schemaVersion: fetched.schemaVersion,
-          itemId: meta.itemId,
-          ciphertext: fetched.ciphertext,
-        })
+          meta.domain,
+          meta.itemId,
+          fetched,
+          draftState,
+        )
 
         // 校验并还原加密载荷内保存的完整原始业务 itemId（兼容超长哈希截断键与历史未编码键）
         const payloadItemId =
@@ -2945,6 +2957,9 @@ export class ConfigSyncManager {
           value: structuredClone(entry.record.value),
         })
       }
+
+      const batches = [applyBatch, { upserts: pendingRetryUpserts, deletes: pendingRetryDeletes }]
+      memories.settleDeletes(batches, draftState, exportedLocal.memory, newConflicts, now)
 
       const pulledChangeCount =
         Object.keys(applyBatch.settings).length +
@@ -3945,14 +3960,13 @@ export class ConfigSyncManager {
       }
       const fetched = await this.options.backend.get('optional', meta.itemId)
       if (!fetched || fetched.deleted) continue
-      const payload = decryptSyncJson<SyncedCollectionItemPayload>({
+      const payload = this.payloads.open<SyncedCollectionItemPayload>(
         masterKey,
-        accountId: this.options.accountId,
-        domain: 'optional',
-        schemaVersion: fetched.schemaVersion,
-        itemId: meta.itemId,
-        ciphertext: fetched.ciphertext,
-      })
+        'optional',
+        meta.itemId,
+        fetched,
+        state,
+      )
       if (payload.itemId !== itemId) continue
       const remote = this.sanitizeIncomingItem('optional', payload.value, payload.deviceId)
       if (
@@ -4549,15 +4563,13 @@ export class ConfigSyncManager {
         fields: fieldsToUpload(workingGroup.fields, held, base),
       }
       assertNoSensitiveLeak(payload, `settings/${groupId}`, { domain: 'settings' })
-      const encrypted = encryptSyncJson({
+      const encrypted = this.payloads.seal(
         masterKey,
-        accountId: this.options.accountId,
-        domain: 'settings',
-        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
-        itemId: wireGroupId,
-        vaultGeneration: this.state.vaultGeneration,
+        'settings',
+        wireGroupId,
+        this.state.vaultGeneration,
         payload,
-      })
+      )
 
       const putRes = await this.options.backend.put({
         domain: 'settings',
@@ -4610,14 +4622,13 @@ export class ConfigSyncManager {
           workingGroup.remoteItemId = undefined
           continue
         }
-        const remotePayload = decryptSyncJson<SyncedSettingsGroupPayload>({
+        const remotePayload = this.payloads.open<SyncedSettingsGroupPayload>(
           masterKey,
-          accountId: this.options.accountId,
-          domain: 'settings',
-          schemaVersion: latest.schemaVersion,
-          itemId: wireGroupId,
-          ciphertext: latest.ciphertext,
-        })
+          'settings',
+          wireGroupId,
+          latest,
+          this.state,
+        )
         const splitFields = splitRecords(remotePayload.fields)
         const wasUnsplit = splitFields !== remotePayload.fields
         remotePayload.fields = splitFields
@@ -4720,15 +4731,13 @@ export class ConfigSyncManager {
       } else {
         assertNoSensitiveLeak(payload, `${domain}/${itemId}`, { domain })
       }
-      const encrypted = encryptSyncJson({
+      const encrypted = this.payloads.seal(
         masterKey,
-        accountId: this.options.accountId,
         domain,
-        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
-        itemId: wireItemId,
-        vaultGeneration: this.state.vaultGeneration,
+        wireItemId,
+        this.state.vaultGeneration,
         payload,
-      })
+      )
 
       const putRes = await this.options.backend.put({
         domain,
@@ -4803,14 +4812,13 @@ export class ConfigSyncManager {
           this.state.cursor = 0
           return { status: 'skipped' }
         }
-        const remotePayload = decryptSyncJson<SyncedCollectionItemPayload>({
+        const remotePayload = this.payloads.open<SyncedCollectionItemPayload>(
           masterKey,
-          accountId: this.options.accountId,
           domain,
-          schemaVersion: latest.schemaVersion,
-          itemId: wireItemId,
-          ciphertext: latest.ciphertext,
-        })
+          wireItemId,
+          latest,
+          this.state,
+        )
         const payloadItemId =
           typeof remotePayload.itemId === 'string' && remotePayload.itemId.length > 0
             ? remotePayload.itemId

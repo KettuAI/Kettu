@@ -526,6 +526,8 @@
     "ended": "Finished",
     "failed": "{{name}} failed",
     "timedOut": "The run reached its time limit",
+    "chatGone": "This chat is no longer available to the Bot. Choose another one.",
+    "resultCut": "The rest was cut off here. Open the session in Kettu to read all of it.",
     "needsApproval": "{{name}} needs approval",
     "noScopeMode": "{{agent}} offers no mode for this routine's permissions",
     "modeFailed": "{{agent}} would not set the mode for this routine's permissions",
@@ -2241,6 +2243,7 @@
       "slot": "{{entry}} is left out: this Kettu has no place named {{slot}}.",
       "slotField": "{{entry}} has a field that does nothing where it’s placed, {{field}}. It’s ignored.",
       "slotWhen": "{{entry}} has a condition this Kettu doesn’t know, {{name}}. It’s ignored.",
+      "slotOf": "{{entry}} is left out: it’s another way to {{other}}, which was left out.",
       "slotIcon": "{{entry}} names an icon this Kettu doesn’t have. It’s left out.",
       "slotIconFile": "The icon {{path}} was left out: {{reason}}",
       "mentionsPermission": "The mention sources are left out: they need the permission prompt.attach, which the plugin doesn’t ask for.",
@@ -2268,6 +2271,10 @@
       "command": "its command must be one program’s name, or a path in the package starting with ./",
       "url": "its URL must be an https address, or http on this computer",
       "unknownFolder": "Kettu doesn’t know this folder",
+      "secretUnknown": "it names a secret setting, {{key}}, that this plugin doesn’t declare. Add it to the plugin’s settings in plugin.json with the type secret",
+      "secretType": "it names the setting {{key}} as a secret, and its type is another. Give it the type secret in plugin.json",
+      "secretForm": "it names a secret in a form Kettu doesn’t read. Write {{form}}, with the key of one of this plugin’s own secret settings",
+      "secretPlace": "a secret can only be named in a value of env or headers, as {{form}}",
       "icon": {
         "missing": "the package has no such file",
         "tooLarge": "it’s larger than {{kb}} KB",
@@ -2852,6 +2859,10 @@
   },
   "bot": {
     "mainChat": "Main chat",
+    "groups": {
+      "tooMany": "You can create at most {{max}} Bot groups on this computer",
+      "missing": "Bot group not found"
+    },
     "export": {
       "chat": "Chat",
       "you": "You",
@@ -2874,6 +2885,7 @@
     },
     "webhook": {
       "notTaken": "This address takes no calls right now.",
+      "removed": "This webhook was removed.",
       "failedTitle": "“{{name}}” was not done",
       "waitingTitle": "“{{name}}” needs you",
       "changeWaits": "“{{title}}” made a change. Decide whether to merge it.",
@@ -2960,5 +2972,15 @@
     "pluginGone": "The plugin that added this model provider is off or was removed. Turn it on again, or choose another model.",
     "addressChanged": "The addresses of this provider just changed. Check them and try again.",
     "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
+  },
+  "reminders": {
+    "title": "Time to look at “{{title}}”",
+    "body": "You asked to be reminded",
+    "late": "Meant for {{time}}",
+    "notFound": "This reminder is gone",
+    "handled": "This reminder was already handled",
+    "past": "That time has passed",
+    "tooFar": "That time is too far away",
+    "archived": "Restore the session to set a reminder"
   }
 }

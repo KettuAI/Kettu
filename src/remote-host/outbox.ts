@@ -342,14 +342,8 @@ export class Outbox {
   }
 
   private enqueue(entry: Entry): void {
-    if (entry.batch && this.merge(entry.batch, entry.size, entry.trace)) return this.pump()
-    // 对带 stateKey 的全量状态覆盖类事件（如 session.summary / browser.tabs / git.changed）在入队时即移除同 key 旧状态，
-    // 防止在触发 8 MiB overflow 前长期积压几十条过时状态。
-    if (entry.key !== null) this.coalesceQueuedState(entry)
-    this.queued.push(entry)
-    this.queuedBytes += entry.size
-    if (!entry.batch) this.queuedOther++
-    if (entry.stream) this.streamBytes += entry.size
+    // A merged batch adds its bytes too, so the limits below are checked either way.
+    if (!entry.batch || !this.merge(entry.batch, entry.size, entry.trace)) this.append(entry)
     if (this.queued.length > this.overflowAt || this.queuedBytes > this.overflowBytesAt) {
       this.overflow()
     }
@@ -357,6 +351,16 @@ export class Outbox {
       return this.options.overflowed()
     }
     this.pump()
+  }
+
+  private append(entry: Entry): void {
+    // 对带 stateKey 的全量状态覆盖类事件（如 session.summary / browser.tabs / git.changed）在入队时即移除同 key 旧状态，
+    // 防止在触发 8 MiB overflow 前长期积压几十条过时状态。
+    if (entry.key !== null) this.coalesceQueuedState(entry)
+    this.queued.push(entry)
+    this.queuedBytes += entry.size
+    if (!entry.batch) this.queuedOther++
+    if (entry.stream) this.streamBytes += entry.size
   }
 
   /**
@@ -833,6 +837,8 @@ function stateKey(value: unknown): string | null {
       if (typeof fields.removedId === 'string') return idKey('agentInbox', fields.removedId)
       return null
     }
+    case 'reminder.changed':
+      return idKey('reminder', of('reminder').id ?? fields.removedId)
     default:
       return typeof kind === 'string' && WHOLE_STATES.has(kind) ? kind : null
   }

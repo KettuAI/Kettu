@@ -28,6 +28,7 @@ import {
 } from '@shared/remote/push'
 import type { RelayKey } from '@shared/remote/relay'
 import { MAX_WITHDRAWN, type NotificationsWithdrawn } from '@shared/remote/web-push'
+import { cutText } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes, type DeviceStore } from './devices'
 import {
@@ -103,7 +104,7 @@ function parseQuickOptions(value: unknown): LiveQuickOptions | null {
     if (typeof entry !== 'object' || entry === null) continue
     const item = entry as Record<string, unknown>
     if (!isId(item.id) || typeof item.label !== 'string') continue
-    const label = item.label.trim().slice(0, 80)
+    const label = cutText(item.label.trim(), 80)
     if (!label) continue
     const style =
       typeof item.style === 'string' && OPTION_STYLES.has(item.style as LiveQuickOptionStyle)
@@ -132,8 +133,19 @@ function parseQuickOptions(value: unknown): LiveQuickOptions | null {
  */
 export function parseAttention(value: unknown): Attention | null {
   if (typeof value !== 'object' || value === null) return null
-  const { kind, sessionId, agentId, changedFiles, level, key, title, body, request, front } =
-    value as Record<string, unknown>
+  const {
+    kind,
+    sessionId,
+    agentId,
+    changedFiles,
+    level,
+    key,
+    title,
+    body,
+    request,
+    front,
+    reminder,
+  } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
   if (typeof title !== 'string' || typeof body !== 'string') return null
   if (title.length > MAX_TEXT || body.length > MAX_TEXT) return null
@@ -155,6 +167,9 @@ export function parseAttention(value: unknown): Attention | null {
   } else {
     if (!isId(sessionId)) return null
     attention.sessionId = sessionId
+    if (kind === 'turn-ended' && typeof reminder === 'object' && reminder !== null) {
+      attention.reminder = true
+    }
     if (isId(agentId)) attention.agentId = agentId
     if (
       typeof changedFiles === 'number' &&
@@ -243,21 +258,21 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
             done: planRaw.done,
             total: planRaw.total,
             ...(typeof planRaw.current === 'string' && planRaw.current
-              ? { current: planRaw.current.slice(0, 200) }
+              ? { current: cutText(planRaw.current, 200) }
               : {}),
             ...(typeof planRaw.lastCompleted === 'string' && planRaw.lastCompleted
-              ? { lastCompleted: planRaw.lastCompleted.slice(0, 200) }
+              ? { lastCompleted: cutText(planRaw.lastCompleted, 200) }
               : {}),
           }
         : undefined
     running.push({
       sessionId: r.sessionId,
       agentId: r.agentId,
-      title: r.title.slice(0, 200),
+      title: cutText(r.title, 200),
       turnStartedAt: r.turnStartedAt,
-      ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
-      ...(typeof r.body === 'string' && r.body ? { body: r.body.slice(0, 300) } : {}),
-      ...(typeof r.phase === 'string' && r.phase ? { phase: r.phase.slice(0, 40) } : {}),
+      ...(typeof r.project === 'string' && r.project ? { project: cutText(r.project, 120) } : {}),
+      ...(typeof r.body === 'string' && r.body ? { body: cutText(r.body, 300) } : {}),
+      ...(typeof r.phase === 'string' && r.phase ? { phase: cutText(r.phase, 40) } : {}),
       ...(typeof r.activityKind === 'string' && r.activityKind
         ? { activityKind: r.activityKind.slice(0, 40) }
         : {}),
@@ -281,10 +296,10 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
       out.push({
         sessionId: r.sessionId,
         agentId: r.agentId,
-        title: r.title.slice(0, 200),
+        title: cutText(r.title, 200),
         endedAt: r.endedAt,
-        ...(typeof r.body === 'string' && r.body ? { body: r.body.slice(0, 300) } : {}),
-        ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
+        ...(typeof r.body === 'string' && r.body ? { body: cutText(r.body, 300) } : {}),
+        ...(typeof r.project === 'string' && r.project ? { project: cutText(r.project, 120) } : {}),
         ...(typeof r.workedMs === 'number' && Number.isFinite(r.workedMs) && r.workedMs >= 0
           ? { workedMs: r.workedMs }
           : {}),
@@ -306,9 +321,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
     if (isId(l.agentId) && typeof l.label === 'string' && l.label) {
       limit = {
         agentId: l.agentId,
-        label: l.label.slice(0, 60),
+        label: cutText(l.label, 60),
         ...(typeof l.planLabel === 'string' && l.planLabel
-          ? { planLabel: l.planLabel.slice(0, 80) }
+          ? { planLabel: cutText(l.planLabel, 80) }
           : {}),
         ...(typeof l.resetsAt === 'number' ? { resetsAt: l.resetsAt } : {}),
         ...(typeof l.pausedSessions === 'number' && l.pausedSessions > 0
@@ -332,9 +347,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
       if (!isId(m.agentId) || typeof m.title !== 'string' || typeof m.since !== 'number') continue
       waitingMeta[sid] = {
         agentId: m.agentId,
-        title: m.title.slice(0, 200),
+        title: cutText(m.title, 200),
         since: m.since,
-        ...(typeof m.project === 'string' && m.project ? { project: m.project.slice(0, 120) } : {}),
+        ...(typeof m.project === 'string' && m.project ? { project: cutText(m.project, 120) } : {}),
       }
     }
   }

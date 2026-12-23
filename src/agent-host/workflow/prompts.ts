@@ -19,6 +19,7 @@ import {
 import { SERVICE_NAME } from '../service-name'
 import { stepOf } from './graph'
 import type { RoundRecord, TaskRecord } from './model'
+import { cutText } from '@shared/whole-text'
 
 export const REPORT_TOOL = 'report_step'
 export const PICK_TOOL = 'pick_step_agents'
@@ -668,7 +669,7 @@ export function parseRemoteStepReport(reply: string): ParsedRemoteStepReport {
     if (typeof obj.note !== 'string') {
       return { ok: false, reason: 'invalid', detail: 'note must be a string.' }
     }
-    note = obj.note.slice(0, REPORT_NOTE_CHARS)
+    note = cutText(obj.note, REPORT_NOTE_CHARS)
   }
   let document: { title: string; content: string } | null = null
   if (obj.document !== undefined && obj.document !== null) {
@@ -689,7 +690,7 @@ export function parseRemoteStepReport(reply: string): ParsedRemoteStepReport {
         detail: 'document requires non-empty title and content strings.',
       }
     }
-    document = { title: title.slice(0, 120), content }
+    document = { title: cutText(title, 120), content }
   }
   let deliverables: StepDeliverable[] | null = null
   if (obj.deliverables !== undefined && obj.deliverables !== null) {

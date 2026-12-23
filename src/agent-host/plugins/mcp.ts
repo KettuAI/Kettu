@@ -4,7 +4,13 @@
 
 import path from 'node:path'
 import type { McpSpec } from '@shared/marketplace'
-import { PLUGIN_ITEM_NAME } from '@shared/plugins'
+import {
+  malformedPluginSecret,
+  mentionsPluginSecret,
+  pluginSecretKeys,
+  pluginSecretRef,
+} from '@shared/plugin-secret-refs'
+import { PLUGIN_ITEM_NAME, type PluginSetting } from '@shared/plugins'
 import { t } from '../i18n'
 import { packagePath } from './manifest'
 
@@ -55,8 +61,32 @@ function strings(value: unknown, name: RegExp): [string, string][] | null {
   return entries as [string, string][]
 }
 
-function loopback(host: string): boolean {
+/** Whether a URL's host is this computer, where a package's server may use plain `http`. */
+export function loopback(host: string): boolean {
   return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host)
+}
+
+/** The settings a server's values may name secrets among: those of its own plugin. */
+export type DeclaredSettings = readonly Pick<PluginSetting, 'key' | 'type'>[]
+
+/** Why the secrets a server names cannot be given to it, in the words of `say`; null when they can. */
+function secretProblem(
+  values: readonly [string, string][],
+  others: readonly string[],
+  settings: DeclaredSettings,
+  say: typeof t,
+): string | null {
+  const form = pluginSecretRef('key')
+  if (others.some(mentionsPluginSecret)) return say('plugins.reason.secretPlace', { form })
+  for (const [, text] of values) {
+    if (malformedPluginSecret(text)) return say('plugins.reason.secretForm', { form })
+    for (const key of pluginSecretKeys(text)) {
+      const setting = settings.find((item) => item.key === key)
+      if (!setting) return say('plugins.reason.secretUnknown', { key })
+      if (setting.type !== 'secret') return say('plugins.reason.secretType', { key })
+    }
+  }
+  return null
 }
 
 /** One server as written, checked; or why it does not fit, in the words of `say`. */
@@ -64,6 +94,7 @@ export function parseServer(
   name: string,
   raw: unknown,
   files: readonly { path: string }[],
+  settings: DeclaredSettings,
   say: typeof t = t,
 ): PortableServer | string {
   if (!PLUGIN_ITEM_NAME.test(name)) return say('plugins.reason.name')
@@ -98,6 +129,9 @@ export function parseServer(
       }
       if (/[\\\0]/.test(cwd) || cwd.split('/').includes('..')) return say('plugins.reason.entry')
     }
+    const texts = [command, ...(args as string[]), (cwd as string | undefined) ?? '']
+    const problem = secretProblem(env, texts, settings, say)
+    if (problem) return problem
     return {
       name,
       type: 'stdio',
@@ -125,6 +159,8 @@ export function parseServer(
     }
     const headers = strings(raw.headers, HEADER_NAME)
     if (headers === null) return say('plugins.reason.entry')
+    const problem = secretProblem(headers, [url], settings, say)
+    if (problem) return problem
     return { name, type: raw.type, runs: url, url, headers }
   }
   return say('plugins.reason.type', { types: 'stdio, streamable-http, sse' })
@@ -132,12 +168,13 @@ export function parseServer(
 
 /**
  * The servers of an `mcp.json`, each checked on its own. `spec` is the format version the
- * manifest targets, which this file must target too.
+ * manifest targets, which this file must target too, and `settings` the ones it declares.
  */
 export function parseServers(
   text: string,
   spec: string,
   files: readonly { path: string }[],
+  settings: DeclaredSettings,
   warnings: string[],
 ): PortableServer[] {
   const off = (reason: string): PortableServer[] => {
@@ -159,7 +196,7 @@ export function parseServers(
   if (entries.length > MAX_SERVERS) return off(t('plugins.reason.entry'))
   const servers: PortableServer[] = []
   for (const [name, value] of entries) {
-    const read = parseServer(name, value, files)
+    const read = parseServer(name, value, files, settings)
     if (typeof read === 'string') {
       warnings.push(t('plugins.warn.server', { name: name.slice(0, 100), reason: read }))
       continue

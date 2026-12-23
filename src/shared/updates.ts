@@ -749,6 +749,8 @@ export interface ReleaseNotesRange {
   releases: ReleaseNotes[]
   /** 是否因离线、限流或网络异常回退为部分/单版本结果。 */
   partial?: boolean
+  /** Versions of the range known to be left out of `releases`, newest first. */
+  missing?: string[]
   /** 区间内是否存在超过最大条数上限而截断的更早版本。 */
   truncated?: boolean
 }

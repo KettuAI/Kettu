@@ -21,6 +21,7 @@ import {
 } from '@shared/permission-effects'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { usePluginsApprove } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { PermissionEffect, WorkflowPermissionEffect } from './permission-effect'
 import { usePermissionsKnown } from './permissions-known'
@@ -39,13 +40,21 @@ export function NewSessionModeEffect({
   config: readonly ConfigOption[] | null | undefined
   workflow: boolean
 }) {
+  const plugins = usePluginsApprove(hostId)
   if (!usePermissionsKnown(hostId)) return null
   if (workflow && mode !== 'full-access') return <WorkflowPermissionEffect />
-  return <PermissionEffect place="menu" effect={modeEffect(agentId, mode, config ?? [])} />
+  return (
+    <PermissionEffect
+      place="menu"
+      effect={modeEffect(agentId, mode, config ?? [])}
+      plugins={plugins}
+    />
+  )
 }
 
 /** What a session's mode lets its agent do, as its host tells which rules answer for it. */
 export function SessionModeEffect({
+  hostId,
   sessionId,
   agentId,
   mode,
@@ -54,6 +63,7 @@ export function SessionModeEffect({
   bot,
   ceiling,
 }: {
+  hostId: string | null
   sessionId: string
   agentId: AgentId
   /** The mode shown, which may be a pick the host has yet to take. */
@@ -68,6 +78,9 @@ export function SessionModeEffect({
 }) {
   const { t } = useTranslation(['permissions', 'bots'])
   const permission = useSessionsStore((s) => s.byId[sessionId]?.permission)
+  // Plugins see the requests of the user's own sessions alone.
+  const users = useSessionsStore((s) => s.byId[sessionId]?.origin === 'user')
+  const plugins = usePluginsApprove(hostId) && users
   // An older host, or rules beside the mode: nothing true could be said from here.
   if (!permission) return null
   const own = (effect: Effect) => (bot ? forBot(effect) : effect)
@@ -91,7 +104,13 @@ export function SessionModeEffect({
       />
     )
   }
-  return <PermissionEffect place="menu" effect={own(modeEffect(agentId, mode, config))} />
+  return (
+    <PermissionEffect
+      place="menu"
+      effect={own(modeEffect(agentId, mode, config))}
+      plugins={plugins}
+    />
+  )
 }
 
 /** What a Bot's chat not started yet will let its agent do. */

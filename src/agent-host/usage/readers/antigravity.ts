@@ -42,6 +42,7 @@ import {
   type UsageSource,
 } from '../model'
 import { keepsNewer } from '../rows'
+import { StepProgress, stepTime } from './antigravity-progress'
 
 const AGENT_ID = 'antigravity'
 /**
@@ -538,9 +539,14 @@ interface UsageRowBuildOptions {
 
 /** 持久化在 `FileCursor.state` 中的 Antigravity 会话库增量游标状态。 */
 interface ConversationCursorState {
-  v: 1
+  /** Version 1 went past steps still waiting for their usage (#9935), so its files are read again. */
+  v: 2
+  /** The last step before the first one still waiting for its usage. */
   lastStepIdx: number
+  /** Steps with metadata up to `lastStepIdx`. */
   stepCount: number
+  /** All steps with metadata, those after `lastStepIdx` too. */
+  totalSteps: number
   lastGenIdx: number
   genCount: number
   lastResolvedModel: string | null
@@ -554,6 +560,17 @@ interface ConversationCursorState {
   project: string | null
 }
 
+/** Whether a cursor of any version found steps, so the session's usage comes from its database. */
+function cursorHasSteps(raw: string | null | undefined): boolean {
+  if (!raw) return false
+  try {
+    const state = JSON.parse(raw) as { stepCount?: unknown; totalSteps?: unknown } | null
+    return Number(state?.totalSteps ?? state?.stepCount) > 0
+  } catch {
+    return false
+  }
+}
+
 function parseConversationCursorState(
   raw: string | null | undefined,
 ): ConversationCursorState | null {
@@ -562,13 +579,15 @@ function parseConversationCursorState(
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     const obj = parsed as Record<string, unknown>
-    if (obj.v !== 1) return null
+    if (obj.v !== 2) return null
     if (
       typeof obj.lastStepIdx !== 'number' ||
       !Number.isInteger(obj.lastStepIdx) ||
       typeof obj.stepCount !== 'number' ||
       !Number.isInteger(obj.stepCount) ||
       obj.stepCount < 0 ||
+      typeof obj.totalSteps !== 'number' ||
+      !Number.isInteger(obj.totalSteps) ||
       typeof obj.lastGenIdx !== 'number' ||
       !Number.isInteger(obj.lastGenIdx) ||
       typeof obj.genCount !== 'number' ||
@@ -600,9 +619,10 @@ function parseConversationCursorState(
       }
     }
     return {
-      v: 1,
+      v: 2,
       lastStepIdx: obj.lastStepIdx,
       stepCount: obj.stepCount,
+      totalSteps: obj.totalSteps,
       lastGenIdx: obj.lastGenIdx,
       genCount: obj.genCount,
       lastResolvedModel,
@@ -780,6 +800,11 @@ async function readConversationDb(
             const missingGenIds = new Set<number>()
             let hasMissingGen = false
             let deltaStepCount = 0
+            const progress = new StepProgress(
+              normCid,
+              { idx: prevState.lastStepIdx, count: prevState.stepCount },
+              fallbackAt,
+            )
 
             if (stepCount > prevState.stepCount) {
               const stepStmt = db.prepare(
@@ -788,15 +813,9 @@ async function readConversationDb(
               for (const row of stepStmt.iterate(prevState.lastStepIdx)) {
                 deltaStepCount++
                 const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
-                if (!Number.isFinite(idx) || !row.metadata) continue
-                const meta = decodeAgyStepMetadata(row.metadata, idx)
-                if (meta.originCascadeId && meta.originCascadeId !== normCid) continue
-                const usage = meta.modelUsage
-                if (!usage) continue
-                const input = Math.max(0, usage.inputTokens)
-                const output = Math.max(0, usage.outputTokens)
-                const cacheRead = Math.max(0, usage.cacheReadTokens)
-                if (input === 0 && output === 0 && cacheRead === 0) continue
+                if (!Number.isFinite(idx)) continue
+                const meta = row.metadata ? decodeAgyStepMetadata(row.metadata, idx) : null
+                if (!progress.pass(idx, row.step_type, meta) || !meta) continue
                 decodedSteps.push(meta)
                 const candidateIdx = meta.genMetadataIdx ?? 0
                 if (!genMap.has(candidateIdx)) {
@@ -836,11 +855,7 @@ async function readConversationDb(
                   displayName: gen?.modelDisplayName,
                   placeholderMap,
                 })
-                const at =
-                  meta.finishedGeneratingAtMs ??
-                  meta.completedAtMs ??
-                  meta.createdAtMs ??
-                  fallbackAt
+                const at = stepTime(meta, fallbackAt)
                 const thinking =
                   usage.thinkingOutputTokens ?? gen?.usage?.thinkingOutputTokens ?? null
                 return {
@@ -855,6 +870,7 @@ async function readConversationDb(
                 }
               })
 
+              const resume = progress.resume
               const built = toUsageRowsWithStats(
                 extracted,
                 agentId,
@@ -862,11 +878,13 @@ async function readConversationDb(
                 project,
                 prevState.lastResolvedModel,
                 buildOptions,
+                resume.used,
               )
               const nextState: ConversationCursorState = {
-                v: 1,
-                lastStepIdx: stepMaxIdx,
-                stepCount,
+                v: 2,
+                lastStepIdx: resume.idx,
+                stepCount: resume.count,
+                totalSteps: stepCount,
                 lastGenIdx: genMaxIdx,
                 genCount,
                 lastResolvedModel: built.lastResolvedModel ?? prevState.lastResolvedModel,
@@ -909,25 +927,17 @@ async function readConversationDb(
         'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
       )
       let fullStepCount = 0
-      let fullStepMaxIdx = -1
+      const progress = new StepProgress(normCid, { idx: -1, count: 0 }, fallbackAt)
       const extracted: ExtractedStep[] = []
       let hasMissingGen = false
 
       for (const row of stepStmt.iterate()) {
         fullStepCount++
         const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
-        if (Number.isFinite(idx) && idx > fullStepMaxIdx) fullStepMaxIdx = Math.trunc(idx)
-        if (!Number.isFinite(idx) || !row.metadata) continue
-        const meta = decodeAgyStepMetadata(row.metadata, idx)
-        // Skip steps cloned from a parent or side conversation to avoid double counting.
-        if (meta.originCascadeId && meta.originCascadeId !== normCid) continue
-
-        const usage = meta.modelUsage
-        if (!usage) continue
-        const input = Math.max(0, usage.inputTokens)
-        const output = Math.max(0, usage.outputTokens)
-        const cacheRead = Math.max(0, usage.cacheReadTokens)
-        if (input === 0 && output === 0 && cacheRead === 0) continue
+        if (!Number.isFinite(idx)) continue
+        const meta = row.metadata ? decodeAgyStepMetadata(row.metadata, idx) : null
+        if (!progress.pass(idx, row.step_type, meta) || !meta) continue
+        const usage = meta.modelUsage!
 
         if (meta.genMetadataIdx !== null && meta.genMetadataIdx > fullGenMaxIdx) {
           hasMissingGen = true
@@ -943,8 +953,7 @@ async function readConversationDb(
           placeholderMap,
         })
 
-        const at =
-          meta.finishedGeneratingAtMs ?? meta.completedAtMs ?? meta.createdAtMs ?? fallbackAt
+        const at = stepTime(meta, fallbackAt)
 
         const thinking = usage.thinkingOutputTokens ?? gen?.usage?.thinkingOutputTokens ?? null
 
@@ -952,19 +961,29 @@ async function readConversationDb(
           stepIndex: meta.stepIndex,
           at,
           model: rawModel ? normalizeModel(rawModel) : null,
-          input,
-          output,
+          input: Math.max(0, usage.inputTokens),
+          output: Math.max(0, usage.outputTokens),
           thinking: thinking !== null && thinking > 0 ? Math.trunc(thinking) : null,
-          cacheRead,
+          cacheRead: Math.max(0, usage.cacheReadTokens),
           cacheWrite: 0,
         })
       }
 
-      const built = toUsageRowsWithStats(extracted, agentId, normCid, project, null, buildOptions)
+      const resume = progress.resume
+      const built = toUsageRowsWithStats(
+        extracted,
+        agentId,
+        normCid,
+        project,
+        null,
+        buildOptions,
+        resume.used,
+      )
       const nextState: ConversationCursorState = {
-        v: 1,
-        lastStepIdx: fullStepMaxIdx,
-        stepCount: fullStepCount,
+        v: 2,
+        lastStepIdx: resume.idx,
+        stepCount: resume.count,
+        totalSteps: fullStepCount,
         lastGenIdx: fullGenMaxIdx,
         genCount: fullGenCount,
         lastResolvedModel: built.lastResolvedModel,
@@ -990,6 +1009,8 @@ function toUsageRowsWithStats(
   project: string | null,
   seedPrevModel: string | null,
   options?: UsageRowBuildOptions,
+  /** How many of `steps` the next scan does not read again; its models continue from there. */
+  settled = steps.length,
 ): {
   rows: UsageRow[]
   lastResolvedModel: string | null
@@ -1006,7 +1027,7 @@ function toUsageRowsWithStats(
 
   for (let i = 0; i < models.length; i++) {
     if (isResolvedUsageModel(models[i]!)) {
-      lastResolvedModel = models[i]!
+      if (i < settled) lastResolvedModel = models[i]!
       continue
     }
     let inferred: string | null = null
@@ -1030,7 +1051,7 @@ function toUsageRowsWithStats(
     if (inferred) {
       models[i] = inferred
       hasInferredSteps = true
-      lastResolvedModel = inferred
+      if (i < settled) lastResolvedModel = inferred
     } else {
       hasUnresolved = true
     }
@@ -1588,10 +1609,10 @@ export const antigravityReader: LogReader = {
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
         if (unchanged(effectiveCursor, info.size, info.mtimeNs)) {
           const prevState = parseConversationCursorState(effectiveCursor?.state)
-          if (prevState && prevState.stepCount > 0) {
-            dbSessionsWithUsage.add(sessionId)
+          if (prevState) {
+            if (prevState.totalSteps > 0) dbSessionsWithUsage.add(sessionId)
+            continue
           }
-          continue
         }
         pendingDbs.push({
           kind: 'db',
@@ -1621,9 +1642,10 @@ export const antigravityReader: LogReader = {
       for (const item of pendingDbs) {
         if (context.signal.aborted) break
         const project = workspaces?.get(item.sessionId) ?? null
+        let read: ConversationDbReadResult | null = null
         try {
           const fallbackAt = Number(item.stat.mtimeNs / 1_000_000n)
-          const read = await readConversationDb(
+          read = await readConversationDb(
             item.file,
             item.agentId,
             item.sessionId,
@@ -1633,7 +1655,7 @@ export const antigravityReader: LogReader = {
           )
           if (read !== null) {
             const nextState = parseConversationCursorState(read.state)
-            if (read.rows.length > 0 || (nextState !== null && nextState.stepCount > 0)) {
+            if (read.rows.length > 0 || (nextState !== null && nextState.totalSteps > 0)) {
               dbSessionsWithUsage.add(item.sessionId)
             }
             context.commit(read.rows, {
@@ -1650,6 +1672,11 @@ export const antigravityReader: LogReader = {
           if (!isMissing(error) && !context.signal.aborted) {
             context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
           }
+        }
+        // The transcript may number the same steps differently, so it never stands in for a database
+        // that was counted before and only cannot be read right now.
+        if (read === null && cursorHasSteps(item.cursor?.state)) {
+          dbSessionsWithUsage.add(item.sessionId)
         }
         context.done(item.stat.bytes)
         // 每处理完一个会话库让出一次事件循环，防止多账号大库连续同步饿死 usage worker 的实时汇总查询。

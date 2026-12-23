@@ -138,8 +138,12 @@ export function mergeUpstreamModels(
       base.contextWindow = match.contextWindow
       delete base.contextFilled
     }
-    // A preset's own price list and what the user typed stand.
-    if (match.price && (base.price === null || (base.source === 'synced' && !base.userModified))) {
+    // A preset's own price list and what the user typed or took out stand.
+    if (
+      match.price &&
+      !base.priceCleared &&
+      (base.price === null || (base.source === 'synced' && !base.userModified))
+    ) {
       base.price = { ...match.price }
     }
     if (untouched && ticked(base.id)) base.enabled = true

@@ -139,6 +139,8 @@ Sent to the script of the plugin, and not named under `events` in the manifest.
 | `native.message` | `{ message }`                   | The program wrote a line of JSON; `message` is what it says. |
 | `native.exited`  | `{ exitCode, signal, outcome }` | The program ended, after its last message has reached you.   |
 
+When the program ends while your script is not loaded, the script hears `native.exited` the next time it is loaded, unless the program was started again or the plugin was updated before that. Messages that had not reached the script by then are left out, which the plugin's log says. Once the program has ended, Kettu reads what it still wrote for at most five seconds.
+
 `exitCode` and `signal` are null on macOS, where the system starts the app and tells nobody how it ended. Have the program say goodbye with a message when the reason matters.
 
 | `outcome`    | Meaning                                                                       |

@@ -1718,7 +1718,9 @@ export interface KettuCalls {
   /**
    * Needs `extensions.register`: adds an MCP server to Kettu under this plugin, or changes the one
    * it added under the name before. It is checked as a server in the package's `mcp.json` is, and
-   * `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` are filled in the same way. New sessions of every agent
+   * `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` are filled in the same way. A value of `env` or `headers`
+   * may name one of the plugin's own `secret` settings as `{{secret:key}}` (from Kettu 0.1.99); the
+   * server waits until the user has filled it in and connects again when they change it. New sessions of every agent
    * get it until the user picks which; what they pick is kept when it is added again. Fails for a
    * server the check refuses and for the name of one in the package.
    */
@@ -1934,6 +1936,13 @@ export interface ChannelNotice {
    * plan limit and a paused routine always have it.
    */
   text?: string
+  /**
+   * For a Routine's run that ended, from Kettu 0.1.99: its whole answer, or the whole error of one
+   * that failed, as Markdown of up to 64 KB with secrets masked. `text` is its first line, so send
+   * `notice.fullText ?? notice.text`. Kettu says at its end when it was cut there; when the service
+   * takes less, cut it and say so. Like `text`, it comes only with `sessions.content`.
+   */
+  fullText?: string
   /**
    * For a plain permission request, with `requests.answer`: what it asks for, as
    * `session.permissionRequested` gives it, and the `id` `requests.answer` names it by. A request
@@ -4474,7 +4483,10 @@ export type AddedMcpServer =
       /** A program on the PATH, or a file of the package starting with `./`. */
       command: string
       args?: string[]
-      /** Kept as text: for a secret, name a variable of the user's, as `${TOKEN}`. */
+      /**
+       * Kept as text: name a `secret` setting of the plugin, as `{{secret:token}}`, or a variable of
+       * the user's, as `${TOKEN}`.
+       */
       env?: Record<string, string>
     }
   | {
@@ -4482,7 +4494,10 @@ export type AddedMcpServer =
       type: 'streamable-http' | 'sse'
       /** `https:`, or `http:` on this computer. */
       url: string
-      /** Kept as text: for a secret, name a variable of the user's, as `Bearer ${TOKEN}`. */
+      /**
+       * Kept as text: name a `secret` setting of the plugin, as `Bearer {{secret:token}}`, or a
+       * variable of the user's, as `Bearer ${TOKEN}`.
+       */
       headers?: Record<string, string>
     }
 

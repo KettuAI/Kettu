@@ -1387,6 +1387,61 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
     nextCursor,
   })
 
+  it('fills in titles without moving rows or picks, and stops when closed (#10028)', async () => {
+    const sessions = Array.from({ length: 20 }, (_, i) =>
+      makeDiscovered(`s${i}`, { title: null, firstPrompt: null, titlePending: true }),
+    )
+    const batches: { keys: string[]; answer: ReturnType<typeof deferred<unknown>> }[] = []
+    let previews = 0
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.discoverImportable') return Promise.resolve(listing(sessions))
+        if (method === 'sessions.previewImportable') {
+          previews += 1
+          return Promise.resolve(makePreview(sessions[0]!))
+        }
+        if (method !== 'sessions.importableTitles') throw new Error(`Unexpected RPC ${method}`)
+        const answer = deferred<unknown>()
+        batches.push({ keys: params.dedupeKeys as string[], answer })
+        return answer.promise
+      },
+    )
+    let open = true
+    const hook = mountHook(() => useImportSessions({ open, requestId: 1, onOpenChange: vi.fn() }))
+    await flushMicrotasks()
+    const order = hook.current.orderedVisibleSessions.map((s) => s.dedupeKey)
+    expect(order).toHaveLength(20)
+    expect(batches).toHaveLength(1)
+    hook.current.handleRowClick(sessions[1]!)
+    const picked = [...hook.current.selectedKeys]
+
+    const answerFirst = (n: number): void =>
+      batches[n]!.answer.resolve({
+        titles: batches[n]!.keys.map((dedupeKey) => ({
+          dedupeKey,
+          title: `Title of ${dedupeKey}`,
+          firstPrompt: null,
+        })),
+      })
+    answerFirst(0)
+    await flushMicrotasks()
+    expect(hook.current.sessionTitle(sessions[1]!)).toBe(`Title of ${sessions[1]!.dedupeKey}`)
+    expect(hook.current.orderedVisibleSessions.map((s) => s.dedupeKey)).toEqual(order)
+    expect([...hook.current.selectedKeys]).toEqual(picked)
+    expect(picked).toEqual([sessions[1]!.dedupeKey])
+    expect(batches).toHaveLength(2)
+    expect(new Set(batches.flatMap((b) => b.keys)).size).toBe(16)
+    // The first row's and the clicked row's, neither again for its title.
+    expect(previews).toBe(2)
+
+    open = false
+    hook.rerender()
+    answerFirst(1)
+    await flushMicrotasks()
+    expect(batches).toHaveLength(2)
+    hook.unmount()
+  })
+
   it('keeps a late preview or error out of the pane of another row (#9558)', async () => {
     const s1 = makeDiscovered('s1')
     const s2 = makeDiscovered('s2')

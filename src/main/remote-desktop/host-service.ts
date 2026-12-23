@@ -479,7 +479,12 @@ export class RemoteDesktopHostService {
         await this.bridge.stop()
         this.hasProbedState = this.bridge.state.version !== null
         if (installed && enabled && binaryPath && this.deps.getSettings().enabled) {
-          await this.ensurePluginStarted(binaryPath, this.deps.getInstalledBinary().version)
+          try {
+            await this.ensurePluginStarted(binaryPath, this.deps.getInstalledBinary().version)
+          } catch (error) {
+            // Turned off meanwhile is no failed start, which would roll an update back.
+            if (this.isTurnedOn()) throw error
+          }
         }
         this.broadcastStatus()
       },
@@ -703,6 +708,8 @@ export class RemoteDesktopHostService {
       pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
       this.pluginState = pluginState
     } catch (error) {
+      const disallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      if (disallowed) return disallowed
       return agentFailure(
         'failed',
         `Could not start Remote Desktop plugin on “${hostLabel}”: ${
@@ -2063,9 +2070,14 @@ export class RemoteDesktopHostService {
   private async handleProbePermissions(): Promise<RemoteDesktopHostStatus> {
     if (!this.deps.supported) return this.getStatus()
     const plugin = this.deps.getInstalledBinary()
-    if (!plugin.installed || !plugin.binaryPath) return this.getStatus()
-    await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
-    this.pluginState = await this.bridge.probe()
+    if (!plugin.installed || !plugin.binaryPath || !this.isTurnedOn()) return this.getStatus()
+    try {
+      await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
+      this.pluginState = await this.bridge.probe()
+    } catch (error) {
+      if (!this.isTurnedOn()) return this.getStatus()
+      throw error
+    }
     this.hasProbedState = true
     if (this.platform === 'darwin') {
       const perms = this.effectivePermissions()
@@ -2121,7 +2133,13 @@ export class RemoteDesktopHostService {
     const settings = this.deps.getSettings()
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
 
-    const pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
+    const pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version).catch(
+      (error: unknown) => {
+        // Turned off meanwhile answers as when it was off from the start.
+        this.assertHostReadyForStreaming()
+        throw error
+      },
+    )
     this.pluginState = pluginState
     abortIfClosed()
 
@@ -2963,12 +2981,29 @@ export class RemoteDesktopHostService {
     return run
   }
 
+  /** On both as a plugin and in the settings. */
+  private isTurnedOn(): boolean {
+    return this.deps.getInstalledBinary().enabled && this.deps.getSettings().enabled
+  }
+
+  private assertTurnedOn(): void {
+    if (this.isTurnedOn()) return
+    throw new PortRequestError({
+      code: 'unavailable',
+      message: 'Turn on Remote Desktop on this computer first',
+    })
+  }
+
+  /** The only way to the program: it starts, and is used, only while Remote Desktop is on. */
   private async ensurePluginStarted(
     binaryPath: string,
     version?: string,
   ): Promise<RemoteDesktopPluginState> {
     const epoch = this.probeEpoch
-    const state = await this.bridge.ensureStarted(binaryPath, version)
+    const assertTurnedOn = (): void => this.assertTurnedOn()
+    assertTurnedOn()
+    const state = await this.bridge.ensureStarted(binaryPath, version, assertTurnedOn)
+    assertTurnedOn()
     if (!this.disposed && this.probeEpoch === epoch) {
       this.pluginState = state
       if (state.version !== null) {

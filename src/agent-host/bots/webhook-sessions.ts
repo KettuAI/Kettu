@@ -17,9 +17,9 @@ import {
 } from '@shared/bots'
 import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
 import type { BotWebhookCause } from '@shared/bot-webhook-answers'
-import { HostError, invalidParams } from '../errors'
+import { HostError } from '../errors'
 import { t } from '../i18n'
-import { outsideReason, outsideWorkError } from './outside-reasons'
+import { outsideReason, outsideWorkError, webhookRemoved } from './outside-reasons'
 import { headerToken, isHostOutdated, queryToken, webhookRefusal } from './webhook-fields'
 import { webhookBodyKey, type WebhookCall, type WebhookKeyAsk } from './webhooks'
 import { lacksOwnCopy } from './work-levels'
@@ -127,7 +127,7 @@ export interface WebhookSessionsHost {
   /** Puts away a session its key no longer leads to. */
   retire(request: BotRequest): Promise<void>
   /** What a call that had to wait led to, now that its turn came. */
-  led(bot: Bot, call: WebhookWaitingCall, outcome: WebhookCallOutcome): void
+  led(bot: Bot, webhookId: string, call: WebhookWaitingCall, outcome: WebhookCallOutcome): void
   /** A call taken earlier that will not be worked on after all. */
   dropped(
     bot: Bot,
@@ -366,7 +366,7 @@ export class WebhookSessions {
       const hook = hooks.get(session.webhookId)
       if (!bot || !hook) {
         for (const call of session.waiting.splice(0)) {
-          this.callers.get(call)?.reject(invalidParams('The webhook was removed.'))
+          this.callers.get(call)?.reject(webhookRemoved())
         }
         this.forget(botId, session)
         continue
@@ -388,6 +388,15 @@ export class WebhookSessions {
 
   private sessionOf(request: BotRequest): WebhookKeySession | undefined {
     return this.byRequest.get(request.id)
+  }
+
+  /** Whether the session's webhook, or its Bot, was removed while something was awaited. */
+  private isGone(botId: string, session: WebhookKeySession): boolean {
+    const hooks = this.host.bot(botId)?.webhooks ?? []
+    return (
+      !this.bots.get(botId)?.sessions.includes(session) ||
+      !hooks.some((hook) => hook.id === session.webhookId)
+    )
   }
 
   private lead(session: WebhookKeySession, requestId: string | null): void {
@@ -560,7 +569,7 @@ export class WebhookSessions {
     try {
       await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call), level)
     } catch (error) {
-      if (isHostOutdated(error)) {
+      if (isHostOutdated(error) || this.isGone(bot.id, session)) {
         this.refuse(bot, session, call, error)
         return 'yes'
       }
@@ -572,6 +581,10 @@ export class WebhookSessions {
       return 'no'
     } finally {
       this.starting.delete(call)
+    }
+    if (this.isGone(bot.id, session)) {
+      this.callers.get(call)?.reject(webhookRemoved())
+      return 'yes'
     }
     const now = this.host.now()
     const state = this.bots.get(bot.id)
@@ -600,6 +613,11 @@ export class WebhookSessions {
     } finally {
       this.starting.delete(call)
     }
+    // The work goes on, but nothing leads to it from a webhook that is gone.
+    if (this.isGone(bot.id, session)) {
+      this.callers.get(call)?.reject(webhookRemoved())
+      return
+    }
     this.lead(session, request.id)
     session.place = placeOf(hook)
     this.done(bot, session, call, {
@@ -622,13 +640,17 @@ export class WebhookSessions {
     session.lastUsedAt = this.host.now()
     const caller = this.callers.get(call)
     if (caller) caller.resolve(outcome)
-    else this.host.led(bot, call, outcome)
+    else this.host.led(bot, session.webhookId, call, outcome)
     this.host.changed()
   }
 
   /** A call that cannot be worked on: its caller hears so, or its callback address does. */
   private refuse(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall, error: unknown) {
     const caller = this.callers.get(call)
+    if (this.isGone(bot.id, session)) {
+      caller?.reject(webhookRemoved())
+      return
+    }
     if (!caller) {
       const cause = webhookRefusal(error) ?? 'start_failed'
       this.drop(bot, session, call, 'failed', cause, outsideReason(error), error)

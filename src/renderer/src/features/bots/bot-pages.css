@@ -3395,20 +3395,6 @@ button.kbs-crumb:hover {
 
 /* ---------- Bot profile column (single sheet: chat | 1px rule | Bot's own column) ---------- */
 
-/* 仅向直接子列传递合成器滑轨变量，阻断向深层消息 DOM 树的级联样式失效。 */
-@property --kbp-glide-w {
-  syntax: '*';
-  inherits: false;
-}
-@property --kbp-glide-open-x {
-  syntax: '*';
-  inherits: false;
-}
-@property --kbp-glide-from-x {
-  syntax: '*';
-  inherits: false;
-}
-
 .kbp-one {
   position: relative;
   display: flex;
@@ -3417,12 +3403,6 @@ button.kbs-crumb:hover {
   min-height: 0;
   height: 100%;
   overflow: clip;
-}
-.kbp-one > .kbp-chat,
-.kbp-one > .kbp-slot {
-  --kbp-glide-w: inherit;
-  --kbp-glide-open-x: inherit;
-  --kbp-glide-from-x: inherit;
 }
 .kbp-one[data-resizing] {
   cursor: col-resize;
@@ -3476,82 +3456,6 @@ button.kbs-crumb:hover {
   height: 100%;
   min-height: 0;
 }
-.kbp-one[data-glide='open'] > .kbp-slot {
-  z-index: 4;
-  visibility: visible;
-  will-change: transform;
-  animation: kbp-glide-open var(--duration-open) var(--ease) both;
-}
-.kbp-one[data-glide='open'] > .kbp-slot .kbp-body {
-  will-change: opacity;
-  animation: kbp-glide-fade-in var(--duration-frame-rise) ease both;
-}
-.kbp-one[data-glide='close'] > .kbp-chat {
-  will-change: clip-path;
-  animation: kbp-glide-close-chat var(--duration-open) var(--ease) both;
-}
-.kbp-one[data-glide='close'] > .kbp-slot {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 4;
-  width: var(--kbp-glide-w, var(--kbp-w, 400px));
-  visibility: visible;
-  pointer-events: none;
-  will-change: transform;
-  animation: kbp-glide-close var(--duration-open) var(--ease) both;
-}
-@keyframes kbp-glide-open {
-  from {
-    transform: translate3d(var(--kbp-glide-open-x, 100%), 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
-}
-@keyframes kbp-glide-close {
-  from {
-    transform: translate3d(var(--kbp-glide-from-x, 0px), 0, 0);
-  }
-  to {
-    transform: translate3d(100%, 0, 0);
-  }
-}
-@keyframes kbp-glide-close-chat {
-  from {
-    clip-path: inset(0 calc(var(--kbp-glide-w, 0px) - var(--kbp-glide-from-x, 0px)) 0 0);
-  }
-  to {
-    clip-path: inset(0 0 0 0);
-  }
-}
-@keyframes kbp-glide-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .kbp-one[data-glide] > .kbp-chat,
-  .kbp-one[data-glide] > .kbp-slot,
-  .kbp-one[data-glide] > .kbp-slot .kbp-body {
-    animation: none !important;
-    clip-path: none !important;
-  }
-}
-:root[data-reduce-motion='always']
-  :is(
-    .kbp-one[data-glide] > .kbp-chat,
-    .kbp-one[data-glide] > .kbp-slot,
-    .kbp-one[data-glide] > .kbp-slot .kbp-body
-  ) {
-  animation: none !important;
-  clip-path: none !important;
-}
-
 /* Invisible resize handle centered on the 1px divider between chat and Bot column. */
 .kbp-divider-handle {
   position: absolute;

@@ -293,7 +293,9 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
   checkPages(files, kettu?.views ?? [])
   const skills = readSkills(files, warnings)
   const mcp = files.find((file) => file.path === 'mcp.json')
-  const servers = mcp ? parseServers(text(mcp, MANIFEST_BYTES), manifest.spec, files, warnings) : []
+  const servers = mcp
+    ? parseServers(text(mcp, MANIFEST_BYTES), manifest.spec, files, kettu?.settings ?? [], warnings)
+    : []
   const folder = (kind: PluginFolder): PluginItem[] => readItems(kind, files, warnings)
   const hooks = files.some((file) => file.path === 'hooks.json' || file.path.startsWith('hooks/'))
   if (hooks) warnings.push(t('plugins.warn.hooks'))

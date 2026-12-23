@@ -165,6 +165,12 @@ class FakeRuns {
       }
       case 'markSeen':
         return null
+      case 'deliver': {
+        const { runId, delivery } = params as RoutineCalls['deliver']['params']
+        const run = this.runs.get(runId)
+        if (run) this.runs.set(runId, { ...run, delivery })
+        return run ? { ...run, delivery } : null
+      }
     }
   }
 }
@@ -210,6 +216,7 @@ function setup(overrides?: {
   const events: string[] = []
   const runEvents: RoutineRun[] = []
   const attention: string[] = []
+  const said: { title: string; body: string; full: string | undefined }[] = []
   const paused: { agentId: string; title: string; body: string }[] = []
   const live = new Set<string>()
   let project: Promise<void> = Promise.resolve()
@@ -294,7 +301,10 @@ function setup(overrides?: {
       },
       run: (run) => runEvents.push(run),
       working: () => {},
-      attention: (kind, sessionId) => attention.push(`${kind} ${sessionId}`),
+      attention: (kind, sessionId, title, body, full) => {
+        attention.push(`${kind} ${sessionId}`)
+        said.push({ title, body, full })
+      },
       paused: (agentId, title, body) => paused.push({ agentId, title, body }),
     },
     resolveProject: async (folder) => {
@@ -360,6 +370,7 @@ function setup(overrides?: {
     runEvents,
     paused,
     attention,
+    said,
     live,
     createdRuns,
     cancelledSessions,
@@ -3000,5 +3011,33 @@ describe('sessions of old runs (#9640)', () => {
     await h.manager.load()
     await h.manager.syncUpsertTemplate({ ...SYNCED, keptRunSessions: 25 })
     expect(saved(h)).toMatchObject({ keptRunSessions: 100, waitingKeptRunSessions: 25 })
+  })
+})
+
+describe('the notice of an ended run', () => {
+  it('says a line in the notice and all of the result beside it, with secrets masked', async () => {
+    const said = async (result: Partial<RunTurnResult>) => {
+      const h = setup()
+      h.manager.hooks.turnEnded(await h.running(), { ...ENDED, ...result })
+      await settle()
+      await h.manager.shutdown()
+      expect(h.said).toHaveLength(1)
+      return h.said[0]!
+    }
+    const key = `sk-${'a1'.repeat(16)}`
+    const list = `## Today\n\n- Task 1\n- Task 2 with ${key}`
+    const found = await said({ output: list })
+    expect(found.body).toBe('Today')
+    expect(found.full).toBe(list.replace(key, '<redacted>'))
+
+    const error = { message: `Upstream 500\nretried 3 times with ${key}`, detail: 'at fetch' }
+    const failed = await said({ stopReason: null, error, output: null })
+    expect(failed.body).toBe('Upstream 500')
+    expect(failed.full).toBe('Upstream 500\nretried 3 times with <redacted>\n\nat fetch')
+
+    // The key lies across the cut, which leaves no half of it.
+    const long = await said({ output: `Long\n${'x'.repeat(65_520)} ${key} end` })
+    expect(long.full).not.toContain('sk-')
+    expect(long.full).toMatch(/\n\n[^\n]*cut off[^\n]*$/)
   })
 })

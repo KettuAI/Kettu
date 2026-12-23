@@ -432,3 +432,18 @@ describe('Channel', () => {
     ])
   })
 })
+
+it('sends half a character as U+FFFD and spelled-out escapes as they are', async () => {
+  const { host: from, device: to } = await pair()
+  const typed = '\\ud83c'
+  const small = { summary: 'done \ud83e', typed }
+  const large = { sessions: Array.from({ length: 50 }, () => small) }
+  await from.channel.send({ kind: 'json', value: small })
+  await from.channel.send({ kind: 'json', value: large })
+  await deliver(from, to)
+  const whole = { summary: 'done \ufffd', typed }
+  expect(to.messages).toEqual([
+    { kind: 'json', value: whole },
+    { kind: 'json', value: { sessions: Array.from({ length: 50 }, () => whole) } },
+  ])
+})

@@ -9,6 +9,7 @@ import { uniqueAtomicTempPath } from '../settings-file'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import { pluginProvider } from '@shared/plugin-additions'
 import { providerNewModels } from '@shared/provider-new-models'
+import { keepPriceCleared } from '@shared/provider-price'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
@@ -171,6 +172,8 @@ const UNCHANGED: ModelsRefreshOutcome = { changed: false }
 interface StoredProvidersFile {
   version: typeof STORE_VERSION
   providers: StoredProvider[]
+  /** Written after a start that could not read the whole list, so providers may be missing. */
+  partial?: true
 }
 
 interface StoredManifestCache {
@@ -443,6 +446,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   /** Ids given to providers whose key is still being saved, so another create picks its own. */
   private readonly creatingIds = new Set<string>()
   private secretKeysHydrated = false
+  private wholeList = false
   private keysPlainText = false
   private readonly listeners = new Set<() => void>()
   private readonly checkedListeners = new Set<() => void>()
@@ -570,8 +574,10 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.inFlightBalances.clear()
       this.pendingRemovalNotify.clear()
       this.loadedAddresses.clear()
+      let whole = parsed.partial !== true
       for (const item of parsed.providers) {
         const sanitized = this.sanitizeStored(item)
+        if (!sanitized) whole = false
         if (sanitized && !this.entries.has(sanitized.id)) {
           this.entries.set(sanitized.id, sanitized)
           this.loadedAddresses.set(sanitized.id, providerKeyAddresses(sanitized.endpoints))
@@ -579,6 +585,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       }
       this.adoptEarlierKeys()
+      this.wholeList = whole
     } catch {
       // First start without providers.json starts empty.
     }
@@ -859,6 +866,16 @@ export class ProviderLibrary implements ProviderLibraryService {
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
+  }
+
+  /** Whether the saved list was read in full, so that a provider not in it is really gone. */
+  get listComplete(): boolean {
+    return this.wholeList
+  }
+
+  /** Call when nothing refers to a provider that is not in the list. */
+  trustList(): void {
+    this.wholeList = true
   }
 
   /** Whether the saved keys have arrived, so that a provider without one really has none. */
@@ -1261,7 +1278,10 @@ export class ProviderLibrary implements ProviderLibraryService {
 
       const nextEntry: StoredProvider = {
         ...(patch.models !== undefined
-          ? withProviderModels(cloneProvider(current), structuredClone([...patch.models]))
+          ? withProviderModels(
+              cloneProvider(current),
+              keepPriceCleared(structuredClone([...patch.models]), current.models),
+            )
           : cloneProvider(current)),
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
@@ -1602,6 +1622,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             ...(m.reasoningLevels !== undefined ? { reasoningLevels: [...m.reasoningLevels] } : {}),
             ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
             price: m.price ? structuredClone(m.price) : null,
+            ...(m.priceCleared === true && !m.price ? { priceCleared: true } : {}),
             enabled: Boolean(m.enabled),
             ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
             source:
@@ -2481,6 +2502,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const snapshot: StoredProvidersFile = {
       version: STORE_VERSION,
       providers,
+      ...(this.wholeList ? {} : { partial: true }),
     }
     await writeAtomicJson(this.providersFile, snapshot)
   }

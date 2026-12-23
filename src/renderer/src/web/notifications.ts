@@ -4,8 +4,8 @@
 // leaves them to the push (push.ts), which also reaches it closed.
 
 import {
-  ATTENTION_SETTING,
   attentionBackgroundTasks,
+  attentionSetting,
   attentionTarget,
   attentionText,
 } from '@shared/attention'
@@ -57,7 +57,7 @@ export function notifyAttention(attention: HostAttention, deps: WebNotifyDeps): 
   const { notifications } = deps
   if (!target || !notifications || notifications.permission !== 'granted') return false
   const settings = deps.settings()
-  if (!settings.notifications[ATTENTION_SETTING[attention.kind]]) return false
+  if (!settings.notifications[attentionSetting(attention)]) return false
   if (deps.inFront() || deps.pushed?.(attention)) return false
   const { title, body } = attentionText(attention)
   const background = attentionBackgroundTasks(attention)

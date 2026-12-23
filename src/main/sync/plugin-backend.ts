@@ -73,9 +73,11 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
   private async callPlugin(call: PluginSyncBackendCall): Promise<unknown> {
     const answer = await this.options.invoke(call)
     if (!answer.ok) {
+      const { status } = answer
       throw new SyncBackendError(
-        'http_error',
+        status === 401 ? 'unauthorized' : 'http_error',
         answer.message || `Plugin sync backend error (${answer.code})`,
+        status === undefined ? {} : { status },
       )
     }
     return answer.result

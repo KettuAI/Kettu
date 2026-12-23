@@ -10,7 +10,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -243,6 +243,7 @@ import { ChannelMark } from './channel-mark'
 import { useChannelChatHint } from './channel-roles'
 import { useChannelView } from './channel-view'
 import './bot-pages.css'
+import './bot-column-glide.css'
 
 /** 传入 `useStartConfig` 的稳定空对象，隔离常规「新会话」的临时 picks，避免污染 Bot 空对话权限模式。 */
 const EMPTY_START_PICKS: Readonly<Record<string, never>> = {}
@@ -462,12 +463,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }
 
   // 在首帧绘制前写入一次性合成器起点偏移，支持连续点击时中途无缝反向折返。
-  const interruptedTxRef = useRef<number | null>(null)
+  const interruptedRef = useRef<{ x: number; opacity: string | null } | null>(null)
   useLayoutEffect(() => {
     const one = oneRef.current
     const slot = slotRef.current
     if (!one || !dockedGlide || !showProfileArea || floating) {
-      interruptedTxRef.current = null
+      interruptedRef.current = null
       if (one) {
         delete one.dataset.glide
         one.style.removeProperty('--kbp-glide-w')
@@ -477,9 +478,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       return
     }
     const width = slot && slot.offsetWidth > 0 ? slot.offsetWidth : dockedWidth
-    const previousTx = interruptedTxRef.current
-    interruptedTxRef.current = null
-    const clampedTx = previousTx === null ? null : Math.min(Math.max(previousTx, 0), width)
+    const previous = interruptedRef.current
+    interruptedRef.current = null
+    const clampedTx = previous && Math.min(Math.max(previous.x, 0), width)
+    const body = slot?.querySelector<HTMLElement>('.kbp-body') ?? null
+    if (previous?.opacity) body?.style.setProperty('--kbp-glide-from-opacity', previous.opacity)
     one.style.setProperty('--kbp-glide-w', `${width}px`)
     if (dockedGlide === 'open') {
       one.style.setProperty('--kbp-glide-open-x', `${clampedTx ?? width}px`)
@@ -490,11 +493,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     }
     one.dataset.glide = dockedGlide
     return () => {
-      if (one.dataset.glide && slot) {
-        interruptedTxRef.current = readTranslateX(getComputedStyle(slot).transform)
-      } else {
-        interruptedTxRef.current = null
-      }
+      interruptedRef.current =
+        one.dataset.glide && slot
+          ? {
+              x: readTranslateX(getComputedStyle(slot).transform),
+              opacity: body && getComputedStyle(body).opacity,
+            }
+          : null
+      body?.style.removeProperty('--kbp-glide-from-opacity')
       delete one.dataset.glide
       one.style.removeProperty('--kbp-glide-w')
       one.style.removeProperty('--kbp-glide-open-x')
@@ -505,7 +511,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   useEffect(() => {
     if (!dockedGlide) return
     const timer = window.setTimeout(() => {
-      interruptedTxRef.current = null
+      interruptedRef.current = null
       setDockedGlide(null)
     }, BOT_COLUMN_GLIDE_MS)
     return () => window.clearTimeout(timer)
@@ -1413,7 +1419,7 @@ function TopBarHistoryMenu({
           icon: Undo02Icon,
           onClick: () => void restoreChat(bot.id, target.id).catch(fail),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       )
     } catch (error) {
       fail(error)
@@ -1550,7 +1556,7 @@ function ChatStripRow({
           icon: Undo02Icon,
           onClick: () => void restoreChat(bot.id, target.id).catch(fail),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       )
     } catch (error) {
       fail(error)
@@ -1581,7 +1587,7 @@ function ChatStripRow({
       }
       if (archivedCount > 0) {
         toast(t('chats.archivedOthersToast', { count: archivedCount }), undefined, {
-          icon: Archive01Icon,
+          icon: Archive03Icon,
         })
       }
     } catch (error) {
@@ -1805,7 +1811,7 @@ function ChatChip({
                 />
               }
             >
-              <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={12} />
+              <Glyph icon={isEmpty ? Cancel01Icon : Archive03Icon} size={12} />
             </TooltipTrigger>
             <TooltipContent>{actionLabel}</TooltipContent>
           </Tooltip>
@@ -1847,7 +1853,7 @@ function ChatChip({
             )}
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onArchive}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               <span>{t('chats.archiveThis')}</span>
             </ContextMenuItem>
             <ContextMenuItem variant="destructive" onClick={onRequestDelete}>
@@ -1860,7 +1866,7 @@ function ChatChip({
           <>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onArchiveOthers}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               <span>{t('chats.archiveOthers', { count: otherIdleCount })}</span>
             </ContextMenuItem>
           </>
@@ -2085,7 +2091,7 @@ function AllChatsMenu({
                         onArchive(chat)
                       }}
                     >
-                      <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={13} />
+                      <Glyph icon={isEmpty ? Cancel01Icon : Archive03Icon} size={13} />
                     </button>
                   )}
                 </DropdownMenuItem>
@@ -2099,7 +2105,7 @@ function AllChatsMenu({
         <DropdownMenuSeparator />
         {shownCanDismiss && (
           <DropdownMenuItem onClick={() => onArchive(shown)}>
-            <MenuGlyph icon={shown.sessionId === null ? Cancel01Icon : Archive01Icon} />
+            <MenuGlyph icon={shown.sessionId === null ? Cancel01Icon : Archive03Icon} />
             <span className="min-w-0 flex-1 truncate">
               {shown.sessionId === null ? t('chats.closeEmpty') : t('chats.archiveThis')}
             </span>
@@ -2113,7 +2119,7 @@ function AllChatsMenu({
         )}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger disabled={archived.length === 0}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
             <span className="text-caption text-tertiary tabular-nums">
               {botChatCount(bot, 'archived')}

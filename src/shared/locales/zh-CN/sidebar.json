@@ -1156,7 +1156,7 @@
   "rowMenu": {
     "thisComputer": "本机",
     "onHost": "在 {{name}} 上",
-    "copy": "复制",
+    "copy": "复制和导出",
     "copyResume": "继续会话的命令",
     "copySessionId": "会话 ID",
     "more": "更多操作",
@@ -1207,5 +1207,37 @@
       "background": "其他后台任务",
       "backgroundOnly": "后台任务"
     }
+  },
+  "remind": {
+    "menu": "稍后提醒",
+    "preset": {
+      "soon": "30 分钟后",
+      "hours": "2 小时后",
+      "tonight": "今晚",
+      "tomorrow": "明天",
+      "custom": "自定义…"
+    },
+    "cancel": "取消提醒",
+    "set": "{{time}} 提醒你",
+    "cancelled": "已取消提醒",
+    "done": "提醒已完成",
+    "handled": "这条提醒已经处理过了",
+    "tooltip": "{{time}} 提醒",
+    "open": "打开",
+    "again": "再推迟",
+    "at": "{{day}} {{time}}",
+    "dateOn": "{{date}} {{day}}",
+    "day": {
+      "today": "今天",
+      "tomorrow": "明天",
+      "yesterday": "昨天"
+    },
+    "date": "日期",
+    "time": "时间",
+    "past": "这个时间已经过了",
+    "note": "备注（可选）",
+    "notePlaceholder": "到时候想看什么",
+    "hint": "到点只提醒你，不唤醒智能体，也不用 Token。",
+    "confirm": "设置提醒"
   }
 }

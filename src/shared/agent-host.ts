@@ -79,6 +79,8 @@ export type {
 import type { SessionFailureReason } from './session-failure'
 import type {
   DiscoverImportableParams,
+  ImportableTitlesParams,
+  ImportableTitlesResult,
   DiscoverImportableResult,
   DiscoveredImportProject,
   DiscoveredImportSession,
@@ -198,6 +200,7 @@ import type {
   AgentInboxItem,
   AgentInboxListStatus,
 } from './agent-inbox'
+import type { SessionReminder, SessionReminderHow, SetReminderParams } from './session-reminders'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -304,6 +307,7 @@ import type {
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
+import type { BotGroup, BotGroupsState } from './bot-groups'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -386,6 +390,7 @@ import type {
   MarketPublished,
   MarketPublisher,
   MarketRuntimeTier,
+  MarketSharedListing,
   MarketVersionFiles,
   MineListing,
   PublishDraft,
@@ -407,6 +412,7 @@ import type {
   CommunityInstalled,
   CommunityItem,
   CommunityListing,
+  CommunityNeeds,
   CommunityWorkflow,
 } from './market-community'
 import type { WebLinkPreviewResult } from './plugin-refs'
@@ -472,6 +478,7 @@ import type {
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
+import type { RoutineChat, RoutineDelivery } from './routine-delivery'
 import type {
   KeptRunSessions,
   PermissionScope,
@@ -2720,6 +2727,10 @@ export interface HostContract extends PluginContract {
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
+  /** The listing a `kettu://marketplace/...` link names; nothing is installed or counted. */
+  'market.sharedListing': { params: { address: string }; result: MarketSharedListing }
+  /** Whether the host's Kettu is too old to install a listing's current version. */
+  'market.communityNeeds': { params: { id: string }; result: CommunityNeeds }
   // What a person at Kettu picked for Discover's Featured, in order; empty when nobody did.
   'market.communityFeatured': { params: { refresh?: boolean }; result: CommunityItem[] }
   // A workflow listing's flow for its page, before it is added: only the current version's
@@ -3050,6 +3061,16 @@ export interface HostContract extends PluginContract {
   'routines.create': { params: RoutineDraft; result: RoutineView }
   'routines.update': { params: { routineId: string; changes: RoutineChanges }; result: RoutineView }
   'routines.delete': { params: { routineId: string }; result: void }
+  // The chats of a Bot that the owner may have its Routines send their results to.
+  'routines.deliveryTargets': {
+    params: { botId: string }
+    result: { targets: RoutineDelivery[] }
+  }
+  // The owner's pick among them, or null for none. Only Kettu's own pages may set it.
+  'routines.setDelivery': {
+    params: { routineId: string; to: RoutineChat | null }
+    result: RoutineView
+  }
   // `busy` while the routine already has an active run.
   'routines.runNow': { params: { routineId: string }; result: RoutineRun }
   // Any window's or device's answer to a card an agent's Routine tool shows: do it or not; the
@@ -3223,6 +3244,14 @@ export interface HostContract extends PluginContract {
   }
   /** Marks the named idle Bots dismissed until they work and go idle for 30 days again. */
   'bots.dismissIdle': { params: { botIds: string[] }; result: { dismissed: number } }
+  // The sidebar groups of the Bots that live on this host.
+  'bots.groups': { params: void; result: BotGroupsState }
+  'bots.createGroup': { params: { name: string; botIds?: string[] }; result: BotGroup }
+  'bots.renameGroup': { params: { id: string; name: string }; result: BotGroup }
+  // Dissolves a group; its Bots, their chats and settings stay as they are.
+  'bots.deleteGroup': { params: { id: string }; result: void }
+  'bots.reorderGroups': { params: { ids: string[] }; result: BotGroup[] }
+  'bots.setGroup': { params: { botId: string; groupId: string | null }; result: void }
   'bots.uploadAvatar': {
     params: {
       botId: string
@@ -3673,6 +3702,11 @@ export interface HostContract extends PluginContract {
   'sessions.discoverImportable': {
     params: DiscoverImportableParams
     result: DiscoverImportableResult
+  }
+  // Reads on for the titles of listed sessions marked `titlePending`, a few at a time.
+  'sessions.importableTitles': {
+    params: ImportableTitlesParams
+    result: ImportableTitlesResult
   }
   // Ephemeral on-demand preview for a discovered importable session (never persisted or logged).
   'sessions.previewImportable': {
@@ -4858,6 +4892,26 @@ export interface HostContract extends PluginContract {
     params: AgentInboxArchiveReportsParams
     result: AgentInboxArchiveReportsResult
   }
+  // Reminders beside sessions, on hosts of `SESSION_REMINDERS_SINCE`: one open for each session.
+  'reminders.list': { params: Record<string, never>; result: { reminders: SessionReminder[] } }
+  'reminders.set': { params: SetReminderParams; result: { reminder: SessionReminder } }
+  // Answers what `reminders.undo` takes; null when none waited.
+  'reminders.cancel': {
+    params: { sessionId: string }
+    result: { cancelled: { id: string; updatedAt: number } | null }
+  }
+  // The first to handle a due one counts; everyone after is answered what it is by then.
+  'reminders.complete': {
+    params: { sessionId: string; id: string; how: SessionReminderHow }
+    result: { reminder: SessionReminder }
+  }
+  // The start of the last thing the session's agent said, for a due reminder to show.
+  'reminders.lastReply': { params: { sessionId: string }; result: { text: string | null } }
+  // Takes back the change that left the reminder at `updatedAt`, while nothing changed it since.
+  'reminders.undo': {
+    params: { sessionId: string; id: string; updatedAt: number }
+    result: { reminder: SessionReminder | null }
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -5391,6 +5445,8 @@ export const HOST_METHODS = [
   'market.saveDraftEdits',
   'market.community',
   'market.communityListing',
+  'market.sharedListing',
+  'market.communityNeeds',
   'market.communityFeatured',
   'market.communityWorkflow',
   'market.communityInstalled',
@@ -5474,6 +5530,7 @@ export const HOST_METHODS = [
   'sessions.discard',
   'sessions.import',
   'sessions.discoverImportable',
+  'sessions.importableTitles',
   'sessions.previewImportable',
   'sessions.importBatch',
   'sessions.registerImportConfigDir',
@@ -5593,6 +5650,8 @@ export const HOST_METHODS = [
   'routines.create',
   'routines.update',
   'routines.delete',
+  'routines.deliveryTargets',
+  'routines.setDelivery',
   'routines.runNow',
   'routines.answerChange',
   'routines.cancelRun',
@@ -5640,6 +5699,12 @@ export const HOST_METHODS = [
   'bots.deleteRequests',
   'bots.answerChange',
   'bots.dismissIdle',
+  'bots.groups',
+  'bots.createGroup',
+  'bots.renameGroup',
+  'bots.deleteGroup',
+  'bots.reorderGroups',
+  'bots.setGroup',
   'bots.uploadAvatar',
   'bots.applyPackAvatar',
   'bots.readAvatar',
@@ -5881,6 +5946,12 @@ export const HOST_METHODS = [
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'reminders.list',
+  'reminders.set',
+  'reminders.cancel',
+  'reminders.complete',
+  'reminders.lastReply',
+  'reminders.undo',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
@@ -6113,6 +6184,7 @@ export type HostEvent =
   | { type: 'routine.run'; run: RoutineRun } // a run's status changed
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
+  | { type: 'bot.groupsChanged'; state: BotGroupsState } // This host's Bot groups or who is in them changed
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
@@ -6148,6 +6220,7 @@ export type HostEvent =
       removedId?: string
       allRead?: boolean
     }
+  | { type: 'reminder.changed'; reminder?: SessionReminder; removedId?: string }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

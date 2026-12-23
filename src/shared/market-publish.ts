@@ -385,6 +385,8 @@ export interface MineListing {
   theme?: MarketThemeSummary
   /** Summary for Bot avatar pack listings so private cards render sample previews. */
   avatarPack?: MarketAvatarPackSummary
+  /** Its page on the web, which people it is shared with open; null or absent without one. */
+  shareUrl?: string | null
   versions: MineVersion[]
   /** `days`: the last 30, oldest first. */
   installs: { total: number; week: number; days: number[] }
@@ -529,7 +531,27 @@ export interface MarketListing {
   screenshots?: MarketIcon[]
   /** Up to two category slugs, the first the same as `category`. */
   categories?: string[]
+  /** Its page on the web; null or absent for a listing without one. */
+  shareUrl?: string | null
 }
+
+/**
+ * The listing a shared address names: its id, that it was taken down, or that nothing is there.
+ * `newer` is a listing of a kind this Kettu does not know, with what its page can still say.
+ */
+export type MarketSharedListing =
+  | { state: 'found'; id: string }
+  | {
+      state: 'newer'
+      name: string
+      handle: string
+      official: boolean
+      description: string
+      version: string
+      shareUrl: string | null
+    }
+  | { state: 'taken-down' }
+  | { state: 'gone' }
 
 export interface MarketDirectory {
   items: MarketListing[]
@@ -644,6 +666,7 @@ export type MarketCall =
       cursor?: string
     }
   | { kind: 'listing'; id: string }
+  | { kind: 'shared'; address: string }
   | { kind: 'featured' }
   | { kind: 'standings'; ids: string[] }
   | { kind: 'version'; id: string; version: string }
@@ -680,6 +703,7 @@ export interface MarketResults {
   delete: null
   directory: MarketDirectory
   listing: MarketListing
+  shared: MarketSharedListing
   /** What a person at Kettu picked for Featured, in order; empty when nobody did. */
   featured: MarketListing[]
   standings: Record<string, MarketStandingRecord>

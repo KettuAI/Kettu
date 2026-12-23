@@ -177,7 +177,13 @@ export type PushTarget =
   | { kind: 'noRemote' } // the repository has no remote at all
   | { kind: 'unknownRemote' } // several remotes and nothing says which one
   | { kind: 'localUpstream' } // the upstream is a branch of this repository
-  | { kind: 'otherName'; upstream: string } // push.default refuses an upstream of another name
+  | {
+      kind: 'otherName' // push.default refuses an upstream of another name
+      upstream: string
+      /** Set when the remote is pushed to another repository than it is fetched from. */
+      github?: { owner: string; repo: string } | null
+      gitlab?: GitLabRepository | null
+    }
 
 export interface CommitSummary {
   oid: string
@@ -1217,7 +1223,8 @@ export function sameGithubRepository(a: GithubRepository, b: GithubRepository): 
   )
 }
 
-function sameGitlabProject(a: GitLabRepository, b: GitLabRepository): boolean {
+/** Whether two remotes name one GitLab project. */
+export function sameGitlabProject(a: GitLabRepository, b: GitLabRepository): boolean {
   return a.host === b.host && a.projectPath.toLowerCase() === b.projectPath.toLowerCase()
 }
 
@@ -1228,9 +1235,10 @@ function pushedBranchOf(
   const { push, remote } = status
   if (push?.kind === 'remote') return push
   if (push?.kind === 'otherName' && remote && push.upstream.startsWith(`${remote.name}/`)) {
+    const elsewhere = push.github || push.gitlab
     return {
-      github: remote.github,
-      gitlab: remote.gitlab ?? null,
+      github: elsewhere ? (push.github ?? null) : remote.github,
+      gitlab: (elsewhere ? push.gitlab : remote.gitlab) ?? null,
       branch: push.upstream.slice(remote.name.length + 1),
     }
   }

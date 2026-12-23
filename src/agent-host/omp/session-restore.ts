@@ -14,6 +14,7 @@ import { isInside } from '../paths'
 import { SessionMapper } from '../pi/mapper'
 import type { PiEntry } from '../pi/protocol'
 import { folderName } from '../pi/session-files'
+import { paced } from '../replay-pace'
 import type { MapperContext, MapperOutput } from '../session-updates'
 
 const MODEL_RESTORE_ERROR_RE = /could not restore model\s+([^\r\n]+)/i
@@ -228,21 +229,19 @@ async function scanDirForSession(
   platform: Platform,
 ): Promise<LocatedOmpSession | null> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-  const prioritized: string[] = []
+  const named = targetIds.map((): string[] => [])
   const rest: string[] = []
   for (const entry of entries) {
     if (!entry.isFile() && !entry.isSymbolicLink()) continue
     if (!entry.name.endsWith('.jsonl') || entry.name.startsWith('.')) continue
     const full = path.join(dir, entry.name)
-    if (
-      targetIds.some((id) => entry.name.endsWith(`_${id}.jsonl`) || entry.name === `${id}.jsonl`)
-    ) {
-      prioritized.push(full)
-    } else {
-      rest.push(full)
-    }
+    const target = targetIds.findIndex(
+      (id) => entry.name.endsWith(`_${id}.jsonl`) || entry.name === `${id}.jsonl`,
+    )
+    ;(named[target] ?? rest).push(full)
   }
-  for (const candidate of [...prioritized, ...rest]) {
+  // The file a session moved to goes before the one it left.
+  for (const candidate of [...named.flat(), ...rest]) {
     const hit = await validateCandidateFile(candidate, realRoot, targetIds, platform)
     if (hit) return hit
   }
@@ -471,15 +470,18 @@ export async function replayOmpLocalHistory(options: {
   cwd: string
   platform: Platform
   deliver: (build: (ctx: MapperContext) => MapperOutput | null) => boolean
+  signal?: AbortSignal | undefined
 }): Promise<{ ok: boolean; emitted: boolean }> {
   const branch = await readOmpSessionBranch(options)
   if (!branch) return { ok: false, emitted: false }
   const mapper = new SessionMapper(options.cwd)
   let emitted = false
-  for (const entry of branch.entries) {
-    if (options.deliver((ctx) => mapper.entry(entry, ctx))) {
-      emitted = true
-    }
-  }
+  await paced(
+    branch.entries,
+    (entry) => {
+      if (options.deliver((ctx) => mapper.entry(entry, ctx))) emitted = true
+    },
+    { signal: options.signal },
+  )
   return { ok: true, emitted }
 }

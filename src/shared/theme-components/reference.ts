@@ -6,6 +6,7 @@ import { PAGES_COMPONENTS } from './catalog/pages'
 import { SETTINGS_COMPONENTS } from './catalog/settings'
 import { SIDEBAR_COMPONENTS } from './catalog/sidebar'
 import { THREAD_COMPONENTS } from './catalog/thread'
+import { TRAY_COMPONENTS } from './catalog/tray'
 import { UI_COMPONENTS } from './catalog/ui'
 import { WINDOW_COMPONENTS } from './catalog/window'
 import { TEMPLATE_FORMATS, type TemplateFormat } from './expression'
@@ -53,6 +54,7 @@ const AREAS: readonly (readonly [string, Readonly<Record<string, ComponentSpec>>
   ['Sidebar', SIDEBAR_COMPONENTS],
   ['Window', WINDOW_COMPONENTS],
   ['Pages', PAGES_COMPONENTS],
+  ['Menu bar panel', TRAY_COMPONENTS],
   ['Settings, dialogs and menus', SETTINGS_COMPONENTS],
   ['Small parts used everywhere', UI_COMPONENTS],
 ]
@@ -120,7 +122,7 @@ export function componentReference(starterOf: (id: string) => string): string {
 <!-- Written from src/shared/theme-components by reference.test.ts. After changing a component, run
      \`pnpm vitest run src/shared/theme-components/reference.test.ts -u\`. -->
 
-A format 2 theme can draw parts of the interface itself. For each part it holds \`components/<part>.html\`, a template, and \`components/<part>.css\`, its style. Kettu fills the template with the part's data, keeps the style to that part, and still does everything a press does. A template to start from stands with each part below, with its style next to it in Kettu's source under \`src/shared/theme-components/kettu/\`. A part a theme leaves out is drawn by Kettu, and so is one whose template has a mistake; Kettu names the file and the line.
+A format 2 theme can draw parts of the interface itself. For each part it holds \`components/<part>.html\`, a template, and \`components/<part>.css\`, its style. Kettu fills the template with the part's data, keeps the style to that part, and still does everything a press does. A template to start from stands with each part below, with its style next to it in Kettu's source under \`src/shared/theme-components/kettu/\`. A part a theme leaves out is drawn by Kettu, and so is one whose template or style has a mistake; Kettu names the file and the line.
 
 \`\`\`html
 <div class="deck">
@@ -137,12 +139,18 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 ## Templates
 
 - **\`{…}\`** in text and attributes shows a value. Paths (\`cache.left\`, \`limits[0].used\`), numbers, \`'text'\`, \`+ - * / %\`, \`== != < > <= >=\`, \`&& || !\`, \`a ? b : c\`, and formats after \`|\`. A missing value shows nothing.
+- **What \`|\` applies to** is all of the expression before it: \`a + b | round\` rounds the sum.
+  - After \`a ? b : c\` that is the whole choice, whichever side it takes: \`{cache.left ? cache.left : cache.ttl | clock}\` shows either one as a clock.
+  - Between \`?\` and \`:\` it is that side alone: \`{cache.left ? cache.left | clock : 'none'}\` leaves \`none\` as it is (from 0.1.99; before, put that side in parentheses).
+  - For the last side alone, use parentheses: \`{cache.state == 'ending' ? 'soon' : (cache.left | clock)}\`.
 - **\`k-if="…"\`** on any element shows it only while the expression holds.
 - **\`k-each of="…" as="…"\`** repeats what is in it.
 - **\`k-action="…"\`** makes an element do what the part offers under that name. On anything but a \`<button>\` Kettu adds the role and the keys. A menu's own element also has \`data-popup-open\` while it is open.
 - **\`k-fold="1"\`** hides an element while there is no room for all of it, \`1\` first.
 - **Elements** are the usual ones of text and layout, \`button\`, \`img\` with a \`src\` in the package's \`assets/\`, and SVG shapes. There is no script, no link, no form field and no address outside the package. \`style\` takes no \`url()\`.
-- **Styles** match only inside the part, and \`:scope\` is the element around it, which has \`data-mode="light"\` or \`"dark"\`. Around a row, a button or a tab it is that control itself, with its states, such as \`:scope:hover\`, \`:scope[data-popup-open]\` while its menu is open, and one attribute for every flag that holds: \`current\` is \`:scope[data-current]\`. Animations keep to the part too. Use Kettu's tokens, such as \`var(--ink)\`, so one template suits light and dark, and \`var(--ui-scale)\` to follow the user's interface size.
+- **Styles** match only inside the part, and \`:scope\` is the element around it, which has \`data-mode="light"\` or \`"dark"\`. Around a row, a button or a tab it is that control itself, with its states, such as \`:scope:hover\`, \`:scope[data-popup-open]\` while its menu is open, and one attribute for every flag that holds: \`current\` is \`:scope[data-current]\`. Animations keep to the part too, and their steps write no text (from 0.1.99). Use Kettu's tokens, such as \`var(--ink)\`, so one template suits light and dark, and \`var(--ui-scale)\` to follow the user's interface size.
+- **\`@property\`** holds for the whole page, so a part may only register names that start with its own prefix: \`--kc-\`, the part with \`-\` for each \`.\`, and \`-\`, such as \`--kc-composer-foot-turn\` in \`composer.foot.css\`. Any other name counts as a mistake in the style, and Kettu draws the part (from 0.1.99). A property that is only set needs no such name.
+- **The check** runs when a theme is installed, before it is published and again before a part is drawn. It names the file and the line, and leaves out only the part with the mistake.
 - Every part also has ${Object.entries(COMMON_FIELDS)
     .map(
       ([name, field]) =>

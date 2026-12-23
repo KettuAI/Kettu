@@ -5,6 +5,7 @@ import { collectThemeCssAssetRefs, validateThemeCss } from '../theme-css'
 import { componentId, componentSpec, type ComponentId } from './catalog'
 import { checkTemplate } from './check'
 import { TemplateError } from './expression'
+import { foreignProperties } from './scope-css'
 import { parseTemplate } from './template'
 
 export const COMPONENTS_DIR = 'components/'
@@ -15,7 +16,7 @@ const COMPONENT_FILE = /^components\/([a-z0-9]+(?:[.-][a-z0-9]+)*)\.(html|css)$/
 export interface ThemeComponentProblem {
   file: string
   line: number
-  /** A `TemplateErrorCode`, or a code of the CSS check. */
+  /** A `TemplateErrorCode`, a code of the CSS check, or `css-property`. */
   code: string
   detail: string
 }
@@ -72,6 +73,10 @@ export function checkComponent(
     if (!checked.ok) {
       const { code, line } = checked.error
       problems.push({ file: css, line: line ?? 1, code, detail: '' })
+    } else {
+      for (const { name, line } of foreignProperties(source.css, source.id)) {
+        problems.push({ file: css, line, code: 'css-property', detail: name })
+      }
     }
   }
   return problems

@@ -4,8 +4,10 @@
 import path from 'node:path'
 import { diffHunkStats } from '@shared/diff-hunks'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
+import { plainLine } from '@shared/plain-line'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
+import { cutText } from '@shared/whole-text'
 import {
   previewsCommand,
   type PendingPermission,
@@ -165,7 +167,7 @@ export function liveQuickOptions(
         multiSelect: false,
         items: chosen.map((item) => ({
           id: String(item.index),
-          label: item.label.slice(0, 64),
+          label: cutText(item.label, 64),
           style: item.recommended ? 'recommended' : 'normal',
         })),
       },
@@ -190,9 +192,9 @@ export function liveQuickOptions(
           questionCount: 1,
           multiSelect: false,
           items: [
-            { id: allowOnce.id, label: allowOnce.name.slice(0, 48), style: 'allow' },
-            { id: deny.id, label: deny.name.slice(0, 48), style: 'deny' },
-            { id: allowAlways.id, label: allowAlways.name.slice(0, 64), style: 'recommended' },
+            { id: allowOnce.id, label: cutText(allowOnce.name, 48), style: 'allow' },
+            { id: deny.id, label: cutText(deny.name, 48), style: 'deny' },
+            { id: allowAlways.id, label: cutText(allowAlways.name, 64), style: 'recommended' },
           ],
         },
       }
@@ -234,14 +236,7 @@ export function replySummary(thread: ThreadState): string | null {
       .filter((part) => part !== '')
     // A heading names the reply; the paragraph under it says what happened.
     const paragraph = paragraphs.find((part) => !/^#{1,6}\s/.test(part)) ?? paragraphs[0] ?? ''
-    const text = paragraph
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/gm, '')
-      .replace(/(\*\*|\*|~~|`)(.+?)\1/g, '$2')
-      // Underscores mark emphasis only at a word's edges, never inside snake_case names.
-      .replace(/(?<!\w)(__|_)(?=\S)(.+?)(?<=\S)\1(?!\w)/g, '$2')
-      .replace(/\s+/g, ' ')
-      .trim()
+    const text = plainLine(paragraph)
     return text || null
   }
   return null

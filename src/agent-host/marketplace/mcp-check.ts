@@ -13,7 +13,7 @@ import type { NodeRuntime } from '@shared/host-control'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
 import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
 
-import { resolveMcpReference } from './servers'
+import { resolveMcpValue } from './servers'
 
 interface CheckOptions {
   env: Env
@@ -24,6 +24,8 @@ interface CheckOptions {
   bearer?: string
   fetch?: typeof fetch
   publicFetch?: typeof fetch
+  /** The server is at the address on this computer that its plugin declares. */
+  declaredLocal?: boolean
   /** Every tool the server listed, once all pages were read. */
   listed?(tools: readonly unknown[]): void
 }
@@ -53,12 +55,15 @@ export async function checkMcp(
       sensitive.add(value)
       values[item.name] = (item.prefix ?? '') + value
     } else {
-      const resolved = resolveMcpReference(item.value, options.env, options.platform)
+      const resolved = resolveMcpValue(server, item.value, keys, options)
+      if (resolved.missingSecret) return resultError('missing-variable', resolved.missingSecret)
       if (resolved.missing) return resultError('missing-variable', resolved.missing)
       if (resolved.value !== item.value) sensitive.add(resolved.value)
       values[item.name] = resolved.value
     }
   }
+
+  for (const value of keys.values()) sensitive.add(value)
 
   let stderr = ''
   let httpStatus: number | undefined
@@ -107,7 +112,7 @@ export async function checkMcp(
       const address = new URL(spec.url)
       if (options.bearer) values.Authorization = 'Bearer ' + options.bearer
       const requestInit = { headers: values }
-      const allowLocalFetch = allowsLocalMcpFetch(server)
+      const allowLocalFetch = allowsLocalMcpFetch(server, options.declaredLocal)
       const localFetch = options.fetch ?? fetch
       const publicFetch =
         options.publicFetch ??

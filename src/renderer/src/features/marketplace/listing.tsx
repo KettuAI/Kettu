@@ -80,7 +80,14 @@ import { isPluginItem } from './plugin-model'
 import { PublishReviewPage } from './publish-review'
 import { PublishedListingPage } from './published-listing'
 import { PublisherPage } from './publisher-page'
-import { previewIdOf, publishIdOf, publishedIdOf, publisherHandleOf } from './published-keys'
+import {
+  previewIdOf,
+  publishIdOf,
+  publishedIdOf,
+  publisherHandleOf,
+  sharedAddressOf,
+} from './published-keys'
+import { SharedLinkPage } from './shared-link-page'
 import { SkillListing } from './skills'
 import { ThemeHome } from './theme-home'
 import { useListingWorkflow } from './workflow-actions'
@@ -135,6 +142,8 @@ export function ListingPage({
   const { t } = useTranslation('marketplace')
   const ref = parseItem(item)
   const back = () => leave(tab, subtab)
+  const shared = sharedAddressOf(item)
+  if (shared) return <SharedLinkPage address={shared} back={back} />
   const publishedId = publishedIdOf(item)
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
   const publishId = publishIdOf(item)

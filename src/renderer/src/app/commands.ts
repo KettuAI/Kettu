@@ -1,3 +1,5 @@
+import { snoozeFromNotification } from '@renderer/features/reminders/notices'
+import { completeReminder } from '@renderer/stores/reminders'
 import { useEffect } from 'react'
 import {
   createDeepLinkNavigationCoordinator,
@@ -7,6 +9,7 @@ import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
+import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
@@ -244,6 +247,14 @@ export function useAppCommands(): void {
           break
         case 'open-session':
           coordinator.submit(command)
+          if (command.reminderId) {
+            const { sessionId, reminderId: id } = command
+            void completeReminder({ sessionId, id }, 'opened').catch(() => {})
+          }
+          break
+        case 'snooze-reminder':
+          coordinator.cancel()
+          snoozeFromNotification(command.sessionId, command.title)
           break
         case 'open-project-target':
           coordinator.submit(command)
@@ -271,6 +282,10 @@ export function useAppCommands(): void {
         case 'open-marketplace':
           coordinator.cancel()
           openMarketplace()
+          break
+        case 'open-marketplace-listing':
+          coordinator.cancel()
+          openMarketplaceLink(command.address)
           break
         case 'open-updates':
           coordinator.cancel()

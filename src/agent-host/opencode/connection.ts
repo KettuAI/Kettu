@@ -48,6 +48,7 @@ import { guideBlock } from '../guide/guide'
 import { t } from '../i18n'
 import type { OpenCodeSessions } from '../model-requests/opencode'
 import { pathKey } from '../paths'
+import { paced, ReplayGate } from '../replay-pace'
 import {
   addTokenTotals,
   toolEntryId,
@@ -571,6 +572,9 @@ export class OpenCodeConnection implements AgentConnection {
   private server: RunningServer | null = null
   private readonly sessions = new Map<string, Session>()
   private readonly targets = new Map<string, SessionTarget>()
+  private readonly gate = new ReplayGate((error) =>
+    this.hooks.log('error', `OpenCode event held by a replay: ${(error as Error).message}`),
+  )
   private readonly pending = new Map<string, Deferred[]>()
   private readonly unregistered = new Set<string>()
   private pendingCount = 0
@@ -1359,9 +1363,20 @@ export class OpenCodeConnection implements AgentConnection {
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
     await this.applyProviderModel(session, options)
-    for (const message of await this.messages(sessionId)) {
-      this.deliver(sessionId, (ctx) => session.mapper.message(message, ctx))
-    }
+    const history = await this.messages(sessionId)
+    await this.gate.run(sessionId, async () => {
+      this.gate.seal(sessionId)
+      await paced(
+        history,
+        (message) => void this.deliver(sessionId, (ctx) => session.mapper.message(message, ctx)),
+        {
+          signal: options.signal,
+          check: () => {
+            if (this.done) throw new AgentRequestError('closed', 'OpenCode stopped')
+          },
+        },
+      )
+    })
     const config = await this.attach(session, options, false)
     void this.waiting(session)
     return { config }
@@ -2340,6 +2355,8 @@ export class OpenCodeConnection implements AgentConnection {
         this.api.request<{ data?: Record<string, unknown> }>('GET', '/api/session/active'),
         readInbox(),
       ])
+      const replayed = this.gate.released(this.rootOf(session.id))
+      if (replayed) await replayed
       if (this.done || this.sessions.get(session.id) !== session) return
       const turn = session.turn
       if (!session.hidden) {
@@ -2442,6 +2459,13 @@ export class OpenCodeConnection implements AgentConnection {
     }
     const sessionId = sessionOf(event)
     if (!sessionId) return
+    const created = event.type === 'session.created' ? event.data : undefined
+    const parent = (created as EventData['session.created'] | undefined)?.parentID
+    const handle = (): void => this.onSessionEvent(sessionId, event)
+    if (!this.gate.keep(this.rootOf(parent ?? sessionId), handle)) handle()
+  }
+
+  private onSessionEvent(sessionId: string, event: ServerEvent): void {
     const data = <K extends EventType>(): EventData[K] => (event.data ?? {}) as EventData[K]
     if (event.type === 'session.created') this.created(data<'session.created'>())
     const session = this.sessions.get(sessionId)

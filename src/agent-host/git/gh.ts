@@ -19,7 +19,6 @@ import {
 } from '@shared/git'
 import { t, tEnglish } from '../i18n'
 import { logText } from '../localized-error'
-import type { BranchPullRequest } from './api'
 import {
   describeFailure,
   failureText,
@@ -39,9 +38,9 @@ import {
   listArgs,
   logFailedArgs,
   mapAvatarUrl,
-  mapBranchPullRequests,
   mapIssue,
   mapPullRequest,
+  mapPullRequestHeads,
   mapPullRequestReviewContext,
   mapPullRequestStack,
   mapRepositoryReferences,
@@ -52,14 +51,17 @@ import {
   userArgs,
   viewArgs,
   viewHeadArgs,
+  type PullRequestHead,
 } from './github'
-import { isNoPullRequestMessage, parseGhAccount, parseGhVersion, parseGitVersion } from './parse'
-import { probeGlab } from './glab'
 import {
-  ghRepository,
-  type PullRequestListing,
-  type PullRequestLookup,
-} from './pull-request-target'
+  isNoPullRequestMessage,
+  parseGhAccount,
+  parseGhVersion,
+  parseGitVersion,
+  type GithubRepo,
+} from './parse'
+import { probeGlab } from './glab'
+import { ghRepository, type PullRequestLookup } from './pull-request-target'
 
 /** A failure has `message` for the user's language and `log` in English. */
 export type GhOutcome<T> =
@@ -225,16 +227,16 @@ export async function viewCurrentPullRequest(
   return { ok: true, value: null }
 }
 
-/** Pull requests of the listed repository by head branch, newest 50 in any state. */
-export async function listBranchPullRequests(
+/** Pull requests of the repository, newest 50 in any state. */
+export async function listPullRequestHeads(
   exec: Exec,
   cwd: string,
-  listing: PullRequestListing,
-): Promise<GhOutcome<Map<string, BranchPullRequest>>> {
-  const args = listArgs(ghRepository(listing.repository))
+  repository: GithubRepo,
+): Promise<GhOutcome<PullRequestHead[]>> {
+  const args = listArgs(ghRepository(repository))
   const result = await exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
   if (result.failure !== null || result.code !== 0) return failure(result)
-  return mapped(result, (json) => mapBranchPullRequests(json, listing.headOwner))
+  return mapped(result, mapPullRequestHeads)
 }
 
 /** Delay before retrying once after a transient `gh` timeout or connection drop. */

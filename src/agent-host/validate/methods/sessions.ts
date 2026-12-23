@@ -74,6 +74,7 @@ import {
   isSessionImportTier,
   MAX_DISCOVER_LIMIT,
   MAX_IMPORT_BATCH_ITEMS,
+  MAX_IMPORT_TITLES,
   MAX_IMPORT_BATCH_CONCURRENCY,
   type SessionImportBatchItem,
 } from '@shared/session-import'
@@ -463,6 +464,14 @@ export function sessionsValidators(
         ...(limit !== undefined ? { limit } : {}),
         ...(cursor !== undefined ? { cursor } : {}),
       }
+    },
+    'sessions.importableTitles': (params) => {
+      const { dedupeKeys } = fields(params)
+      // A key has the path of a config directory in it.
+      if (!Array.isArray(dedupeKeys) || dedupeKeys.length > MAX_IMPORT_TITLES) {
+        throw invalidParams(`dedupeKeys must be a list of at most ${MAX_IMPORT_TITLES} keys`)
+      }
+      return { dedupeKeys: dedupeKeys.map((key) => string({ key }, 'key', PATH_CHARS)) }
     },
     'sessions.previewImportable': (params) => {
       const o = fields(params)
