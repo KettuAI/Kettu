@@ -765,6 +765,7 @@
   },
   "subagent": {
     "fallbackTitle": "子智能体",
+    "thinking_other": "正在思考，约 {{tokens}} token（估算）",
     "tools_other": "{{count}} 个工具"
   },
   "subagentBar": {
@@ -1857,6 +1858,7 @@
     "loadMore": "加载更多消息",
     "gapFailed": "无法加载更多消息",
     "tokens_other": "{{tokens}} token",
+    "thinkingTokens_other": "约 {{tokens}} token（估算）",
     "phase": {
       "thinking": "正在思考",
       "execute_other": "正在运行 {{count}} 条命令",

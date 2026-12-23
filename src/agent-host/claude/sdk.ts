@@ -381,6 +381,20 @@ export interface SystemMessage {
   [key: string]: unknown
 }
 
+/**
+ * How far the thinking block being written has come, while its text is hidden. An estimate, not the
+ * billed output tokens. Older CLIs do not send it.
+ */
+export interface ThinkingTokensMessage extends SystemMessage {
+  subtype: 'thinking_tokens'
+  /** The running total of the current thinking block. */
+  estimated_tokens: number
+  estimated_tokens_delta: number
+  /** Not in the SDK's types, which name no subagent here; read in case one comes. */
+  agent_id?: string
+  parent_tool_use_id?: string | null
+}
+
 /** Safeguards refused a request, and another model answers it instead. */
 export interface ModelRefusalFallbackMessage extends SystemMessage {
   subtype: 'model_refusal_fallback'

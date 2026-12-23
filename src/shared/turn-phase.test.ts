@@ -180,6 +180,20 @@ describe('turnPhase while waiting on model response or retry (#6811)', () => {
     expect(isWaitingBackground(s)).toBe(false)
   })
 
+  it('reads a thought known by its estimate alone as thinking, unless the model went quiet', () => {
+    const thinking = { thinkingTokens: 0 }
+    expect(turnPhase(thread([userMsg], thinking)).phase).toBe('thinking')
+    expect(turnPhase(thread([completedTool], thinking)).phase).toBe('thinking')
+    expect(turnPhase(thread([streamingReply], thinking)).phase).toBe('thinking')
+    expect(writingEntryId(thread([streamingReply], thinking))).toBeNull()
+    expect(turnPhase(thread([runningTool], thinking)).phase).toBe('execute')
+    expect(turnPhase(thread([userMsg], { ...thinking, modelWait: { since: 1 } })).phase).toBe(
+      'waiting_model',
+    )
+    expect(turnPhase(thread([userMsg], { ...thinking, status: 'ready' })).phase).toBe('working')
+    expect(turnPhase(thread([userMsg], { thinkingTokens: null })).phase).toBe('working')
+  })
+
   it('still prioritizes active tools, approvals, background wait, compaction, and blocking cards over modelWait', () => {
     const modelWait = { since: 1_000, attempt: 2, error: 'timeout' }
     expect(turnPhase(thread([runningTool], { modelWait }))).toEqual({ phase: 'execute', count: 1 })
