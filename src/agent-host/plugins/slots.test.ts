@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { PLUGIN_SLOT_LIMITS } from '@shared/plugin-slots'
 import type { PluginViewDecl } from '@shared/plugin-views'
 import type { PackageFile } from './package'
 import { readPackage } from './package'
@@ -146,6 +147,49 @@ describe('the slots of a manifest', () => {
   it('refuses another way to an entry it does not declare', () => {
     expect(() => read([{ ...action, of: 'nope' }])).toThrow()
     expect(() => read([{ ...action, of: 'sum' }])).toThrow()
+  })
+
+  it('passes over an entry that is another way to one passed over, and what leads to it', () => {
+    const { slots, warnings } = read([
+      { ...action, id: 'third', of: 'second' },
+      { slot: 'later.slot', id: 'door', title: 'Door' },
+      { slot: 'menu.item', id: 'menu', title: 'M', when: { in: ['later'] } },
+      { ...action, id: 'second', of: 'door' },
+      { ...action, id: 'fourth', of: 'menu' },
+      { ...action, of: 'board' },
+      page,
+    ])
+    expect(slots.map(({ id }) => id)).toEqual(['sum', 'board'])
+    for (const [id, of] of [
+      ['second', 'door'],
+      ['third', 'second'],
+      ['fourth', 'menu'],
+    ]) {
+      expect(warnings.filter((text) => text.includes(id!) && text.includes(of!))).toHaveLength(1)
+    }
+    // What was kept reads the same from the file.
+    expect(read(slots, true).slots).toEqual(slots)
+  })
+
+  it('leaves out only the entries that no longer read of what is stored', () => {
+    const stored = [
+      { ...action, id: 'lost', of: 'door' },
+      { ...action, id: 'after', of: 'lost' },
+      { ...action, id: 'untitled', title: 7 },
+      { ...page, id: 'gone', view: 'nope' },
+      'not an entry',
+      { ...page, title: { en: 'Board' } },
+    ]
+    expect(read(stored, true).slots.map(({ id }) => id)).toEqual(['board'])
+  })
+
+  it('takes as many entries as a plugin may have, and no more', () => {
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, n) => ({ ...action, id: `a${n}` }))
+    const { entries } = PLUGIN_SLOT_LIMITS
+    expect(read(many(entries)).slots).toHaveLength(entries)
+    expect(() => read(many(entries + 1))).toThrow('slots')
+    expect(read(many(entries + 1), true).slots).toHaveLength(entries)
   })
 
   it('reads what is stored again, and drops a drawing that was changed since', () => {
