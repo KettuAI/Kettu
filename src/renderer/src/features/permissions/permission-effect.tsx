@@ -3,20 +3,28 @@
 
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isAgentDecided, type PermissionEffect as Effect } from '@shared/permission-effects'
+import {
+  effectText,
+  isAgentDecided,
+  type PermissionEffect as Effect,
+} from '@shared/permission-effects'
 import './permission-effect.css'
 
 export function PermissionEffect({
   effect,
   source,
   place,
+  plugins = false,
 }: {
   effect: Effect
   /** Which setting is in effect and why, when the choice beside it does not tell. */
   source?: ReactNode
   place: 'menu' | 'card' | 'note' | 'plain'
+  /** Whether a plugin's rules may approve in the user's place. */
+  plugins?: boolean
 }) {
   const { t } = useTranslation('permissions')
+  const files = t(effectText('files', effect, plugins))
   return (
     <div className="k-peff" data-place={place} aria-live="polite">
       {source && <span className="k-peff__source">{source}</span>}
@@ -28,16 +36,16 @@ export function PermissionEffect({
             <dt>{t('files.label')}</dt>
             <dd>
               {effect.botFolders
-                ? t('join', { first: t(`files.${effect.files}`), second: t('files.botFolders') })
-                : t(`files.${effect.files}`)}
+                ? t('join', { first: files, second: t('files.botFolders') })
+                : files}
             </dd>
           </div>
           <div>
             <dt>{t('run.label')}</dt>
             <dd>
               {t('join', {
-                first: t(`commands.${effect.commands}`),
-                second: t(`network.${effect.network}`),
+                first: t(effectText('commands', effect, plugins)),
+                second: t(effectText('network', effect, plugins)),
               })}
             </dd>
           </div>
