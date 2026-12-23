@@ -241,7 +241,7 @@ import {
   scopeOfLevel,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
-import type { PermissionScope } from '@shared/routines'
+import type { PermissionScope, RoutineHold } from '@shared/routines'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled } from '@shared/settings'
 import {
   MEMORY_PROPOSALS_WAITING,
@@ -1020,7 +1020,8 @@ import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessi
 import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
-import { assertHeldToRead, assertReadHold } from './sessions/read-hold'
+import { routineHoldOfTurn } from './sessions/routine-holds'
+import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
 import { DecisionCards } from './sessions/decision-cards'
 import { SessionTitles } from './sessions/session-titles'
@@ -8441,6 +8442,17 @@ export class SessionManager {
     })
   }
 
+  /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
+  routineHold(sessionId: string): RoutineHold | null {
+    return routineHoldOfTurn({
+      came: this.cameThroughChannel(sessionId),
+      origin: this.turnOrigin(sessionId),
+      turnLevel: this.turnLevel(sessionId),
+      record: this.recordOf(sessionId),
+      rank: () => this.starterRank(sessionId),
+    })
+  }
+
   /** Marks a record made from `sourceId`, or let go by its Bot, when that came through a channel. */
   private keepStart(record: SessionRecord, sourceId: string): void {
     if (this.cameThroughChannel(sourceId)) record.startedOutside = true
@@ -14869,6 +14881,7 @@ export class SessionManager {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    assertRunHold(params, agents)
     if (params.signal?.aborted) throw routineStartCancelled()
     const projectPath = await projects.resolveDirectory(params.projectPath)
     if (params.signal?.aborted) throw routineStartCancelled()
@@ -14959,6 +14972,9 @@ export class SessionManager {
       )
       if (record.provider) {
         live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
+      }
+      if (params.routine.outside === 'read') {
+        live.startValues = readStartValues(params.agentId, live.startValues)
       }
       await this.startNew(live)
     } catch (error) {

@@ -2,6 +2,7 @@
 
 import type { SessionSummary } from './agent-host'
 import { HARNESS_IDS, harnessOf } from './agents'
+import type { BotGrantLevel } from './bots'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { AgentId, HarnessId, StopReason, TokenTotals } from './thread'
 
@@ -70,6 +71,27 @@ export interface RoutineRef {
   runId: string
   trigger: RunTrigger
   scheduledFor: number | null // the scheduled time it stands for; null for Run now
+  /** The run answers someone outside, and this is how far it may go. */
+  outside?: BotGrantLevel
+}
+
+/** The parts of a Bot request that say which Routine's run it came from, if one did. */
+export interface RoutineRequestSource {
+  /** Linked Routine and run IDs when triggered from a scheduled Routine. */
+  routineId?: string
+  runId?: string
+  /** The Routine's run answers someone outside, who had it made, changed or run. */
+  outside?: true
+  /** Completion report policy snapshot for a Routine run (`'always'` when omitted). */
+  reportPolicy?: RoutineReportPolicy
+}
+
+/** The turn that made, changed or ran a Routine when it was not the owner's own. */
+export interface RoutineHold {
+  /** Someone else's text set it off, not the owner in their private chat. */
+  outside: boolean
+  /** The turn's level, which the Routine's runs do not go beyond. */
+  level: BotGrantLevel
 }
 
 export interface Routine {
@@ -111,6 +133,8 @@ export interface Routine {
   enabled: boolean
   /** A session that came through a channel made or changed it, which its runs keep. */
   startedOutside?: true
+  /** That session's turn, the lowest level of several; gone once the owner saves the Routine. */
+  hold?: RoutineHold
   createdAt: number
   updatedAt: number
   checkedThrough: number // every scheduled time up to here has run, been skipped or caught up
@@ -142,7 +166,7 @@ export const ROUTINE_ID = /^r-[0-9a-f]{12}$/
 /** A new routine, as the renderer asks for one; the host adds the rest. */
 export type RoutineDraft = Omit<
   Routine,
-  'id' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled' | 'startedOutside'
+  'id' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled' | 'startedOutside' | 'hold'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean

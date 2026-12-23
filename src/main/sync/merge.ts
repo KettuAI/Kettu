@@ -41,10 +41,11 @@ export function computeSyncChecksum(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
-/** Fields 0.1.94 and earlier drop from an item before they send it back. */
+/** Fields that earlier versions drop from an item before they send it back. */
 const LATER_FIELDS: Readonly<Record<string, readonly string[]>> = {
   model_provider: ['endpointsModified', 'routeId'],
   provider_key: ['addresses'],
+  routine: ['hold'],
 }
 
 /** The item as an earlier version keeps it, so what it only left out is no change of the user's. */

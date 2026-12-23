@@ -128,6 +128,8 @@ export class WorkLevels {
         const { channelKey, chatId = '' } = source
         const asker = bot && channelKey && this.askerCeiling(bot, source, { channelKey, chatId })
         lower(asker || (bot && channelKey ? botChannelCeiling(bot, channelKey) : 'read'))
+      } else if (source.outside) {
+        lower(effectiveBotRequestLevel(cur))
       }
       const handedOn: boolean = source.kind === 'handoff' && cur.handoffOrigin === 'outside'
       // Another Bot's chat or work handed it on.

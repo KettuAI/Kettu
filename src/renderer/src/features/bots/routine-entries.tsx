@@ -65,6 +65,7 @@ import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
 import { FailedRunDetails } from '@renderer/features/routines/failed-run'
+import { useHoldText } from '@renderer/features/routines/hold-text'
 import { Notice, SettingsStyles as RoutineSettingsStyles } from '@renderer/features/routines/kit'
 import {
   cloneSchedule,
@@ -865,6 +866,7 @@ function BotRoutineBody({
   const error = activeRoutineEditingError(draftState) ?? pageError
   const routineAgentSummary = useRoutineAgentSummary(routine, home)
   const followingBot = isFollowingBotAgent(bot, routine)
+  const holdText = useHoldText(routine)
   const workspaces = useMemo(
     () => botRoutineWorkspaces(bot, projects, home, routine.projectPath),
     [bot, projects, home, routine.projectPath],
@@ -1141,6 +1143,7 @@ function BotRoutineBody({
               <BotGuardrailsFacts bot={bot} />
             </PlainRow>
           )}
+          {holdText && <PlainRow name={tr('routine.permissions')} line={holdText} />}
           <PlainRow
             name={t('manage.routineWorkspace')}
             line={t('manage.routineWorkspaceHint', { name: bot.name })}

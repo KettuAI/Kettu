@@ -27,6 +27,7 @@ import {
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
+import { isRoutineHold } from '@shared/routine-hold'
 import {
   isBotGrantLevel,
   isBotRequestSourceKind,
@@ -1118,6 +1119,7 @@ function routineOf(value: unknown): Routine | null {
     keptRunSessions,
     enabled: value.enabled,
     ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
+    ...(isRoutineHold(value.hold) ? { hold: value.hold } : {}),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     checkedThrough: value.checkedThrough,
@@ -1632,6 +1634,7 @@ function routineRefOf(value: unknown): { routine?: RoutineRef } {
       runId: value.runId,
       trigger: value.trigger,
       scheduledFor: value.scheduledFor,
+      ...(isBotGrantLevel(value.outside) ? { outside: value.outside } : {}),
     },
   }
 }

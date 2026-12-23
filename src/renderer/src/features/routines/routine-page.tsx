@@ -141,6 +141,7 @@ import {
   stateText,
   type RoutineDuplicateDraft,
 } from './model'
+import { useHoldText } from './hold-text'
 import { PermissionField } from './permission-field'
 import { PromptField } from './prompt-field'
 import { routineMenu } from './menu-items'
@@ -242,6 +243,7 @@ function ExistingRoutine({ routineId }: { routineId: string }) {
 
 function RoutineBody({ routine }: { routine: RoutineView }) {
   const { t } = useTranslation('routines')
+  const holdText = useHoldText(routine)
   const hostId = routineHost(routine.id)
   const hostTimeZone = useRoutinesStore((s) => hostTimeZoneOf(s, hostId))
   const away = useWindowHostAway()?.id === hostId && hostId !== null
@@ -564,6 +566,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             onTimeLimit={(timeLimitMinutes) => save({ timeLimitMinutes })}
             kept={routine.keptRunSessions}
             onKept={saveKept}
+            holdText={holdText}
             scope={routine.scope}
             onScope={(scope) => save({ scope })}
             readRoots={routine.readRoots ?? []}
@@ -1209,6 +1212,7 @@ function RoutineFields({
   onTimeLimit,
   kept,
   onKept,
+  holdText = null,
   scope,
   onScope,
   readRoots,
@@ -1254,6 +1258,8 @@ function RoutineFields({
   onTimeLimit: (timeLimit: TimeLimitMinutes) => void
   kept: KeptRunSessions
   onKept: (kept: KeptRunSessions) => void
+  /** Why its runs go no further than the turn that asked for it. */
+  holdText?: string | null
   scope: PermissionScope
   onScope: (scope: PermissionScope) => void
   readRoots: readonly string[]
@@ -1408,6 +1414,14 @@ function RoutineFields({
         {...(onScheduleProblem ? { onProblem: onScheduleProblem } : {})}
       />
       <Head title={t('routine.permissions')} note={t('routine.permissionsHint')} />
+      {holdText && (
+        <div className="ui-sg-card k-perm-extra">
+          <div className="k-perm-notice" role="note">
+            <Icon icon={Alert02Icon} size={15} />
+            <span>{holdText}</span>
+          </div>
+        </div>
+      )}
       <PermissionField
         scope={scope}
         agentId={agentId}

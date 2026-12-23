@@ -51,6 +51,7 @@ import type {
   Schedule,
   TimeLimitMinutes,
 } from '@shared/routines'
+import { routineHoldOf } from '@shared/routine-hold'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { isOwnRelayId } from '@shared/remote/relay'
 import type { OwnRelayConfig, RelayRoutingMode, SettingsFile } from '@shared/settings'
@@ -572,6 +573,8 @@ export interface PortableRoutineItem {
   reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
+  /** The turn that made or changed it, null for the owner's own; an older Kettu omits it. */
+  hold?: Routine['hold'] | null
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: false
 }
@@ -1723,6 +1726,7 @@ export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
     ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
     keptRunSessions: routine.keptRunSessions,
+    hold: routineHoldOf(routine),
     enabled: false,
   }
 }

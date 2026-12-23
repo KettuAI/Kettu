@@ -17,7 +17,7 @@ import type { Live, OutsideTurn, Turn } from './live'
 /** What tells a turn's level: a queued item and the thread's own message both have it. */
 export type LevelPrompt = Pick<QueuedPrompt, 'from' | 'channel' | 'approval' | 'kettu'>
 
-type LevelRecord = Pick<SessionRecord, 'origin' | 'bot' | 'turnLevel' | 'turnRole'>
+type LevelRecord = Pick<SessionRecord, 'origin' | 'bot' | 'turnLevel' | 'turnRole' | 'routine'>
 
 /** A chat other people write in, unlike the owner's own private chat on a channel. */
 function isOutsideChat(record: LevelRecord): boolean {
@@ -26,7 +26,9 @@ function isOutsideChat(record: LevelRecord): boolean {
 
 /** The level what carries on the session's last turn runs at; null for the session's own mode. */
 function lastLevel(record: LevelRecord): BotGrantLevel | null {
-  if (record.turnLevel === undefined) return isOutsideChat(record) ? 'read' : null
+  if (record.turnLevel === undefined) {
+    return isOutsideChat(record) ? 'read' : (record.routine?.outside ?? null)
+  }
   return record.turnLevel === 'own' ? null : record.turnLevel
 }
 
@@ -53,7 +55,10 @@ export function levelOfPrompt(record: LevelRecord, prompt: LevelPrompt): BotGran
     if (channel.access) return levelOfTurnAccess(channel.access)
     return isOutsideChat(record) ? 'read' : null
   }
-  if (!from && !prompt.kettu && !prompt.approval) return null
+  if (!from && !prompt.kettu && !prompt.approval) {
+    // The first prompt of a run is the Routine's; the owner's own come after it.
+    return (record.turnLevel === undefined && record.routine?.outside) || null
+  }
   const sender = from?.bot?.level
   const call =
     from?.outside === true && record.origin === 'bot_work' && record.bot?.sourceKind === 'webhook'
@@ -356,11 +361,12 @@ export class OutsideTurns {
       sender,
       running: true,
       before: live.routineScope,
-      applied: scope,
+      // A run was already set to its level, in what its Routine allows.
+      applied: (record.routine?.outside && live.routineScope) || scope,
       trusted: last && last.level !== 'full' ? last.trusted : this.host.helpersOf(live),
     }
     live.outsideTurn = turn
-    live.routineScope = scope
+    live.routineScope = turn.applied
   }
 
   /** Takes Kettu's gate back to the session's own, unless something else set it since. */

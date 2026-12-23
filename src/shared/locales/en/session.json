@@ -3152,6 +3152,17 @@
     "row": "{{what}}: {{from}} → {{to}}"
   },
   "routineChange": {
+    "outside": "This request came from outside Kettu.",
+    "held_read": "Its runs may only read, whatever the permissions above say.",
+    "held_write": "Its runs may read and edit files, and no more.",
+    "held_commands": "Its runs may read, edit and run commands, and no more.",
+    "held_full": "Its runs may do what the permissions above say.",
+    "heldRun_read": "This run may only read, whatever the permissions above say.",
+    "heldRun_write": "This run may read and edit files, and no more.",
+    "heldRun_commands": "This run may read, edit and run commands, and no more.",
+    "heldRun_full": "This run may do what the permissions above say.",
+    "heldOwn": "To set this yourself, change the routine on its page.",
+    "heldOnce": "It changes nothing for later runs.",
     "title_create": "New routine",
     "title_update": "Change routine",
     "title_delete": "Delete routine",

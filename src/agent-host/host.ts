@@ -1701,7 +1701,7 @@ export class AgentHost {
       update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
       runNow: (routineId, by) => this.routines.runNow(routineId, by),
-      cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
+      holdOf: (sessionId) => this.sessions.routineHold(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
       hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,

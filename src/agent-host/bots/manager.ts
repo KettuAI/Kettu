@@ -10574,7 +10574,7 @@ export class BotManager {
     while (cur && !seen.has(cur.id)) {
       seen.add(cur.id)
       if (!isOwnerBotSource(cur.source.kind) && cur.source.kind !== 'handoff') return true
-      if (cur.handoffOrigin === 'outside') return true
+      if (cur.handoffOrigin === 'outside' || cur.source.outside) return true
       if (bot && this.outsideChatOf(bot, cur.source.sessionId)) return true
       cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
     }
