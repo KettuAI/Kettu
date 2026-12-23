@@ -1,6 +1,7 @@
 // Reactive data aggregation for the Marketplace Needs you inbox and app-level blocking toast,
 // snooze expiration, count-pulse, and 7-day handled resolution monitoring.
 
+import { installedTextOf } from './installed-text'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   collectNeedsYou,
@@ -49,8 +50,8 @@ import { itemKey } from './model'
 import { readScope, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePluginsStore } from './native-plugin-hooks'
 import { openMarketInbox, useMarketInboxStore } from './needs-inbox-store'
-import { pluginTitle, programDown } from './plugin-model'
-import { awaitsApproval, workflowName } from './workflow-model'
+import { programDown } from './plugin-model'
+import { awaitsApproval } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
@@ -372,6 +373,7 @@ function readCachedBlockingAndWaiting(
     const here = new Set<string>()
     if (scope) {
       const settings = scope.useSettingsStore.getState().settings
+      const texts = installedTextOf(scope, locale)
       const market = scope.useMarketplaceStore.getState()
 
       for (const server of settings.marketplace.mcp) {
@@ -389,7 +391,7 @@ function readCachedBlockingAndWaiting(
             hostId: computer.id,
             hostName: computer.name,
             kind: 'mcp',
-            name: server.title,
+            name: texts.server(server).name,
             meta: '',
             why: 'failed',
             category: 'not-installed',
@@ -406,7 +408,7 @@ function readCachedBlockingAndWaiting(
             hostId: computer.id,
             hostName: computer.name,
             kind: 'mcp',
-            name: server.title,
+            name: texts.server(server).name,
             meta: '',
             why: 'sign-in',
             category: 'sign-in',
@@ -419,7 +421,7 @@ function readCachedBlockingAndWaiting(
             hostId: computer.id,
             hostName: computer.name,
             kind: 'mcp',
-            name: server.title,
+            name: texts.server(server).name,
             meta: '',
             why: 'review',
             category: 'review',
@@ -436,7 +438,7 @@ function readCachedBlockingAndWaiting(
             ? `plugins:${plugin.source.id}`
             : `plugins:${plugin.source.kind}:${plugin.source.kind === 'github' ? plugin.source.url : plugin.source.path}`
         here.add(key)
-        const name = pluginTitle(plugin.contents, locale)
+        const name = texts.plugin(plugin).name
         const pState = pluginState(plugin)
         const isError = (plugin.enabled && pState === 'error') || programDown(plugin)
         const missing = plugin.enabled && missingSettings(plugin).length > 0
@@ -520,7 +522,7 @@ function readCachedBlockingAndWaiting(
         const listingId = entry.origin?.kind === 'community' ? entry.origin.listingId : null
         const key = listingId ? `workflows:${listingId}` : `workflows:${entry.id}`
         here.add(key)
-        const name = workflowName(entry, locale)
+        const name = texts.workflow(entry).name
         const needsApproval = entry.approval === 'pending' || entry.approval === 'changed'
         const hasProblems = !entry.workflow || entry.problems.length > 0
         if (needsApproval) {

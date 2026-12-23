@@ -2,6 +2,7 @@
 // compact live preview, declarative theme options, minimal personal overrides (background, reading
 // font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
 
+import { useInstalledText } from './use-item-text'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
@@ -195,6 +196,7 @@ export function ThemeHome({
     }
   }, [id])
 
+  const texts = useInstalledText()
   const isBuiltIn = id === BUILTIN_THEME_ID
   const baseInstalled: InstalledTheme | null = useMemo(
     () => (isBuiltIn ? null : (themesState.installed.find((item) => item.id === id) ?? null)),
@@ -203,7 +205,7 @@ export function ThemeHome({
   const loadedOnce =
     (themesLoaded && (isBuiltIn || baseInstalled !== null)) || checkedMissingId === id
   const backLabel = backLabelForTab(tab, t)
-  const themeName = isBuiltIn ? 'Kettu' : (baseInstalled?.theme.name ?? null)
+  const themeName = isBuiltIn ? 'Kettu' : baseInstalled ? texts.theme(baseInstalled).name : null
 
   if (!isBuiltIn && !baseInstalled) {
     return (
@@ -262,7 +264,9 @@ function ThemeHomeInner({
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
 
   const baseTheme: Theme | null = baseInstalled?.theme ?? null
-  const themeName = baseTheme?.name ?? 'Kettu'
+  const text = useInstalledText()
+  const ownText = baseInstalled ? text.theme(baseInstalled) : null
+  const themeName = ownText?.name ?? 'Kettu'
   const pinnedMode = useMemo(() => themePinnedMode(baseTheme), [baseTheme])
   const storedRecord = themesState.tweaks?.[id] ?? null
   const isTweaked = hasThemeTweaks(themesState, id)
@@ -909,7 +913,7 @@ function ThemeHomeInner({
 
   const descriptionLine = isBuiltIn
     ? t('marketplace:themes.builtInDescription')
-    : baseTheme?.description
+    : ownText?.description
 
   const handleCheckUpdates = async () => {
     if (checkingUpdates) return

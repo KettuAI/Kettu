@@ -4,7 +4,7 @@
 // listing and version.
 
 import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
-import { listingField, pickLocalized } from './listing-locale'
+import { listingField, localeField, pickLocalized, textInLanguage } from './listing-locale'
 import type { CatalogServer } from './marketplace'
 import type { ListedNative } from './plugin-native'
 import type { Workflow } from './workflow'
@@ -171,44 +171,97 @@ export function hasCommunityLocaleText(
 }
 
 /**
- * 将本地补充的多语言文本（如已安装工作流/插件包自带的 locales）合入社区条目的 locales，
- * 仅补齐缺失或空白字段，不覆盖云端已返回的本地化 title / description / about。
+ * Adds the text an item's own files give by language to its listing's. The author's words come
+ * first: the listing's own text the author wrote stays, the files' text replaces a machine
+ * translation of the same language or one of unknown origin, and fills a language without any.
  */
 export function mergeCommunityLocales<T extends { locales?: Record<string, MarketLocaleText> }>(
   item: T,
   extra: Record<string, MarketLocaleText> | undefined,
 ): T {
-  if (!extra) return item
-  const entries = Object.entries(extra)
-  if (entries.length === 0) return item
+  if (!extra || Object.keys(extra).length === 0) return item
   const merged: Record<string, MarketLocaleText> = { ...(item.locales ?? {}) }
+  const names = localeField(extra, 'name')
+  const lines = localeField(extra, 'description')
   let changed = false
-  for (const [lang, incoming] of entries) {
-    const existingKey = Object.keys(merged).find(
-      (candidate) => candidate.toLowerCase() === lang.toLowerCase(),
-    )
-    const targetKey = existingKey ?? lang
-    const existing = merged[targetKey]
-    const title = existing?.title?.trim() ? existing.title : incoming.title?.trim() || undefined
-    const description = existing?.description?.trim()
-      ? existing.description
-      : incoming.description?.trim() || undefined
-    const about = existing?.about?.trim() ? existing.about : incoming.about?.trim() || undefined
-    if (
-      title !== existing?.title ||
-      description !== existing?.description ||
-      about !== existing?.about
-    ) {
-      merged[targetKey] = {
-        ...(title !== undefined ? { title } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(about !== undefined ? { about } : {}),
-        ...(existing?.examples ? { examples: existing.examples } : {}),
-      }
-      changed = true
+  const put = (key: string, name?: string, description?: string, about?: string) => {
+    const existing = merged[key]
+    const authored = existing?.origin === 'author'
+    const heldName = (existing?.name ?? existing?.title)?.trim()
+    const next: MarketLocaleText = { ...existing }
+    if (name && name !== heldName && !(authored && heldName)) {
+      delete next.name
+      next.title = name
     }
+    if (description && !(authored && existing?.description?.trim())) next.description = description
+    if (about && !existing?.about?.trim()) next.about = about
+    if (
+      next.title === existing?.title &&
+      next.description === existing?.description &&
+      next.about === existing?.about
+    ) {
+      return
+    }
+    // The mark speaks for a whole entry, so it goes once none of the translation is left.
+    if (name && description && !next.about && !next.readme) {
+      delete next.origin
+      delete next.reviewed
+    }
+    merged[key] = next
+    changed = true
+  }
+  for (const [lang, incoming] of Object.entries(extra)) {
+    const key =
+      Object.keys(merged).find((candidate) => candidate.toLowerCase() === lang.toLowerCase()) ??
+      lang
+    put(key, names[lang], lines[lang], incoming.about?.trim())
+  }
+  // Files that say `zh` also speak for a translation the service filed under `zh-CN`.
+  for (const [key, entry] of Object.entries(item.locales ?? {})) {
+    if (entry.origin !== 'machine') continue
+    put(key, textInLanguage(names, key), textInLanguage(lines, key))
   }
   return changed ? { ...item, locales: merged } : item
+}
+
+/** Whether some of a listing's text is not known to be the author's, so its files may say better. */
+export function lacksAuthorText(locales: Record<string, MarketLocaleText> | undefined): boolean {
+  const written = Object.values(locales ?? {}).filter((entry) => hasCommunityLocaleText({ entry }))
+  return written.length === 0 || written.some((entry) => entry.origin !== 'author')
+}
+
+/** An item's name and one line as shown. */
+export interface ItemText {
+  name: string
+  description: string | null
+}
+
+/** The name and one line an installed item's own files give, with their translations. */
+export interface ItemFilesText {
+  name: string
+  description?: string | null
+  locales?: Record<string, MarketLocaleText>
+}
+
+/**
+ * An item's name and one line in `locale`, wherever it is shown: the author's own text in that
+ * language, then the listing's machine translation, then English, then the original. Without a
+ * known listing the item's own files answer alone.
+ */
+export function itemText(
+  listing: Pick<CommunityItem, 'name' | 'description' | 'locales' | 'language'> | null,
+  files: ItemFilesText | null,
+  locale: string,
+): ItemText {
+  const own = files
+    ? { name: files.name, description: files.description ?? '', locales: files.locales }
+    : null
+  const shown = listing ? mergeCommunityLocales(listing, files?.locales) : own
+  if (!shown) return { name: '', description: null }
+  return {
+    name: communityName(shown, locale),
+    description: communityDescription(shown, locale) ?? (own?.description.trim() || null),
+  }
 }
 
 /** 将工作流 locales 映射转为 MarketLocaleText 映射。 */

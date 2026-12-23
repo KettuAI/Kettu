@@ -14,6 +14,8 @@ export interface InstalledTabItem {
 }
 
 const LINE_HEIGHT = 2
+/** The line's own width in `.mk5-ktabs__line`. */
+const LINE_WIDTH = 1000
 
 export function InstalledTabs({
   tabs,
@@ -27,6 +29,7 @@ export function InstalledTabs({
   const { t } = useTranslation('marketplace')
   const list = useRef<HTMLDivElement | null>(null)
   const line = useRef<HTMLSpanElement | null>(null)
+  const tabIds = tabs.map((tab) => tab.id).join()
   const placed = useRef<{ tab: MarketplaceInstalledTab; transform: string } | null>(null)
 
   // Slides only when another tab is selected; a first open, resize or new count moves it at once.
@@ -34,7 +37,7 @@ export function InstalledTabs({
     const tab = list.current?.querySelector<HTMLElement>(`[data-installed-tab="${selected}"]`)
     if (!tab || !line.current) return
     const top = tab.offsetTop + tab.offsetHeight - LINE_HEIGHT
-    const transform = `translate(${tab.offsetLeft}px, ${top}px) scaleX(${tab.offsetWidth})`
+    const transform = `translate(${tab.offsetLeft}px, ${top}px) scaleX(${tab.offsetWidth / LINE_WIDTH})`
     const previous = placed.current
     if (previous?.tab === selected && previous.transform === transform) return
     line.current.toggleAttribute('data-instant', previous === null || previous.tab === selected)
@@ -50,7 +53,7 @@ export function InstalledTabs({
     observer.observe(list.current)
     for (const tab of list.current.querySelectorAll('[role="tab"]')) observer.observe(tab)
     return () => observer.disconnect()
-  }, [place])
+  }, [place, tabIds])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return

@@ -59,6 +59,7 @@ import { useMarketplaceScopeInfo } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { InstalledView, YourListingsPage } from './lazy-views'
+import { useListMemory } from './list-memory'
 import { MarketAway } from './parts'
 import { QuietNote, SkeletonSection } from './rows'
 import { useInstalledSearchMatches, type InstalledSearchMatches } from './search-installed-hooks'
@@ -190,7 +191,10 @@ export function Directory({
   const chosenOffline = hostAway !== null
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
-  const [expanded, setExpanded] = useState<{ scopeKey: string; id: string } | null>(null)
+  const [expanded, setExpanded] = useListMemory<{ scopeKey: string; id: string } | null>(
+    'section',
+    null,
+  )
 
   const q = query.trim()
   const isSearching = forceSearch || q.length > 0
@@ -393,9 +397,9 @@ function AppearanceKindPage({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
-  const [filter, setFilter] = useState<AppearanceFilter>('all')
-  const [sort, setSort] = useState<CatalogSort>('popular')
-  const [mode, setMode] = useState<ThemeModeFilter>('all')
+  const [filter, setFilter] = useListMemory<AppearanceFilter>('themes.filter', 'all')
+  const [sort, setSort] = useListMemory<CatalogSort>('themes.sort', 'popular')
+  const [mode, setMode] = useListMemory<ThemeModeFilter>('themes.mode', 'all')
 
   const themesSummary = useMemo(() => {
     const model = buildThemesGalleryModel(
@@ -528,7 +532,12 @@ function DiscoverBody({
               </span>
             )}
           </div>
-          <PagedRows entries={expandedSection.entries} scopeKey={expandedSection.id} tab="all" />
+          <PagedRows
+            list="section"
+            entries={expandedSection.entries}
+            scopeKey={expandedSection.id}
+            tab="all"
+          />
           {expandedSection.hasMorePages && expandedSection.communityScope && (
             <div className="mx-loadmore">
               <Button

@@ -1,12 +1,8 @@
 // Community Marketplace row component, split from community.tsx so the directory avoids loading detail views eagerly.
 
+import { useListingText } from './use-item-text'
 import { useTranslation } from 'react-i18next'
-import {
-  communityDescription,
-  communityName,
-  kettuId,
-  type CommunityItem,
-} from '@shared/market-community'
+import { kettuId, type CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
@@ -47,9 +43,7 @@ export function CommunityRow({
   tab: MarketplaceTab
   fresh?: boolean
 }) {
-  const { i18n } = useTranslation('marketplace')
-  const locale = i18n.language
-  const name = communityName(item, locale)
+  const { name, description } = useListingText(item)
   const installs = useInstallsLabel()(item.installs)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const steps = item.kind === 'workflow' ? (item.steps ?? []) : []
@@ -65,7 +59,7 @@ export function CommunityRow({
           {installs && <span>{installs}</span>}
         </>
       }
-      line={communityDescription(item, locale)}
+      line={description}
       extra={steps.length > 0 ? <StepsLine names={steps} waits={item.waits ?? []} /> : undefined}
       fresh={fresh}
       onOpen={open}

@@ -2,10 +2,11 @@
 // current color mode (the package's image for that mode, else the interface drawn in its colors),
 // publisher-zero meta, mode filter chips, and the dashed "Make your own" card at the end.
 
+import { useListingText } from './use-item-text'
 import { useMemo, useRef, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { communityName, type CommunityItem } from '@shared/market-community'
+import { type CommunityItem } from '@shared/market-community'
 import { resolveThemeColors } from '@shared/theme-style'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
@@ -281,9 +282,9 @@ function MarketplaceThemeGalleryCard({
   item: CommunityItem
   modes: readonly ('light' | 'dark')[]
 }) {
-  const { t, i18n } = useTranslation('marketplace')
+  const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const name = communityName(item, i18n.language)
+  const { name } = useListingText(item)
   const publisher = formatPublisherLabel(item.handle, item.official)
   const installsLabel = useInstallsLabel()
   const action = useMarketplaceThemeAction(item.id, name)
@@ -479,6 +480,7 @@ export function ThemesGalleryView({
   )
 
   const pager = useMarketPagination({
+    list: 'themes',
     scopeKey: `${mode}|${sort}`,
     entries: model.entries,
     totalCount: model.totalCount,

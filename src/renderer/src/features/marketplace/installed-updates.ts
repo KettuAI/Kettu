@@ -1,13 +1,9 @@
 // The updates Marketplace > Installed can apply in one go, for one computer: what is out of date
 // across every kind, and a runner that applies them and tells the person how it went.
 
+import { installedTextOf, type InstalledText } from './installed-text'
 import { listingIdOf, type CommunityStanding } from '@shared/market-community'
-import {
-  skillTitle,
-  type MarketServer,
-  type MarketSkill,
-  type SkillUpdateInfo,
-} from '@shared/marketplace'
+import { type MarketServer, type MarketSkill, type SkillUpdateInfo } from '@shared/marketplace'
 import {
   executeBatchUpdates,
   mapThemeMarketplaceUpdateOutcome,
@@ -36,7 +32,6 @@ import { asksFirst, keptItemKey, updateFor } from './model'
 import { readScope } from './multi-host'
 import { useNativePluginsStore } from './native-plugin-hooks'
 import { applyAvailablePluginUpdate } from './plugin-actions'
-import { pluginTitle } from './plugin-model'
 
 /** One update that Update all can apply. */
 export interface UpdateCandidate {
@@ -59,6 +54,7 @@ export interface UpdateSources {
   skills: readonly MarketSkill[]
   skillUpdates: Readonly<Record<string, SkillUpdateInfo>>
   servers: readonly MarketServer[]
+  texts: InstalledText
   workflows: readonly WireWorkflowEntry[]
   /** Themes follow the account, so a list across computers leaves them out. */
   themes?: readonly InstalledTheme[]
@@ -68,7 +64,7 @@ export interface UpdateSources {
 
 /** The routine updates across every kind that Update all applies, each once. */
 export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
-  const { scope } = src
+  const { scope, texts } = src
   const standings = src.standings
   const list: UpdateCandidate[] = []
   const seen = new Set<string>()
@@ -80,11 +76,11 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
     const key = `native:${native.id}`
     if (!seen.has(key)) {
       seen.add(key)
-      const texts = nativePluginLocaleText(native.manifest, src.locale)
+      const nativeText = nativePluginLocaleText(native.manifest, src.locale)
       list.push({
         key,
         kind: 'plugins',
-        name: texts.title,
+        name: nativeText.title,
         run: async () => {
           if ((native.activeSessionCount ?? 0) > 0) {
             await window.kettu.nativePlugins.deferUpdate(native.id, true)
@@ -105,7 +101,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
       list.push({
         key,
         kind: 'plugins',
-        name: pluginTitle(plugin.contents, src.locale),
+        name: texts.plugin(plugin).name,
         run: () => applyAvailablePluginUpdate(scope, plugin, undefined, { silentSuccess: true }),
       })
     }
@@ -122,7 +118,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         list.push({
           key,
           kind: 'skills',
-          name: skillTitle(skill),
+          name: texts.skill(skill).name,
           run: () =>
             skill.source === 'kettu'
               ? updateCommunitySkill(scope, skill, { silentSuccess: true })
@@ -143,7 +139,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
       list.push({
         key,
         kind: 'mcp',
-        name: server.title,
+        name: texts.server(server).name,
         run: async () => {
           const page = await scope.request('market.communityListing', { id: listingId })
           if (page.state === 'listed' && page.server && !asksFirst(page.server.spec)) {
@@ -171,7 +167,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         list.push({
           key,
           kind: 'themes',
-          name: theme.theme.name,
+          name: texts.theme(theme).name,
           run: async () => {
             const result = await installMarketplaceThemeOnHost(scope.hostId, listingId, {
               update: true,
@@ -182,7 +178,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
             } else if (result.status === 'failed') {
               toast(
                 src.t('marketplace:toast.updateFailed', {
-                  name: theme.theme.name,
+                  name: texts.theme(theme).name,
                   error: themeReason(result.error),
                 }),
                 undefined,
@@ -286,6 +282,7 @@ export function readUpdateSources(
     skills: kept.skills,
     skillUpdates: market.skillUpdates,
     servers: kept.mcp,
+    texts: installedTextOf(scope, locale),
     workflows: useWorkflowsStore.getState().byHost[workflowsKey(hostId)]?.entries ?? [],
   }
 }

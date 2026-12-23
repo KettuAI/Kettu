@@ -359,6 +359,30 @@ export function guessListingLanguage(text: string): string | null {
   return /\p{Script=Han}/u.test(text) ? 'zh-CN' : null
 }
 
+/** Whether a text in one tag reads as one in another: the same language and script. */
+function covers(tag: string, wanted: string): boolean {
+  if (tag === wanted) return true
+  const a = partsOf(tag)
+  const b = partsOf(wanted)
+  return Boolean(a && b && a.language === b.language && a.script === b.script)
+}
+
+/** The text written in the language of `wanted`, in that tag or another of the same script. */
+export function textInLanguage(
+  texts: Readonly<Record<string, string>>,
+  wanted: string,
+): string | undefined {
+  const tag = languageTag(wanted)
+  if (!tag) return undefined
+  const found = Object.fromEntries(
+    Object.entries(texts).filter(([key]) => {
+      const own = languageTag(key)
+      return own !== null && covers(own, tag)
+    }),
+  )
+  return pickLocalized(found, tag)?.value
+}
+
 /**
  * The interface languages a listing has no name or one line of its own in, which a publish has
  * machine-translated. A language counts as written when the original is in it, or `locales` has
@@ -374,12 +398,6 @@ export function missingListingLanguages(
   const names = localeField(listing.locales, 'name')
   const lines = localeField(listing.locales, 'description')
   const originalTag = languageTag(listing.language)
-  const covers = (tag: string, wanted: string): boolean => {
-    if (tag === wanted) return true
-    const a = partsOf(tag)
-    const b = partsOf(wanted)
-    return Boolean(a && b && a.language === b.language && a.script === b.script)
-  }
   return languages.filter((wanted) => {
     if (originalTag && covers(originalTag, wanted)) return false
     const has = (texts: Record<string, string>) =>
