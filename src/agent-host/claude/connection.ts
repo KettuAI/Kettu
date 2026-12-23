@@ -86,11 +86,13 @@ import {
   DEFAULT_EFFORT,
   DEFAULT_MODEL,
   defaultModeFromSettings,
+  EFFORT_ENV,
   effortLevelsForModel,
   modelInfo,
   OPTION_IDS,
   resolveListedModel,
   settingsModel,
+  startingEffort,
   type InheritedEffort,
   type SessionChoices,
 } from './config'
@@ -1708,10 +1710,7 @@ export class ClaudeConnection implements AgentConnection {
       },
       nativeTitleFailed: false,
       ultracodeDefault: settings.known ? settings.values.ultracode === true : null,
-      inheritedEffort: {
-        env: this.env.CLAUDE_CODE_EFFORT_LEVEL,
-        modelSettings: settings.values.modelSettings,
-      },
+      inheritedEffort: { modelSettings: settings.values.modelSettings },
       customEffortLevels: options.providerLaunch?.effortLevels,
       quiet: how.quiet === true,
       process: null,
@@ -1822,6 +1821,17 @@ export class ClaudeConnection implements AgentConnection {
       ...settings.values,
       env: { ...baseSettingsEnv, ...flagEnv },
     }
+    // Claude Code runs every request at this variable's level, whatever level the session picks, and
+    // reads it again whenever its settings change. The session only starts at it.
+    const pinnedEffort = effectiveClaudeEnv(
+      env as Env,
+      effectiveTitleSettings,
+      EFFORT_ENV,
+      cliPlatform,
+    )?.toLowerCase()
+    if (pinnedEffort || !hidden) flags.env = { ...flagEnv, [EFFORT_ENV]: '' }
+    session.inheritedEffort = { ...session.inheritedEffort, env: pinnedEffort }
+    const startEffort = startingEffort(pinnedEffort, session.customEffortLevels)
     session.provider = providerKey((name) =>
       effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform),
     )
@@ -2083,6 +2093,7 @@ export class ClaudeConnection implements AgentConnection {
         ],
       },
       ...(plugins.length > 0 ? { plugins } : {}),
+      ...(startEffort ? { effort: startEffort } : {}),
       ...(settingsFile ? { settings: settingsFile } : {}),
       extraArgs: {
         'replay-user-messages': null,
@@ -2160,7 +2171,7 @@ export class ClaudeConnection implements AgentConnection {
           ? flags.model
           : (this.env.ANTHROPIC_MODEL ?? null))
     session.choices.model = settingsModel(session.models, model)
-    if (typeof settings.values.effortLevel === 'string') {
+    if (typeof settings.values.effortLevel === 'string' && !startEffort) {
       session.choices.effort = settings.values.effortLevel
     }
     session.choices.fast = init.fast_mode_state !== undefined && init.fast_mode_state !== 'off'
