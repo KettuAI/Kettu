@@ -306,6 +306,8 @@ A card, a tool's call, a file and a code block are each shown by a view of the p
 | `code.fence`                  | `code`: `language` and `text`                                                                                                                                                                               |
 | `thread.tool-card`            | `tool`: `name` as in the manifest, `input`, `status` (`running`, `completed`, `failed` or `cancelled`), and once it ended `output`, what the agent got. `input` is empty when it is over 100,000 characters |
 
+Overview shows the cards of the computer picked at its top. With all computers shown, a plugin that is on several has a card for each, with the computer's name on it, and each card is drawn by the script on its own computer.
+
 - **Cards** are as wide as the page gives them, at most 300 pixels high, and scroll past that.
 - **A file** Kettu can show itself opens Kettu's way, and the user picks the plugin's from the panel's bar. One Kettu cannot show opens in the plugin's view. The view is given the file on disk, read again when it changes, and never what an agent keeps outside the user's projects.
 - **A code block** is drawn once it is complete, in replies only, up to 200,000 characters. Its source stays one click away.
