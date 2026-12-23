@@ -11,12 +11,8 @@ import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
 import { SessionManager } from '../sessions'
 import type { SessionEvents, SessionManagerDeps } from './deps'
-import {
-  returnedFile,
-  runningSessionsFile,
-  sessionsFile,
-  type RunningSessionsFile,
-} from '../storage'
+import { returnedFile, sessionsFile } from '../storage'
+import { runningSessionsFile, type RunningSessionsFile } from './running-file'
 
 type Result = { stopReason: StopReason; tokens: null }
 

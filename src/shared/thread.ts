@@ -665,6 +665,11 @@ export interface QueuedPrompt {
    * `'directive'` for active follow-up task instructions (e.g. `send_message`).
    */
   interSessionKind?: InterSessionKind
+  /**
+   * Set while the end of the app kept a message from its agent: the entry it had in the thread.
+   * Continuing the session sends it instead of asking the agent to go on.
+   */
+  unsentEntry?: string
 }
 
 /** How a message of comments reads in the queue: how many, and the text or else the first one. */
@@ -743,6 +748,8 @@ export interface FromSession {
   outside?: true
   /** The delivery id of the webhook call the message carries. */
   webhookCall?: string
+  /** The ID a shared app's channel gave the message it carries, so none is taken twice. */
+  channelMessage?: string
   /** What whoever asked for the reported work from outside may do, which its report runs at. */
   access?: BotTurnAccess
   /** The role whoever asked has on their channel. */
@@ -1123,6 +1130,9 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(event ? { event } : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
     ...(isWebhookCallId(raw.webhookCall) ? { webhookCall: raw.webhookCall } : {}),
+    ...(typeof raw.channelMessage === 'string' && raw.channelMessage !== ''
+      ? { channelMessage: raw.channelMessage }
+      : {}),
     ...(isBotTurnAccess(raw.access) ? { access: raw.access } : {}),
     ...(typeof raw.role === 'string' && BOT_ROLE_ID.test(raw.role) ? { role: raw.role } : {}),
     ...(askedIn ? { askedIn } : {}),

@@ -219,7 +219,7 @@ async function addRelation(
     path,
     xml.replace(
       '</Relationships>',
-      `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"/></Relationships>`,
+      () => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"/></Relationships>`,
     ),
   )
   return id
@@ -247,7 +247,8 @@ export async function addXlsxParts(bytes: Uint8Array, book: Workbook): Promise<U
     if (!xml) continue
     if (sheet.filter) {
       const filter = filterXml(sheet.filter)
-      if (filter) xml = xml.replace(/<autoFilter\b[^>]*?(?:\/>|>[\s\S]*?<\/autoFilter>)/, filter)
+      if (filter)
+        xml = xml.replace(/<autoFilter\b[^>]*?(?:\/>|>[\s\S]*?<\/autoFilter>)/, () => filter)
     }
     const made = (sheet.charts ?? []).flatMap((chart) => {
       const chartText = chartXml(book, sheet, chart)
@@ -263,7 +264,7 @@ export async function addXlsxParts(bytes: Uint8Array, book: Workbook): Promise<U
         zip.file(chartPart, chartText)
         types = types.replace(
           '</Types>',
-          `<Override PartName="/${chartPart}" ContentType="${CHART_TYPE}"/></Types>`,
+          () => `<Override PartName="/${chartPart}" ContentType="${CHART_TYPE}"/></Types>`,
         )
         anchors.push(anchorXml(sheet, chart, i + 1, `rId${i + 1}`))
       }
@@ -285,7 +286,7 @@ export async function addXlsxParts(bytes: Uint8Array, book: Workbook): Promise<U
       )
       types = types.replace(
         '</Types>',
-        `<Override PartName="/${drawingPart}" ContentType="${DRAWING_TYPE}"/></Types>`,
+        () => `<Override PartName="/${drawingPart}" ContentType="${DRAWING_TYPE}"/></Types>`,
       )
       const rel = await addRelation(zip, part, 'drawing', `../drawings/drawing${drawings}.xml`)
       const at = AFTER_DRAWING.exec(xml)

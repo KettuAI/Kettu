@@ -43,6 +43,22 @@ export function continuesOnlyByUser(interrupted: SessionInterrupted | null | und
   )
 }
 
+/** How many times in a row cut off work resumes on its own without its agent getting further. */
+const MAX_RESUMES = 3
+
+export const CUT_TOO_OFTEN =
+  'Kettu was restarted several times in a row before this work got any further, so it stopped.'
+
+/** Whether work that is cut off now has resumed on its own as often as it may. */
+export function isResumedOut(request: Pick<BotRequest, 'interruptions'>): boolean {
+  return (request.interruptions ?? 0) >= MAX_RESUMES
+}
+
+/** Whether work was cut off once more after that, and so waits for the user. */
+export function isLeftToUser(request: Pick<BotRequest, 'interruptions'>): boolean {
+  return (request.interruptions ?? 0) > MAX_RESUMES
+}
+
 /** 因启动恢复并发节流或并发上限暂缓自动续跑、正在排队等待槽位的中断任务。 */
 export function isQueuedResume(request: BotRequest): boolean {
   return (

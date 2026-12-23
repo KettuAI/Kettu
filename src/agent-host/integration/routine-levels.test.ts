@@ -90,6 +90,7 @@ type Tool = (
   input: unknown,
 ) => Promise<ToolAnswer>
 interface Inside {
+  sessions: { findByAcp(agentId: string, acpSessionId: string): object | undefined }
   plugins: { botChannels(): InstalledBotChannel[] }
   pluginHost: {
     activate(pluginId: string, trigger: string): Promise<void>
@@ -192,7 +193,11 @@ async function startHost(userDataPath?: string, skew = 0) {
   const sandboxOf = async (text: string): Promise<string> => {
     const found = await vi.waitFor(
       () => {
-        const params = server.sent('turn/start').find((item) => JSON.stringify(item).includes(text))
+        // The small model that titles a session gets the text too, in a thread of its own.
+        const params = server.sent('turn/start').find((item) => {
+          const { threadId } = item as { threadId: string }
+          return inside.sessions.findByAcp('codex', threadId) && JSON.stringify(item).includes(text)
+        })
         if (!params) throw new Error(`No turn has ${text}`)
         return params
       },

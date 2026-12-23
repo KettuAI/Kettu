@@ -70,6 +70,7 @@ import {
   isWebhookCallId,
   parseFromSession,
   type AgentId,
+  type FromSession,
   type InterSessionKind,
   type PromptCache,
   type QueuedPrompt,
@@ -843,6 +844,12 @@ export interface SessionRecord {
   hasMessages?: true
   /** Set when an actively running turn was interrupted by a host restart, update, or crash. */
   interrupted?: SessionInterrupted
+  /** The interrupted turn's message when nothing tells whether the agent got it. */
+  unsureMessage?: UserContent[]
+  /** Who the last message that may not have got to the agent came from; kept while it goes on. */
+  unsureFrom?: FromSession
+  /** The last message of a shared app the session took, by the ID its channel gave it. */
+  channelMessage?: string
 }
 
 /** 用户主动取消自动继续时对应的限额窗口签名（窗口标识 + 重置时间）。 */
@@ -1177,36 +1184,6 @@ export interface ReturnedFile {
   messages: { sessionId: string | null; content: UserContent[]; at: number }[]
 }
 
-/** One live session actively executing or waiting on background work when snapshotted. */
-export interface RunningSessionSnapshot {
-  sessionId: string
-  /** Epoch ms when the turn started, or when it was last recorded active. */
-  startedAt: number
-  /** True when the turn was awaiting user approval or input. */
-  waitingForUser: boolean
-  /** True when the session was waiting on background tasks, timers, or subagents. */
-  waitingBackground?: boolean
-  /** True when a loop, cron job or timer was set to wake the session again. */
-  scheduled?: boolean
-  /** Session origin when recorded (`user`, `task`, `routine`, `bot_main`, `bot_work`, `subagent`). */
-  origin?: SessionRecord['origin']
-  /** Parent session id for child sessions or native subagents when present. */
-  parentId?: string
-}
-
-/**
- * Persisted live snapshot of all actively running sessions (including workflow steps, routines,
- * Bot sessions, and child/subagent sessions) so a subsequent launch can reconcile turns
- * interrupted by a graceful quit/restart, update relaunch, or unexpected crash.
- */
-export interface RunningSessionsFile {
-  version: 1
-  updatedAt: number
-  /** True only when written during `SessionManager.shutdown()`, distinguishing restart from crash. */
-  gracefulShutdown: boolean
-  sessions: RunningSessionSnapshot[]
-}
-
 /** Agent processes, and what they left behind, not yet seen gone; the next host stops them. */
 export interface AgentProcessesFile {
   version: 1
@@ -1451,22 +1428,30 @@ function parseSessionOrder(value: unknown): string[] {
 }
 
 // A queue that does not parse is dropped rather than failing the whole index.
-function queuedItemsOf(value: unknown): QueuedPrompt[] {
+export function queuedItemsOf(value: unknown): QueuedPrompt[] {
   if (!Array.isArray(value)) return []
   return value
     .filter(
       (item): item is QueuedPrompt =>
-        isRecord(item) &&
-        isString(item.id) &&
-        isTime(item.at) &&
-        Array.isArray(item.content) &&
-        item.content.every(
-          (c) =>
-            isRecord(c) &&
-            ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
-        ),
+        isRecord(item) && isString(item.id) && isTime(item.at) && isMessageContent(item.content),
     )
     .flatMap(withFrom)
+}
+
+export function isMessageContent(value: unknown): value is UserContent[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (c) =>
+        isRecord(c) &&
+        ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
+    )
+  )
+}
+
+function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
+  const unsureFrom = parseFromSession(value)
+  return unsureFrom ? { unsureFrom } : {}
 }
 
 function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
@@ -2079,7 +2064,7 @@ function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
   }
 }
 
-function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
+export function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
   return (
     value === 'user' ||
     value === 'subagent' ||
@@ -2258,6 +2243,9 @@ export function parseSessionsFile(
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
+      ...(isMessageContent(item.unsureMessage) ? { unsureMessage: item.unsureMessage } : {}),
+      ...unsureFromOf(item.unsureFrom),
+      ...(isString(item.channelMessage) ? { channelMessage: item.channelMessage } : {}),
     })
   }
   return {
@@ -2708,78 +2696,6 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       ...(fromVersion ? { fromVersion } : {}),
     },
   }
-}
-
-const RUNNING_SESSIONS_VERSION = 1
-const RUNNING_SESSIONS_MIGRATIONS: Record<number, Migration> = {}
-const RUNNING_SESSIONS_MAX = 200
-
-export function parseRunningSessionsFile(
-  data: Record<string, unknown>,
-): RunningSessionsFile | string {
-  if (!Array.isArray(data.sessions)) return 'sessions is not a list'
-  const updatedAt = isTime(data.updatedAt) ? data.updatedAt : 0
-  const gracefulShutdown = data.gracefulShutdown === true
-  const byId = new Map<string, RunningSessionSnapshot>()
-  for (const item of data.sessions) {
-    if (
-      !isRecord(item) ||
-      !isString(item.sessionId) ||
-      item.sessionId === '' ||
-      item.sessionId.length > 256 ||
-      typeof item.waitingForUser !== 'boolean'
-    ) {
-      continue
-    }
-    const startedAt = isTime(item.startedAt) ? item.startedAt : updatedAt
-    const waitingBackground = item.waitingBackground === true ? true : undefined
-    const origin = isSessionOrigin(item.origin) ? item.origin : undefined
-    const parentId =
-      isString(item.parentId) && item.parentId !== '' && item.parentId.length <= 256
-        ? item.parentId
-        : undefined
-    const existing = byId.get(item.sessionId)
-    if (existing) {
-      if (item.waitingForUser) existing.waitingForUser = true
-      if (waitingBackground) existing.waitingBackground = true
-      if (item.scheduled === true) existing.scheduled = true
-      if (startedAt > existing.startedAt) existing.startedAt = startedAt
-      if (origin && !existing.origin) existing.origin = origin
-      if (parentId && !existing.parentId) existing.parentId = parentId
-    } else if (byId.size < RUNNING_SESSIONS_MAX) {
-      byId.set(item.sessionId, {
-        sessionId: item.sessionId,
-        startedAt,
-        waitingForUser: item.waitingForUser,
-        ...(waitingBackground ? { waitingBackground: true } : {}),
-        ...(item.scheduled === true ? { scheduled: true } : {}),
-        ...(origin ? { origin } : {}),
-        ...(parentId ? { parentId } : {}),
-      })
-    }
-  }
-  return {
-    version: 1,
-    updatedAt,
-    gracefulShutdown,
-    sessions: [...byId.values()],
-  }
-}
-
-export function runningSessionsFile(
-  userDataPath: string,
-  log: LogFn,
-): JsonFile<RunningSessionsFile> {
-  return new JsonFile<RunningSessionsFile>({
-    file: path.join(userDataPath, 'state', 'running-sessions.json'),
-    version: RUNNING_SESSIONS_VERSION,
-    migrations: RUNNING_SESSIONS_MIGRATIONS,
-    parse: parseRunningSessionsFile,
-    empty: () => ({ version: 1, updatedAt: 0, gracefulShutdown: false, sessions: [] }),
-    log,
-    // Written immediately on active turn transitions so a hard crash retains the latest snapshot.
-    debounceMs: 0,
-  })
 }
 
 export function sessionsFile(

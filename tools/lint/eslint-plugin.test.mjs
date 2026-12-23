@@ -2,7 +2,8 @@
 // The store selector and hook-as-state rules guard against crashes TypeScript accepts and only
 // React reports at runtime (error #185, and hooks called as initializers or updaters), and the
 // window contents rule against one that ends the app. The error text rule guards against a failed
-// host request shown as "[object Object]".
+// host request shown as "[object Object]", and the replacement text rule against content that
+// breaks an exported file.
 import { RuleTester } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { describe, it } from 'vitest'
@@ -337,5 +338,33 @@ tester.run('shared-parts', rules['shared-parts'], {
     handMade("<span className={cn('inline-flex', busy && 'animate-spin')} />", 'spinner'),
     handMade('<div className="diag__seg" role="group">{levels}</div>', 'segmented'),
     handMade('<div role="tablist" className="logs-segmented">{tabs}</div>', 'segmented'),
+  ],
+})
+
+/** @param {string} code */
+const expands = (code) => ({ code, errors: [{ messageId: 'text' }] })
+
+tester.run('no-replacement-text', rules['no-replacement-text'], {
+  valid: [
+    'xml = xml.replace(/<a\\/>/, () => filter)',
+    'xml.replaceAll(short, function () { return long })',
+    "text.replace(/&/g, '&amp;').replace(/(a)(b)/, '$2$1')",
+    'types.replace("</Types>", `<Override PartName="x"/></Types>`)',
+    "const END = '</Types>'; types.replace(/x/, `<Override/>${END}`)",
+    'const mark = (c) => `<${c}>`; text.replace(/x/g, mark)',
+    'function mark(c) { return c } text.replace(/x/g, mark)',
+    'href.replace(/[()]/g, encodeURIComponent)',
+    // A store's own replace, with one argument.
+    'history.replace(entry)',
+  ],
+  invalid: [
+    // #9842: a filter's text, already escaped for XML.
+    expands('const filter = filterXml(sheet.filter); xml = xml.replace(/<a\\/>/, filter)'),
+    expands('function put(xml, part) { return xml.replace("</Types>", part) }'),
+    expands('types.replace("</Types>", `<Override PartName="/${part.path}"/></Types>`)'),
+    expands("xml.replaceAll('NAME', escapeXml(name))"),
+    expands("xml?.replace('NAME', '<b>' + sheet.name)"),
+    expands("let end = '</a>'; xml.replace('x', end)"),
+    expands("xml.replace('x', (on ? name.text : '') as string)"),
   ],
 })
