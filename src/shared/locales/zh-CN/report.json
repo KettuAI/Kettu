@@ -75,7 +75,7 @@
   },
   "crashNotice": "Kettu 上次意外退出",
   "graphicsNotice": {
-    "title": "上次运行时图形进程多次崩溃",
+    "title": "图形进程上次多次崩溃",
     "action": "关闭硬件加速后启动"
   }
 }

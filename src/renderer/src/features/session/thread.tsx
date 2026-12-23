@@ -1663,6 +1663,24 @@ export const Thread = memo(function Thread({
     if (selected || returnPending || held || revealing.current !== null) return
 
     const prev = windowStateRef.current
+    if (prev === null && !gapOpenRef.current && renderedCount > windowConfig.hardCapMounted) {
+      const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
+        allowHitTest: true,
+        heightAt,
+      })
+      const next =
+        visible && expandWindowForScroll(null, visible, shownFrom, items.length, windowConfig)
+      if (next) {
+        measureBeforeEvict(column, next.start, next.end, null)
+        captureScrollAnchor(view, column)
+        pendingWindowRef.current = null
+        setWindowState({
+          ...next,
+          widthBucket: activeWidthBucket.current,
+          heights: measuredHeights.current,
+        })
+      }
+    }
     if (prev !== null) {
       const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
         allowHitTest: true,

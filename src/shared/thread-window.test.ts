@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DESKTOP_WINDOW_CONFIG,
   computeIdleWindow,
   DESKTOP_GRID_WINDOW_CONFIG,
   estimateVisibleIndexRange,
@@ -163,6 +164,18 @@ describe('estimateVisibleIndexRange', () => {
 })
 
 describe('expandWindowForScroll', () => {
+  it('caps what an unbroken scroll mounts before a window exists', () => {
+    const { hardCapMounted } = DESKTOP_WINDOW_CONFIG
+    const visible = { start: 5, end: 9 }
+    const scroll = (total: number) =>
+      expandWindowForScroll(null, visible, 0, total, DESKTOP_WINDOW_CONFIG)
+    expect(scroll(hardCapMounted * 2)).toBeNull()
+    const window = scroll(hardCapMounted * 2 + 1)!
+    expect(window.start).toBeLessThanOrEqual(visible.start)
+    expect(window.end).toBeGreaterThanOrEqual(visible.end)
+    expect(window.end - window.start + 1).toBeLessThanOrEqual(hardCapMounted)
+  })
+
   it('jumps directly to the needed band on a disjoint fast scroll without mounting skipped items', () => {
     const next = expandWindowForScroll(
       { start: 260, end: 299 },

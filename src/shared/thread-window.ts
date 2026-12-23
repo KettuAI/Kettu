@@ -6,6 +6,8 @@
  * - While scrolling, if the viewport approaches previously virtualized placeholders, the mounted
  *   range expands (with a lookahead buffer) unless total mounted items exceed a safety cap or the
  *   scroll jumps over an unmounted gap.
+ * - A thread that is scrolled without a pause mounts every item it passes, so past twice the cap the
+ *   far ones are evicted at once.
  * - After scrolling settles (idle debounce), items far outside the viewport are measured once and
  *   evicted to exact-height placeholders to keep DOM and heap bounded.
  */
@@ -274,12 +276,17 @@ export function expandWindowForScroll(
 ): IndexRange | null {
   const renderedCount = totalItems - shownFrom
   if (renderedCount <= config.windowThreshold) return null
-  // Never start evicting while the user is actively scrolling; wait for idle eviction.
-  if (current === null) return null
-
   const lastIndex = totalItems - 1
   const visStart = Math.min(lastIndex, Math.max(shownFrom, visible.start))
   const visEnd = Math.min(lastIndex, Math.max(visStart, visible.end))
+
+  if (current === null) {
+    // Evicting waits for the scrolling to settle, unless what has mounted meanwhile has no end.
+    return renderedCount > config.hardCapMounted * 2
+      ? clampNeededRange(shownFrom, lastIndex, visStart, visEnd, config.hardCapMounted)
+      : null
+  }
+
   const needStart = Math.max(shownFrom, visStart - config.expandBufferItems)
   const needEnd = Math.min(lastIndex, visEnd + config.expandBufferItems)
 

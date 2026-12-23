@@ -76,7 +76,7 @@
   },
   "crashNotice": "Kettu quit unexpectedly last time",
   "graphicsNotice": {
-    "title": "The graphics process kept crashing last time",
-    "action": "Restart without hardware acceleration"
+    "title": "Graphics kept crashing last time",
+    "action": "Restart without GPU"
   }
 }
