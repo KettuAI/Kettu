@@ -121,9 +121,88 @@ function conditions(
   return out
 }
 
+/** Reads one entry; null for one that only a later Kettu could show. */
+function parseEntry(
+  raw: unknown,
+  at: string,
+  taken: ReadonlySet<string>,
+  own: SlotContext,
+  warnings: string[],
+  stored: boolean,
+): { id: string; decl: ManifestSlot | null } {
+  if (!isRecord(raw)) throw badField(at)
+  const { slot, id } = raw
+  if (typeof slot !== 'string') throw badField(`${at}.slot`)
+  if (typeof id !== 'string' || !PLUGIN_SLOT_ENTRY_ID.test(id) || taken.has(id)) {
+    throw badField(`${at}.id`)
+  }
+  if (!isPluginSlot(slot)) {
+    warnings.push(t('plugins.warn.slot', { entry: id, slot: slot.slice(0, 100) }))
+    return { id, decl: null }
+  }
+  const { holds, opens } = slotSpec(slot)
+  for (const key of Object.keys(raw)) {
+    const read =
+      SLOT_FIELDS.has(key) &&
+      (key !== 'view' || holds === 'view' || opens) &&
+      (key !== 'of' || holds !== 'notice')
+    if (!read) {
+      warnings.push(t('plugins.warn.slotField', { entry: id, field: key.slice(0, 100) }))
+    }
+  }
+  const title = shortTexts(raw.title, `${at}.title`, PLUGIN_SLOT_LIMITS.title)
+  if (Object.values(title).every((text) => text.trim() === '')) throw badField(`${at}.title`)
+  const decl: ManifestSlot = { slot, id, title }
+  const description = shortTexts(
+    raw.description,
+    `${at}.description`,
+    PLUGIN_SLOT_LIMITS.description,
+  )
+  if (Object.keys(description).length > 0) decl.description = description
+  if (raw.icon !== undefined) {
+    const file = !stored && typeof raw.icon === 'string' ? packagePath(raw.icon) : null
+    const icon = stored || isPluginViewIcon(raw.icon) ? readPluginIcon(raw.icon) : null
+    if (icon !== null) decl.icon = icon
+    else if (file !== null) decl.iconFile = file
+    else warnings.push(t('plugins.warn.slotIcon', { entry: id }))
+  }
+  if (holds === 'view' || (opens && raw.view !== undefined)) {
+    const view = own.views.find((item) => item.id === raw.view)
+    if (!view) throw refusal(t('plugins.slotView', { entry: id, slot }))
+    if (view.page) throw refusal(t('plugins.slotPageView', { entry: id, view: view.id }))
+    decl.view = view.id
+  }
+  if (raw.of !== undefined && slot !== 'sidebar.page' && holds !== 'notice') {
+    if (typeof raw.of !== 'string' || raw.of === id) throw badField(`${at}.of`)
+    decl.of = raw.of
+  }
+  if (holds === 'notice' && !own.permissions.includes('system.notify')) {
+    throw refusal(t('plugins.slotNotice', { entry: id, permission: 'system.notify' }))
+  }
+  const when = conditions(raw.when, `${at}.when`, slot, id, own, warnings)
+  if (when === null) return { id, decl: null }
+  if (Object.keys(when).length > 0) decl.when = when
+  return { id, decl }
+}
+
+/** The entries but those that are another way to one that is not among them, reported each. */
+function withTheirOthers(entries: readonly ManifestSlot[], warnings: string[]): ManifestSlot[] {
+  let kept = [...entries]
+  for (let before = -1; before !== kept.length;) {
+    before = kept.length
+    const ids = new Set(kept.map(({ id }) => id))
+    kept = kept.filter(({ id, of }) => {
+      if (of === undefined || ids.has(of)) return true
+      warnings.push(t('plugins.warn.slotOf', { entry: id, other: of.slice(0, 40) }))
+      return false
+    })
+  }
+  return kept
+}
+
 /**
  * Reads the `slots` of a manifest, or of a package that is stored, whose own icons are already
- * drawings.
+ * drawings. Of a stored one, an entry that no longer reads is left out alone.
  */
 export function parseSlots(
   value: unknown,
@@ -133,71 +212,26 @@ export function parseSlots(
   stored = false,
 ): ManifestSlot[] {
   if (value === undefined) return []
-  if (!Array.isArray(value)) throw badField(where)
+  const { entries: most } = PLUGIN_SLOT_LIMITS
+  if (!Array.isArray(value) || (!stored && value.length > most)) throw badField(where)
   const ids = new Set<string>()
-  const entries = value.flatMap((raw: unknown, index): ManifestSlot[] => {
-    const at = `${where}[${index}]`
-    if (!isRecord(raw)) throw badField(at)
-    const { slot, id } = raw
-    if (typeof slot !== 'string') throw badField(`${at}.slot`)
-    if (typeof id !== 'string' || !PLUGIN_SLOT_ENTRY_ID.test(id) || ids.has(id)) {
-      throw badField(`${at}.id`)
+  const entries = value.slice(0, most).flatMap((raw: unknown, index): ManifestSlot[] => {
+    try {
+      const { id, decl } = parseEntry(raw, `${where}[${index}]`, ids, own, warnings, stored)
+      ids.add(id)
+      return decl ? [decl] : []
+    } catch (error) {
+      if (stored) return []
+      throw error
     }
-    ids.add(id)
-    if (!isPluginSlot(slot)) {
-      warnings.push(t('plugins.warn.slot', { entry: id, slot: slot.slice(0, 100) }))
-      return []
-    }
-    const { holds, opens } = slotSpec(slot)
-    for (const key of Object.keys(raw)) {
-      const read =
-        SLOT_FIELDS.has(key) &&
-        (key !== 'view' || holds === 'view' || opens) &&
-        (key !== 'of' || holds !== 'notice')
-      if (!read) {
-        warnings.push(t('plugins.warn.slotField', { entry: id, field: key.slice(0, 100) }))
-      }
-    }
-    const title = shortTexts(raw.title, `${at}.title`, PLUGIN_SLOT_LIMITS.title)
-    if (Object.values(title).every((text) => text.trim() === '')) throw badField(`${at}.title`)
-    const decl: ManifestSlot = { slot, id, title }
-    const description = shortTexts(
-      raw.description,
-      `${at}.description`,
-      PLUGIN_SLOT_LIMITS.description,
-    )
-    if (Object.keys(description).length > 0) decl.description = description
-    if (raw.icon !== undefined) {
-      const file = !stored && typeof raw.icon === 'string' ? packagePath(raw.icon) : null
-      const icon = stored || isPluginViewIcon(raw.icon) ? readPluginIcon(raw.icon) : null
-      if (icon !== null) decl.icon = icon
-      else if (file !== null) decl.iconFile = file
-      else warnings.push(t('plugins.warn.slotIcon', { entry: id }))
-    }
-    if (holds === 'view' || (opens && raw.view !== undefined)) {
-      const view = own.views.find((item) => item.id === raw.view)
-      if (!view) throw refusal(t('plugins.slotView', { entry: id, slot }))
-      if (view.page) throw refusal(t('plugins.slotPageView', { entry: id, view: view.id }))
-      decl.view = view.id
-    }
-    if (raw.of !== undefined && slot !== 'sidebar.page' && holds !== 'notice') {
-      if (typeof raw.of !== 'string' || raw.of === id) throw badField(`${at}.of`)
-      decl.of = raw.of
-    }
-    if (holds === 'notice' && !own.permissions.includes('system.notify')) {
-      throw refusal(t('plugins.slotNotice', { entry: id, permission: 'system.notify' }))
-    }
-    const when = conditions(raw.when, `${at}.when`, slot, id, own, warnings)
-    if (when === null) return []
-    if (Object.keys(when).length > 0) decl.when = when
-    return [decl]
   })
-  for (const { id, of } of entries) {
+  // One the manifest never names is a mistake; one that was passed over takes those with it.
+  for (const { id, of } of stored ? [] : entries) {
     if (of !== undefined && !ids.has(of)) {
       throw refusal(t('plugins.slotOf', { entry: id, other: of.slice(0, 40) }))
     }
   }
-  return entries
+  return withTheirOthers(entries, warnings)
 }
 
 /** The entries with the drawings of their own icons, each read from its file in the package. */
