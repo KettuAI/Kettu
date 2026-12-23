@@ -595,7 +595,7 @@ function NeededPlugins({ requires }: { requires: readonly PluginRequiredPlan[] }
                     icon: plan.contents.icon,
                   })}
                 />
-                <span>
+                <span className="k-plug-needed__text">
                   <b>
                     {t('plugin.needs.alsoInstalls', { name: pluginTitle(plan.contents, locale) })}
                   </b>
