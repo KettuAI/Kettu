@@ -8,12 +8,12 @@
 // Usage: node tools/install/cua-driver.mjs [--platform darwin|win32|linux] [--arch arm64|x64]
 
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { download } from './download.mjs'
 
 const VERSION = '0.79.3'
 const RELEASE = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${VERSION}`
@@ -68,25 +68,6 @@ const NOTICES = [
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const out = join(root, 'resources', 'cua-driver')
 
-/** @param {Buffer} bytes */
-function sha256(bytes) {
-  return createHash('sha256').update(bytes).digest('hex')
-}
-
-/**
- * The bytes at `url`, refused unless they hash to `expected`.
- * @param {string} url
- * @param {string} expected
- */
-async function download(url, expected) {
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
-  const bytes = Buffer.from(await response.arrayBuffer())
-  const actual = sha256(bytes)
-  if (actual !== expected) throw new Error(`${url}: SHA-256 ${actual}, expected ${expected}`)
-  return bytes
-}
-
 /**
  * @param {string} command
  * @param {string[]} args
@@ -126,7 +107,8 @@ if (
   const work = await mkdtemp(join(tmpdir(), 'kettu-cua-driver-'))
   try {
     const archive = join(work, program.asset)
-    await writeFile(archive, await download(`${RELEASE}/${program.asset}`, program.sha256))
+    const { sha256 } = program
+    await writeFile(archive, await download(`${RELEASE}/${program.asset}`, { sha256 }))
     const unpacked = join(work, 'unpacked')
     await mkdir(unpacked)
     // bsdtar, which macOS and Windows ship as tar, reads the Windows zip too.
@@ -145,7 +127,8 @@ if (
     }
     await chmod(target, 0o755)
     for (const notice of NOTICES) {
-      await writeFile(join(out, notice.file), await download(notice.url, notice.sha256))
+      const { url, file, sha256 } = notice
+      await writeFile(join(out, file), await download(url, { sha256 }))
     }
     await writeFile(stampFile, stamp)
     console.log(`Fetched Cua Driver ${VERSION} for ${key} into ${out}`)
