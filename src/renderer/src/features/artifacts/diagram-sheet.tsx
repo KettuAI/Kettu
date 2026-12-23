@@ -351,14 +351,15 @@ export function DiagramSheet({
   }
   const draftBox = draftHere ? boundsOfIds(draftHere.ids) : null
 
-  // A card that opens moves the page only when it would cover what is picked.
+  // A card that opens moves the page only when it would cover what is picked, whichever of the
+  // two comes first: a comment sent opens its card before its thread.
   const pickedBox = useRef<Box | null>(null)
   useEffect(() => {
     pickedBox.current = picked ? boundsOfIds(picked.split('/')) : null
   })
   useEffect(() => {
     if (pickedBox.current && (cards.left > 0 || cards.right > 0)) show(pickedBox.current)
-  }, [cards.left, cards.right, show])
+  }, [cards.left, cards.right, picked, show])
   const askLabel = agent ? t('sheet.ask', { agent: agent.name }) : t('ask.whole')
   const zoom = camera?.z ?? 1
 
