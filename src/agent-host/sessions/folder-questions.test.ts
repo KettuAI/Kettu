@@ -188,8 +188,9 @@ async function launch() {
   const cards = async (id: string): Promise<ProjectMcpEntry[]> =>
     (await sessions.open(id)).entries.filter((entry) => entry.kind === 'project_mcp')
   const asks = (...ids: string[]): boolean[] =>
-    ids.map((id) => sessions.summary(id).folderAsk === true)
-  return { sessions, projectHooks, trusted, stop, start, cards, asks }
+    ids.map((id) => sessions.summary(id).folderAsk !== undefined)
+  const exit = () => agents.hooks?.agentExited('codex', { code: 1, signal: null })
+  return { sessions, projectHooks, trusted, stop, start, cards, asks, exit }
 }
 
 async function withStarter() {
@@ -210,6 +211,24 @@ describe('a card about a folder that waits for an answer', () => {
     sessions.markUnread(child, false)
     expect(sessions.summary(child)).toMatchObject({ attention: 'permission', permissionCount: 0 })
     expect((await sessions.requests(child)).entries).toMatchObject([{ kind: 'project_mcp' }])
+    expect([child, middle, starter].map((id) => sessions.summary(id).folderAsk)).toEqual([
+      'here',
+      'below',
+      'below',
+    ])
+  })
+
+  it('waits on when the session is stopped or its agent exits', async () => {
+    const { sessions, projectHooks, starter, start, cards, asks, exit } = await withStarter()
+    const child = await start(starter)
+    await sessions.cancel(child)
+    expect(asks(child, starter)).toEqual([true, true])
+    exit()
+    await expect.poll(() => sessions.summary(child).status).toBe('closed')
+    expect(asks(child, starter)).toEqual([true, true])
+    expect((await sessions.requests(child)).entries).toMatchObject([{ kind: 'project_mcp' }])
+    expect(await cards(child)).toMatchObject([{ decision: null }])
+    expect(projectHooks.snapshot()).toEqual({})
   })
 
   it('is answered after its session left memory, for the next session of the folder', async () => {

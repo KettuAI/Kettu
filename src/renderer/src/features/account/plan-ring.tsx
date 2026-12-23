@@ -25,6 +25,7 @@ import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
@@ -667,9 +668,27 @@ export function PlanRing({
   const secondaryNote = exhaustedSecondaryText(exhaustedSecondary)
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
   const shown = card !== null && (windows.length > 0 || balance !== null)
+  const pending = useAgentsStore(
+    (s) =>
+      shownAgent !== null &&
+      !activeProvider &&
+      agentsOn(s, shownAgent.hostId).byId[shownAgent.agentId]?.limitsPending === true,
+  )
   if (!shown && open) setOpen(false)
   if (!shown && hoverOpen) setHoverOpen(false)
-  if (!shown) return null
+  if (!shown) {
+    // The agent was switched to an account whose limits are not read yet.
+    return pending ? (
+      <span
+        role="status"
+        aria-label={t('usage:limits.reading')}
+        title={t('usage:limits.reading')}
+        className={inBar ? 'kettu-ab-btn kettu-ab-ring' : 'ui-as-icon-btn ui-as-user-action'}
+      >
+        <Spinner aria-hidden className="size-4" />
+      </span>
+    ) : null
+  }
 
   const accountLabel =
     windowHost.kind === 'all' && card.hostScoped

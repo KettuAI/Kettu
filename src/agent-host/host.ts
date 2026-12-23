@@ -250,6 +250,7 @@ import { probeSshDraft } from './ssh/draft-probe'
 import { listLocalSshKeyFiles, listSshAgentKeys } from './ssh/local-keys'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
+import { unsavedHandlers } from './artifacts/unsaved-handlers'
 import { registerContentCapability } from './artifacts/types/capability'
 import { ExportError, exportVersion, savedVersion } from './artifacts/types/export'
 import { ArtifactTypes } from './artifacts/types/registry'
@@ -2328,6 +2329,8 @@ export class AgentHost {
       seen: (id, version) => this.hub.broadcast({ type: 'artifacts.seen', id, version }),
       writing: (id, writing) => this.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) => this.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
+      saveEdits: (portId, request) =>
+        this.hub.send([portId], { type: 'artifacts.saveEdits', ...request }),
       unwatched: (id) => this.consents.unwatched(id),
     })
     this.artifactData = new ArtifactData({ store: this.artifacts })
@@ -12924,11 +12927,7 @@ export class AgentHost {
       },
       'artifacts.setParams': ({ id, baseVersion, path, values }) =>
         artifacts.setParams({ id, baseVersion, path, values }),
-      'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),
-      'artifacts.canvasOps': ({ id, ops, client, clientSeq }) =>
-        artifacts.canvases.apply(id, ops, client, clientSeq),
-      'artifacts.canvasSave': ({ id }) => artifacts.canvases.save(id),
-      'artifacts.canvasConvert': ({ id }) => artifacts.canvases.convert(id),
+      ...unsavedHandlers(artifacts),
       'artifacts.runtime': ({ artifactId, message, stream }, { portId, device }) => {
         // A window's frames reach the runtime through main; only a device's remote host relays.
         if (!device) {

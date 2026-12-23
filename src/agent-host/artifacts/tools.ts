@@ -401,37 +401,44 @@ export const TOOLS: Tool[] = [
       },
       ['id'],
     ),
-    outputSchema: output({
-      id: ID,
-      title: TITLE,
-      version: VERSION,
-      head: VERSION,
-      pages: PAGES,
-      updated_at: TIME,
-      files: FILE_LIST,
-      capabilities: { type: 'array', items: { type: 'string' } },
-      path: PATH,
-      text: {
-        type: ['string', 'null'],
-        description: 'The text from offset on; null for a binary file.',
+    outputSchema: output(
+      {
+        id: ID,
+        title: TITLE,
+        version: VERSION,
+        head: VERSION,
+        pages: PAGES,
+        updated_at: TIME,
+        files: FILE_LIST,
+        capabilities: { type: 'array', items: { type: 'string' } },
+        path: PATH,
+        text: {
+          type: ['string', 'null'],
+          description: 'The text from offset on; null for a binary file.',
+        },
+        offset: { type: 'integer' },
+        next_offset: {
+          type: ['integer', 'null'],
+          description: 'Where the rest of the text starts; null when this is its end.',
+        },
+        unsaved_edits: {
+          type: 'boolean',
+          description: 'True when the user has newer edits that are not saved, so not in it.',
+        },
+        type: {
+          type: ['string', 'null'],
+          description: 'The type it was made from, such as document; null for a page.',
+        },
+        format: {
+          type: ['integer', 'null'],
+          description: "The version of its type's content format; null for a page.",
+        },
+        link: LINK,
+        places: PLACE_LIST,
+        places_more: PLACES_MORE,
       },
-      offset: { type: 'integer' },
-      next_offset: {
-        type: ['integer', 'null'],
-        description: 'Where the rest of the text starts; null when this is its end.',
-      },
-      type: {
-        type: ['string', 'null'],
-        description: 'The type it was made from, such as document; null for a page.',
-      },
-      format: {
-        type: ['integer', 'null'],
-        description: "The version of its type's content format; null for a page.",
-      },
-      link: LINK,
-      places: PLACE_LIST,
-      places_more: PLACES_MORE,
-    }),
+      ['unsaved_edits'],
+    ),
     annotations: { ...ON_ARTIFACTS, readOnlyHint: true },
   },
   {
@@ -1724,9 +1731,15 @@ export class ArtifactTools {
         ? [`Capabilities: ${declared.capabilities.join(', ')}`]
         : []),
     ]
+    // The user's edits an open viewer has not saved cannot be waited for here, so it is said.
+    const unsaved = n === artifact.head && this.deps.store.edits.has(artifactId)
+    const newer = unsaved
+      ? ' The user has made newer edits in an open viewer that are not saved yet, so this version ' +
+        'is without them; read it again in a moment to see them.'
+      : ''
     const summary =
       `${artifactId}, "${artifact.title}", version ${n} of ${artifact.head}, ` +
-      `${kind}${filesText(found.files.length)}. ${about}.${looking}` +
+      `${kind}${filesText(found.files.length)}. ${about}.${looking}${newer}` +
       placesText(artifactId, places, 'Its places')
     const header = `${summary}\n${metaLines.join('\n')}`
     const contentText = text !== null && text.length > 0 ? `${header}\n\n${text}` : header
@@ -1743,6 +1756,7 @@ export class ArtifactTools {
       text,
       offset,
       next_offset: nextOffset,
+      ...(unsaved ? { unsaved_edits: true } : {}),
       type: found.type?.name ?? null,
       format: found.type?.format ?? null,
       ...placeFields(artifactId, places),
