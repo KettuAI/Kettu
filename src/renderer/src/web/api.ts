@@ -67,6 +67,7 @@ import type { TerminalEvent } from '@shared/terminal-host'
 import { compareReleaseVersions, normalizeReleaseVersion } from '@shared/updates'
 import { copyPath } from '@renderer/lib/copy-path'
 import { copyText } from '@renderer/lib/copy-text'
+import { onFrameKey } from '@renderer/lib/frame-keys'
 import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
@@ -554,7 +555,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return () => notices.delete(listener)
       },
       reportInteractive: () => {},
-      onShortcut: never,
+      onShortcut: onFrameKey,
     },
     artifacts: {
       open: (id) => openFrame(link, id),

@@ -48,7 +48,21 @@ it('reads only what a page may say', () => {
     t: 'log',
     text: 'x'.repeat(1_000),
   })
+  const key = { key: 'k', code: 'KeyK', ctrlKey: true, metaKey: 'yes', browserSession: 'x' }
+  expect(readFrameSaid({ t: 'key', key })).toEqual({
+    t: 'key',
+    key: {
+      key: 'k',
+      code: 'KeyK',
+      shiftKey: false,
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+    },
+  })
   const refused = [
+    { t: 'key' },
+    { t: 'key', key: { key: 'k' } },
     null,
     'message',
     { t: 'message', json: { a: 1 } },

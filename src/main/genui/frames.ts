@@ -193,6 +193,12 @@ export class GenUiFrames {
     const host = frameGenUi(frame)
     return host !== null && this.kindOf(host) === 'plugin'
   }
+
+  /** Whether app shortcuts typed in `frame` go to the app: in a card and in a plugin's page. */
+  passesKeys(frame: WebFrameMain | null | undefined): boolean {
+    const host = frameGenUi(frame)
+    return host !== null && this.kindOf(host) !== undefined
+  }
 }
 
 function answerStatus(status: number): Response {
