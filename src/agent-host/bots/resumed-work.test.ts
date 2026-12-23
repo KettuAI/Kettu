@@ -62,6 +62,18 @@ async function makeRepo(): Promise<{ dir: string; repo: string }> {
   return { dir, repo }
 }
 
+/** Git commands and worktree cleanups that run now, in every host of the test. */
+let underWay = 0
+
+async function counted<T>(run: () => Promise<T>): Promise<T> {
+  underWay += 1
+  try {
+    return await run()
+  } finally {
+    underWay -= 1
+  }
+}
+
 /** One run of the host on `dir`; a second one on the same folder is a restart. */
 async function startHost(dir: string, repo: string) {
   const projects = new Projects({
@@ -78,7 +90,7 @@ async function startHost(dir: string, repo: string) {
     git: createWorktreeGit({
       exec: async (file, args, options) => {
         if (args.includes('worktree') && args.includes('remove')) await beforeRemoval?.()
-        return exec(file, args, options)
+        return counted(() => exec(file, args, options))
       },
       platform: PLATFORM,
       homeDir: dir,
@@ -217,7 +229,8 @@ async function startHost(dir: string, repo: string) {
     updateHandoffEntry: () => {},
     worktreeState: (id) => sessions.worktreeState(id),
     isBotWorktreeMerged: (id) => sessions.isBotWorktreeMerged(id),
-    removeBotWorktree: (id, why, options) => sessions.removeBotWorktree(id, why, options),
+    removeBotWorktree: (id, why, options) =>
+      counted(() => sessions.removeBotWorktree(id, why, options)),
   } as BotSessionBridge
   const bots: BotManager = new BotManager({
     userDataPath: dir,
@@ -672,9 +685,25 @@ describe('cleaning up once a worktree is no longer held (#9927)', { timeout: 30_
     return () => contextRuns.delete(sessionId)
   }
 
+  const realTimeout = globalThis.setTimeout
+
+  /** Waits in real time until no cleanup runs, so its next try, if any, is set. */
+  const idle = async () => {
+    while (underWay > 0) await new Promise((resolve) => realTimeout(resolve, 5))
+  }
+
+  /**
+   * Moves the clock on one check at a time, each only once the try before it ended: git's own
+   * timeout is on this clock too, so a jump while git runs would end it and give the cleanup up.
+   */
   const pass = async (ms = HELD_CLEANUP_CHECK_MS * 2) => {
-    await vi.advanceTimersByTimeAsync(ms)
+    await idle()
+    for (let left = ms; left > 0; left -= HELD_CLEANUP_CHECK_MS) {
+      await vi.advanceTimersByTimeAsync(Math.min(left, HELD_CLEANUP_CHECK_MS))
+      await idle()
+    }
     await settle()
+    await idle()
   }
 
   const delivered = (h: Host, work: { botId: string; id: string }) =>
