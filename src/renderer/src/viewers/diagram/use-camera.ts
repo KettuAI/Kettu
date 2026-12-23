@@ -40,7 +40,8 @@ export interface DiagramCamera {
 }
 
 /**
- * `page` names what is shown: another page is fitted afresh, or comes back where it was left. A
+ * `insets` is what lies over the view, which a fit and a reveal keep clear of; the view does not
+ * move as they change. `page` names what is shown: another page is fitted afresh, or comes back where it was left. A
  * view that changes its size fits again while nobody has moved it.
  */
 export function useDiagramCamera(
@@ -184,8 +185,18 @@ export function useDiagramCamera(
         if (!from || !view) return
         now.current = from
         const readable = from.z < 0.5 ? zoomAt(from, 0.8, view.width / 2, view.height / 2) : from
+        // Into the part of the view nothing lies over.
+        const { top, bottom, left, right } = at.current.insets
+        const room = {
+          width: Math.max(1, view.width - left - right),
+          height: Math.max(1, view.height - top - bottom),
+        }
+        const inside = { z: readable.z, x: readable.x - left, y: readable.y - top }
+        const to = reveal(inside, rect(box), room, Math.min(56, room.width / 8, room.height / 8))
+        const next = { z: to.z, x: to.x + left, y: to.y + top }
+        if (next.x === from.x && next.y === from.y && next.z === from.z) return
         fitted.current = false
-        glide(reveal(readable, rect(box), view, 72))
+        glide(next)
       },
       [fitting, glide],
     ),

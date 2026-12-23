@@ -1867,6 +1867,32 @@ export default function ArtifactViewer(place: ViewerPlace) {
         />
       )
     }
+  } else if (showing && diagram) {
+    const current = diagram.diagram.pages[diagramPage]!
+    const writtenPage =
+      writing?.live && writing.place?.kind === 'node' ? writing.place.page : current.id
+    canvasPlace = {
+      kind: 'canvas',
+      pageId: current.id,
+      name: current.name,
+      index: diagramPage,
+      count: diagram.diagram.pages.length,
+      frame: null,
+      writer:
+        writer && writerMark && writtenPage !== current.id
+          ? { name: writer.name, mark: writerMark }
+          : null,
+    }
+    chip = (
+      <PageChip
+        pageId={canvasPlace.pageId}
+        name={canvasPlace.name}
+        index={canvasPlace.index}
+        count={canvasPlace.count}
+        frame={null}
+        writer={canvasPlace.writer}
+      />
+    )
   } else if (showing && pageName && shown?.canvas && canvasState.focused !== null) {
     const count = shown.canvas.pages.length
     page = {
@@ -2083,14 +2109,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                     count: deck.slides.length,
                   }
                 })()
-              : showing && diagram
-                ? {
-                    kind: 'diagram',
-                    title: diagram.diagram.pages[diagramPage]!.name,
-                    current: diagramPage + 1,
-                    count: diagram.diagram.pages.length,
-                  }
-                : null
+              : null
     : null
   const versionTone: 'earlier' | 'new' | null =
     earlier !== null && head !== null

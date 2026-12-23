@@ -26,8 +26,8 @@ import './diagram-sheet.css'
 
 const PIN = 22
 const POP_WIDTH = 320
-/** The dock lies over the page's foot; the contents card lies over it too, and moves nothing. */
-const INSETS: Insets = { top: 0, bottom: 24, left: 0, right: 0 }
+/** The dock lies over the page's foot. */
+const DOCK_ROOM = 24
 const FLASH_MS = 1_000
 
 function onScreen(box: Box, { x, y, z }: Camera) {
@@ -82,7 +82,7 @@ export function DiagramSheet({
   follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  const { tier, insets: cards } = useShell()
   const { diagram } = read
   const at = pageIndexOf(diagram, pageId)
   const page = diagram.pages[at]!
@@ -95,8 +95,9 @@ export function DiagramSheet({
     [drawing],
   )
   const [stage, setStage] = useState<HTMLElement | null>(null)
+  const insets: Insets = { top: 0, bottom: DOCK_ROOM, left: cards.left, right: cards.right }
   const followScroll = useFollowScroll(follow)
-  const view = useDiagramCamera(stage, page.id, drawing.bounds, INSETS, followScroll.moved)
+  const view = useDiagramCamera(stage, page.id, drawing.bounds, insets, followScroll.moved)
   const { camera, size, show } = view
   const setPage = useCallback((next: string) => setViewerState(id, { page: next }), [id])
 
@@ -341,13 +342,23 @@ export function DiagramSheet({
   const popAt = (box: Box) => {
     if (!camera || !size) return {}
     const { left, top, height } = onScreen(box, camera)
-    const x = Math.max(8, Math.min(left, size.width - Math.min(POP_WIDTH, size.width - 32) - 8))
+    const width = Math.min(POP_WIDTH, size.width - 32)
+    const x = Math.max(insets.left + 8, Math.min(left, size.width - insets.right - width - 8))
     const below = top + height + 8
     return below < size.height * 0.62 || top < size.height * 0.4
       ? { left: x, top: Math.max(8, Math.min(below, size.height - 180)) }
       : { left: x, bottom: Math.max(56, size.height - top + 8) }
   }
   const draftBox = draftHere ? boundsOfIds(draftHere.ids) : null
+
+  // A card that opens moves the page only when it would cover what is picked.
+  const pickedBox = useRef<Box | null>(null)
+  useEffect(() => {
+    pickedBox.current = picked ? boundsOfIds(picked.split('/')) : null
+  })
+  useEffect(() => {
+    if (pickedBox.current && (cards.left > 0 || cards.right > 0)) show(pickedBox.current)
+  }, [cards.left, cards.right, show])
   const askLabel = agent ? t('sheet.ask', { agent: agent.name }) : t('ask.whole')
   const zoom = camera?.z ?? 1
 
