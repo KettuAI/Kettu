@@ -36,8 +36,9 @@ import {
 } from '../project-settings'
 import type { GateAction, GateDecision } from '../permission-gates'
 import type { SessionRecord } from '../storage'
-import type { ImageMode } from '../threads/model'
-import type { Live, ProjectCard, ProjectState, ProjectAsk } from './live'
+import type { ImageMode, StoredThread } from '../threads/model'
+import type { FolderQuestion, FolderQuestions } from './folder-questions'
+import type { Live, ProjectState, ProjectAsk } from './live'
 import type { SessionManagerDeps } from './deps'
 import {
   PROJECT_ALLOWED_REASON,
@@ -51,7 +52,8 @@ import { buildProjectConfigSkipped, hookItem, MAX_SKIPPED_PREVIEW_FILES } from '
 export interface ProjectGateHost {
   readonly deps: SessionManagerDeps
   readonly live: Map<string, Live>
-  readonly projectCards: Map<string, ProjectCard>
+  readonly records: Map<string, SessionRecord>
+  readonly folderQuestions: FolderQuestions
   readonly releasing: Map<string, Promise<void>>
   recordOf(sessionId: string): SessionRecord
   has(sessionId: string): boolean
@@ -60,6 +62,9 @@ export interface ProjectGateHost {
   update(live: Live, changes: Partial<SessionView>): void
   nextId(live: Live, prefix?: string): string
   dropPrepared(live: Live, params?: { agentGone?: boolean }): Promise<void>
+  revive(sessionId: string): Promise<Live>
+  readThread(record: SessionRecord, window?: boolean): Promise<StoredThread | null>
+  ensureWhole(live: Live): Promise<void>
   open(sessionId: string, images?: ImageMode, digest?: boolean): Promise<SessionSnapshot>
   canReopen(live: Live): boolean
   detachStale(live: Live): Promise<void>
@@ -314,12 +319,14 @@ export class ProjectGate {
 
   /**
    * The session's folder declares servers or settings nobody answered for: one card asks the user
-   * for the folder, taking up what a later start of the session finds too.
+   * for the folder, taking up what a later start of the session finds too. A session started for
+   * the user adds none for what another one's card already asks.
    */
   private askProject(sessionId: string, folder: string, ask: ProjectAsk): void {
     const live = this.host.live.get(sessionId)
     if (!live) return
-    const card = this.host.projectCards.get(sessionId)
+    const questions = this.host.folderQuestions
+    const card = questions.get(sessionId)
     const open = card ? live.thread.byId[card.entryId] : undefined
     if (card?.folder === folder && open?.kind === 'project_mcp' && open.decision === null) {
       const known = new Set(card.servers.map((server) => server.digest))
@@ -327,8 +334,14 @@ export class ProjectGate {
       const settings =
         ask.settings && ask.settings.digest !== card.settings?.digest ? ask.settings : null
       if (added.length === 0 && !settings) return
-      card.servers.push(...added.map(({ name, digest }) => ({ name, digest })))
-      if (settings) card.settings = { harness: settings.harness, digest: settings.digest }
+      const servers = [...card.servers, ...added.map(({ name, digest }) => ({ name, digest }))]
+      questions.set(sessionId, {
+        ...card,
+        servers,
+        ...(settings
+          ? { settings: { harness: settings.harness, digest: settings.digest } }
+          : undefined),
+      })
       const selfRun = [...new Set([...(open.selfRun ?? []), ...(ask.selfRun ?? [])])]
       const changes = {
         servers: [...open.servers, ...added.map(({ name, target }) => ({ name, target }))],
@@ -338,7 +351,7 @@ export class ProjectGate {
         ...(open.instructions !== undefined || settings?.instructionsOnly
           ? {
               instructions:
-                card.servers.length === 0 &&
+                servers.length === 0 &&
                 (settings ? settings.instructionsOnly === true : open.instructions === true),
             }
           : {}),
@@ -346,6 +359,7 @@ export class ProjectGate {
       this.host.emit(live, [{ op: 'entry.update', id: card.entryId, changes }])
       return
     }
+    if (questions.covered(sessionId, folder, ask)) return
     const entry: ProjectMcpEntry = {
       kind: 'project_mcp',
       id: this.host.nextId(live),
@@ -357,31 +371,100 @@ export class ProjectGate {
       decision: null,
       after: agentEntryBefore(live.thread),
     }
-    this.host.projectCards.set(sessionId, {
+    this.host.emit(live, [{ op: 'entry.add', entry }])
+    questions.set(sessionId, {
       entryId: entry.id,
       folder,
+      cwd: workDir(live.record),
       servers: ask.servers.map(({ name, digest }) => ({ name, digest })),
       settings: ask.settings
         ? { harness: ask.settings.harness, digest: ask.settings.digest }
         : null,
     })
-    this.host.emit(live, [{ op: 'entry.add', entry }])
+  }
+
+  /** Takes up the questions that still waited when the app ended. */
+  loadQuestions(): Promise<void> {
+    return this.host.folderQuestions.load((question) => this.answered(question))
+  }
+
+  /** Whether the folder has an answer for everything a card asks. */
+  private answered(question: FolderQuestion): boolean {
+    const { projectMcp, projectHooks } = this.host.deps
+    const { folder, servers, settings } = question
+    return (
+      servers.every((server) => (projectMcp?.allowed(folder, server) ?? null) !== null) &&
+      (!settings ||
+        (projectHooks?.allowed(folder, settings.digest, settings.harness) ?? null) !== null)
+    )
+  }
+
+  /**
+   * A session leaves memory. Its question waits on for one the list keeps, and goes unanswered with
+   * a session nothing leads back to.
+   */
+  leave(live: Live): void {
+    if (!this.host.records.has(live.id)) this.withdraw(live.id)
+  }
+
+  /** The session's card goes unanswered, as when it is archived: the folder's next start asks. */
+  withdraw(sessionId: string): void {
+    const question = this.host.folderQuestions.get(sessionId)
+    if (!question) return
+    this.host.folderQuestions.delete(sessionId)
+    const live = this.host.live.get(sessionId)
+    if (live) this.settleCard(live, question.entryId, { decision: 'timeout' })
+  }
+
+  private settleCard(
+    live: Live,
+    entryId: string,
+    changes: Partial<Pick<ProjectMcpEntry, 'decision' | 'device'>>,
+  ): void {
+    if (live.thread.byId[entryId]?.kind !== 'project_mcp') return
+    this.host.emit(live, [{ op: 'entry.update', id: entryId, changes }])
+  }
+
+  /** Shows the answer on the card of a session that is not in memory, or holds only its end. */
+  private async settleStored(
+    sessionId: string,
+    entryId: string,
+    changes: Partial<Pick<ProjectMcpEntry, 'decision' | 'device'>>,
+  ): Promise<void> {
+    try {
+      const record = this.host.recordOf(sessionId)
+      // With nothing stored a revive would start the agent, only to mark a card nobody sees.
+      if (!this.host.live.has(sessionId) && !(await this.host.readThread(record, true))) return
+      const live = await this.host.revive(sessionId)
+      if (!(entryId in live.thread.byId)) await this.host.ensureWhole(live)
+      this.settleCard(live, entryId, changes)
+    } catch (error) {
+      this.host.deps.diagnostics.log(
+        'warn',
+        `Could not show the answer on a card of session ${sessionId}: ${(error as Error).message}`,
+      )
+    }
   }
 
   /**
    * A window's or a device's answer to a card holding its folder's own servers and settings. The
    * first one counts: it is kept for the folder, settles every card of the folder it answers in
    * full, and every session of the folder lets go of its agent once idle, so its next attach
-   * takes up what the user allowed.
+   * takes up what the user allowed. The card of a session that left memory is answered the same.
    */
-  answerProjectMcp(
+  async answerProjectMcp(
     sessionId: string,
     entryId: string,
     decision: ProjectMcpDecision,
     device?: FromDevice,
-  ): void {
+  ): Promise<void> {
     this.host.recordOf(sessionId)
-    const live = this.host.live.get(sessionId)
+    const card = this.host.folderQuestions.get(sessionId)
+    let live = this.host.live.get(sessionId)
+    if (card?.entryId === entryId) {
+      if (!live) live = await this.host.revive(sessionId)
+      if (!(entryId in live.thread.byId)) await this.host.ensureWhole(live)
+    }
     const entry = live?.thread.byId[entryId]
     if (!live || entry?.kind !== 'project_mcp') throw notFound(t('session.waiting.mcp.gone'))
     if (entry.decision !== null) {
@@ -390,9 +473,16 @@ export class ProjectGate {
         device: entry.device ?? null,
       })
     }
-    const card = this.host.projectCards.get(sessionId)
     const answers = this.host.deps.projectMcp
-    if (card?.entryId !== entryId || !answers) throw notFound(t('session.waiting.mcp.gone'))
+    // The answer is for what the card asked when it was given: a card that asks for something else
+    // since, or that waits no more, takes none.
+    if (
+      card?.entryId !== entryId ||
+      this.host.folderQuestions.get(sessionId) !== card ||
+      !answers
+    ) {
+      throw notFound(t('session.waiting.mcp.gone'))
+    }
     answers.answer(card.folder, card.servers, decision)
     if (card.settings) {
       this.host.deps.projectHooks?.answer(
@@ -402,26 +492,16 @@ export class ProjectGate {
         card.settings.harness,
       )
     }
-    const settled = (other: ProjectCard): boolean =>
-      other.servers.every((server) => answers.allowed(other.folder, server) !== null) &&
-      (!other.settings ||
-        this.host.deps.projectHooks?.allowed(
-          other.folder,
-          other.settings.digest,
-          other.settings.harness,
-        ) !== null)
-    for (const [id, other] of [...this.host.projectCards]) {
-      if (other.folder !== card.folder) continue
+    const changes = { decision, ...(device ? { device } : {}) }
+    for (const [id, other] of this.host.folderQuestions.ofFolder(card.folder)) {
+      if (!this.answered(other)) continue
+      this.host.folderQuestions.delete(id)
       const otherLive = this.host.live.get(id)
-      const waiting = otherLive?.thread.byId[other.entryId]
-      if (!otherLive || waiting?.kind !== 'project_mcp' || waiting.decision !== null) {
-        this.host.projectCards.delete(id)
-        continue
+      if (otherLive && other.entryId in otherLive.thread.byId) {
+        this.settleCard(otherLive, other.entryId, changes)
+      } else {
+        void this.settleStored(id, other.entryId, changes)
       }
-      if (!settled(other)) continue
-      this.host.projectCards.delete(id)
-      const changes = { decision, ...(device ? { device } : {}) }
-      this.host.emit(otherLive, [{ op: 'entry.update', id: other.entryId, changes }])
     }
     this.host.deps.onProjectConfigConsentsChanged?.({ folder: card.folder, action: 'answer' })
     void this.refreshFolderSkippedState(card.folder)

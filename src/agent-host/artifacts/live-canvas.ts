@@ -18,6 +18,7 @@ import {
 import {
   CANVAS_SPLIT_NOTE,
   type CanvasEvent,
+  type CanvasSaved,
   type CanvasState,
   type CanvasUnsaved,
 } from '@shared/artifact-canvas'
@@ -119,17 +120,24 @@ function unsavedReason(error: unknown): CanvasUnsaved {
   return reason === 'too_large' ? 'too_large' : 'refused'
 }
 
-/** A write refused because the user's operations before it are not in a version yet. */
+/**
+ * A write, or a read of the latest version, refused because the user's operations before it are not
+ * in a version yet; `latest` is that version, for a read.
+ */
 export class CanvasUnsavedError extends HostError {
   /** The message in English, for agents; `message` is in the user's language. */
   readonly english: string
 
-  constructor(id: string, unsaved: CanvasUnsaved) {
+  constructor(id: string, unsaved: CanvasUnsaved, latest?: number) {
+    const retrying = unsaved === 'retrying'
     const key =
-      unsaved === 'retrying' ? 'artifacts.canvasUnsaved' : 'artifacts.canvasUnsavedRefused'
-    super('conflict', t(key, { id }), { reason: 'canvas_unsaved' })
+      latest === undefined
+        ? (`artifacts.canvasUnsaved${retrying ? '' : 'Refused'}` as const)
+        : (`artifacts.canvasUnsavedRead${retrying ? '' : 'Refused'}` as const)
+    const params = { id, version: latest ?? 0 }
+    super('conflict', t(key, params), { reason: 'canvas_unsaved' })
     this.name = 'CanvasUnsavedError'
-    this.english = tEnglish(key, { id })
+    this.english = tEnglish(key, params)
   }
 }
 
@@ -506,11 +514,36 @@ export class LiveCanvases {
     return this.flushForGeneration(id, this.generation, this.store.account())
   }
 
-  /** As `flush`, for a client that asks for it: whether nothing is left unsaved. */
-  async save(id: string): Promise<{ saved: boolean }> {
+  /**
+   * As `flush`, for a client that then reads the latest version, as an export does: the version
+   * that holds every operation sent before the call. Makes no version when none is pending.
+   */
+  save(id: string): Promise<CanvasSaved> {
+    const gen = this.generation
     const accountId = this.store.account()
-    await this.flush(id)
-    return { saved: this.unsavedOf(id, accountId) === null }
+    return this.serial(id, async () => {
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      await this.store.waitForAccountReady()
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      const flushed = await this.flushNow(id, gen, accountId)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      const unsaved = flushed ? null : this.unsavedOf(id, accountId)
+      if (flushed && this.live.get(id)?.closeAfterSave) this.drop(id)
+      const { artifact } = await this.store.getForAccount(id, accountId)
+      return { saved: unsaved === null, version: artifact.head, unsaved }
+    })
+  }
+
+  /**
+   * Saves the user's pending operations before an agent reads the latest version, or refuses the
+   * read. `reach` checks that the agent may read the artifact, before anything is written.
+   */
+  async beforeRead(id: string, reach: () => Promise<FoundVersion>): Promise<void> {
+    const pending = this.unsavedOf(id, this.store.account()) !== null
+    if (!pending && !this.queue.has(id)) return
+    if ((await reach()).artifact.deletedAt !== null) return
+    const { version, unsaved } = await this.save(id)
+    if (unsaved) throw new CanvasUnsavedError(id, unsaved, version)
   }
 
   /** Why operations of the user's are still not in a version, after an attempt to save them. */

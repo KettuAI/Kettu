@@ -385,6 +385,11 @@ export class WorktreeManager {
     return this.deps.git.prune(projectPath, record)
   }
 
+  /** Drops the refs of removed commits whose time is over, one repository after another. */
+  async sweepSaved(repositories: readonly string[]): Promise<void> {
+    for (const repo of repositories) await this.deps.git.sweepSaved?.(repo).catch(() => {})
+  }
+
   /** Verifies that every repository root in `record` retains valid `.git` worktree metadata. */
   isIntact(record: WorktreeRecord): Promise<boolean> {
     return this.deps.git.isIntact ? this.deps.git.isIntact(record) : Promise.resolve(true)

@@ -143,7 +143,7 @@ import {
   type RemoteComputerCallResult,
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
-import { isNonLimitTurnError, limitsForModel } from '@shared/plan-limits'
+import { isNonLimitTurnError, limitsHoldingModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
@@ -488,6 +488,7 @@ import { piModelRequests } from './model-requests/pi'
 import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
+import { runningSessionsFile } from './sessions/running-file'
 import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
@@ -500,6 +501,7 @@ import {
 } from './attachments'
 import { RoutinesManager } from './routines/manager'
 import { AutoFixService } from './autofix/service'
+import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
   DEFAULT_WORKFLOW_STEP_AGENT,
@@ -580,7 +582,6 @@ import {
   harnessManifestFile,
   returnedFile,
   routinesFile,
-  runningSessionsFile,
   sessionsFile,
   type AgentProvidersFile,
   type AgentsFile,
@@ -4446,6 +4447,7 @@ export class AgentHost {
         sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
         isChatDirectlyWaiting: (sessionId) => this.sessions.isChatDirectlyWaiting(sessionId),
+        ...this.sessions.runningTurns.forBots,
         workState: (sessionId) => {
           if (!this.sessions.has(sessionId)) return null
           const summary = this.sessions.summary(sessionId)
@@ -4728,12 +4730,7 @@ export class AgentHost {
           first
             ? this.sessions.createTaskWorktree(projectPath, request, first)
             : this.worktrees.create(projectPath, request),
-        remove: async (projectPath, record, branch) => {
-          const expected = await this.worktrees.inspect(projectPath, record)
-          // Nothing the user was not shown is thrown away: a dirty worktree stays.
-          if (expected.uncommitted > 0) return
-          await this.worktrees.remove(projectPath, record, { branch, expected })
-        },
+        ...taskWorktreeRemoval(this.worktrees, (at) => this.sessions.worktreeUsers(at)),
       },
       git: createTaskGit(this.execRunner.exec),
       documents: {
@@ -5630,7 +5627,9 @@ export class AgentHost {
               lastTurn.continuesAt === undefined &&
               notice.limit.resetsAt !== null)) &&
           !isNonLimitTurnError(lastTurn.error) &&
-          limitsForModel(candidates, model).some((limit) => limit.window === notice.limit.window)
+          limitsHoldingModel(candidates, model).some(
+            (limit) => limit.window === notice.limit.window,
+          )
         if (applies) {
           sessionId = failed.sessionId
           this.stoppedBy.set(notice.key, sessionId)
@@ -12069,7 +12068,8 @@ export class AgentHost {
         }),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
-      'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),
+      'bots.deliveryAction': ({ requestId, action, expected }) =>
+        this.bots.deliveryAction(requestId, action, expected),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
       'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
@@ -12447,6 +12447,9 @@ export class AgentHost {
       'tasks.allowSharedReview': ({ taskId, stepId }) =>
         this.tasks.allowSharedReview(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
+      'tasks.inspectWorktree': ({ taskId, lane }) => this.tasks.inspectWorktree(taskId, lane),
+      'tasks.removeWorktree': ({ taskId, lane, expected }) =>
+        this.tasks.removeWorktree(taskId, lane, expected),
       'tasks.delete': async ({ taskId }) => {
         await this.tasks.delete(taskId)
         this.projects.refreshActivity()
@@ -13050,7 +13053,7 @@ export class AgentHost {
         }
       },
       'sessions.answerProjectMcp': ({ sessionId, entryId, decision }, { device }) => {
-        sessions.answerProjectMcp(sessionId, entryId, decision, fromDevice(device))
+        return sessions.answerProjectMcp(sessionId, entryId, decision, fromDevice(device))
       },
       'sessions.answerProjectHooks': ({ sessionId, entryId }) => {
         sessions.answerProjectHooks(sessionId, entryId)

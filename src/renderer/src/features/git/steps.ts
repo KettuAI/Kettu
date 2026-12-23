@@ -27,7 +27,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 import { failureNote, successNote, type NextStep, type ResultNote } from './results'
 import { openGitPane } from './pane/open-pane'
-import { failureOf, pushesToDefault, pushTargetOf, type OperationKind } from './sync'
+import { failureOf, pushesToDefault, pushRequest, pushTargetOf, type OperationKind } from './sync'
 
 const LABEL = {
   pull: 'git:sync.pull',
@@ -74,15 +74,6 @@ export async function runStep(
     }
   }
   return result
-}
-
-/** Push, or publish to where push goes when the branch has no upstream yet. */
-export function pushRequest(status: GitStatus): GitOperationRequest | null {
-  const target = pushTargetOf(status)
-  if (!target) return null
-  return target.setUpstream
-    ? { kind: 'publishBranch', remote: target.remote }
-    : { kind: 'push', remote: target.remote, branch: target.branch }
 }
 
 /**

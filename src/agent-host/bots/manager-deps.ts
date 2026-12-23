@@ -1,5 +1,6 @@
 // What the Bot manager is given, and the parameters of what it starts.
 
+import type { WorktreeInspection } from '@shared/git'
 import type { Stats } from 'node:fs'
 import type {
   AgentOptions,
@@ -383,6 +384,15 @@ export interface BotSessionBridge {
   sessionHoldReason?(sessionId: string): string | null
   /** A local work session's state as the Bot sees it; null when it is gone. */
   workState?(sessionId: string): BotWorkSessionState | null
+  /**
+   * What became of a shared app's message in a local session: `cut` while the app's end left it
+   * unfinished there, `taken` when the session is past it, null when it never got there.
+   */
+  messageState?(sessionId: string, id: string): 'cut' | 'taken' | null
+  /** Whether the agent of a local session answered before the app last ended with it at work. */
+  gotFurther?(sessionId: string): boolean
+  /** Resolves once the messages the local sessions took are saved. */
+  messagesKept?(): Promise<void>
   /** Returns whether a local session is currently awaiting user approval on a card. */
   isSessionWaiting?(sessionId: string): boolean
   /** Returns whether a local Bot chat is waiting on its own cards (excluding escalated work requests). */
@@ -424,7 +434,12 @@ export interface BotSessionBridge {
   removeBotWorktree?(
     sessionId: string,
     why: 'merged' | 'discarded',
-    options?: { stillWanted?: () => boolean; workEndedAt?: number; explain?: boolean },
+    options?: {
+      stillWanted?: () => boolean
+      workEndedAt?: number
+      explain?: boolean
+      expected?: WorktreeInspection
+    },
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   /** Appends an @Bot handoff row inside a regular session or Bot main chat. */
   addHandoffEntry(

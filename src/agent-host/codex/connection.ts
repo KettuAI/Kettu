@@ -61,6 +61,7 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { forkPrompt, sidePromptBlocks } from '../side-chat'
+import { readCodexAccountId } from '../vendor-usage/codex'
 import { projectRoots } from '../project-settings'
 import { paced, ReplayGate, type PaceOptions } from '../replay-pace'
 import {
@@ -136,11 +137,9 @@ import { readCodexGeneratedImage } from './generated-image'
 import {
   childThreads,
   childTurnEffect,
-  cleanCodexTitle,
   isReservedCodexTitle,
   normalizeSubagentTitle,
   streamRetryEffect,
-  subagentPathTitle,
   ThreadMapper,
 } from './mapper'
 import {
@@ -175,8 +174,6 @@ import type {
   SandboxPolicy,
   SkillMetadata,
   SkillsListResponse,
-  SubAgentSource,
-  SubAgentThreadSpawnSource,
   Thread,
   ThreadGoalSetResponse,
   ThreadItem,
@@ -202,6 +199,7 @@ import {
   unwrapSubagentNotification,
   wrapSubagentNotification,
 } from './subagent-notification'
+import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
 export interface CodexLaunch {
@@ -1122,6 +1120,7 @@ export class CodexConnection implements AgentConnection {
   private initialAccountRead: Promise<AgentAccount | null> | null = null
   /** 递增序号，防止并发 account/read 乱序返回时用旧结果覆盖新结果。 */
   private accountReadSeq = 0
+  private accountAppliedSeq = 0
   private readonly startup = new McpStartup()
   private readonly suggestions = new Map<string, CodexSuggestionState>()
   private readonly rpcStallProbeMs: number
@@ -1506,8 +1505,12 @@ export class CodexConnection implements AgentConnection {
   }
 
   /** 将 `account/read` 响应合并到当前账号状态，并在身份或套餐变化时失效模型缓存。 */
-  private applyAccountResponse(response: GetAccountResponse): AgentAccount {
+  private applyAccountResponse(response: GetAccountResponse, id: string | null): AgentAccount {
     let account = mapAccount(response)
+    // A sign-in file caught while it is written has no id to give: the same email keeps its own.
+    const known = id ?? (this.account?.email === account.email ? this.account?.id : undefined)
+    if (account.kind === 'account' && known) account.id = known
+    const workspaceChanged = Boolean(this.account?.id && known && this.account.id !== known)
     const raw = response.account
     let jwtPlanChanged = false
     if (raw?.type === 'chatgpt') {
@@ -1520,6 +1523,7 @@ export class CodexConnection implements AgentConnection {
       this.lastAuthChatGptPlan = { email: raw.email, planType: normalizedPlan }
       if (
         sameUnrefreshedJwt &&
+        !workspaceChanged &&
         this.limitPlanOverride !== null &&
         this.limitPlanOverride.email === raw.email
       ) {
@@ -1539,6 +1543,7 @@ export class CodexConnection implements AgentConnection {
     // 账号登录态、邮箱或订阅套餐发生变化（含后台令牌刷新后 JWT 套餐落盘）时失效模型缓存，重新拉取新账号/套餐对应的模型与档位。
     if (
       jwtPlanChanged ||
+      workspaceChanged ||
       (prev !== null &&
         (prev.kind !== account.kind ||
           prev.label !== account.label ||
@@ -1580,6 +1585,23 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /**
+   * Applies the answer with the workspace it is for, which only the sign-in file names. A read that
+   * began meanwhile does not hold it back; one already applied does.
+   */
+  private async takeAccountResponse(
+    response: GetAccountResponse,
+    seq: number,
+  ): Promise<AgentAccount | null> {
+    const id =
+      response.account?.type === 'chatgpt'
+        ? await readCodexAccountId(this.effectiveCodexHome(), response.account.email)
+        : null
+    if (seq < this.accountAppliedSeq) return this.account
+    this.accountAppliedSeq = seq
+    return this.applyAccountResponse(response, id)
+  }
+
   private async refreshAccount(options?: { refreshToken?: boolean }): Promise<AgentAccount | null> {
     const seq = ++this.accountReadSeq
     const shouldRefreshToken =
@@ -1587,7 +1609,7 @@ export class CodexConnection implements AgentConnection {
     try {
       const response = await this.readAccountRpc(shouldRefreshToken)
       if (seq !== this.accountReadSeq) return this.account
-      return this.applyAccountResponse(response)
+      return await this.takeAccountResponse(response, seq)
     } catch (error) {
       if (!this.isClosed && !(error instanceof AgentRequestError && error.kind === 'closed')) {
         this.hooks.log('warn', `Could not read the Codex account: ${(error as Error).message}`)
@@ -1609,7 +1631,7 @@ export class CodexConnection implements AgentConnection {
       return
     }
     if (seq === this.accountReadSeq) {
-      this.applyAccountResponse(response)
+      await this.takeAccountResponse(response, seq)
     }
     if (response.requiresOpenaiAuth && !response.account) {
       throw new AgentRequestError('auth_required', t('codex.signInNeeded'))
@@ -5438,63 +5460,4 @@ export class CodexConnection implements AgentConnection {
     }
     return mapped.limits
   }
-}
-
-function subAgentSource(thread: Thread): SubAgentSource | null {
-  const source = thread.source
-  if (!source || typeof source !== 'object') return null
-  return source.subAgent ?? source.sub_agent ?? null
-}
-
-function threadSpawnSource(thread: Thread): SubAgentThreadSpawnSource | null {
-  const subAgent = subAgentSource(thread)
-  if (!subAgent || typeof subAgent !== 'object') return null
-  return subAgent.thread_spawn ?? subAgent.threadSpawn ?? null
-}
-
-function subagentParentId(thread: Thread): string | null {
-  if (typeof thread.parentThreadId === 'string' && thread.parentThreadId.trim() !== '') {
-    return thread.parentThreadId
-  }
-  const spawn = threadSpawnSource(thread)
-  const fromSpawn = spawn?.parent_thread_id ?? spawn?.parentThreadId
-  return typeof fromSpawn === 'string' && fromSpawn.trim() !== '' ? fromSpawn : null
-}
-
-function subagentTitle(thread: Thread): string | null {
-  const spawn = threadSpawnSource(thread)
-  const candidates: Array<string | null> = [
-    normalizeSubagentTitle(thread.name),
-    normalizeSubagentTitle(thread.title),
-    normalizeSubagentTitle(thread.agentNickname),
-    normalizeSubagentTitle(thread.agentRole),
-    normalizeSubagentTitle(spawn?.agent_nickname ?? spawn?.agentNickname),
-    normalizeSubagentTitle(spawn?.agent_role ?? spawn?.agentRole),
-    subagentPathTitle(spawn?.agent_path ?? spawn?.agentPath),
-    normalizeSubagentTitle(thread.preview),
-  ]
-  for (const candidate of candidates) {
-    if (candidate) return candidate
-  }
-  const subAgent = subAgentSource(thread)
-  if (typeof subAgent === 'string') return normalizeSubagentTitle(subAgent)
-  if (subAgent && typeof subAgent === 'object') return normalizeSubagentTitle(subAgent.other)
-  return null
-}
-
-function firstUserItemText(content: readonly UserInput[]): string | null {
-  const text = content
-    .flatMap((part) => (part.type === 'text' ? [part.text] : []))
-    .join(' ')
-    .trim()
-  return text === '' ? null : text
-}
-
-function listedTitle(thread: Thread): string | null {
-  for (const title of [thread.name, thread.preview]) {
-    if (!title) continue
-    const collapsed = cleanCodexTitle(title).replace(/\s+/g, ' ').trim()
-    if (collapsed !== '' && !isReservedCodexTitle(collapsed)) return collapsed
-  }
-  return null
 }

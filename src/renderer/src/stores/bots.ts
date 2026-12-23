@@ -3,6 +3,7 @@
 // channels of this computer and of the hosts Bots live on, custom avatar cache, and bots.* RPC
 // wrappers.
 
+import type { WorktreeInspection } from '@shared/git'
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
 import { applyPackAvatarAcrossHosts } from '@shared/avatar-packs'
@@ -435,7 +436,11 @@ interface BotsStore {
   cancelRequest(requestId: string): Promise<BotRequest>
   moveToFront(requestId: string): Promise<BotRequest>
   /** Answers a delivery card: hold or carry on, or discard, push and open a PR, or merge. */
-  deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest>
+  deliveryAction(
+    requestId: string,
+    action: BotDeliveryAction,
+    expected?: WorktreeInspection,
+  ): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
   moveHome(botId: string, hostId: string): Promise<void>
   archiveDone(botId: string): Promise<number>
@@ -1533,12 +1538,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return req
   },
 
-  async deliveryAction(requestId, action) {
+  async deliveryAction(requestId, action, expected) {
     const home = requestHomeHost(get(), requestId)
-    const req = scopeBotRequest(
-      home,
-      await hostAt(home, 'bots.deliveryAction', { requestId, action }),
-    )
+    const params = { requestId, action, ...(expected ? { expected } : {}) }
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.deliveryAction', params))
     get().receiveRequest(req, home)
     return req
   },

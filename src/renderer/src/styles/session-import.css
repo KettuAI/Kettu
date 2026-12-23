@@ -339,6 +339,15 @@
   padding: 8px 0;
 }
 
+.kettu-imp__unreadable {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  text-align: center;
+  color: var(--text-tertiary);
+}
+
 /* Session row: ZERO leading checkboxes, ZERO left accent stripes. */
 .kettu-imp__row {
   position: relative;
@@ -679,6 +688,15 @@
   font-size: calc(12px * var(--ui-scale));
   line-height: calc(17px * var(--ui-scale));
   color: var(--text-primary);
+}
+
+.kettu-imp__incomplete {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
 }
 
 .kettu-imp__notice-actions {

@@ -156,6 +156,34 @@ export function checkCommit(
   return split ? { kind: 'split', path: split.path } : { kind: 'ok', paths: [...paths] }
 }
 
+/** What a run of several steps commits: the files ticked when it began, and what was left out. */
+export interface CommitSelection {
+  ticked: readonly ChangedFile[]
+  leftOut: readonly string[]
+}
+
+/**
+ * As `checkCommit`, for a selection an earlier step was started with: a ticked file that is no
+ * longer changed is skipped.
+ */
+export function checkSelection(
+  { ticked, leftOut }: CommitSelection,
+  files: readonly ChangedFile[],
+): CommitCheck {
+  const changed = new Set(files.flatMap(pathsOf))
+  const present = ticked.filter((file) => pathsOf(file).some((path) => changed.has(path)))
+  return checkCommit(present, files, leftOut)
+}
+
+/** The changed files that are not among the `ticked` ones a run of several steps commits. */
+export function notIncluded(
+  ticked: readonly ChangedFile[],
+  files: readonly ChangedFile[],
+): ChangedFile[] {
+  const paths = new Set(ticked.flatMap(pathsOf))
+  return committable(files).filter((file) => !pathsOf(file).some((path) => paths.has(path)))
+}
+
 export type ChangesDisplayMode =
   | { kind: 'loading' }
   | { kind: 'error'; error: string }

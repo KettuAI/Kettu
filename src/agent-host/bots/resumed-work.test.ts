@@ -412,6 +412,41 @@ describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => 
     expect(await h.notices(work.sessionId, 'neither pushed')).toBe(1)
   })
 
+  it('is discarded with work in it only as the user was shown it', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await cancelledWork(h, repo)
+    await h.say(work.sessionId)
+    await h.running()
+    const folder = h.folder(work.sessionId)
+    git(folder, 'checkout', '-q', '--detach')
+    await writeFile(path.join(folder, 'new.txt'), 'work\n')
+    git(folder, 'add', 'new.txt')
+    git(folder, 'commit', '-q', '-m', 'work')
+    const commit = git(folder, 'rev-parse', 'HEAD').trim()
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await settle()
+
+    // A client that does not show what is lost sends no state.
+    expect(await h.sessions.removeBotWorktree(work.sessionId, 'discarded')).toBe('kept')
+    expect(existsSync(folder)).toBe(true)
+
+    const shown = await h.sessions.inspectWorktree(work.sessionId)
+    expect(shown.unsaved?.commits.map((entry) => entry.oid)).toEqual([commit])
+    const unseen = { ...shown }
+    delete unseen.unsavedHead
+    await expect(
+      h.sessions.removeBotWorktree(work.sessionId, 'discarded', { expected: unseen }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(
+      await h.sessions.removeBotWorktree(work.sessionId, 'discarded', { expected: shown }),
+    ).toBe('removed')
+    expect(existsSync(folder)).toBe(false)
+    const refs = git(repo, 'for-each-ref', '--format=%(objectname)', 'refs/kettu/removed')
+    expect(refs.trim()).toBe(commit)
+  })
+
   it('does the same after a restart', async () => {
     const { dir, repo } = await makeRepo()
     const before = await startHost(dir, repo)

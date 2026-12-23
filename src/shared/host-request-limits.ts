@@ -527,6 +527,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'tasks.setAutoPool': AGENT_MS,
   'tasks.allowSharedReview': AGENT_MS,
   'tasks.cancel': AGENT_MS,
+  'tasks.inspectWorktree': AGENT_MS,
+  'tasks.removeWorktree': NONE,
   'tasks.delete': AGENT_MS,
   'tasks.note': HOST_MS,
   'tasks.pin': HOST_MS,

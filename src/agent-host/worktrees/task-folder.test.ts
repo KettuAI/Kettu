@@ -577,6 +577,7 @@ describe('multi-repository task-folder worktrees', () => {
     const partial = await worktrees.remove(wsReal, record, {
       branch: 'delete',
       expected: dirtyState,
+      confirmed: true,
     })
     expect(partial.branchDeleted).toBe(false)
     expect(partial.kept).toHaveLength(1)
@@ -1440,7 +1441,11 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await exists(nestedExtra)).toBe(true)
 
     // Removing after explicitly confirming the updated dirty inspection succeeds.
-    await worktrees.remove(wsReal, record, { branch: 'keep', expected: dirtyState })
+    await worktrees.remove(wsReal, record, {
+      branch: 'keep',
+      expected: dirtyState,
+      confirmed: true,
+    })
     expect(await exists(record.path)).toBe(false)
     expect(await readFile(path.join(wsReal, 'shared.txt'), 'utf8')).toBe('source file\n')
   })
@@ -1567,6 +1572,7 @@ describe('multi-repository task-folder worktrees', () => {
       const partial = await worktrees.remove(superRepo, record, {
         branch: 'delete',
         expected: dirtyState,
+        confirmed: true,
       })
       expect(partial.branchDeleted).toBe(false)
       expect(partial.kept?.map((k) => k.repo)).toEqual([subA, superRepo])
@@ -1624,6 +1630,7 @@ describe('multi-repository task-folder worktrees', () => {
       const keptBranches = await worktrees.remove(superRepo, fullRecord, {
         branch: 'keep',
         expected: readyToRemove,
+        confirmed: true,
       })
       expect(keptBranches).toEqual({ branchDeleted: false })
       expect(await exists(fullRecord.path)).toBe(false)
@@ -1641,8 +1648,9 @@ describe('multi-repository task-folder worktrees', () => {
       const removed = await worktrees.remove(superRepo, fullRecord, {
         branch: 'discard',
         expected: finalInspect,
+        confirmed: true,
       })
-      expect(removed).toEqual({ branchDeleted: true })
+      expect(removed).toMatchObject({ branchDeleted: true, saved: [{ repo: subA, count: 1 }] })
       expect(await exists(fullRecord.path)).toBe(false)
       expect(git(superRepo, 'branch', '--list', fullRecord.branch).trim()).toBe('')
       expect(git(subA, 'branch', '--list', fullRecord.branch).trim()).toBe('')

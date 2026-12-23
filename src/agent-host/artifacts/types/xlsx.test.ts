@@ -73,6 +73,35 @@ describe('workbookXlsx', () => {
     expect(formula(A2)).toBe(`='${second}'!A1+'It''s'!A1`)
     expect(book.sheets[0]!.charts).toHaveLength(1)
   })
+
+  it("keeps a filter's $ signs as they are written", async () => {
+    const values = ['$&', "$'", '$`', '$$', '$1', '<$&>']
+    const cells = Object.fromEntries([
+      ['A1', 'Pattern'],
+      ['B1', 'Price'],
+      ...values.flatMap((value, i) => [
+        [`A${i + 2}`, value],
+        [`B${i + 2}`, i],
+      ]),
+    ])
+    const filter = {
+      range: 'A1:B7',
+      columns: { A: { values }, B: { rules: [{ op: '!=', value: "$&$'$$" }] } },
+    } as const
+    const sheet = { name: 'S', cells, filter } as unknown as Workbook['sheets'][number]
+    const charts = [{ type: 'column', data: 'A1:B3', at: 'D1', title: "$& $' $$" } as const]
+    const bytes = await workbookXlsx('Test', { sheets: [{ ...sheet, charts }] })
+    const read = await xlsxWorkbook(bytes)
+    expect(read.book.sheets[0]).toMatchObject({ cells, filter, charts })
+    expect(read.lost).toEqual([])
+    const xml = await (
+      await JSZip.loadAsync(bytes)
+    )
+      .file('xl/worksheets/sheet1.xml')!
+      .async('string')
+    expect(xml.match(/<autoFilter/g)).toHaveLength(1)
+    expect(xml).toContain('<filter val="$&amp;"/><filter val="$\'"/>')
+  })
 })
 
 describe('xlsxWorkbook', () => {
@@ -270,6 +299,42 @@ describe('what xlsxWorkbook says it left out', () => {
       { kind: 'external', count: 1 },
       { kind: 'macros', count: 1 },
     ])
+  })
+
+  it('reads all text of rich cells, linked and inline ones too, and counts what is cut', async () => {
+    const runs = (...texts: string[]) => ({ richText: texts.map((text) => ({ text })) })
+    const link = (text: unknown) =>
+      ({ text, hyperlink: 'https://example.com' }) as unknown as ExcelJS.CellValue
+    const read = await made(
+      (_, sheet) => {
+        sheet.getCell('A1').value = runs('ONE\n', 'TWO')
+        sheet.getCell('A2').value = link(runs('Si', 'te'))
+        sheet.getCell('A3').value = 'inline'
+      },
+      {
+        'xl/worksheets/sheet1.xml': (xml) =>
+          xml.replace(
+            /<c r="A3"[^>]*>.*?<\/c>/,
+            '<c r="A3" t="inlineStr"><is><r><t>L1\n</t></r><r><t>L2</t></r></is></c>',
+          ),
+      },
+    )
+    expect(read.book.sheets[0]!.cells).toMatchObject({ A1: 'ONE\nTWO', A3: 'L1\nL2' })
+    expect(JSON.stringify(read.book.sheets[0]!.cells.A2)).toContain('Site')
+    const half = 'x'.repeat(20_000)
+    const long = await made((_, sheet) => {
+      sheet.getCell('A1').value = link(runs(half, half))
+    })
+    expect(long.lost).toContainEqual({ kind: 'texts', count: 1 })
+  })
+
+  it('keeps both lines of a cell through a file, wrapped', async () => {
+    const cells = { A1: { v: 'ONE\nTWO', s: 'w' } }
+    const book = { styles: { w: { wrap: true } }, sheets: [{ name: 'S', cells }] }
+    const file = new ExcelJS.Workbook()
+    await file.xlsx.load((await workbookXlsx('Test', book as Workbook)) as unknown as ArrayBuffer)
+    const cell = file.worksheets[0]!.getCell('A1')
+    expect([cell.value, cell.alignment?.wrapText]).toEqual(['ONE\nTWO', true])
   })
 
   it('finds nothing lost in an ordinary file or one Kettu wrote', async () => {

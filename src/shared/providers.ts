@@ -53,6 +53,16 @@ export interface ModelPrice {
 
 export type ProviderModelSource = 'preset' | 'synced' | 'custom'
 
+/** What the user can edit of a model, apart from its tick. */
+export type ModelEditField = 'name' | 'contextWindow' | 'price' | 'reasoning'
+
+/**
+ * True for a field the user set and false for one the user gave back to the provider. A field of a
+ * model that an earlier version marked as a whole is `maybe` edited, and so keeps its value, until
+ * a listing or a preset tells whether it is the provider's own.
+ */
+export type ModelEdits = Partial<Record<ModelEditField, boolean | 'maybe'>>
+
 export interface ProviderModel {
   /** Upstream model id without any `<provider>/` prefix. */
   id: string
@@ -87,10 +97,16 @@ export interface ProviderModel {
   missingUpstream?: boolean
   /** When a sync first missed this model, in ms since the epoch. */
   missingSince?: number
-  /** Preserves user edits when following preset manifest updates. */
+  /** The user changed the model: some of its fields, as `edits` tells, or its tick. */
   userModified?: boolean
   /** Set by the host on a `userModified` model whose tick is all the user is known to have changed. */
   onlyTicked?: boolean
+  /** The fields the user edited, kept by the host. Read it through `modelEdits`. */
+  edits?: ModelEdits
+  /** What the provider last said about the edited fields, kept by the host. */
+  reported?: Partial<
+    Pick<ProviderModel, 'name' | 'contextWindow' | 'price' | 'reasoning' | 'reasoningLevels'>
+  >
 }
 
 /** Public key state sent to clients; never contains the secret. */
@@ -434,6 +450,8 @@ export interface ProviderUpdatePatch {
   quotaSpec?: ProviderQuotaSpec | null
   budget?: ProviderBudget | null
   models?: readonly ProviderModel[]
+  /** Those of `models` that are new: refused when the provider has one with the same id by now. */
+  addedModelIds?: readonly string[]
   disabled?: boolean
   /** Null goes back to what suits the catalog's size. */
   newModels?: ProviderNewModels | null

@@ -562,5 +562,24 @@
     "stepDetails": "Details",
     "openFullSession": "Full view",
     "moreRecovery": "More"
+  },
+  "kept": {
+    "title_one": "{{count}} worktree was kept",
+    "title_other": "{{count}} worktrees were kept",
+    "uncommitted_one": "{{count}} uncommitted file",
+    "uncommitted_other": "{{count}} uncommitted files",
+    "unpushed_one": "{{count}} commit not pushed or merged",
+    "unpushed_other": "{{count}} commits not pushed or merged",
+    "unknown": "Could not be checked. Its drive may not be connected.",
+    "failed": "Could not be removed: {{message}}",
+    "inRepository": "{{name}}: {{why}}",
+    "open": "Show folder",
+    "copyPath": "Copy path",
+    "pathCopied": "Path copied",
+    "remove": "Delete…",
+    "removeTitle": "Delete the worktree of {{branch}}?",
+    "removeBody": "The task left it because it holds work that is saved nowhere else.",
+    "removed": "Removed the worktree of {{branch}}",
+    "partlyRemoved": "Part of the worktree of {{branch}} was kept"
   }
 }

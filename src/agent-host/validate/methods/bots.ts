@@ -67,6 +67,7 @@ import { memoryDecision } from '../memory'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
+import { inspection } from '../git'
 import { cutText } from '@shared/whole-text'
 
 /** Checks the parameters of the `genui.*`, `decisions.*`, `agentInbox.*`, `bots.*`, `control.*`, `surfaces.*` methods. */
@@ -440,7 +441,11 @@ export function botsValidators(
     'bots.deliveryAction': (params) => {
       const o = fields(params)
       if (!isBotDeliveryAction(o.action)) throw invalidParams('action is not a delivery action.')
-      return { requestId: string(o, 'requestId', ID_CHARS), action: o.action }
+      return {
+        requestId: string(o, 'requestId', ID_CHARS),
+        action: o.action,
+        ...(o.expected === undefined ? {} : { expected: inspection(o.expected, platform) }),
+      }
     },
     'bots.moveRequest': (params) => {
       const o = fields(params)

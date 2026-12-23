@@ -4,7 +4,12 @@
 
 import type { AgentState, AgentStatus, PlanLimit } from './agent-host'
 import { carriedLevel } from './effort'
-import { isLimitExhausted, limitsForModel, modelOptionForValue, windowParts } from './plan-limits'
+import {
+  isLimitExhausted,
+  limitsHoldingModel,
+  modelOptionForValue,
+  windowParts,
+} from './plan-limits'
 import {
   harnessOf,
   isConfigValue,
@@ -271,7 +276,7 @@ export function evaluatePreSendAccountSwitch(
   }
   const limits = input.status?.limits ?? []
   if (limits.length === 0) return null
-  const exhausted = limitsForModel(limits, input.model)
+  const exhausted = limitsHoldingModel(limits, input.model)
     .filter((limit) => isLimitExhausted(limit, input.now))
     .sort((a, b) => {
       const reachedDiff = Number(b.state === 'reached') - Number(a.state === 'reached')
@@ -343,7 +348,7 @@ function modelQuotaAvailability(
   targetModelOption: ConfigOption,
   now: number,
 ): ModelQuotaEvaluation {
-  const relevant = limitsForModel(limits, targetModelOption).filter(
+  const relevant = limitsHoldingModel(limits, targetModelOption).filter(
     (limit) => limit.resetsAt === null || (Number.isFinite(limit.resetsAt) && limit.resetsAt > now),
   )
   if (relevant.some((limit) => isLimitExhausted(limit, now))) {

@@ -75,6 +75,9 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
   const waitingModel: TurnPhase | null = modelWait
     ? { phase: 'waiting_model', count: modelWait.attempt ?? 1 }
     : null
+  // A thought whose text is hidden has no entry, only its estimate. Going silent outranks it.
+  const quiet: TurnPhase | null =
+    waitingModel ?? (estimatesThought(state) ? { phase: 'thinking', count: 1 } : null)
   const { order, byId } = state
   const running: ToolEntry[] = []
   let tools = false
@@ -87,7 +90,7 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
       continue
     }
     // A subagent's card after the message: the agent waits on it rather than writes.
-    if (entry.kind === 'subagent' && !tools) return waitingModel ?? WORKING
+    if (entry.kind === 'subagent' && !tools) return quiet ?? WORKING
     // A pending control request waits for the user instead of continuing an earlier writing phase.
     if (entry.kind === 'control_ask' && entry.outcome === null && !tools) return WORKING
     // A blocking GenUI card waits for the user instead of continuing an earlier writing phase.
@@ -115,7 +118,7 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
     if (entry.kind === 'compaction' && entry.status === 'in_progress') {
       return { phase: 'compacting', count: 1 }
     }
-    if (waitingModel) return waitingModel
+    if (quiet) return quiet
     if (entry.kind === 'thought') return entry.streaming ? { phase: 'thinking', count: 1 } : WORKING
     if (entry.kind === 'agent') return entry.streaming ? { phase: 'writing', count: 1 } : WORKING
     // The turn's own message, or anything that ends a step.
@@ -126,7 +129,11 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
     return { phase, count: running.filter((tool) => TOOL_PHASES[tool.toolKind] === phase).length }
   }
   if (running.length > 0) return WORKING
-  return waitingModel ?? WORKING
+  return quiet ?? WORKING
+}
+
+function estimatesThought({ session }: ThreadState): boolean {
+  return session.status === 'running' && (session.thinkingTokens ?? null) !== null
 }
 
 /** What a `waiting_model` phase says, on every surface that names it. */
@@ -195,7 +202,8 @@ export function writingEntryId(state: ThreadState | null | undefined): string | 
   if (
     state.session.status !== 'running' ||
     state.session.waitingBackground ||
-    state.session.modelWait != null
+    state.session.modelWait != null ||
+    estimatesThought(state)
   ) {
     return null
   }

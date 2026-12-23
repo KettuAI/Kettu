@@ -467,6 +467,7 @@ export class SessionImportDiscoveryService {
     const warnings: DiscoveryWarning[] = []
     const byKey = new Map<string, CachedDiscoveryEntry>()
     const unregisteredCounts = new Map<string, UnregisteredConfigDir>()
+    const unreadable = new Map<HarnessId, number>()
 
     // 1. Primary channel: bounded parallel disk scans (no agent spawns).
     await mapLimit(targets, TARGET_SCAN_CONCURRENCY, async (target) => {
@@ -492,6 +493,10 @@ export class SessionImportDiscoveryService {
       }
       for (const w of result.warnings ?? []) {
         warnings.push({ harnessId: target.harnessId, agentId: target.agentId, message: w })
+      }
+      if (result.unreadable) {
+        const known = unreadable.get(target.harnessId) ?? 0
+        unreadable.set(target.harnessId, known + result.unreadable)
       }
       if (target.unregistered && result.sessions.length > 0) {
         const existingDir = unregisteredCounts.get(target.canonicalConfigDir)
@@ -625,6 +630,9 @@ export class SessionImportDiscoveryService {
         (a, b) => b.sessionCount - a.sessionCount,
       ),
       warnings,
+      ...(unreadable.size > 0
+        ? { unreadable: [...unreadable].map(([harnessId, count]) => ({ harnessId, count })) }
+        : {}),
       total: matched.length,
       nextCursor,
     }
@@ -1012,7 +1020,10 @@ export class SessionImportDiscoveryService {
         input.nativeSessionId,
         input.sourceFile,
       )
-      .catch(() => [])
+      .catch((error: unknown) => {
+        if (error instanceof HostError) throw error
+        return []
+      })
   }
 
   private async collectProtocolSessions(
@@ -1090,6 +1101,7 @@ export class SessionImportDiscoveryService {
       channel: 'disk',
       ...(raw.cache !== undefined ? { cache: raw.cache } : {}),
       ...(raw.held !== undefined ? { held: raw.held } : {}),
+      ...(raw.tooLarge ? { tooLarge: true as const } : {}),
       imported: importedMatch !== null,
       ...(importedMatch
         ? {

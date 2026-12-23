@@ -100,7 +100,7 @@ function isSessionCurrentlyActive(summary: SessionSummary): boolean {
     summary.status === 'failed' ||
     summary.permissionCount > 0 ||
     (summary.directPermissionCount ?? 0) > 0 ||
-    summary.attention === 'permission' ||
+    (summary.attention === 'permission' && !summary.folderAsk) ||
     summary.attention === 'error' ||
     summary.attention === 'unread' ||
     summary.stillRunning != null ||

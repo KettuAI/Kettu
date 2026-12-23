@@ -20,6 +20,7 @@ import {
   isMergeRequest,
   pullRequestNumberPrefix,
   remoteHostOf,
+  type ChangedFile,
   type CheckRun,
   type GitStatus,
   type GitTools,
@@ -56,6 +57,8 @@ export function PullRequestPage({
   pr,
   gh,
   glab = null,
+  files,
+  changesError,
   panel,
   onHandOff,
 }: {
@@ -63,6 +66,10 @@ export function PullRequestPage({
   pr: PullRequest | null
   gh: GitTools['gh']['state'] | null
   glab?: GitTools['gh']['state'] | null
+  /** Every changed file, null while they load. */
+  files: readonly ChangedFile[] | null
+  /** Non-null when the latest load of the changes failed. */
+  changesError: string | null
   panel: string
   onHandOff: (text: string) => void
 }) {
@@ -176,7 +183,9 @@ export function PullRequestPage({
       </div>
     )
   }
-  return <CreatePullRequest status={status} panel={panel} />
+  return (
+    <CreatePullRequest status={status} files={files} changesError={changesError} panel={panel} />
+  )
 }
 
 function Loading() {

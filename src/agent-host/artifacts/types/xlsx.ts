@@ -136,7 +136,8 @@ function plain(value: unknown): CellValue {
         .map((run) => run.text)
         .join('')
         .slice(0, SHEET_LIMITS.text)
-    if (typeof o.text === 'string') return o.text.slice(0, SHEET_LIMITS.text)
+    // A link's text, which may be rich text itself.
+    if (o.text !== undefined) return plain(o.text)
     if (typeof o.error === 'string') return o.error
   }
   return null
@@ -155,7 +156,7 @@ function textLength(value: unknown): number {
   if (typeof value === 'string') return value.length
   const o = (value ?? {}) as { richText?: { text: string }[]; text?: unknown }
   if (Array.isArray(o.richText)) return o.richText.reduce((sum, run) => sum + run.text.length, 0)
-  return typeof o.text === 'string' ? o.text.length : 0
+  return o.text === undefined ? 0 : textLength(o.text)
 }
 
 function sheetIn(

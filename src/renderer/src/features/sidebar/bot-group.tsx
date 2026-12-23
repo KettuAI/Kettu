@@ -1207,7 +1207,10 @@ function BotSubChats({
           // The main chat goes by its role unless it was given a name.
           const title = isDefault ? chat.title || t('chats.main') : titleOf(chat)
           const selected = viewing && activeChatId === chat.id
-          const isWaiting = (summary?.permissionCount ?? 0) > 0 || chatReqState.waiting.has(chat.id)
+          const isWaiting =
+            (summary?.permissionCount ?? 0) > 0 ||
+            summary?.folderAsk === true ||
+            chatReqState.waiting.has(chat.id)
           const isPending = Boolean(pendingChat?.[chat.id]) || (isDefault && pendingMain)
           const isRunning =
             isPending ||

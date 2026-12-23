@@ -198,6 +198,33 @@ describe('parseExternalQuotaResponse', () => {
 describe('reconcileExternalQuotas', () => {
   const hash = quotaAccountIdentityHash('claude', 'alice@example.com')!
 
+  it('leaves an external card alone when its email has several workspaces', () => {
+    const native = (accountId: string) => ({
+      key: accountId,
+      harnessId: 'claude-code',
+      name: 'Claude Code',
+      email: 'alice@example.com',
+      accountId,
+      hostId: null,
+      limits: [makeLimit({ usedPercent: 30, observedAt: 1_770_000_100_000 })],
+      readAt: 1_770_000_100_000,
+    })
+    const input = {
+      externalSources: [{ hostId: null, source: makeSource({ sourceKey: 'plugin:p1:gw' }) }],
+      externalCards: [
+        {
+          hostId: null,
+          card: makeCard({ sourceKey: 'plugin:p1:gw', accountIdentityHash: hash }),
+        },
+      ],
+    }
+    const two = reconcileExternalQuotas({ ...input, nativeCards: [native('a'), native('b')] })
+    expect(two.nativeOverlays.size).toBe(0)
+    expect(two.groups[0]?.cards).toHaveLength(1)
+    const one = reconcileExternalQuotas({ ...input, nativeCards: [native('a'), native('a')] })
+    expect(one.totalMergedCount).toBe(1)
+  })
+
   it('merges N external sources into one native card, picking newest reading and hiding empty source groups', () => {
     const nativeLimit = makeLimit({ usedPercent: 30, observedAt: 1_770_000_100_000 })
     const pluginNewer = makeLimit({ usedPercent: 48, observedAt: 1_770_000_200_000 })

@@ -1316,6 +1316,8 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
         },
       })
     })
+    // Named after its thread, since the title's turn may come first.
+    server.on('turn/start', ({ threadId }) => ({ turn: turn(`turn-of-${String(threadId)}`) }))
     server.on('config/read', () => ({
       config: {
         sandbox_mode: 'danger-full-access',
@@ -1394,17 +1396,19 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     })
     expect(adopted.id).toBe(prepared.id)
     await window.open(adopted.id)
-    await vi.waitFor(() => {
-      expect(server.sent('turn/start')).toHaveLength(1)
-    })
-    const firstTurn = server.sent('turn/start')[0]
+    // The thread that writes the title has a turn of its own.
+    const { acpSessionId } = window.thread(adopted.id).session
+    const turns = () =>
+      server.sent('turn/start').filter(({ threadId }) => threadId === acpSessionId)
+    await vi.waitFor(() => expect(turns()).toHaveLength(1))
+    const [firstTurn] = turns()
     expect(firstTurn).not.toHaveProperty('approvalPolicy')
     expect(firstTurn).not.toHaveProperty('approvalsReviewer')
     expect(firstTurn).not.toHaveProperty('sandboxPolicy')
     const turnId = (firstTurn?.threadId as string) ?? ''
     server.notify('turn/completed', {
       threadId: turnId,
-      turn: { id: 'turn-1', items: [], status: 'completed', error: null },
+      turn: { id: `turn-of-${turnId}`, items: [], status: 'completed', error: null },
     })
     await window.untilStatus(adopted.id, 'ready')
     expect(window.thread(adopted.id).session.config.find((o) => o.id === 'mode')?.value).toBe(

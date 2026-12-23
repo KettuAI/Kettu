@@ -138,6 +138,17 @@ function same(a: CellRange, b: CellRange): boolean {
   return a.r1 === b.r1 && a.c1 === b.c1 && a.r2 === b.r2 && a.c2 === b.c2
 }
 
+const off = (node: XmlNode | null): boolean =>
+  node?.attrs.val === '0' || node?.attrs.val === 'false'
+
+function titleOf(root: XmlNode | null): string {
+  return findAll(child(child(root, 'chart'), 'title'), 't')
+    .map((t) => t.text)
+    .join('')
+    .trim()
+    .slice(0, SHEET_LIMITS.chartTitle)
+}
+
 /** A chart as the workbook keeps one, when its data is one block of the sheet laid out as ours. */
 function chartIn(root: XmlNode, sheetName: string): Omit<SheetChart, 'at'> | null {
   const chart = child(root, 'chart')
@@ -158,62 +169,57 @@ function chartIn(root: XmlNode, sheetName: string): Omit<SheetChart, 'at'> | nul
   ) {
     return null
   }
-  const first = series[0]!
-  const values = first.values!.range
-  const by: 'columns' | 'rows' =
-    values.c1 === values.c2 && values.r1 !== values.r2 ? 'columns' : 'rows'
-  const data: CellRange =
-    by === 'columns'
-      ? {
-          r1: values.r1 - 1,
-          c1: values.c1 - 1,
-          r2: values.r2,
-          c2: series[series.length - 1]!.values!.range.c2,
-        }
-      : {
-          r1: values.r1 - 1,
-          c1: values.c1 - 1,
-          r2: series[series.length - 1]!.values!.range.r2,
-          c2: values.c2,
-        }
-  if (
-    data.r1 < 0 ||
-    data.c1 < 0 ||
-    data.r2 >= SHEET_LIMITS.rows ||
-    data.c2 >= SHEET_LIMITS.columns
-  ) {
-    return null
+  const values = series[0]!.values!.range
+  const last = series[series.length - 1]!.values!.range
+  /** The chart when its series run this way and every part lies where ours would read it. */
+  const laidOut = (by: 'columns' | 'rows') => {
+    const data: CellRange = {
+      r1: values.r1 - 1,
+      c1: values.c1 - 1,
+      r2: by === 'columns' ? values.r2 : last.r2,
+      c2: by === 'columns' ? last.c2 : values.c2,
+    }
+    if (
+      data.r1 < 0 ||
+      data.c1 < 0 ||
+      data.r2 >= SHEET_LIMITS.rows ||
+      data.c2 >= SHEET_LIMITS.columns
+    ) {
+      return null
+    }
+    const out: Omit<SheetChart, 'at'> = { type, data: rangeOf(data), ...(by === 'rows' && { by }) }
+    const parts = chartParts(out as SheetChart)
+    if (
+      !parts ||
+      parts.series.length < series.length ||
+      (type !== 'pie' && parts.series.length !== series.length) ||
+      !series.every((s, i) => {
+        const at = parts.series[i]!
+        return (
+          same(at.values, s.values!.range) &&
+          (!s.name ||
+            same(
+              { r1: at.name.row, c1: at.name.col, r2: at.name.row, c2: at.name.col },
+              s.name.range,
+            )) &&
+          (!s.categories ||
+            (parts.categories !== null && same(parts.categories, s.categories.range)))
+        )
+      })
+    ) {
+      return null
+    }
+    return { out, series: parts.series.length }
   }
-  const out: Omit<SheetChart, 'at'> = { type, data: rangeOf(data), ...(by === 'rows' && { by }) }
-  // Only a chart whose every part lies where ours would read it is kept.
-  const parts = chartParts(out as SheetChart)
-  if (
-    !parts ||
-    parts.series.length < series.length ||
-    (type !== 'pie' && parts.series.length !== series.length) ||
-    !series.every((s, i) => {
-      const at = parts.series[i]!
-      return (
-        same(at.values, s.values!.range) &&
-        (!s.name ||
-          same(
-            { r1: at.name.row, c1: at.name.col, r2: at.name.row, c2: at.name.col },
-            s.name.range,
-          )) &&
-        (!s.categories || (parts.categories !== null && same(parts.categories, s.categories.range)))
-      )
-    })
-  ) {
-    return null
-  }
-  const title = findAll(child(chart, 'title'), 't')
-    .map((t) => t.text)
-    .join('')
-    .trim()
-    .slice(0, SHEET_LIMITS.chartTitle)
+  // One value a series says nothing of the way it runs; the other series, names and categories do.
+  const read = laidOut('columns') ?? laidOut('rows')
+  if (!read) return null
+  const { out } = read
+  const title = titleOf(root)
   if (title) out.title = title
   const legend = !!child(chart, 'legend')
-  if (legend !== chartLegend(out as SheetChart, parts.series.length)) out.legend = legend
+  if (legend !== chartLegend(out as SheetChart, read.series)) out.legend = legend
+  if (off(child(chart, 'plotVisOnly'))) out.hiddenCells = true
   return out
 }
 
@@ -228,81 +234,102 @@ function marker(
   return Object.values(out).every(Number.isFinite) ? out : null
 }
 
-/** A sheet's filter and charts from an .xlsx file, by sheet name. */
+type Corner = NonNullable<ReturnType<typeof marker>>
+
+/** The pixels an anchor covers from its top left corner; null when it does not say. */
+function anchorSize(
+  anchor: XmlNode,
+  from: Corner,
+  sheet: WorkbookSheet,
+): { width: number; height: number } | null {
+  let width: number
+  let height: number
+  if (anchor.name === 'oneCellAnchor') {
+    const ext = child(anchor, 'ext')
+    width = Number(ext?.attrs.cx) / EMU_PER_PX
+    height = Number(ext?.attrs.cy) / EMU_PER_PX
+  } else {
+    const to = marker(child(anchor, 'to'))
+    if (!to) return null
+    width = (to.colOff - from.colOff) / EMU_PER_PX
+    for (let c = from.col; c < to.col && c < from.col + 10_000; c++) width += columnPx(sheet, c)
+    height = (to.rowOff - from.rowOff) / EMU_PER_PX
+    for (let r = from.row; r < to.row && r < from.row + 10_000; r++) height += rowPx(sheet, r)
+  }
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return null
+  return { width: clampSize(width), height: clampSize(height) }
+}
+
+/** Where a chart that was not read lies, and its title when it says one. */
+export type UnreadChart = Pick<SheetChart, 'at' | 'width' | 'height' | 'title'>
+
+/** What `readXlsxParts` finds on one sheet. */
+export interface XlsxSheetParts {
+  filter?: SheetFilter
+  charts?: SheetChart[]
+  /** The charts a workbook cannot keep, or whose parts are damaged. */
+  unread?: UnreadChart[]
+}
+
+/** A sheet's filter and charts from an .xlsx file, by sheet name, for the sheets in `sheets`. */
 export async function readXlsxParts(
   bytes: Uint8Array,
   sheets: Map<string, WorkbookSheet>,
-): Promise<Map<string, { filter?: SheetFilter; charts?: SheetChart[] }>> {
-  const out = new Map<string, { filter?: SheetFilter; charts?: SheetChart[] }>()
+): Promise<Map<string, XlsxSheetParts>> {
+  const out = new Map<string, XlsxSheetParts>()
   let zip: JSZip
   try {
     zip = await JSZip.loadAsync(bytes)
   } catch {
     return out
   }
+  // A part that does not read is as good as missing, so it takes nothing else with it.
+  const partIn = async (part: string | undefined): Promise<XmlNode | null> => {
+    const xml = part ? await readText(zip, part).catch(() => null) : null
+    return xml ? parseXml(xml) : null
+  }
+  const relationsIn = (part: string) => relations(zip, part).catch(() => new Map<string, string>())
   for (const { name, part } of await sheetParts(zip)) {
-    const xml = await readText(zip, part)
-    const root = xml ? parseXml(xml) : null
-    if (!root) continue
-    const found: { filter?: SheetFilter; charts?: SheetChart[] } = {}
+    const sheet = sheets.get(name)
+    const root = sheet ? await partIn(part) : null
+    if (!sheet || !root) continue
+    const found: XlsxSheetParts = {}
     const auto = child(root, 'autoFilter')
     const filter = auto ? filterIn(auto) : null
     if (filter) found.filter = filter
-    const sheet = sheets.get(name) ?? { name, cells: {} }
-    const rels = await relations(zip, part)
+    const rels = await relationsIn(part)
     const charts: SheetChart[] = []
+    const unread: UnreadChart[] = []
     for (const drawing of children(root, 'drawing')) {
       const drawingPart = rels.get(drawing.attrs.id ?? '')
-      const drawingXml = drawingPart ? await readText(zip, drawingPart) : null
-      const wsDr = drawingXml ? parseXml(drawingXml) : null
+      const wsDr = await partIn(drawingPart)
       if (!drawingPart || !wsDr) continue
-      const drawingRels = await relations(zip, drawingPart)
+      const drawingRels = await relationsIn(drawingPart)
       for (const anchor of wsDr.children) {
-        if (charts.length >= SHEET_LIMITS.charts) break
         if (anchor.name !== 'twoCellAnchor' && anchor.name !== 'oneCellAnchor') continue
         const ref = find(anchor, 'graphicData')?.children.find((c) => c.name === 'chart')
-        const chartPart = drawingRels.get(ref?.attrs.id ?? '')
-        const chartXmlText = chartPart ? await readText(zip, chartPart) : null
-        const chartRoot = chartXmlText ? parseXml(chartXmlText) : null
         const from = marker(child(anchor, 'from'))
-        if (
-          !chartRoot ||
-          !from ||
-          from.row >= SHEET_LIMITS.rows ||
-          from.col >= SHEET_LIMITS.columns
-        )
-          continue
-        const read = chartIn(chartRoot, name)
-        if (!read) continue
-        let width: number
-        let height: number
-        if (anchor.name === 'oneCellAnchor') {
-          const ext = child(anchor, 'ext')
-          width = Number(ext?.attrs.cx) / EMU_PER_PX
-          height = Number(ext?.attrs.cy) / EMU_PER_PX
-        } else {
-          const to = marker(child(anchor, 'to'))
-          if (!to) continue
-          width = (to.colOff - from.colOff) / EMU_PER_PX
-          for (let c = from.col; c < to.col && c < from.col + 10_000; c++)
-            width += columnPx(sheet, c)
-          height = (to.rowOff - from.rowOff) / EMU_PER_PX
-          for (let r = from.row; r < to.row && r < from.row + 10_000; r++) height += rowPx(sheet, r)
-        }
-        if (!Number.isFinite(width) || !Number.isFinite(height)) continue
-        const chart: SheetChart = {
-          ...read,
+        if (!ref || !from) continue
+        const chartRoot = await partIn(drawingRels.get(ref.attrs.id ?? ''))
+        const size = anchorSize(anchor, from, sheet)
+        const place = {
           at: `${columnName(from.col)}${from.row + 1}`,
-        } as SheetChart
-        const w = clampSize(width)
-        const h = clampSize(height)
-        if (w !== CHART_WIDTH) chart.width = w
-        if (h !== CHART_HEIGHT) chart.height = h
-        charts.push(chart)
+          ...(size && size.width !== CHART_WIDTH && { width: size.width }),
+          ...(size && size.height !== CHART_HEIGHT && { height: size.height }),
+        }
+        const fits =
+          charts.length < SHEET_LIMITS.charts &&
+          from.row < SHEET_LIMITS.rows &&
+          from.col < SHEET_LIMITS.columns
+        const read = chartRoot && size && fits ? chartIn(chartRoot, name) : null
+        const title = titleOf(chartRoot)
+        if (read) charts.push({ ...read, ...place })
+        else unread.push({ ...place, ...(title && { title }) })
       }
     }
     if (charts.length > 0) found.charts = charts
-    if (found.filter || found.charts) out.set(name, found)
+    if (unread.length > 0) found.unread = unread
+    if (found.filter || found.charts || found.unread) out.set(name, found)
   }
   return out
 }

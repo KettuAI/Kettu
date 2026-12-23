@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { isContextualUserText } from '../codex/context-usage'
 import { isReservedCodexTitle } from '../codex/mapper'
+import { zstdSource } from '../usage/lines'
 import {
   extractBlockText,
   isRecord,
@@ -14,6 +15,7 @@ import {
   sanitizeSnippet,
   tailLines,
 } from './bounded-io'
+import { isCompressedRollout } from './codex-rollouts'
 
 /** How far into a rollout its first prompt is looked for. */
 export const MAX_FIRST_PROMPT_BYTES = 2 * 1024 * 1024
@@ -63,25 +65,40 @@ export function codexPromptOfLine(line: string): string | null {
   return sanitizeSnippet(prompt) ? prompt : null
 }
 
+async function* rolloutChunks(file: string): AsyncIterable<Buffer> {
+  if (isCompressedRollout(file)) {
+    yield* zstdSource(file).chunks(0)
+    return
+  }
+  const handle = await open(file, 'r')
+  try {
+    for (let position = 0; ;) {
+      const chunk = Buffer.allocUnsafe(CHUNK_BYTES)
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position)
+      if (bytesRead === 0) return
+      position += bytesRead
+      yield chunk.subarray(0, bytesRead)
+    }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
 /** The first prompt within the first `maxBytes` of a rollout, reading no further than it. */
 export async function readCodexFirstPrompt(
   file: string,
   maxBytes = MAX_FIRST_PROMPT_BYTES,
 ): Promise<string | null> {
-  let handle
   try {
-    handle = await open(file, 'r')
     // The parts of a line that is longer than a chunk, joined once its end is read.
     let parts: Buffer[] = []
-    let position = 0
-    while (position < maxBytes) {
-      const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, maxBytes - position))
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position)
-      if (bytesRead === 0) return codexPromptOfLine(Buffer.concat(parts).toString('utf8'))
-      position += bytesRead
+    let left = maxBytes
+    for await (const read of rolloutChunks(file)) {
+      const chunk = read.subarray(0, left)
+      left -= chunk.length
       let start = 0
       for (;;) {
-        const end = chunk.subarray(0, bytesRead).indexOf(NEWLINE, start)
+        const end = chunk.indexOf(NEWLINE, start)
         if (end < 0) break
         const line = Buffer.concat([...parts, chunk.subarray(start, end)]).toString('utf8')
         const prompt = codexPromptOfLine(line)
@@ -89,13 +106,12 @@ export async function readCodexFirstPrompt(
         parts = []
         start = end + 1
       }
-      parts.push(chunk.subarray(start, bytesRead))
+      if (left === 0) return null
+      parts.push(chunk.subarray(start))
     }
-    return null
+    return codexPromptOfLine(Buffer.concat(parts).toString('utf8'))
   } catch {
     return null
-  } finally {
-    await handle?.close().catch(() => {})
   }
 }
 

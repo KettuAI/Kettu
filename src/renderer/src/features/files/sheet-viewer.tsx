@@ -46,8 +46,12 @@ import {
   type Axis,
   firstCellFrom,
   indexAt,
+  type AxisPlace,
   makeAxis,
   mergesIn,
+  placeAt,
+  positionOf,
+  rowCells,
   cellText,
   scaleSheetSize,
   sheetZoomMetrics,
@@ -67,8 +71,8 @@ const OVERSCAN = 4
 const ROW_CHUNK = 24
 const COL_CHUNK = 4
 
-/** Where each sheet was left, at 100% scale, so another tab and back finds the place it was at. */
-const positions = new BoundedMap<string, { top: number; left: number }>(100)
+/** The row and column each sheet was left at, so another tab and back finds them at any zoom. */
+const positions = new BoundedMap<string, { row: AxisPlace; col: AxisPlace }>(100)
 /** Each workbook's zoom factor, so another tab and back keeps the chosen density. */
 const zooms = new BoundedMap<string, number>(100)
 
@@ -321,17 +325,13 @@ function SheetGrid({
   zoom: number
   onWheelZoom: (deltaY: number, deltaMode: number) => boolean
 }) {
+  const { t } = useTranslation('files')
   const box = useRef<HTMLDivElement>(null)
   const [drawn, setDrawn] = useState<Drawn | null>(null)
   const pendingAnchor = useRef<{ x: number; y: number } | null>(null)
-  const prevLayout = useRef<{
-    placeKey: string
-    headWidth: number
-    headHeight: number
-    rowsTotal: number
-    colsTotal: number
-    zoom: number
-  } | null>(null)
+  const prevLayout = useRef<{ placeKey: string; layout: typeof layout } | null>(null)
+  // Where the grid was scrolled to: once a zoom makes it smaller, the page itself cuts it short.
+  const scrolled = useRef({ left: 0, top: 0 })
   const latestWheel = useRef(onWheelZoom)
   useEffect(() => {
     latestWheel.current = onWheelZoom
@@ -347,11 +347,6 @@ function SheetGrid({
       metrics,
     }
   }, [sheet, zoom])
-
-  const layoutZoomRef = useRef(layout.metrics.zoom)
-  useLayoutEffect(() => {
-    layoutZoomRef.current = layout.metrics.zoom
-  }, [layout.metrics.zoom])
 
   const measure = useCallback(() => {
     const el = box.current
@@ -389,40 +384,18 @@ function SheetGrid({
     if (!prev || prev.placeKey !== placeKey) {
       const saved = positions.get(placeKey)
       if (saved) {
-        el.scrollTop = saved.top * metrics.zoom
-        el.scrollLeft = saved.left * metrics.zoom
+        el.scrollTop = positionOf(rows, saved.row)
+        el.scrollLeft = positionOf(cols, saved.col)
       }
-    } else if (prev.zoom !== metrics.zoom) {
+    } else if (prev.layout.metrics.zoom !== metrics.zoom) {
       const anchor = pendingAnchor.current
       pendingAnchor.current = null
-      const nextScroll = anchoredSheetScroll({
-        scrollLeft: el.scrollLeft,
-        scrollTop: el.scrollTop,
-        prevHeadWidth: prev.headWidth,
-        prevHeadHeight: prev.headHeight,
-        nextHeadWidth: metrics.headWidth,
-        nextHeadHeight: metrics.headHeight,
-        prevColsTotal: prev.colsTotal,
-        nextColsTotal: cols.total,
-        prevRowsTotal: prev.rowsTotal,
-        nextRowsTotal: rows.total,
-        anchor,
-      })
-      el.scrollLeft = nextScroll.left
-      el.scrollTop = nextScroll.top
-      positions.set(placeKey, {
-        top: el.scrollTop / metrics.zoom,
-        left: el.scrollLeft / metrics.zoom,
-      })
+      const next = anchoredSheetScroll(prev.layout, layout, scrolled.current, anchor)
+      el.scrollLeft = next.left
+      el.scrollTop = next.top
     }
-    prevLayout.current = {
-      placeKey,
-      headWidth: metrics.headWidth,
-      headHeight: metrics.headHeight,
-      rowsTotal: rows.total,
-      colsTotal: cols.total,
-      zoom: metrics.zoom,
-    }
+    prevLayout.current = { placeKey, layout }
+    scrolled.current = { left: el.scrollLeft, top: el.scrollTop }
     measure()
   }, [placeKey, layout, measure])
 
@@ -497,19 +470,16 @@ function SheetGrid({
           {r + 1}
         </div>,
       )
-      let next = r < sheet.rows ? firstCellFrom(sheet, r, c0) : 0
+      const from = r < sheet.rows ? firstCellFrom(sheet, r, c0) : 0
       const end = r < sheet.rows ? sheet.rowStart[r + 1]! : 0
-      for (let c = c0; c <= c1; c++) {
-        const width = sizeOf(cols, c)
-        if (width === 0) continue
-        const held = next < end && sheet.cellCol[next] === c ? next++ : -1
+      for (const { col: c, cell: held } of rowCells(cols, sheet.cellCol, from, end, c0, c1)) {
         if (merges.some((m) => r >= m[0] && r <= m[2] && c >= m[1] && c <= m[3])) continue
         cells.push(
           <div
             key={`${r}:${c}`}
             className="kp-sheet__cell"
             data-kind={held < 0 ? undefined : sheet.cellKind[held]}
-            style={{ left: headWidth + startOf(cols, c), top, width, height }}
+            style={{ left: headWidth + startOf(cols, c), top, width: sizeOf(cols, c), height }}
           >
             {held < 0 ? null : cellText(sheet, held)}
           </div>,
@@ -517,6 +487,9 @@ function SheetGrid({
       }
     }
     for (const [r, c, r2, c2] of merges) {
+      const width = startOf(cols, c2 + 1) - startOf(cols, c)
+      const height = startOf(rows, r2 + 1) - startOf(rows, r)
+      if (width === 0 || height === 0) continue
       const text = textAt(sheet, r, c)
       const index = r < sheet.rows ? firstCellFrom(sheet, r, c) : 0
       cells.push(
@@ -527,8 +500,8 @@ function SheetGrid({
           style={{
             left: headWidth + startOf(cols, c),
             top: headHeight + startOf(rows, r),
-            width: startOf(cols, c2 + 1) - startOf(cols, c),
-            height: startOf(rows, r2 + 1) - startOf(rows, r),
+            width,
+            height,
           }}
         >
           {text}
@@ -552,9 +525,9 @@ function SheetGrid({
       className="kp-sheet__scroll"
       style={scrollVars}
       onScroll={(event) => {
-        const { scrollTop, scrollLeft } = event.currentTarget
-        const currentZoom = layoutZoomRef.current
-        positions.set(placeKey, { top: scrollTop / currentZoom, left: scrollLeft / currentZoom })
+        const { scrollTop: top, scrollLeft: left } = event.currentTarget
+        scrolled.current = { left, top }
+        positions.set(placeKey, { row: placeAt(rows, top), col: placeAt(cols, left) })
         measure()
       }}
     >
@@ -564,7 +537,8 @@ function SheetGrid({
       >
         <div className="kp-sheet__cells">
           {cells}
-          {sheet.charts.map(({ chart, data, row, col }, i) => {
+          {sheet.charts.map((shown, i) => {
+            const { chart, row, col } = shown
             const width = scaleSheetSize(chart.width ?? CHART_WIDTH, metrics.zoom)
             const height = scaleSheetSize(chart.height ?? CHART_HEIGHT, metrics.zoom)
             return (
@@ -578,14 +552,21 @@ function SheetGrid({
                   height,
                 }}
               >
-                <SheetChartView
-                  type={chart.type}
-                  title={chart.title}
-                  legend={chartLegend(chart, data.series.length)}
-                  data={data}
-                  width={width}
-                  height={height}
-                />
+                {shown.data ? (
+                  <SheetChartView
+                    type={shown.chart.type}
+                    title={chart.title}
+                    legend={chartLegend(shown.chart, shown.data.series.length)}
+                    data={shown.data}
+                    width={width}
+                    height={height}
+                  />
+                ) : (
+                  <figcaption className="kp-sheet__unread">
+                    {chart.title && <strong>{chart.title}</strong>}
+                    {t('preview.sheetChartUnread')}
+                  </figcaption>
+                )}
               </figure>
             )
           })}

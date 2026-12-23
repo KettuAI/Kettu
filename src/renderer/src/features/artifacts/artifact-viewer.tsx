@@ -706,6 +706,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     id,
     title,
     shown: shown ?? null,
+    latest,
     doc,
     summary: summary ?? null,
     agents,
@@ -1425,7 +1426,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
   let layout: 'float' | 'beside' = 'beside'
   let ground: 'dots' | 'plain' = 'plain'
   if (states.error === 'previewOnly') {
-    body = <PreviewOnly id={id} title={title} summary={summary ?? null} />
+    body = (
+      <PreviewOnly id={id} title={title} canvas={kind === 'canvas'} summary={summary ?? null} />
+    )
   } else if (states.error) {
     if (kind === 'canvas' || kind === 'slides') ground = 'dots'
     // The shell stays: the kind's sketch, why, Retry or what else may open, and the agent's repair.
@@ -2179,7 +2182,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
     onOpenMain: panel ? () => openArtifact(id) : null,
     share:
       showing && shown && shares && !states.gone && !states.inTrash
-        ? { id, title, shown: shown.version, head: head ?? shown.version }
+        ? {
+            id,
+            title,
+            shown: shown.version,
+            head: head ?? shown.version,
+            canvas: shown.canvas !== null,
+            latest,
+          }
         : null,
     exporting:
       showing && shown && summary && !summary.deletedAt ? (
@@ -2187,6 +2197,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           id={id}
           title={title}
           version={shown.version}
+          latest={latest}
           files={shown.files}
           type={summary.type}
           canvas={shown.canvas !== null}
@@ -2204,6 +2215,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             id,
             title,
             version: shown?.version ?? summary.version,
+            latest: earlier === null,
             versions: summary.version,
             files: shown?.files ?? summary.files,
             sessionId: summary.sessionId,

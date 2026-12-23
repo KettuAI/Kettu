@@ -84,6 +84,8 @@
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
     "externalWorktreeProtected": "This session uses an external Git worktree that Kettu did not create, so it cannot be removed or modified automatically.",
     "importCwdMissing": "The original folder {{path}} no longer exists on disk. Choose a replacement folder or import as a transcript replica.",
+    "importTooLarge": "This session is too large to import: its compressed history expands to more than 1 GB.",
+    "importUnreadable": "The compressed history of this session is damaged and could not be read.",
     "unregisteredConfigDir": "This session belongs to an isolated {{agent}} configuration folder ({{path}}) that is not registered in Kettu. Register that folder as an independent agent or continue with another agent.",
     "importedResumableTitle": "Resumable session from {{agent}}",
     "importedResumableDescription": "Earlier messages are stored inside {{agent}}. Send a message to resume this conversation in place.",
@@ -258,6 +260,11 @@
   "notice": {
     "pluginRouted": "{{plugin}} sent this turn to {{to}}",
     "pluginHeld": "{{plugin}} held your message",
+    "commitsSaved": {
+      "title_one": "Kept 1 commit of the deleted worktree",
+      "title_other": "Kept {{count}} commits of the deleted worktree",
+      "description": "No branch leads to them any more. They stay for {{days}} days as {{ref}} in {{repo}}. To get them back, run there: git branch recovered {{ref}}"
+    },
     "worktreeKept": {
       "title": "Worktree kept",
       "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
@@ -972,6 +979,7 @@
     "outsideRoot": "Worktree folder outside its root",
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
     "changedSinceInspected": "The worktree changed since it was inspected",
+    "unsavedCommits": "The worktree has commits on no branch or on another one, which removing it could lose. Look at it again, with a current version of Kettu.",
     "notOfProject": "The folder is not a worktree of this project",
     "branchGone": "Branch {{branch}} no longer exists",
     "setupStopped": "stopped",
@@ -1896,6 +1904,8 @@
     "canvasInvalid": "{{file}} of {{id}} is not valid: {{reason}}",
     "canvasUnsaved": "The user's latest changes to {{id}} could not be saved yet, so nothing was written over them. Kettu keeps trying to save them; wait a moment, then try again.",
     "canvasUnsavedRefused": "The user's latest changes to {{id}} cannot be saved, so nothing was written over them. The canvas in Kettu says what the user can do; try again after that.",
+    "canvasUnsavedRead": "The user's latest changes to {{id}} could not be saved yet, so its latest version is without them. Kettu keeps trying to save them; wait a moment, then read it again, or read version {{version}} to see it without them.",
+    "canvasUnsavedReadRefused": "The user's latest changes to {{id}} cannot be saved, so its latest version is without them. The canvas in Kettu says what the user can do; read version {{version}} to see it without them.",
     "pptxNoBytes": "PowerPoint export gave no bytes",
     "importedFrom": "Imported from {{file}}",
     "importedPictures_one": "{{count}} element as a picture",
@@ -2948,6 +2958,7 @@
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",
         "failedOutside": "This did not finish. The owner has been told.",
+        "interrupted": "This was not finished: Kettu was restarted several times while working on it. Send a new message to start it again.",
         "failedTitle": "An answer in {{chat}} did not finish",
         "done": "Done.",
         "notSent": "Could not send it to the chat.",

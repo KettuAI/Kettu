@@ -1796,7 +1796,9 @@
       "kept": "worktree kept"
     },
     "waitsTitle": "{{project}} is ready, how to deliver it",
-    "stuckTitle": "{{project}} is not delivered"
+    "stuckTitle": "{{project}} is not delivered",
+    "discardTitle": "Discard “{{summary}}”?",
+    "discardBody": "Its worktree and branch are deleted. This work is saved nowhere else."
   },
   "workflow": {
     "step": "Step {{at}} / {{total}} · {{name}}",

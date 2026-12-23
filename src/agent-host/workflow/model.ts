@@ -44,6 +44,7 @@ import {
   type TaskStatus,
   type TaskStepModelPolicy,
 } from '@shared/workflow'
+import type { WorktreeHold } from '@shared/git'
 import type { AgentId } from '@shared/thread'
 import type { WorktreeRecord } from '../storage'
 
@@ -58,6 +59,8 @@ export interface LaneRecord {
   /** The commit a parallel branch's worktree is cut from when its first step starts. */
   base: string | null
   state: 'open' | 'merged' | 'abandoned' | 'removed'
+  /** Why its worktree is still there although the branch is done with. */
+  kept?: WorktreeHold[]
   createdAt: number
 }
 

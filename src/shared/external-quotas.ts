@@ -594,6 +594,8 @@ export interface NativeDedupCardInput {
   harnessId: string
   name: string
   email: string | null
+  /** The vendor's own id for the account, hashed, where its email may have several workspaces. */
+  accountId?: string | null
   hostId: string | null
   limits: PlanLimit[]
   balances?: ProviderBalance[]
@@ -673,7 +675,8 @@ function hostSourceGroupId(hostId: string | null, sourceKey: string): string {
  * - Indexes native subscription cards by `quotaAccountIdentityHash(harnessId, email)`.
  * - Merges matching single-account external cards into the native card (picking the newest full
  *   `limits` reading by `observedAt`, tie-breaking `native > provider > plugin`, inheriting
- *   `route.providerId` for composer matching, and recording full provenance).
+ *   `route.providerId` for composer matching, and recording full provenance). An email with several
+ *   workspaces matches none of them, since an external card names only the email.
  * - Deduplicates matching single-account external cards across multiple external tools/plugins into
  *   one winning card (same recency + priority tie-break), keeping pooled summary cards and
  *   unidentified anonymous cards untouched.
@@ -686,12 +689,17 @@ export function reconcileExternalQuotas(input: {
   externalCards: readonly HostExternalQuotaCard[]
 }): ReconciledExternalQuotas {
   const nativeByHash = new Map<string, NativeDedupCardInput>()
+  const ambiguous = new Set<string>()
   for (const native of input.nativeCards) {
     const hash = quotaAccountIdentityHash(native.harnessId, native.email)
-    if (hash && !nativeByHash.has(hash)) {
-      nativeByHash.set(hash, native)
+    if (!hash) continue
+    const first = nativeByHash.get(hash)
+    if (!first) nativeByHash.set(hash, native)
+    else if (first.accountId && native.accountId && first.accountId !== native.accountId) {
+      ambiguous.add(hash)
     }
   }
+  for (const hash of ambiguous) nativeByHash.delete(hash)
 
   const nativeOverlays = new Map<string, NativeCardMergeOverlay>()
   const mergedCountByGroup = new Map<string, number>()

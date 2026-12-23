@@ -4023,6 +4023,25 @@ describe('worktree requests', () => {
       branch: 'delete',
       expected,
     })
+    // What tells the host that commits outside the branch were shown must reach it.
+    const shown = { ...expected, checkout: 'b'.repeat(40), unsavedHead: true }
+    expect(
+      posix['worktrees.remove']({ sessionId: 's', branch: 'keep', expected: shown }),
+    ).toMatchObject({ expected: shown })
+    expect(
+      posix['bots.deliveryAction']({ requestId: 'r', action: 'discard', expected: shown }),
+    ).toEqual({ requestId: 'r', action: 'discard', expected: shown })
+    expect(
+      posix['tasks.removeWorktree']({ taskId: 't-0123456789ab', lane: 'l', expected: shown }),
+    ).toEqual({ taskId: 't-0123456789ab', lane: 'l', expected: shown })
+    rejects(() => posix['tasks.removeWorktree']({ taskId: 't-0123456789ab', lane: 'l' }))
+    rejects(() =>
+      posix['worktrees.remove']({
+        sessionId: 's',
+        branch: 'keep',
+        expected: { ...expected, checkout: '--all' },
+      }),
+    )
     rejects(() => posix['worktrees.remove']({ sessionId: 's', branch: 'force', expected }))
     rejects(() => posix['worktrees.remove']({ sessionId: 's', branch: 'keep' }))
     rejects(() =>
