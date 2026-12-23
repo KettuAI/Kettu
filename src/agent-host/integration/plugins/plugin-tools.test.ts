@@ -9,6 +9,7 @@ import type { PluginTools } from '../../plugin-runtime/tools'
 import type { PluginKettuToolResult } from '../../plugin-runtime/kettu-tools'
 import type { PluginControls } from '@shared/plugin-controls'
 import { pluginToolName } from '@shared/plugins'
+import { MARK_ONLY, routineHoldOf } from '@shared/routine-hold'
 import type { HostSettings } from '@shared/settings'
 import type { AgentTerminal, TerminalCall } from '@shared/terminal-agent'
 import { startTestHost, type TestHost, type TestPort } from '../../testing/harness'
@@ -185,6 +186,43 @@ describe('a plugin that uses Kettu’s own tools', () => {
 
     const asked = h.window.events.filter((event) => /ask|permission/i.test(event.type))
     expect(asked).toEqual([])
+  })
+
+  it('makes, changes, runs and deletes a Routine, marked as not the own of the owner', async () => {
+    const h = await installed(EVERY)
+    const { project } = h.host
+    const done = async (name: string, input: unknown) => {
+      const answer = await h.run(name, input, { project })
+      expect(answer.failed, `${name}: ${answer.text}`).toBe(false)
+      return answer
+    }
+    const routines = async () => (await h.window.request('routines.list', undefined)).routines
+
+    await done('create_routine', {
+      name: 'Nightly',
+      prompt: 'Look around.',
+      agent: 'fake-agent',
+      schedule: { kind: 'weekly', days: [1], time: '03:00' },
+    })
+    const [made] = await routines()
+    expect(made).toMatchObject({ name: 'Nightly' })
+    expect(routineHoldOf(made!)).toEqual(MARK_ONLY)
+
+    // Saved by the user it is theirs, until the plugin changes it again.
+    const routine = made!.id
+    await h.window.request('routines.update', { routineId: routine, changes: { name: 'Mine' } })
+    expect(routineHoldOf((await routines())[0]!)).toBeNull()
+    await done('update_routine', { routine, prompt: 'Look around twice.' })
+    const [changed] = await routines()
+    expect(changed).toMatchObject({ prompt: 'Look around twice.' })
+    expect(routineHoldOf(changed!)).toEqual(MARK_ONLY)
+
+    await done('run_routine', { routine })
+    const { runs } = await h.window.request('routines.runs', { routineId: routine })
+    expect(runs).toEqual([expect.objectContaining({ trigger: 'manual' })])
+
+    await done('delete_routine', { routine })
+    expect(await routines()).toEqual([])
   })
 
   it('is refused what its permissions do not cover, and what no plugin may do', async () => {
