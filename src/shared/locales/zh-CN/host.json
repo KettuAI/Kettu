@@ -1888,6 +1888,8 @@
     "canvasInvalid": "{{id}} 的 {{file}} 无效：{{reason}}",
     "canvasUnsaved": "{{id}} 上用户最新的改动还没能保存，所以没有写入新的内容。Kettu 会继续尝试保存，请稍后再试。",
     "canvasUnsavedRefused": "{{id}} 上用户最新的改动无法保存，所以没有写入新的内容。请先按画布上的提示处理，再试一次。",
+    "canvasUnsavedRead": "{{id}} 上用户最新的改动还没能保存，最新版本里没有这些改动。Kettu 会继续尝试保存，请稍后再读；也可以读取版本 {{version}}，查看没有这些改动的内容。",
+    "canvasUnsavedReadRefused": "{{id}} 上用户最新的改动无法保存，最新版本里没有这些改动。用户可以按画布上的提示处理；也可以读取版本 {{version}}，查看没有这些改动的内容。",
     "pptxNoBytes": "导出 PowerPoint 没有得到任何内容",
     "importedFrom": "从 {{file}} 导入",
     "importedPictures_other": "{{count}} 个元素转成了图片",

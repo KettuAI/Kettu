@@ -225,6 +225,7 @@ export const ArtifactCard = memo(function ArtifactCard({
     id,
     title,
     version: summary?.version ?? 0,
+    latest: true,
     versions: summary?.version ?? 0,
     files: summary?.files ?? 0,
     sessionId: summary?.sessionId ?? '',
@@ -529,6 +530,8 @@ export const ArtifactCard = memo(function ArtifactCard({
           title={title}
           shown={summary.version}
           head={summary.version}
+          canvas={target.kind === 'canvas'}
+          latest
           open={sharing}
           onOpenChange={setSharing}
         />

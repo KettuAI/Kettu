@@ -130,7 +130,14 @@ export interface BarProps {
   onPresent: (() => void) | null
   /** Shows it in the main area's viewer, from the side panel only. */
   onOpenMain: (() => void) | null
-  share: { id: string; title: string; shown: number; head: number } | null
+  share: {
+    id: string
+    title: string
+    shown: number
+    head: number
+    canvas: boolean
+    latest: boolean
+  } | null
   /** The Export button, in the main area's bar and in a maximized side panel. */
   exporting: ReactNode
   menu: { target: MenuTarget; options: MenuOptions } | null
