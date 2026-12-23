@@ -36,16 +36,14 @@ const glideSubagents = rowGlide('li > button', '[data-popup-open]')
 const nothing = () => {}
 
 /**
- * A session's sub-agents on its row: a count with a spinner while any runs, and on hover the list,
- * each jumping to its block in the session's thread. Finished ones show only when chosen.
+ * The sub-agents of a row's session, or of all the chats a folded Bot's row stands for: a count with a spinner while any runs, and on hover the list,
+ * each jumping to its block in its session's thread. Finished ones show only when chosen.
  */
 export function SubagentBadge({
-  parent,
   subagents,
   onOpen,
   onPopupOpenChange,
 }: {
-  parent: SessionSummary
   subagents: SessionSummary[]
   /** The badge's list opened, taking the place of the row's own card. */
   onOpen: () => void
@@ -90,7 +88,11 @@ export function SubagentBadge({
           />
         }
       >
-        <Glyph icon={SUBAGENT_ICON} size={11} className="size-[11px]! text-tertiary" />
+        <Glyph
+          icon={SUBAGENT_ICON}
+          size={11}
+          className="kettu-subagent-badge__icon size-[11px]! text-tertiary"
+        />
         {count}
         {running > 0 && (
           <RingSpinner data-running-mark aria-hidden className="size-[9px] border-[1.25px]" />
@@ -119,7 +121,7 @@ export function SubagentBadge({
           >
             {listed.map((child) => (
               <li key={child.id}>
-                <SubagentItem parent={parent} child={child} />
+                <SubagentItem child={child} />
               </li>
             ))}
           </ul>
@@ -134,12 +136,13 @@ export function SubagentBadge({
   )
 }
 
-function SubagentItem({ parent, child }: { parent: SessionSummary; child: SessionSummary }) {
+function SubagentItem({ child }: { child: SessionSummary }) {
   const { t } = useTranslation('sidebar')
   useLoadSubagent(child, true)
   const digest = useSubagentDigest(child.id)
   const progress = useProgressOf(child, digest)
-  const parentConfig = useSessionView(parent.id)?.config
+  const parentId = child.parentId ?? child.id
+  const parentConfig = useSessionView(parentId)?.config
   const model = subagentModelName(parentConfig, digest?.model)
   const agent = agentName(child.agentId, hostOfSession(child))
   const running = subagentRunning(child)
@@ -160,7 +163,7 @@ function SubagentItem({ parent, child }: { parent: SessionSummary; child: Sessio
         render={
           <button
             type="button"
-            onClick={() => revealSubagent(parent.id, child.id)}
+            onClick={() => revealSubagent(parentId, child.id)}
             className="flex min-h-10 w-full items-center gap-[9px] rounded-lg px-2 py-[5px] text-left outline-none focus-ring data-popup-open:bg-selected"
           />
         }

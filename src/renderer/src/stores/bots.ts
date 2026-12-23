@@ -5,7 +5,7 @@
 
 import type { WorktreeInspection } from '@shared/git'
 import { create } from 'zustand'
-import type { SessionSummary } from '@shared/agent-host'
+import type { HostParams, SessionSummary } from '@shared/agent-host'
 import { applyPackAvatarAcrossHosts } from '@shared/avatar-packs'
 import {
   authorizedHostsFromGrants,
@@ -86,6 +86,7 @@ import {
 } from '@renderer/lib/host'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import { loadBotGroups } from './bot-groups'
+import { forgetBotChatLists } from './bot-chat-list'
 import { botChatsBefore, keepShownBotChat, shownBotChatAfter } from './bot-chat-views'
 import {
   migratePromptStashScope,
@@ -537,13 +538,7 @@ interface BotsStore {
     options?: { sourceHostId?: string | null },
   ): Promise<BotView>
   ensureAvatarLoaded(botId: string, fileKey: string): Promise<void>
-  handoff(params: {
-    botId: string
-    sessionId: string
-    text: string
-    content?: UserContent[]
-    contextSummary?: string
-  }): Promise<{ botSessionId: string; entryId: string }>
+  handoff(params: HostParams<'bots.handoff'>): Promise<{ botSessionId: string; entryId: string }>
   listWorkspace(botId: string, path?: string): Promise<BotWorkspaceList>
   readWorkspaceFile(botId: string, path: string): Promise<BotWorkspaceFileContent>
   cleanWorkspace(botId: string, path?: string): Promise<{ removed: number }>
@@ -1158,13 +1153,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       cleanupDeletedBotPromptStash(id, prevById[id])
     }
     for (const bot of bots) {
-      const previous = prevById[bot.id]
-      if (previous) reconcileBotPromptStash(previous, bot)
+      if (prevById[bot.id]) reconcileBotPromptStash(prevById[bot.id]!, bot)
     }
-    const nextChannels = scopeBotChannels(
-      hostId,
-      Array.isArray(list?.channels) ? list.channels : [],
-    )
+    forgetBotChatLists((id) => hostOfBotKey(id) === hostId && !ids.has(id))
+    const channels = Array.isArray(list?.channels) ? list.channels : []
+    const nextChannels = scopeBotChannels(hostId, channels)
     if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
     else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
     relinkSentWork(hostId)
@@ -2020,6 +2013,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     })
     cleanupDeletedBotPromptStash(scopedId, removedBot)
+    forgetBotChatLists((id) => id === scopedId)
   },
 
   receiveRequest(rawRequest, hostId) {

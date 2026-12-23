@@ -34,6 +34,7 @@ import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { highestGrantLevel } from '@shared/bot-grants'
+import { orderBotChats } from '@shared/bot-chat-order'
 import { botChatCount, botHasMoreChats } from '@shared/bot-paging'
 import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
@@ -160,6 +161,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { useBotChatListStore } from '@renderer/stores/bot-chat-list'
 import { loadBotCommands, useBotCommands } from '@renderer/stores/bot-commands'
 import { loadKettuCommands, useKettuCommands } from '@renderer/stores/kettu-commands'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
@@ -240,7 +242,9 @@ import { BotMemoryDocPage } from './bot-memory-doc'
 import { BotProfileColumn } from './bot-panel'
 import { BotColumnResizer } from './bot-panel-resizer'
 import { useBotColumnCounts, useBotOpenChatSummaries } from './bot-task-extras'
+import { BotWorkNow } from './bot-work-now'
 import { BotWorkRecord } from './bot-work-record'
+import { useBotOpenWork } from './use-bot-open-work'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
 import { useChannelChatHint } from './channel-roles'
@@ -1641,15 +1645,17 @@ function ChatStripRow({
       })),
     [chats, states, defaultChatId, untitled],
   )
+  const chatOrder = useBotChatListStore((s) => s.order[bot.id])
   const stripPlan = useMemo(
     () =>
       planBotChatStrip({
         chats: stripItems,
         defaultChatId,
         shownChatId: shown.id,
+        order: chatOrder,
         containerWidth: stripWidth,
       }),
-    [stripItems, defaultChatId, shown.id, stripWidth],
+    [stripItems, defaultChatId, shown.id, chatOrder, stripWidth],
   )
 
   return (
@@ -1950,11 +1956,8 @@ function AllChatsMenu({
   const openCount = botChatCount(bot, 'open')
   const now = useNow()
   const lead = chats.find((chat) => chat.id === defaultChatId) ?? chats[0]!
-  const others = chats.filter((chat) => chat.id !== lead.id)
-  const ordered = [
-    lead,
-    ...[...others].sort((a, b) => (states[b.id]?.at ?? 0) - (states[a.id]?.at ?? 0)),
-  ]
+  const chatOrder = useBotChatListStore((s) => s.order[bot.id])
+  const ordered = orderBotChats(chats, lead.id, chatOrder, (chat) => states[chat.id]?.at ?? 0)
   const fail = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
   const describe = (chat: BotChat): string => {
     const state = states[chat.id]
@@ -2212,6 +2215,8 @@ export function BotEmptyComposer({
   // `pendingMain` is the default chat's, which the first chat need not be any more.
   const sendsToMain = isMain && isBotDefaultChat(bot, shownChat)
   const showHero = soleEmpty ?? isMain
+  const openWork = useBotOpenWork(bot.id, offline)
+  const workNow = isMain && openWork.length > 0 && <BotWorkNow bot={bot} work={openWork} />
   const pendingKey = botEmptyStartKey(bot.id, shownChat.id)
   const sendChat = useBotsStore((s) => s.sendChat)
   const storePending = useBotsStore((s) =>
@@ -2723,7 +2728,7 @@ export function BotEmptyComposer({
       >
         <div className="kbw-chat-empty">
           <div className="kbw-chat-empty__inner">
-            <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />
+            {workNow || <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />}
             <h2 className="kbw-chat-empty__title">{t('chats.emptyTitle')}</h2>
             <p className="kbw-chat-empty__desc">{t('chats.emptyBody', { name: bot.name })}</p>
             {!offline && (
@@ -2768,6 +2773,7 @@ export function BotEmptyComposer({
     >
       <div className="kbw-empty">
         <div className="kbw-empty__inner">
+          {workNow}
           <div className="kbw-hero">
             <BotAvatar
               avatar={bot.avatar}
@@ -2807,7 +2813,7 @@ export function BotEmptyComposer({
 
           {composer}
 
-          {!offline && (
+          {!offline && !workNow && (
             <div className="kbw-starters">
               {starters.map((starter) => (
                 <Button

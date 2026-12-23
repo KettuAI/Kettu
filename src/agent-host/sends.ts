@@ -115,20 +115,32 @@ export class Sends {
     }
   }
 
-  /** `once` for a send that answers more than an id: a repeat's answer is made anew by `again`. */
+  /**
+   * `once` for a send that answers more than an id: a repeat's answer is made anew by `again`.
+   * Where `kept` says that what the send made is gone, the repeat runs.
+   */
   async onceFor<T>(
     scope: string,
     id: string | undefined,
     send: () => Promise<T>,
     again: (answer: SendAnswer) => T | Promise<T>,
     answerOf: (result: T) => SendAnswer = () => null,
+    kept: (answer: SendAnswer) => boolean = () => true,
   ): Promise<T> {
+    const before = id === undefined ? undefined : this.sent.get(keyOf(scope, id))
+    if (before && !kept(before.answer)) this.sent.delete(keyOf(scope, id!))
     let made: { result: T } | undefined
     const answer = await this.once(scope, id, async () => {
       made = { result: await send() }
       return answerOf(made.result)
     })
     return made ? made.result : again(answer)
+  }
+
+  /** `once` for a send whose answer, a small plain value, its repeat gets as it was. */
+  onceSame<T>(scope: string, id: string | undefined, send: () => Promise<T>): Promise<T> {
+    const again = (answer: SendAnswer): T => JSON.parse(answer!) as T
+    return this.onceFor(scope, id, send, again, (result) => JSON.stringify(result))
   }
 
   /** `once` for a send that answers nothing. */

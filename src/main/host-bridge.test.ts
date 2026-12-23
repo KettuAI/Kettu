@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import { PortRequestError } from '@shared/port-rpc'
+import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
 import {
@@ -1035,7 +1036,12 @@ describe('main host-bridge', () => {
     expect(ownRes).toEqual({ ok: true, data: { delivered: 'sent' } })
     expect(calls[0]).toEqual({
       method: 'sessions.toolSend',
-      payload: { sessionId: 'remote-work-1', text: 'Follow up', from },
+      payload: {
+        sessionId: 'remote-work-1',
+        text: 'Follow up',
+        from,
+        requestId: expect.any(String),
+      },
     })
 
     const userRes = await handleHostBridgeCall({
@@ -1053,8 +1059,57 @@ describe('main host-bridge', () => {
     expect(userRes).toEqual({ ok: true, data: { delivered: 'sent' } })
     expect(calls[1]).toEqual({
       method: 'sessions.botSend',
-      payload: { sessionId: 'remote-user-1', text: 'Check status', from },
+      payload: {
+        sessionId: 'remote-user-1',
+        text: 'Check status',
+        from,
+        requestId: expect.any(String),
+      },
     })
+  })
+
+  it('tries one message or start under one id, and another under its own', async () => {
+    const tried: Array<{ method: string; requestId: unknown }> = []
+    const refuse = (code: 'unknown_method' | 'invalid_params') => () =>
+      Promise.reject(new PortRequestError({ code, message: 'Not known here' }))
+    let answers: Array<() => Promise<unknown>> = []
+    const run = async (call: HostBridgeCall, ...given: typeof answers) => {
+      answers = given
+      tried.length = 0
+      const answer = await handleHostBridgeCall({
+        hosts: [makeHost({ id: 'box' })],
+        openHostIds: new Set(['box']),
+        callHost: (_hostId, method, payload) => {
+          tried.push({ method, requestId: (payload as { requestId?: string }).requestId })
+          return answers.shift()!()
+        },
+        call,
+      })
+      expect(answer.ok).toBe(true)
+      expect(tried.map(({ requestId }) => requestId)).toEqual(tried.map(() => tried[0]!.requestId))
+      expect(tried[0]!.requestId).toEqual(expect.any(String))
+      return { id: tried[0]!.requestId, methods: tried.map(({ method }) => method) }
+    }
+    const ok = async () => ({ delivered: 'sent' })
+    const from = { sessionId: 'origin', title: 'Origin' }
+    const bot = {
+      id: 'bot-1',
+      name: 'Dev',
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+      level: 'commands' as const,
+    }
+    const send = { kind: 'send_session' as const, hostId: 'box', sessionId: 's1', text: 'hi' }
+
+    const plain = await run(send, refuse('unknown_method'), ok)
+    expect(plain.methods).toEqual(['sessions.toolSend', 'sessions.queue'])
+    const byBot = { ...send, from: { ...from, bot }, now: true }
+    const asBot = await run(byBot, refuse('invalid_params'), ok)
+    expect(asBot.methods).toEqual(['sessions.botSend', 'sessions.botSend'])
+    const params = { agentId: 'pi' as const, projectPath: null, from }
+    const create = { kind: 'create_session' as const, hostId: 'box', params }
+    const made = await run(create, refuse('invalid_params'), ok)
+    expect(made.methods).toEqual(['sessions.create', 'sessions.create'])
+    expect(new Set([plain.id, asBot.id, made.id, (await run(send, ok)).id]).size).toBe(4)
   })
 
   it('aligns remote Pi readiness with officialDisabled and hasUsableProvider flags (#6793)', async () => {

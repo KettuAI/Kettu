@@ -670,6 +670,7 @@ export function botsValidators(
         ...(o.contextSummary === undefined
           ? {}
           : { contextSummary: boundedText(o, 'contextSummary', 8_000) }),
+        ...optionalRequestId(o),
       }
     },
     'bots.detachSession': (params) => ({ sessionId: sessionId(fields(params)) }),

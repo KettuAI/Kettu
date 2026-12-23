@@ -841,7 +841,6 @@ import {
   MAX_RETRY_MS,
   FOLLOW_MS,
   FOLLOW_UNFOCUSED_MS,
-  CREATE_REQUEST_DEDUPE_MAX,
   PI_PERMISSION_MODES_CHANGED_REASON,
   TOOL_PLUGINS_CHANGED_REASON,
   RESTART_CHECK_MS,
@@ -1036,6 +1035,7 @@ import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-setti
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { Sends } from './sends'
+import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
 import { ImportTimes } from './sessions/import-times'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
@@ -1142,9 +1142,6 @@ export class SessionManager {
   private readonly commandProbes = new Map<string, Promise<SlashCommand[]>>()
   /** In-flight remote Bot work session creates deduplicated by `(homeHostId, botId, requestId)`. */
   private readonly inFlightBotWorkCreates = new Map<string, Promise<SessionSummary>>()
-  /** In-flight `sessions.create` calls, and the ids of the sessions made, by requestId. */
-  private readonly createRequestsInFlight = new Map<string, Promise<SessionSummary>>()
-  private readonly createRequestsCompleted = new Map<string, string>()
   /** Monotonic per-host turn sequence for unique `Turn.turnId` generation. */
   private turnSeq = 0
   /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
@@ -14151,22 +14148,14 @@ export class SessionManager {
   ): Promise<SessionSummary> {
     const { requestId } = params
     if (requestId !== undefined) {
-      const made = this.createRequestsCompleted.get(requestId)
-      if (made !== undefined && this.records.has(made)) return this.summary(made)
-      const inFlight = this.createRequestsInFlight.get(requestId)
-      if (inFlight) return inFlight
-      const run = this.createInner(params, portId)
-        .then((summary) => {
-          this.createRequestsCompleted.set(requestId, summary.id)
-          if (this.createRequestsCompleted.size > CREATE_REQUEST_DEDUPE_MAX) {
-            const [oldest] = this.createRequestsCompleted.keys()
-            if (oldest !== undefined) this.createRequestsCompleted.delete(oldest)
-          }
-          return summary
-        })
-        .finally(() => this.createRequestsInFlight.delete(requestId))
-      this.createRequestsInFlight.set(requestId, run)
-      return run
+      return this.sends.onceFor(
+        SESSION_CREATE_SCOPE,
+        requestId,
+        () => this.createInner(params, portId),
+        (made) => this.summary(made!),
+        ({ id }) => id,
+        (made) => this.records.has(made!),
+      )
     }
     const botCreateKey =
       params.bot?.role === 'work' && params.bot.requestId

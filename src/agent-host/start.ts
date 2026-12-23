@@ -376,6 +376,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:update-resume-request':
         withHost((h) => h.updateResumeSnapshot(message.requestId))
         break
+      case 'host:sync-changes-request':
+        withHost((h) => {
+          h.syncedChanges.flush()
+          send({ type: 'host:sync-changes', requestId: message.requestId })
+        })
+        break
       case 'host:sync-snapshot-request':
         if (Number.isSafeInteger(message.requestId)) {
           withHost((h) => void h.readConfigSyncSnapshot(message.requestId))

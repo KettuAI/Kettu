@@ -22,6 +22,7 @@ import { onAppEvent, type AppEvent, type CaptureAnswer } from '@renderer/app/eve
 import { toast } from '@renderer/components/ui/toast'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -827,7 +828,7 @@ export function usePromptBox({
       delegateTarget: delegate,
     }: Taken) =>
       (e: unknown) => {
-        setError(errorMessage(e))
+        setError(sendErrorMessage(e))
         restoreDraftQuotes(draft, quotes)
         restoreDraftSessionMentions(draft, sessionMentions)
         restoreDraftModelMentions(draft, modelMentions)

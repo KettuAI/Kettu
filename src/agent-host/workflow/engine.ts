@@ -101,6 +101,7 @@ import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { SessionStart } from '../turn-origin'
 import { BranchWorktrees, type TaskWorktreeRemoval } from './branch-worktrees'
+import { endMergeRefusal } from './end-merge'
 import type { MergeResult, TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -3540,6 +3541,8 @@ export class TaskEngine implements TaskSessionHooks {
     const { files } = outside
     const more = Math.max(files.length - MAX_OUTSIDE_LISTED, 0) + (outside.more ?? 0)
     const listed = [...files.slice(0, MAX_OUTSIDE_LISTED), ...(more > 0 ? [`+${more}`] : [])]
+    // Retry must go through the step again, not finish an end these files were never checked for.
+    this.dropEnding(task, round)
     this.stick(round, 'paths_outside', listed.join('\n'))
     this.save(task)
     this.pump()
@@ -6131,6 +6134,7 @@ export class TaskEngine implements TaskSessionHooks {
     round.reminded = false
     delete round.awaitingUser
     round.outcome = outcome.name
+    if (outcome.end === null) this.dropEnding(task, round)
     round.note = note
     round.document = document
     if (deliverables.length > 0) round.deliverables = deliverables
@@ -6172,6 +6176,12 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     const next = await this.afterReport(task, round)
+    if (next.kind === 'retry') {
+      const before = checks.findIndex((c) => c.check === 'merged')
+      if (before >= 0) checks.splice(before, 1)
+      line('merged', false, endMergeRefusal(task, round))
+      return refused()
+    }
     return { accepted: true, checks, next, facts: null }
   }
 
@@ -6370,24 +6380,47 @@ export class TaskEngine implements TaskSessionHooks {
       this.pump()
       return { kind: 'review' }
     }
-    return this.follow(task, round)
+    return this.follow(task, round, true)
   }
 
-  /** Follows the round's outcome: the next steps, a send back or the task's end. */
-  private async follow(task: TaskRecord, round: RoundRecord): Promise<CheckNext> {
-    const step = stepOf(task.workflow, round.stepId)!
-    const outcome = outcomeOf(step, round.outcome ?? '')!
+  /** Closes a round whose outcome is followed now. */
+  private settle(task: TaskRecord, round: RoundRecord): void {
+    if (round.state === 'done') return
     round.state = 'done'
     this.leaveWorking(round)
     this.stepEvent(task, round, 'ended')
     round.endedAt ??= this.now()
     round.stuck = null
-    const key = arrowKey(step.id, outcome.name)
+    const key = arrowKey(round.stepId, round.outcome)
     task.arrows[key] = (task.arrows[key] ?? 0) + 1
+  }
+
+  /** Forgets an end that waits on its merge, once its round goes another way. */
+  private dropEnding(task: TaskRecord, round: RoundRecord): void {
+    if (task.ending?.roundId === round.id) task.ending = null
+  }
+
+  /**
+   * Follows the round's outcome: the next steps, a send back or the task's end. An end whose
+   * branches do not merge leaves the round open and answers `retry`; `reporting` says that its
+   * agent hears so and resolves it.
+   */
+  private async follow(
+    task: TaskRecord,
+    round: RoundRecord,
+    reporting = false,
+  ): Promise<CheckNext> {
+    const step = stepOf(task.workflow, round.stepId)!
+    const outcome = outcomeOf(step, round.outcome ?? '')!
+    const key = arrowKey(step.id, outcome.name)
+    if (outcome.end === null) {
+      this.dropEnding(task, round)
+      this.settle(task, round)
+    }
     let next: CheckNext
     if (outcome.end !== null) {
-      await this.end(task, round, outcome.end)
-      next = { kind: 'end', end: outcome.end }
+      const ended = await this.end(task, round, outcome.end, reporting)
+      next = ended ? { kind: 'end', end: outcome.end } : { kind: 'retry' }
     } else if (isBackArrow(task.workflow, step.id, outcome)) {
       const target = outcome.to[0]!
       this.stopFrom(task, target, round.id)
@@ -6545,6 +6578,8 @@ export class TaskEngine implements TaskSessionHooks {
       if (round.id === except || !LIVE.has(round.state) || !reached.has(round.stepId)) continue
       this.stopRound(round)
     }
+    const ending = task.rounds.find((r) => r.id === task.ending?.roundId)
+    if (ending && ending.id !== except && reached.has(ending.stepId)) task.ending = null
     const keep = new Set<string>(keepLanes)
     const exceptLane = task.rounds.find((r) => r.id === except)?.lane
     if (exceptLane) keep.add(exceptLane)
@@ -6651,25 +6686,32 @@ export class TaskEngine implements TaskSessionHooks {
     this.leaveWorking(round)
   }
 
-  /** Ends the task; any non-main or pending join branches merge into the task's own first on done. */
-  private async end(task: TaskRecord, round: RoundRecord, end: TaskEnd): Promise<void> {
-    for (const other of task.rounds)
-      if (other.id !== round.id && LIVE.has(other.state)) this.stopRound(other)
-    task.waiting = []
-    task.ahead = {}
+  /**
+   * Ends the task; any non-main or pending join branches merge into the task's own first on done.
+   * False when they do not merge: `task.ending` says why, and every step stays as it was.
+   */
+  private async end(
+    task: TaskRecord,
+    round: RoundRecord,
+    end: TaskEnd,
+    reporting = false,
+  ): Promise<boolean> {
     const main = task.lanes.find((l) => l.id === MAIN)!
     if (end === 'done' && main.worktree) {
       const pendingLaneIds = this.lanesToMergeOnEnd(round)
-      if (pendingLaneIds.length > 0) {
+      // The merge another step's end waits on may be half done in the task's folder.
+      if (pendingLaneIds.length > 0 || task.ending) {
         const closeSignal = this.closeController.signal
         const mergeState = await this.worktreeMergeState(main.worktree, closeSignal)
-        if (closeSignal.aborted) return
+        if (closeSignal.aborted) return false
         if (mergeState.merging || mergeState.conflicts.length > 0) {
           const activeLane =
             pendingLaneIds.find((id) => {
               const lane = task.lanes.find((l) => l.id === id)
               return lane && lane.state !== 'merged' && lane.state !== 'removed'
-            }) ?? pendingLaneIds[0]!
+            }) ??
+            pendingLaneIds[0] ??
+            MAIN
           const error =
             mergeState.conflicts.length > 0
               ? null
@@ -6678,19 +6720,23 @@ export class TaskEngine implements TaskSessionHooks {
             round.merge.conflicts = mergeState.conflicts
             round.merge.error = error
           }
+          const other = task.rounds.find((r) => r.id === task.ending?.roundId)
+          // An agent that reports meanwhile leaves the merge to the step that is resolving it.
+          if (reporting && other && other.id !== round.id && LIVE.has(other.state)) return false
           task.ending = {
             roundId: round.id,
             end,
             lane: activeLane,
             conflicts: mergeState.conflicts,
             error,
+            ...(reporting ? { byAgent: true as const } : {}),
           }
-          return
+          return false
         }
         const mainWorktree = main.worktree
         const mainMergeKey = worktreeKey(mainWorktree)
         for (const laneId of pendingLaneIds) {
-          if (closeSignal.aborted) return
+          if (closeSignal.aborted) return false
           const lane = task.lanes.find((l) => l.id === laneId)
           if (!lane || lane.id === MAIN || !lane.worktree) {
             if (round.merge) {
@@ -6713,7 +6759,7 @@ export class TaskEngine implements TaskSessionHooks {
               closeSignal,
             ),
           )
-          if (closeSignal.aborted) return
+          if (closeSignal.aborted) return false
           if (!result.merged) {
             if (round.merge) {
               round.merge.conflicts = result.conflicts
@@ -6725,8 +6771,9 @@ export class TaskEngine implements TaskSessionHooks {
               lane: lane.id,
               conflicts: result.conflicts,
               error: result.error,
+              ...(reporting ? { byAgent: true as const } : {}),
             }
-            return
+            return false
           }
           lane.state = 'merged'
           if (round.merge) {
@@ -6745,7 +6792,13 @@ export class TaskEngine implements TaskSessionHooks {
         this.closeController.signal,
       )
     }
+    this.settle(task, round)
+    for (const other of task.rounds)
+      if (other.id !== round.id && LIVE.has(other.state)) this.stopRound(other)
+    task.waiting = []
+    task.ahead = {}
     this.finish(task, end)
+    return true
   }
 
   private finish(task: TaskRecord, end: TaskEnd | null): void {
@@ -6840,6 +6893,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (text === null && comments.length === 0) throw invalidParams(t('tasks.sendBackEmpty'))
       const key = arrowKey(round.stepId, null)
       task.arrows[key] = (task.arrows[key] ?? 0) + 1
+      this.dropEnding(task, round)
       round.state = 'done'
       this.leaveWorking(round)
       this.stepEvent(task, round, 'ended')
@@ -7358,13 +7412,17 @@ export class TaskEngine implements TaskSessionHooks {
     if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
     if (task.circuitBreaker?.tripped) throw new HostError('conflict', t('tasks.pausedByBreaker'))
     const text = note?.trim() || null
-    if (task.ending) {
-      const ending = task.ending
-      const round = task.rounds.find((r) => r.id === ending.roundId)!
-      task.ending = null
-      await this.end(task, round, ending.end)
-      this.save(task)
-      return this.view(task)
+    const ending = task.ending
+    const endingRound = task.rounds.find((r) => r.id === ending?.roundId)
+    if (ending && endingRound?.stepId === stepId) {
+      const ended = await this.end(task, endingRound, ending.end)
+      // An agent that gave up on the conflicts goes on with them, with the user's note.
+      if (ended || endingRound.state !== 'stuck' || !task.ending) {
+        this.save(task)
+        this.pump()
+        return this.view(task)
+      }
+      task.ending.byAgent = true
     }
     const held = task.rounds.findLast(
       (r) => r.stepId === stepId && WORKING.has(r.state) && r.limited,
