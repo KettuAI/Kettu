@@ -2469,7 +2469,7 @@
       "unread": "{{name}} 启动过一次后显示。",
       "hint": "{{name}} 自己登录每个厂商：点添加厂商会在终端里打开 {{name}}，在里面用 /login 登录订阅或设好 API key。Kettu 看不到这些凭据。",
       "title": "模型服务商",
-      "sectionSubtitle": "默认都开着，不想在 {{agent}} 里用的关掉",
+      "sectionSubtitle": "打开后，它的模型就出现在 {{agent}} 的模型菜单里",
       "pickButton": "选 API",
       "emptyTitle": "还没选模型服务商",
       "emptyCatalogLead": "还没有添加模型服务商。选一个直接添加并在这里打开：",
@@ -2821,8 +2821,8 @@
     "browser": "内置浏览器、桌面浏览器连接、登录状态、链接怎么打开和网站数据。",
     "browserWeb": "智能体回复中的链接会在新标签页中打开。",
     "harnesses": "智能体跑在上面的程序：Claude Code、Codex 等。Kettu 先用你电脑上装好的，没有时再替你装一份。",
-    "providers": "加好就能用：开着的服务商，模型自动出现在每个智能体的模型菜单里。",
-    "providers_web": "{{host}} 上的服务商加好就能用：开着的，模型自动出现在那台电脑每个智能体的模型菜单里。API key 加密保存在 {{host}} 上。",
+    "providers": "第三方 API 和本机反代都在这里。在智能体里打开后，它的模型就出现在模型菜单里。",
+    "providers_web": "{{host}} 上的第三方 API 和本机反代。在那里的智能体里打开后，它的模型就出现在模型菜单里。API key 加密保存在 {{host}} 上。",
     "memory": "智能体记下的关于你和各个项目的事，存在这台电脑上，交给每个智能体。",
     "memory_web": "智能体记下的关于你和各个项目的事，存在 {{host}} 上，交给那里的每个智能体。",
     "hosts": "这台电脑连接的、运行 Kettu 的其他电脑。它们的会话会显示在侧边栏中。",
@@ -5527,15 +5527,13 @@
       "notConnected": "还没有智能体使用",
       "localStopped": "未在运行",
       "noBalance": "—",
-      "turnedOn_other": "{{names}} 之前没有智能体在用，现在都能在模型菜单里选到。",
-      "turnedOnRead": "知道了",
       "switchedOff": "已关闭",
       "noneInMenu": "没放模型",
       "modelsNamed_other": "{{model}} 等 {{count}} 个",
       "goneCount_other": "{{count}} 个已下架",
       "newCount_other": "{{count}} 个新",
       "colInMenu": "菜单里的模型",
-      "emptySubtitle": "用自己的 API key 或本机反代，加好后模型自动出现在每个智能体的模型菜单里。"
+      "emptySubtitle": "用自己的 API key 或本机反代。加好后在智能体里打开，它的模型就出现在模型菜单里。"
     },
     "catalog": {
       "searchPlaceholder": "搜索 {{count}} 个服务商或模型名（如 deepseek、claude、gemini）",
@@ -5920,7 +5918,9 @@
       "startersHint_other": "先放了最常用的 {{count}} 个。",
       "restHint": "其余不用现在挑，在模型菜单里搜到就能用。",
       "whereLead": "加好就在",
-      "whereTail": "的模型菜单里"
+      "whereTail": "的模型菜单里",
+      "canTurnOnLead": "加好后可以在",
+      "canTurnOnTail": "里打开"
     },
     "dialogs": {
       "updateKeyTitle": "更换 {{name}} 的 key",
@@ -5963,7 +5963,9 @@
     "toast": {
       "providerRemoved": "{{name}} 已移除",
       "providerAdded_other": "{{name}} 已添加，{{count}} 个模型已在菜单里",
-      "chooseModel": "去选模型"
+      "chooseModel": "去选模型",
+      "addedOff": "{{name}} 已添加，在智能体里打开就能用它的模型",
+      "chooseAgent": "去打开"
     },
     "newModels": {
       "title": "上游出新模型时",

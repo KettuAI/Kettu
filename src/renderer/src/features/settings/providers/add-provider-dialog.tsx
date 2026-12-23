@@ -1707,7 +1707,7 @@ export function AddProviderDialog({
                 </button>
               </span>
             ) : canSubmit && !creationLocked ? (
-              <WhereItGoes hostId={hostId} endpoints={effectiveEndpoints} />
+              <WhereItGoes hostId={hostId} endpoints={effectiveEndpoints} agentId={fromAgentId} />
             ) : undefined
           }
         >

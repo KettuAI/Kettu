@@ -1402,16 +1402,6 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       },
     })
 
-    // 0. A provider the agent was given by default never reaches its config.toml.
-    await manager.bindByDefault('codex~acct1', ['acct-a', 'acct-b'])
-    expect(persisted['codex~acct1']?.bindings).toEqual([
-      { providerId: 'acct-a', terminal: { enabled: false }, auto: true },
-      { providerId: 'acct-b', terminal: { enabled: false }, auto: true },
-    ])
-    await expect(readFile(path.join(addedDir, 'config.toml'), 'utf8')).rejects.toThrow()
-    await manager.setSelectedProviders('codex~acct1', [])
-    terminalEvents.length = 0
-
     // 1. Binding a provider to an added Codex agent injects config.toml into its configDir.
     await manager.setSelectedProviders('codex~acct1', [{ providerId: 'acct-a' }])
     const tomlA = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
@@ -1741,13 +1731,6 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       ],
       defaultSelection: { kind: 'provider', providerId: 'new', model: 'model-a' },
     })
-
-    // One that is gone is never given to an agent.
-    await manager.bindByDefault('claude-code', ['gone'])
-    expect(persisted['claude-code']?.bindings.map((b) => b.providerId)).toEqual([
-      'new',
-      'same-name',
-    ])
 
     // With the list unread, changing one provider does not take the others away.
     listed.delete('new')
@@ -2271,7 +2254,6 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
 
     const turnOn: Record<string, () => Promise<unknown>> = {
       switch: () => manager.setSelectedProviders('claude-code', [{ providerId: 'magpie' }]),
-      default: () => manager.bindByDefault('claude-code', ['magpie']),
       import: async () => {
         const [found] = await manager.discoverForAgent('claude-code')
         return manager.importDiscoveredProvider({

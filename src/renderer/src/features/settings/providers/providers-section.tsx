@@ -31,6 +31,7 @@ import {
 import { openProviderSettings, useViewStore } from '@renderer/stores/view'
 import { ImportConfigProviderDialog } from '../agent-model-providers'
 import { ControlError, SetButton, WindowRevokedNotice } from '../controls'
+import { openHostSettingsItem } from '../host-sections'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PendingCard } from '../rows'
 import { AddProviderDialog, type AddProviderStart } from './add-provider-dialog'
@@ -38,12 +39,7 @@ import { enabledModelsCount, hostOfEndpoints, openExternalUrl } from './helpers'
 import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
 import { openProviderPlugin } from './provider-owner'
-import {
-  DiscoveredStrip,
-  EmptyProvidersCatalog,
-  ProviderListTable,
-  TurnedOnNotice,
-} from './providers-rows'
+import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
 import {
   applyProvidersDiscoverError,
   applyProvidersDiscoverResult,
@@ -237,6 +233,16 @@ export function useProvidersSection(): SectionDef {
   const announceAdded = (provider: ModelProvider) => {
     if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
     setSectionState((prev) => setJustAddedProvider(prev, currentTarget, provider.id))
+    toast(t('providers.toast.addedOff', { name: provider.name }), {
+      label: t('providers.toast.chooseAgent'),
+      onClick: () => openHostSettingsItem(hostId, 'agents', null),
+    })
+  }
+
+  /** An import is on for the agent whose file it was in. */
+  const announceImported = (provider: ModelProvider) => {
+    if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+    setSectionState((prev) => setJustAddedProvider(prev, currentTarget, provider.id))
     toast(
       t('providers.toast.providerAdded', {
         name: provider.name,
@@ -379,7 +385,7 @@ export function useProvidersSection(): SectionDef {
             void reloadAgentProviderConfig(hostId, importedAgentId)
             if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
             setSectionState((prev) => setImportDialogTarget(prev, currentTarget, null))
-            announceAdded(provider)
+            announceImported(provider)
             void refreshDiscoveredFor(currentTarget, request)
           }}
         />
@@ -402,8 +408,6 @@ export function useProvidersSection(): SectionDef {
     }
   }
 
-  const turnedOn = state.providers.filter((provider) => provider.turnedOn)
-
   const plainGroup: GroupDef = {
     id: 'providers-main',
     label: t('sections.providers'),
@@ -424,10 +428,6 @@ export function useProvidersSection(): SectionDef {
               className={state.providers.length > 0 ? 'kmp-detail-alert' : undefined}
             />
           )}
-          <TurnedOnNotice
-            providers={turnedOn}
-            onRead={() => turnedOn.forEach((provider) => update(provider, { turnedOn: false }))}
-          />
           <DiscoveredStrip entries={discovered} onImport={openImport} />
           {state.providers.length > 0 ? (
             <ProviderListTable
