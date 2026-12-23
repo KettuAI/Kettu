@@ -6,7 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketCall } from '@shared/market-publish'
-import { BUILTIN_THEME_ID, type ThemePackageFile } from '@shared/themes'
+import type { ThemePackageFile } from '@shared/theme-package'
+import { BUILTIN_THEME_ID } from '@shared/themes'
 import {
   readPluginThemes,
   readThemeFolder,
