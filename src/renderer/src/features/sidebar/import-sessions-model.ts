@@ -5,6 +5,7 @@ import {
   type DiscoveredImportProject,
   type DiscoveredImportSession,
   type SessionImportItemErrorCode,
+  type UnreadableHistories,
 } from '@shared/session-import'
 import { basename, monthDay, monthDayTime } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -116,14 +117,27 @@ export function formatImportCwd(cwd: string): string {
 
 /**
  * Whether a discovered session can be picked for regular (non-fork, non-register) batch import.
- * Already-imported, externally terminal-held, and unregistered isolated-config-dir sessions stay
+ * Already-imported, too large, externally terminal-held, and unregistered isolated-config-dir sessions stay
  * inspectable in the preview pane (and offer Fork copy / Register / Continue with another Agent),
  * while staying excluded from regular multi-select batch import.
  */
 export function isSessionPickable(
-  session: Pick<DiscoveredImportSession, 'imported' | 'held' | 'unregisteredConfigDir'>,
+  session: Pick<
+    DiscoveredImportSession,
+    'imported' | 'held' | 'unregisteredConfigDir' | 'tooLarge'
+  >,
 ): boolean {
-  return !session.imported && !session.held && !session.unregisteredConfigDir
+  return !session.imported && !session.held && !session.unregisteredConfigDir && !session.tooLarge
+}
+
+/** How many histories of the shown harnesses, all when none is chosen, could not be read. */
+export function countUnreadable(
+  unreadable: readonly UnreadableHistories[],
+  selectedHarnesses: ReadonlySet<HarnessId>,
+): number {
+  return unreadable
+    .filter((item) => selectedHarnesses.size === 0 || selectedHarnesses.has(item.harnessId))
+    .reduce((sum, item) => sum + item.count, 0)
 }
 
 /** What a row calls its session: without a title, when it began and its project. */

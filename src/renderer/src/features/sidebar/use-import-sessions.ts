@@ -13,6 +13,7 @@ import {
   type SessionImportBatchItem,
   type SessionImportItemErrorCode,
   type SessionImportPreview,
+  type UnreadableHistories,
 } from '@shared/session-import'
 import type { AgentId } from '@shared/thread'
 import { useRefresh } from '@renderer/components/refresh'
@@ -34,6 +35,7 @@ import {
   attributedPathOf,
   changePicks,
   computeHarnessChips,
+  countUnreadable,
   countUnaddedSelectedProjects,
   filterDiscoveredSessions,
   foldEarlierVersions,
@@ -58,6 +60,7 @@ import { useImportTitles } from './use-import-titles'
 interface ScopeDiscoveryCache {
   sessions: DiscoveredImportSession[]
   projects: DiscoveredImportProject[]
+  unreadable: readonly UnreadableHistories[]
   total: number
   nextCursor: string | null
   loaded: boolean
@@ -68,6 +71,7 @@ function emptyScopeCache(): ScopeDiscoveryCache {
   return {
     sessions: [],
     projects: [],
+    unreadable: [],
     total: 0,
     nextCursor: null,
     loaded: false,
@@ -488,6 +492,7 @@ export function useImportSessions({
         const entry: ScopeDiscoveryCache = {
           sessions,
           projects: result.projects,
+          unreadable: result.unreadable ?? [],
           total: result.total,
           nextCursor: result.nextCursor,
           loaded: true,
@@ -1544,6 +1549,7 @@ export function useImportSessions({
     hasMore: (trimmedQuery ? searchResult : activeScopeData)?.nextCursor != null,
     loadingMore: trimmedQuery ? searchResult?.loadingMore === true : loadingMore[scope],
     showMore,
+    unreadableCount: countUnreadable(activeScopeData.unreadable, selectedHarnesses),
     discoveryError: activeScopeData.error,
     refreshPhase: refreshControl.phase,
     importTier,
