@@ -93,6 +93,7 @@ import {
 } from '@shared/settings'
 import { harnessOf, type AgentId, type ConfigOption, type HarnessId } from '@shared/thread'
 import { DELEGATED_SIGN_IN } from './acp/sign-in'
+import { checkedHidden } from './acp/hidden-sessions'
 import {
   installAdapter,
   NPM_INSTALL_ARGS,
@@ -516,6 +517,7 @@ export class AgentManager {
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
       chosenFolder: (slot) => this.chosenFolder(slot),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
+      emit: (slot) => this.emit(slot),
     })
     this.pluginTrees = deps.trees
       ? new ProgramKeeper({
@@ -6329,9 +6331,7 @@ export class AgentManager {
       slot.agyOptionsRefreshPending = true
       return null
     }
-    const prevState = slot.state
-    const prevDetail = slot.detail
-    const prevFailures = [...slot.failures]
+    const putBack = this.configWatch.beforeOptionsStart(slot)
     const wasRunning = Boolean(slot.runtime)
     let openCodeCheck: OpenCodeConfigCheck | null = null
     let codexCheck: CodexConfigCheck | null = null
@@ -6444,8 +6444,7 @@ export class AgentManager {
             )
           await this.configWatch.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
         } else if (genericCheck?.stale) {
-          slot.genericOptionsProbedAt = Date.now()
-          slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+          this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
         }
       } else {
         this.configWatch.lists.unread(slot, list())
@@ -6463,22 +6462,11 @@ export class AgentManager {
       }
       this.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       // A background config-change refresh (e.g. mid-edit invalid JSON) must not wedge the slot
       // in `failed` and block subsequent refreshes once the user saves valid config.
-      if (
-        autoStartedForConfig &&
-        !slot.runtime &&
-        prevState !== 'failed' &&
-        slot.state === 'failed'
-      ) {
-        slot.failures = prevFailures
-        slot.state = slot.h.detection?.state ?? 'available'
-        slot.detail = prevDetail
-        this.emit(slot)
-      }
+      if (autoStartedForConfig) putBack()
       log(`could not read its options: ${agentError(error).message}`)
       return null
     } finally {
@@ -6582,7 +6570,18 @@ export class AgentManager {
     } else if (this.usesGenericOptionsFreshness(slot)) {
       genericCheck = await this.configWatch.inspectGenericOptions(slot)
     }
-    const runtime = await this.ensureReady(agentId)
+    const putBack = this.configWatch.beforeOptionsStart(slot)
+    const runtime = await this.ensureReady(agentId).catch((error: unknown) => {
+      // The kept options still serve, and are read again after a while.
+      if (known()) {
+        putBack()
+        this.configWatch.lists.unread(slot, (openCodeCheck ?? codexCheck ?? claudeCheck)?.list)
+        if (genericCheck?.stale) {
+          this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
+        }
+      }
+      throw error
+    })
     await this.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
@@ -6637,16 +6636,14 @@ export class AgentManager {
       }
       this.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       throw agentError(error)
     }
     if (!read) {
       this.configWatch.lists.unread(slot, list)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       throw new HostError(
         'agent_unavailable',
@@ -6673,8 +6670,7 @@ export class AgentManager {
           )
         await this.configWatch.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
       } else if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
     }
   }
@@ -6791,6 +6787,11 @@ export class AgentManager {
           !this.usageLimits.antigravityBusy(slot)
 
         const emptyDevinModels = slot.def.id === 'devin' && !hasModelOption(setup.config)
+        // Signed out or offline, an agent nobody checked may list no models: what is kept stays.
+        const lostModels =
+          !checkedHidden(slot.def.id) &&
+          !hasModelOption(setup.config) &&
+          this.hooks.optionsMeta?.(agentId)?.hasModelOption === true
 
         try {
           if (willRetry) {
@@ -6803,7 +6804,7 @@ export class AgentManager {
             log('hidden session returned an empty or missing model table; keeping cached options')
           } else if (suspiciousShrink) {
             log('hidden session returned a degraded single-model subset; keeping cached options')
-          } else if (emptyDevinModels) {
+          } else if (emptyDevinModels || lostModels) {
             log('hidden session returned no selectable models; keeping cached options')
           } else {
             slot.agyOptionsRefreshPending = false
@@ -6812,13 +6813,13 @@ export class AgentManager {
               slot.agyStaleCatalogProbedSignature = null
             }
             if (setup.config.length > 0) {
-              const seenOptions =
-                allowShrink || options?.externalConfigChanged
-                  ? {
-                      ...(allowShrink ? { allowAgyShrink: true } : {}),
-                      ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
-                    }
-                  : undefined
+              // In Kettu's own folder a new default is the vendor's, not a change of the user's.
+              const keepChoices = !folder && this.usesGenericOptionsFreshness(slot)
+              const seenOptions = {
+                ...(allowShrink ? { allowAgyShrink: true } : {}),
+                ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
+                ...(keepChoices ? { keepChoices } : {}),
+              }
               this.hooks.optionsSeen(
                 agentId,
                 setup.config,
@@ -7259,9 +7260,8 @@ export class AgentManager {
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
         this.clearUnverifiableRequiredAfterSignIn(slot)
       }
-      if (slot.def.id === 'devin' && (force || afterSignIn)) {
-        slot.genericOptionsProbedAt = 0
-        slot.genericOptionsProbedFingerprint = null
+      if (afterSignIn || (slot.def.id === 'devin' && force)) {
+        this.configWatch.forgetOptionsFailures(slot)
       }
       if (
         this.usesGenericOptionsFreshness(slot) &&
@@ -8137,15 +8137,12 @@ export class AgentManager {
         )
       })
     }
+    this.configWatch.forgetOptionsFailures(slot)
     if (
       (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
       !slot.optionsRun &&
       runtime.connection.unpromptedSessions
     ) {
-      if (slot.def.id === 'devin') {
-        slot.genericOptionsProbedAt = 0
-        slot.genericOptionsProbedFingerprint = null
-      }
       this.scheduleOptionsRefresh(slot)
     }
   }

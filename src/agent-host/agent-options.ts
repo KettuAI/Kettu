@@ -1069,7 +1069,7 @@ export class AgentOptionsStore {
    * The options of a new session in the folder `folderKey`, at the agent's own values, before any
    * start value is set. A remembered value whose option's own value in that folder changed since
    * it was last seen there is dropped and returned: the change outside Kettu came after the
-   * user's choice, so it wins.
+   * user's choice, so it wins. With `keepChoices` none is dropped: the list was only read again.
    */
   started(
     agentId: AgentId,
@@ -1077,7 +1077,7 @@ export class AgentOptionsStore {
     folderKey?: string,
     modelLevels?: Readonly<Record<string, ConfigOption | null>>,
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
-    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean },
+    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean; keepChoices?: boolean },
   ): ReplacedValue[] {
     if (config.length === 0) return []
     const stripped = stripSyntheticModelsFromConfig(config, modelLevels, modelSpeeds)
@@ -1111,7 +1111,7 @@ export class AgentOptionsStore {
     const replaced: ReplacedValue[] = []
     const before = folderKey === undefined ? undefined : current?.defaults?.[folderKey]
     const checkExternalSpeed = before !== undefined || options?.externalConfigChanged === true
-    for (const [id, wanted] of Object.entries(remembered)) {
+    for (const [id, wanted] of options?.keepChoices ? [] : Object.entries(remembered)) {
       if (isSpeedOptionId(id)) {
         if (!checkExternalSpeed) continue
         const option = representativeSpeedOption(config, modelSpeeds, id)
