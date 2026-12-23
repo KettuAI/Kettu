@@ -27,6 +27,8 @@ import {
   parseAccessCode,
   SHARE_ACCESS,
   SHARING_TARGETS,
+  shownAccess,
+  widestAccess,
   type AutoBlock,
   type AutoPublish,
   type CloudflareAccountChoice,
@@ -46,7 +48,7 @@ import type { JsonFileFlushOptions } from '../json-file'
 import { createLogger } from '../log'
 import { planAuto, type AutoStep } from './auto'
 import { accountSubdomain, Cloudflare, findAccounts, workerName, type Fetch } from './cloudflare'
-import { KettuShare, type KettuAccess as PageAccess } from './kettu'
+import { KettuShare, SETTLE_TIMEOUT_MS, type KettuAccess as PageAccess } from './kettu'
 import { pageHeaders, withMeta } from './page'
 import {
   PublishRollbackError,
@@ -122,7 +124,7 @@ export interface SharingDeps {
   store?: SharingStore
 }
 
-type Failed = { failed: SharingFailure; message: string | null }
+type Failed = Extract<SharingResult, { failed: SharingFailure }>
 
 function failed(failure: SharingFailure, message: string | null = null): Failed {
   return { failed: failure, message }
@@ -174,6 +176,24 @@ function optionalCode(
   return { ok: true, code: parsed }
 }
 
+/** The page without the note that a change to it is unanswered. */
+function confirmed(page: PublishedPage): PublishedPage {
+  const rest = { ...page }
+  delete rest.unconfirmed
+  return rest
+}
+
+/** Whether the page the service lists has the change made to it that got no answer. */
+function isApplied(
+  before: PublishedPage,
+  now: PublishedPage,
+  change: { access?: ShareAccess; code?: string; newCode?: true },
+): boolean {
+  if (change.access !== undefined && now.access !== change.access) return false
+  if (change.code !== undefined && now.code !== change.code) return false
+  return !change.newCode || (now.code !== null && now.code !== before.code)
+}
+
 /** How long changes are gathered before the artifacts are looked at again. */
 const AUTO_SETTLE_MS = 1_000
 /** When to try again after the service refused for too many publishes, or could not be reached. */
@@ -208,6 +228,8 @@ export class Sharing {
   /** Monotonic sequence for Kettu listings so older snapshots never overwrite newer ones. */
   private kettuListSeq = 0
   private kettuListAppliedSeq = 0
+  /** The last listing of the Kettu pages failed. */
+  private kettuUnreached = false
   /** Kettu pages, by `${accountId}:${ref}`, that take no access code for now after too many wrong ones. */
   private readonly locked = new Set<string>()
   private autoTimer: NodeJS.Timeout | null = null
@@ -282,6 +304,7 @@ export class Sharing {
       kettu: {
         account: kettu ? { email: kettu.email } : null,
         storage: storage ? { used: storage.used, limit: storage.limit } : null,
+        ...(kettu && this.kettuUnreached ? { unreached: true as const } : {}),
       },
       cloudflare: cloudflare
         ? {
@@ -308,6 +331,7 @@ export class Sharing {
             access: page.access,
             code: page.code,
             codeLocked: this.isLocked(page),
+            ...(page.unconfirmed ? { unconfirmed: page.unconfirmed } : {}),
           }
         }),
     }
@@ -324,6 +348,7 @@ export class Sharing {
     this.kettuEpoch++
     this.kettuListAppliedSeq = ++this.kettuListSeq
     this.storage = null
+    this.kettuUnreached = false
     this.skipped.clear()
     this.autoHeld = false
     this.followAccount(id)
@@ -336,12 +361,14 @@ export class Sharing {
    * the addresses the service gives now, the pages it no longer has, and the storage.
    */
   async refresh(): Promise<SharingStatus> {
+    const unreached = this.kettuUnreached
     let changed = false
     try {
       if (await this.listKettu()) changed = true
     } catch (error) {
       log.warn(`Could not list the pages published to Kettu: ${(error as Error).message}`)
     }
+    if (this.kettuUnreached !== unreached) changed = true
     const cloudflare = this.owner('cloudflare')
     if (cloudflare) {
       if (await this.drainPendingCleanups(cloudflare.id)) changed = true
@@ -568,8 +595,9 @@ export class Sharing {
         return failed('not_found', 'This artifact is not published.')
       }
       try {
-        await this.at(page.target, page.accountId, (provider) => provider.unpublish(page.ref))
-        if (!this.store.forget(page)) return { status: this.status() }
+        await this.takeDown(page)
+        // Already forgotten when a listing, after a lost answer, said the service has it no longer.
+        if (this.store.page(page.id) && !this.store.forget(page)) return { status: this.status() }
         this.clearLocked(page)
         this.markMutated(page.id)
         this.decline(page.id)
@@ -578,7 +606,7 @@ export class Sharing {
         this.scheduleAuto()
         return result
       } catch (error) {
-        return this.failure(error)
+        return this.changeFailure(page, error)
       }
     })
   }
@@ -1005,11 +1033,12 @@ export class Sharing {
     page: PublishedPage,
     change: { access?: ShareAccess; code?: string; newCode?: true },
   ): Promise<SharingResult> {
+    this.expect(page, widestAccess(shownAccess(page), change.access ?? 'private'))
     try {
       const given = await this.atKettu(page.accountId, (share) => share.setAccess(page.ref, change))
       // Unpublished or replaced while the change was on its way: never clobber a newer record.
       const updated = this.store.updatePage(page, (current) => ({
-        ...current,
+        ...confirmed(current),
         access: given.access,
         code: given.code,
       }))
@@ -1018,8 +1047,72 @@ export class Sharing {
       this.takeLocked(page, given)
       return this.report()
     } catch (error) {
-      return this.failure(error)
+      const standing = await this.settle(page, error)
+      if (standing === 'gone') {
+        this.deps.changed?.(this.status())
+        return failed('not_found')
+      }
+      const now = this.store.page(page.id)
+      if (standing === 'known' && now && isApplied(page, now, change)) return this.report()
+      this.deps.changed?.(this.status())
+      return this.changeFailure(page, error)
     }
+  }
+
+  /** Why changing or stopping a page failed, and whether the page is certainly as it was. */
+  private changeFailure(page: PublishedPage, error: unknown): Failed {
+    const now = this.store.page(page.id)
+    const unchanged = page.target === 'kettu' && now !== undefined && !now.unconfirmed
+    return { ...this.failure(error), ...(unchanged ? { unchanged } : {}) }
+  }
+
+  /** Takes the page down; one that turns out to be gone after a lost answer counts as done. */
+  private async takeDown(page: PublishedPage): Promise<void> {
+    const kettu = page.target === 'kettu'
+    if (kettu) this.expect(page, shownAccess(page))
+    try {
+      await this.at(page.target, page.accountId, (provider) => provider.unpublish(page.ref))
+    } catch (error) {
+      if (!kettu) throw error
+      if ((await this.settle(page, error)) === 'gone') return
+      this.deps.changed?.(this.status())
+      throw error
+    }
+  }
+
+  /**
+   * Notes on disk that a change to a Kettu page is on its way, so that one whose answer is lost, or
+   * that the app closes during, never leaves the page looking more private than it may be.
+   */
+  private expect(page: PublishedPage, access: ShareAccess): void {
+    this.store.updatePage(page, (current) => ({ ...current, unconfirmed: access }))
+    this.markMutated(page.id)
+  }
+
+  /**
+   * After a change to a Kettu page failed: `known` when how the page stands is certain, `gone` when
+   * the service no longer has it, and `unknown` while nobody can say, which its entry keeps.
+   */
+  private async settle(page: PublishedPage, error: unknown): Promise<'known' | 'gone' | 'unknown'> {
+    const uncertain = error instanceof SharingError && error.uncertain
+    const missing = error instanceof SharingError && error.failure === 'not_found'
+    if (!uncertain && !missing) {
+      // Refused or never sent: as it was before, a still earlier change without an answer included.
+      this.store.updatePage(page, (current) => ({
+        ...confirmed(current),
+        ...(page.unconfirmed ? { unconfirmed: page.unconfirmed } : {}),
+      }))
+      this.markMutated(page.id)
+      return page.unconfirmed ? 'unknown' : 'known'
+    }
+    try {
+      await this.listKettu(page.id, true)
+    } catch (listing) {
+      log.warn(`Could not list the pages published to Kettu: ${(listing as Error).message}`)
+    }
+    const now = this.store.page(page.id)
+    if (!now || !samePublishedPage(now, page)) return 'gone'
+    return now.unconfirmed ? 'unknown' : 'known'
   }
 
   private lockKey(page: Pick<PublishedPage, 'accountId' | 'ref'>): string {
@@ -1172,16 +1265,27 @@ export class Sharing {
 
   /**
    * Reads the signed-in Kettu account's pages: takes the address the service gives each one now,
-   * forgets the ones it no longer has and keeps its storage. Whether anything changed.
+   * forgets the ones it no longer has and keeps its storage. Whether anything changed. The active
+   * artifact is the one the caller holds the lock of, whose page was just published or updated;
+   * with `settling` a change to it failed instead, so its page may be gone.
    */
-  private async listKettu(activeArtifactId?: string): Promise<boolean> {
+  private async listKettu(activeArtifactId?: string, settling = false): Promise<boolean> {
     const owner = this.owner('kettu')
     if (!owner) return false
     const epoch = this.kettuEpoch
     const started = this.now()
     const seq = this.mutationSeq
     const listSeq = ++this.kettuListSeq
-    const listed = await this.deps.kettu.withToken((token) => this.kettuShare(token).list())
+    let listed: Awaited<ReturnType<KettuShare['list']>>
+    try {
+      listed = await this.deps.kettu.withToken((token) =>
+        this.kettuShare(token).list(settling ? SETTLE_TIMEOUT_MS : undefined),
+      )
+      if (epoch === this.kettuEpoch) this.kettuUnreached = false
+    } catch (error) {
+      if (epoch === this.kettuEpoch) this.kettuUnreached = true
+      throw error
+    }
     if (epoch !== this.kettuEpoch || this.owner('kettu')?.id !== owner.id) return false
     const staleList = listSeq < this.kettuListAppliedSeq
     if (staleList && !activeArtifactId) return false
@@ -1218,7 +1322,8 @@ export class Sharing {
       const entry = listedPages.get(page.ref)
       if (entry === undefined) {
         // A page published/updated just before or while the list was on its way may not be in it yet.
-        if (page.id === activeArtifactId || page.publishedAt >= started) continue
+        const fresh = page.id === activeArtifactId ? !settling : page.publishedAt >= started
+        if (fresh) continue
         if (this.store.forget(page)) {
           this.clearLocked(page)
           this.markMutated(page.id)
@@ -1226,10 +1331,15 @@ export class Sharing {
         }
         continue
       }
-      if (entry.url !== page.url || entry.access !== page.access || entry.code !== page.code) {
+      if (
+        entry.url !== page.url ||
+        entry.access !== page.access ||
+        entry.code !== page.code ||
+        page.unconfirmed
+      ) {
         if (
           this.store.updatePage(page, (current) => ({
-            ...current,
+            ...confirmed(current),
             url: entry.url,
             access: entry.access,
             code: entry.code,

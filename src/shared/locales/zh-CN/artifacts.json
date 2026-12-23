@@ -556,9 +556,7 @@
     "converted": "已转换成页面"
   },
   "share": {
-    "open": "分享",
     "loading": "正在检查分享状态…",
-    "unpublished": "将此产物发布为链接，并选择谁能打开。",
     "publishTo": "发布到",
     "who": "谁能打开",
     "access": {
@@ -568,26 +566,22 @@
     },
     "accessHint": {
       "private": "只有你登录自己的 Kettu 账号后能打开。",
-      "code": "拿到链接和访问码的人能打开。",
+      "code": "有链接和访问码的人能打开。",
       "public": "任何拿到链接的人都能打开。"
     },
+    "codeCopied": "有链接和访问码的人能打开。复制时会带上访问码。",
     "cloudflarePublic": "发布到 Cloudflare 的页面都是公开的，任何拿到链接的人都能打开。",
     "targets": {
       "kettu": "Kettu",
       "cloudflare": "Cloudflare"
     },
-    "where": {
-      "kettu": "在 Kettu",
-      "cloudflare": "在你的 Cloudflare"
-    },
-    "storage": "云端存储已用 {{used}}，共 {{limit}}",
-    "needKettu": "发布到 Kettu 需要登录 Kettu 账号。",
-    "needKettu_web": "发布到 Kettu 需要在 {{host}} 上登录 Kettu 账号。",
+    "needKettu": "登录 Kettu 账号后，可以发布成一个链接。已发布的页面仍在线上。",
+    "needKettu_web": "需要在 {{host}} 上登录 Kettu 账号才能发布。已发布的页面仍在线上。",
     "signIn": "登录",
     "disclosure": "页面会从公共 CDN 加载脚本和字体。",
     "publish": "发布",
     "publishing": "正在发布…",
-    "openSettings": "打开“设置 › 分享”",
+    "openSettings": "打开“设置 › 产物”",
     "url": "已发布链接",
     "publishedTitle": "已发布",
     "copy": "复制链接",
@@ -596,24 +590,12 @@
     "copyBoth": "复制链接和访问码",
     "copyWithCode": "{{url}}\n访问码：{{code}}",
     "codeLabel": "访问码",
-    "copyCode": "复制访问码",
     "newCode": "换一个",
-    "randomCode": "随机生成",
-    "regenerateCode": "随机生成",
     "saveCode": "保存",
-    "codePlaceholder": "4–16 位字母或数字",
-    "codePublishPlaceholder": "留空则随机生成",
-    "codeHint": "支持 4–16 位字母或数字，不区分大小写。",
-    "codePublishHint": "留空将随机生成 4 位访问码，或输入 4–16 位字母或数字。",
     "codeInvalid": "请输入 4–16 位英文字母或数字。",
-    "newCodeHint": "随机生成新的访问码，旧的随即失效，输过旧码的人也要重新输入。",
+    "newCodeHint": "换一个访问码。旧的马上失效，输过旧码的人也要重新输入。",
     "codeLocked": "访问码被输错太多次，暂时不能输入。换一个访问码就能恢复。",
-    "published": "版本 {{version}}，发布于{{ago}}",
     "update": "更新到版本 {{version}}",
-    "openLink": "打开",
-    "unpublish": "停止发布",
-    "unpublishAsk": "取消发布…",
-    "unpublishTitle": "停止发布「{{title}}」？",
     "unpublishDescription": "拿到链接的人将无法再打开它；产物本身仍留在这里。",
     "cancel": "取消",
     "tryAgain": "重试",
@@ -623,12 +605,12 @@
     "otherKettu": "此页面是用 {{email}} 发布的。用该账号登录后才能修改。",
     "otherKettuUnnamed": "此页面是用另一个 Kettu 账号发布的。用该账号登录后才能修改。",
     "failures": {
-      "invalid_token": "Cloudflare 拒绝了 API token。请在“设置 › 分享”中检查。",
+      "invalid_token": "Cloudflare 拒绝了 API token。请在“设置 › 产物”中检查。",
       "invalid_code": "请输入 4–16 位英文字母或数字。",
       "no_subdomain": "该账号没有 workers.dev 子域名。请在 Cloudflare 控制台中选择一个。",
       "worker_limit": "该账号已有 {{count}} 个 Worker，已达到套餐上限。请先取消发布一个。",
       "network": "无法连接分享服务。请检查网络后重试。",
-      "no_account": "请在“设置 › 分享”中连接 Cloudflare 账号。",
+      "no_account": "请在“设置 › 产物”中连接 Cloudflare 账号。",
       "signed_out": "登录 Kettu 后才能发布。",
       "other_account": "此页面是用另一个账号发布的。",
       "storage_full": "你的 Kettu 云端存储已满。取消发布一个页面腾出空间后再试。",
@@ -641,20 +623,51 @@
       "failed": "出了点问题，请重试。"
     },
     "button": "分享",
-    "autoFollows": "自动跟着最新版本更新。",
     "autoSkipped": "没有自动发布。",
     "autoNotice": {
       "title": "自动把新产物发布到你的 Kettu 账号？",
-      "body": "每个新产物都以私有方式发布，只有你登录后能打开，并占用云端存储；随时可以在 设置 › 分享 里改。",
+      "body": "每个新产物都以私有方式发布，只有你登录后能打开，并占用云端存储；随时可以在 设置 › 产物 里改。",
       "continue": "自动发布",
       "turnOff": "关闭自动发布",
       "note": "发布的页面会跟着产物的最新版本更新，包括你改成访问码或公开的页面。"
     },
     "selfHosted": {
-      "connect": "发布到你自己的 Cloudflare 账号，在 设置 › 分享 里连接。",
+      "connect": "发布到你自己的 Cloudflare 账号，在 设置 › 产物 里连接。",
       "openSettings": "打开设置",
       "published": "这台电脑关闭了 Kettu 云服务，到 kettu.sh 取消发布这个页面。"
-    }
+    },
+    "publishedMeta": "v{{version}} · {{ago}}",
+    "openInBrowser": "在浏览器中打开",
+    "copyFailed": "这里不允许写剪贴板，没有复制。",
+    "openShared": "分享：{{access}}",
+    "changing": "正在改为{{to}}，确认前仍是{{from}}。",
+    "changingUnsure": "正在改为{{to}}，确认前可能是{{from}}。",
+    "checkAgain": "重新检查",
+    "unsure": {
+      "private": "Kettu 没有回应，上次的更改还没有确认。页面可能仍在线上，只有你能打开。",
+      "code": "Kettu 没有回应，上次的更改还没有确认。拿到链接和访问码（旧的或新的）的人可能仍能打开。",
+      "public": "Kettu 没有回应，上次的更改还没有确认。目前任何拿到链接的人都可能打开这个页面。"
+    },
+    "still": {
+      "private": "页面仍是私有。",
+      "code": "页面仍可用访问码打开。",
+      "public": "页面仍是公开。",
+      "oldCode": "访问码仍是原来的。",
+      "online": "页面仍在线上。"
+    },
+    "unreached": "无法连接 Kettu。请检查网络后再发布。",
+    "unreachedPage": "无法连接 Kettu，这里显示的是它上次给出的状态，可能已在别的设备上改过。",
+    "full": "你的 Kettu 云端存储已满（已用 {{used}}，共 {{limit}}）。先停止发布一个页面腾出空间，再发布这个。",
+    "stop": "停止发布",
+    "stopNow": "停止发布",
+    "stopAsk": "链接会马上失效。",
+    "stopping": "正在停止，确认前仍能打开。",
+    "stopped": "已停止发布。原来的链接打不开了，再次发布会生成新链接。",
+    "stoppedCode": "已停止发布。原来的链接和访问码都已失效，再次发布会生成新链接。",
+    "follows": "自动更新到最新版本",
+    "newest": "显示的是最新版本",
+    "behind": "显示的是版本 {{version}}",
+    "failedStill": "{{reason}}{{still}}"
   },
   "tools": {
     "label": "工具"
