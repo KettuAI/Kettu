@@ -79,6 +79,9 @@ function emptyScopeCache(): ScopeDiscoveryCache {
   }
 }
 
+/** How many older pages a search reads by itself while the agent filter leaves nothing to show. */
+const PAGES_READ_ON = 3
+
 const NOT_LOADING: Record<ImportScope, boolean> = { all: false, project: false }
 
 function isUnsupportedV2Error(error: unknown): boolean {
@@ -204,13 +207,16 @@ export function useImportSessions({
   const [loadingMore, setLoadingMore] = useState<Record<ImportScope, boolean>>(NOT_LOADING)
   // Counts the discoveries started, since each one drops the search it overtakes.
   const [searchRound, setSearchRound] = useState(0)
-  // What the host found for `queryKey`: nothing when the search failed.
+  // What the host found for `queryKey` so far, and why it could not go on.
   const [serverSearchResult, setServerSearchResult] = useState<{
     queryKey: string
     sessions: DiscoveredImportSession[]
     projects: DiscoveredImportProject[]
     nextCursor: string | null
     loadingMore: boolean
+    error: string | null
+    /** The pages read without being asked for, since the last one that was. */
+    readOn: number
   } | null>(null)
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const [picks, setPicks] = useState<SessionPicks>(() => new Map())
@@ -403,7 +409,14 @@ export function useImportSessions({
   const runDiscover = useCallback(
     async (
       targetScope: ImportScope,
-      options?: { force?: boolean; searchQuery?: string; more?: boolean; searchCursor?: string },
+      options?: {
+        force?: boolean
+        searchQuery?: string
+        more?: boolean
+        searchCursor?: string
+        /** The page follows one with nothing to show, and nobody asked for it. */
+        readOn?: boolean
+      },
     ): Promise<void> => {
       const atRun = run.current
       const trimmedQuery = options?.searchQuery?.trim() ?? ''
@@ -435,12 +448,17 @@ export function useImportSessions({
         (isServerSearch
           ? searchSeq.current !== search
           : discoverSeq.current[targetScope] !== discover)
-      const setSearchLoadingMore = (busy: boolean): void =>
-        setServerSearchResult((prev) =>
-          prev?.queryKey === queryKey ? { ...prev, loadingMore: busy } : prev,
-        )
       if (isMore && isServerSearch) {
-        setSearchLoadingMore(true)
+        setServerSearchResult((prev) =>
+          prev?.queryKey === queryKey
+            ? {
+                ...prev,
+                loadingMore: true,
+                error: null,
+                readOn: options.readOn ? prev.readOn + 1 : 0,
+              }
+            : prev,
+        )
       } else if (isMore) {
         setLoadingMore((prev) => ({ ...prev, [targetScope]: true }))
       } else if (!isServerSearch) {
@@ -480,6 +498,8 @@ export function useImportSessions({
             projects: result.projects,
             nextCursor: result.nextCursor,
             loadingMore: false,
+            error: null,
+            readOn: isMore && prev?.queryKey === queryKey ? prev.readOn : 0,
           }))
           if (scopeRef.current === targetScope) {
             setPicks((prev) => refreshPicks(prev, targetScope, result.sessions, () => false))
@@ -518,19 +538,19 @@ export function useImportSessions({
         setDone((prev) => ({ ...prev, [targetScope]: false }))
       } catch (error) {
         if (isStale()) return
-        if (isServerSearch && !isMore) {
-          setServerSearchResult({
-            queryKey,
-            sessions: [],
-            projects: [],
-            nextCursor: null,
+        if (isServerSearch) {
+          // What an earlier page found stays, and so does the cursor of the page that failed.
+          setServerSearchResult((prev) => ({
+            ...(isMore && prev?.queryKey === queryKey
+              ? prev
+              : { queryKey, sessions: [], projects: [], nextCursor: null, readOn: 0 }),
             loadingMore: false,
-          })
+            error: errorMessage(error),
+          }))
           return
         }
         if (isMore) {
-          if (isServerSearch) setSearchLoadingMore(false)
-          else setLoadingMore((prev) => ({ ...prev, [targetScope]: false }))
+          setLoadingMore((prev) => ({ ...prev, [targetScope]: false }))
           toast(i18n.t('sidebar:import.discoveryErrorTitle'), undefined, {
             tone: 'warning',
             description: errorMessage(error),
@@ -838,6 +858,7 @@ export function useImportSessions({
   )
 
   const toggleHarness = useCallback((harnessId: HarnessId | null) => {
+    setServerSearchResult((prev) => (prev ? { ...prev, readOn: 0 } : prev))
     if (harnessId === null) {
       setSelectedHarnesses(new Set())
       return
@@ -873,6 +894,32 @@ export function useImportSessions({
     if (loading[scope] || loadingMore[scope]) return
     void runDiscover(scope, { more: true })
   }, [batchRunning, loading, loadingMore, runDiscover, scope, searchResult, trimmedQuery])
+
+  /** Asks the host again for what the search failed at: a further page, or all of it. */
+  const retrySearch = useCallback(() => {
+    if (!searchResult?.error) return
+    if (searchResult.nextCursor !== null) return showMore()
+    setServerSearchResult(null)
+    void runDiscover(scope, { searchQuery: trimmedQuery })
+  }, [runDiscover, scope, searchResult, showMore, trimmedQuery])
+
+  // The agent filter applies to pages of all agents, so one can have nothing that it shows.
+  const readsOn =
+    searchResult !== null &&
+    searchResult.nextCursor !== null &&
+    searchResult.error === null &&
+    searchResult.readOn < PAGES_READ_ON &&
+    selectedHarnesses.size > 0 &&
+    visibleSessions.length === 0
+  useEffect(() => {
+    if (!open || batchActive || !readsOn || searchResult.loadingMore) return
+    void runDiscoverRef.current(scope, {
+      searchQuery: trimmedQuery,
+      more: true,
+      searchCursor: searchResult.nextCursor ?? undefined,
+      readOn: true,
+    })
+  }, [open, batchActive, readsOn, searchResult, scope, trimmedQuery])
 
   const clearFilters = useCallback(() => {
     setQuery('')
@@ -1503,6 +1550,7 @@ export function useImportSessions({
   )
 
   const hasActiveFilter = trimmedQuery.length > 0 || selectedHarnesses.size > 0
+  const loadingOlder = trimmedQuery ? searchResult?.loadingMore === true : loadingMore[scope]
   const viewState = resolveImportDialogViewState({
     batchActive,
     loading: loading[scope] || !activeScopeData.loaded || searching,
@@ -1510,6 +1558,8 @@ export function useImportSessions({
     scopedCount: scopedSessions.length,
     visibleCount: orderedVisibleSessions.length,
     hasActiveFilter,
+    searchError: searchResult?.error ?? null,
+    readingMore: loadingOlder || readsOn,
   })
 
   return {
@@ -1547,8 +1597,10 @@ export function useImportSessions({
     batchItems,
     viewState,
     hasMore: (trimmedQuery ? searchResult : activeScopeData)?.nextCursor != null,
-    loadingMore: trimmedQuery ? searchResult?.loadingMore === true : loadingMore[scope],
+    loadingMore: loadingOlder,
     showMore,
+    searchError: searchResult?.error ?? null,
+    retrySearch,
     unreadableCount: countUnreadable(activeScopeData.unreadable, selectedHarnesses),
     discoveryError: activeScopeData.error,
     refreshPhase: refreshControl.phase,
