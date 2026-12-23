@@ -121,7 +121,10 @@ interface SessionSwarmTracker {
   watcher: FSWatcher | null
   debounceTimer: ReturnType<typeof setTimeout> | null
   pollTimer: ReturnType<typeof setTimeout> | null
-  reading: boolean
+  /** The disk read in progress. */
+  currentRead: Promise<void> | null
+  /** The read that starts right after `currentRead`, shared by every `refresh()` made meanwhile. */
+  nextRead: Promise<void> | null
   rereadRequested: boolean
   lastSignature: string | null
   lastSnapshot: SwarmSnapshot | null
@@ -740,7 +743,7 @@ export class AgySwarm {
     if (this.stopped) return null
     const coordinatorId = this.host.rootOf?.(sessionId) ?? sessionId
     const tracker = this.trackerOf(coordinatorId)
-    await this.readAndEmit(tracker)
+    await this.readFresh(tracker)
     return tracker.lastSnapshot
   }
 
@@ -817,7 +820,8 @@ export class AgySwarm {
         watcher: null,
         debounceTimer: null,
         pollTimer: null,
-        reading: false,
+        currentRead: null,
+        nextRead: null,
         rereadRequested: false,
         lastSignature: null,
         lastSnapshot: null,
@@ -860,7 +864,7 @@ export class AgySwarm {
 
   private scheduleRead(tracker: SessionSwarmTracker, delayMs: number): void {
     if (this.stopped) return
-    if (tracker.reading) {
+    if (tracker.currentRead || tracker.nextRead) {
       tracker.rereadRequested = true
       return
     }
@@ -948,57 +952,88 @@ export class AgySwarm {
     }
   }
 
+  private isLive(tracker: SessionSwarmTracker): boolean {
+    return !this.stopped && this.trackers.get(tracker.coordinatorId) === tracker
+  }
+
+  /** A read for the watcher or the poll: one that is in progress takes it along as a reread. */
   private async readAndEmit(tracker: SessionSwarmTracker): Promise<void> {
-    if (this.stopped || this.trackers.get(tracker.coordinatorId) !== tracker) return
-    if (tracker.reading) {
+    if (tracker.currentRead || tracker.nextRead) {
       tracker.rereadRequested = true
       return
     }
-    tracker.reading = true
-    try {
-      const appDataDir = this.host.appDataDirOf?.(tracker.coordinatorId) ?? DEFAULT_AGY_APP_DATA_DIR
-      const diskResult = await readAgySwarmFromDiskWithStates(tracker.coordinatorId, {
-        home: this.host.home,
-        appDataDir,
-        sessionIdFor: this.host.sessionIdFor,
-        memberRuntimeState: this.host.memberRuntimeState,
-      })
-      if (this.stopped || this.trackers.get(tracker.coordinatorId) !== tracker) return
+    await this.startRead(tracker)
+  }
 
-      if (diskResult) {
-        const hadDiskSnapshot = tracker.hasDiskSnapshot
-        const prevDiskStatesById = tracker.lastDiskStatesById
-        tracker.active = true
-        tracker.hasDiskSnapshot = true
-        tracker.lastDiskStatesById = diskResult.diskStatesById
-        tracker.lastDiskStatesByName = diskResult.diskStatesByName
-        await this.ensureWatcher(tracker)
-        this.emitIfChanged(tracker, diskResult.snapshot)
-        if (hadDiskSnapshot) {
-          const wokenIds: string[] = []
-          for (const [convId, nextDiskState] of diskResult.diskStatesById) {
-            if (nextDiskState === 'working' && prevDiskStatesById.get(convId) === 'waiting') {
-              wokenIds.push(convId)
-            }
-          }
-          if (wokenIds.length > 0) {
-            this.host.onMemberDiskWake?.(tracker.coordinatorId, wokenIds)
+  /**
+   * A read that starts after this call. The one in progress may have read the files before they
+   * changed, so callers that come during it share the read that follows it.
+   */
+  private readFresh(tracker: SessionSwarmTracker): Promise<void> {
+    if (tracker.nextRead) return tracker.nextRead
+    if (!tracker.currentRead) return this.startRead(tracker)
+    const start = (): Promise<void> => {
+      tracker.nextRead = null
+      return this.startRead(tracker)
+    }
+    tracker.nextRead = tracker.currentRead.then(start, start)
+    return tracker.nextRead
+  }
+
+  private startRead(tracker: SessionSwarmTracker): Promise<void> {
+    tracker.rereadRequested = false
+    const read = this.readOnce(tracker).finally(() => {
+      tracker.currentRead = null
+      // The next read covers any reread asked for so far.
+      if (!this.isLive(tracker) || tracker.nextRead) return
+      if (tracker.rereadRequested) {
+        tracker.rereadRequested = false
+        this.scheduleRead(tracker, this.debounceMs)
+      } else {
+        this.ensurePolling(tracker)
+      }
+    })
+    tracker.currentRead = read
+    return read
+  }
+
+  private async readOnce(tracker: SessionSwarmTracker): Promise<void> {
+    if (!this.isLive(tracker)) return
+    const appDataDir = this.host.appDataDirOf?.(tracker.coordinatorId) ?? DEFAULT_AGY_APP_DATA_DIR
+    const diskResult = await readAgySwarmFromDiskWithStates(tracker.coordinatorId, {
+      home: this.host.home,
+      appDataDir,
+      sessionIdFor: this.host.sessionIdFor,
+      memberRuntimeState: this.host.memberRuntimeState,
+    })
+    if (!this.isLive(tracker)) return
+
+    if (diskResult) {
+      const hadDiskSnapshot = tracker.hasDiskSnapshot
+      const prevDiskStatesById = tracker.lastDiskStatesById
+      tracker.active = true
+      tracker.hasDiskSnapshot = true
+      tracker.lastDiskStatesById = diskResult.diskStatesById
+      tracker.lastDiskStatesByName = diskResult.diskStatesByName
+      await this.ensureWatcher(tracker)
+      if (!this.isLive(tracker)) return
+      this.emitIfChanged(tracker, diskResult.snapshot)
+      if (hadDiskSnapshot) {
+        const wokenIds: string[] = []
+        for (const [convId, nextDiskState] of diskResult.diskStatesById) {
+          if (nextDiskState === 'working' && prevDiskStatesById.get(convId) === 'waiting') {
+            wokenIds.push(convId)
           }
         }
-      } else if (!tracker.hasDiskSnapshot && tracker.fallback.dirty) {
-        const fallbackSnapshot = this.buildFallbackSnapshot(tracker)
-        if (fallbackSnapshot) {
-          this.emitIfChanged(tracker, fallbackSnapshot)
+        if (wokenIds.length > 0) {
+          this.host.onMemberDiskWake?.(tracker.coordinatorId, wokenIds)
         }
       }
-    } finally {
-      tracker.reading = false
-    }
-    if (tracker.rereadRequested) {
-      tracker.rereadRequested = false
-      this.scheduleRead(tracker, this.debounceMs)
-    } else if (this.shouldKeepPolling(tracker)) {
-      this.ensurePolling(tracker)
+    } else if (!tracker.hasDiskSnapshot && tracker.fallback.dirty) {
+      const fallbackSnapshot = this.buildFallbackSnapshot(tracker)
+      if (fallbackSnapshot) {
+        this.emitIfChanged(tracker, fallbackSnapshot)
+      }
     }
   }
 
