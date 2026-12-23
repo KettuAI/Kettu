@@ -242,7 +242,10 @@
     "gotIt": "知道了",
     "later": "取消",
     "restartToUpdate": "重启并更新",
-    "openExternalHint": "在默认浏览器中打开"
+    "openExternalHint": "在默认浏览器中打开",
+    "missingVersions": "没能读取这些版本的更新内容：{{versions}}。",
+    "missingSome": "{{from}} 到 {{to}} 之间有些版本的更新内容没能读取。",
+    "olderNotShown": "{{version}} 之前的版本没有显示。"
   },
   "fleet": {
     "groupTitle": "更新",
