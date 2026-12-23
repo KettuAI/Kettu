@@ -5566,6 +5566,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
 describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
   let tmpDir: string
   let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let stopReaches = true
   let remoteCalls: BotRemoteCall[]
   const managers: BotManager[] = []
 
@@ -5602,6 +5603,9 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
         if (call.kind === 'dispatch_session') {
           return { ok: true, data: { sessionId: 'remote-sess-1', branch: 'main' } }
         }
+        if (call.kind === 'stop_session' && !stopReaches) {
+          return { ok: false, code: 'offline', message: 'That computer is offline.' }
+        }
         return { ok: true, data: null }
       },
       emit: () => {},
@@ -5615,6 +5619,7 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3711-'))
     sessions = makeFakeSessionBridge()
+    stopReaches = true
     remoteCalls = []
   })
 
@@ -5647,6 +5652,33 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
     })
     return { manager, bot, folder }
   }
+
+  it.each([true, false])(
+    'tells what stopping it did to its work on another computer, reached: %s',
+    async (reached) => {
+      const { manager, bot, folder } = await setup()
+      const child = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Check the API',
+        prompt: 'Check it',
+        parentSessionId: folder.sessionId!,
+      })
+      stopReaches = reached
+      const done = await manager.finishSessionStop({
+        callerSessionId: 'user-sess',
+        targetHostId: null,
+        sessionIds: [folder.sessionId!],
+        cascade: true,
+      })
+      const ref = { id: child.sessionId, title: 'Check the API', hostId: 'host-linux' }
+      expect(done.stopped).toMatchObject(reached ? [ref] : [])
+      expect(done.failed).toMatchObject(
+        reached ? [] : [{ ...ref, reason: expect.stringContaining('offline') }],
+      )
+    },
+  )
 
   it('starts work in granted projects here and on another computer, no wider than itself', async () => {
     const { manager, bot, folder } = await setup()
@@ -9130,7 +9162,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedConcurrent).toMatchObject({
       ok: false,
       skipReason: 'bot_limit',
+      wait: 'bot_slots',
     })
+    expect(await manager.routineLimit(bot.id)).toBe('bot_slots')
     if (blockedConcurrent.ok) throw new Error('expected skipped')
     expect(blockedConcurrent.reason).toContain('concurrent session limit (1)')
 
@@ -9183,7 +9217,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedDaily).toMatchObject({
       ok: false,
       skipReason: 'bot_limit',
+      wait: 'bot_daily',
     })
+    expect(await manager.routineLimit(bot.id)).toBe('bot_daily')
     if (blockedDaily.ok) throw new Error('expected daily limit skip')
     expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
   })

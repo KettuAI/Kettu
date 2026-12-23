@@ -29,6 +29,7 @@ import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
 import { storedDelivery } from '@shared/routine-delivery'
 import { isRoutineHold } from '@shared/routine-hold'
+import { routineWaitOf } from '@shared/routine-wait'
 import {
   isBotGrantLevel,
   isBotRequestSourceKind,
@@ -1131,6 +1132,9 @@ function routineOf(value: unknown): Routine | null {
   if (value.inheritBotAgent !== undefined && typeof value.inheritBotAgent !== 'boolean') {
     return null
   }
+  // Only a one-time routine that is on owes a run.
+  const waiting =
+    value.enabled && value.trigger.schedule.kind === 'once' ? routineWaitOf(value.waiting) : null
   return {
     id,
     name,
@@ -1163,6 +1167,7 @@ function routineOf(value: unknown): Routine | null {
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     checkedThrough: value.checkedThrough,
+    ...(waiting ? { waiting } : {}),
   }
 }
 

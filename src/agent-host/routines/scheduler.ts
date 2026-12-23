@@ -25,9 +25,6 @@ export const SYSTEM_CLOCK: RoutineClock = {
 /** The longest the timer waits, so a clock change or a sleep is seen within a minute. */
 const MAX_DELAY = 60_000
 
-/** A plan-limit window this many percent used, or reached, pauses the routines it holds back. */
-export const NEAR_LIMIT_PERCENT = 90
-
 /** A pause whose window gives no reset lasts this long, then the limits decide again. */
 export const PAUSE_WITHOUT_RESET_MS = 60 * 60_000
 
@@ -77,8 +74,8 @@ export interface SchedulerDeps {
   due(routineId: string, at: number, trigger: 'schedule' | 'catch-up', count: number): void
   /** Every scheduled time up to `at` is accounted for: run, skipped or caught up. */
   accounted(routineId: string, at: number): void
-  /** The plan limits the agent reported last that hold back `model`. */
-  limits(agentId: AgentId, model: string | null): readonly PlanLimit[]
+  /** The windows near or reached that hold back `model`, by the limits the agent reported last. */
+  holding(agentId: AgentId, model: string | null, now: number): readonly PlanLimit[]
   /** The pause of the agent's routines on `model` changed; null once it ended. */
   paused(
     agentId: AgentId,
@@ -86,6 +83,8 @@ export interface SchedulerDeps {
     pause: LimitPause | null,
     change: PauseChange,
   ): void
+  /** Every due time and pause was looked at, which happens at least once a minute. */
+  evaluated(): void
 }
 
 const keyOf = (agentId: AgentId, model: string | null): string => JSON.stringify([agentId, model])
@@ -150,7 +149,7 @@ export class RoutineScheduler {
     const current = this.pauses.get(key)
     if (current) return current
     const now = this.deps.clock.now()
-    const limit = holdingWindow(this.deps.limits(agentId, model), now, now)
+    const limit = longestHold(this.deps.holding(agentId, model, now), now)
     if (!limit) return null
     const pause: LimitPause = { agentId, model, limit, since: now, until: holdUntil(limit, now) }
     this.pauses.set(key, pause)
@@ -164,7 +163,7 @@ export class RoutineScheduler {
     for (const current of this.pausesOf(agentId)) {
       const key = keyOf(agentId, current.model)
       const now = this.deps.clock.now()
-      const limit = holdingWindow(this.deps.limits(agentId, current.model), now, current.since)
+      const limit = longestHold(this.deps.holding(agentId, current.model, now), current.since)
       if (!limit) {
         // After a sleep the report may come before the timer; what came due meanwhile is skipped.
         if (this.started) this.skipPausedTimes(current, Math.min(now, current.until - 1))
@@ -206,6 +205,7 @@ export class RoutineScheduler {
       this.deps.accounted(routine.id, span.last.at)
       this.deps.due(routine.id, span.first.at, missed ? 'catch-up' : 'schedule', span.count)
     }
+    this.deps.evaluated()
     this.arm()
   }
 
@@ -240,7 +240,7 @@ export class RoutineScheduler {
     for (const pause of [...this.pauses.values()]) {
       if (pause.until > now) continue
       const key = keyOf(pause.agentId, pause.model)
-      const limit = holdingWindow(this.deps.limits(pause.agentId, pause.model), now, now)
+      const limit = longestHold(this.deps.holding(pause.agentId, pause.model, now), now)
       if (!limit) {
         this.pauses.delete(key)
         this.deps.paused(pause.agentId, pause.model, null, 'time-up')
@@ -296,22 +296,10 @@ export class RoutineScheduler {
   }
 }
 
-/**
- * Of the windows given that are near, reached or at least 90% used, the one that holds the
- * routines longest; null when none is. A window whose reset has passed does not count.
- */
-export function holdingWindow(
-  limits: readonly PlanLimit[],
-  now: number,
-  since: number,
-): PlanLimit | null {
+/** Of the windows that hold the routines back, the one that does so longest; null without one. */
+function longestHold(limits: readonly PlanLimit[], since: number): PlanLimit | null {
   let held: PlanLimit | null = null
   for (const limit of limits) {
-    if (limit.resetsAt !== null && limit.resetsAt <= now) continue
-    const near =
-      limit.state === 'reached' ||
-      (limit.usedPercent !== null && limit.usedPercent >= NEAR_LIMIT_PERCENT)
-    if (!near) continue
     if (!held || holdUntil(limit, since) > holdUntil(held, since)) held = limit
   }
   return held

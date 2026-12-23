@@ -690,6 +690,15 @@
   color: var(--text-primary);
 }
 
+.kettu-imp__incomplete {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
 .kettu-imp__notice-actions {
   display: flex;
   align-items: center;

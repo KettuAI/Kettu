@@ -5929,6 +5929,8 @@
       "baseAddressHint": "修改主机或端口会同步更新下方所有协议端点。",
       "modelIdLabel": "模型 ID",
       "modelIdPlaceholder": "deepseek-chat",
+      "modelIdTaken": "“{{name}}”已在使用这个 ID。",
+      "editTakenModel": "编辑该模型",
       "contextLengthLabel": "上下文长度",
       "reasoningLabel": "支持推理",
       "reasoningLevelsLabel": "支持的推理强度",
