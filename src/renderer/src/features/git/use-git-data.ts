@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { BranchList, ChangedFile, CommitDetails, FileDiff, StashEntry } from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -351,7 +351,6 @@ export function useDeletedGitPaths(projectPath: string): ReadonlySet<string> {
 }
 
 // 单个 commit 的详情缓存（限制 LRU 64 条，避免深度代码审查无限累积）。
-const details = new BoundedMap<string, Promise<CommitDetails>>(64)
 
 // Immutable commit file diffs, bounded so inspecting large histories stays light.
 interface CachedCommitFileDiff {
@@ -415,7 +414,7 @@ export function loadCommitFileDiff(
 
 /** Clears cached commit details and commit file diffs; intended for tests. */
 export function clearCommitCaches(): void {
-  details.clear()
+  commitEntries.clear()
   commitFileDiffCache.clear()
 }
 
@@ -475,15 +474,60 @@ export function useCommitFileDiff(
   }
 }
 
-export function loadCommit(projectPath: string, oid: string): Promise<CommitDetails> {
-  const key = `${projectPath}\0${oid}`
-  let load = details.get(key)
-  if (!load) {
-    load = host('git.commit', { projectPath, oid })
-    load.catch(() => details.delete(key))
-    details.set(key, load)
+// One state per commit for every place that shows it, so what one of them reads the others show too.
+// Those on screen keep theirs; of the rest the latest stay.
+const MAX_IDLE_COMMITS = 64
+interface CommitEntry {
+  /** The read under way or the one that succeeded; null before the first and after a failure. */
+  load: Promise<CommitDetails> | null
+  state: Loaded<CommitDetails>
+  readers: Set<() => void>
+}
+const commitEntries = new Map<string, CommitEntry>()
+
+function commitKey(projectPath: string, oid: string): string {
+  return `${normalizeRepoPathKey(projectPath)}\0${oid}`
+}
+
+function commitEntry(key: string): CommitEntry {
+  const entry = commitEntries.get(key) ?? { load: null, state: EMPTY_LOADED, readers: new Set() }
+  // Moved to the end, as the latest one used.
+  commitEntries.delete(key)
+  commitEntries.set(key, entry)
+  let idle = 0
+  for (const [other, { readers }] of [...commitEntries].reverse()) {
+    if (readers.size === 0 && ++idle > MAX_IDLE_COMMITS) commitEntries.delete(other)
   }
+  return entry
+}
+
+function showCommit(entry: CommitEntry, state: Loaded<CommitDetails>): void {
+  entry.state = state
+  for (const reader of [...entry.readers]) reader()
+}
+
+/** Reads a commit's details once; after a failure the next call reads them again. */
+export function loadCommit(projectPath: string, oid: string): Promise<CommitDetails> {
+  const entry = commitEntry(commitKey(projectPath, oid))
+  if (entry.load) return entry.load
+  const load = host('git.commit', { projectPath, oid })
+  entry.load = load
+  load.then(
+    (data) => showCommit(entry, { data, error: null }),
+    (error: unknown) => {
+      entry.load = null
+      showCommit(entry, { data: null, error: errorMessage(error) })
+    },
+  )
   return load
+}
+
+/** Reads a commit whose details could not be read again, with its error gone meanwhile. */
+export function retryCommit(projectPath: string, oid: string): void {
+  const entry = commitEntry(commitKey(projectPath, oid))
+  if (entry.state.error === null) return
+  showCommit(entry, EMPTY_LOADED)
+  loadCommit(projectPath, oid).catch(() => {})
 }
 
 export function useCommit(
@@ -491,34 +535,22 @@ export function useCommit(
   oid: string,
   enabled: boolean,
 ): Loaded<CommitDetails> {
-  const key = `${normalizeRepoPathKey(projectPath)}\0${oid}`
-  const [state, setState] = useState<Loaded<CommitDetails> & { key: string }>({
-    data: null,
-    error: null,
-    key,
-  })
-
-  let current = state
-  if (current.key !== key || (!enabled && (current.data !== null || current.error !== null))) {
-    current = { data: null, error: null, key }
-    setState(current)
-  }
+  const key = commitKey(projectPath, oid)
+  const subscribe = useCallback(
+    (reader: () => void) => {
+      const { readers } = commitEntry(key)
+      readers.add(reader)
+      return () => void readers.delete(reader)
+    },
+    [key],
+  )
+  const state = useSyncExternalStore(subscribe, () => commitEntries.get(key)?.state ?? EMPTY_LOADED)
 
   useEffect(() => {
-    if (!enabled) return
-    let live = true
-    loadCommit(projectPath, oid).then(
-      (data) => live && setState({ data, error: null, key }),
-      (error: unknown) => live && setState({ data: null, error: errorMessage(error), key }),
-    )
-    return () => {
-      live = false
-    }
-  }, [enabled, projectPath, oid, key])
+    if (enabled) loadCommit(projectPath, oid).catch(() => {})
+    // `projectPath` and `oid` are captured in `key`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, key])
 
-  return useMemo<Loaded<CommitDetails>>(
-    () =>
-      enabled && current.key === key ? { data: current.data, error: current.error } : EMPTY_LOADED,
-    [enabled, key, current.key, current.data, current.error],
-  )
+  return enabled ? state : EMPTY_LOADED
 }

@@ -86,13 +86,8 @@ import type {
 } from '../plugin-runtime/hooks'
 import type { ScratchFolders } from '../scratch'
 import type { WorktreeManager } from '../worktrees/manager'
-import type {
-  JsonFile,
-  ReturnedFile,
-  RunningSessionsFile,
-  SessionRecord,
-  SessionsFile,
-} from '../storage'
+import type { JsonFile, ReturnedFile, SessionRecord, SessionsFile } from '../storage'
+import type { RunningSessionsFile } from './running-file'
 import type { ServiceSuggestMode } from '../artifacts/service'
 import type { MapperEffect } from '../session-updates'
 import type { TurnUsage } from '@shared/turn-usage'

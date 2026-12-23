@@ -560,7 +560,12 @@
       "retrying": " · Kettu keeps trying; agents can't change it until then",
       "too_large": " · Over the size limit: remove some strokes or notes",
       "refused": " · Restore an earlier version from History, then retry",
-      "still": "Your changes still could not be saved. They stay on the canvas."
+      "still": "Your changes still could not be saved. They stay on the canvas.",
+      "kept": {
+        "retrying": "Latest changes are not saved yet.",
+        "too_large": "Latest changes are not saved: remove some strokes or notes.",
+        "refused": "Latest changes are not saved: restore an earlier version."
+      }
     }
   },
   "history": {

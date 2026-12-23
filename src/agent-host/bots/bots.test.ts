@@ -5933,7 +5933,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
   })
 
-  it('resumes work its computer cut off once, and waits for the user when cut off again', async () => {
+  it('resumes work its computer cut off three times, then waits for the user', async () => {
     online = true
     const manager = makeManager()
     await manager.load()
@@ -5967,17 +5967,19 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     const resumes = remoteCalls.filter((c) => c.kind === 'send_session')
     expect(resumes).toHaveLength(1)
 
-    // Cut off again: Needs you, and an idle update does not finish it.
-    online = false
-    clock += 1_000
-    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'devbox' })
-    online = true
-    clock += 1_000
-    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
-    now = (await manager.workOf(bot.id))[0]!
-    expect(now.status).toBe('waiting_user')
-    expect(now.interruptions).toBe(2)
-    expect(remoteCalls.filter((c) => c.kind === 'send_session')).toHaveLength(1)
+    // Cut off again and again: Needs you, and an idle update does not finish it.
+    for (const status of ['running', 'running', 'waiting_user']) {
+      online = false
+      clock += 1_000
+      await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'devbox' })
+      online = true
+      clock += 1_000
+      await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+      now = (await manager.workOf(bot.id))[0]!
+      expect(now.status).toBe(status)
+    }
+    expect(now.interruptions).toBe(4)
+    expect(remoteCalls.filter((c) => c.kind === 'send_session')).toHaveLength(3)
     await manager.onRemoteEvent({
       kind: 'session_update',
       hostId: 'devbox',

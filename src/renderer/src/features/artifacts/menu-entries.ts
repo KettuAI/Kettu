@@ -33,6 +33,7 @@ import { useHostHas } from '@renderer/lib/host-features'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { openSessionWithArtifact } from '@renderer/stores/view'
 import { useArtifactPublished } from './artifact-host'
+import { savedVersion, takeVersion } from './canvas-unsaved'
 import { removeCard } from './card-dust'
 import type { ArtifactKind } from './model'
 import { saveBack, saveBackBlocked, stopSaveBackSync } from './save-back'
@@ -116,6 +117,8 @@ export interface MenuTarget {
   title: string
   /** The version the copies take: the latest on a card, the one shown in the viewer. */
   version: number
+  /** `version` is the latest, not an earlier one picked in the history. */
+  latest: boolean
   /** All its versions, for the permanent delete's warning. */
   versions: number
   /** The files of `version`, which a browser without a folder picker cannot export as several. */
@@ -220,6 +223,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
     ]
   }
 
+  const taken = { ...target, canvas: target.kind === 'canvas' }
   const noFolder = target.files > 1 && !canSaveFolders()
   const exports: Entry[] = typed
     ? EXPORT_FORMATS[typed]
@@ -252,8 +256,8 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
           icon: Download04Icon,
           disabled: noFolder,
           run: () =>
-            exportWith(target.title, () =>
-              window.kettu.artifacts.export(artifactRefOf(target.id), target.version),
+            exportWith(target.title, async () =>
+              window.kettu.artifacts.export(artifactRefOf(target.id), await savedVersion(taken)),
             ),
         },
       ]
@@ -314,16 +318,22 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
       label: t('menu.openInBrowser'),
       icon: LinkSquare02Icon,
       run: () =>
-        void window.kettu.artifacts
-          .openExternal(artifactRefOf(target.id), target.version)
-          .catch(failed),
+        takeVersion(
+          taken,
+          (version) => window.kettu.artifacts.openExternal(artifactRefOf(target.id), version),
+          failed,
+        ),
     })
     entries.push({
       key: 'reveal',
       label: t('menu.showIn', { name: fileManagerName() }),
       icon: FolderOpenIcon,
       run: () =>
-        void window.kettu.artifacts.reveal(artifactRefOf(target.id), target.version).catch(failed),
+        takeVersion(
+          taken,
+          (version) => window.kettu.artifacts.reveal(artifactRefOf(target.id), version),
+          failed,
+        ),
     })
   }
   if (onShare) {
