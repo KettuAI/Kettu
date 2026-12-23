@@ -1828,8 +1828,6 @@
   },
   "continueTurn": {
     "continue": "继续",
-    "now": "立即继续",
-    "planned": "将在 {{time}} 自动继续",
     "nowPlanned": "立即继续 · 将在 {{time}} 自动继续",
     "message": "继续"
   },

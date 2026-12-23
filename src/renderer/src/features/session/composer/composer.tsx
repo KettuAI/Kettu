@@ -2661,15 +2661,6 @@ function ComposerInner({
       }),
     [sessionId, paneId],
   )
-  const continueFromThread = useEffectEvent(continueTurn)
-  useEffect(
-    () =>
-      onAppEvent((event) => {
-        if (event.kind !== 'continue-turn' || event.sessionId !== sessionId) return
-        if (event.paneId === null || event.paneId === paneId) continueFromThread()
-      }),
-    [sessionId, paneId],
-  )
 
   // A step asked for and not yet reported, so quick presses keep stepping from it.
   const stepped = useRef<Record<string, { from: string | undefined; to: string }>>({})

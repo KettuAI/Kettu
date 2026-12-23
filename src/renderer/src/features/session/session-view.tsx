@@ -581,8 +581,6 @@ function SessionBody({
             !!session && !away && !archived && (!isSubagent || swarmDirect) && !unreadableWorktree
           }
           locked={Boolean(lockedBar)}
-          continuable={takesMessages && !lockedBar}
-          mustSwitch={agentRemoved || agentOff}
         />
         {!embedded && <ThreadWidthGrips gutter={gutter} />}
       </>

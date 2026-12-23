@@ -59,7 +59,6 @@ import { TurnStepsGroup } from './entries/turn-steps-group'
 import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
-import { ContinueTurnRow } from './continue-turn-row'
 import { LimitReachedNotice } from './limit-reached-notice'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
@@ -837,8 +836,6 @@ export const Thread = memo(function Thread({
   working,
   commenting,
   locked = false,
-  continuable,
-  mustSwitch,
 }: {
   sessionId: string
   projectPath: string
@@ -849,10 +846,6 @@ export const Thread = memo(function Thread({
   commenting: boolean
   /** The enclosing page locks messaging (such as a paused Bot). */
   locked?: boolean
-  /** The session's composer is there to carry on a turn that stopped early. */
-  continuable: boolean
-  /** The session's agent is removed or turned off, so another one has to go on. */
-  mustSwitch: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
   const autoCollapseAfterTurn = useSettingsStore(
@@ -2276,7 +2269,6 @@ export const Thread = memo(function Thread({
                 )
               })}
               <SwarmThreadApprovals sessionId={sessionId} />
-              {continuable && <ContinueTurnRow sessionId={sessionId} mustSwitch={mustSwitch} />}
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks
