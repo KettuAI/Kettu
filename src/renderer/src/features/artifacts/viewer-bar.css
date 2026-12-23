@@ -294,6 +294,12 @@ button.avs-bar__switch:hover,
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
+/* On the corner, so one that comes or goes moves nothing. */
+.avs-ver > .avs-dot {
+  position: absolute;
+  top: calc(50% - 10px * var(--ui-scale));
+  right: 0;
+}
 .avs-btn.avs-ver:is(:hover, [aria-pressed='true']) {
   color: var(--text-primary);
 }

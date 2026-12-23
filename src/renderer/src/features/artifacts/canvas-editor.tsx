@@ -575,7 +575,13 @@ export const CanvasEditor = memo(function CanvasEditor({
   const draw = useCallback(() => {
     const { x, y, z } = camera.current
     if (fitted.current && !openedRef.current)
-      saveCamera(artifactId, shownKey, { x, y, z, fitted: atFit.current })
+      saveCamera(artifactId, shownKey, {
+        x,
+        y,
+        z,
+        fitted: atFit.current,
+        width: view.current.width,
+      })
     for (const el of layers.current) {
       if (!el) continue
       el.style.transform = `translate(${x}px, ${y}px) scale(${z})`
@@ -685,8 +691,10 @@ export const CanvasEditor = memo(function CanvasEditor({
   // The camera the page was left at, when the viewer showed it before, else the landing.
   const restore = useCallback(() => {
     const saved = savedCamera(artifactId, shownKey)
-    if (saved && !saved.fitted) place({ x: saved.x, y: saved.y, z: saved.z })
-    else land(false)
+    if (saved && !saved.fitted) {
+      const shift = saved.width ? (view.current.width - saved.width) / 2 : 0
+      place({ x: saved.x + shift, y: saved.y, z: saved.z })
+    } else land(false)
   }, [artifactId, shownKey, place, land])
 
   // The room an opened frame is read in: the view less the cards, the top and the dock.
@@ -733,6 +741,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (!el) return
     const syncSize = (width: number, height: number) => {
       if (width === view.current.width && height === view.current.height) return
+      const wider = width - view.current.width
       view.current = { width, height }
       if (!fitted.current && width > 0) {
         fitted.current = true
@@ -740,7 +749,11 @@ export const CanvasEditor = memo(function CanvasEditor({
         restore()
       } else if (openedRef.current) setResized((n) => n + 1)
       else if (atFit.current) land(false)
-      else draw()
+      else {
+        // The middle of the view stays the middle, whatever its width becomes.
+        const { x, y, z } = camera.current
+        place({ x: x + wider / 2, y, z })
+      }
     }
     const resizeDefer = createShellResizeDeferrer(el, () => {
       syncSize(el.clientWidth, el.clientHeight)
@@ -755,7 +768,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       resizeDefer.dispose()
       observer.disconnect()
     }
-  }, [land, draw, restore])
+  }, [land, place, restore])
 
   // Another page takes the camera it was left at, or lands on its frames.
   const lastCanvas = useRef(shownKey)

@@ -78,6 +78,13 @@
   background-image: radial-gradient(circle at 1px 1px, var(--canvas-dot) 0.7px, transparent 1.05px);
   background-size: 20px 20px;
 }
+/* A deck lies on a light gray stage of its own, a document on the page's paper. */
+.avs-content[data-ground='stage'] {
+  background: color-mix(in srgb, var(--text-primary) 4.5%, var(--bg-app));
+}
+.avs-content[data-ground='paper'] {
+  background: var(--bg-app);
+}
 .avs-stage {
   position: relative;
   height: 100%;

@@ -58,7 +58,8 @@ function askOf(place: AskedPlace, flash: boolean, open: boolean): PlaceAsk {
  * the one rule `landingOf` keeps: on what a card or a link asked for, on the start of a creation,
  * on the first change of an update card or of versions that came since the user last saw it, else
  * where this device left it. A version that arrives while viewing moves nothing: the dot by the
- * version says it came. Landing on a change, or opening History, sees the changes.
+ * version says it came. Opening History sees the changes; landing on one leaves the dot, so what
+ * else changed is never missed.
  */
 export function useChangeWalk({
   id,
@@ -258,18 +259,12 @@ export function useChangeWalk({
       setAsk(askOf({ start: true }, false, false))
     } else if (target?.kind === 'change') {
       setAt({ key: rangeKey, at: target.index })
-      // Landing on the only change shows it; of several, the rest are still to be looked at.
-      if (places.length === 1) setSeen(rangeKey)
       setAsk(askOf(placeOf(places[target.index]!, range?.later == null), true, false))
     } else if (target?.kind === 'place') {
       const own = askedNow?.place != null
       // A frame this device left is kept only while it was open at reading size.
       const open = own ? (askedNow?.open ?? false) : target.place.kind === 'frame'
-      if (target.index >= 0) {
-        setAt({ key: rangeKey, at: target.index })
-        // A card's place is one of the changes it says; a link's may only happen to be.
-        if (source !== 'link' && places.length === 1) setSeen(rangeKey)
-      }
+      if (target.index >= 0) setAt({ key: rangeKey, at: target.index })
       if (own && open && target.index >= 0) setRinged(rangeKey)
       // The camera this device left a canvas page at comes back with it.
       if (!own && kept?.camera && target.place.kind === 'page') {

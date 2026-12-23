@@ -29,6 +29,8 @@ export interface ViewerCamera {
   z: number
   /** Whether it was fitted to the pages, so it fits them again in another size. */
   fitted: boolean
+  /** The view's width it was left in, so another width shows the same middle. */
+  width?: number
 }
 
 /**

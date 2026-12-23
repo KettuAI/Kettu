@@ -1455,13 +1455,16 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }))
 
   let body: React.ReactNode
-  let ground: 'dots' | 'plain' = 'plain'
+  // A canvas document draws its own dots, which follow its camera.
+  const dotted = kind === 'canvas' && (!!states.error || !(url && shown) || !docShown)
+  // What shows beside the content where it makes room for a card, and before it arrives.
+  const ground =
+    kind === 'slides' ? 'stage' : kind === 'document' ? 'paper' : dotted ? 'dots' : 'plain'
   if (states.error === 'previewOnly') {
     body = (
       <PreviewOnly id={id} title={title} canvas={kind === 'canvas'} summary={summary ?? null} />
     )
   } else if (states.error) {
-    if (kind === 'canvas' || kind === 'slides') ground = 'dots'
     // The shell stays: the kind's sketch, why, Retry or what else may open, and the agent's repair.
     const missing = states.error === 'missing'
     const shownNumber = picked ?? head
@@ -1547,8 +1550,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
     )
   } else if (url && shown) {
     const typed = !!summary?.type
-    // A canvas document draws its own dots, which follow its camera.
-    if (!docShown && (shown.canvas || isDeck)) ground = 'dots'
     body = (
       <>
         {docShown ? (
@@ -1786,8 +1787,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
       </>
     )
   } else {
-    // The ground the canvas opens on, so nothing jumps when it arrives.
-    if (kind === 'canvas' || kind === 'slides') ground = 'dots'
     body = (
       <Waiting
         since={since}

@@ -118,10 +118,11 @@ export interface RightContent {
 /** The navigator a kind has in the left card. */
 export interface LeftCard {
   title: ReactNode
-  /** Open when the user has not chosen, at the wide and middle tiers. */
+  /** Open at the wide tier while the user has not chosen; narrower it would lie over the content. */
   byDefault: boolean
   open: boolean | null
-  onOpenChange: (open: boolean) => void
+  /** Null where the user is back at what it does by itself, so another width keeps its own way. */
+  onOpenChange: (open: boolean | null) => void
   /** Enables smooth docked resizing (180-380px) persisted through the caller. */
   resizable?: {
     width: number
@@ -151,7 +152,7 @@ export function ArtifactShell({
   bar: ReactNode
   /** The content gives the right card room, so none of its words are covered. */
   yields: boolean
-  ground: 'dots' | 'plain'
+  ground: 'dots' | 'stage' | 'paper' | 'plain'
   left: LeftCard | null
   right: RightContent | null
   expanded?: boolean
@@ -197,7 +198,7 @@ export function ArtifactShell({
   }, [])
 
   // Below wide the cards take turns: the right one folds the left, which comes back after it.
-  const leftWanted = left ? (left.open ?? (narrow ? false : left.byDefault)) : false
+  const leftWanted = left ? (left.open ?? (tier === 'wide' && left.byDefault)) : false
   const leftShown = leftWanted && (tier === 'wide' || !right)
   const rightShown = right !== null
   const leftPops = tier !== 'wide'
@@ -206,25 +207,32 @@ export function ArtifactShell({
   useLayoutEffect(() => {
     latestRef.current = { left, right, tier }
   })
-  const closePoppedLeftCard = useCallback((reason: LeftCardCloseReason) => {
-    const opener = leftOpenerRef.current
-    leftFocusPendingRef.current = false
-    leftOpenerRef.current = null
-    latestRef.current.left?.onOpenChange(false)
-    if (
-      opener &&
-      shouldRestoreLeftCardOpenerFocus({
-        reason,
-        openerConnected: opener.isConnected,
-        openerWithinViewer: Boolean(root.current?.contains(opener)),
-        openerDisabled:
-          (opener instanceof HTMLButtonElement && opener.disabled) ||
-          opener.getAttribute('aria-disabled') === 'true',
-      })
-    ) {
-      opener.focus({ preventScroll: true })
-    }
+  const chooseLeft = useCallback((shown: boolean) => {
+    const { left: now, tier: at } = latestRef.current
+    now?.onOpenChange(shown === (at === 'wide' && now.byDefault) ? null : shown)
   }, [])
+  const closePoppedLeftCard = useCallback(
+    (reason: LeftCardCloseReason) => {
+      const opener = leftOpenerRef.current
+      leftFocusPendingRef.current = false
+      leftOpenerRef.current = null
+      chooseLeft(false)
+      if (
+        opener &&
+        shouldRestoreLeftCardOpenerFocus({
+          reason,
+          openerConnected: opener.isConnected,
+          openerWithinViewer: Boolean(root.current?.contains(opener)),
+          openerDisabled:
+            (opener instanceof HTMLButtonElement && opener.disabled) ||
+            opener.getAttribute('aria-disabled') === 'true',
+        })
+      ) {
+        opener.focus({ preventScroll: true })
+      }
+    },
+    [chooseLeft],
+  )
   useBackLayer(leftPops && leftShown && Boolean(left), () => closePoppedLeftCard('outside'))
   useBackLayer(narrow && Boolean(right), () => right?.onClose())
 
@@ -375,21 +383,24 @@ export function ArtifactShell({
   const pillTarget = useCallback((el: HTMLElement | null) => setTarget('pill', el), [])
   const zoomTarget = useCallback((el: HTMLElement | null) => setTarget('zoom', el), [])
   const hasLeft = left !== null
-  const setLeft = useCallback((shown: boolean) => {
-    const now = latestRef.current
-    if (shown) {
-      leftFocusPendingRef.current = true
-      const active = document.activeElement
-      leftOpenerRef.current =
-        active instanceof HTMLElement && root.current?.contains(active) ? active : null
-    } else {
-      leftFocusPendingRef.current = false
-      leftOpenerRef.current = null
-    }
-    // Below wide, opening the left card puts the right one away.
-    if (shown && now.tier !== 'wide') now.right?.onClose()
-    now.left?.onOpenChange(shown)
-  }, [])
+  const setLeft = useCallback(
+    (shown: boolean) => {
+      const now = latestRef.current
+      if (shown) {
+        leftFocusPendingRef.current = true
+        const active = document.activeElement
+        leftOpenerRef.current =
+          active instanceof HTMLElement && root.current?.contains(active) ? active : null
+      } else {
+        leftFocusPendingRef.current = false
+        leftOpenerRef.current = null
+      }
+      // Below wide, opening the left card puts the right one away.
+      if (shown && now.tier !== 'wide') now.right?.onClose()
+      chooseLeft(shown)
+    },
+    [chooseLeft],
+  )
   const tight = width > 0 && width < TIGHT_PX
   const labelled = (width || 1280) >= LABELLED_PX
   const activeLeftCard = leftShown ? cards.left : null
@@ -637,9 +648,7 @@ export function ArtifactShell({
                   <div ref={leftHeadTarget} className="avs-card__acts" />
                   <CardClose
                     label={t('common:actions.close')}
-                    onClick={() =>
-                      leftPops ? closePoppedLeftCard('escape') : left.onOpenChange(false)
-                    }
+                    onClick={() => (leftPops ? closePoppedLeftCard('escape') : chooseLeft(false))}
                   />
                 </div>
                 <div ref={leftTarget} className="avs-card__body" />

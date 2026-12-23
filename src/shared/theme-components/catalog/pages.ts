@@ -291,7 +291,9 @@ export const PAGES_COMPONENTS = {
       room: text('`wide`, `medium` or `narrow`'),
       version: optional(number('The version shown')),
       versionText: optional(text('The version in words, with its age')),
-      versionTone: optional(text('`earlier` for an older version, `new` when it changed since the user last looked')),
+      versionTone: optional(
+        text('`earlier` for an older version, `new` when it changed since the user last looked'),
+      ),
       history: flag('Whether the list of versions is open'),
       view: text('`view`, `comment` or `edit`: what the user does with it'),
       comments: number('Open comments'),

@@ -246,7 +246,8 @@
 .adk-rail__item {
   display: grid;
   flex: none;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
+  /* The picture's width is its own: one that gave way to a scrollbar would keep the bar there. */
+  grid-template-columns: 18px 128px minmax(0, 1fr);
   gap: 8px;
   align-items: center;
   padding: 6px 8px 6px 4px;
@@ -271,6 +272,9 @@
 }
 .adk-rail__item[aria-selected='true'] .adk-rail__n {
   color: var(--text-primary);
+}
+.adk-rail__item > .k-marks {
+  justify-self: end;
 }
 .adk-rail__th {
   display: block;
