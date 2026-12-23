@@ -14185,7 +14185,9 @@ export class BotManager {
       bots: this.bots,
       requests: this.requests,
       now: () => this.now(),
+      disposed: () => this.disposed,
       log: (level, message) => this.deps.log(level, message),
+      senderNow: (bot, message) => this.channels.senderNow(bot, message),
       keepFile: async (botId, name, bytes, mimeType) => {
         const { platform } = this.deps
         const kept = await this.storage.addToSpace(botId, name, bytes, platform, mimeType)
