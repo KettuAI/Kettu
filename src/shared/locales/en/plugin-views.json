@@ -39,7 +39,7 @@
   "custom": {
     "by": "Page by the plugin {{plugin}}",
     "frame": "{{view}}, a page by {{plugin}}",
-    "standsIn": "This browser can’t show the plugin’s own page, so this is its plain view. The Kettu app shows the page itself.",
+    "standsIn": "The plugin’s own page can’t be shown here, so this is its plain view. The Kettu app shows the page itself.",
     "reload": "Reload page",
     "noAnswer": "The plugin couldn’t handle that",
     "stopped": {
