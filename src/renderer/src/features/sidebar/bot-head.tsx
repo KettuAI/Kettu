@@ -192,13 +192,16 @@ export function BotFoldAvatars({
   size,
   interactive = false,
   max,
+  fit = max === undefined,
   onMore,
 }: {
   entries: readonly FoldEntry[]
   size: BotAvatarSize
   interactive?: boolean
-  /** A fixed limit instead of fitting the room the row has. */
+  /** The most to show. */
   max?: number
+  /** Shows only what fits the room the row has; off by default with a `max`. */
+  fit?: boolean
   onMore?: () => void
 }) {
   const { t } = useTranslation('bots')
@@ -210,17 +213,17 @@ export function BotFoldAvatars({
 
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el || !shown || max !== undefined || typeof ResizeObserver === 'undefined') return
+    if (!el || !shown || !fit || typeof ResizeObserver === 'undefined') return
     const measure = () =>
       setRoom(Math.max(1, Math.floor((el.clientWidth + FOLD_GAP) / (size * uiScale() + FOLD_GAP))))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [max, size, shown])
+  }, [fit, size, shown])
 
   if (!shown) return null
-  const limit = max ?? room ?? entries.length
+  const limit = Math.min(max ?? entries.length, (fit ? room : null) ?? entries.length)
   const shownCount = entries.length > limit ? Math.max(0, limit - 1) : entries.length
   const more = entries.length - shownCount
 
@@ -256,7 +259,7 @@ export function BotFoldAvatars({
       animate="shown"
       exit="away"
       className="kettu-bot-fold"
-      data-fit={max === undefined ? '' : undefined}
+      data-fit={fit ? '' : undefined}
       aria-hidden={interactive ? undefined : true}
       style={{ '--bot-fold-size': `calc(${size}px * var(--ui-scale))` } as CSSProperties}
     >
@@ -337,10 +340,10 @@ function useHostFoldEntries(hostId: string | null, away: boolean): readonly Fold
   return useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
 }
 
-/** A folded computer heading's Bots: small avatars that open their Bot. */
+/** A folded computer heading's Bots: small avatars that open their Bot, in the room its name leaves. */
 export function HostFoldAvatars({ hostId, away }: { hostId: string | null; away: boolean }) {
   const entries = useHostFoldEntries(hostId, away)
-  return <BotFoldAvatars entries={entries} size={18} max={HOST_FOLD_MAX} interactive />
+  return <BotFoldAvatars entries={entries} size={18} max={HOST_FOLD_MAX} fit interactive />
 }
 
 /**
