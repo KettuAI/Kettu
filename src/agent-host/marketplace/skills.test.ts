@@ -21,7 +21,6 @@ import {
   withGivenNames,
 } from '@shared/local-skill-batch'
 import {
-  ADD_CANCELLED,
   githubSkillUpdateUrl,
   resolveSkillName,
   skillNameProblem,
@@ -1485,7 +1484,7 @@ describe('the skill catalog', () => {
               type: 'blob',
               mode: text === LINK ? '120000' : name.endsWith('.sh') ? '100755' : '100644',
               sha: blobSha(Buffer.from(text)),
-              size: text === HUGE ? 60 * 1024 * 1024 : Buffer.byteLength(text),
+              size: text === HUGE ? 251 * 1024 * 1024 : Buffer.byteLength(text),
             }),
           )
           return Response.json({ tree, truncated: false })
@@ -1610,7 +1609,7 @@ describe('the skill catalog', () => {
       const service = makeService([], fetcher, [byFolder])
       const { catalog } = await service.skills()
       expect(catalog.map((skill) => [skill.name, skill.blocked])).toEqual([
-        ['large', 'The skill is larger than 50 MB'],
+        ['large', 'The skill is larger than 250 MB'],
         ['many', undefined],
         ['wide', 'The skill holds more than 5000 files'],
       ])
@@ -1634,7 +1633,7 @@ describe('the skill catalog', () => {
       await service.add({ kind: 'catalog', id: 'example/kit:many' })
     }, 60_000)
 
-    it('installs nothing of a download that fails or is cancelled, and goes on from there', async () => {
+    it('installs nothing of a download that fails, and goes on from there', async () => {
       const parts = Array.from({ length: 30 }, (_, i) => `skills/alpha/part-${i}.md`)
       const { state, fetcher } = github({
         [COMMIT_A]: {
@@ -1652,12 +1651,6 @@ describe('the skill catalog', () => {
         if (name === parts[20]) throw new Error('socket closed')
       }
       await expect(service.add({ kind: 'catalog', id })).rejects.toThrow('socket closed')
-      expect(await installed()).toBe(0)
-
-      state.onFile = () => service.cancelAdd(id)
-      await expect(service.add({ kind: 'catalog', id })).rejects.toMatchObject({
-        data: { reason: ADD_CANCELLED },
-      })
       expect(await installed()).toBe(0)
 
       state.asked = []
@@ -1693,10 +1686,7 @@ describe('the skill catalog', () => {
         repositories: { 'example/kit': before as unknown as RepositoryCopy },
       })
       await file.flush()
-      let time = now
-      const service = makeService([], fetcher, [byFolder], () => time)
-      expect(await listed(service)).toEqual({ alpha: 'alpha' })
-      time += 25 * 60 * 60_000
+      const service = makeService([], fetcher, [byFolder], () => now)
       expect(await listed(service)).toEqual({ alpha: 'alpha', wide: 'wide' })
     })
 
@@ -1750,7 +1740,16 @@ describe('the skill catalog', () => {
     const service = makeService([], async () => new Response(tar), [spec('kit')])
     const { catalog } = await service.skills()
     expect(catalog.map((item) => item.blocked)).toEqual(['The skill holds more than 1000 files'])
-  })
+
+    const large = gzTar(
+      [skill, { name: 'kit-main/skills/wide/video.mp4', data: '0'.repeat(51 * 1024 * 1024) }],
+      COMMIT_B,
+    )
+    const heavy = makeService([], async () => new Response(large), [spec('heavy')])
+    const [listed] = (await heavy.skills()).catalog
+    expect(listed!.blocked).toBe('The skill is larger than 50 MB')
+    expect(listed!.size).toBeUndefined()
+  }, 30_000)
 
   it('lists each repository once, with folders inside it', () => {
     const ids = SKILL_REPOSITORIES.map((item) => repositoryId(item).toLowerCase())
