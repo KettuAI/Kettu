@@ -156,10 +156,10 @@ describe('permission explanations', () => {
   })
 
   it('stay away from remote hosts that may follow other rules', () => {
-    expect(hostPermissionsKnown('0.1.97')).toBe(false)
+    expect(hostPermissionsKnown('0.1.98')).toBe(false)
     expect(hostPermissionsKnown(null)).toBe(false)
     expect(hostPermissionsKnown(undefined)).toBe(false)
-    expect(hostPermissionsKnown('0.1.98')).toBe(true)
+    expect(hostPermissionsKnown('0.1.99')).toBe(true)
   })
 })
 
