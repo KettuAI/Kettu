@@ -7,11 +7,16 @@ import type { JsonFile, SessionRecord, SessionsFile } from '../storage'
 import type { Live, Turn } from './live'
 import type { HeldMessage, RunningSessionSnapshot, RunningSessionsFile } from './running-file'
 import { promptAttachmentIds } from './prompt-queue'
+import { mayShareTurn } from './outside-turns'
 import { agentAddedNothing } from './thread-activity'
 import { agentValues } from './config-values'
+import { settingsKey } from './kept-settings'
 
 const UNSURE_NOTE =
   'The last message may not have reached you before that. If the conversation so far lacks it, it follows here and is yours to work on. If you already have it, ignore this copy and do nothing twice.'
+
+const EARLIER_NOTE =
+  'Kettu was restarted while the message below was worked on, and it may not have reached you. If the conversation so far has it already, ignore this copy and do nothing twice. A newer message follows it.'
 
 export interface RunningTurnsHost {
   readonly live: ReadonlyMap<string, Live>
@@ -26,6 +31,8 @@ export interface RunningTurnsHost {
   active(): RunningSessionSnapshot[]
   /** Drops an entry and all after it from the thread, stored too. */
   cutThread(live: Live, entryId: string): void
+  /** Takes an item off the session's queue. */
+  unlist(live: Live, item: QueuedPrompt): void
   /** Saves the attachments' records at once. */
   saveAttachments(): Promise<void>
   /** Takes a session the index does not have yet. */
@@ -47,11 +54,17 @@ export class RunningTurns {
   private heartbeat: ReturnType<typeof setInterval> | null = null
   /** The shared app's message each session was at work on when the app ended. */
   private readonly cut = new Map<string, string>()
+  /** Sessions whose agent had answered in the turn the end of the app cut off. */
+  private readonly further = new Set<string>()
+  /** How each session's next turn may run, as last written. */
+  private readonly settings = new WeakMap<Live, string>()
+  private settingsWritten: Promise<unknown> = Promise.resolve()
 
   /** What the Bots ask of it. */
   readonly forBots = {
     messageState: (sessionId: string, id: string) => this.stateOf(sessionId, id),
     messagesKept: () => this.kept(),
+    gotFurther: (sessionId: string) => this.further.has(sessionId),
   }
 
   constructor(private readonly host: RunningTurnsHost) {}
@@ -202,8 +215,16 @@ export class RunningTurns {
     await Promise.all([
       running.flushWritten(),
       // The session itself may be new to the index.
-      isFirst === turn.entryId ? file.flushWritten() : null,
+      isFirst === turn.entryId ? file.flushWritten() : this.settingsWritten,
     ])
+  }
+
+  /** Writes a change of how a session may run at once, so work cut off goes on no other way. */
+  keepSettings(live: Live, before: string): void {
+    const now = settingsKey(live.record)
+    if ((this.settings.get(live) ?? before) === now) return
+    this.settings.set(live, now)
+    this.settingsWritten = this.host.file.flushWritten()
   }
 
   /** The agent answers, so it has the message. */
@@ -232,6 +253,7 @@ export class RunningTurns {
       }
       if (took) dropItems(record, (queued) => took.includes(queued.id))
       if (message) this.putBack(record, message)
+      else this.further.add(sessionId)
     }
   }
 
@@ -244,7 +266,10 @@ export class RunningTurns {
       return
     }
     if (giving) {
-      if (!botTurn) record.unsureMessage = item.content
+      if (botTurn) return
+      record.unsureMessage = item.content
+      if (item.from) record.unsureFrom = item.from
+      else delete record.unsureFrom
       return
     }
     const back: QueuedPrompt = { ...item, unsentEntry: entryId }
@@ -266,10 +291,28 @@ export class RunningTurns {
     }
   }
 
-  /** What tells the agent to go on, with the message it may lack. */
+  /**
+   * What goes to the agent of a session that was cut off, with the message it may lack: Kettu's
+   * words to go on, or the next message in a shared app's thread whose work had stopped.
+   */
   resumeWith(live: Live, content: UserContent[], from: FromSession | undefined): UserContent[] {
-    const unsure = isResume(from) ? live.record.unsureMessage : undefined
-    return unsure ? [...content, { type: 'text', text: UNSURE_NOTE }, ...unsure] : content
+    const { record } = live
+    const resumes = isResume(from)
+    if (!resumes && !(record.interrupted && from?.channelMessage)) return content
+    const unsure = record.unsureMessage
+    if (resumes) {
+      return unsure ? [...content, { type: 'text', text: UNSURE_NOTE }, ...unsure] : content
+    }
+    const { queue } = live.thread.session
+    const unsent = queue.find((item) => item.unsentEntry !== undefined)
+    const by = unsent?.from ?? record.unsureFrom
+    // What someone else asked for does not run at this sender's level.
+    if (!by || !mayShareTurn(record, { from: by }, { from })) return content
+    if (unsent) {
+      this.host.unlist(live, unsent)
+      return [...unsent.content, ...content]
+    }
+    return unsure ? [{ type: 'text', text: EARLIER_NOTE }, ...unsure, ...content] : content
   }
 
   /** The message to send in place of asking the agent to go on. */

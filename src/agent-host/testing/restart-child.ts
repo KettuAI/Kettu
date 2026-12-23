@@ -8,6 +8,7 @@ import { BotManager } from '../bots/manager'
 import type { ChannelInboundMessage } from '../bots/channels/types'
 import { PluginsService, type InstalledBotChannel } from '../plugins/service'
 import type { SessionManager } from '../sessions'
+import type { Live } from '../sessions/live'
 import { JsonFile } from '../storage'
 import type { ChildCall, ChildNews, HoldPoint } from './restart-host'
 import { inProcessLauncher, loadFakeAgent, startTestHost, type InProcessLauncher } from './harness'
@@ -49,7 +50,7 @@ interface AgentMessage {
   params?: Record<string, unknown>
 }
 
-const held: { text: string; send: () => void }[] = []
+const held: { text: string; send: () => void; speak: () => void }[] = []
 
 /** Notes what reaches the agent, and lets a prompt through only once its turn may end. */
 function watched(base: InProcessLauncher): InProcessLauncher {
@@ -60,6 +61,17 @@ function watched(base: InProcessLauncher): InProcessLauncher {
       const launched = base.launch(...args)
       const { transport } = launched
       if (!('stream' in transport)) return launched
+      let said!: TransformStreamDefaultController<AgentMessage>
+      const voice = new TransformStream<AgentMessage, AgentMessage>({
+        start: (controller) => void (said = controller),
+      })
+      void transport.stream.readable.pipeTo(voice.writable as never).catch(() => {})
+      const speak = (sessionId: string): void => {
+        const content = { type: 'text', text: 'On it.' }
+        const update = { sessionUpdate: 'agent_message_chunk', content }
+        const message = { jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } }
+        said.enqueue(message)
+      }
       const tap = new TransformStream<AgentMessage, AgentMessage>({
         async transform(message, controller) {
           const params = message.params ?? {}
@@ -74,6 +86,8 @@ function watched(base: InProcessLauncher): InProcessLauncher {
             await stopAt('session resumes')
           }
           if (message.method === 'session/set_config_option') {
+            if (holds.has('options are set')) await kept()
+            await stopAt('options are set')
             const own = settings.get(session) ?? {}
             settings.set(session, { ...own, [String(params.configId)]: String(params.value) })
           }
@@ -81,7 +95,11 @@ function watched(base: InProcessLauncher): InProcessLauncher {
             const blocks = params.prompt as { type: string; text?: string }[]
             const text = blocks.map((block) => block.text ?? '').join('')
             const kinds = blocks.map((block) => block.type)
-            held.push({ text, send: () => controller.enqueue(message) })
+            held.push({
+              text,
+              send: () => controller.enqueue(message),
+              speak: () => speak(session),
+            })
             tell({ type: 'prompt', session, text, kinds, settings: settings.get(session) ?? {} })
             return
           }
@@ -89,7 +107,7 @@ function watched(base: InProcessLauncher): InProcessLauncher {
         },
       })
       void tap.readable.pipeTo(transport.stream.writable as never).catch(() => {})
-      const stream = { readable: transport.stream.readable, writable: tap.writable }
+      const stream = { readable: voice.readable, writable: tap.writable }
       return { ...launched, transport: { ...transport, stream } as typeof transport }
     },
   }
@@ -170,6 +188,16 @@ async function main(): Promise<void> {
       held.splice(at, 1)[0]!.send()
       return null
     }
+    if (call.kind === 'speak') {
+      const item = held.find((other) => other.text.includes(call.text))
+      if (!item) throw new Error(`The agent has no prompt with "${call.text}"`)
+      item.speak()
+      const { live } = sessions as unknown as { live: Map<string, Live> }
+      const heard = () => [...live.values()].some(({ turn }) => turn?.handover === 'given')
+      while (!heard()) await new Promise((resolve) => setTimeout(resolve, 5))
+      await kept()
+      return null
+    }
     if (call.kind === 'hold') {
       holds.add(call.point)
       return null
@@ -179,7 +207,7 @@ async function main(): Promise<void> {
       setImmediate(() => process.exit(0))
       return null
     }
-    const { botId, id, text } = call
+    const { botId, id, text, access } = call
     return bots.channelInbound.take({
       botId,
       channelKey: CHANNEL,
@@ -195,7 +223,7 @@ async function main(): Promise<void> {
       senderId: 'someone',
       senderLabel: 'Someone',
       role: 'member',
-      access: 'act',
+      access,
       isDirect: false,
       text,
     } as ChannelInboundMessage)

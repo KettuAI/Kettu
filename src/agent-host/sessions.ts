@@ -1032,6 +1032,7 @@ import {
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
+import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
@@ -1813,6 +1814,7 @@ export class SessionManager {
       unread: () => (this.previousRunning?.sessions.length ?? 0) > 0,
       active: () => this.activeRunningSnapshots(),
       cutThread: (live, id) => this.cutThread(live, id),
+      unlist: (live, item) => this.unlist(live, item),
       saveAttachments: async () => this.deps.attachments?.flush(),
       add: (record) => {
         this.records.set(record.id, record)
@@ -12455,6 +12457,7 @@ export class SessionManager {
   private persist(live: Live): void {
     if (!live.saved || live.removing || !this.records.has(live.id)) return
     const session = live.thread.session
+    const before = settingsKey(live.record)
     live.record.title = session.title
     live.record.updatedAt = session.updatedAt
     if (session.queue.length > 0) live.record.queue = session.queue
@@ -12478,7 +12481,7 @@ export class SessionManager {
       session.config.length > 0 &&
       !isSyntheticOnlyConfig(session.config)
     ) {
-      live.record.config = agentValues(session.config)
+      live.record.config = valuesToKeep(live)
       const effort = effectiveEffortOf(session.config)
       if (effort !== null) live.record.effort = effort
       else delete live.record.effort
@@ -12486,6 +12489,7 @@ export class SessionManager {
     this.records.set(live.id, live.record)
     this.indexRecordLinks(live.record)
     this.saveIndex(live.id)
+    if (!live.replaying) this.runningTurns.keepSettings(live, before)
   }
 
   private save(live: Live): void {
@@ -22912,9 +22916,13 @@ export class SessionManager {
     live.thread = {
       session: {
         ...live.thread.session,
-        config: this.mergeDetachedCatalogModels(
+        config: withKeptValues(
+          this.mergeDetachedCatalogModels(
+            live.record,
+            this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+          ),
           live.record,
-          this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+          this.deps.options?.get(live.record.agentId)?.config ?? [],
         ),
         commands,
         usage,
@@ -25664,10 +25672,14 @@ export class SessionManager {
     if (live.pendingInterSession[0]?.unsentEntry && this.drainInterSessionSync(live)) return true
     const item = this.runningTurns.unsentOf(live, from)
     if (!item) return false
-    const queue = live.thread.session.queue.filter((other) => other !== item)
-    this.update(live, { queue, ...(queue.length === 0 ? { queuePaused: false } : {}) })
+    this.unlist(live, item)
     this.sendQueued(live, item, portId)
     return true
+  }
+
+  private unlist(live: Live, item: QueuedPrompt): void {
+    const queue = live.thread.session.queue.filter((other) => other !== item)
+    this.update(live, { queue, ...(queue.length === 0 ? { queuePaused: false } : {}) })
   }
 
   private sendQueued(live: Live, item: QueuedPrompt, portId?: string, language?: string): void {

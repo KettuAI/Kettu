@@ -389,6 +389,8 @@ export interface BotSessionBridge {
    * unfinished there, `taken` when the session is past it, null when it never got there.
    */
   messageState?(sessionId: string, id: string): 'cut' | 'taken' | null
+  /** Whether the agent of a local session answered before the app last ended with it at work. */
+  gotFurther?(sessionId: string): boolean
   /** Resolves once the messages the local sessions took are saved. */
   messagesKept?(): Promise<void>
   /** Returns whether a local session is currently awaiting user approval on a card. */

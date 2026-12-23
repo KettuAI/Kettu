@@ -2936,6 +2936,7 @@
         "more": "放不下的部分在 Kettu 里看全文。",
         "failed": "没做完，到 Kettu 里看看。",
         "failedOutside": "这次没做完，已经告诉主人了。",
+        "interrupted": "这次没做完：处理期间 Kettu 重启了好几次。再发一条消息就会重新开始。",
         "failedTitle": "{{chat}} 里有一条没做完",
         "done": "做完了。",
         "notSent": "没发出去。",

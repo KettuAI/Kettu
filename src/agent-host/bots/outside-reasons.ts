@@ -10,6 +10,7 @@ import { hostOutdated, webhookRefusal } from './webhook-fields'
 function told(cause: BotRequestCause): string {
   if (cause === 'host_outdated') return t('bot.channel.reply.hostOutdated')
   if (cause === 'host_offline') return t('bot.channel.reply.hostOffline')
+  if (cause === 'interrupted') return t('bot.channel.reply.interrupted')
   if (cause === 'no_mode') return t('bot.channel.reply.notHandled')
   return t('bot.channel.reply.grantGone')
 }

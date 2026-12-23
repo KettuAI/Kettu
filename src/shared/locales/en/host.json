@@ -2954,6 +2954,7 @@
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",
         "failedOutside": "This did not finish. The owner has been told.",
+        "interrupted": "This was not finished: Kettu was restarted several times while working on it. Send a new message to start it again.",
         "failedTitle": "An answer in {{chat}} did not finish",
         "done": "Done.",
         "notSent": "Could not send it to the chat.",

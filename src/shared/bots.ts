@@ -2248,7 +2248,7 @@ export interface BotRequest {
   cutAt?: number
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
-  /** How many times its computer cut it off; it resumes on its own only after the first. */
+  /** How many times in a row its computer cut it off before it got any further. */
   interruptions?: number
   /** The first attempt's request id when this redoes earlier work (a retry or another review round). */
   taskId?: string
