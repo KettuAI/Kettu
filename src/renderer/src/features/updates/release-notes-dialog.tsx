@@ -47,6 +47,7 @@ import {
   type ReleaseNotesTarget,
 } from '@renderer/stores/updates'
 import { ReleaseNotesContent, ReleaseNotesSkeleton } from './release-notes-content'
+import { ReleaseNotesRangeNote } from './release-notes-range-note'
 import {
   buildEyebrow,
   useCompactDialogHeight,
@@ -234,6 +235,8 @@ export function ReleaseNotesDialogView({
             />
           </div>
         )}
+
+        {loadState.status === 'loaded' && <ReleaseNotesRangeNote range={loadState.range} />}
 
         <div
           data-slot="release-notes-body-shell"

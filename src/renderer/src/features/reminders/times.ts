@@ -54,15 +54,16 @@ export function momentOf(date: string, time: string): number | null {
   return wallTime(`${date}T${time}`)
 }
 
-/** The day a reminder is on: "today", "tomorrow", "Friday", "Oct 3". */
+const weekday = (at: number): string =>
+  new Intl.DateTimeFormat(currentLocale(), { weekday: 'short' }).format(at)
+
+/** The day a reminder is on: "today", "tomorrow", "Fri", "Oct 3". */
 function dayOf(at: number, now: number): string {
   const days = -daysBefore(at, now)
   if (days === 0) return i18n.t('sidebar:remind.day.today')
   if (days === 1) return i18n.t('sidebar:remind.day.tomorrow')
   if (days === -1) return i18n.t('sidebar:remind.day.yesterday')
-  if (days > 1 && days < 7) {
-    return new Intl.DateTimeFormat(currentLocale(), { weekday: 'long' }).format(at)
-  }
+  if (days > 1 && days < 7) return weekday(at)
   return new Date(at).getFullYear() === new Date(now).getFullYear()
     ? monthDay(at)
     : calendarDate(at)
@@ -78,11 +79,9 @@ export function reminderTimeShort(at: number, now = Date.now()): string {
   return daysBefore(at, now) === 0 ? clockTime(at) : reminderTime(at, now)
 }
 
-/** The day the dialog's date field says: "tomorrow, Dec 24", or the date alone. */
+/** The day the dialog's date field says: "Thu, Dec 24", "12月24日 周四", with another year's year. */
 export function reminderDate(at: number, now = Date.now()): string {
-  const days = -daysBefore(at, now)
-  const date = days >= 0 && days < 7 ? monthDay(at) : calendarDate(at)
-  return days === 0 || days === 1
-    ? i18n.t('sidebar:remind.dateOn', { day: dayOf(at, now), date })
-    : date
+  const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear()
+  const date = sameYear ? monthDay(at) : calendarDate(at)
+  return i18n.t('sidebar:remind.dateOn', { day: weekday(at), date })
 }

@@ -1226,7 +1226,7 @@
     "open": "打开",
     "again": "再推迟",
     "at": "{{day}} {{time}}",
-    "dateOn": "{{date}}（{{day}}）",
+    "dateOn": "{{date}} {{day}}",
     "day": {
       "today": "今天",
       "tomorrow": "明天",

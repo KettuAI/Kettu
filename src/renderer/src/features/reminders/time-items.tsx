@@ -37,24 +37,28 @@ export function TimeItems({ ask }: { ask: TimeAsk }) {
               ask.pick({ at: wall ? at : Date.now() + (at - now), ...(wall && { wall }) })
             }
           >
+            {check(picked === id)}
             {t(`remind.preset.${id}`)}
             {time(clockTime(at))}
-            {check(picked === id)}
           </DropdownMenuItem>
         ))}
+        <DropdownMenuSeparator />
         <DropdownMenuItem
           aria-current={(set && !picked) || undefined}
           onClick={() => askCustomTime(ask)}
         >
+          {check(!picked)}
           {t('remind.preset.custom')}
           {set && !picked && time(reminderTimeShort(set.at, now))}
-          {check(!picked)}
         </DropdownMenuItem>
       </DropdownMenuGroup>
       {ask.cancel && (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={ask.cancel}>{t('remind.cancel')}</DropdownMenuItem>
+          <DropdownMenuItem onClick={ask.cancel}>
+            {check(false)}
+            {t('remind.cancel')}
+          </DropdownMenuItem>
         </>
       )}
     </>

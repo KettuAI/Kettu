@@ -181,7 +181,8 @@ export function parseExpression(source: string, line: number): Expression {
       } else if (token.value === '?') {
         if (CHOICE_POWER <= power) return left
         at++
-        const yes = expression(FORMAT_POWER)
+        // `:` ends this branch, so a format in it is its own; one after the other is the whole's.
+        const yes = expression(0)
         expect(':')
         left = { type: 'choice', when: left, yes, no: expression(FORMAT_POWER) }
       } else if (Object.hasOwn(BINARY, token.value)) {

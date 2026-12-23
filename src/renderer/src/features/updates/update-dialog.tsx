@@ -53,6 +53,7 @@ import {
 } from '@renderer/stores/updates'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { ReleaseNotesContent, ReleaseNotesSkeleton } from './release-notes-content'
+import { ReleaseNotesRangeNote } from './release-notes-range-note'
 import {
   releaseNotesViewFromItems,
   useCompactDialogHeight,
@@ -460,6 +461,8 @@ export function UpdateDialogView({
             />
           </div>
         )}
+
+        {range && entries.length > 0 && <ReleaseNotesRangeNote range={range} />}
 
         {hasNotesBlock && (
           <div

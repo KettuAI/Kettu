@@ -22,6 +22,7 @@ import {
   ArrowRight01Icon,
   ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
+  Clock01Icon,
   ComputerIcon,
   GitBranchIcon,
   SidebarRightIcon,
@@ -2123,7 +2124,8 @@ export default function OverviewPage() {
             onOpen={openSelectedOrigin}
           />
           <div className="k-ov-detail-kicker">
-            <span className="k-ov-pill" data-tone="info">
+            <span className="k-ov-pill">
+              <Icon icon={Clock01Icon} size={12} />
               {t('reminder.tag')}
             </span>
           </div>
