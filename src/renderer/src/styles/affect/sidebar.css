@@ -1115,6 +1115,18 @@ li[data-row-exit='dust'] > * {
   width: 16px;
   height: 16px;
 }
+/* The name comes first: the end takes only the room it leaves, folding its Bots into +N and cutting
+   its text before the name is cut. */
+.kettu-host-row .kettu-row-end {
+  flex: 1 1 0;
+  min-width: calc(30px * var(--ui-scale));
+}
+.kettu-host-row .kettu-row-end:has(> .kettu-bot-fold) {
+  min-width: calc(58px * var(--ui-scale));
+}
+.kettu-host-row .kettu-bot-fold[data-fit] {
+  min-width: calc(var(--bot-fold-size) + 4px);
+}
 .kettu-host-row__end {
   display: inline-flex;
   flex-shrink: 1;
@@ -1127,6 +1139,9 @@ li[data-row-exit='dust'] > * {
   display: inline-flex;
   min-width: 0;
   flex-shrink: 1;
+  /* Room to press the dot alone. */
+  margin: -8px -4px;
+  padding: 8px 4px;
   font-size: var(--text-caption);
   font-weight: 450;
   color: var(--faint);
