@@ -32,6 +32,7 @@ import { TextRing } from '../ring'
 import type { AgentsFile, AgentUpdatesFile, RememberedInit } from '../storage'
 import { compareVersions, normalizeVersion } from '../versions'
 import type { AgentRuntime, RunningConfig } from './deps'
+import type { ModelListCheck } from './model-lists'
 
 /** An install that was stopped on purpose, which leaves the agent as it was rather than failed. */
 export class InstallCancelled extends Error {}
@@ -154,6 +155,9 @@ export interface OpenCodeConfigCheck {
   runtimeStale: boolean
   stale: boolean
   probeKey: string
+  list: ModelListCheck
+  /** The options are to be read again: the configuration changed, or the model list is stale. */
+  needsRead: boolean
 }
 
 export interface CodexConfigCheck {
@@ -162,6 +166,9 @@ export interface CodexConfigCheck {
   runtimeStale: boolean
   stale: boolean
   probeKey: string
+  list: ModelListCheck
+  /** The options are to be read again: the configuration changed, or the model list is stale. */
+  needsRead: boolean
 }
 
 /** Claude Code 外部配置文件变更检查结果，覆盖用户级与可选项目级 settings*.json。 */
@@ -176,6 +183,9 @@ export interface ClaudeConfigCheck {
   runtimeStale: boolean
   stale: boolean
   probeKey: string
+  list: ModelListCheck
+  /** The options are to be read again: the configuration changed, or the model list is stale. */
+  needsRead: boolean
 }
 
 /** One agent: its process, sign-in, account and limits, on its harness's shared state. */
@@ -371,6 +381,11 @@ export class Slot {
   claudeProbedFingerprint: string | null = null
   /** 忙碌会话全部空闲后触发的 Claude Code 延迟刷新任务。 */
   claudeIdleFlush: Promise<void> | null = null
+  /** The program the running process was started from. */
+  runtimeProgram: string | null = null
+  /** Until when a model list that could not be read is not read again, for the program below. */
+  modelListHeldUntil = 0
+  modelListHeldFor: string | null = null
   /** Last observed Hermes `config.yaml` mtime/size fingerprint reflected in cached options. */
   hermesConfigFingerprint: string | null = null
   /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */

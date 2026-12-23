@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AgentOptions, SessionSummary } from '@shared/agent-host'
+import type { AgentOptions, OptionsRefresh, SessionSummary } from '@shared/agent-host'
 import { CODEX_COLLABORATION_OPTION_ID, modeOptionIdFor } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
@@ -111,6 +111,17 @@ export function readHostAgentOptions(
   })
   hostOptionReads.set(hostId, run)
   return run
+}
+
+/** Has the agent's models read now, and shows them with the time they were read. */
+export async function refreshAgentOptions(
+  hostId: string | null,
+  agentId: AgentId,
+): Promise<OptionsRefresh> {
+  const result = await hostAt(hostId, 'agents.refreshOptions', { agentId })
+  // An unchanged list is not sent again, so the time it was read has to be asked for.
+  if (result === 'read') await (hostId === null ? loadAgentOptions() : readHostAgentOptions(hostId))
+  return result
 }
 
 export function forgetHostAgentOptions(hostId: string): void {

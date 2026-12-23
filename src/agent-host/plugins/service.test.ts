@@ -531,6 +531,49 @@ describe('installing a plugin', () => {
     await expect(h.plugins.restore(plugin.id)).rejects.toMatchObject({ code: 'conflict' })
   })
 
+  it('keeps Undo, and what it brings back, when bringing it back fails partway', async () => {
+    const h = await host()
+    const slow = WORKFLOW.replace('Quick fix', 'Slow fix')
+    const { plugin } = await installFolder(
+      h,
+      packageFiles({ 'sh.kettu/workflows/slow.yaml': slow }),
+    )
+    const { id } = plugin
+    h.settings.skills = h.settings.skills.map((skill) => ({
+      ...skill,
+      agents: ['codex'],
+      on: false,
+    }))
+    h.settings.servers = h.settings.servers.map((server) => ({ ...server, agents: ['codex'] }))
+    const settings = structuredClone(h.settings)
+    // A workflow put back has a new id.
+    const record = { ...structuredClone(h.saved().plugins[id]!), kept: expect.anything() }
+    await h.plugins.uninstall(id, { undoable: true })
+
+    const install = h.library.installPlugin.bind(h.library)
+    h.library.installPlugin = async (text, origin) => {
+      if (origin.name === 'slow') throw new Error('the disk is full')
+      return install(text, origin)
+    }
+    await expect(h.plugins.restore(id)).rejects.toThrowError('the disk is full')
+    // Still uninstalled, with nothing of it left behind but what Undo needs.
+    expect(await h.plugins.list()).toEqual([])
+    expect(h.saved().plugins).toEqual({})
+    expect(h.saved().pendingRemovals).toEqual([id])
+    expect(h.settings).toEqual({ skills: [], servers: [] })
+    expect(await h.library.list()).toEqual([])
+    expect(h.told.purged).toEqual([])
+    expect(h.plugins.restorable(id)).toBe(true)
+
+    h.library.installPlugin = install
+    await h.plugins.restore(id)
+    expect(h.settings).toEqual(settings)
+    expect(h.saved().plugins[id]).toMatchObject(record)
+    expect(h.saved().pendingRemovals).toBeUndefined()
+    expect(await h.library.list()).toHaveLength(2)
+    expect(h.plugins.restorable(id)).toBe(false)
+  })
+
   it('restores nothing after an uninstall that is not undoable', async () => {
     const h = await host()
     const { plugin } = await installFolder(h)
@@ -2498,6 +2541,44 @@ describe('a recalled plugin', () => {
     expect(await h.plugins.list()).toMatchObject([{ enabled: true, recall: null }])
     expect(on(h).sort()).toEqual(['local', 'tracker'])
     expect(await h.library.list()).toHaveLength(1)
+  })
+
+  it('is off before the owner of the settings answers, and is settled after', async () => {
+    const first = await recalling()
+    const plugin = await installed(first)
+    const seen: boolean[] = []
+    const listed: PluginRecall[] = [{ id: 'r-1', listingId: LISTING, reason, recalledAt: 1 }]
+    const h = await host(first.saved(), {
+      recalls: {
+        list: () => ({ version: 1, updatedAt: 1, recalls: listed }),
+        fresh: async () => {},
+      },
+      onChanged: () => seen.push(h.plugins.on(plugin.id)),
+    })
+    h.settings.skills = first.settings.skills
+    h.settings.servers = first.settings.servers
+    await h.plugins.holdRecalled()
+    expect(seen).toEqual([false])
+    expect(h.saved().plugins[plugin.id]).toMatchObject({
+      enabled: false,
+      recall: { id: 'r-1', wasEnabled: true },
+    })
+    expect(on(h)).toHaveLength(3)
+    await h.plugins.applyRecalls()
+    expect(on(h)).toEqual([])
+
+    listed.length = 0
+    await h.plugins.applyRecalls()
+    expect(await h.plugins.list()).toMatchObject([{ enabled: true, recall: null }])
+    expect(on(h)).toHaveLength(3)
+  })
+
+  it('holds back nothing without a list', async () => {
+    const first = await recalling()
+    await installed(first)
+    const h = await host(first.saved(), { recalls: { list: () => null, fresh: async () => {} } })
+    await h.plugins.holdRecalled()
+    expect(await h.plugins.list()).toMatchObject([{ enabled: true, recall: null }])
   })
 
   it('stays off after a withdrawal when the user had it off, and syncs what the user chose', async () => {
