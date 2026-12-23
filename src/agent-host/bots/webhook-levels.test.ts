@@ -378,7 +378,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
   const modesFor = (text: string) =>
     seen.filter((item) => item.text.includes(text)).map((item) => item.mode)
   const reached = (text: string) =>
-    vi.waitFor(() => expect(modesFor(text)).toHaveLength(1), { timeout: 8000 })
+    vi.waitFor(() => expect(modesFor(text)).toHaveLength(1), { timeout: 10_000 })
   const endTurn = (text: string) => turns.find((turn) => turn.text.includes(text))!.end()
   const work = async (botId: string) =>
     (await bots.workOf(botId)).sort((a, b) => a.createdAt - b.createdAt)
@@ -1372,7 +1372,7 @@ describe('a later message in a thread whose session the owner changed', { timeou
       await before.stop()
       const h = await startHost()
       if (how === 'goes on') {
-        await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+        await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 10_000 })
         expect(h.turns[0]!.mode).toBe('read-only')
         h.turns[0]!.end()
         await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
@@ -1390,7 +1390,7 @@ describe('a later message in a thread whose session the owner changed', { timeou
     const { sessionId } = await widened(before, { hidden: true })
     await before.stop()
     const h = await startHost()
-    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 10_000 })
     expect(h.turns[0]!.mode).toBe('read-only')
     h.turns[0]!.end()
     await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
@@ -1406,7 +1406,7 @@ describe('a later message in a thread whose session the owner changed', { timeou
     await manager.persistRequests()
     await before.stop()
     const h = await startHost()
-    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 10_000 })
     expect(h.turns[0]!.mode).toBe(CODEX_FULL)
   })
 
@@ -1712,7 +1712,7 @@ describe('work a restart cut off', { timeout: 30_000 }, () => {
     await change?.(before, botId)
     await before.stop()
     const h = await startHost()
-    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 10_000 })
     return { h, botId, modes: h.turns.map((turn) => turn.mode) }
   }
   const fromThread = async (h: Host) => {

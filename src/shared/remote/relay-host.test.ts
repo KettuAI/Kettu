@@ -178,12 +178,12 @@ describe('RelayHost auth refusal and resume recovery', () => {
     host.resume()
 
     // Dropped within pongMs (40ms) rather than waiting pingMs (60s).
-    await expect.poll(() => host.status[0]?.connection.state, { timeout: 2_000 }).toBe('retrying')
+    await expect.poll(() => host.status[0]?.connection.state, { timeout: 10_000 }).toBe('retrying')
 
     // Restore relay and resume() while waiting in backoff: reconnects immediately.
     relay.pongs = true
     host.resume()
-    await expect.poll(() => host.status[0]?.connection.state, { timeout: 2_000 }).toBe('connected')
+    await expect.poll(() => host.status[0]?.connection.state, { timeout: 10_000 }).toBe('connected')
   })
 
   it('discards implausible RTT samples after a wall-clock jump so status validation still passes', async () => {

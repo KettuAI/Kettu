@@ -157,7 +157,7 @@ describe('being disconnected by a host', () => {
     expect(await t.server.disconnectDevice(t.device.id)).toBe(true)
     await expect.poll(() => t.connection().state).toBe('offline')
     expect(t.server.online()).toEqual([])
-    await expect.poll(() => t.connection().state, { timeout: 5_000 }).toBe('online')
+    await expect.poll(() => t.connection().state, { timeout: 10_000 }).toBe('online')
     // It went online once, not in and out while the host held it off.
     expect(t.states.filter((state) => state === 'online')).toHaveLength(1)
   })

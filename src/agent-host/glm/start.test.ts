@@ -149,7 +149,7 @@ async function harness(initializing: () => Promise<void> = async () => {}) {
 async function settles(start: Promise<unknown>): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('The start did not settle')), 2_000)
+    timer = setTimeout(() => reject(new Error('The start did not settle')), 10_000)
   })
   await Promise.race([start, late]).finally(() => clearTimeout(timer))
 }

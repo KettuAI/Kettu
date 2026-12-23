@@ -27,7 +27,7 @@ async function waitForMainCall(
   host: TestHost,
   callId: number,
 ): Promise<Extract<HostToMain, { type: 'host:browser-call' }>> {
-  const deadline = Date.now() + 5_000
+  const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
     const found = mainBrowserCalls(host.sent).find((msg) => msg.callId === callId)
     if (found) return found

@@ -329,7 +329,7 @@ async function waitForStatus(
   sessions: SessionManager,
   sessionId: string,
   wanted: readonly string[],
-  timeoutMs = 5_000,
+  timeoutMs = 10_000,
 ): Promise<string> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {

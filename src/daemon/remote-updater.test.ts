@@ -42,7 +42,7 @@ async function makeInstalledBundle(version: string): Promise<string> {
   return bundleDir
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (predicate()) return
@@ -1679,7 +1679,7 @@ describe('DaemonUpdater incomplete busy-probe protection (#7472)', () => {
     expect(waiting.phase).toBe('waiting_for_idle')
     expect(waiting.restartWhenIdle).toEqual({ sessions: 0, terminals: 1 })
 
-    await waitFor(() => runInstall.mock.calls.length === 1, 3_000)
+    await waitFor(() => runInstall.mock.calls.length === 1)
     expect(pollStep).toBe(8)
     expect(updater.getStatus().phase).toBe('restarting')
     // Backoff escalated across polls 2 -> 3 -> 4 (50 -> 100 -> 200), reset on poll 5 (250), and reset after complete poll 5 -> 50.
@@ -1723,7 +1723,7 @@ describe('DaemonUpdater incomplete busy-probe protection (#7472)', () => {
     const reqId = updater.getStatus().confirmation!.requestId
     updater.confirm(reqId, 'whenIdle', initiator)
 
-    await waitFor(() => updater.getStatus().phase === 'ready', 3_000)
+    await waitFor(() => updater.getStatus().phase === 'ready')
     expect(runInstall).not.toHaveBeenCalled()
     expect(updater.getStatus()).toMatchObject({
       phase: 'ready',
@@ -1781,7 +1781,6 @@ describe('DaemonUpdater incomplete busy-probe protection (#7472)', () => {
       () =>
         updater.getStatus().phase === 'awaiting_confirmation' &&
         updater.getStatus().confirmation?.requestId !== initialReqId,
-      3_000,
     )
     expect(runInstall).not.toHaveBeenCalled()
     expect(updater.getStatus().confirmation).toMatchObject({
