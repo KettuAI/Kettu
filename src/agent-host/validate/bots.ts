@@ -42,6 +42,7 @@ import {
 } from '@shared/bots'
 import { BOT_PAGE_MAX, type BotPageCursor } from '@shared/bot-paging'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
+import { validateProjectGroupName } from '@shared/project-groups'
 import { isPermissionScope } from '@shared/routines'
 import { invalidParams } from '../errors'
 import { type Fields, string, fields, boundedText, flag, agentId, ID_CHARS } from './fields'
@@ -467,6 +468,7 @@ export function botMoveBundle(params: unknown): BotMoveBundle {
   if (!Array.isArray(o.requests)) {
     throw invalidParams('requests must be a list')
   }
+  const groupName = validateProjectGroupName(o.groupName)
   let avatar: BotMoveBundle['avatar'] = null
   if (o.avatar !== null && o.avatar !== undefined) {
     const a = fields(o.avatar)
@@ -480,5 +482,7 @@ export function botMoveBundle(params: unknown): BotMoveBundle {
     memory: files('memory'),
     workspace: files('workspace'),
     requests: o.requests as BotMoveBundle['requests'],
+    // A name that does not hold leaves the Bot ungrouped; it is no reason to refuse the move.
+    ...(groupName.ok ? { groupName: groupName.name } : {}),
   }
 }

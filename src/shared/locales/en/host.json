@@ -2859,6 +2859,10 @@
   },
   "bot": {
     "mainChat": "Main chat",
+    "groups": {
+      "tooMany": "You can create at most {{max}} Bot groups on this computer",
+      "missing": "Bot group not found"
+    },
     "export": {
       "chat": "Chat",
       "you": "You",
