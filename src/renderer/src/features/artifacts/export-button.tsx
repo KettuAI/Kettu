@@ -33,7 +33,7 @@ import { basename } from '@renderer/lib/format'
 import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { askArtifactDialog } from '@renderer/stores/artifacts'
-import { savedVersion } from './canvas-unsaved'
+import { savedVersion, takeVersion } from './saved-version'
 import { canSaveFolders, exportWith } from './menu-entries'
 import { saveBack, saveBackBlocked, stopSaveBackSync } from './save-back'
 import { useShell } from './viewer-shell-context'
@@ -98,10 +98,11 @@ export function ArtifactExport({
       <Icon icon={icon} size={15} />
     </span>
   )
+  const taken = { id, version, canvas, latest }
+  const failed = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
   const added = useArtifactFormats({
-    id,
+    ...taken,
     title,
-    version,
     type: type ?? (canvas ? null : 'page'),
     sheet,
   }).map((format): MenuItem => ({
@@ -127,10 +128,10 @@ export function ArtifactExport({
             : `.${format}`,
         disabled: blocked,
         onSelect: () =>
-          exportWith(title, () =>
+          exportWith(title, async () =>
             window.kettu.artifacts.exportAs(
               artifactRefOf(id),
-              version,
+              await savedVersion(taken),
               format,
               format === 'csv' ? sheet : undefined,
             ),
@@ -140,14 +141,19 @@ export function ArtifactExport({
     items.push(...added)
     if (type === 'document' && project !== null && savesToProject) {
       const saveTo = (): void =>
-        askArtifactDialog({
-          kind: 'saveToProject',
-          id,
-          title,
-          version,
-          project,
-          synced: projectFile,
-        })
+        takeVersion(
+          taken,
+          (version) =>
+            askArtifactDialog({
+              kind: 'saveToProject',
+              id,
+              title,
+              version,
+              project,
+              synced: projectFile,
+            }),
+          failed,
+        )
       if (projectFile === null) {
         items.push({
           label: t('saveToProject.menu'),
@@ -193,7 +199,12 @@ export function ArtifactExport({
           divider: true,
           disabled: blocked !== undefined,
           description: blocked,
-          onSelect: () => saveBack(id, version, officeFile, officeFile.sync),
+          onSelect: () =>
+            takeVersion(
+              taken,
+              (version) => saveBack(id, version, officeFile, officeFile.sync),
+              failed,
+            ),
         },
         {
           label: t('saveBack.sync'),
@@ -207,7 +218,7 @@ export function ArtifactExport({
           onSelect: () =>
             officeFile.sync
               ? stopSaveBackSync(id, officeFile)
-              : saveBack(id, version, officeFile, true),
+              : takeVersion(taken, (version) => saveBack(id, version, officeFile, true), failed),
         },
       )
     }
@@ -217,12 +228,16 @@ export function ArtifactExport({
         icon: Copy01Icon,
         divider: !(project !== null && savesToProject),
         onSelect: () =>
-          void host('artifacts.file', { id, version, path: CONTENT_ENTRIES.document })
-            .then(({ bytes }) => navigator.clipboard.writeText(new TextDecoder().decode(bytes)))
-            .then(
-              () => toast(t('doc.export.copied')),
-              (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
-            ),
+          takeVersion(
+            taken,
+            async (version) => {
+              const path = CONTENT_ENTRIES.document
+              const { bytes } = await host('artifacts.file', { id, version, path })
+              await navigator.clipboard.writeText(new TextDecoder().decode(bytes))
+              toast(t('doc.export.copied'))
+            },
+            failed,
+          ),
       })
     }
   } else {
@@ -234,10 +249,7 @@ export function ArtifactExport({
       disabled: noFolder,
       onSelect: () =>
         exportWith(title, async () =>
-          window.kettu.artifacts.export(
-            artifactRefOf(id),
-            await savedVersion({ id, version, canvas, latest }),
-          ),
+          window.kettu.artifacts.export(artifactRefOf(id), await savedVersion(taken)),
         ),
     })
     if (onDownloadPng) {

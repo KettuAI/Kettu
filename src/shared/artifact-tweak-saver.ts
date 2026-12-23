@@ -64,6 +64,8 @@ export interface TweakSession {
   flushIfScheduled(): Promise<boolean>
   /** Retries writing pending/kept failed values immediately. */
   retry(): Promise<boolean>
+  /** Whether changes are not in a version yet: waiting, on their way, or kept after a failure. */
+  hasPending(): boolean
   /** Cancels pending timers and clears unsent values (used by Undo). */
   cancel(): void
   /**
@@ -490,6 +492,7 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
       flush,
       flushIfScheduled,
       retry,
+      hasPending: () => Object.keys(pending).length > 0,
       cancel,
       undo,
       noteRestored,

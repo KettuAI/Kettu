@@ -213,6 +213,7 @@ import type {
 } from './artifacts'
 import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
 import type { CanvasEvent, CanvasSaved, CanvasState } from './artifact-canvas'
+import type { EditsState, SavedFirst } from './artifact-edits'
 import type { CanvasOp } from './canvas-doc'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
@@ -4763,6 +4764,15 @@ export interface HostContract extends PluginContract {
   // Saves the user's operations on a canvas as a version now, as Retry does after a save failed and
   // an export does first; `saved` is false while some still are not in a version.
   'artifacts.canvasSave': { params: { id: string }; result: CanvasSaved }
+  // What a window says of the edits its viewers hold and have not saved yet. `client` is the
+  // window's own id, as windows share a connection; `ask` names the `artifacts.saveEdits` answered.
+  'artifacts.edits': {
+    params: { id: string; client: string; state: EditsState; ask?: number }
+    result: void
+  }
+  // Saves every change of the user's that is in no version yet, wherever its viewer is open, before
+  // the latest version, which it gives, leaves Kettu.
+  'artifacts.saveFirst': { params: { id: string }; result: SavedFirst }
   // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
   // `from` is the version converted, null when it already was a canvas document.
   'artifacts.canvasConvert': {
@@ -5948,6 +5958,8 @@ export const HOST_METHODS = [
   'artifacts.canvasOps',
   'artifacts.canvasSave',
   'artifacts.canvasConvert',
+  'artifacts.edits',
+  'artifacts.saveFirst',
   'artifacts.runtime',
   'artifacts.consent',
   'artifacts.consents',
@@ -6199,6 +6211,8 @@ export type HostEvent =
   | { type: 'artifacts.comments'; id: string }
   // To the ports watching a canvas: operations in the order they applied, or its document again.
   | ({ type: 'artifacts.canvas' } & CanvasEvent)
+  // To a port one of whose windows, `client`, holds edits: it saves them now and answers.
+  | { type: 'artifacts.saveEdits'; id: string; client: string; ask: number }
   // A stream's event or end, to the port that asked under `stream`.
   | { type: 'artifacts.runtime'; stream: string; answer: RuntimeAnswer }
   // To the ports showing the artifact on the client a page asked from: the user's consent, asked

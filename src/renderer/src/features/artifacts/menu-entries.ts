@@ -33,7 +33,7 @@ import { useHostHas } from '@renderer/lib/host-features'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { openSessionWithArtifact } from '@renderer/stores/view'
 import { useArtifactPublished } from './artifact-host'
-import { savedVersion, takeVersion } from './canvas-unsaved'
+import { savedVersion, takeVersion } from './saved-version'
 import { removeCard } from './card-dust'
 import type { ArtifactKind } from './model'
 import { saveBack, saveBackBlocked, stopSaveBackSync } from './save-back'
@@ -191,9 +191,10 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
   const { onOpen, onReload, onVersionHistory, historyOpen, onDeleted, onDownloadPng, onShare } =
     options
 
+  const taken = { ...target, canvas: target.kind === 'canvas' }
   const formats = useArtifactFormats(
     target.deletedAt === null
-      ? { ...target, type: typed ?? (target.kind === 'web' ? 'page' : null) }
+      ? { ...taken, type: typed ?? (target.kind === 'web' ? 'page' : null) }
       : null,
   )
 
@@ -223,7 +224,6 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
     ]
   }
 
-  const taken = { ...target, canvas: target.kind === 'canvas' }
   const noFolder = target.files > 1 && !canSaveFolders()
   const exports: Entry[] = typed
     ? EXPORT_FORMATS[typed]
@@ -238,10 +238,10 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
             icon: Download04Icon,
             disabled: blocked,
             run: () =>
-              exportWith(target.title, () =>
+              exportWith(target.title, async () =>
                 window.kettu.artifacts.exportAs(
                   artifactRefOf(target.id),
-                  target.version,
+                  await savedVersion(taken),
                   format,
                   format === 'csv' ? target.sheet : undefined,
                 ),
@@ -281,7 +281,12 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
         divider: true,
         disabled: blocked !== undefined,
         note: blocked,
-        run: () => saveBack(target.id, target.version, office, office.sync),
+        run: () =>
+          takeVersion(
+            taken,
+            (version) => saveBack(target.id, version, office, office.sync),
+            failed,
+          ),
       },
       {
         key: 'save-back-sync',
@@ -294,7 +299,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
         run: () =>
           office.sync
             ? stopSaveBackSync(target.id, office)
-            : saveBack(target.id, target.version, office, true),
+            : takeVersion(taken, (version) => saveBack(target.id, version, office, true), failed),
       },
     )
   }

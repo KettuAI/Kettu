@@ -275,6 +275,7 @@ export function WorkbookSheet({
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'sheet',
+    version: Math.max(version, save?.version ?? 0),
     failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
     onRetry: () => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'retry' }),
     onDiscard: () => {
