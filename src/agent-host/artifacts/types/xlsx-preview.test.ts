@@ -13,7 +13,9 @@ async function shown(bytes: Uint8Array) {
     index.Workbook?.Sheets?.[i]?.Hidden ? [] : [i],
   )
   const book = XLSX.read(bytes, { type: 'array', dense: true, cellStyles: true, sheets })
-  return previewCharts(bytes, book.Sheets)
+  // Every sheet is named, the hidden ones without having been parsed.
+  const named = book.SheetNames.map((name) => [name, book.Sheets[name]] as const)
+  return previewCharts(bytes, Object.fromEntries(named))
 }
 
 const drawn = async (bytes: Uint8Array, sheet = 'Sales') =>
