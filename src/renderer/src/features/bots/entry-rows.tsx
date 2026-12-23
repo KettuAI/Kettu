@@ -10,7 +10,6 @@ export function Section({
   description,
   actions,
   foot,
-  note,
   scrolls = false,
   children,
 }: {
@@ -19,8 +18,6 @@ export function Section({
   description?: ReactNode
   actions?: ReactNode
   foot?: ReactNode
-  /** Under the card like `foot`, with paragraphs of its own. */
-  note?: ReactNode
   /** For a list without an end: it scrolls in its card, so what is below it stays in reach. */
   scrolls?: boolean
   children: ReactNode
@@ -30,7 +27,6 @@ export function Section({
       <GroupLabel group={{ id: label, label, count, description, actions }} />
       <RowGroup>{children}</RowGroup>
       {foot && <GroupNote>{foot}</GroupNote>}
-      {note}
     </section>
   )
 }

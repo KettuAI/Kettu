@@ -102,7 +102,6 @@ import { hasMessage } from '@renderer/features/session/composer/drafts'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
-import { BotStartModeEffect } from '@renderer/features/permissions/mode-effects'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox, type SlashNote } from '@renderer/features/session/composer/prompt-box'
 import { PromptStashTray } from '@renderer/features/session/composer/prompt-stash-tray'
@@ -2293,18 +2292,6 @@ export function BotEmptyComposer({
               !botModeAllowedByCeiling(start.agentId, choice, chatCeiling),
           }
         : {}),
-      explain: (value) => (
-        <BotStartModeEffect
-          hostId={hostId}
-          bot={bot}
-          chat={shownChat}
-          agentId={start.agentId}
-          mode={value}
-          picked={!!start.mode}
-          startMode={startEntry?.startMode}
-          config={startCfg}
-        />
-      ),
       foot:
         chatOutside && chatCeiling !== 'full' ? (
           <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">

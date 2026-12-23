@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BOT_WORKSPACE_LEVEL,
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botGrantRowDisplay,
+  botRoutineLevel,
   botRoutinePermissionAllowed,
   botTargetAccessMigrationLevel,
   botTurnLevel,
@@ -15,6 +17,7 @@ import {
   entryCeiling,
   grantLevelForTarget,
   grantLevelOfModeRank,
+  grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   grantNotHeldBy,
   grantsFromAuthorizedHosts,
@@ -27,18 +30,21 @@ import {
   removeBotMcpToolGrant,
   requestedModeGrantLevel,
   resolveBotHandoffWorkspaceLevel,
+  scopeLevelOf,
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
   workflowPermissionOfGrantLevel,
 } from './bot-grants'
 import {
+  BOT_GRANT_LEVELS,
   isBotGrant,
   resolveAuthorizedTarget,
   type BotAuthorizedHost,
   type BotGrant,
   type BotHostTarget,
 } from './bots'
+import { WORKFLOW_PERMISSION_MODES } from './permission-modes'
 import type { ConfigOption } from './thread'
 
 describe('Bot grant levels', () => {
@@ -1132,6 +1138,37 @@ describe('Bot routine permissionMode capping (#6948)', () => {
     expect(capBotRoutinePermissionMode('auto', 'read')).toBe('ask')
     expect(capBotRoutinePermissionMode('accept-edits', 'read')).toBe('ask')
     expect(capBotRoutinePermissionMode('ask', 'read')).toBe('ask')
+  })
+
+  it('runs a Bot routine at its capped mode, or without one at its scope capped to the grant', () => {
+    for (const grantLevel of BOT_GRANT_LEVELS) {
+      for (const requested of [null, ...WORKFLOW_PERMISSION_MODES]) {
+        for (const scopeLevel of ['read', 'edit', 'commands'] as const) {
+          for (const workspace of [true, false]) {
+            const permissionMode = capBotRoutinePermissionMode(requested, grantLevel)
+            const level =
+              permissionMode !== null
+                ? grantLevelOfWorkflowPermission(permissionMode)
+                : minGrantLevel(
+                    workspace ? BOT_WORKSPACE_LEVEL : grantLevel,
+                    grantLevelOfScope(scopeLevel),
+                  )
+            expect(
+              botRoutineLevel({
+                permissionMode: requested,
+                scope: { level: scopeLevel, web: false },
+                grantLevel,
+                workspace,
+              }),
+            ).toEqual({
+              permissionMode,
+              level,
+              scope: { level: scopeLevelOf(level === 'full' ? 'commands' : level), web: false },
+            })
+          }
+        }
+      }
+    }
   })
 
   it('checks whether a permissionMode fits within a Bot grant ceiling', () => {

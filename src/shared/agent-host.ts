@@ -1871,12 +1871,6 @@ export interface SessionSummary {
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
-  /**
-   * What answers the agent's permission requests besides the user: Kettu, within `scope`, or with
-   * null only the session's permission mode. Absent when something else does and from older hosts,
-   * so a client then says nothing about what the session may do.
-   */
-  permission?: { scope: PermissionScope | null }
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
 }
