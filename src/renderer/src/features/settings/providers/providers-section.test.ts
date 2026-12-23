@@ -597,7 +597,6 @@ vi.mock('./providers-rows', () => ({
   DiscoveredStrip: DiscoveredStripStub,
   EmptyProvidersCatalog: EmptyProvidersCatalogStub,
   ProviderListTable: ProviderListTableStub,
-  TurnedOnNotice: () => null,
 }))
 
 vi.mock('../controls', () => ({

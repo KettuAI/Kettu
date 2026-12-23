@@ -14,7 +14,6 @@
 .k-rd-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-3);
   height: var(--head-height);
   padding: 0 12px;
@@ -25,6 +24,7 @@
   padding-left: var(--corner-inset);
 }
 
+.k-rd-header__start,
 .k-rd-header__left,
 .k-rd-header__right {
   display: flex;
@@ -36,6 +36,11 @@
 
 .k-rd-header__left {
   flex: 0 1 auto;
+}
+
+.k-rd-header__start {
+  flex: none;
+  margin-right: calc(var(--space-2) - var(--space-3));
 }
 
 .k-rd-header__right {
@@ -243,6 +248,14 @@
   cursor: default;
 }
 
+/* Icon alone, at any width */
+.k-rd-bar-icon {
+  flex: none;
+  justify-content: center;
+  width: calc(28px * var(--ui-scale));
+  padding: 0;
+}
+
 /* What useViewerBarFold folds away, a step at a time */
 .k-rd-bar-more {
   display: none;
@@ -270,7 +283,7 @@
 }
 
 .k-rd-header[data-fold~='words'],
-.k-rd-header[data-fold~='words'] :is(.k-rd-header__left, .k-rd-header__right) {
+.k-rd-header[data-fold~='words'] :is(.k-rd-header__start, .k-rd-header__left, .k-rd-header__right) {
   gap: var(--space-1);
 }
 
@@ -476,4 +489,81 @@
   font-size: var(--text-caption);
   line-height: calc(16px * var(--ui-scale));
   color: var(--text-secondary);
+}
+
+.k-rd-empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+/* Full screen: the picture reaches the edges, and the bar is a card over it that comes out at the
+   handle in the middle of the top edge. */
+.k-rd-page[data-fullscreen] {
+  position: relative;
+  background: var(--night);
+}
+
+.k-rd-page[data-fullscreen] .k-rd-stage {
+  padding: 0;
+  background: transparent;
+}
+
+.k-rd-page[data-fullscreen] .k-rd-viewport {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.k-rd-page[data-fullscreen] .k-rd-header {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 30;
+  width: min(calc(960px * var(--ui-scale)), calc(100% - 24px));
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    var(--card-shadow),
+    inset 0 0 0 0.5px var(--border-default);
+  transform: translateX(-50%);
+  transition:
+    transform var(--duration-base) var(--ease-standard),
+    visibility 0s;
+}
+
+.k-rd-page[data-fullscreen] .k-rd-header[data-hidden] {
+  visibility: hidden;
+  transform: translate(-50%, calc(-100% - 16px));
+  transition:
+    transform var(--duration-base) var(--ease-standard),
+    visibility 0s var(--duration-base);
+}
+
+.k-rd-edge {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  width: 160px;
+  height: 8px;
+  padding-top: 2px;
+  transform: translateX(-50%);
+}
+
+.k-rd-edge > span {
+  width: 56px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--hud-bg);
+  box-shadow: 0 0 0 0.5px var(--hud-border, transparent);
+}
+
+/* A window of its own holds the viewer alone: its bar is the title row. */
+.k-screen-window {
+  height: 100svh;
+  background: var(--bg-desk);
 }

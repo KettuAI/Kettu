@@ -37,6 +37,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { BlockAction, BlockCopy } from './block-frame'
@@ -493,7 +494,7 @@ function TableExpandDialog({
   const copyMarkdown = (): void => {
     const d = tableData()
     if (!d) return
-    void navigator.clipboard.writeText(tableDataToMarkdown(d)).then(() => {
+    void copyOrTell(tableDataToMarkdown(d), () => {
       setCopiedMarkdown(true)
       setTimeout(() => setCopiedMarkdown(false), 1500)
     })

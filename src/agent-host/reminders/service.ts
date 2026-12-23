@@ -35,7 +35,10 @@ export interface ReminderServiceDeps extends Pick<RemindersDeps, 'file' | 'chang
 
 export class ReminderService {
   readonly store: SessionReminders
-  /** The devices that show reminders with their buttons; any other handles one by opening it. */
+  /**
+   * The devices that read the reminders. One from before clients said in `sessions.show` that they
+   * show them is told by this from one that shows none, as a phone.
+   */
   private readonly aware = new Set<string>()
   private starting: ReturnType<typeof setTimeout> | null = null
 
@@ -104,9 +107,13 @@ export class ReminderService {
     return { text: text && text.length > REPLY_CHARS ? `${cutText(text, REPLY_CHARS)}…` : text }
   }
 
-  /** A device opened sessions, or shows them when it does not say which it opened. */
-  shown(sessionIds: readonly string[], deviceId: string | null): void {
-    if (deviceId === null || this.aware.has(deviceId)) return
+  /**
+   * A device opened sessions, or shows them when it does not say which it opened. One that shows
+   * reminders with their buttons, as `reminders` says, handles them itself; on any other, opening
+   * the session handles its due one.
+   */
+  shown(sessionIds: readonly string[], deviceId: string | null, reminders?: boolean): void {
+    if (deviceId === null || (reminders ?? this.aware.has(deviceId))) return
     for (const sessionId of sessionIds) this.store.opened(sessionId)
   }
 

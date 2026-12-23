@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import { isRelativePathWithin, remapMovedRelativePath } from '@shared/files'
 import type { Platform } from '@shared/platform'
+import { randomId } from '@shared/random-id'
 import { resolveRootFileRef, type ResolvedRootFileRef } from '@renderer/features/files/multi-root'
 import { sameRepoPath } from './project-repos'
 
@@ -116,7 +117,7 @@ export function addFileReview(
     endLine: item.endLine,
     text: item.text,
     comment: item.comment,
-    id: crypto.randomUUID(),
+    id: randomId(),
     createdAt: Date.now(),
   }
   useFileReviewsStore.setState((s) => {

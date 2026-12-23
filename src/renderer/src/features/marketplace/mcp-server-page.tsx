@@ -29,13 +29,14 @@ import {
   type McpValue,
 } from '@shared/marketplace'
 import { MCP_TERMINAL_APPS, terminalApp } from '@shared/mcp-terminal'
-import type { McpCallRecord, McpToolInfo } from '@shared/mcp-insight'
+import { changedCount, type McpCallRecord, type McpToolInfo } from '@shared/mcp-insight'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { TextField } from '@renderer/components/affect/text-field'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import {
@@ -202,9 +203,7 @@ export function McpInstalledPage({
       (hasOAuth && Boolean(connection) && connection!.state !== 'connected'))
   const signInExpired = connection?.state === 'needs-reconnect'
   const hasError = server.on && !waiting && check?.state === 'error'
-  const changeCount = changes
-    ? changes.added.length + changes.changed.length + changes.removed.length
-    : 0
+  const changeCount = changedCount(changes)
 
   const statePill: { label: string; tone?: 'ok' | 'warn' | 'bad' | 'info' } = (() => {
     if (!server.on) return { label: t('marketplace:installed.off') }
@@ -450,7 +449,7 @@ export function McpInstalledPage({
       icon: Copy01Icon,
       divider: true,
       onSelect: () => {
-        void navigator.clipboard.writeText(specRuns(server.spec)).then(() => {
+        void copyOrTell(specRuns(server.spec), () => {
           toast(t('marketplace:connect.copied'), undefined, { tone: 'success' })
         })
       },

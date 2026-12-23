@@ -1,6 +1,6 @@
 {
-  "sequence": 13,
-  "updatedAt": "2026-12-23T00:00:00Z",
+  "sequence": 14,
+  "updatedAt": "2026-12-23T17:35:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -427,8 +427,8 @@
       "catalogGroup": "partner",
       "badge": "Up to ¥6 Free",
       "zhBadge": "最高送 ¥6",
-      "description": "Claude Code & Codex · Enterprise APIs",
-      "zhDescription": "Claude Code / Codex 企业级专线",
+      "description": "Full fidelity · Pro routes · 1-click",
+      "zhDescription": "满血不降智 · 企业级专线 · 一键接入",
       "currency": "CNY",
       "keyUrl": "https://www.kettu.sh/go/codecat/app-provider",
       "consoleName": "Codecat",

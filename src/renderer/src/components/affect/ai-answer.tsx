@@ -2,6 +2,7 @@
 "use client";
 
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { copyOrTell } from "@renderer/lib/clipboard";
 import { handleSessionLinkAuxClick, handleSessionLinkClick, useLinkSessionId } from "@renderer/features/session/open-link";
 
 /*
@@ -319,9 +320,10 @@ export function AIAnswer({
 
   const copy = () => {
     const text = plain(answer, sources);
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopied(true);
-    onCopy?.(text);
+    void copyOrTell(text, () => {
+      setCopied(true);
+      onCopy?.(text);
+    });
   };
   const stop = () => {
     setSeconds(Math.max(0.1, Math.round((performance.now() - started.current) / 100) / 10));

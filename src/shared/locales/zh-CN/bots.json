@@ -84,6 +84,8 @@
       "openBotPage": "打开 Bot 页"
     },
     "chatCount_other": "{{count}} 个对话",
+    "workCount_other": "{{count}} 件工作",
+    "toggleWork_other": "展开或收起 {{name}} 的 {{count}} 件工作",
     "toggleChats": "展开或收起 {{name}} 的 {{count}} 个对话",
     "expandChats": "展开对话列表",
     "collapseChats": "收起对话列表",
@@ -125,6 +127,8 @@
     "copy": "复制内容"
   },
   "work": {
+    "underWay": "正在做",
+    "sentBy": "{{name}} 派出",
     "mainWorkingTitle": "主对话正在处理中",
     "mainWorkingBody": "「{{name}}」正在左侧主对话中处理，派发到具体项目的工作会话会显示在这里。",
     "dispatchNow": "立即派发",
@@ -231,7 +235,6 @@
     "step3": "这里会自己变成「已绑定」",
     "copy": "复制",
     "copied": "已复制",
-    "copyFailed": "没复制上",
     "newCode": "换一个",
     "getCode": "要一个配对码",
     "noCode": "还没有配对码",

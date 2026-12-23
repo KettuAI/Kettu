@@ -17,12 +17,10 @@ import { useThumbnail, type ThumbnailOf } from './thumbnails'
  */
 export function PreviewOnly({
   id,
-  title,
   canvas,
   summary,
 }: {
   id: string
-  title: string
   canvas: boolean
   summary: ThumbnailOf | null
 }) {
@@ -33,7 +31,7 @@ export function PreviewOnly({
       <div className="flex max-w-[calc(24rem*var(--ui-scale))] flex-col items-center gap-1">
         {shares ? (
           <ArtifactHostScope id={id}>
-            <Where id={id} title={title} canvas={canvas} latest={summary?.version ?? null} />
+            <Where id={id} canvas={canvas} latest={summary?.version ?? null} />
           </ArtifactHostScope>
         ) : (
           <Elsewhere />
@@ -54,22 +52,13 @@ function Elsewhere() {
   )
 }
 
-function Where({
-  id,
-  title,
-  canvas,
-  latest,
-}: {
-  id: string
-  title: string
-  canvas: boolean
-  latest: number | null
-}) {
+function Where({ id, canvas, latest }: { id: string; canvas: boolean; latest: number | null }) {
   const { t } = useTranslation('artifacts')
   const { sharing } = useHostScope()
   const status = sharing.useSharingStore((s) => s.status)
   const [panel, setPanel] = useState(false)
   const published = status?.published.find((page) => page.id === id) ?? null
+  const unanswered = status?.unanswered?.some((sent) => sent.id === id) === true
 
   // Until the host has said what it published, or with no version to publish, nothing is offered.
   if (!status || (!published && latest === null)) return <Elsewhere />
@@ -94,7 +83,13 @@ function Where({
     <>
       <b className="text-sm font-medium text-primary">{t('viewer.previewOnly.sharedTitle')}</b>
       <p className="text-xs text-secondary">
-        {published ? t('viewer.previewOnly.published') : t('viewer.previewOnly.unpublished')}
+        {t(
+          published
+            ? 'viewer.previewOnly.published'
+            : unanswered
+              ? 'viewer.previewOnly.unanswered'
+              : 'viewer.previewOnly.unpublished',
+        )}
       </p>
       {published && latest !== null && published.version < latest && (
         <p className="text-xs text-secondary">
@@ -112,29 +107,27 @@ function Where({
             {t('viewer.previewOnly.open')}
           </Button>
         ) : (
-          latest !== null && (
-            <>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<Icon icon={Share08Icon} size={14} />}
-                aria-expanded={panel}
-                onClick={() => setPanel((shown) => !shown)}
-              >
-                {t('viewer.previewOnly.publish')}
-              </Button>
-              <ShareButton
-                id={id}
-                title={title}
-                shown={latest}
-                head={latest}
-                canvas={canvas}
-                latest
-                open={panel}
-                onOpenChange={setPanel}
-              />
-            </>
-          )
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<Icon icon={Share08Icon} size={14} />}
+            aria-expanded={panel}
+            onClick={() => setPanel((shown) => !shown)}
+          >
+            {t(unanswered ? 'viewer.previewOnly.check' : 'viewer.previewOnly.publish')}
+          </Button>
+        )}
+        {/* Stays while the page is published from it, so the link appears in the same panel. */}
+        {latest !== null && (
+          <ShareButton
+            id={id}
+            shown={latest}
+            head={latest}
+            canvas={canvas}
+            latest
+            open={panel}
+            onOpenChange={setPanel}
+          />
         )}
       </div>
     </>

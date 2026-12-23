@@ -10,7 +10,7 @@ import {
 } from '@shared/git'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
-import { copyText } from '@renderer/features/settings/remote-web-admin'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { allowsTerminal } from '@renderer/stores/hosts'
@@ -213,7 +213,7 @@ export function toastRemoval({ text, saved }: RemovalOutcome): void {
     text,
     {
       label: i18n.t('sidebar:worktree.copyRecover'),
-      onClick: () => void copyText(command),
+      onClick: () => void copyOrTell(command),
     },
     {
       description: i18n.t('sidebar:worktree.savedToast', { count, days: SAVED_COMMITS_DAYS }),

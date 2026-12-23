@@ -16,6 +16,7 @@ import { referencedModelMentions } from '@shared/model-mentions'
 import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
 import { referencedDraftQuotes, referencedDraftSessionMentions } from '@shared/prompt-stash'
+import { randomId } from '@shared/random-id'
 import { formatRewoundDraftMetadata, splitRewoundDraftMetadata } from '@shared/rewound-draft'
 import {
   failedAfterTurnEnd,
@@ -202,7 +203,6 @@ import {
   addPendingSession,
   clonePendingWorktree,
   failPendingSession,
-  newMessageId,
   paneOfPending,
   pendingForPane,
   removePendingSession,
@@ -559,7 +559,7 @@ export async function createSession(
   provider?: SessionProviderView | null,
   retriedMessageId: string | null = null,
 ): Promise<void> {
-  const messageId = retriedMessageId ?? newMessageId()
+  const messageId = retriedMessageId ?? randomId()
   const hostId =
     projectPath !== null ? hostOfPath(projectPath) : parentId ? sessionHost(parentId) : targetHostId
   const startFolder = projectPath ?? (parentId ? null : (submittedDraft?.scratchFolder ?? null))
@@ -994,6 +994,8 @@ export async function editQueuedMessage(
       const written = readDraft(sessionId).replace(/\s+$/, '')
       writeDraft(sessionId, written ? `${written}\n\n${text}` : text)
     }
+    // Last, so that a message that went back to the queue leaves the send as it was.
+    setSendAside(sessionId, true)
     flushDraft(sessionId)
     finalized = true
     void host('sessions.discardUnqueued', { sessionId, itemId: item.id }).catch(() => {})
@@ -1179,6 +1181,7 @@ export async function takeReturnedMessages(
       restoreDraftSessionMentions(draft, parsed.sessionMentions)
     }
     over = Math.max(over, restoreAttachments(draft, content, messageHostId))
+    setSendAside(draft, true)
     flushDraft(draft)
     emitAppEvent({ kind: 'draft-written', draft })
   }

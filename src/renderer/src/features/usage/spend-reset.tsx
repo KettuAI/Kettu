@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { randomId } from '@shared/random-id'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -40,7 +41,7 @@ export function SpendResetDialog({
   onClose: () => void
 }) {
   const { t } = useTranslation(['usage', 'common'])
-  const [requestId] = useState(() => crypto.randomUUID())
+  const [requestId] = useState(randomId)
   const [picked, setPicked] = useState(each[0]!.id)
   const [busy, setBusy] = useState(false)
   const expiry = (until: number | null) =>

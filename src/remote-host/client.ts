@@ -6,11 +6,11 @@
 // again the requests the host did not read.
 
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
+import { REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type { BrowserForward } from '@shared/browser'
 import type { DelegateDaemonAnswer } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
 import { Acknowledger } from '@shared/remote/acks'
@@ -7614,7 +7614,7 @@ function waitDataLaneWelcome(
  * allowing `lan-direct`, `direct`, `ssh`, `p2p`, `own-relay`, and paid `official-relay`.
  */
 export function dataLaneRelayPolicy(target: LaneTarget): DataLaneRelayPolicy {
-  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_PLUGIN_ID) {
+  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_ID) {
     return 'no-community'
   }
   return 'any'

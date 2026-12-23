@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
+import { randomId } from '@shared/random-id'
 import {
   firstLineSelectionRect,
   type SelectionBounds,
@@ -354,7 +355,7 @@ export function ReplyToSelection({
     const comment = answer.trim()
     if (!passage || !comment) return
     addComment(sessionId, {
-      id: crypto.randomUUID(),
+      id: randomId(),
       entryId: passage.entryId,
       passage: passage.text,
       start: passage.start,

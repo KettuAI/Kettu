@@ -56,6 +56,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens } from '@renderer/lib/format'
@@ -639,7 +640,7 @@ function OtherAppsRail({
   )
 
   const copyJson = () => {
-    void navigator.clipboard?.writeText(stdioJson).then(() => {
+    void copyOrTell(stdioJson, () => {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1800)
     })

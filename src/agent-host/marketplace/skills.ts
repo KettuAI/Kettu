@@ -1046,6 +1046,11 @@ export class MarketSkillsService {
     return this.deps.inspect(target, this.copies.keep)
   }
 
+  /** The unpacked copies of archives, which plugins are installed from too. */
+  get unpacked(): SkillCopies {
+    return this.copies
+  }
+
   /** Removes the copy of an archive a skill's folder is in, when the user adds none of it. */
   releaseLocal(folder: string): Promise<void> {
     return this.copies.release(folder)

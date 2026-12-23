@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { ansiRuns, type AnsiRun } from '@renderer/features/session/entries/shell'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -453,7 +454,7 @@ export function CommandLogsDialog({
 
   const handleCopyText = (key: 'cmd' | 'log' | 'path', value: string | null) => {
     if (!value) return
-    void navigator.clipboard.writeText(value).then(() => setCopiedKey(key))
+    void copyOrTell(value, () => setCopiedKey(key))
   }
 
   const handleDownloadLog = () => {

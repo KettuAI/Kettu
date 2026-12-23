@@ -97,6 +97,10 @@
     },
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
+    "workCount_one": "{{count}} task",
+    "workCount_other": "{{count}} tasks",
+    "toggleWork_one": "Show or hide {{count}} task of {{name}}",
+    "toggleWork_other": "Show or hide {{count}} tasks of {{name}}",
     "toggleChats": "Show or hide {{count}} chats of {{name}}",
     "expandChats": "Show chats",
     "collapseChats": "Hide chats",
@@ -140,6 +144,8 @@
     "copy": "Copy content"
   },
   "work": {
+    "underWay": "Under way",
+    "sentBy": "Sent by {{name}}",
     "mainWorkingTitle": "Working in main chat",
     "mainWorkingBody": "{{name}} is handling this in the main conversation. Dispatched project sessions will appear here when created.",
     "dispatchNow": "Dispatch now",
@@ -247,7 +253,6 @@
     "step3": "This turns to Paired by itself",
     "copy": "Copy",
     "copied": "Copied",
-    "copyFailed": "Could not copy",
     "newCode": "New code",
     "getCode": "Get a pairing code",
     "noCode": "No pairing code yet",

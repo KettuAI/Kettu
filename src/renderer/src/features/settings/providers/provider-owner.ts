@@ -15,14 +15,14 @@ export function openProviderPlugin(providerId: string, hostId: string | null): b
 }
 
 /**
- * Whether a provider came with a plugin and no agent uses it yet: the user turns such a one on for
- * an agent, and until then its models are in no menu, whatever its switch says.
+ * Whether no agent uses a provider yet: the user turns it on for an agent, and until then its
+ * models are in no menu, whatever its switch says.
  */
-export function useUnusedOfPlugin(providerId: string): boolean {
+export function useUnusedProvider(providerId: string): boolean {
   const { hostId, useAgentsStore } = useHostScope()
   const { configs, loaded } = useHostModelProviders(hostId)
   const used = useAgentsStore(({ byId, loaded: agentsLoaded }) => {
-    if (!pluginProvider(providerId) || !loaded || !agentsLoaded) return true
+    if (!loaded || !agentsLoaded) return true
     // The choices of an agent the user removed are kept, and it uses nothing.
     return Object.entries(configs).some(([agentId, config]) => {
       const agent = byId[agentId as AgentId]

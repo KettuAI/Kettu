@@ -1,5 +1,5 @@
-// While Remote Desktop is off, as a plugin or in the settings, nothing starts its program. The
-// program is made up: no real helper runs and no system permission is asked for.
+// While Remote Desktop is off, nothing starts its program. The program is made up: no real helper
+// runs and no system permission is asked for.
 
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_REMOTE_DESKTOP_SETTINGS } from '@shared/remote-desktop'
 import type { ManagedNativeProcess } from '../native-plugins/host'
 import { RemoteDesktopHostService, type RemoteDesktopCaller } from './host-service'
+import { PluginStreamBus } from '../../remote-host/plugin-stream-bus'
 import { LocalRemoteDesktopPluginBridge } from './plugin-bridge'
 
 const LOCAL: RemoteDesktopCaller = {
@@ -57,59 +58,57 @@ function fakeProgram(received: string[]): ManagedNativeProcess {
   }
 }
 
-async function setUp(on: { plugin?: boolean; setting?: boolean } = {}) {
+async function setUp(enabled = true) {
   const socketDir = await mkdtemp(join(tmpdir(), 'kettu-rd-off-'))
   cleanups.push(() => rm(socketDir, { recursive: true, force: true }))
-  const plugin = { installed: true, enabled: on.plugin ?? true, binaryPath: BINARY }
-  const settings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: on.setting ?? true }
+  const settings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }
   const received: string[] = []
   const spawnProcess = vi.fn(() => fakeProgram(received))
-  // Runs between the check and the start, where the real helper app is unpacked.
+  // Runs between the check and the start, where the program's socket is made.
   const preparing = vi.fn(() => {})
+  const streamBus = new PluginStreamBus({
+    platform: 'darwin',
+    socketDir,
+    openDataStream: () => Promise.reject(new Error('Not in this test')),
+    permissions: { isEnabled: () => true, hasPermission: () => true },
+  })
+  cleanups.push(() => streamBus.dispose())
+  const bind = streamBus.bindNativePluginSocket.bind(streamBus)
+  streamBus.bindNativePluginSocket = (...args) => {
+    preparing()
+    return bind(...args)
+  }
   const bridge = new LocalRemoteDesktopPluginBridge({
     platform: 'darwin',
     socketDir,
     spawnProcess,
-    materializeHelperApp: async (binaryPath) => {
-      preparing()
-      return { appPath: binaryPath, executablePath: binaryPath, updated: false }
-    },
+    streamBus,
   })
   const service = new RemoteDesktopHostService({
     supported: true,
     platform: 'darwin',
     getSettings: () => settings,
-    getInstalledBinary: () => ({ ...plugin }),
+    program: BINARY,
     bridge,
   })
   cleanups.push(async () => {
     await service.dispose()
     await bridge.dispose()
   })
-  return { service, bridge, plugin, settings, spawnProcess, preparing, received }
+  return { service, bridge, settings, spawnProcess, preparing, received }
 }
 
-const OFF = [
-  ['the plugin', { plugin: false }],
-  ['the setting', { setting: false }],
-] as const
-
-const TURN_OFF = [
-  ['the plugin', (h: Awaited<ReturnType<typeof setUp>>) => void (h.plugin.enabled = false)],
-  ['the setting', (h: Awaited<ReturnType<typeof setUp>>) => void (h.settings.enabled = false)],
-] as const
-
 describe('permissions while Remote Desktop is off', () => {
-  it.each(OFF)('checks without starting the program when %s is off', async (_, off) => {
-    const h = await setUp(off)
+  it('checks without starting the program', async () => {
+    const h = await setUp(false)
     expect(await h.service.handleRequest(LOCAL, PROBE, {})).toEqual(h.service.getStatus())
     expect(h.service.getStatus()).toMatchObject({ installed: true, enabled: false })
     expect(h.preparing).not.toHaveBeenCalled()
     expect(h.spawnProcess).not.toHaveBeenCalled()
   })
 
-  it.each(OFF)('refuses to ask for a permission when %s is off', async (_, off) => {
-    const h = await setUp(off)
+  it('refuses to ask for a permission', async () => {
+    const h = await setUp(false)
     await expect(h.service.handleRequest(LOCAL, REQUEST, permission)).rejects.toMatchObject({
       code: 'unavailable',
       message: expect.stringContaining('Turn on Remote Desktop'),
@@ -118,7 +117,7 @@ describe('permissions while Remote Desktop is off', () => {
     expect(h.spawnProcess).not.toHaveBeenCalled()
   })
 
-  it('leaves a program that still runs alone once the setting is off', async () => {
+  it('leaves a program that still runs alone once it is off', async () => {
     const h = await setUp()
     await h.service.handleRequest(LOCAL, PROBE, {})
     h.settings.enabled = false
@@ -144,14 +143,11 @@ describe('permissions while Remote Desktop is off', () => {
   })
 })
 
-describe.each(TURN_OFF)('%s turned off while the program is about to start', (_, turnOff) => {
-  it('starts nothing for a check, a request, a stream or a restart', async () => {
+describe('turned off while the program is about to start', () => {
+  it('starts nothing for a check, a request or a stream', async () => {
     const h = await setUp()
-    h.preparing.mockImplementation(() => turnOff(h))
-    const turnOn = () => {
-      h.plugin.enabled = true
-      h.settings.enabled = true
-    }
+    h.preparing.mockImplementation(() => void (h.settings.enabled = false))
+    const turnOn = () => void (h.settings.enabled = true)
 
     expect(await h.service.handleRequest(LOCAL, PROBE, {})).toMatchObject({ enabled: false })
     turnOn()
@@ -162,12 +158,8 @@ describe.each(TURN_OFF)('%s turned off while the program is about to start', (_,
     await expect(h.service.handleRequest(LOCAL, 'remoteDesktop.open', {})).rejects.toMatchObject({
       code: 'forbidden',
     })
-    turnOn()
-    // An update restarts the program, and takes an error for a version that does not start.
-    const driver = h.service.createNativePluginDriver()
-    await driver.restart({ installed: true, enabled: true, binaryPath: BINARY })
 
-    expect(h.preparing).toHaveBeenCalledTimes(4)
+    expect(h.preparing).toHaveBeenCalledTimes(3)
     expect(h.spawnProcess).not.toHaveBeenCalled()
     expect(h.bridge.runState).toEqual({ state: 'off' })
 
@@ -176,5 +168,17 @@ describe.each(TURN_OFF)('%s turned off while the program is about to start', (_,
     h.preparing.mockImplementation(() => {})
     expect(await h.service.handleRequest(LOCAL, PROBE, {})).toMatchObject({ enabled: true })
     expect(h.spawnProcess).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('turned off while the program runs', () => {
+  it('stops the program', async () => {
+    const h = await setUp()
+    await h.service.handleRequest(LOCAL, PROBE, {})
+    expect(h.bridge.runState.state).toBe('running')
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+    expect(h.received.at(-1)).toBe('quit')
   })
 })

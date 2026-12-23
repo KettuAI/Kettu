@@ -311,7 +311,7 @@ function SmartAddBody({
       const validKeys = inspected.items.filter((item) => item.valid).map((item) => item.key)
       setLocalSelected(new Set(validKeys))
       if (inspected.items.length === 0) {
-        setLocalError(t('marketplace:redesign.smartAdd.localEmpty'))
+        setLocalError(inspected.problem ?? t('marketplace:redesign.smartAdd.localEmpty'))
       }
     } catch (error) {
       setLocalError(errorMessage(error))

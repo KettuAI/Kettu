@@ -2,6 +2,7 @@ import { useState, type ComponentProps } from 'react'
 import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -31,12 +32,10 @@ export function CopyButton({
             size={size}
             aria-label={label}
             onClick={() => {
-              void navigator.clipboard
-                .writeText(typeof text === 'function' ? text() : text)
-                .then(() => {
-                  setCopied(true)
-                  setTimeout(() => setCopied(false), 1500)
-                })
+              void copyOrTell(typeof text === 'function' ? text() : text, () => {
+                setCopied(true)
+                setTimeout(() => setCopied(false), 1500)
+              })
             }}
             className={cn('shrink-0', className)}
           />

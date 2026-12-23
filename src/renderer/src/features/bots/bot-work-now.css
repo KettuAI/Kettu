@@ -1,0 +1,56 @@
+/* A Bot's work under way, first on its main chat while that is still empty. */
+.kbw-now {
+  width: 100%;
+  max-width: var(--bot-empty-composer-w, 672px);
+  margin-bottom: 22px;
+  text-align: left;
+}
+.kbw-now__title {
+  margin: 0 0 6px;
+  padding: 0 10px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+}
+.kbw-now__list {
+  display: flex;
+  flex-direction: column;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.kbw-now__row {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  width: 100%;
+  min-height: calc(44px * var(--ui-scale));
+  padding: 5px 10px;
+  border-radius: var(--radius-tile);
+  text-align: left;
+}
+.kbw-now__row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--shell-accent);
+}
+.kbw-now__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.kbw-now__name,
+.kbw-now__from {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kbw-now__name {
+  font-size: var(--ui-size);
+  color: var(--text-primary);
+}
+.kbw-now__from {
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}

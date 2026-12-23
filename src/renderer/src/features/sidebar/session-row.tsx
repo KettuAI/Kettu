@@ -780,7 +780,6 @@ export const SessionRow = memo(function SessionRow({
   )
   const subagentsMark = hasSubagentBadge && (
     <SubagentBadge
-      parent={summary}
       subagents={nonSwarmSubagents}
       onOpen={() => {
         cancelCardTimers()

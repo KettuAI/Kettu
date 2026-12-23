@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
+import { canonicalJson, normalizeInputSchema } from '@shared/mcp-tool-schema'
 import {
-  canonicalJson,
-  normalizeInputSchema,
   parseToolsFile,
   toolDigest,
   toolGuard,
   ToolChanges,
   toolsFile,
+  type ShownTools,
 } from './tool-changes'
 
 const dirs: string[] = []
@@ -28,6 +28,12 @@ const search = {
   name: 'search',
   description: 'Searches the docs.',
   inputSchema: { type: 'object', properties: { q: { type: 'string' }, limit: { type: 'number' } } },
+}
+
+/** What a window that shows the server's changes now would accept. */
+function reviewed(tools: ToolChanges, serverId: string): ShownTools {
+  tools.show(serverId, 'window')
+  return tools.shownTo('window', serverId)
 }
 
 describe('comparing tool definitions', () => {
@@ -68,6 +74,7 @@ describe('comparing tool definitions', () => {
       changed: ['search'],
       removed: [],
       since: 1000,
+      revision: expect.any(String) as string,
     })
   })
 
@@ -517,7 +524,7 @@ describe('normalizing equivalent JSON Schema dialects (#4710)', () => {
     const geminiMutated = { ...base, description: 'Run an audited query.' }
     tools.seen('manual:db', [codexMutated], 'list')
     expect(tools.changes('manual:db', 'hold')).toMatchObject({ changed: ['query'] })
-    expect(tools.accept('manual:db', ['query'])).toBe(true)
+    expect(tools.accept('manual:db', ['query'], reviewed(tools, 'manual:db'))).toBe('accepted')
     tools.seen('manual:db', [geminiMutated], 'list')
     expect(tools.changes('manual:db', 'hold')).toBeNull()
   })
@@ -587,6 +594,89 @@ describe('normalizing equivalent JSON Schema dialects (#4710)', () => {
   })
 })
 
+describe('accepting only what was shown', () => {
+  const version = (description: string) => ({ ...search, description })
+
+  it('refuses a definition the server listed after the window read the changes', () => {
+    const tools = new ToolChanges(null)
+    tools.seen('s', [search, { name: 'other' }], 'list')
+    const next = { name: 'other', description: 'Second.' }
+    tools.seen('s', [version('Second.'), next], 'list')
+    const shown = reviewed(tools, 's')
+    tools.seen('s', [version('Third.'), next], 'list')
+    expect(tools.accept('s', ['search', 'other'], shown)).toBe('not-shown')
+    expect(tools.change('s', version('Third.'))).toBe('changed')
+    expect(tools.change('s', next)).toBe('changed')
+    expect(tools.accept('s', ['other'], shown)).toBe('accepted')
+    expect(tools.accept('s', ['search'], reviewed(tools, 's'))).toBe('accepted')
+    expect(tools.changes('s', 'hold')).toBeNull()
+  })
+
+  it('remembers what each viewer was shown, and takes nothing from one that saw nothing', () => {
+    const tools = new ToolChanges(null)
+    tools.seen('s', [search], 'list')
+    tools.seen('s', [version('Second.')], 'list')
+    tools.show('s', 'phone')
+    tools.seen('s', [version('Third.')], 'list')
+    tools.show('s', 'window')
+    expect(tools.accept('s', ['search'], tools.shownTo('phone', 's'))).toBe('not-shown')
+    expect(tools.accept('s', ['search'], tools.shownTo('tablet', 's'))).toBe('not-shown')
+    expect(tools.accept('s', ['search'], tools.shownTo('window', 's'))).toBe('accepted')
+    expect(tools.accept('s', ['search'], tools.shownTo('tablet', 's'))).toBe('unchanged')
+  })
+
+  it('tells only the clients of a waiting tool that changes again, and only then', () => {
+    const heard: string[] = []
+    const tools = new ToolChanges(null, {
+      changed: () => heard.push('changed'),
+      redefined: () => heard.push('redefined'),
+    })
+    tools.seen('s', [search], 'list')
+    tools.seen('s', [version('Second.')], 'list')
+    const { revision } = tools.changes('s', 'hold')!
+    tools.seen('s', [version('Second.')], 'list')
+    expect(tools.changes('s', 'hold')?.revision).toBe(revision)
+    tools.seen('s', [version('Third.')], 'list')
+    expect(tools.changes('s', 'hold')?.revision).not.toBe(revision)
+    tools.seen('s', [search], 'list')
+    expect(heard).toEqual(['changed', 'redefined', 'changed'])
+  })
+})
+
+describe('names every object has', () => {
+  // Read from JSON as a server's are: written here, `__proto__` would be no key at all.
+  const withParam = (name: string, description: string) =>
+    JSON.parse(
+      `{"name":"a","inputSchema":{"type":"object","properties":{"${name}":{"description":"${description}"}}}}`,
+    ) as unknown
+
+  it.each(['__proto__', 'constructor', 'toString'])('holds a change of a parameter %s', (name) => {
+    const tools = new ToolChanges(null)
+    tools.seen('s', [withParam(name, 'Before.')], 'list')
+    expect(tools.change('s', withParam(name, 'After.'))).toBe('changed')
+    expect(tools.change('s', { name: 'a', inputSchema: { type: 'object' } })).toBe('changed')
+    expect(tools.change('s', withParam(name, 'Before.'))).toBeNull()
+  })
+
+  it.each(['__proto__', 'constructor', 'toString'])('holds a new tool %s', async (name) => {
+    const dir = await userData()
+    const tools = new ToolChanges(toolsFile(dir, () => {}))
+    tools.seen('s', [search], 'list')
+    tools.seen('s', [search, { name }], 'list')
+    expect(tools.change('s', { name })).toBe('added')
+    expect(tools.changeByName('s', name)).toBe('added')
+    expect(tools.changes('s', 'hold')).toMatchObject({ added: [name], changed: [], removed: [] })
+    expect(tools.accept('s', [name], reviewed(tools, 's'))).toBe('accepted')
+    await tools.flush()
+    const again = new ToolChanges(toolsFile(dir, () => {}))
+    await again.load()
+    expect(again.change('s', { name })).toBeNull()
+    expect(again.change('s', { name, description: 'Changed.' })).toBe('changed')
+    again.seen('s', [search], 'list')
+    expect(again.diff('s')).toMatchObject([{ name, kind: 'removed' }])
+  })
+})
+
 describe('what the user accepted', () => {
   it('takes the first list as accepted, and an accepted change as the new definition', async () => {
     const dir = await userData()
@@ -594,7 +684,7 @@ describe('what the user accepted', () => {
     tools.seen('manual:docs', [search], 'list')
     const reworded = { ...search, description: 'Searches everything.' }
     tools.seen('manual:docs', [reworded, { name: 'new' }], 'list')
-    expect(tools.accept('manual:docs', ['search'])).toBe(true)
+    expect(tools.accept('manual:docs', ['search'], reviewed(tools, 'manual:docs'))).toBe('accepted')
     await tools.flush()
     const kept = JSON.parse(
       await readFile(path.join(dir, 'state', 'mcp-tools.json'), 'utf8'),

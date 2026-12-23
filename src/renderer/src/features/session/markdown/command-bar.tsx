@@ -65,7 +65,8 @@ export function CommandBar({
   platform: Platform
 }) {
   const { t } = useTranslation('session')
-  const command = blockCommand(code, language)
+  const { copy, run: whole } = blockCommand(code, language)
+  const command = whole ?? ''
   const transcript = isTranscript(language)
   const projectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath)
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId)
@@ -125,7 +126,7 @@ export function CommandBar({
           />
         </div>
         <div className="command-bar-actions">
-          <BlockCopy text={command} label={t('block.copy')} />
+          <BlockCopy text={copy} label={t('block.copy')} />
           {runnable && !run && (
             <RunButton
               agent={agent}

@@ -1,6 +1,11 @@
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { REMINDER_HANDLED, wallOf, type SessionReminder } from '@shared/session-reminders'
+import {
+  REMINDER_CHANGED,
+  REMINDER_HANDLED,
+  wallOf,
+  type SessionReminder,
+} from '@shared/session-reminders'
 import { tempFolder } from '../testing/temp'
 import { remindersFile, SessionReminders } from './store'
 
@@ -162,4 +167,79 @@ it('goes with an archived session, comes back with it, and is deleted with it', 
   await store.flush()
   const next = await run(sessions)
   expect(next.store.list().map((item) => item.sessionId)).toEqual(['s1'])
+})
+
+it('hides one an undo brings back beside an archived session, and tells of it once restored', async () => {
+  const { store, due, events, sessions } = await run()
+  store.start()
+  const { id } = store.set({ sessionId: 's1', at: START + HOUR / 2 })
+  const cancelled = store.cancel('s1')!
+  sessions.archived.add('s1')
+  store.sessionsChanged()
+  events.length = 0
+
+  // Answered as gone, so the client that asked shows none either.
+  expect(store.undo('s1', id, cancelled.updatedAt)).toBeNull()
+  await later(store, HOUR)
+  await later(store, HOUR)
+  expect(store.list()).toEqual([])
+  expect(events).toEqual([])
+  expect(due).toEqual([])
+
+  sessions.archived.delete('s1')
+  store.sessionsChanged()
+  await later(store, 0)
+  await later(store, HOUR)
+  expect(store.list()).toMatchObject([{ id, status: 'due' }])
+  expect(due).toMatchObject([{ reminder: { id }, late: true }])
+})
+
+it('keeps one hidden when an undo takes back its last change while archived', async () => {
+  const { store, events, sessions } = await run()
+  store.start()
+  store.set({ sessionId: 's1', at: START + HOUR, note: 'first' })
+  const changed = store.set({ sessionId: 's1', at: START + 2 * HOUR })
+  sessions.archived.add('s1')
+  store.sessionsChanged()
+  events.length = 0
+  expect(store.undo('s1', changed.id, changed.updatedAt)).toBeNull()
+  expect(events).toEqual([])
+  sessions.archived.delete('s1')
+  store.sessionsChanged()
+  expect(store.list()).toMatchObject([{ at: START + HOUR, note: 'first', status: 'pending' }])
+})
+
+it('refuses the second of two snoozes made from the same state', async () => {
+  const { store } = await run()
+  store.start()
+  const { id } = store.set({ sessionId: 's1', at: START + HOUR, note: 'look' })
+  await later(store, HOUR)
+  const expected = { at: START + HOUR, note: 'look' }
+  const first = store.set({ sessionId: 's1', at: now + 2 * HOUR, note: 'B', id, expected })
+  const second = { sessionId: 's1', at: now + HOUR / 2, note: 'A', id, expected }
+  expect(refusal(() => store.set(second))).toBe(REMINDER_CHANGED)
+  expect(refusal(() => store.set({ ...second, note: undefined }))).toBe(REMINDER_CHANGED)
+  expect(store.list()).toEqual([first])
+
+  // Saved again from what the refusal showed, it applies; so does one from an older client.
+  const again = store.set({ ...second, expected: { at: first.at, note: 'B' } })
+  expect(again).toMatchObject({ id, at: second.at, note: 'A' })
+  expect(store.set({ sessionId: 's1', at: now + HOUR, id })).toMatchObject({ at: now + HOUR })
+})
+
+it('refuses a new reminder where another was set meanwhile, and not where one came due', async () => {
+  const { store } = await run()
+  store.start()
+  const { at } = store.set({ sessionId: 's1', at: START + HOUR })
+  expect(refusal(() => store.set({ sessionId: 's1', at: at + HOUR, expected: null }))).toBe(
+    REMINDER_CHANGED,
+  )
+  await later(store, HOUR)
+  expect(store.set({ sessionId: 's1', at: now + HOUR, expected: { at } }).status).toBe('pending')
+
+  // A clock time that follows the time zone is the same one at another moment.
+  const wall = wallOf(now + 3 * HOUR)
+  store.set({ sessionId: 's2', at: now + 3 * HOUR, wall })
+  const moved = { sessionId: 's2', at: now + HOUR, expected: { at: now + 2 * HOUR, wall } }
+  expect(store.set(moved)).toMatchObject({ at: now + HOUR })
 })

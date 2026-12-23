@@ -686,7 +686,7 @@ function useLocalPublishCandidates(): LocalPublishCandidate[] {
     }
 
     for (const plugin of installedPlugins ?? []) {
-      if (plugin.source.kind !== 'local') continue
+      if (!plugin.development || plugin.source.kind !== 'local') continue
       const name = pluginTitle(plugin.contents, locale)
       const localPath = plugin.source.path
       items.push({

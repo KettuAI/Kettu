@@ -10,6 +10,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { backgroundTaskStopCapability, type BackgroundTaskView } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { Printed } from '@renderer/features/session/entries/shell-block'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -237,7 +238,7 @@ export function TaskDetail({
             size="xs"
             disabled={!copySource}
             onClick={() => {
-              void navigator.clipboard.writeText(copySource ?? '').then(() => setCopied(true))
+              void copyOrTell(copySource ?? '', () => setCopied(true))
             }}
           >
             <PaneIcon icon={copied ? Tick02Icon : Copy01Icon} size={12} />

@@ -1,7 +1,7 @@
 // Conditional availability & live signal summary for the sidebar Remote Desktop entry.
-// Rule: shown when the local host OR any paired remote host has a native plugin that shares its screen
-// (or when a viewer session is currently live/suspended). Completely hidden otherwise so single-host
-// local coding and headless-daemon-only setups stay zero-noise.
+// Rule: shown when this computer may be controlled, when a paired one is a desktop computer that can
+// be (or when a viewer session is currently live/suspended). Completely hidden otherwise so
+// single-host local coding and headless-daemon-only setups stay zero-noise.
 
 import { useEffect, useMemo } from 'react'
 import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
@@ -12,6 +12,8 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
+import { useScreenWindowCount } from '@renderer/stores/screen-window-list'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   prefetchRemoteDesktopHostStatus,
@@ -19,16 +21,15 @@ import {
   useCachedRemoteDesktopStatuses,
   useRemoteDesktopHostStatus,
 } from './remote-desktop-client'
-import { useScreenPlugin } from './screen-plugin'
 
 export interface RemoteDesktopAvailability {
   /** True when the sidebar entry and Command Palette action should be available. */
   available: boolean
-  /** True when the local desktop app has a native plugin that shares its screen installed. */
-  localInstalled: boolean
-  /** True when any paired remote host shares its screen. */
-  anyRemoteInstalled: boolean
-  /** Count of live (attached/streaming/connecting) viewer sessions. */
+  /** True when this computer allows remote control. */
+  localAllowed: boolean
+  /** True when any paired host is a computer whose screen Kettu can share. */
+  anyRemoteSupported: boolean
+  /** Count of live (attached/streaming/connecting) viewer sessions, in windows of their own too. */
   liveCount: number
   /** Count of background keep-alive suspended viewer sessions. */
   pausedCount: number
@@ -38,19 +39,21 @@ export interface RemoteDesktopAvailability {
 
 /** Pure availability calculation shared by hooks and unit tests. */
 export function computeRemoteDesktopAvailability(input: {
-  localInstalled: boolean
+  localAllowed: boolean
   cachedStatuses: Readonly<Record<string, RemoteDesktopHostStatus>>
   sessions: Readonly<Record<string, RemoteDesktopSessionSnapshot>>
-  webHostInstalled?: boolean
+  webHostSupported?: boolean
+  /** How many windows of their own show a screen. */
+  ownWindows?: number
 }): RemoteDesktopAvailability {
-  let anyRemoteInstalled = Boolean(input.webHostInstalled)
+  let anyRemoteSupported = Boolean(input.webHostSupported)
   let agentCount = 0
   for (const [key, status] of Object.entries(input.cachedStatuses)) {
-    if (key !== 'self' && status.installed) anyRemoteInstalled = true
+    if (key !== 'self' && status.supported) anyRemoteSupported = true
     if (key !== 'self' && status.agentOperator) agentCount += 1
   }
 
-  let liveCount = 0
+  let liveCount = input.ownWindows ?? 0
   let pausedCount = 0
   const agentKeys = new Set<string>()
   for (const [key, status] of Object.entries(input.cachedStatuses)) {
@@ -65,12 +68,12 @@ export function computeRemoteDesktopAvailability(input: {
   }
   agentCount = agentKeys.size
 
-  const available = input.localInstalled || anyRemoteInstalled || liveCount > 0 || pausedCount > 0
+  const available = input.localAllowed || anyRemoteSupported || liveCount > 0 || pausedCount > 0
 
   return {
     available,
-    localInstalled: input.localInstalled,
-    anyRemoteInstalled,
+    localAllowed: input.localAllowed,
+    anyRemoteSupported,
     liveCount,
     pausedCount,
     agentCount,
@@ -82,13 +85,14 @@ export function computeRemoteDesktopAvailability(input: {
  * whether the sidebar entry & Command Palette action should appear.
  */
 export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
-  const localInstalled = useScreenPlugin().plugin?.installState === 'installed'
+  const localAllowed = useSettingsStore((s) => !isWeb && s.settings.remoteDesktop.enabled)
   const otherHosts = useOtherHosts()
   const webHost = useWebHostStore((s) => (isWeb ? s.host : null))
   const webOnline = isWeb && webHost?.connection.state === 'online'
   const { status: webStatus } = useRemoteDesktopHostStatus(null, webOnline)
   const cachedStatuses = useCachedRemoteDesktopStatuses()
   const sessions = useRemoteDesktopSessionsStore((s) => s.byKey)
+  const ownWindows = useScreenWindowCount()
 
   useEffect(() => {
     if (!isWeb) pruneRemoteDesktopHostStatuses(otherHosts)
@@ -112,11 +116,12 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
   return useMemo(
     () =>
       computeRemoteDesktopAvailability({
-        localInstalled,
+        localAllowed,
         cachedStatuses,
         sessions,
-        webHostInstalled: isWeb ? Boolean(webStatus?.installed) : false,
+        webHostSupported: isWeb ? Boolean(webStatus?.supported) : false,
+        ownWindows,
       }),
-    [localInstalled, cachedStatuses, sessions, webStatus?.installed],
+    [localAllowed, cachedStatuses, sessions, webStatus?.supported, ownWindows],
   )
 }

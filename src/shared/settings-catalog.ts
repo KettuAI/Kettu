@@ -25,6 +25,7 @@ import {
 import type { Platform } from './platform'
 import type { PluginSetting } from './plugin-settings'
 import { pluginSettingEntries } from './settings-catalog-plugins'
+import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import {
   hasCredentials,
   normalizeBrowserProxyCatalogValue,
@@ -3661,16 +3662,7 @@ const ENTRIES = {
       choices(REMOTE_PREVENT_SLEEP_MODES, (mode) => `remote.preventSleep.${mode}`),
     ),
   },
-  'remote.remote-desktop': {
-    section: 'remote',
-    row: 'remote-desktop',
-    name: 'remote.remoteDesktop.name',
-    description: 'remote.remoteDesktop.description',
-    keywords: 'remote.remoteDesktop.keywords',
-    part: 'desktop',
-    kind: 'action',
-    on: (ctx) => ctx.desktop && (ctx.platform === 'darwin' || ctx.platform === 'win32'),
-  },
+  ...remoteDesktopEntries(ON_OFF),
   'remote.devices': {
     section: 'remote',
     row: 'add-device',

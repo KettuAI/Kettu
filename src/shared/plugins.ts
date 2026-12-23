@@ -201,7 +201,13 @@ export function isPluginHookEvent(name: string): name is PluginHookEvent {
 
 /** Where a plugin comes from. */
 export type PluginSource =
-  | { kind: 'local'; path: string } // a folder on the host with a plugin.json; in development
+  | {
+      kind: 'local'
+      /** A folder on the host with a plugin.json, in development; or the .zip it was added from. */
+      path: string
+      /** For one from a .zip: the plugin's name, by which a new .zip of it is its update. */
+      zip?: string
+    }
   | { kind: 'github'; url: string } // a repository or one folder in it, on github.com
   | { kind: 'kettu'; id: string } // a listing of the Kettu Marketplace, at its current version
 
