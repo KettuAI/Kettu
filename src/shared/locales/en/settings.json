@@ -2897,7 +2897,7 @@
     "selectAllInGroup": "Select all {{count}} in {{group}}",
     "selectAll": "Select all {{count}}",
     "clearSelection": "Clear selection",
-    "botMoved": "Bot moved away",
+    "botMoved": "Moved away",
     "botMovedHint": "This Bot lives on another computer now. The chat stays here to read, export or delete.",
     "restore": "Restore",
     "restored": "Restored to {{project}}",
