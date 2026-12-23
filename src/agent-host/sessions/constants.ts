@@ -39,9 +39,6 @@ export const WHOLE_HOLD_MS = 10 * 60_000
 /** How many webhook calls that never ran a session names, as many as a webhook lists. */
 export const DROPPED_CALLS_KEPT = 20
 
-/** How many created sessions are kept by their `sessions.create` requestId for a late retry. */
-export const CREATE_REQUEST_DEDUPE_MAX = 512
-
 export const SESSION_LIST_TOMBSTONE_LIMIT = 500
 
 /** Max automatic retries on the same account for an output-free concurrency/transient rate limit. */

@@ -39,6 +39,7 @@ import {
   optionalNote,
   sessionId,
   optionalLanguageTag,
+  optionalRequestId,
   optionalFlag,
   absolutePath,
   URL_CHARS,
@@ -277,6 +278,7 @@ export function taskStart(value: unknown, platform: Platform): HostParams<'tasks
     ...(o.worktree === undefined ? {} : { worktree: taskWorktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
     ...(language === undefined ? {} : { language }),
+    ...optionalRequestId(o),
   }
 }
 

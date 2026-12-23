@@ -82,6 +82,37 @@ describe('a draft whose send timed out', () => {
     )
   })
 
+  it('is cleared too for a message that went elsewhere, whose retry kept its id', async () => {
+    const app = await openApp()
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const ids: string[] = []
+    const send = (prompt: string) =>
+      sendOnce({
+        place: 'bot-handoff',
+        hostId: 'other',
+        scope: 'bot-1',
+        sent: prompt,
+        send: (requestId) => {
+          ids.push(requestId)
+          return Promise.reject(TIMEOUT)
+        },
+        onArrived: () => app.clearArrived('s1', app.taken(prompt)),
+      }).catch(() => app.writeDraft('s1', prompt))
+    await send('@dev Ship it')
+    await send('@dev Ship it')
+    expect(ids[1]).toBe(ids[0])
+    arrived.add(ids[0]!)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(app.readDraft('s1')).toBe('')
+
+    await send('@dev Ship it')
+    expect(ids[2]).not.toBe(ids[0])
+    app.writeDraft('s1', '@dev Ship it, then rest')
+    arrived.add(ids[2]!)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(app.readDraft('s1')).toBe('@dev Ship it, then rest')
+  })
+
   it('keeps every character of one the user changed, in the draft or still in its box', async () => {
     const { app, requestId } = await timedOutSend('Ship it')
     app.writeDraft('s1', 'Ship it, then rest')

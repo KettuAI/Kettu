@@ -25,6 +25,8 @@ import type { TaskSummary, TaskView } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
 import { errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
+import { sendOnce } from '@renderer/lib/send-once'
+import { TASK_START_SCOPE } from '@shared/pending-send'
 import { i18n } from '@renderer/lib/i18n'
 import { useSessionsStore } from './sessions'
 
@@ -56,8 +58,15 @@ interface TasksStore {
   /** Takes a view the host pushed; a request's answer goes through `request`. */
   receive(view: TaskView, hostId: string | null): void
   removed(taskId: string): void
-  /** Starts a task on the host of its project. */
-  start(params: HostParams<'tasks.start'>, hostId: string | null): Promise<TaskView>
+  /**
+   * Starts a task on the host of its project. `onArrived` hears of a start that failed for want of
+   * an answer and had arrived.
+   */
+  start(
+    params: HostParams<'tasks.start'>,
+    hostId: string | null,
+    onArrived?: () => void,
+  ): Promise<TaskView>
   setStepDraftText(taskId: string, stepId: string, text: string): void
   setStepDraftAttachments(
     taskId: string,
@@ -281,11 +290,18 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       return { summaries, views, hosts, stepDrafts, stepDraftVersions }
     })
   },
-  async start(params, hostId) {
+  async start(params, hostId, onArrived) {
     const language = params.language ?? (i18n.language || undefined)
-    return get().request(hostId, () =>
-      hostAt(hostId, 'tasks.start', language ? { ...params, language } : params),
-    )
+    const sent = language ? { ...params, language } : params
+    return sendOnce({
+      place: 'task-start',
+      hostId,
+      scope: TASK_START_SCOPE,
+      sent: [hostId, sent],
+      send: (requestId) =>
+        get().request(hostId, () => hostAt(hostId, 'tasks.start', { ...sent, requestId })),
+      onArrived,
+    })
   },
   setStepDraftText(taskId, stepId, text) {
     set((state) => {

@@ -5,7 +5,7 @@
 
 import type { WorktreeInspection } from '@shared/git'
 import { create } from 'zustand'
-import type { SessionSummary } from '@shared/agent-host'
+import type { HostParams, SessionSummary } from '@shared/agent-host'
 import { applyPackAvatarAcrossHosts } from '@shared/avatar-packs'
 import {
   authorizedHostsFromGrants,
@@ -537,13 +537,7 @@ interface BotsStore {
     options?: { sourceHostId?: string | null },
   ): Promise<BotView>
   ensureAvatarLoaded(botId: string, fileKey: string): Promise<void>
-  handoff(params: {
-    botId: string
-    sessionId: string
-    text: string
-    content?: UserContent[]
-    contextSummary?: string
-  }): Promise<{ botSessionId: string; entryId: string }>
+  handoff(params: HostParams<'bots.handoff'>): Promise<{ botSessionId: string; entryId: string }>
   listWorkspace(botId: string, path?: string): Promise<BotWorkspaceList>
   readWorkspaceFile(botId: string, path: string): Promise<BotWorkspaceFileContent>
   cleanWorkspace(botId: string, path?: string): Promise<{ removed: number }>
