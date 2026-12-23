@@ -12339,7 +12339,7 @@ export class BotManager {
       waitingTitle: request.waitingTitle,
       escalatedEntryId: request.escalatedEntryId,
       escalatedSessionId: request.escalatedSessionId,
-      source: request.source,
+      reportPolicy: request.source.reportPolicy,
       hadFolderReported,
       hadPendingReport,
       hadSuppressedDelivery,
@@ -12442,7 +12442,13 @@ export class BotManager {
     else request.escalatedEntryId = snapshot.escalatedEntryId
     if (snapshot.escalatedSessionId === undefined) delete request.escalatedSessionId
     else request.escalatedSessionId = snapshot.escalatedSessionId
-    request.source = snapshot.source
+    // Only the choice to report goes back: a newer message may have taken the source over.
+    if (request.source.reportPolicy !== snapshot.reportPolicy) {
+      const source = { ...request.source }
+      if (snapshot.reportPolicy === undefined) delete source.reportPolicy
+      else source.reportPolicy = snapshot.reportPolicy
+      request.source = source
+    }
     if (snapshot.hadFolderReported) this.folderReported.add(request.id)
     if (snapshot.hadSuppressedDelivery) this.suppressedDeliveries.add(request.id)
     if (snapshot.previousRework === undefined) this.pendingRework.delete(request.id)
