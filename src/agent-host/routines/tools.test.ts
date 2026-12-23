@@ -2,6 +2,7 @@ import { gateFor } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
+import { pluginCallerId } from '@shared/plugin-caller'
 import type { ModelProvider } from '@shared/providers'
 import type { RoutineRun, RoutineView } from '@shared/routines'
 import { mergeProviderToolOptions } from '../providers/tool-options'
@@ -167,6 +168,70 @@ describe('RoutineTools directApply vs Strict permissions', () => {
     expect(asks[1]!.action).toBe('create')
     resolveAsk!({ decision: 'decline' })
     await pendingCreate
+  })
+})
+
+describe('RoutineTools for a caller without a session', () => {
+  const setUp = () => {
+    const routine = makeRoutine()
+    const deps = {
+      create: vi.fn(async () => routine),
+      update: vi.fn(async () => routine),
+      delete: vi.fn(async () => undefined),
+      runNow: vi.fn(async () => ({ id: 'run-1', status: 'running' }) as RoutineRun),
+      holdOf: vi.fn((): null => {
+        throw new Error('This session no longer exists')
+      }),
+    }
+    const tools = new RoutineTools({
+      ...deps,
+      list: async () => ({ routines: [routine], problem: null }),
+      agents: () => [makeAgent('claude-code')],
+      agentOptions: () => null,
+      optionsStale: async () => false,
+      readOptions: async () => {},
+      sessionAgent: () => 'claude-code',
+      sessionProject: () => '/repo/app',
+      project: async (p) => p,
+      gate: () => 'allow',
+      ask: () => null,
+      settle: () => {},
+      now: () => 1_700_000_000_000,
+    })
+    return { tools, deps }
+  }
+  const routine = 'r-0123456789ab'
+  const CALLS = [
+    [
+      CREATE_ROUTINE,
+      { prompt: 'Check status', schedule: { kind: 'every', minutes: 60 } },
+      'create',
+      [expect.anything(), null],
+    ],
+    [
+      UPDATE_ROUTINE,
+      { routine, name: 'Morning Check' },
+      'update',
+      [routine, { name: 'Morning Check' }, null],
+    ],
+    [DELETE_ROUTINE, { routine }, 'delete', [routine]],
+    [RUN_ROUTINE, { routine }, 'runNow', [routine, null]],
+  ] as const
+
+  it.each(CALLS)('lets a plugin call %s, held to nothing', async (name, input, does, given) => {
+    const { tools, deps } = setUp()
+    const caller = { sessionId: pluginCallerId('p0123456789ab', 1), project: '/repo/app' }
+    const answer = await tools.call(caller, name, input)
+    expect(answer.isError, JSON.stringify(answer.content)).toBeUndefined()
+    expect(deps[does]).toHaveBeenCalledExactlyOnceWith(...given)
+    expect(deps.holdOf).not.toHaveBeenCalled()
+  })
+
+  it.each(CALLS)('refuses %s from a session that is gone', async (name, input, does) => {
+    const { tools, deps } = setUp()
+    const caller = { sessionId: 'gone-session', project: '/repo/app' }
+    await expect(tools.call(caller, name, input)).rejects.toThrow('This session no longer exists')
+    expect(deps[does]).not.toHaveBeenCalled()
   })
 })
 

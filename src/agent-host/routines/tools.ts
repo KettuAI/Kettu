@@ -49,6 +49,7 @@ import {
   type RoutineView,
   type Schedule,
 } from '@shared/routines'
+import { pluginOfCaller } from '@shared/plugin-caller'
 import { joinedHold, routineHoldOf } from '@shared/routine-hold'
 import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import type {
@@ -1552,6 +1553,8 @@ export class RoutineTools {
 
   /** Read when it asks: its turn may be another one by the time the user answers the card. */
   private holdOf(caller: Caller): RoutineHold | null {
+    // A plugin's script has no session, and no turn that could hold its Routines back.
+    if (pluginOfCaller(caller.sessionId) !== null) return null
     return this.deps.holdOf?.(caller.sessionId) ?? null
   }
 
