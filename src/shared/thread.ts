@@ -2961,6 +2961,12 @@ export type ToolKind =
   | 'switch_mode'
   | 'other'
 
+/**
+ * Why a question ended before the user answered: the user stopped it, the agent or Kettu stopped or
+ * restarted, or a new message took its place.
+ */
+export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced'
+
 export interface ToolEntry {
   kind: 'tool'
   id: string
@@ -2999,6 +3005,8 @@ export interface ToolEntry {
   label?: string
   // The agent's question, when the call asks the user to pick an answer rather than to allow it.
   question?: string
+  /** Why its question ended with no answer; absent when the agent went on without one. */
+  questionEnd?: QuestionEnd | null
   // A plan to approve: its number since the last approved plan, from 1; kept once answered.
   planVersion?: number
   // A request from an MCP server, kept once answered: what it asked, without the form's fields.

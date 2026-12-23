@@ -2174,7 +2174,13 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
     await questionPerm
     expect(fake.steers).toHaveLength(1)
     expect(fake.steers[0]!.text).toBe('Use approach B')
-    expect(questionOutcome).toEqual({ answers: [] })
+    expect(questionOutcome).toEqual({ unsupported: expect.stringContaining('not answered') })
+    const asked = (await sessions.open(childId)).entries.find((e) => e.id === 'tool-q-steer')
+    expect(asked).toMatchObject({
+      permission: null,
+      permissionResult: 'withdrawn',
+      questionEnd: 'replaced',
+    })
     expect((await sessions.open(childId)).session.queue).toEqual([])
 
     fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
@@ -3089,5 +3095,129 @@ describe('peer steered turn-end reporting (#8284)', () => {
         (entry) => isReport(entry) && entry.from?.sessionId === peerTarget.id,
       ),
     ).toEqual([])
+  })
+})
+
+describe('questions that end, and reports that arrive while one is open (#10151)', () => {
+  function ask(target: SessionTarget, id: string, signal = new AbortController().signal) {
+    return target.requestPermission(
+      {
+        toolCallId: id,
+        toolEntryId: `tool-${id}`,
+        output: {
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: `tool-${id}`,
+                title: 'Which approach?',
+                toolKind: 'other',
+                status: 'pending',
+                content: [],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        },
+        options: [{ id: 'answer:0', name: 'Option A', kind: 'allow_once' }],
+        questions: [
+          {
+            header: '',
+            question: 'Which approach?',
+            multiSelect: false,
+            allowsText: true,
+            secret: false,
+            options: [{ label: 'Option A' }],
+          },
+        ],
+      },
+      signal,
+    )
+  }
+
+  async function running(options: Parameters<typeof setup>[2] = undefined) {
+    const made = setup(true, undefined, options)
+    await made.sessions.load()
+    const { id } = await made.sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await made.sessions.queue(id, [{ type: 'text', text: 'Start' }])
+    await vi.waitFor(() => expect(made.fake.prompts).toHaveLength(1))
+    const target = made.fake.targets.get(made.fake.prompts[0]!.acpSessionId)!
+    const entry = async (question: string) =>
+      (await made.sessions.open(id)).entries.find((e) => e.id === `tool-${question}`)
+    return { ...made, id, target, entry }
+  }
+
+  const report = {
+    sessionId: 'work-1',
+    title: 'Background work',
+    report: false,
+    ended: { status: 'ready' as const },
+  } as never
+
+  it('holds a report for a question asked while the report was being prepared', async () => {
+    const { sessions, fake, id, target, entry } = await running()
+    type Internal = { resolveAttachments: (...args: unknown[]) => Promise<unknown> }
+    const internal = sessions as unknown as Internal
+    const resolve = internal.resolveAttachments.bind(sessions)
+    let answer: Promise<unknown> | null = null
+    vi.spyOn(internal, 'resolveAttachments').mockImplementation(async (...args) => {
+      answer ??= ask(target, 'q1')
+      return resolve(...args)
+    })
+
+    await sessions.sendFromTool(id, 'Report: work finished', report, false)
+    await vi.waitFor(() => expect(answer).not.toBeNull())
+    await new Promise((done) => setTimeout(done, 20))
+    expect(fake.steers).toHaveLength(0)
+    const open = await entry('q1')
+    if (open?.kind !== 'tool' || !open.permission) throw new Error('The question is not open')
+
+    await sessions.respond(id, open.permission.requestId, {
+      answers: [{ question: 0, choices: [0] }],
+    })
+    await expect(answer).resolves.toEqual({ answers: [{ question: 0, choices: [0] }] })
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(fake.steers[0]!.text).toContain('Report: work finished')
+    const answered = await entry('q1')
+    expect(answered).toMatchObject({ permissionResult: { optionId: 'answers' } })
+    expect(answered).not.toHaveProperty('questionEnd')
+  })
+
+  it('says the user cancelled it when the turn is stopped', async () => {
+    const { sessions, id, target, entry } = await running()
+    const answer = ask(target, 'q1')
+    await sessions.cancel(id)
+    await expect(answer).resolves.toBe('cancelled')
+    expect(await entry('q1')).toMatchObject({
+      permissionResult: 'cancelled',
+      questionEnd: 'cancelled',
+    })
+  })
+
+  it('says a new message replaced it when that message stops the turn', async () => {
+    const { sessions, id, target, entry } = await running()
+    const answer = ask(target, 'q1')
+    await sessions.sendFromTool(id, 'Do this first', report, true)
+    await expect(answer).resolves.toBe('cancelled')
+    expect(await entry('q1')).toMatchObject({ questionEnd: 'replaced' })
+  })
+
+  it('says it was interrupted when the session stops, and nothing when the agent went on', async () => {
+    const { sessions, id, target, entry } = await running()
+    const controller = new AbortController()
+    const withdrawn = ask(target, 'q1', controller.signal)
+    controller.abort(new Error('no longer needed'))
+    await expect(withdrawn).rejects.toThrow('no longer needed')
+    const first = await entry('q1')
+    expect(first).toMatchObject({ permissionResult: 'withdrawn' })
+    expect(first).not.toHaveProperty('questionEnd')
+
+    void ask(target, 'q2').catch(() => {})
+    await sessions.stopFromTool(id)
+    expect(await entry('q2')).toMatchObject({ questionEnd: 'interrupted' })
   })
 })
