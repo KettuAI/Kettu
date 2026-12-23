@@ -2,6 +2,7 @@
 // 仅直连上游（或用户自用的本地反代如 Magpie / CLIProxy），不包含内置本地网关概念。
 
 import { canonicalClaudeModel, harnessOf } from './agents'
+import { documentedClaudeEfforts } from './claude-efforts'
 import { carriedEffort, modelHasNoLevels } from './effort'
 import {
   defaultProviderModelId,
@@ -1260,7 +1261,9 @@ export function providerModelEffortLevels(
         const levels = normalize(model.reasoningLevels, CLAUDE_EFFORT_LEVELS)
         if (levels.length > 0) return levels
       }
-      return [...CLAUDE_DEFAULT_EFFORT_LEVELS]
+      // A gateway lists Claude's own models by their names, mostly without their levels.
+      const documented = documentedClaudeEfforts(model?.id)
+      return documented?.length ? documented : [...CLAUDE_DEFAULT_EFFORT_LEVELS]
     }
     case 'pi':
     case 'omp': {
@@ -1483,18 +1486,24 @@ export interface ResolveProviderEffortParams {
   knownLevels: Readonly<Record<string, ConfigOption>> | undefined
   fallbackOption: SelectConfigOption | undefined
   pickedValue: string | undefined
+  /**
+   * The options an open session reported, when the levels are for that session as it runs. It takes
+   * no other levels, so its own show whatever the provider or another session lists for the model.
+   */
+  sessionConfig?: readonly ConfigOption[]
 }
 
 /**
  * Resolves the effective `thought_level` select option for a model:
  * - Official/built-in models (`providerView === null`) return `fallbackOption` untouched.
+ * - An open session that reported its options (`sessionConfig`) shows its own levels.
  * - Custom provider models with `reasoning: false` return `undefined`.
  * - Custom provider models with explicit `reasoningLevels` always synthesize from those levels.
  * - Otherwise reuses cached `knownLevels[model]` only when it exposes usable tunable levels
  *   (ignoring empty or single-choice `none`/`off`/`default` placeholders), falling back to
  *   `buildProviderEffortOption`.
  */
-function stripHermesKettuPrefix(modelId: string): string {
+export function stripHermesKettuPrefix(modelId: string): string {
   return modelId.toLowerCase().startsWith(HERMES_KETTU_MODEL_PREFIX)
     ? modelId.slice(HERMES_KETTU_MODEL_PREFIX.length)
     : modelId
@@ -1532,8 +1541,12 @@ export function resolveProviderEffortOption({
   knownLevels,
   fallbackOption,
   pickedValue,
+  sessionConfig,
 }: ResolveProviderEffortParams): SelectConfigOption | undefined {
   if (!harnessId || !providerView) return fallbackOption
+  if (sessionConfig?.some((o) => o.category === 'model' || o.category === 'thought_level')) {
+    return findSelectByCategory(sessionConfig, 'thought_level')
+  }
   const lookupModel =
     harnessId === 'hermes' ? stripHermesKettuPrefix(providerView.model) : providerView.model
   const modelMeta =
@@ -1544,7 +1557,10 @@ export function resolveProviderEffortOption({
       ? String(fallbackOption.value)
       : undefined
   const effectivePicked = pickedValue ?? fallbackValue
+  // These three take the levels Kettu starts them with, so what they listed for an official model of
+  // the same name never applies.
   if (
+    harnessId !== 'claude-code' &&
     harnessId !== 'deepseek' &&
     harnessId !== 'antigravity' &&
     !modelMeta?.reasoningLevels?.length
@@ -1559,8 +1575,7 @@ export function resolveProviderEffortOption({
       }
     }
   }
-  const effectiveModelMeta =
-    modelMeta ?? (harnessId === 'antigravity' ? { id: providerView.model } : null)
+  const effectiveModelMeta = modelMeta ?? { id: providerView.model }
   const built = buildProviderEffortOption(harnessId, effectiveModelMeta, effectivePicked)
   return built && built.type === 'select' && built.choices
     ? (built as SelectConfigOption)
@@ -1585,6 +1600,7 @@ export function resolvePickerEffortOption({
   knownLevels,
   fallbackOption,
   pickedValue,
+  sessionConfig,
   officialDisabled = false,
 }: ResolvePickerEffortParams): SelectConfigOption | undefined {
   const effectiveFallback =
@@ -1596,6 +1612,7 @@ export function resolvePickerEffortOption({
     knownLevels,
     fallbackOption: effectiveFallback,
     pickedValue,
+    sessionConfig,
   })
 }
 
@@ -1773,6 +1790,7 @@ export function resolveSideChatEffort({
       knownLevels: targetCached?.levels,
       fallbackOption: isOwnAgent ? liveEffortOpt : undefined,
       pickedValue: undefined,
+      ...(isOwnAgent && providerTarget === sessionProvider ? { sessionConfig } : {}),
     })
     if (!resolved) {
       return { option: null, followsSession: false, effectiveOverride: null }

@@ -813,6 +813,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         knownLevels: ownOptions?.levels,
         fallbackOption: rawCurrentEffortOpt,
         pickedValue: isBotMode ? botChoiceEffort : ownPickedEffort,
+        sessionConfig: surface === 'session' && !pendingSwitch ? (config ?? undefined) : undefined,
         officialDisabled:
           activeOfficialDisabled && !effectiveActiveProvider && (isBotMode || !hasTurns),
       }),
@@ -827,6 +828,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       ownPickedEffort,
       activeOfficialDisabled,
       hasTurns,
+      surface,
+      pendingSwitch,
+      config,
     ],
   )
   const currentSelectOpts = currentConfig.filter(isModelConfigSelect)

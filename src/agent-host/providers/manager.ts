@@ -320,6 +320,11 @@ export class AgentProviderManager {
     }
   }
 
+  /** What the providers list now, and when that changes. */
+  get library(): Pick<ProviderLibraryPort, 'getProviderSync' | 'onProvidersChanged'> {
+    return this.port
+  }
+
   /** Whether the user unticked every model of the provider, so nothing may pick one by itself. */
   isProviderClearedSync(providerId: string): boolean {
     const provider = this.port.getProviderSync?.(providerId)

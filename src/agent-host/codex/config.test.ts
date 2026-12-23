@@ -534,6 +534,23 @@ describe('codex speed tiers config', () => {
     ).toEqual(['none'])
   })
 
+  it('offers the levels the user set for a model of a provider over the ones Codex lists', () => {
+    const listed = MODELS[0]!
+    const settings: Settings = {
+      mode: 'agent',
+      collaboration: 'default',
+      model: listed.id,
+      effort: 'low',
+      serviceTier: null,
+    }
+    const set = ['low', 'max', 'ultra']
+    const config = buildConfig(settings, MODELS, set)
+    expect(
+      config.find((o) => o.category === 'thought_level')?.choices?.map((c) => c.value),
+    ).toEqual(set)
+    expect(applyOption(settings, MODELS, 'reasoning_effort', 'ultra', set).effort).toBe('ultra')
+  })
+
   it('respects customEffortLevels in suggestionSettings and sideQuestionSettings (#7680)', () => {
     const base: Settings = {
       mode: 'agent',
