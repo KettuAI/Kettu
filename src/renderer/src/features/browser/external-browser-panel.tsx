@@ -12,7 +12,6 @@ import {
   Globe02Icon,
   Key01Icon,
   LinkSquare02Icon,
-  PlusSignIcon,
   Settings02Icon,
   Tick02Icon,
   ViewOffIcon,
@@ -21,7 +20,6 @@ import { useTranslation } from 'react-i18next'
 import {
   browserExtensionDownloadUrl,
   type ExternalBrowserSessionState,
-  type ExternalChromeTabChoice,
   type ExternalExtensionInstance,
   type SessionBrowserEngine,
 } from '@shared/browser'
@@ -36,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
+import { ExternalTabPicker } from '@renderer/features/browser/external-tab-picker'
 import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign-in-text'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
@@ -221,8 +220,6 @@ export function ExternalBrowserPanel({
 }) {
   const { t, i18n } = useTranslation('browser')
   const [connecting, setConnecting] = useState(false)
-  const [chromeTabs, setChromeTabs] = useState<ExternalChromeTabChoice[] | null>(null)
-  const [loadingTabs, setLoadingTabs] = useState(false)
 
   const syncExternal = useCallback(async () => {
     const next = await window.kettu.browser.externalSessionState(sessionId)
@@ -240,17 +237,6 @@ export function ExternalBrowserPanel({
       await syncExternal()
     } finally {
       setConnecting(false)
-    }
-  }
-
-  const loadShareableTabs = async (): Promise<void> => {
-    setLoadingTabs(true)
-    try {
-      setChromeTabs(await window.kettu.browser.externalChromeTabs(sessionId))
-    } catch {
-      setChromeTabs([])
-    } finally {
-      setLoadingTabs(false)
     }
   }
 
@@ -290,58 +276,12 @@ export function ExternalBrowserPanel({
           onSelectProfile={onSelectProfile}
         />
         <div className="flex items-center gap-1">
-          <DropdownMenu
-            onOpenChange={(open) => {
-              if (open) void loadShareableTabs()
-            }}
-          >
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="app-region-no-drag gap-1 rounded-lg px-2.5"
-                />
-              }
-            >
-              <PaneIcon icon={PlusSignIcon} size={13} />
-              <span>{t('external.importTabs')}</span>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-72">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{t('external.pickTabsTitle')}</DropdownMenuLabel>
-                {loadingTabs && (
-                  <div className="flex items-center gap-2 px-2 py-2 text-hint text-secondary">
-                    <TurnDots phase="working" />
-                    <span>{t('external.connecting')}</span>
-                  </div>
-                )}
-                {!loadingTabs && (chromeTabs?.length ?? 0) === 0 && (
-                  <div className="px-2 py-2 text-hint text-secondary">
-                    {t('external.pickTabsEmpty')}
-                  </div>
-                )}
-                {!loadingTabs &&
-                  chromeTabs?.map((tab) => (
-                    <DropdownMenuItem
-                      key={tab.targetId}
-                      disabled={tab.ownedByKettu}
-                      onClick={() =>
-                        void (tab.alreadyShared ? revokeTab(tab.targetId) : shareTab(tab.targetId))
-                      }
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-hint font-medium">{tab.title}</div>
-                        <div className="truncate font-mono text-small text-tertiary">{tab.url}</div>
-                      </div>
-                      {(tab.alreadyShared || tab.ownedByKettu) && (
-                        <PaneIcon icon={Tick02Icon} size={14} />
-                      )}
-                    </DropdownMenuItem>
-                  ))}
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <ExternalTabPicker
+            sessionId={sessionId}
+            onChoose={(tab) =>
+              void (tab.alreadyShared ? revokeTab(tab.targetId) : shareTab(tab.targetId))
+            }
+          />
           <PanelButton label={t('external.settings')} onClick={() => openSettings('browser')}>
             <PaneIcon icon={Settings02Icon} size={15} />
           </PanelButton>
