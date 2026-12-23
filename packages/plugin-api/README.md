@@ -61,6 +61,25 @@ test('posts working session digest', async () => {
 
 You can also spin up inline plugins without files on disk using `loadPluginFromSource({ manifest, source }, options)`.
 
+`files.*`, `process.*` and `git.*` work on a computer the test makes up. Nothing on yours is read or run:
+
+```mjs
+test('writes the changelog after the tests pass', async () => {
+  const plugin = loadPlugin('.', {
+    files: { projects: { app: { 'CHANGELOG.md': 'old' } } },
+    processRun: ({ command }) => ({ exitCode: command === 'npm' ? 0 : 1 }),
+    git: { 'git.log': { commits: [], nextCursor: null } },
+  })
+  await plugin.hook('action.run', { action: 'release' })
+  assert.match(plugin.files.text({ project: 'app', path: 'CHANGELOG.md' }), /^## /)
+  assert.equal(plugin.commands[0].command, 'npm')
+  assert.equal(plugin.gitCalls.at(-1).call, 'git.commit')
+})
+```
+
+`plugin.files.change(at, text)` changes a file as the user would, and `plugin.programs` holds what
+`process.start` started, each with `output(text)` and `exit(code)` to speak for it.
+
 A plugin script runs in its own sandbox on the host with one global, `kettu`: `kettu.call(name,
 ...args)` resolves with a call's result and `kettu.on(name, listener)` listens to an event. Nothing
 else of Kettu is reachable. `index.d.ts` lists every call and event, and
@@ -100,6 +119,12 @@ a page on each part, with examples.
 | `projects.paths`                    | caution | Adds `projectPath`, the folder, where the session, task and `workspace.*` calls and events name a project by `projectKey` and `projectName`                                                                                                      |
 | `workspace.read`                    | normal  | `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`                                                                                 |
 | `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu project; never adds without confirmation)                                                                                                                  |
+| `files.read`                        | high    | Files of projects and sessions: `files.stat`, `files.list`, `files.read`, `files.search`, `files.watch`, `files.unwatch` and `files.changed`                                                                                                     |
+| `files.write`                       | high    | Files of projects and sessions: `files.write`, `files.mkdir`, `files.move`, `files.copy` (with `files.read` too) and `files.delete` (to the trash)                                                                                               |
+| `files.anywhere`                    | high    | Lets the two above take an absolute path; Kettu's own data, other plugins, browsers' profiles and files with keys or sign-ins stay closed                                                                                                        |
+| `process.run`                       | high    | `process.run`, `process.start`, `process.write`, `process.kill`, `process.list`, `process.output` and `process.exit`                                                                                                                             |
+| `git.read`                          | caution | `git.status`, `git.branches`, `git.changes`, `git.diff`, `git.log`, `git.pullRequest` and `git.changed`                                                                                                                                          |
+| `git.write`                         | high    | `git.commit`, `git.push`, `git.pull`, `git.fetch`, `git.switch`, `git.createBranch`, `git.discard`, `git.stash`, `git.createPullRequest`, `git.mergePullRequest`                                                                                 |
 
 ## Tools, settings and storage
 
@@ -231,8 +256,11 @@ a turn runs on, `session.permissionRequested` denies a request for a tool or all
 `session.beforeTool` stops a tool before it runs. What each may answer depends on the plugin's
 permissions; [Messages and approvals](../../docs/plugin-api/messages-and-approvals.md) has them all.
 
-Whatever is granted, a script cannot run commands, read project files, ask for system permissions,
-read an agent's or GitHub's credentials, reach another plugin's data or touch Kettu's window.
+Files, programs and Git are reached only with their permissions, by the calls of
+[`docs/plugin-api/`](../../docs/plugin-api/README.md): `files.*`, `process.*` and `git.*`. Whatever is
+granted, no call asks for system permissions, gives an agent's or GitHub's credentials, reaches
+another plugin's data or touches Kettu's window. A program run with `process.run` can do anything the
+user can, which is what they are told before they agree.
 
 ## Views
 
@@ -395,6 +423,6 @@ posts the count to a webhook. `pnpm typecheck` checks its script against `index.
 
 ## License
 
-This package (`index.d.ts`, `testing.mjs`, `testing-sessions.mjs`, `testing.d.ts`, this README, and
-the sample) is under the [MIT license](./LICENSE), so any plugin may install or copy it freely. The
-rest of Kettu is under AGPL-3.0.
+This package (`index.d.ts`, `testing.mjs`, `testing-computer.mjs`, `testing-sessions.mjs`,
+`testing.d.ts`, this README, and the sample) is under the [MIT license](./LICENSE), so any plugin may
+install or copy it freely. The rest of Kettu is under AGPL-3.0.

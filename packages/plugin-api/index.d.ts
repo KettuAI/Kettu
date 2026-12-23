@@ -1222,9 +1222,279 @@ export interface KettuCalls {
 
   // Files
 
+  // Each call names a project of the user's or a session, and a path in it. An absolute path
+  // without either also needs `files.anywhere`. Never reachable: Kettu's own data and other
+  // plugins, a repository's `.git` folder, and where the computer, browsers, agents and tools keep
+  // keys and sign-ins. What starts programs by itself, such as `~/.zshrc`, can be read but not
+  // changed, and so can what an agent reads by itself in a project to decide what it may do or run
+  // without asking, such as `.claude/settings.json` or `.mcp.json`. A skill, a command or a role
+  // can be written unless its header sets a field with which an agent acts without asking, such as
+  // `allowed-tools` or `hooks`, or is not plain `key: value` lines. A link that leads out of the
+  // project is not followed.
+
+  /** Needs `files.read`: what is at a path; null when nothing is. Leave `path` out for the folder itself. */
+  'files.stat': {
+    args: [options: PluginPlacePath]
+    result: PluginFileInfo | null
+  }
+  /**
+   * Needs `files.read`: what is directly in a folder, by name; with `recursive`, the path of every
+   * file below it as the Files pane lists them, without what Git ignores. `limit` is 1 to 5000,
+   * 1000 when left out; pass `nextCursor` on as `cursor` for the rest. `more` is true when a
+   * project has more files than Kettu lists (50,000).
+   */
+  'files.list': {
+    args: [
+      options: PluginPlacePath & { recursive?: boolean; limit?: number; cursor?: string | null },
+    ]
+    result: { entries: PluginListedFile[]; nextCursor: string | null; more: boolean }
+  }
+  /**
+   * Needs `files.read`: a file, or the part of it from byte `offset` of up to `length` bytes
+   * (524288 at most, 262144 when left out). `nextOffset` is where the next part starts, null at
+   * the end. `as: 'text'`, which is used when left out, is UTF-8 cut only between characters, and
+   * fails for a file that is not; `'base64'` gives the bytes. Keep `version` for `files.write`.
+   */
+  'files.read': {
+    args: [options: PluginFilePath & { as?: 'text' | 'base64'; offset?: number; length?: number }]
+    result: PluginFilePart
+  }
+  /**
+   * Needs `files.write`: writes a file from `text` or `base64`, making the folders above it. The
+   * mode `'replace'`, used when left out, writes the whole file at once; `'create'` fails when
+   * something is there; `'append'` adds to the end, for content larger than one call carries.
+   * With the `version` of a read or an earlier write, it fails when the file changed since, so
+   * nobody else's change is lost.
+   */
+  'files.write': {
+    args: [
+      options: PluginFilePath &
+        ({ text: string; base64?: undefined } | { base64: string; text?: undefined }) & {
+          mode?: 'replace' | 'create' | 'append'
+          version?: string
+        },
+    ]
+    result: { path: string; size: number; version: string }
+  }
+  /** Needs `files.write`: makes a folder and those above it; `created` is false when it was there. */
+  'files.mkdir': {
+    args: [options: PluginFilePath]
+    result: { path: string; created: boolean }
+  }
+  /**
+   * Needs `files.write`: moves or renames a file or folder to the path `to`, which must be free;
+   * `replace` lets a file take the place of a file.
+   */
+  'files.move': {
+    args: [options: { from: PluginFilePath; to: PluginFilePath; replace?: boolean }]
+    result: { path: string }
+  }
+  /** Needs `files.write` and `files.read`: copies as `files.move` moves, without `.git` folders. */
+  'files.copy': {
+    args: [options: { from: PluginFilePath; to: PluginFilePath; replace?: boolean }]
+    result: { path: string }
+  }
+  /** Needs `files.write`: moves a file or folder to the system's trash; false when nothing was there. */
+  'files.delete': {
+    args: [options: PluginFilePath]
+    result: { deleted: boolean }
+  }
+  /**
+   * Needs `files.read`: the lines that hold `query`, or with `in: 'names'` the files whose path
+   * does, ignoring case and leaving out what Git ignores. `query` is plain text, not a pattern.
+   * `limit` is 1 to 1000, 200 when left out. `more` is true when not everything was looked
+   * through: files over 1 MB outside a repository, or matches past 10,000.
+   */
+  'files.search': {
+    args: [
+      options: PluginPlacePath & {
+        query: string
+        in?: 'names' | 'content'
+        limit?: number
+        cursor?: string | null
+      },
+    ]
+    result: { matches: PluginFileMatch[]; nextCursor: string | null; more: boolean }
+  }
+  /** Needs `files.read`: sends `files.changed` when the file, or anything below the folder, changes. */
+  'files.watch': {
+    args: [options: PluginPlacePath]
+    result: { watch: string }
+  }
+  /** Needs `files.read`: ends a watch; each also ends when the plugin stops. */
+  'files.unwatch': {
+    args: [options: { watch: string }]
+    result: { stopped: boolean }
+  }
+
   // Programs
 
+  /**
+   * Needs `process.run`: runs a program to its end. No shell reads the line, so pass each argument
+   * in `args`; for pipes and the like put the whole line in `command` with `shell: true`. It gets
+   * the user's environment without anything that may be a credential, and `env` on top. It runs in
+   * the project or session, in `cwd` below it or at an absolute path, or else in the plugin's own
+   * data folder. After `timeoutMs` (60000, at most 600000) it is ended and `timedOut` is true.
+   * Fails only when it cannot be started: an exit code other than 0 is an answer.
+   */
+  'process.run': {
+    args: [options: PluginProgram & { input?: string; timeoutMs?: number }]
+    result: PluginProgramResult
+  }
+  /**
+   * Needs `process.run`: starts a program that goes on, such as a server. What it writes comes as
+   * `process.output`, its end as `process.exit`. It ends with the plugin, with all it started.
+   */
+  'process.start': {
+    args: [options: PluginProgram]
+    result: { id: string; pid: number }
+  }
+  /**
+   * Needs `process.run`: sends input to a program this plugin started; `end` closes its input.
+   * Fails while over 4 MB wait to be read by it.
+   */
+  'process.write': {
+    args: [options: { id: string; text?: string; base64?: string; end?: boolean }]
+    result: null
+  }
+  /**
+   * Needs `process.run`: sends a signal, `SIGTERM` when left out, to a program and what it started.
+   * On Windows each of them ends it at once.
+   */
+  'process.kill': {
+    args: [options: { id: string; signal?: 'SIGTERM' | 'SIGINT' | 'SIGHUP' | 'SIGKILL' }]
+    result: null
+  }
+  /** Needs `process.run`: the programs of `process.start` that still run, with secrets masked. */
+  'process.list': {
+    args: []
+    result: { id: string; pid: number; command: string; startedAt: number }[]
+  }
+
   // Git
+
+  // Each call names a project or a session, and with `in` a folder of it that is a repository of
+  // its own. Paths are relative to the repository's top folder, as Git gives them.
+
+  /** Needs `git.read`: where the repository stands; null when the folder is in none. */
+  'git.status': {
+    args: [options: PluginRepository]
+    result: PluginGitStatus | null
+  }
+  /** Needs `git.read`: the branches, those of the remotes as last fetched, and the remotes. */
+  'git.branches': {
+    args: [options: PluginRepository]
+    result: PluginGitBranches
+  }
+  /**
+   * Needs `git.read`: the files changed and not committed, or those one `commit` changed.
+   * `limit` is 1 to 2000, 500 when left out.
+   */
+  'git.changes': {
+    args: [options: PluginRepository & { commit?: string; limit?: number; cursor?: string | null }]
+    result: { files: PluginGitChange[]; nextCursor: string | null }
+  }
+  /**
+   * Needs `git.read`: both sides of one changed file, now or in a `commit`. Give a renamed file's
+   * `oldPath` too. A side is null where the file does not exist, for a binary file and with
+   * `tooLarge`; `patch` then holds the change when it is small.
+   */
+  'git.diff': {
+    args: [options: PluginRepository & { path: string; oldPath?: string; commit?: string }]
+    result: PluginGitDiff
+  }
+  /**
+   * Needs `git.read`: the commits of the current branch, newest first, or with `all` those of every
+   * branch and tag. `limit` is 1 to 200, 50 when left out.
+   */
+  'git.log': {
+    args: [options: PluginRepository & { all?: boolean; limit?: number; cursor?: string | null }]
+    result: { commits: PluginGitCommit[]; nextCursor: string | null }
+  }
+  /**
+   * Needs `git.read`: the pull request of the current branch, null when it has none, or the one of
+   * the repository on github.com with this `number`.
+   */
+  'git.pullRequest': {
+    args: [options: PluginRepository & { number?: number }]
+    result: PluginPullRequest | null
+  }
+  /**
+   * Needs `git.write`: commits the changed files at `paths`, or every change when left out, and
+   * leaves the others as they are. Fails when there is nothing to commit or a hook refuses.
+   */
+  'git.commit': {
+    args: [options: PluginRepository & { message: string; paths?: string[] }]
+    result: PluginGitResult & { commit: string | null }
+  }
+  /**
+   * Needs `git.write`: pushes the current branch where Git sends it, setting its upstream the first
+   * time. Name the `remote` only when there are several and nothing says which. It never forces.
+   */
+  'git.push': {
+    args: [options: PluginRepository & { remote?: string }]
+    result: PluginGitResult
+  }
+  /** Needs `git.write`: pulls the current branch; fails when it and its upstream have diverged. */
+  'git.pull': {
+    args: [options: PluginRepository]
+    result: PluginGitResult
+  }
+  /** Needs `git.write`: fetches from the remote and drops the branches that are gone there. */
+  'git.fetch': {
+    args: [options: PluginRepository]
+    result: PluginGitResult
+  }
+  /** Needs `git.write`: switches to a local branch. */
+  'git.switch': {
+    args: [options: PluginRepository & { branch: string }]
+    result: PluginGitResult
+  }
+  /** Needs `git.write`: makes a branch from the current commit and switches to it. */
+  'git.createBranch': {
+    args: [options: PluginRepository & { branch: string }]
+    result: PluginGitResult
+  }
+  /** Needs `git.write`: puts changed files back as last committed and deletes new ones, for good. */
+  'git.discard': {
+    args: [options: PluginRepository & { paths: string[] }]
+    result: PluginGitResult
+  }
+  /**
+   * Needs `git.write`: works with stashes. `save` puts the changes aside, new files too with
+   * `untracked`; `list` gives them; `apply`, `pop` and `drop` take the `stash` of a list, and with
+   * its `commit` fail when another one is there by now.
+   */
+  'git.stash': {
+    args: [
+      options: PluginRepository &
+        (
+          | { action: 'save'; message?: string; untracked?: boolean }
+          | { action: 'list' }
+          | { action: 'apply' | 'pop' | 'drop'; stash: string; commit?: string }
+        ),
+    ]
+    result: PluginGitResult | { stashes: PluginGitStash[] }
+  }
+  /**
+   * Needs `git.write`: opens a pull request from the current branch, which must be pushed, into
+   * `base`, the default branch when left out. `existing` is true when there was one already.
+   */
+  'git.createPullRequest': {
+    args: [
+      options: PluginRepository & { title: string; body?: string; base?: string; draft?: boolean },
+    ]
+    result: PluginPullRequest & { existing: boolean }
+  }
+  /**
+   * Needs `git.write`: merges the pull request of the current branch, by the repository's usual
+   * `method` when left out. With `commit`, only while that is its last one. Fails, saying why, when
+   * a check, a review or a rule stands in the way.
+   */
+  'git.mergePullRequest': {
+    args: [options: PluginRepository & { method?: 'squash' | 'merge' | 'rebase'; commit?: string }]
+    result: PluginPullRequest
+  }
 
   // Receiving requests
 
@@ -2217,9 +2487,34 @@ export interface KettuEvents {
 
   // Files
 
+  /** Files of a `files.watch` changed, whoever changed them; changes close together come as one. */
+  'files.changed': {
+    watch: string
+    project?: string
+    session?: string
+    /** Each to pass on as `path`, at most 200. */
+    paths: string[]
+    /** Others changed too, or it is not known which: list again. */
+    more: boolean
+  }
+
   // Programs
 
+  /** What a program of `process.start` wrote, in the order it did, a moment's worth at a time. */
+  'process.output': { id: string; stream: 'stdout' | 'stderr'; text: string }
+  /** A program of `process.start` ended, after its last output; a signal leaves `exitCode` null. */
+  'process.exit': { id: string; exitCode: number | null; signal: string | null }
+
   // Git
+
+  /** Needs `git.read`: a repository that is open in a window or on a device changed. */
+  'git.changed': {
+    project?: string
+    session?: string
+    /** The folder of the project the repository is in, when it is not the project's own. */
+    in?: string
+    status: PluginGitStatus | null
+  }
 
   // Receiving requests
 
@@ -2391,6 +2686,12 @@ export type PluginPermission =
   | 'prompt.rewrite'
   | 'routing.choose'
   | 'requests.decide'
+  | 'files.read'
+  | 'files.write'
+  | 'files.anywhere'
+  | 'process.run'
+  | 'git.read'
+  | 'git.write'
   | `network:${string}`
 
 /** 插件在清单中声明的一条设置项。 */
@@ -3161,9 +3462,222 @@ export interface TurnUsageSummary {
 
 // Files
 
+/**
+ * A project of the user's or a session to work in. `project` is the `projectKey` a session has,
+ * the same on each of the user's computers, or the folder of the project or of one added to it.
+ */
+export type PluginPlace =
+  { project: string; session?: undefined } | { session: string; project?: undefined }
+
+/** An absolute path, or one that starts with `~/`; it also needs `files.anywhere`. */
+export interface PluginAbsolutePath {
+  path: string
+  project?: undefined
+  session?: undefined
+}
+
+/** A file or folder: a path in a project or session, its names joined with `/`, or an absolute one. */
+export type PluginFilePath = (PluginPlace & { path: string }) | PluginAbsolutePath
+
+/** The same, where leaving `path` out means the folder of the project or session itself. */
+export type PluginPlacePath = (PluginPlace & { path?: string }) | PluginAbsolutePath
+
+/** `outside` is a link that leads out of the project or session; no call follows it. */
+export type PluginFileKind = 'file' | 'folder' | 'other' | 'outside'
+
+export interface PluginFileInfo {
+  /** To pass on as `path`. */
+  path: string
+  /** What a link leads to, for a link. */
+  kind: PluginFileKind
+  /** In bytes; null for anything but a file. */
+  size: number | null
+  /** In milliseconds since 1970. */
+  modifiedAt: number
+  link: boolean
+}
+
+/** With `recursive`, only the path and the kind. */
+export type PluginListedFile = Pick<PluginFileInfo, 'path' | 'kind'> & Partial<PluginFileInfo>
+
+export interface PluginFilePart {
+  path: string
+  /** The whole file's size, and where this part starts and the next one does, in bytes. */
+  size: number
+  offset: number
+  nextOffset: number | null
+  /** Changes with the file. */
+  version: string
+  text?: string
+  base64?: string
+}
+
+export interface PluginFileMatch {
+  path: string
+  /** For a search of contents: the line, counted from 1, and its text around the match. */
+  line?: number
+  text?: string
+}
+
 // Programs
 
+export interface PluginProgram {
+  /** A name found on the user's PATH, a path, or with `shell` a whole line for the shell. */
+  command: string
+  args?: string[]
+  /** Run in this project or session. */
+  project?: string
+  session?: string
+  /** A folder below it, or an absolute path. */
+  cwd?: string
+  env?: Record<string, string>
+  /** `/bin/sh` on macOS and Linux, `cmd.exe` on Windows. */
+  shell?: boolean
+}
+
+export interface PluginProgramResult {
+  /** Null when a signal ended it. */
+  exitCode: number | null
+  signal: string | null
+  timedOut: boolean
+  /** The last 262144 characters of each at most. */
+  stdout: string
+  stderr: string
+  /** How many characters were left out of the start of each. */
+  stdoutCut: number
+  stderrCut: number
+  durationMs: number
+}
+
 // Git
+
+/** A project or session, and with `in` a folder below it with a repository of its own. */
+export type PluginRepository = PluginPlace & { in?: string }
+
+export interface PluginGitStatus {
+  /** Null when detached, and before the first commit. */
+  branch: string | null
+  commit: string | null
+  detached: boolean
+  /** The path from the repository's top folder to the project's, '' when it is the same. */
+  folder: string
+  /** Null while the branch is not published. */
+  upstream: { name: string; ahead: number; behind: number } | null
+  /** Against the default branch. */
+  base: { name: string; ahead: number; behind: number } | null
+  defaultBranch: string | null
+  changes: {
+    files: number
+    staged: number
+    unstaged: number
+    untracked: number
+    conflicted: number
+    insertions: number
+    deletions: number
+  }
+  /** What is under way and waits for the user. */
+  operation: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | null
+  /** `owner` and `repo` for one on github.com. */
+  remote: { name: string; url: string; owner: string | null; repo: string | null } | null
+  /** Where `git.push` goes; `first` when that sets the upstream. */
+  push: { remote: string; branch: string; first: boolean } | null
+  fetchedAt: number | null
+}
+
+export interface PluginGitBranches {
+  branches: {
+    name: string
+    commit: string | null
+    committedAt: number | null
+    current: boolean
+    /** Checked out in another folder of the repository. */
+    inWorktree: boolean
+  }[]
+  remoteBranches: { name: string; commit: string; committedAt: number | null }[]
+  remotes: { name: string; url: string; owner: string | null; repo: string | null }[]
+}
+
+export interface PluginGitChange {
+  path: string
+  /** Before a rename or copy. */
+  oldPath: string | null
+  status:
+    | 'added'
+    | 'modified'
+    | 'deleted'
+    | 'renamed'
+    | 'copied'
+    | 'typechange'
+    | 'untracked'
+    | 'conflicted'
+  /** Null for a binary file or a new one. */
+  insertions: number | null
+  deletions: number | null
+}
+
+export interface PluginGitDiff {
+  path: string
+  before: string | null
+  after: string | null
+  patch: string | null
+  binary: boolean
+  tooLarge: boolean
+}
+
+export interface PluginGitCommit {
+  commit: string
+  parents: string[]
+  subject: string
+  author: string
+  authorEmail: string
+  authoredAt: number
+  refs: { name: string; kind: 'head' | 'local' | 'remote' | 'tag' }[]
+}
+
+/** The repository after a change, and what Git said. */
+export interface PluginGitResult {
+  status: PluginGitStatus | null
+  log: string
+}
+
+export interface PluginGitStash {
+  /** Such as `stash@{0}`. */
+  stash: string
+  commit: string
+  branch: string | null
+  message: string
+  createdAt: number
+}
+
+export interface PluginPullRequest {
+  url: string
+  owner: string
+  repo: string
+  number: number
+  title: string
+  state: 'open' | 'draft' | 'merged' | 'closed'
+  head: string
+  base: string
+  /** Its last commit. */
+  commit: string | null
+  author: string | null
+  checks: {
+    state: 'none' | 'pending' | 'passing' | 'failing' | 'unknown'
+    passed: number
+    failed: number
+    pending: number
+    runs: { name: string; outcome: 'passed' | 'failed' | 'pending'; url: string | null }[]
+  }
+  review: 'approved' | 'changes_requested' | 'review_required' | null
+  mergeable: 'clean' | 'conflicting' | 'blocked' | 'unknown'
+  additions: number
+  deletions: number
+  changedFiles: number
+  createdAt: number
+  updatedAt: number
+  mergedAt: number | null
+  closedAt: number | null
+}
 
 // Receiving requests
 

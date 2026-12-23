@@ -586,7 +586,7 @@
       },
       "filesAnywhere": {
         "name": "Files anywhere on this computer",
-        "description": "Lets it reach files outside your projects too, wherever your account can."
+        "description": "Lets it reach files outside your projects too, wherever your account can. Kettu's own data and the places that keep keys and sign-ins stay closed."
       },
       "processRun": {
         "name": "Run programs",
@@ -598,11 +598,11 @@
       },
       "gitRead": {
         "name": "See Git",
-        "description": "See branches, changes, history and pull requests of your projects."
+        "description": "See branches, the contents of changed files, history and pull requests of your projects."
       },
       "gitWrite": {
         "name": "Change Git",
-        "description": "Commit, push, pull, switch branches, and open or merge pull requests as you."
+        "description": "Commit, push, pull, switch branches, discard changes, and open or merge pull requests as you."
       },
       "systemNotify": {
         "name": "Send notifications",
@@ -2863,6 +2863,7 @@
       "instructionsOnly": "Instructions only",
       "instructionsOnlyDetail": "It runs no code and asks for no tools.",
       "runsInSandbox": "Runs in Kettu’s sandbox",
+      "programsOutsideSandbox": "Runs programs outside Kettu’s sandbox",
       "sandboxDomains": "It can reach {{domains}} and nothing else."
     },
     "skill": {
@@ -4024,6 +4025,7 @@
       "itAdds": "It adds",
       "itsScriptCan": "Its script can",
       "runsInSandbox": "Runs in Kettu’s sandbox.",
+      "programsOutsideSandbox": "Its programs run outside Kettu’s sandbox.",
       "noScriptRuns": "Runs no script on this computer.",
       "connectDomainTitle": "Connect to {{domain}}",
       "connectDomainDetail": "Over https, and nowhere else.",

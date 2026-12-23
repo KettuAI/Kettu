@@ -21,6 +21,31 @@ export const PLUGIN_INBOX_SEND_WAIT_MS = 120_000
 /** Host-side wait cap for `projects.add` (exceeds the 90s confirmation card timeout so expiry settles cleanly). */
 export const PLUGIN_PROJECT_ADD_WAIT_MS = 100_000
 const PLUGIN_NETWORK_WAIT_MAX_MS = 65_000
+/** A program `process.run` runs, when the plugin names no time, and the most it may name. */
+export const PLUGIN_RUN_TIMEOUT_MS = 60_000
+export const PLUGIN_RUN_TIMEOUT_MAX_MS = 10 * 60_000
+/** Beyond its own time: until a program that takes no notice is killed and its output read. */
+const PLUGIN_RUN_SPARE_MS = 15_000
+/** What goes through a whole folder, talks to a remote repository or waits for its hooks. */
+const PLUGIN_LONG_WAIT_MS = 5 * 60_000
+const LONG_CALLS: ReadonlySet<string> = new Set([
+  'files.list',
+  'files.search',
+  'files.copy',
+  'files.move',
+  'files.delete',
+  'git.commit',
+  'git.push',
+  'git.pull',
+  'git.fetch',
+  'git.switch',
+  'git.createBranch',
+  'git.discard',
+  'git.stash',
+  'git.pullRequest',
+  'git.createPullRequest',
+  'git.mergePullRequest',
+])
 export const PLUGIN_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
 // Below the stack the engine's own WebAssembly instance has, which a deeper script would overflow.
 export const PLUGIN_STACK_LIMIT_BYTES = 256 * 1024
@@ -200,11 +225,18 @@ export type PluginHostToMain =
 
 /**
  * How long the hosts wait for a host function a plugin called: a network call that asks for a
- * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s.
+ * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s, and a
+ * program as long as it may run.
  */
 export function pluginCallWaitMs(name: string, args: readonly unknown[]): number {
   if (name === 'remote.inbox.send') return PLUGIN_INBOX_SEND_WAIT_MS
   if (name === 'projects.add') return PLUGIN_PROJECT_ADD_WAIT_MS
+  if (LONG_CALLS.has(name)) return PLUGIN_LONG_WAIT_MS
+  if (name === 'process.run') {
+    const asked = (args[0] as { timeoutMs?: unknown } | null | undefined)?.timeoutMs
+    const timeout = typeof asked === 'number' && asked > 0 ? asked : PLUGIN_RUN_TIMEOUT_MS
+    return Math.min(PLUGIN_RUN_TIMEOUT_MAX_MS, timeout) + PLUGIN_RUN_SPARE_MS
+  }
   const upload = name === 'network.upload'
   if (name !== 'network.fetch' && name !== 'network.download' && !upload) {
     return PLUGIN_ANSWER_TIMEOUT_MS

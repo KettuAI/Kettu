@@ -1,5 +1,6 @@
 // What a plugin's script may call on the agent host, and the one check every call goes through.
 
+import type { GitStatus } from '@shared/git'
 import { networkDomain } from '@shared/plugins'
 import type { PluginActivityFact } from './activity'
 
@@ -61,6 +62,8 @@ export interface PluginDomain {
   calls: Readonly<Record<string, PluginApiCall>>
   /** The plugin's script is no longer loaded: what it opened, started or listens on ends here. */
   stopped?(pluginId: string): void
-  /** The host is going away. */
-  dispose?(): void
+  /** The host is going away; it waits a short while for what a promise stands for. */
+  dispose?(): void | Promise<void>
+  /** The Git service saw a repository it watches change. */
+  gitChanged?(status: GitStatus): void | Promise<void>
 }

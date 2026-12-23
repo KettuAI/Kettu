@@ -410,6 +410,18 @@ export class PluginHostClient {
     return [...this.statuses.values()]
   }
 
+  /** Whether the plugin's script is loaded. */
+  loaded(pluginId: string): boolean {
+    return this.statuses.get(pluginId)?.state === 'active'
+  }
+
+  /** The plugins whose script is loaded and that hold the permission. */
+  holders(permission: string): string[] {
+    return [...this.statuses.values()]
+      .filter(({ id, state }) => state === 'active' && this.grants.get(id)?.includes(permission))
+      .map(({ id }) => id)
+  }
+
   /** The plugin host's port, when the process is ready; it replaces the one before it. */
   attach(port: PortChannel<AgentToPluginHost>): void {
     if (this.stopped || !this.wanted) {

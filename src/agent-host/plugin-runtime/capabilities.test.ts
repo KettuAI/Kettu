@@ -78,8 +78,14 @@ describe('what a plugin may ask for', () => {
   })
 
   it('has something behind every permission a manifest may name', () => {
-    // These work outside the script's calls and events, or add to what a call returns.
-    const elsewhere = ['tools', 'desktop.control', 'network.custom', 'projects.paths']
+    // These work outside the script's calls and events, or add to what a call takes or returns.
+    const elsewhere = [
+      'tools',
+      'desktop.control',
+      'network.custom',
+      'files.anywhere',
+      'projects.paths',
+    ]
     const used = new Set([
       ...Object.values(calls()).flat(),
       ...Object.values(PLUGIN_EVENT_PERMISSIONS).flat(),

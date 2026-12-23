@@ -122,6 +122,78 @@
       }
     },
     {
+      "permission": "files.read",
+      "risk": "high",
+      "title": {
+        "en": "Read project files",
+        "zh-CN": "读取项目文件"
+      },
+      "description": {
+        "en": "Read, search and watch every file in your projects.",
+        "zh-CN": "读取、搜索和监听你项目里的所有文件。"
+      }
+    },
+    {
+      "permission": "files.write",
+      "risk": "high",
+      "title": {
+        "en": "Change project files",
+        "zh-CN": "修改项目文件"
+      },
+      "description": {
+        "en": "Create, change, move and delete files in your projects. Deleted files go to the trash.",
+        "zh-CN": "新建、修改、移动和删除你项目里的文件。删掉的进废纸篓。"
+      }
+    },
+    {
+      "permission": "files.anywhere",
+      "risk": "high",
+      "title": {
+        "en": "Files anywhere on this computer",
+        "zh-CN": "这台电脑上的任何文件"
+      },
+      "description": {
+        "en": "Lets it reach files outside your projects too, wherever your account can. Kettu's own data and the places that keep keys and sign-ins stay closed.",
+        "zh-CN": "项目之外的文件也能碰，只要你的账号能打开。Kettu 自己的数据和保存密钥、登录信息的地方除外。"
+      }
+    },
+    {
+      "permission": "process.run",
+      "risk": "high",
+      "title": {
+        "en": "Run programs",
+        "zh-CN": "运行程序"
+      },
+      "description": {
+        "en": "Run any program or command on this computer. It can then do anything you can, including reading files that hold your sign-ins, and Kettu sees only what it started.",
+        "zh-CN": "在这台电脑上运行任何程序和命令。你能做的它都能做，包括读取存着登录信息的文件；Kettu 只看得到它启动了什么。"
+      }
+    },
+    {
+      "permission": "git.read",
+      "risk": "caution",
+      "title": {
+        "en": "See Git",
+        "zh-CN": "查看 Git"
+      },
+      "description": {
+        "en": "See branches, the contents of changed files, history and pull requests of your projects.",
+        "zh-CN": "查看你项目的分支、改动过的文件内容、历史和 Pull Request。"
+      }
+    },
+    {
+      "permission": "git.write",
+      "risk": "high",
+      "title": {
+        "en": "Change Git",
+        "zh-CN": "操作 Git"
+      },
+      "description": {
+        "en": "Commit, push, pull, switch branches, discard changes, and open or merge pull requests as you.",
+        "zh-CN": "以你的身份提交、推送、拉取、切换分支、丢弃改动，创建和合并 Pull Request。"
+      }
+    },
+    {
       "permission": "network.custom",
       "risk": "high",
       "title": {
@@ -315,12 +387,44 @@
     "crypto.sha256": null,
     "encoding.base64Decode": null,
     "encoding.base64Encode": null,
+    "files.copy": "files.write",
+    "files.delete": "files.write",
+    "files.list": "files.read",
+    "files.mkdir": "files.write",
+    "files.move": "files.write",
+    "files.read": "files.read",
+    "files.search": "files.read",
+    "files.stat": "files.read",
+    "files.unwatch": "files.read",
+    "files.watch": "files.read",
+    "files.write": "files.write",
+    "git.branches": "git.read",
+    "git.changes": "git.read",
+    "git.commit": "git.write",
+    "git.createBranch": "git.write",
+    "git.createPullRequest": "git.write",
+    "git.diff": "git.read",
+    "git.discard": "git.write",
+    "git.fetch": "git.write",
+    "git.log": "git.read",
+    "git.mergePullRequest": "git.write",
+    "git.pull": "git.write",
+    "git.pullRequest": "git.read",
+    "git.push": "git.write",
+    "git.stash": "git.write",
+    "git.status": "git.read",
+    "git.switch": "git.write",
     "network.download": "network",
     "network.fetch": "network",
     "network.upload": "network",
     "network.ws.close": "network",
     "network.ws.open": "network",
     "network.ws.send": "network",
+    "process.kill": "process.run",
+    "process.list": "process.run",
+    "process.run": "process.run",
+    "process.start": "process.run",
+    "process.write": "process.run",
     "projects.add": "projects.add",
     "providers.list": "providers.read",
     "quota.invalidate": null,
@@ -449,6 +553,10 @@
     "task.stepStarted": "sessions.summary",
     "task.stepEnded": "sessions.summary",
     "autofix.changed": "sessions.summary",
-    "workspace.changed": "workspace.read"
+    "workspace.changed": "workspace.read",
+    "files.changed": "files.read",
+    "process.output": "process.run",
+    "process.exit": "process.run",
+    "git.changed": "git.read"
   }
 }

@@ -15,6 +15,14 @@ import { PLUGIN_HOOK_EVENTS } from './plugins'
 /** The events delivered to the plugins that are loaded, each as its call's value changes. */
 export const PLUGIN_EVENTS = ['app.locale', 'app.colorMode', 'settings.changed'] as const
 
+/** What happens to the files, programs and repositories a loaded plugin may see. */
+export const PLUGIN_COMPUTER_EVENTS = {
+  'files.changed': 'files.read',
+  'process.output': 'process.run',
+  'process.exit': 'process.run',
+  'git.changed': 'git.read',
+} as const
+
 /** `network` stands for any permission of the network, and of a list any one will do. */
 type EventPermission = string | readonly string[] | null
 
@@ -39,4 +47,5 @@ export const PLUGIN_EVENT_PERMISSIONS: Readonly<Record<string, EventPermission>>
     ...all(Object.values(PLUGIN_MEMORY_EVENTS), null),
     ...all(Object.values(PLUGIN_QUOTA_EVENTS), null),
     ...Object.entries(PLUGIN_HOOK_EVENTS),
+    ...Object.entries(PLUGIN_COMPUTER_EVENTS),
   ])

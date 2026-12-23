@@ -1,6 +1,6 @@
 // @ts-check
 // Standalone zero-dependency sandbox harness for testing Kettu plugin scripts locally; copied
-// elsewhere it needs `testing-sessions.mjs` beside it.
+// elsewhere it needs `testing-computer.mjs` and `testing-sessions.mjs` beside it.
 // Runs a plugin's script in an isolated `node:vm` context with no Node or Web globals,
 // enforces manifest permissions and network allowlists, clones values across the boundary
 // as JSON text, and exposes deterministic clock and fake host handlers.
@@ -9,6 +9,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
+import { testComputer } from './testing-computer.mjs'
 import { sessionStandIns } from './testing-sessions.mjs'
 
 const CRYPTO_MAX_BYTES = 1024 * 1024
@@ -691,6 +692,17 @@ export function loadPluginFromSource(input, options = {}) {
     return { accepted: true, action: 'routed', deduplicated: false, botId: 'bot-1' }
   }
 
+  const computer = testComputer({
+    permissions,
+    need,
+    now: () => clock.now,
+    later: (ms, callback) => {
+      clock.timers.push({ id: clock.next++, at: clock.now + ms, callback })
+    },
+    emit: (event, payload) => plugin.emit(event, payload),
+    options,
+  })
+
   /** Uses up the clicks that still count, if there is one. */
   const takeClick = () => {
     const clicked = [...clicks].some((click) => click.until > clock.now)
@@ -725,6 +737,7 @@ export function loadPluginFromSource(input, options = {}) {
   const posted = []
   /** @type {Record<string, (...args: any[]) => any>} */
   const calls = {
+    ...computer.calls,
     'api.version': () => 1,
     'app.locale': () => options.locale ?? 'en',
     'views.refresh': (/** @type {any} */ given = {}) => {
@@ -1383,6 +1396,10 @@ export function loadPluginFromSource(input, options = {}) {
     wsSent,
     remoteSent,
     projectAdditions,
+    files: computer.files,
+    commands: computer.commands,
+    programs: computer.programs,
+    gitCalls: computer.gitCalls,
     refreshes,
     posted,
     sessionActions,

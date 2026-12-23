@@ -423,7 +423,7 @@ import { PluginActivityStore } from './plugin-runtime/activity'
 import { pluginChoiceHandlers } from './host/plugin-choices'
 import { createPluginControl } from './host/plugin-control'
 import { createPluginData } from './host/plugin-data'
-import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
+import { createPluginDomains, optionParts, type PluginHostParts } from './host/plugin-domains'
 import { PluginInterface } from './host/plugin-interface'
 import { createPluginViews } from './host/plugin-views'
 import {
@@ -5418,9 +5418,10 @@ export class AgentHost {
   private wireGit(git: GitServiceApi): void {
     git.setBackgroundFetch(this.settings.git.backgroundFetch)
     this.gitUnsubscribe = [
-      git.onChanged((status) =>
-        this.sendToRetainers(status.projectPath, { type: 'git.changed', status }),
-      ),
+      git.onChanged((status) => {
+        this.sendToRetainers(status.projectPath, { type: 'git.changed', status })
+        this.pluginDomains.gitChanged(status)
+      }),
       git.onPullRequest((projectPath, pr) => {
         this.sendToRetainers(projectPath, { type: 'git.pr', projectPath, pr })
         if (pr) this.autofix.enqueueEvaluate(pr)
@@ -8186,8 +8187,7 @@ export class AgentHost {
   /** What the parts of the plugin API reach of the host. */
   private pluginParts(): PluginHostParts {
     return {
-      platform: this.options.platform,
-      userDataPath: this.options.userDataPath,
+      ...optionParts(this.options),
       settings: this.settings,
       updateSettings: (next) => this.updateSettings(next),
       agents: this.agents,
@@ -8219,8 +8219,9 @@ export class AgentHost {
       ...this.pluginInterface.shown,
       trash: (paths) => this.trash(paths),
       tell: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
-      send: (message) => this.options.send(message),
-      agentEnv: () => this.env.agentEnv(),
+      env: this.env,
+      processes: this.trees,
+      redact: (text) => this.redactPluginLog(text),
       log: (level, message) => writeLog(level, 'plugins', message),
     }
   }
@@ -10481,7 +10482,7 @@ export class AgentHost {
       this.plugins.stop()
       this.pluginRecalls.stop()
       this.pluginHost.stop()
-      this.pluginDomains.dispose()
+      const pluginPartsStopped = this.pluginDomains.dispose()
       this.pluginWorkspace.dispose()
       this.load.stop()
       this.usage.stop()
@@ -10493,7 +10494,7 @@ export class AgentHost {
       const execStopped = this.execRunner.killAll()
       const gitStopped = this.git?.dispose()
       // Their stages wait for them later; until then a failure must not count as unhandled.
-      for (const early of [execStopped, gitStopped]) early?.catch(() => {})
+      for (const early of [execStopped, pluginPartsStopped, gitStopped]) early?.catch(() => {})
       await runQuitStage(
         [
           ['saving routines', () => routinesSaved],
@@ -10537,7 +10538,7 @@ export class AgentHost {
       )
       await runQuitStage(
         [
-          ['stopping commands', () => execStopped],
+          ['stopping commands', () => Promise.all([execStopped, pluginPartsStopped])],
           ['stopping git', () => gitStopped],
           ['stopping agents', () => this.agents.stopAll()],
           ['stopping the protocol bridge', () => this.protocolBridge.stop()],

@@ -3,7 +3,11 @@ import type {
   BotInboundInput,
   BotInboundResult,
   ConnectorSessionResult,
+  KettuCalls,
+  PluginFilePath,
   PluginLocale,
+  PluginProgram,
+  PluginProgramResult,
   PluginProviderSummary,
   ProjectAddInput,
   ProjectAddResult,
@@ -77,6 +81,57 @@ export interface RecordedWsFrame {
   id: string
   data: string
   encoding: 'text' | 'base64'
+}
+
+/** Files by their path, as text or bytes. A folder is there when a file is in it. */
+export type TestFiles = Record<string, string | Uint8Array>
+
+/** The files of the test's computer, to look at and to change as somebody else would. */
+export interface PluginTestFiles {
+  /** A file's text, or null when it is not there; `at` is what the plugin passes to `files.read`. */
+  text(at: PluginFilePath): string | null
+  bytes(at: PluginFilePath): Buffer | null
+  /**
+   * Changes a file, or removes it with null, and sends `files.changed` to the watches that cover
+   * it. What the plugin changes itself is sent 200 ms later on the test's clock: see `advance`.
+   */
+  change(at: PluginFilePath, content: string | Uint8Array | null): Promise<void>
+  /** What `files.delete` moved to the trash, in order. */
+  trashed: string[]
+}
+
+/** What the plugin passed to `process.run` or `process.start`. */
+export type RecordedCommand = PluginProgram & { input?: string; timeoutMs?: number }
+
+/** A program of `process.start`, which a test speaks for. */
+export interface TestProgram {
+  id: string
+  pid: number
+  options: PluginProgram
+  startedAt: number
+  running: boolean
+  /** All that `process.write` sent. */
+  input: string
+  inputEnded: boolean
+  /** Sends `process.output`. */
+  output(text: string, stream?: 'stdout' | 'stderr'): Promise<void>
+  /** Ends it and sends `process.exit`. */
+  exit(exitCode?: number, signal?: string | null): Promise<void>
+}
+
+type GitCall = Extract<keyof KettuCalls, `git.${string}`>
+
+export type RecordedGitCall = {
+  [Call in GitCall]: { call: Call; options: KettuCalls[Call]['args'][0] }
+}[GitCall]
+
+/** What calls of `git.*` answer: the answer, or a function of what the plugin passed. */
+export type TestGit = {
+  [Call in GitCall]?:
+    | KettuCalls[Call]['result']
+    | ((
+        options: KettuCalls[Call]['args'][0],
+      ) => KettuCalls[Call]['result'] | Promise<KettuCalls[Call]['result']>)
 }
 
 /** A session of a test: its id, and what matters of the rest. */
@@ -217,6 +272,26 @@ export interface PluginHarnessOptions {
   workspace?: TestWorkspace
   /** Configured model providers returned by `providers.list`. */
   providers?: PluginProviderSummary[]
+  /**
+   * The files `files.*` works on, kept in memory: by project key, by session id, and by absolute
+   * path for a plugin with `files.anywhere`.
+   */
+  files?: {
+    projects?: Record<string, TestFiles>
+    sessions?: Record<string, TestFiles>
+    anywhere?: TestFiles
+  }
+  /** Handler answering `process.run`. What it leaves out is of a program that wrote nothing and ended well. */
+  processRun?: (
+    program: RecordedCommand,
+  ) => Partial<PluginProgramResult> | void | Promise<Partial<PluginProgramResult> | void>
+  /** Handler invoked on `process.start`, before the plugin gets the program's id. */
+  processStart?: (program: TestProgram) => void | Promise<void>
+  /**
+   * What calls of `git.*` answer. One that is left out acts on a repository on `main` without
+   * changes, history or a pull request.
+   */
+  git?: TestGit
   /** Handler answering `projects.add`. */
   projectsAdd?: (input: ProjectAddInput) => ProjectAddResult | Promise<ProjectAddResult>
 }
@@ -241,6 +316,13 @@ export interface PluginTestHarness {
   wsSent: RecordedWsFrame[]
   remoteSent: RemoteStreamSendInput[]
   projectAdditions: ProjectAddInput[]
+  files: PluginTestFiles
+  /** What the plugin ran with `process.run` and `process.start`, in order. */
+  commands: RecordedCommand[]
+  /** The programs of `process.start`, those that ended too. */
+  programs: TestProgram[]
+  /** Every call of `git.*`, in order. */
+  gitCalls: RecordedGitCall[]
   /** What each `views.refresh` named, in the order they were called. */
   refreshes: ViewsRefreshOptions[]
   /** What `ui.postMessage` said to the plugin's pages, in order. */
