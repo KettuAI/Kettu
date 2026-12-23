@@ -837,8 +837,10 @@ export class BotManager {
       deps: this.deps,
       bots: this.bots,
       requests: this.requests,
+      handoffs: this.handoffs,
       targets: this.targets,
       channels: this.channels,
+      handoffServing: (requestId) => this.handoffServing(requestId),
       outsideChatOf: (bot, sessionId) => this.outsideChatOf(bot, sessionId),
       isRequestFromOutside: (request) => this.isRequestFromOutside(request),
       assertReadHeld: (request) => this.assertReadHeld(request),
@@ -5351,6 +5353,8 @@ export class BotManager {
     }
     this.bots.delete(botId)
     this.roles.delete(botId)
+    // What it had handed on goes on with the other Bots.
+    await this.workLevels.lowerRunning()
     if (bot.webhooks?.length) {
       this.deps.webhooks?.changed()
       for (const hook of bot.webhooks) this.forgetWebhookSecret(hook.id)
@@ -8011,6 +8015,7 @@ export class BotManager {
     }
     this.bots.set(botId, next)
     await this.persistBot(botId)
+    await this.workLevels.lowerRunning()
     if (sessionId) {
       this.clearTemporaryGrantsForSession(sessionId)
       this.siblingOpeningTurns.delete(sessionId)
@@ -8145,6 +8150,7 @@ export class BotManager {
     }
     this.bots.set(botId, next)
     await this.persistBot(botId)
+    await this.workLevels.lowerRunning()
     if (sessionId) {
       this.clearTemporaryGrantsForSession(sessionId)
       this.siblingBriefs.delete(sessionId)
@@ -9468,7 +9474,12 @@ export class BotManager {
   }
 
   /** Who a dispatch comes from, for its ceiling; a main turn answering a hand-off is that hand-off. */
-  private entryOf(bot: Bot, source: BotRequestSource | undefined, fromMain: boolean): BotEntry {
+  private entryOf(
+    bot: Bot,
+    source: BotRequestSource | undefined,
+    fromMain: boolean,
+    parent?: BotRequest,
+  ): BotEntry {
     const outside = this.outsideChatOf(bot, source?.sessionId)
     if (outside) {
       const asked = source?.access
@@ -9503,7 +9514,9 @@ export class BotManager {
         ? levelOfTurnAccess(source.access)
         : source.channelKey
           ? botChannelCeiling(bot, source.channelKey)
-          : 'read',
+          : parent
+            ? effectiveBotRequestLevel(parent)
+            : 'read',
     }
   }
 
@@ -9787,7 +9800,7 @@ export class BotManager {
           : 'write'
         : (authorized.folderAccess ?? (granted === 'read' ? 'read' : 'write'))
       : undefined
-    const entry = this.entryOf(freshBot, source, fromMainChat)
+    const entry = this.entryOf(freshBot, source, fromMainChat, parent)
     const callerLevel = this.ownerCallerLevel(entry, source, parent, callerSessionId)
     const effectiveGrant = callerLevel !== null ? maxGrantLevel(granted, callerLevel) : granted
     // Narrow explicit mode requests (e.g. auto, accept-edits, workspace-write, default, plan,
@@ -10627,6 +10640,13 @@ export class BotManager {
     this.webhookSessions.wakeWaiting()
   }
 
+  /** Whether a group's chat asked for it, also once that chat is deleted. */
+  private isAskedInOutsideChat(bot: Bot, { source, parentRequestId }: BotRequest): boolean {
+    if (this.outsideChatOf(bot, source.sessionId)) return true
+    // Part of other work, it is what that work is.
+    return !!source.access && !(parentRequestId && this.requests.has(parentRequestId))
+  }
+
   /** 检查父请求链中是否包含外部入口或外部群聊来源（不含用户当面发起的 handoff）。 */
   private isRequestFromOutside(request: BotRequest): boolean {
     const bot = this.bots.get(request.botId)
@@ -10636,7 +10656,7 @@ export class BotManager {
       seen.add(cur.id)
       if (!isOwnerBotSource(cur.source.kind) && cur.source.kind !== 'handoff') return true
       if (cur.handoffOrigin === 'outside' || cur.source.outside) return true
-      if (bot && this.outsideChatOf(bot, cur.source.sessionId)) return true
+      if (bot && this.isAskedInOutsideChat(bot, cur)) return true
       cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
     }
     return false
@@ -10735,7 +10755,7 @@ export class BotManager {
     let cur: BotRequest | undefined = request
     while (cur && !seen.has(cur.id)) {
       seen.add(cur.id)
-      if (this.outsideChatOf(bot, cur.source.sessionId)) return true
+      if (this.isAskedInOutsideChat(bot, cur)) return true
       cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
     }
     return false
@@ -13389,6 +13409,7 @@ export class BotManager {
       hooks.filter((item) => item.id !== webhookId),
     )
     await this.webhookSessions.settingsChanged(botId)
+    await this.workLevels.lowerRunning()
     this.forgetWebhookSecret(webhookId)
     this.deps.log('info', `Webhook entry ${webhookId} removed from bot ${botId}`)
     return view
@@ -14330,6 +14351,7 @@ export class BotManager {
     this.siblingOpeningTurns.delete(sessionId)
     this.chatUnreadArmed.delete(sessionId)
     await this.persistBot(botId)
+    await this.workLevels.lowerRunning()
     if (this.disposed || !this.bots.has(botId)) return
     this.notifyShownSessionsDiff(beforeShown, [sessionId])
     await this.moveChatCardsToMain(botId, sessionId)
