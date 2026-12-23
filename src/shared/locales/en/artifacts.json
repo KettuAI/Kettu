@@ -324,7 +324,9 @@
       "unpublished": "This view shows its preview. Publish the artifact to open its page on Kettu, in a new tab.",
       "older": "The published page shows version {{published}}; the latest is version {{latest}}.",
       "open": "Open published page",
-      "publish": "Publish to open"
+      "publish": "Publish to open",
+      "unanswered": "The last publish isn’t confirmed, so the page may already be on Kettu. Check it first.",
+      "check": "Check"
     },
     "backToLatest": "Back to latest",
     "chat": "Chat",
@@ -592,9 +594,7 @@
     "converted": "Converted to pages"
   },
   "share": {
-    "open": "Share",
     "loading": "Checking sharing…",
-    "unpublished": "Publish this artifact to a link, and choose who can open it.",
     "publishTo": "Publish to",
     "who": "Who can open",
     "access": {
@@ -603,27 +603,23 @@
       "public": "Public"
     },
     "accessHint": {
-      "private": "Only you can open it, signed in to your Kettu account.",
-      "code": "Anyone with the link and its access code can open it.",
+      "private": "Only you can open it, signed in to Kettu.",
+      "code": "Anyone with the link and the code can open it.",
       "public": "Anyone with the link can open it."
     },
+    "codeCopied": "Anyone with the link and the code can open it. Copy includes the code.",
     "cloudflarePublic": "Pages on Cloudflare are public: anyone with the link can open them.",
     "targets": {
       "kettu": "Kettu",
       "cloudflare": "Cloudflare"
     },
-    "where": {
-      "kettu": "on Kettu",
-      "cloudflare": "on your Cloudflare"
-    },
-    "storage": "{{used}} of {{limit}} cloud storage used",
-    "needKettu": "Publishing to Kettu needs a Kettu account.",
-    "needKettu_web": "Publishing to Kettu needs a Kettu account signed in on {{host}}.",
+    "needKettu": "Sign in to your Kettu account to publish this as a link. Pages already published stay online.",
+    "needKettu_web": "Publishing needs a Kettu account signed in on {{host}}. Pages already published stay online.",
     "signIn": "Sign in",
     "disclosure": "The page loads its scripts and fonts from public CDNs.",
     "publish": "Publish",
     "publishing": "Publishing…",
-    "openSettings": "Open Settings › Sharing",
+    "openSettings": "Open Settings › Artifacts",
     "url": "Published URL",
     "publishedTitle": "Published",
     "copy": "Copy the link",
@@ -632,24 +628,12 @@
     "copyBoth": "Copy the link and access code",
     "copyWithCode": "{{url}}\nAccess code: {{code}}",
     "codeLabel": "Access code",
-    "copyCode": "Copy the access code",
     "newCode": "New code",
-    "randomCode": "Random",
-    "regenerateCode": "Regenerate",
     "saveCode": "Save",
-    "codePlaceholder": "4–16 letters or numbers",
-    "codePublishPlaceholder": "Leave blank for random",
-    "codeHint": "4–16 letters or numbers, case-insensitive.",
-    "codePublishHint": "Leave blank for a random 4-character code, or enter 4–16 letters or numbers.",
     "codeInvalid": "Use 4–16 letters (A–Z) and numbers (0–9).",
-    "newCodeHint": "Draw a new random access code. The old one stops working, even for people who entered it.",
+    "newCodeHint": "Draw a new code. The old one stops working at once, even for people who entered it.",
     "codeLocked": "Too many wrong codes were entered, so the page takes none for now. A new code lets people in again.",
-    "published": "Version {{version}}, published {{ago}}",
     "update": "Update to version {{version}}",
-    "openLink": "Open",
-    "unpublish": "Stop publishing",
-    "unpublishAsk": "Unpublish…",
-    "unpublishTitle": "Stop publishing “{{title}}”?",
     "unpublishDescription": "Anyone with the link won’t be able to open it; the artifact itself stays here.",
     "cancel": "Cancel",
     "tryAgain": "Try again",
@@ -659,12 +643,12 @@
     "otherKettu": "This page was published with {{email}}. Sign in with that account to change it.",
     "otherKettuUnnamed": "This page was published with another Kettu account. Sign in with that account to change it.",
     "failures": {
-      "invalid_token": "Cloudflare refused the API token. Check it in Settings › Sharing.",
+      "invalid_token": "Cloudflare refused the API token. Check it in Settings › Artifacts.",
       "invalid_code": "Use 4–16 letters (A–Z) and numbers (0–9).",
       "no_subdomain": "The account has no workers.dev subdomain. Choose one in Cloudflare's dashboard.",
       "worker_limit": "The account already has {{count}} Workers, the most its plan allows. Unpublish one first.",
       "network": "The sharing service could not be reached. Check your connection and try again.",
-      "no_account": "Connect a Cloudflare account in Settings › Sharing.",
+      "no_account": "Connect a Cloudflare account in Settings › Artifacts.",
       "signed_out": "Sign in to Kettu to publish.",
       "other_account": "This page was published with another account.",
       "storage_full": "Your Kettu cloud storage is full. Unpublish a page to free space, then try again.",
@@ -677,20 +661,64 @@
       "failed": "Something went wrong. Try again."
     },
     "button": "Share",
-    "autoFollows": "Follows the latest version automatically.",
     "autoSkipped": "Not published automatically.",
     "autoNotice": {
       "title": "Auto-publish new artifacts to your Kettu account?",
-      "body": "Each new artifact is published privately so only you can open it when signed in, using your cloud storage. Change this any time in Settings › Sharing.",
+      "body": "Each new artifact is published privately so only you can open it when signed in, using your cloud storage. Change this any time in Settings › Artifacts.",
       "continue": "Auto-publish",
       "turnOff": "Turn off auto-publish",
       "note": "Published pages stay updated with the artifact’s latest version, including pages set to access code or public."
     },
     "selfHosted": {
-      "connect": "Publish to your own Cloudflare account. Connect it in Settings › Sharing.",
+      "connect": "Publish to your own Cloudflare account. Connect it in Settings › Artifacts.",
       "openSettings": "Open Settings",
       "published": "Kettu cloud is off on this computer. Unpublish this page at kettu.sh."
-    }
+    },
+    "publishedMeta": "v{{version}} · {{ago}}",
+    "openInBrowser": "Open in the browser",
+    "copyFailed": "Copying is not allowed here, so nothing was copied.",
+    "openShared": "Share: {{access}}",
+    "changing": "Changing to {{to}}. Still {{from}} until confirmed.",
+    "changingUnsure": "Changing to {{to}}. May be {{from}} until confirmed.",
+    "checkAgain": "Check again",
+    "unsure": {
+      "private": "Kettu didn’t answer, so the last change isn’t confirmed. The page may still be online, open only to you.",
+      "code": "Kettu didn’t answer, so the last change isn’t confirmed. The page may still open with the link and an access code, the old or the new one.",
+      "public": "Kettu didn’t answer, so the last change isn’t confirmed. For now, anyone with the link may be able to open the page."
+    },
+    "still": {
+      "private": "The page is still Private.",
+      "code": "The page still opens with its access code.",
+      "public": "The page is still Public.",
+      "oldCode": "The access code is still the old one.",
+      "online": "The page is still online."
+    },
+    "unreached": "Kettu can’t be reached. Check your connection to publish.",
+    "unreachedPage": "Kettu can’t be reached, so this is what it said last. It may have changed on another device.",
+    "full": "Your Kettu cloud storage is full ({{used}} of {{limit}}). Stop publishing another page to make room.",
+    "stop": "Stop publishing",
+    "stopNow": "Stop",
+    "stopAsk": "The link will stop opening.",
+    "stopping": "Stopping. It may still open.",
+    "stopped": "Stopped. The link no longer opens, and publishing again makes a new one.",
+    "stoppedCode": "Stopped. The link and its access code no longer work, and publishing again makes a new link.",
+    "follows": "Updates to the newest version on its own",
+    "newest": "Shows the newest version",
+    "behind": "Shows version {{version}}",
+    "failedStill": "{{reason}} {{still}}",
+    "check": "Check",
+    "pending": {
+      "unanswered": "Kettu didn’t answer, so publishing isn’t confirmed.",
+      "unreached": "Kettu can’t be reached, so publishing isn’t confirmed.",
+      "private": "The page may be online, open only to you.",
+      "code": "The page may be online for anyone with the link and the access code.",
+      "public": "The page may be online for anyone with the link.",
+      "otherAccount": "Sign in with the Kettu account you published with to check.",
+      "foot": "May be online",
+      "stopAsk": "Takes the page down."
+    },
+    "unmatched": "The last publish may be online: your account has pages Kettu can’t match to an artifact. Open or stop them in Settings › Artifacts.",
+    "notMade": "Checked. The page isn’t online, so you can publish it again."
   },
   "tools": {
     "label": "Tools"

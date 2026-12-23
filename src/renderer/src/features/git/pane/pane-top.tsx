@@ -29,6 +29,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -191,7 +192,7 @@ export function PaneTools({ status }: { status: GitStatus }) {
           <TooltipContent>{t('pane.more')}</TooltipContent>
         </Tooltip>
         <DropdownMenuContent align="end" className="w-60">
-          <DropdownMenuItem onClick={() => void navigator.clipboard.writeText(name)}>
+          <DropdownMenuItem onClick={() => void copyOrTell(name)}>
             <Glyph icon={Copy01Icon} />
             {t('pane.copyBranch')}
           </DropdownMenuItem>
@@ -291,7 +292,7 @@ export function SyncStrip({
                 icon={Copy01Icon}
                 label={copied ? t('timeline.copied') : t('next.action.copyCommand', { command })}
                 onClick={() =>
-                  void navigator.clipboard.writeText(command).then(() => {
+                  void copyOrTell(command, () => {
                     setCopied(true)
                     setTimeout(() => setCopied(false), 1500)
                   })

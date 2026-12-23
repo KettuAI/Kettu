@@ -1,5 +1,7 @@
 // Pure model, validation, filtering, and persistence helpers for saved multi-host workspaces.
 
+import { randomId } from './random-id'
+
 /** Key identifying this computer inside workspace member lists and sidebar host filters. */
 export const THIS_COMPUTER_HOST_ID = 'this-computer'
 
@@ -44,7 +46,7 @@ export function isWorkspaceFilter(filter: string | null | undefined): boolean {
 
 /** Generates a new unique workspace identifier compatible with `isHostWorkspaceId`. */
 export function createHostWorkspaceId(): string {
-  return crypto.randomUUID()
+  return randomId()
 }
 
 /** Validates a stored workspace identifier. */

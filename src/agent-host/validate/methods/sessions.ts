@@ -694,6 +694,9 @@ export function sessionsValidators(
       if (o.focused !== undefined && typeof o.focused !== 'boolean') {
         throw invalidParams('focused must be a boolean')
       }
+      if (o.reminders !== undefined && typeof o.reminders !== 'boolean') {
+        throw invalidParams('reminders must be a boolean')
+      }
       const { opened } = o
       if (opened !== undefined && !(Array.isArray(opened) && opened.length <= SHOWN_SESSIONS)) {
         throw invalidParams(`opened must be a list of at most ${SHOWN_SESSIONS}`)
@@ -704,6 +707,7 @@ export function sessionsValidators(
         ...(opened !== undefined
           ? { opened: opened.map((value) => sessionId({ sessionId: value })) }
           : {}),
+        ...(o.reminders !== undefined ? { reminders: o.reminders } : {}),
       }
     },
     'sessions.prompt': (params) => {

@@ -683,6 +683,5 @@ export function applyProviderPatchOptimistic(
     ...(patch.budget !== undefined ? { budget: patch.budget } : {}),
     ...(patch.disabled !== undefined ? { disabled: patch.disabled } : {}),
     ...(patch.newModels !== undefined ? { newModels: patch.newModels ?? undefined } : {}),
-    ...(patch.turnedOn !== undefined ? { turnedOn: patch.turnedOn } : {}),
   }
 }

@@ -10,7 +10,7 @@ export interface PartitionedSidebarPages {
 /**
  * Splits `order` into directly visible sidebar pages and hidden pages reachable via the restrained
  * "More" trigger, preserving `order`, avoiding duplicates, and omitting conditionally unavailable
- * pages (such as Remote Desktop when no local or paired host has installed the plugin).
+ * pages (such as Remote Desktop when no computer has a screen to share).
  */
 export function partitionSidebarPages(
   order: readonly SidebarPage[],

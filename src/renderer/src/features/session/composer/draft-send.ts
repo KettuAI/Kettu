@@ -9,9 +9,10 @@ import {
   timedOut,
   type PendingSend,
 } from '@shared/pending-send'
+import { randomId } from '@shared/random-id'
 import type { SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
-import { askWhetherSent, newRequestId } from '@renderer/lib/send-once'
+import { askWhetherSent } from '@renderer/lib/send-once'
 import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
 import { commentsOf, removeComments } from '@renderer/stores/reply-comments'
 import { draftArtifactAttachments, setDraftArtifactAttachments } from './artifact-attachments'
@@ -120,7 +121,7 @@ export function draftSend(
   const pending = nextSend(
     taken.pending,
     { scope, message: messageOf(draft, taken), options: fingerprint(options) },
-    newRequestId,
+    randomId,
   )
   return { pending, again: pending === taken.pending }
 }
@@ -176,9 +177,10 @@ export function watchDraftSend(
 const aside = new Map<string, PendingSend>()
 
 /**
- * A message of the thread went into the draft to be edited: sent now, it is a message of its own,
- * even one cut back to the very words of the send that got no answer, which the host would take
- * for a repeat and drop. `again` when an edit was under way, whose draft Put back returns to.
+ * A message the host had went into the draft, from the thread, the queue or a stopped turn: sent
+ * now, it is a message of its own, even one cut back to the very words of the send that got no
+ * answer, which the host would take for a repeat and drop. `again` when Put back does not return
+ * to this draft: an edit was under way, whose draft it returns to, or none began.
  */
 export function setSendAside(draft: string, again: boolean): void {
   const pending = readPendingSend(draft)

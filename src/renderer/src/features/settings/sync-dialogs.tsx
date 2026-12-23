@@ -34,7 +34,7 @@ import {
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { copyText } from '@renderer/lib/copy-text'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -280,7 +280,7 @@ function SyncKeyDialogBody({
   initialHandoffRole?: SyncHandoffDialogRole
   onClose: () => void
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common'])
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useConfigSyncStore((s) => s.actionError)
@@ -348,14 +348,13 @@ function SyncKeyDialogBody({
 
   const copyRecovery = async () => {
     if (!latestRecovery?.recoveryCode) return
-    try {
-      await navigator.clipboard.writeText(latestRecovery.recoveryCode)
-      setActionError(null)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
-    } catch (error) {
-      setActionError(errorMessage(error))
+    if (!(await copyText(latestRecovery.recoveryCode))) {
+      setActionError(t('common:copyFailed'))
+      return
     }
+    setActionError(null)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1800)
   }
 
   const handleRestoreSubmit = async () => {

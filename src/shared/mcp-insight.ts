@@ -64,6 +64,8 @@ export interface McpToolChanges {
   removed: string[]
   /** When the server first listed something not accepted. */
   since: number
+  /** Another one each time a tool that waits changes once more; absent from an older host. */
+  revision?: string
 }
 
 /** A tool's description and parameters, as accepted or as the server lists it now. */
@@ -79,6 +81,22 @@ export interface McpToolDiff {
   kind: 'added' | 'changed' | 'removed'
   before: McpToolDefinition | null
   after: McpToolDefinition | null
+  /** Stands for `after`, and goes back with its acceptance; absent from an older host. */
+  digest?: string
+}
+
+/** A changed tool as its window showed it, so that only that definition is accepted. */
+export interface McpShownTool {
+  name: string
+  digest: string
+}
+
+/** What the user accepts of a server; refused once the server lists one of the tools another way. */
+export interface McpToolsAcceptance {
+  serverId: string
+  names: string[]
+  /** Left out by an older client, for which the diff it read last counts as what it showed. */
+  shown?: McpShownTool[]
 }
 
 /** How many tools wait to be accepted: the new ones and the changed ones. */

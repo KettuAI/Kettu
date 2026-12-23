@@ -39,6 +39,8 @@ export class SharingError extends Error {
     readonly failure: SharingFailure,
     message: string,
     readonly detail: string | null = null,
+    /** The target may have done what was asked although nothing usable came back. */
+    readonly uncertain = false,
   ) {
     super(message)
     this.name = 'SharingError'

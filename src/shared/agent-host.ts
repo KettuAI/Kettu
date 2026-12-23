@@ -435,6 +435,7 @@ import type {
   McpServerLog,
   McpToolChanges,
   McpToolDiff,
+  McpToolsAcceptance,
   SessionMcpServer,
 } from './mcp-insight'
 import type { ModelRequestRaw, ModelRequestsOverview, ModelRequestsPage } from './model-requests'
@@ -2629,8 +2630,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'market.mcpToolChanges': { params: void; result: McpToolChanges[] }
   // One server's changed tools as accepted and as listed now.
   'market.mcpToolDiff': { params: { serverId: string }; result: McpToolDiff[] }
-  // Accepts these tools as the server lists them now; agents then list its tools again.
-  'market.acceptMcpTools': { params: { serverId: string; names: string[] }; result: void }
+  // Accepts these tools as they were shown; agents then list its tools again.
+  'market.acceptMcpTools': { params: McpToolsAcceptance; result: void }
   // The plugins each Claude Code and Codex agent has of its own, which Kettu only lists.
   'market.ownPlugins': { params: { refresh?: boolean }; result: AgentOwnPlugins }
   // The skills catalog and each agent's own skills.
@@ -3866,9 +3867,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // The sessions a port shows in front, none for a page; a turn that ends out of view is unread.
   // `focused` reports whether that window has OS focus (defaults to true when omitted). `opened`
   // names those the user just opened, which ends their manual unread mark; without it, as from an
-  // older client, each one that comes into view counts as opened.
+  // older client, each one that comes into view counts as opened. `reminders` says that the client
+  // shows reminders itself, so opening a session does not handle its due one.
   'sessions.show': {
-    params: { sessionIds: string[]; focused?: boolean; opened?: string[] }
+    params: { sessionIds: string[]; focused?: boolean; opened?: string[]; reminders?: boolean }
     result: void
   }
   'sessions.prompt': {

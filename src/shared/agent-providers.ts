@@ -49,7 +49,10 @@ export interface AgentProviderBinding {
   terminal?: AgentProviderTerminalConfig
   /** Whether Kettu converts protocols locally when agent and provider differ; defaults to true when absent. */
   convert?: boolean
-  /** Turned on with the provider rather than by the user, so nothing automatic picks from it. */
+  /**
+   * Turned on by a version that did so for every provider, not by the user, so nothing automatic
+   * picks from it. No longer set.
+   */
   auto?: boolean
 }
 

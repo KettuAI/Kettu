@@ -484,10 +484,6 @@ export function validateProviderUpdate(params: unknown): {
   if (p.newModels !== undefined) {
     patch.newModels = p.newModels === null ? null : validateNewModels(p.newModels)
   }
-  if (p.turnedOn !== undefined) {
-    if (p.turnedOn !== false) throw invalidParams('patch.turnedOn can only be false')
-    patch.turnedOn = false
-  }
   return { providerId, patch }
 }
 

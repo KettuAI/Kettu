@@ -16,12 +16,13 @@ type PageEntry = { kind: 'dev-server'; url: string } | { kind: 'file'; path: str
 export type RendererEntry = PageEntry | { kind: 'app'; url: string }
 
 /**
- * The renderer's pages: the main window's, the menu bar panel's, the page overlay's, and computer
- * use's overlay, the light and the label drawn over the desktop while Kettu is in the background.
+ * The renderer's pages: the main window's, the menu bar panel's, the page overlay's, computer use's
+ * overlay, the light and the label drawn over the desktop while Kettu is in the background, and the
+ * page of a window that shows another computer's screen.
  */
-export type RendererPage = 'index' | 'tray' | 'overlay' | 'computer-overlay'
+export type RendererPage = 'index' | 'tray' | 'overlay' | 'computer-overlay' | 'screen'
 
-const PAGES: readonly RendererPage[] = ['index', 'tray', 'overlay', 'computer-overlay']
+const PAGES: readonly RendererPage[] = ['index', 'tray', 'overlay', 'computer-overlay', 'screen']
 
 const devServerUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
 
@@ -39,6 +40,7 @@ const entries: Record<RendererPage, PageEntry> = {
   tray: entryOf('tray'),
   overlay: entryOf('overlay'),
   'computer-overlay': entryOf('computer-overlay'),
+  screen: entryOf('screen'),
 }
 
 /** Where the main window's page is now; the small pages always load from their files. */
@@ -102,7 +104,7 @@ export async function loadRenderer(
  */
 export function isRendererUrl(url: string | undefined): boolean {
   const page = rendererPage(url)
-  return page === 'index' || page === 'tray'
+  return page === 'index' || page === 'tray' || page === 'screen'
 }
 
 /**

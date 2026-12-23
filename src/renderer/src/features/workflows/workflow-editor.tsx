@@ -94,6 +94,7 @@ import {
 } from '@renderer/components/ui/resizable'
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { chooseWorkflowSelection } from '@renderer/features/session/new-session/workflow-choice'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
@@ -821,7 +822,7 @@ export default function WorkflowEditorPage({
 
   const copyYaml = useCallback(() => {
     if (!isWorkflowEditorReady(loadStateRef.current)) return
-    void navigator.clipboard.writeText(draftRef.current.yaml).then(() => {
+    void copyOrTell(draftRef.current.yaml, () => {
       toast(t('editor.copiedYaml'), undefined, { tone: 'success' })
     })
   }, [t])

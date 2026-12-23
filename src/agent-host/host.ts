@@ -565,12 +565,12 @@ import {
   type ProtocolBridgeAnswer,
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
-import { ProviderAutoBind } from './providers/auto-bind'
 import { CodexTerminalCatalogs } from './providers/codex-terminal-catalog'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { ProviderModelWatch } from './providers/model-watch'
 import { createHostProviderLibraryPort } from './providers/port'
+import { ProviderReferences } from './providers/references'
 import { stopLeftoverGateways } from './providers/hermes-gateway'
 import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
 import { hasDeviceTools } from '../device-host/discovery'
@@ -671,6 +671,9 @@ import {
   LAST_EDITS_MS,
   OPTIONS_FRESH_MS,
 } from './host/timings'
+
+/** The viewer of an MCP server's changed tools in this computer's own windows, not a device. */
+const THIS_COMPUTER = 'this-computer'
 
 export class AgentHost {
   readonly diagnostics: Diagnostics
@@ -1046,7 +1049,7 @@ export class AgentHost {
   private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
   /** 协调智能体服务商绑定、加密终端直写、只读发现与 OpenCode 进程级配置注入。 */
   readonly agentProviders: AgentProviderManager
-  private readonly providerAutoBind: ProviderAutoBind
+  private readonly providerReferences: ProviderReferences
   private readonly providerModelWatch: ProviderModelWatch
   readonly protocolBridge: ProtocolBridgeSupervisor
   private sshVault: SshVaultSnapshot = {
@@ -2033,7 +2036,6 @@ export class AgentHost {
       this.agents?.refreshProviderStates()
       this.externalQuotas?.reconcileSources()
       this.hub.broadcast({ type: 'providers.changed' })
-      void this.providerAutoBind?.reconcile()
     })
     this.providerLibrary.onModelsChecked(() => this.hub.broadcast({ type: 'providers.changed' }))
     this.providerModelWatch = new ProviderModelWatch(this.providerLibrary)
@@ -2074,6 +2076,7 @@ export class AgentHost {
     this.mcpAnswers = new Answers(answersFile(options.userDataPath, log))
     this.mcpToolChanges = new ToolChanges(toolsFile(options.userDataPath, log), {
       changed: (serverId) => this.mcpToolsChanged(serverId),
+      redefined: (serverId) => this.tellMcpToolChanges(serverId),
     })
     this.trees = new AgentTrees({
       file: agentProcessesFile(options.userDataPath, log),
@@ -2463,6 +2466,7 @@ export class AgentHost {
     this.plugins = new PluginsService({
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
+      unpacked: this.marketSkills.unpacked,
       log,
       appVersion: options.appVersion,
       platform,
@@ -3305,10 +3309,7 @@ export class AgentHost {
       onTerminalConfigChanged: (agentId, cleared) =>
         this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
     })
-    this.providerAutoBind = new ProviderAutoBind({
-      agentIds: () => this.agents.ids(),
-      harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
-      keysLoaded: () => this.providerLibrary.keysLoaded,
+    this.providerReferences = new ProviderReferences({
       providers: () => this.providerLibrary.list(),
       listComplete: () => this.providerLibrary.listComplete,
       trustList: () => this.providerLibrary.trustList(),
@@ -3317,15 +3318,6 @@ export class AgentHost {
           (config?.bindings ?? []).map((binding) => binding.providerId),
         ),
       unbind: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
-      boundTo: (agentId) =>
-        this.agentProviders.getConfig(agentId).bindings.map((binding) => binding.providerId),
-      bind: (agentId, providerIds) => this.agentProviders.bindByDefault(agentId, providerIds),
-      decided: () => this.agentProvidersData.decided ?? null,
-      saveDecided: (decided) => {
-        this.agentProvidersData = { ...this.agentProvidersData, decided }
-        this.agentProvidersStore.save(this.agentProvidersData)
-      },
-      turnedOn: (providerIds) => this.providerLibrary.markTurnedOn(providerIds),
       log: (message) => this.diagnostics.log('warn', message),
     })
     const claudeTranscriptCache = createClaudeTranscriptPathCache()
@@ -5095,7 +5087,7 @@ export class AgentHost {
         }
       },
       moveProvider: (fromId, toId) =>
-        this.providerAutoBind.moved(fromId, toId, () => this.providerLibrary.move(fromId, toId), [
+        this.providerReferences.moved(fromId, toId, () => this.providerLibrary.move(fromId, toId), [
           () => this.agentProviders.handleProviderMoved(fromId, toId),
           () => this.sessions.moveProvider(fromId, toId),
           () => this.agentOptions.moveProvider(fromId, toId),
@@ -5105,7 +5097,7 @@ export class AgentHost {
           // Clients keep a list of recent models themselves.
           () => this.hub.broadcast({ type: 'providers.changed', moved: { fromId, toId } }),
         ]),
-      onProviderRemoved: (providerId) => this.providerAutoBind.removed(providerId),
+      onProviderRemoved: (providerId) => this.providerReferences.removed(providerId),
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
         this.hub.broadcast({ type: 'market.skillTerminalChanged' })
@@ -5263,7 +5255,7 @@ export class AgentHost {
     await host.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
       writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
     })
-    await host.providerAutoBind.start()
+    await host.providerReferences.start()
     host.agents.refreshProviderStates()
     const notReady = (what: string) => (error: unknown) =>
       writeLog('warn', 'providers', `${what}: ${(error as Error).message}`)
@@ -6057,7 +6049,6 @@ export class AgentHost {
       })
     }
     const removed = await this.agents.settingsChanged(previous, next)
-    void this.providerAutoBind.reconcile()
     if (addedChanged || foldersChanged) {
       void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     }
@@ -7639,7 +7630,6 @@ export class AgentHost {
     } else {
       this.providerLibrary.setSecretKeys({}, false)
     }
-    void this.providerAutoBind.reconcile()
     void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
     void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     // Left out when there are none.
@@ -7906,10 +7896,16 @@ export class AgentHost {
 
   /** A server's tools differ from what was accepted in another way: clients and agents hear. */
   private mcpToolsChanged(serverId: string): void {
+    const server = this.tellMcpToolChanges(serverId)
+    if (server && toolGuard(server) === 'hold') this.mcpRouter.heldChanged(serverId)
+  }
+
+  /** Clients hear how a server's tools differ from what was accepted. */
+  private tellMcpToolChanges(serverId: string): MarketServer | undefined {
     const server = this.routedServers().find((item) => item.id === serverId)
     const changes = server ? this.mcpToolChanges.changes(serverId, toolGuard(server)) : null
     this.hub.broadcast({ type: 'market.mcpToolsChanged', serverId, changes })
-    if (server && toolGuard(server) === 'hold') this.mcpRouter.heldChanged(serverId)
+    return server
   }
 
   /**
@@ -8270,7 +8266,7 @@ export class AgentHost {
         candidates: () => this.lightCandidates(null),
         withProvider: (target, run) => this.runLightWithProvider(target, null, null, run),
       },
-      providerRemoved: (providerId) => this.providerAutoBind.removed(providerId),
+      providerRemoved: (providerId) => this.providerReferences.removed(providerId),
       agentRemoved: async (agentId) => {
         if (!this.agents.has(agentId)) return
         await this.agents.removePluginAgent(agentId)
@@ -10944,12 +10940,18 @@ export class AgentHost {
         this.settings.marketplace.mcp.flatMap(
           (server) => this.mcpToolChanges.changes(server.id, toolGuard(server)) ?? [],
         ),
-      'market.mcpToolDiff': ({ serverId }) => this.mcpToolChanges.diff(serverId),
-      'market.acceptMcpTools': ({ serverId, names }) => {
+      'market.mcpToolDiff': ({ serverId }, { device }) =>
+        this.mcpToolChanges.show(serverId, device?.id ?? THIS_COMPUTER),
+      'market.acceptMcpTools': ({ serverId, names, shown }, { device }) => {
         if (!this.routedServers().some((server) => server.id === serverId)) {
           throw new HostError('not_found', 'This MCP server is no longer installed.')
         }
-        this.mcpToolChanges.accept(serverId, names)
+        const saw = shown
+          ? new Map(shown.map((tool) => [tool.name, tool.digest]))
+          : this.mcpToolChanges.shownTo(device?.id ?? THIS_COMPUTER, serverId)
+        if (this.mcpToolChanges.accept(serverId, names, saw) === 'not-shown') {
+          throw new HostError('conflict', t('hostError.mcpToolsChangedAgain'))
+        }
       },
       'market.mcpStop': async ({ serverId, instance }) => {
         if (!(await this.mcpRouter.stopInstance(serverId, instance))) {
@@ -11510,8 +11512,8 @@ export class AgentHost {
         }
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
-      'sessions.show': ({ sessionIds, focused, opened }, { portId, device }) => {
-        this.reminders.shown(opened ?? sessionIds, device?.id ?? null)
+      'sessions.show': ({ sessionIds, focused, opened, reminders }, { portId, device }) => {
+        this.reminders.shown(opened ?? sessionIds, device?.id ?? null, reminders)
         return sessions.show(sessionIds, portId, focused, opened)
       },
       'sessions.prompt': ({ sessionId, content, language, requestId }, { portId, device }) => {
@@ -13419,12 +13421,7 @@ export class AgentHost {
       'providers.list': () => this.providers.list(),
       'providers.get': ({ providerId }) => this.providers.get(providerId),
       'providers.presets': (params) => this.providers.presets(params ?? undefined),
-      'providers.create': async (input) => {
-        const provider = await this.providers.create(input)
-        // The agents have it by the time the client says it was added.
-        await this.providerAutoBind.reconcile()
-        return provider
-      },
+      'providers.create': (input) => this.providers.create(input),
       'providers.update': ({ providerId, patch }) =>
         this.changeable(providerId, patch).update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) =>
@@ -13434,7 +13431,7 @@ export class AgentHost {
       'providers.clearKey': ({ providerId }) => this.changeable(providerId).clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
         await this.changeable(providerId).remove(providerId)
-        await this.providerAutoBind.removed(providerId)
+        await this.providerReferences.removed(providerId)
       },
       'providers.test': (input) => this.providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
@@ -13456,10 +13453,8 @@ export class AgentHost {
       },
       'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
       'agentProviders.get': ({ agentId }) => this.agentProviders.getConfig(agentId),
-      'agentProviders.setSelected': async ({ agentId, selections }) => {
-        await this.providerAutoBind.decide(agentId)
-        return this.agentProviders.setSelectedProviders(agentId, selections)
-      },
+      'agentProviders.setSelected': ({ agentId, selections }) =>
+        this.agentProviders.setSelectedProviders(agentId, selections),
       'agentProviders.updateBinding': ({ agentId, binding }) =>
         this.agentProviders.updateBinding(agentId, binding),
       'protocolBridge.ensure': () =>
@@ -13467,10 +13462,8 @@ export class AgentHost {
           () => this.protocolBridgeStatus,
           () => this.protocolBridgeStatus,
         ),
-      'agentProviders.disconnect': async ({ agentId, providerId }) => {
-        await this.providerAutoBind.decide(agentId)
-        return this.agentProviders.disconnectProvider(agentId, providerId)
-      },
+      'agentProviders.disconnect': ({ agentId, providerId }) =>
+        this.agentProviders.disconnectProvider(agentId, providerId),
       'agentProviders.setDefault': ({ agentId, choice }) =>
         this.agentProviders.setDefaultSelection(agentId, choice),
       'agentProviders.setOfficialDisabled': ({ agentId, disabled }) =>

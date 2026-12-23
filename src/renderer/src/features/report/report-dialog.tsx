@@ -33,6 +33,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { recordAction } from '@renderer/lib/action-log'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { glideRef } from '@renderer/lib/row-glide'
 import { errorLogSummary, errorMessage, hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -396,7 +397,7 @@ function Submitted({
     [],
   )
   const copy = (): void => {
-    void navigator.clipboard.writeText(report.id).then(() => {
+    void copyOrTell(report.id, () => {
       setCopied(true)
       if (copyTimer.current !== null) clearTimeout(copyTimer.current)
       copyTimer.current = setTimeout(() => {

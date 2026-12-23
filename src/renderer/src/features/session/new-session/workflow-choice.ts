@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import { randomId } from '@shared/random-id'
 import type { AgentId } from '@shared/thread'
 import {
   usableWorkflow,
@@ -70,11 +71,7 @@ export interface WorkflowAiPrefs {
 let nextAiPlanRequestId = 0
 
 function createPlanId(requestId: number): string {
-  const rand =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  return `wfplan-${requestId}-${rand}`
+  return `wfplan-${requestId}-${randomId()}`
 }
 
 function cancelPendingPlanOnHost(pending: AiPlanPendingRequest | null): void {

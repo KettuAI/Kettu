@@ -38,6 +38,9 @@ export interface Sharing {
   /** How many people look at the artifact's page on Kettu now; null when nobody can say. */
   visitors(id: string): Promise<number | null>
   unpublish(id: string): Promise<SharingResult>
+  /** A page no artifact is known to have, by the page's own id. */
+  openPage(ref: string): Promise<SharingOpenResult>
+  stopPage(ref: string): Promise<SharingResult>
   setAuto(enabled: boolean): Promise<SharingResult>
 }
 
@@ -60,6 +63,14 @@ export function createSharing(api: () => KettuApi['sharing']): Sharing {
       return failure(error)
     }
   }
+  const open = async (run: () => Promise<SharingOpenResult>): Promise<SharingOpenResult> => {
+    try {
+      return await run()
+    } catch (error) {
+      console.error('A sharing request failed', error)
+      return { failed: 'failed', message: errorMessage(error) }
+    }
+  }
   return {
     useSharingStore,
     connect: async (token, accountId) => {
@@ -78,14 +89,7 @@ export function createSharing(api: () => KettuApi['sharing']): Sharing {
     setAccess: (id, access, code) => call(() => api().setAccess(id, access, code)),
     setCode: (id, code) => call(() => api().setCode(id, code)),
     newCode: (id) => call(() => api().newCode(id)),
-    openLink: async (id) => {
-      try {
-        return await api().openLink(id)
-      } catch (error) {
-        console.error('A sharing request failed', error)
-        return { failed: 'failed', message: errorMessage(error) }
-      }
-    },
+    openLink: (id) => open(() => api().openLink(id)),
     visitors: async (id) => {
       try {
         return await api().visitors(id)
@@ -95,6 +99,8 @@ export function createSharing(api: () => KettuApi['sharing']): Sharing {
       }
     },
     unpublish: (id) => call(() => api().unpublish(id)),
+    openPage: (ref) => open(() => api().openPage(ref)),
+    stopPage: (ref) => call(() => api().stopPage(ref)),
     setAuto: (enabled) => call(() => api().setAuto(enabled)),
   }
 }

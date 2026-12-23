@@ -135,12 +135,28 @@ export function isTrackableSessionDraftId(id: string): boolean {
 }
 
 /**
- * Whether `id` is tracked in the live reactive sidebar draft set: real sessions plus scoped or
+ * Whether `id` is tracked in the live reactive sidebar draft set: real sessions, scoped or
  * fallback New session drafts (`new`, `new:project:<path>`, `new:scratch:<host|local>[:<folder>]`,
- * `new:sub:<parentId>`), excluding `bot:` and empty or malformed keys.
+ * `new:sub:<parentId>`) and those of a Bot's chats without a session yet (`bot:<botId>[:<chatId>]`),
+ * excluding empty or malformed keys.
  */
 export function isTrackableDraftId(id: string): boolean {
-  return isTrackableSessionDraftId(id) || isTrackableNewSessionDraftId(id)
+  return (
+    isTrackableSessionDraftId(id) ||
+    isTrackableNewSessionDraftId(id) ||
+    parseBotDraftBotId(id) !== null
+  )
+}
+
+/** The key of a Bot chat's draft: its session's, or its empty composer's before it has one. */
+export function botChatDraftId(
+  botId: string,
+  chat: { id: string; kind: string; sessionId: string | null },
+): string {
+  return (
+    chat.sessionId ??
+    resolveBotEmptyComposerTarget({ botId, chatId: chat.id, isMain: chat.kind === 'main' }).draft
+  )
 }
 
 /** Minimal composer draft fields checked to determine whether a session holds an unsent draft. */

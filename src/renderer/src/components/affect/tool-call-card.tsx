@@ -20,6 +20,7 @@ import {
   type TransitionEvent,
 } from "react";
 import { resolveToolCallCardHeadState } from "@shared/tool-call-card";
+import { copyOrTell } from "@renderer/lib/clipboard";
 import { anchorBeforeCollapse, useCollapsibleSticky } from "@renderer/lib/collapsible-sticky";
 import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 
@@ -799,7 +800,7 @@ function CopyButton({ text, label, copiedLabel }: { text: string; label: string;
       data-copied={copied || undefined}
       aria-label={copied ? copiedLabel : label}
       title={copied ? copiedLabel : label}
-      onClick={() => copyText(text).then((ok) => ok && setCopied(true))}
+      onClick={() => void copyOrTell(text, () => setCopied(true))}
     >
       <svg className="ui-tcc__copy-icon" viewBox="0 0 16 16" aria-hidden="true">
         <rect x="5.5" y="5.5" width="8.5" height="8.5" rx="2" />
@@ -1090,23 +1091,6 @@ function highlight(text: string): ReactNode[] {
   }
   if (last < text.length) out.push(text.slice(last));
   return out;
-}
-
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // Older browsers and non-secure contexts
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.cssText = "position:fixed;opacity:0";
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
-  }
 }
 
 const css = /* css */ `

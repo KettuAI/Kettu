@@ -62,6 +62,7 @@ import { formatMemoryLayerNames } from '@renderer/features/settings/memory-provi
 import { FlashContext } from '@renderer/features/settings/model'
 import { PlaceAction } from '@renderer/features/settings/places'
 import { focusedPane } from '@renderer/features/split/layout'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -695,12 +696,9 @@ function PluginDiagnosticsSection({
     const lines = logs.map(
       (entry) => `[${formatLogTime(entry.at)}] ${logLevelTag(entry.level)} ${entry.text}`,
     )
-    try {
-      await navigator.clipboard.writeText([...header, ...lines].join('\n'))
-      toast(t('plugin.diagnostics.copied'), undefined, { tone: 'success' })
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    }
+    await copyOrTell([...header, ...lines].join('\n'), () =>
+      toast(t('plugin.diagnostics.copied'), undefined, { tone: 'success' }),
+    )
   }
 
   return (

@@ -4,7 +4,12 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
+import {
+  ErrorCode,
+  ListToolsResultSchema,
+  McpError,
+  ResultSchema,
+} from '@modelcontextprotocol/sdk/types.js'
 import { runOf, type MarketServer } from '@shared/marketplace'
 import type { McpCheck } from '@shared/mcp-discovery'
 import { createRedactor, REDACTED } from '@shared/log/redact'
@@ -182,11 +187,15 @@ export async function checkMcp(
         let cursor: string | undefined
         const seen = new Set<string>()
         do {
-          const page = await client.listTools(cursor ? { cursor } : undefined, {
-            timeout: timeout + 1000,
-            signal,
-          })
-          listed.push(...page.tools)
+          const answer = await client.request(
+            { method: 'tools/list', ...(cursor ? { params: { cursor } } : {}) },
+            ResultSchema,
+            { timeout: timeout + 1000, signal },
+          )
+          const page = ListToolsResultSchema.parse(answer)
+          // As the server wrote them, which is what the router compares and hands to agents: the
+          // parsed ones lack a parameter named `__proto__`.
+          listed.push(...(answer.tools as unknown[]))
           cursor = page.nextCursor
           if (cursor && seen.has(cursor)) throw new Error('MCP tools pagination repeated a cursor')
           if (cursor) seen.add(cursor)

@@ -1166,38 +1166,6 @@ export class AgentProviderManager {
     return next
   }
 
-  /** Adds providers to an agent that the user has not decided about, leaving the rest as it is. */
-  bindByDefault(agentId: AgentId, providerIds: readonly string[]): Promise<void> {
-    return this.runConfigMutation(agentId, async () => {
-      const harnessId = this.deps.agents.harnessOf(agentId)
-      if (!harnessId || !supportsModelProviders(harnessId)) return
-      const current = this.getConfig(agentId)
-      const bound = new Set(current.bindings.map((binding) => binding.providerId))
-      const unbound = providerIds.filter((providerId) => !bound.has(providerId))
-      const found = await Promise.all(unbound.map((id) => this.port.getProvider(id)))
-      const added = unbound
-        .filter((_, index) => found[index])
-        .map((providerId): AgentProviderBinding => ({
-          providerId,
-          // Only the user's own choice goes into the file the agent's terminal reads.
-          ...(harnessId === 'codex' ? { terminal: { enabled: false } } : {}),
-          auto: true,
-        }))
-      if (added.length === 0) return
-      const bindings = [...current.bindings, ...added]
-      const needsDefault =
-        current.officialDisabled === true && current.defaultSelection?.kind !== 'provider'
-      const defaultSelection = needsDefault
-        ? await this.pickFirstUsableDefault(harnessId, bindings)
-        : current.defaultSelection
-      await this.saveConfig(agentId, {
-        ...current,
-        bindings,
-        ...(defaultSelection ? { defaultSelection } : {}),
-      })
-    })
-  }
-
   /**
    * Updates the model roles, context window, terminal write and conversion toggle of a provider the
    * agent uses. Rejects for one it does not use.
@@ -1220,8 +1188,7 @@ export class AgentProviderManager {
 
     const current = this.getConfig(agentId)
     const existing = current.bindings.find((b) => b.providerId === input.providerId)
-    // Changing a setting never turns a provider on: the agent's switch, an import and the
-    // automatic binding do.
+    // Changing a setting never turns a provider on: the agent's switch and an import do.
     if (!existing) throw new Error(`Provider is not enabled for this agent: ${input.providerId}`)
     let nextTerminal = existing.terminal
     const nextConvert = input.convert !== undefined ? input.convert : existing.convert

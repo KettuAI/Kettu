@@ -5,21 +5,13 @@ import type { AppCommand, KettuApi, QuitRequest } from '@shared/ipc'
 import { isLocale, type Locale } from '@shared/locale'
 import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared/terminal-host'
 import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
-import {
-  REMOTE_DESKTOP_METHODS,
-  type RemoteDesktopBinaryViewerHandle,
-  type RemoteDesktopBinaryViewerOpenParams,
-  type RemoteDesktopEvent,
-  type RemoteDesktopViewerError,
-  type RemoteDesktopViewerInbound,
-  type RemoteDesktopViewerOutbound,
-  type RemoteDesktopViewerToHostControl,
-} from '@shared/remote-desktop'
+import { REMOTE_DESKTOP_METHODS, type RemoteDesktopEvent } from '@shared/remote-desktop'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
 import { hostTransport, invoke, send, subscribe } from './ipc'
 import { PortClient, type ClientPort } from './port-client'
+import { openRemoteDesktopBinaryViewer } from './rd-viewer'
 
 const agents = new PortClient<HostEvent>({
   label: 'agent host',
@@ -74,131 +66,6 @@ const remoteDesktop = new PortClient<RemoteDesktopEvent>({
   transport: hostTransport('remote-desktop'),
   lazy: true,
 })
-
-let nextRdViewerSessionId = 1
-const pendingRdViewerSessions = new Map<
-  number,
-  {
-    closed: boolean
-    attach: (port: ClientPort) => void
-    fail: (error: RemoteDesktopViewerError) => void
-  }
->()
-
-ipcRenderer.on('remote-desktop:viewer-port', (event, sessionId: number) => {
-  const [port] = event.ports as unknown as ClientPort[]
-  const entry = pendingRdViewerSessions.get(sessionId)
-  pendingRdViewerSessions.delete(sessionId)
-  if (!port) {
-    if (entry && !entry.closed) {
-      entry.fail({ code: 'unavailable', message: 'Remote host service is not running' })
-    }
-    return
-  }
-  if (!entry || entry.closed) {
-    port.close()
-    return
-  }
-  entry.attach(port)
-})
-
-function openRemoteDesktopBinaryViewer(
-  hostId: string | null,
-  params?: RemoteDesktopBinaryViewerOpenParams,
-): RemoteDesktopBinaryViewerHandle {
-  const sessionId = nextRdViewerSessionId++
-  const listeners = new Set<(message: RemoteDesktopViewerInbound) => void>()
-  const queuedInbound: RemoteDesktopViewerInbound[] = []
-  const queuedOutbound: RemoteDesktopViewerToHostControl[] = []
-  let port: ClientPort | null = null
-  let closed = false
-
-  const deliver = (message: RemoteDesktopViewerInbound): void => {
-    if (closed) return
-    if (listeners.size === 0) {
-      if (queuedInbound.length < 256) queuedInbound.push(message)
-      return
-    }
-    for (const listener of [...listeners]) listener(message)
-  }
-
-  const entry = {
-    closed: false,
-    attach: (nextPort: ClientPort): void => {
-      if (closed) {
-        nextPort.close()
-        return
-      }
-      port = nextPort
-      nextPort.onmessage = (ev: { data: unknown }) => {
-        if (closed || !ev.data || typeof ev.data !== 'object') return
-        deliver(ev.data as RemoteDesktopViewerInbound)
-      }
-      nextPort.start()
-      for (const msg of queuedOutbound.splice(0)) {
-        if (closed) break
-        nextPort.postMessage({
-          type: 'control',
-          message: msg,
-        } satisfies RemoteDesktopViewerOutbound)
-      }
-    },
-    fail: (error: RemoteDesktopViewerError): void => {
-      if (closed) return
-      deliver({ type: 'error', error })
-    },
-  }
-
-  if (typeof hostId !== 'string' || hostId.length === 0) {
-    queueMicrotask(() => {
-      deliver({ type: 'fallback-rpc', routeKind: 'local' })
-    })
-  } else {
-    pendingRdViewerSessions.set(sessionId, entry)
-    send('remote-desktop:open-viewer', sessionId, hostId, params)
-  }
-
-  return {
-    send(message) {
-      if (closed) return
-      if (port) {
-        port.postMessage({ type: 'control', message } satisfies RemoteDesktopViewerOutbound)
-      } else if (queuedOutbound.length < 128) {
-        queuedOutbound.push(message)
-      }
-    },
-    onMessage(listener) {
-      listeners.add(listener)
-      if (queuedInbound.length > 0) {
-        for (const msg of queuedInbound.splice(0)) {
-          if (closed || !listeners.has(listener)) break
-          listener(msg)
-        }
-      }
-      return () => {
-        listeners.delete(listener)
-      }
-    },
-    close() {
-      if (closed) return
-      closed = true
-      entry.closed = true
-      pendingRdViewerSessions.delete(sessionId)
-      listeners.clear()
-      queuedInbound.length = 0
-      queuedOutbound.length = 0
-      if (port) {
-        try {
-          port.postMessage({ type: 'close' } satisfies RemoteDesktopViewerOutbound)
-        } catch {
-          // Ignore close send errors.
-        }
-        port.close()
-        port = null
-      }
-    },
-  }
-}
 
 // Without a listener, main falls back to a native dialog instead of waiting forever.
 const quitListeners = new Set<(request: QuitRequest) => void>()
@@ -522,6 +389,8 @@ const api: KettuApi = {
     openLink: (id) => invoke('sharing:open-link', id),
     visitors: (id) => invoke('sharing:visitors', id),
     unpublish: (id) => invoke('sharing:unpublish', id),
+    openPage: (ref) => invoke('sharing:open-page', ref),
+    stopPage: (ref) => invoke('sharing:stop-page', ref),
     setAuto: (enabled) => invoke('sharing:set-auto', enabled),
     onChanged: onSharingChanged,
   },
@@ -906,6 +775,14 @@ const api: KettuApi = {
     onConnection: (listener) => remoteDesktop.onConnection(listener),
     openBinaryViewer: (hostId, params) => openRemoteDesktopBinaryViewer(hostId, params),
   } as KettuApi['remoteDesktop'],
+  screenWindows: {
+    list: () => invoke('screen-windows:list'),
+    onChanged: subscribe('screen-windows:changed'),
+    open: (handover) => send('screen-window:open', handover),
+    focus: (hostId) => send('screen-window:focus', hostId),
+    askBack: (hostId) => send('screen-window:ask-back', hostId),
+    close: (hostId) => send('screen-window:close', hostId),
+  },
 }
 
 contextBridge.exposeInMainWorld('kettu', api)

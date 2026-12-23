@@ -2184,6 +2184,9 @@
     "nativeTwice": "it brings two programs for {{pair}}.",
     "nativePermission": "it brings a program of its own and doesn’t ask for the permission native.",
     "nativeMissing": "it asks for the permission native and names no program under native.programs.",
+    "zipNested": "Its plugin.json is in the folder {{folder}}. Zip that folder on its own, then choose the new .zip.",
+    "zipSeveral": "It holds {{total}} plugins: {{folders}}. Choose a .zip with one plugin.",
+    "zipEmpty": "This .zip holds nothing Kettu can add. A plugin’s .zip has its plugin.json at the top, or in the one folder there.",
     "nativePathPublished": "its program is named by path, a file in its author’s folder. A published plugin names a file of a release.",
     "unsafePath": "it names a path outside the package, {{path}}.",
     "link": "{{path}} is a link, and a plugin may hold none.",
@@ -2497,7 +2500,8 @@
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping",
     "noticeNotFound": "That notice no longer exists",
-    "noticeCannotDismiss": "Only recovered turn-failed notices can be dismissed"
+    "noticeCannotDismiss": "Only recovered turn-failed notices can be dismissed",
+    "mcpToolsChangedAgain": "The server changed them again. Look at them once more, then accept."
   },
   "agentFile": {
     "foreign": "{{file}} is not one of the session's agent's files",
@@ -3019,6 +3023,7 @@
     "late": "Meant for {{time}}",
     "notFound": "This reminder is gone",
     "handled": "This reminder was already handled",
+    "changed": "This reminder was changed on another device",
     "past": "That time has passed",
     "tooFar": "That time is too far away",
     "archived": "Restore the session to set a reminder"

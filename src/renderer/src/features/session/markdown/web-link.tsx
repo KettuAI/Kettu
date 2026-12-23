@@ -34,6 +34,7 @@ import {
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import {
   REFERENCE_CARD_CLASS,
   ReferenceCard,
@@ -404,7 +405,7 @@ function OuterWebLink({
     withSiteDomains(() => run(planLinkOpenIn(url, prefs(), context, known(), destination)))
   const openFromClick = (other: boolean) =>
     withSiteDomains(() => run(planLinkOpen(url, prefs(), context, known(), other)))
-  const copy = (text: string) => void navigator.clipboard.writeText(text)
+  const copy = (text: string) => void copyOrTell(text)
 
   // Mod+Enter in the menu takes the other place, as a Mod-click does.
   const onMenuKey = (event: KeyboardEvent) => {

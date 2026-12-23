@@ -31,8 +31,8 @@ export type BotMenuItem =
 
 /** 决定侧边栏 Bot 菜单展示哪些分组与禁用状态的上下文。 */
 export interface BotMenuContext {
-  /** 是否存在多条开放对话（仅多对话时展示展开/收起入口）。 */
-  hasMultipleChats: boolean
+  /** 是否有可展开的内容：多条开放对话，或进行中的工作会话。 */
+  expandable: boolean
   /** 当前客户端是否能直接在系统文件管理器中打开该 Bot 的本地工作区。 */
   revealable: boolean
   /** 该 Bot 所属电脑是否离线。 */
@@ -41,11 +41,11 @@ export interface BotMenuContext {
 
 /**
  * A Bot row's menu in groups: start, edit and file, its files, then pause and delete. Expand
- * conversations shows only with several chats, Show workspace only where it can be revealed.
+ * conversations shows only when the row opens, Show workspace only where it can be revealed.
  */
 export function botMenuGroups(ctx: BotMenuContext): BotMenuItem[][] {
   return [
-    ['newChat', 'edit', 'group', ...(ctx.hasMultipleChats ? (['toggleChats'] as const) : [])],
+    ['newChat', 'edit', 'group', ...(ctx.expandable ? (['toggleChats'] as const) : [])],
     [...(ctx.revealable ? (['showInFileManager'] as const) : []), 'export'],
     ['togglePause', 'delete'],
   ]

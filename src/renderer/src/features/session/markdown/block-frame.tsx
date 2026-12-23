@@ -14,6 +14,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { SegmentedControl } from '@renderer/components/segmented-control'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
 
@@ -368,7 +369,10 @@ export function BlockAction({
   )
 }
 
-/** Copies `text` (or what the function returns, at the click) and shows a check for a moment. */
+/**
+ * Copies `text` (or what the function returns, at the click) and shows a check for a moment. With
+ * nothing to copy the clipboard keeps what it holds.
+ */
 export function BlockCopy({
   text,
   label,
@@ -385,7 +389,9 @@ export function BlockCopy({
       className={className}
       data-copied={copied || undefined}
       onClick={() => {
-        void navigator.clipboard.writeText(typeof text === 'function' ? text() : text).then(() => {
+        const copy = typeof text === 'function' ? text() : text
+        if (copy === '') return
+        void copyOrTell(copy, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })

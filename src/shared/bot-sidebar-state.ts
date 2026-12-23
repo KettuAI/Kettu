@@ -1,6 +1,11 @@
 // Pure helpers for immediate Bot sidebar live working state and Bot-created workflow attribution (#3981).
 
-import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import {
+  hasActiveBackgroundWork,
+  isActivelyRunning,
+  showsFailure,
+  type SessionSummary,
+} from '@shared/agent-host'
 import { botChats, type BotChat, type BotRequest, type BotStatus, type BotView } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { TaskSummary } from '@shared/workflow'
@@ -21,6 +26,8 @@ export interface BotLiveSidebarState {
   isLiveWorking: boolean
   /** Number of live running open chats, work sessions, workflows, or optimistic in-flight sends. */
   liveWorkingCount: number
+  /** The part of `liveWorkingCount` whose turn runs now, not only work its last turn left behind. */
+  liveForegroundCount: number
   /** Single active running workflow title when work is driven by a single workflow task. */
   singleWorkflowTitle: string | null
   /** Count of live waiting open chats (awaiting_permission) and Bot-owned waiting workflows. */
@@ -31,18 +38,38 @@ export interface BotLiveSidebarState {
   effectiveStatus: BotStatus
 }
 
-function isLiveChatRunning(summary: SessionSummary | undefined): boolean {
-  if (!summary || summary.archivedAt !== null) return false
-  if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) return false
-  return isActivelyRunning(summary) || summary.status === 'starting'
+/**
+ * Whether only work its last turn left behind goes on: sub-agents, commands or reports owed to it.
+ * A timer set for later shows on the session's own row but keeps no Bot busy.
+ */
+export function isPendingInBackground(summary: SessionSummary): boolean {
+  if (summary.archivedAt !== null || showsFailure(summary)) return false
+  if (isActivelyRunning(summary) || summary.status === 'starting') return false
+  if (summary.workPending === true) return true
+  const still = summary.stillRunning
+  if (still) {
+    const { commands, subagents, monitors = 0, workflows = 0 } = still
+    return commands + subagents + monitors + workflows > 0 || still.unnamed === true
+  }
+  return hasActiveBackgroundWork(summary)
 }
 
-function isLiveWorkRunning(summary: SessionSummary): boolean {
+export function isLiveChatRunning(summary: SessionSummary | undefined): boolean {
+  if (!summary || summary.archivedAt !== null) return false
+  if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) return false
+  return (
+    isActivelyRunning(summary) || summary.status === 'starting' || isPendingInBackground(summary)
+  )
+}
+
+export function isLiveWorkRunning(summary: SessionSummary): boolean {
   if (summary.archivedAt !== null) return false
   if ((summary.directPermissionCount ?? 0) > 0) return false
   // bot_work sessions in awaiting_permission without direct user permission are being auto-reviewed by the Bot.
   if (summary.status === 'awaiting_permission') return true
-  return isActivelyRunning(summary) || summary.status === 'starting'
+  return (
+    isActivelyRunning(summary) || summary.status === 'starting' || isPendingInBackground(summary)
+  )
 }
 
 /**
@@ -67,6 +94,7 @@ export function resolveBotLiveSidebarState(input: BotLiveSidebarInput): BotLiveS
     return {
       isLiveWorking: false,
       liveWorkingCount: 0,
+      liveForegroundCount: 0,
       singleWorkflowTitle: null,
       liveWaitingCount: 0,
       waitingWorkflowTitle: null,
@@ -76,6 +104,7 @@ export function resolveBotLiveSidebarState(input: BotLiveSidebarInput): BotLiveS
 
   let runningChats = 0
   let waitingChats = 0
+  let pendingCount = 0
   for (const chat of openChats) {
     if (chat.archived || !chat.sessionId) continue
     const summary = chatSummaries[chat.sessionId]
@@ -84,12 +113,15 @@ export function resolveBotLiveSidebarState(input: BotLiveSidebarInput): BotLiveS
       waitingChats++
     } else if (isLiveChatRunning(summary)) {
       runningChats++
+      if (isPendingInBackground(summary)) pendingCount++
     }
   }
 
   let runningWork = 0
   for (const summary of workSummaries) {
-    if (isLiveWorkRunning(summary)) runningWork++
+    if (!isLiveWorkRunning(summary)) continue
+    runningWork++
+    if (isPendingInBackground(summary)) pendingCount++
   }
 
   const runningWorkflows: TaskSummary[] = []
@@ -115,6 +147,7 @@ export function resolveBotLiveSidebarState(input: BotLiveSidebarInput): BotLiveS
   return {
     isLiveWorking,
     liveWorkingCount,
+    liveForegroundCount: liveWorkingCount - pendingCount,
     singleWorkflowTitle:
       runningWorkflows.length === 1 && runningChats === 0 && runningWork === 0
         ? runningWorkflows[0]!.title

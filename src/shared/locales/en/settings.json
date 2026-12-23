@@ -2487,7 +2487,7 @@
       "unread": "Shows once {{name}} has started.",
       "hint": "{{name}} signs in to each provider itself: Add provider opens {{name}} in a terminal, where /login signs in to a subscription or an API key is set. Kettu never sees the credentials.",
       "title": "Model providers",
-      "sectionSubtitle": "All on by default. Turn off what you do not want in {{agent}}",
+      "sectionSubtitle": "Turn on the ones to use in {{agent}}",
       "pickButton": "Choose providers",
       "emptyTitle": "No model providers selected",
       "emptyCatalogLead": "No model providers added yet. Pick one to add and enable it right here:",
@@ -2843,8 +2843,8 @@
     "browser": "The built-in browser, the desktop browser connection, sign-ins, how links open and site data.",
     "browserWeb": "Links in agents’ replies open in a new tab.",
     "harnesses": "The programs agents run on: Claude Code, Codex and the rest. Kettu uses what is already on your computer, and installs a copy only when there is none.",
-    "providers": "Ready once added: the models of every provider that is on show up in each agent’s model menu.",
-    "providers_web": "Ready once added: the models of every provider that is on show up in each agent’s model menu on {{host}}. API keys stay encrypted on {{host}}.",
+    "providers": "Third-party APIs and local proxies. Choose which agents show each one’s models.",
+    "providers_web": "Third-party APIs and local proxies on {{host}}. Choose which agents show each one’s models. API keys stay encrypted on {{host}}.",
     "memory": "What agents learn about you and about each project, kept on this computer and handed to every agent.",
     "memory_web": "What agents learn about you and about each project, kept on {{host}} and handed to every agent there.",
     "hosts": "Other computers running Kettu that this one connects to. Their sessions show up in your sidebar.",
@@ -3100,11 +3100,20 @@
       "otherKettuUnnamed": "Published with another Kettu account. Sign in with that account to change it.",
       "signedOut": "Sign in to Kettu with the account that published it to change it.",
       "cloudOff": "Kettu cloud is off on this computer. Unpublish this page at kettu.sh.",
-      "otherAccountBadge": "Another account"
+      "otherAccountBadge": "Another account",
+      "unanswered": "No page is confirmed. A publish got no answer: check it in that artifact’s Share panel."
     },
     "none": {
       "title": "Sharing needs the desktop app",
       "body": "Kettu’s desktop app publishes artifacts, and {{host}} runs Kettu without it."
+    },
+    "unlinked": {
+      "title": "Not linked to an artifact",
+      "description": "Pages in your Kettu account that don’t belong to any artifact on this computer. They may be from another computer or an earlier version.",
+      "description_web": "Pages in your Kettu account that don’t belong to any artifact on {{host}}. They may be from another computer or an earlier version.",
+      "published": "Published {{ago}}",
+      "open": "Open",
+      "stopBody": "The link stops opening for everyone, also if another computer published the page. This can’t be undone."
     }
   },
   "hosts": {
@@ -3968,20 +3977,43 @@
       "description": "What your devices show for it."
     },
     "remoteDesktop": {
-      "name": "Remote Desktop",
-      "description": "View and control this computer’s screen from your paired devices over an end-to-end encrypted stream.",
-      "keywords": "remote desktop screen share control vnc rdp stream marketplace plugin",
-      "manage": "Manage in Marketplace",
-      "install": "Install in Marketplace",
-      "openAria": "Manage Remote Desktop in Marketplace",
-      "installAria": "Open Marketplace to install Remote Desktop",
-      "status": {
-        "notInstalled": "Not installed · Available in Marketplace › Discover › Plugins",
-        "permissionsRequired": "Permissions required · Grant Screen Recording & Accessibility in Marketplace",
-        "off": "Off · Enable in Marketplace to allow paired devices to view or control this screen",
-        "ready": "Ready · Paired devices can view and control this screen",
-        "connected_one": "Connected · {{count}} viewer active",
-        "connected_other": "Connected · {{count}} viewers active"
+      "group": "Remote Desktop",
+      "name": "Allow remote control of this computer",
+      "description": "Your paired devices can see this screen and control it. Only you can turn this on, at this computer.",
+      "keywords": "remote desktop screen share control view vnc rdp phone",
+      "connected_one": "{{count}} device is connected.",
+      "connected_other": "{{count}} devices are connected.",
+      "stop": "Stop from anywhere:",
+      "noProgram": "This build of Kettu cannot share this computer’s screen.",
+      "needsRemote": "Remote access is off, so your devices cannot reach this computer yet.",
+      "screenRecording": {
+        "name": "Screen Recording",
+        "description": "Shows this screen on your devices. macOS asks for it for Kettu.",
+        "keywords": "remote desktop permission screen recording macos privacy"
+      },
+      "accessibility": {
+        "name": "Accessibility",
+        "description": "Lets your devices move the pointer and type. macOS asks for it for Kettu.",
+        "keywords": "remote desktop permission accessibility macos privacy keyboard mouse"
+      },
+      "quality": {
+        "name": "Picture quality",
+        "description": "What a new connection starts with. It can be changed while connected.",
+        "keywords": "remote desktop quality smooth sharp resolution",
+        "smooth": "Smooth",
+        "auto": "Auto",
+        "crisp": "Crisp",
+        "native": "Native"
+      },
+      "lock": {
+        "name": "Lock the screen when a session ends",
+        "description": "Locks this computer once the last device that controlled it disconnects.",
+        "keywords": "remote desktop lock screen disconnect"
+      },
+      "modifiers": {
+        "name": "Match shortcut keys between systems",
+        "description": "Command on a Mac works as Ctrl on Windows, and the other way round.",
+        "keywords": "remote desktop modifier keys command control ctrl shortcut"
       }
     },
     "devices": {
@@ -5643,9 +5675,6 @@
       "notConnected": "No agent uses it yet",
       "localStopped": "Not running",
       "noBalance": "—",
-      "turnedOn_one": "No agent used {{names}} before. It is in the model menu now.",
-      "turnedOn_other": "No agent used {{names}} before. They are in the model menu now.",
-      "turnedOnRead": "Got it",
       "switchedOff": "Off",
       "noneInMenu": "No models in the menu",
       "modelsNamed_one": "{{model}}",
@@ -5655,7 +5684,7 @@
       "newCount_one": "{{count}} new",
       "newCount_other": "{{count}} new",
       "colInMenu": "Models in the menu",
-      "emptySubtitle": "Use your own API keys or a local proxy. Once added, the models show up in every agent’s model menu."
+      "emptySubtitle": "Use your own API keys or a local proxy, and choose the agents that show its models in their menus."
     },
     "catalog": {
       "searchPlaceholder": "Search {{count}} providers or model names (e.g. deepseek, claude, gemini)…",
@@ -5873,12 +5902,6 @@
         "sourceCustom": "Custom",
         "reasoning": "Reasoning"
       },
-      "usedBy": {
-        "group": "Used in",
-        "description": "Choose which agents use this provider on each agent’s page; click a row to open it.",
-        "empty": "No agents use this provider yet.",
-        "allEnabledModels": "All enabled models available"
-      },
       "remove": {
         "group": "Remove",
         "label": "Remove this provider",
@@ -5890,6 +5913,17 @@
       "offEverywhere": "Off, in no menu",
       "rename": "Rename",
       "pluginNote": "Its key and address are set in the plugin. An agent uses it once you turn it on for that agent."
+    },
+    "agents": {
+      "title": "Used in",
+      "count_one": "{{selected}} of {{count}} agent",
+      "count_other": "{{selected}} of {{count}} agents",
+      "turnOnAll": "Turn on for all",
+      "turnOffAll": "Turn off for all",
+      "none": "No agent here can use it yet.",
+      "addHint": "Optional, change it any time",
+      "turnOnFailed": "Couldn’t turn it on for {{agents}}: {{error}}",
+      "turnOffFailed": "Couldn’t turn it off for {{agents}}: {{error}}"
     },
     "add": {
       "title": "Add provider",
@@ -6092,7 +6126,10 @@
       "providerRemoved": "{{name}} removed",
       "providerAdded_one": "{{name}} added. {{count}} model is in the menu.",
       "providerAdded_other": "{{name}} added. {{count}} models are in the menu.",
-      "chooseModel": "Choose a model"
+      "chooseModel": "Choose a model",
+      "addedOff": "{{name}} added. Choose the agents that use it.",
+      "addedNotOn": "{{name}} added, but it couldn’t be turned on for {{agents}}: {{error}}",
+      "chooseAgent": "Choose agents"
     },
     "newModels": {
       "title": "When new models come out",

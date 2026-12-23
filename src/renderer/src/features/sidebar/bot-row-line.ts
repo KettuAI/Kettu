@@ -26,7 +26,7 @@ import {
   splitQualifier,
 } from '@renderer/features/session/composer/model-list'
 import { folderStatusCounts } from './folder-status'
-import type { RowStatus } from './row-status'
+import type { Background, RowStatus } from './row-status'
 
 /** 跨主机任务正在执行或等待的目标电脑信息。 */
 export type BotLineHost = BotSidebarWorkingHost
@@ -338,7 +338,7 @@ export function formatBotModelShort(
 /**
  * 聚合 Bot 卡片顶栏状态标：
  * 等待审批/失败/运行聚合 Bot 及其工作树，但未读严格以 `unreadState`（Bot 自身 + 开放对话）
- * 为唯一事实源，彻底避免隐藏的 `bot_work` 幽灵未读锁死蓝点。
+ * 为唯一事实源，彻底避免隐藏的 `bot_work` 幽灵未读锁死蓝点。`background` 为本行代表的对话与工作仍在后台进行的部分。
  */
 export function botStatus(
   bot: BotView,
@@ -346,6 +346,7 @@ export function botStatus(
   unreadState: Pick<BotUnreadState, 'hasUnread'>,
   away: boolean,
   live?: BotLiveSidebarState,
+  background: Background | null = null,
 ): RowStatus {
   const counts = folderStatusCounts(tree, { away })
   if (away) {
@@ -359,16 +360,20 @@ export function botStatus(
       unread: false,
     }
   }
+  // Work left behind by a turn shows as such, unless something else runs too.
+  const onlyPending =
+    live !== undefined && live.liveWorkingCount > 0 && live.liveForegroundCount === 0
   const running =
     !bot.paused &&
-    ((counts?.running ?? 0) > 0 || bot.status === 'running' || Boolean(live?.isLiveWorking))
+    ((counts?.running ?? 0) > 0 ||
+      (!onlyPending && (bot.status === 'running' || Boolean(live?.isLiveWorking))))
   return {
     waiting: Math.max(counts?.waiting ?? 0, bot.needsYouCount, live?.liveWaitingCount ?? 0),
     failed: !running && (counts?.failed ?? 0) > 0,
     // Paused Bot avatars show their own paused state; the primary slot does not show running.
     running,
     interrupted: !running && (counts?.interrupted ?? 0) > 0,
-    background: null,
+    background: running || bot.paused ? null : background,
     starting: (counts?.starting ?? 0) > 0,
     unread: unreadState.hasUnread,
   }

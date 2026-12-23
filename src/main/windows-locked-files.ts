@@ -388,6 +388,7 @@ export async function collectWindowsUpdateTargetFiles(
   await addIfExists(joinPath(normDir, 'Uninstall Kettu.exe'))
   await addIfExists(joinPath(normDir, 'resources', 'elevate.exe'))
   await addIfExists(joinPath(normDir, 'resources', 'cua-driver', 'cua-driver.exe'))
+  await addIfExists(joinPath(normDir, 'resources', 'remote-desktop', 'kettu-remote-desktop.exe'))
 
   try {
     const topEntries = await readdir(normDir, { withFileTypes: true })

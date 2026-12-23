@@ -14,6 +14,16 @@ export type ShareAccess = 'private' | 'code' | 'public'
 
 export const SHARE_ACCESS: readonly ShareAccess[] = ['private', 'code', 'public']
 
+/** The wider of two levels: the one more people can open a page at. */
+export function widestAccess(a: ShareAccess, b: ShareAccess): ShareAccess {
+  return SHARE_ACCESS.indexOf(a) >= SHARE_ACCESS.indexOf(b) ? a : b
+}
+
+/** The level to show for a page: the widest it may have while a change to it is unanswered. */
+export function shownAccess(page: Pick<PublishedArtifact, 'access' | 'unconfirmed'>): ShareAccess {
+  return page.unconfirmed ?? page.access
+}
+
 /** What a new page published to Kettu is, unless the user picks another level. */
 export const DEFAULT_SHARE_ACCESS: ShareAccess = 'private'
 
@@ -106,6 +116,43 @@ export interface PublishedArtifact {
   code: string | null
   /** The service takes no access code for the page for now, after too many wrong ones. */
   codeLocked: boolean
+  /**
+   * A change to who can open the page, its code or its being online got no answer, so `access` and
+   * `code` may be out of date: the widest level the page may have. Absent once the service has said
+   * again, and from hosts older than 0.1.102.
+   */
+  unconfirmed?: ShareAccess
+}
+
+/**
+ * An artifact's first publish to Kettu that got no answer: its page may be online, so the artifact
+ * is neither published nor not.
+ */
+export interface UnansweredArtifact {
+  /** The artifact's id. */
+  id: string
+  /** The level asked for: who can open the page if it is online. */
+  access: ShareAccess
+  /** Sent with another account than the one signed in, which alone can check. */
+  otherAccount: boolean
+  /**
+   * The account's pages were read and which one it is, if any, cannot be told: the ones it may be
+   * are among `unlinked`, and the artifact can be published again.
+   */
+  unmatched?: true
+}
+
+/**
+ * A page of the Kettu account that no artifact of the host is known to have, such as one published
+ * from another computer or left by an earlier version.
+ */
+export interface UnlinkedPage {
+  /** The page's own id at the service. */
+  ref: string
+  url: string
+  access: ShareAccess
+  /** Null from a service that does not say. */
+  createdAt: number | null
 }
 
 /** A Kettu account's cloud storage, in bytes, as the service last said. */
@@ -120,6 +167,8 @@ export interface KettuSharing {
   account: { email: string } | null
   /** Null until the service answered for the account signed in. */
   storage: SharingStorage | null
+  /** The service could not be asked about the pages last time, so they are as it said before that. */
+  unreached?: true
 }
 
 /** An account a token can publish to, for the user to choose from. */
@@ -152,6 +201,10 @@ export interface SharingStatus {
   cloudflare: CloudflareAccount | null
   published: PublishedArtifact[]
   auto: AutoPublish
+  /** Absent when there are none, and from hosts older than 0.1.102. */
+  unanswered?: UnansweredArtifact[]
+  /** The signed-in Kettu account's, as last listed; absent as `unanswered` is. */
+  unlinked?: UnlinkedPage[]
 }
 
 /**
@@ -187,10 +240,37 @@ export type SharingFailure =
   | 'failed'
 
 export type SharingResult =
-  { status: SharingStatus } | { failed: SharingFailure; message: string | null }
+  | { status: SharingStatus }
+  | {
+      failed: SharingFailure
+      message: string | null
+      /**
+       * Changing or stopping a page failed and it is certainly as it was before. Without it nobody
+       * can say, as when the host itself did not answer or is older than 0.1.102.
+       */
+      unchanged?: true
+    }
 
 /** A one-time address that opens the publisher's own page, or why there is none. */
 export type SharingOpenResult = { url: string } | { failed: SharingFailure; message: string | null }
 
 /** What a connect answers: the account kept, a failure, or the accounts the token reaches. */
 export type SharingConnectResult = SharingResult | { accounts: CloudflareAccountChoice[] }
+
+/** The calls about one page that is online; `ipc.ts` holds the others. */
+export interface SharingPageInvokes {
+  'sharing:open-link': { args: [id: string]; result: SharingOpenResult }
+  'sharing:visitors': { args: [id: string]; result: number | null }
+  'sharing:unpublish': { args: [id: string]; result: SharingResult }
+  // A page of the account that no artifact is known to have, by its own id at the service.
+  'sharing:open-page': { args: [ref: string]; result: SharingOpenResult }
+  'sharing:stop-page': { args: [ref: string]; result: SharingResult }
+}
+
+/** The account's pages that no artifact is known to have, each by its own id at the service. */
+export interface UnlinkedPagesApi {
+  /** An address that opens the page for its publisher. */
+  openPage(ref: string): Promise<SharingOpenResult>
+  /** Takes the page down. */
+  stopPage(ref: string): Promise<SharingResult>
+}

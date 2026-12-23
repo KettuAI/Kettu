@@ -23,6 +23,7 @@ import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { countdown } from '@renderer/lib/format'
 import { errorMessage, isWindowRevokedError, reloadAppWindow } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -40,7 +41,6 @@ import { HOSTED_WEB_URL } from '@shared/remote/pairing'
 import { browserLinks } from './pair-links'
 import { relayHostName } from './relay-text'
 import { QrCode } from './qr-code'
-import { copyText } from './remote-web-admin'
 import { DeviceIcon, DeviceTile } from './remote-parts'
 import { deviceLine } from './remote-text'
 import {
@@ -471,9 +471,7 @@ function ShortCodeBox({ code, disabled }: { code: string; disabled: boolean }) {
         disabled={disabled}
         icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
         onClick={() => {
-          void copyText(code).then((ok) => {
-            if (ok) setCopied(true)
-          })
+          void copyOrTell(code, () => setCopied(true))
         }}
       >
         {copied ? t('remote.pair.copied') : t('remote.pair.copyCode')}
@@ -506,9 +504,7 @@ function LinkBox({ link, disabled }: { link: string | null; disabled: boolean })
         icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
         onClick={() => {
           if (!link) return
-          void copyText(link).then((ok) => {
-            if (ok) setCopied(true)
-          })
+          void copyOrTell(link, () => setCopied(true))
         }}
       >
         {copied ? t('remote.pair.copied') : t('remote.pair.copy')}

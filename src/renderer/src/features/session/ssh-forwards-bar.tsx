@@ -14,6 +14,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SshPortForward } from '@shared/ssh-vault'
 import { toast } from '@renderer/components/ui/toast'
+import { copyText } from '@renderer/lib/copy-text'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useOtherHost } from '@renderer/stores/hosts'
@@ -67,14 +68,14 @@ export const SshForwardsBar = memo(function SshForwardsBar({
         openLinkIn(forward.previewUrl, 'session', sessionId)
         return
       }
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(forward.previewUrl).then(
-          () => toast(t('ssh.forwards.copiedToast', { url: forward.previewUrl })),
-          (caught: unknown) => setError(errorMessage(caught)),
-        )
-      } else {
-        toast(forward.previewUrl)
-      }
+      void copyText(forward.previewUrl).then((ok) =>
+        toast(
+          ok
+            ? t('ssh.forwards.copiedToast', { url: forward.previewUrl })
+            : // The address itself, to open or copy by hand.
+              forward.previewUrl,
+        ),
+      )
     },
     [canPreview, sessionId, t],
   )

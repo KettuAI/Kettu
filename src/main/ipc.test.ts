@@ -440,6 +440,38 @@ describe('mayUse', () => {
     }
   })
 
+  it("takes only its own channels from a window that shows another computer's screen", () => {
+    const contents = new FakeContents()
+    contents.mainFrame.url = 'http://localhost:5173/screen.html'
+    for (const channel of [
+      'settings:get',
+      'themes:get',
+      'themes:read-css',
+      'remote-desktop:open-viewer',
+      'screen-window:target',
+      'screen-window:taken',
+      'screen-window:give-back',
+      'screen-window:close-own',
+    ]) {
+      expect(mayUse(eventFrom(contents), channel)).toBe(true)
+    }
+    for (const channel of [
+      'settings:update',
+      'agent-host:connect',
+      'host-sessions:connect',
+      'hosts:status',
+      'shell:open-file',
+      'terminal-host:connect',
+      'remote-desktop:connect',
+      'tray:open',
+      'screen-windows:list',
+      'screen-window:open',
+      'screen-window:close',
+    ]) {
+      expect(mayUse(eventFrom(contents), channel)).toBe(false)
+    }
+  })
+
   it("takes only the panel's channels from its window, whatever URL its page shows", () => {
     const contents = new FakeContents()
     const window = {}

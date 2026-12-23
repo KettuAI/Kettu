@@ -581,6 +581,18 @@ describe('createValidators', () => {
     })
   })
 
+  it('takes the tools a review window accepts with the digests it showed', () => {
+    const accept = posix['market.acceptMcpTools']
+    const digest = 'a'.repeat(64)
+    const base = { serverId: 'manual:docs', names: ['search'] }
+    expect(accept(base)).toEqual(base)
+    const shown = [{ name: 'search', digest }]
+    expect(accept({ ...base, shown })).toEqual({ ...base, shown })
+    for (const wrong of [{}, [{ name: 'search' }], [{ name: 'search', digest: 'a' }], [null]]) {
+      rejects(() => accept({ ...base, shown: wrong }))
+    }
+  })
+
   it('takes a terminal takeover for an agent or a known app alone', () => {
     expect(posix['market.mcpTerminalPlan']({ target: 'codex~work' })).toEqual({
       target: 'codex~work',
@@ -6879,6 +6891,12 @@ describe('static model provider requests', () => {
     rejects(() => posix['reminders.set']({ ...set, at: Infinity }))
     rejects(() => posix['reminders.set']({ ...set, wall: '2026-02-30T09:00' }))
     rejects(() => posix['reminders.set']({ ...set, note: 'x'.repeat(1001) }))
+    for (const expected of [null, { at: 4 }, { at: 4, wall: '2026-06-10T08:00', note: 'x' }]) {
+      expect(posix['reminders.set']({ ...set, expected })).toEqual({ ...set, expected })
+    }
+    for (const expected of [5, {}, { at: '4' }, { at: 4, note: 1 }, { at: 4, wall: 'noon' }]) {
+      rejects(() => posix['reminders.set']({ ...set, expected }))
+    }
     rejects(() => posix['reminders.cancel']({}))
     rejects(() => posix['reminders.complete']({ sessionId: 's1', id: 'r1', how: 'seen' }))
     rejects(() => posix['reminders.undo']({ sessionId: 's1', id: 'r1' }))
@@ -7052,7 +7070,12 @@ describe('static model provider requests', () => {
     })
     for (const bad of ['false', 0, null, {}]) {
       rejects(() => posix['sessions.show']({ sessionIds: ['sess-1'], focused: bad }))
+      rejects(() => posix['sessions.show']({ sessionIds: ['sess-1'], reminders: bad }))
     }
+    expect(posix['sessions.show']({ sessionIds: ['sess-1'], reminders: true })).toEqual({
+      sessionIds: ['sess-1'],
+      reminders: true,
+    })
   })
 
   it('validates sessions.archiveCompletedSubsessions', () => {

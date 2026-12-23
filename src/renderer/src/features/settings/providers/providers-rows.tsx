@@ -1,7 +1,7 @@
 // What the providers page is made of: its notices, the list, and the catalog while it is empty.
 
 import type { ReactNode } from 'react'
-import { ArrowRight01Icon, File01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { DiscoveredConfigProvider, ModelProvider, ProviderPreset } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -15,7 +15,7 @@ import { formatNameList } from './helpers'
 import { ProviderCatalog } from './provider-catalog'
 import { ProviderProblemLabel } from './provider-problem'
 import { providerProblemOf, type ProviderProblem } from './provider-problem-kind'
-import { useUnusedOfPlugin } from './provider-owner'
+import { useUnusedProvider } from './provider-owner'
 import { ProviderRowName } from './provider-plugin'
 import { attachProviderCatalogGlide, attachProviderTableGlide } from './providers-glide'
 
@@ -53,34 +53,10 @@ export function DiscoveredStrip({
   )
 }
 
-/** Told once after an update turned providers on for every agent. */
-export function TurnedOnNotice({
-  providers,
-  onRead,
-}: {
-  providers: readonly ModelProvider[]
-  onRead: () => void
-}) {
-  const { t } = useTranslation('settings')
-  if (providers.length === 0) return null
-  const names = formatNameList(providers.map((provider) => provider.name))
-  return (
-    <div className="kmp-note kmp-note--news" role="status">
-      <Icon icon={InformationCircleIcon} size={16} />
-      <span className="kmp-note__t">
-        {t('providers.list.turnedOn', { names, count: providers.length })}
-      </span>
-      <SetButton variant="ghost" size="sm" onClick={onRead}>
-        {t('providers.list.turnedOnRead')}
-      </SetButton>
-    </div>
-  )
-}
-
 /** What a provider puts into the menus: its first model and how many more, and what changed. */
 function MenuModels({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
-  const unused = useUnusedOfPlugin(provider.id)
+  const unused = useUnusedProvider(provider.id)
   if (provider.disabled) {
     return <span className="kmp-faint">{t('providers.list.switchedOff')}</span>
   }

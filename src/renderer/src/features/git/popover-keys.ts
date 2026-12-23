@@ -1,6 +1,7 @@
 import type { KeyboardEvent, PointerEvent } from 'react'
 import type { TFunction } from 'i18next'
 import type { GitStatus } from '@shared/git'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { longAgo } from '@renderer/lib/format'
 import { isMod } from '@renderer/lib/platform'
 
@@ -26,7 +27,7 @@ export function popoverKeys(event: KeyboardEvent<HTMLElement>, branch: string): 
   if (isMod(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'c') {
     if (window.getSelection()?.toString()) return
     event.preventDefault()
-    void navigator.clipboard.writeText(branch)
+    void copyOrTell(branch)
     return
   }
   if (!MOVES.has(event.key)) return
