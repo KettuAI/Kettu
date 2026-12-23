@@ -116,6 +116,25 @@ export function checkTemplate(template: Template, spec: ComponentSpec): Template
   return found
 }
 
+/** What stands on a `<k-each>` beyond `of`, `as` and `k-if`, which nothing is drawn from. */
+export function eachAttributes(template: Template): { name: string; line: number }[] {
+  const found: { name: string; line: number }[] = []
+  const visit = (nodes: readonly TemplateNode[]): void => {
+    for (const node of nodes) {
+      if (node.type === 'text') continue
+      if (node.tag === 'k-each') {
+        const names = Object.keys(node.attributes).filter((name) => name !== 'of' && name !== 'as')
+        if (node.action !== undefined) names.push('k-action')
+        if (node.fold !== undefined) names.push('k-fold')
+        for (const name of names) found.push({ name, line: node.line })
+      }
+      visit(node.children)
+    }
+  }
+  visit(template.children)
+  return found
+}
+
 function lineOf(node: Expression): number {
   if (node.type === 'member' || node.type === 'index') return lineOf(node.of)
   return node.type === 'field' ? node.line : 1

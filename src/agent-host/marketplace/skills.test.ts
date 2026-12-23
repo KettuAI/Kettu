@@ -1250,7 +1250,7 @@ describe('a SKILL.md whose name is not a valid skill name', () => {
     ).toEqual(['first', 'second'])
   })
 
-  it('makes the name of a skill from GitHub the same way, and keeps the catalog strict', async () => {
+  it('makes the name of a skill from GitHub the same way, but shows none in the catalog', async () => {
     const tar = gzTar(
       [{ name: 'kit-main/skills/pdf/SKILL.md', data: SKILL_MD('PDF Tools') }],
       COMMIT_A,
@@ -1271,7 +1271,8 @@ describe('a SKILL.md whose name is not a valid skill name', () => {
       url: 'https://github.com/example/kit/tree/main/skills/pdf',
     })
     expect(skill).toMatchObject({ name: 'pdf', displayName: 'PDF Tools' })
-    expect((await service.skills()).catalog).toEqual([])
+    const { catalog } = await service.skills()
+    expect(catalog.map((item) => [item.name, 'displayName' in item])).toEqual([['pdf', false]])
   })
 })
 
@@ -1338,6 +1339,103 @@ describe('the skill catalog', () => {
     expect(read.repositories?.filter((r) => r.error !== null).map((r) => r.id)).toEqual([
       'example/kit-3',
     ])
+  })
+
+  /** A repository's archive of skills, by their folders under `skills`, with the names they give. */
+  const named = (skills: Record<string, string>, commit: string) =>
+    gzTar(
+      Object.entries(skills).map(([folder, name]) => ({
+        name: `kit-main/skills/${folder}/SKILL.md`,
+        data: SKILL_MD(name),
+      })),
+      commit,
+    )
+  const listed = async (service: MarketSkillsService, refresh = false) =>
+    Object.fromEntries(
+      (await service.skills(refresh)).catalog.map((skill) => [
+        skill.path.replace('skills/', ''),
+        skill.name,
+      ]),
+    )
+
+  it('names a skill without its namespace, by its folder when that is not enough', async () => {
+    const tar = named(
+      {
+        'a/react': 'stitch::react-components',
+        'a/spaced': 'stitch::Not Valid',
+        'b/pdf-one': 'one::pdf',
+        'b/pdf-two': 'two::pdf',
+        // Before the skill whose own name it would take.
+        'c/first': 'stitch::plain',
+        'c/second': 'plain',
+        'd/Bad Folder': 'Bad Name',
+      },
+      COMMIT_A,
+    )
+    const service = makeService([], async () => new Response(tar), [spec('kit')])
+    expect(await listed(service)).toEqual({
+      'a/react': 'react-components',
+      'a/spaced': 'spaced',
+      'b/pdf-one': 'pdf-one',
+      'b/pdf-two': 'pdf-two',
+      'c/first': 'first',
+      'c/second': 'plain',
+    })
+  })
+
+  it('installs a namespaced skill under its short name, with its content as it is', async () => {
+    const tar = named({ react: 'stitch::react-components' }, COMMIT_A)
+    const service = makeService([], async () => new Response(tar), [spec('kit')])
+    const skill = await service.add({ kind: 'catalog', id: 'example/kit:react-components' })
+    expect(skill).toMatchObject({ name: 'react-components', source: 'catalog' })
+    const dir = service.managedSkillDir(skill)
+    expect(path.basename(dir)).toBe('react-components')
+    expect(await readFile(path.join(dir, 'SKILL.md'), 'utf8')).toBe(
+      SKILL_MD('stitch::react-components'),
+    )
+  })
+
+  it('keeps the names skills have when a later commit adds one with the same', async () => {
+    const answers = [
+      named({ zeta: 'one::pdf' }, COMMIT_A),
+      named({ alpha: 'two::pdf', zeta: 'one::pdf' }, COMMIT_B),
+    ]
+    const service = makeService([], async () => new Response(answers.shift()), [spec('kit')])
+    expect(await listed(service)).toEqual({ zeta: 'pdf' })
+    expect(await listed(service, true)).toEqual({ alpha: 'alpha', zeta: 'pdf' })
+  })
+
+  it('reads a copy from before short names once more though its repository is the same', async () => {
+    const sent: (string | null)[] = []
+    const fetcher: typeof fetch = async (_input, init) => {
+      const etag = new Headers(init?.headers).get('if-none-match')
+      sent.push(etag)
+      if (etag === '"a"') return new Response(null, { status: 304 })
+      const tar = named({ react: 'stitch::react', plain: 'plain' }, COMMIT_A)
+      return new Response(tar, { headers: { etag: '"a"' } })
+    }
+    const file = skillsCatalogFile(userDataPath, () => {})
+    await putFiles(path.join(userDataPath, 'marketplace', 'catalog', 'example-kit', COMMIT_A), {
+      'plain/SKILL.md': SKILL_MD('plain'),
+    })
+    const plain = { name: 'plain', description: 'Plain.', path: 'skills/plain' }
+    file.save({
+      version: 2,
+      repositories: {
+        'example/kit': {
+          fetchedAt: 1,
+          commit: COMMIT_A,
+          etag: '"a"',
+          dir: COMMIT_A,
+          skills: [{ ...plain, license: null, allowedTools: [] }],
+        },
+      },
+    })
+    await file.flush()
+    const service = makeService([], fetcher, [spec('kit')])
+    expect(await listed(service)).toEqual({ plain: 'plain', react: 'react' })
+    await listed(service, true)
+    expect(sent).toEqual([null, '"a"'])
   })
 
   describe('read by folder', () => {

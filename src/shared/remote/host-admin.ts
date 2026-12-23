@@ -914,6 +914,8 @@ export interface HostInfo extends AppInfo {
    * before it.
    */
   pinnedModels?: boolean
+  /** Reading an agent's models by hand, with `agents.refreshOptions`; absent from older hosts. */
+  refreshOptions?: boolean
   /** The most models an agent may have pinned; hosts before it take four. */
   maxPinnedModels?: number
   /**
