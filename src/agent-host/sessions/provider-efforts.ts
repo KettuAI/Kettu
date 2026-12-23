@@ -140,7 +140,7 @@ export class ProviderEfforts {
     return withEffort(config, {
       ...effort,
       value: value === unset.value ? value : effort.value,
-      choices: [unset, ...(effort.choices ?? [])],
+      choices: [unset, ...(effort.choices ?? []).filter((c) => c.value !== unset.value)],
     })
   }
 

@@ -1823,7 +1823,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       ? shownDial.stops.map((s) => ({
           id: s.value,
           label: levelName(s.value, s.name),
-          ...(s.isDefault ? { trigger: false as const } : {}),
+          ...(s.isDefault ? { trigger: false as const, short: t('controls.choices.default') } : {}),
         }))
       : []
 
