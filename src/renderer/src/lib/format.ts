@@ -538,6 +538,8 @@ const BALANCE_LABELS = {
   'Workspace AI Credits': 'usage:limits.workspaceAiCredits',
   'Recharge balance': 'usage:limits.rechargeBalance',
   'Bonus balance': 'usage:limits.bonusBalance',
+  'Bonus credits': 'usage:limits.bonusCredits',
+  'Paid overage on': 'usage:limits.paidOverage',
 } as const
 
 /** A balance's name in the interface language. */

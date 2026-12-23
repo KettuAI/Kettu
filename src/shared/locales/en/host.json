@@ -2738,6 +2738,11 @@
       "refused": "Kilo profile read returned {{status}}",
       "timedOut": "Kilo profile read timed out"
     },
+    "kiro": {
+      "notSignedIn": "No Kiro CLI sign-in was found. Run Kiro CLI once to sign in, then read again",
+      "expired": "Kiro CLI's sign-in has expired. Run Kiro CLI once to renew it, then read again",
+      "refused": "Kiro refused the sign-in. Run Kiro CLI once to renew it, then read again"
+    },
     "auggieFailed": "Auggie account status failed",
     "rpc": {
       "badFrame": "Invalid JSON-RPC frame",
