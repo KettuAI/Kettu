@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Comment01Icon, Search01Icon } from '@hugeicons/core-free-icons'
+import { Search01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { DocHeading } from '@shared/artifact-runtime/document-sheet'
 import { buildMarkdownTocTree, type MarkdownTocNode } from '@shared/markdown-toc'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { TreeView, type TreeNode } from '@renderer/components/affect/tree-view'
-import { setViewerState, useViewerState, type PagesFilter } from '@renderer/stores/artifact-viewer'
+import { setViewerState, useViewerState } from '@renderer/stores/artifact-viewer'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { ContentsFilter, ContentsFoot } from './contents-parts'
+import { RowMarks } from './row-marks'
 import { useTreeGlide } from './tree-glide'
 import { ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
@@ -22,6 +24,7 @@ export function OutlineCard({
   headings,
   current,
   changed,
+  marking,
   version,
   marks,
   comments,
@@ -34,6 +37,8 @@ export function OutlineCard({
   current: string | null
   /** The slugs of the sections the latest version changed, tagged with that version. */
   changed: ReadonlySet<string>
+  /** Whether they are marked: until the user has seen them, and while the history is open. */
+  marking: boolean
   version: number
   /** The version that last changed each changed section, when not `version`. */
   marks?: ReadonlyMap<string, number>
@@ -45,7 +50,6 @@ export function OutlineCard({
 }) {
   const { t } = useTranslation('artifacts')
   const left = useShell().leftCard
-  const popped = left?.popped ?? false
   const filter = useViewerState(artifactId, (s) => s.pagesFilter)
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
@@ -63,32 +67,20 @@ export function OutlineCard({
         (filter === 'comments' && (comments.get(h.slug) ?? 0) > 0)) &&
       (needle === '' || h.text.toLocaleLowerCase().includes(needle))
     const toTreeNode = (h: DocHeading): TreeNode => {
-      const count = comments.get(h.slug) ?? 0
-      const held = !!writing && writing === h.slug
       return {
         id: h.slug,
         label: h.text,
-        meta:
-          changed.has(h.slug) || count > 0 || held ? (
-            <span className="k-pages__marks">
-              {held && (
-                <span className="k-pages__mark" data-writing="">
-                  {t('viewer.writing.row')}
-                </span>
-              )}
-              {changed.has(h.slug) && (
-                <span className="k-pages__mark" data-changed="">
-                  {t('pages.version', { version: marks?.get(h.slug) ?? version })}
-                </span>
-              )}
-              {count > 0 && (
-                <span className="k-pages__mark">
-                  <HugeiconsIcon icon={Comment01Icon} size={11} strokeWidth={2} />
-                  {count}
-                </span>
-              )}
-            </span>
-          ) : undefined,
+        meta: (
+          <RowMarks
+            writer={!!writing && writing === h.slug ? <TurnDots phase="working" /> : null}
+            comments={comments.get(h.slug) ?? 0}
+            changed={
+              marking && changed.has(h.slug)
+                ? t('pages.version', { version: marks?.get(h.slug) ?? version })
+                : null
+            }
+          />
+        ),
       }
     }
     const tocTree = buildMarkdownTocTree(
@@ -110,7 +102,7 @@ export function OutlineCard({
         ]
       })
     return { items: convert(tocTree), parents: withChildren }
-  }, [headings, filter, needle, narrowed, changed, comments, version, marks, writing, t])
+  }, [headings, filter, needle, narrowed, changed, marking, comments, version, marks, writing, t])
 
   const expanded = narrowed ? [...parents] : [...parents].filter((slug) => !folded.includes(slug))
 
@@ -182,20 +174,12 @@ export function OutlineCard({
               }}
             />
           )}
-          <div className="k-pages__filter">
-            <SegmentedControl<PagesFilter>
-              variant="tray"
-              size="sm"
-              aria-label={t('outline.filter')}
-              value={filter}
-              onChange={(next) => setViewerState(artifactId, { pagesFilter: next })}
-              options={[
-                { value: 'all', label: t('pages.all') },
-                { value: 'changed', label: t('pages.changed'), count: changed.size },
-                { value: 'comments', label: t('pages.comments'), count: commented },
-              ]}
-            />
-          </div>
+          <ContentsFilter
+            artifactId={artifactId}
+            label={t('outline.filter')}
+            changed={changed.size}
+            comments={commented}
+          />
           <div
             ref={attachTree}
             className="k-pages__tree"
@@ -251,17 +235,7 @@ export function OutlineCard({
               />
             )}
           </div>
-          {popped && (
-            <div className="k-pages__foot">
-              <kbd>↑</kbd>
-              <kbd>↓</kbd>
-              <span>{t('pages.popMove')}</span>
-              <kbd>↵</kbd>
-              <span>{t('pages.popGo')}</span>
-              <span className="k-pages__foot-sp" />
-              <span>{t('pages.closesOnPick')}</span>
-            </div>
-          )}
+          <ContentsFoot />
         </div>
       </ViewerSlot>
     </>

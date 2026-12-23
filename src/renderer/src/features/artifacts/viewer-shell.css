@@ -1,15 +1,12 @@
-/* The artifact viewer's one shell, in the main area and in a session's side panel: the bar, then
-   the content on the shell's ground with the left card, the right card, the dock and the pill
-   around it. The shell sets --avs-content-* (the room the content gives the cards) and
-   --avs-chrome-* (the room the dock and the pill keep clear of over a canvas). */
+/* The artifact viewer's one shell, in the main area and in a session's side panel: the bar
+   (viewer-bar.css), then the content on the shell's ground with the contents card on its left, one
+   card on its right, the tools at its foot and a notice at its top. They float at one distance from
+   the edges, and none of them moves for another; only --avs-content-r and -b, the room content read
+   as text gives the right card, follow a card. */
 
-/* Keep layout offsets non-inherited so left-card resize drags restyle only the shell wrappers
-   that read them instead of the whole document, canvas, deck, or spreadsheet subtree. */
+/* Not inherited, so dragging the contents card's edge restyles only what reads them instead of the
+   whole document, canvas, deck or spreadsheet. */
 @property --avs-left-w {
-  syntax: '*';
-  inherits: false;
-}
-@property --avs-content-l {
   syntax: '*';
   inherits: false;
 }
@@ -21,50 +18,17 @@
   syntax: '*';
   inherits: false;
 }
-@property --avs-chrome-l {
-  syntax: '*';
-  inherits: false;
-}
-@property --avs-chrome-r {
-  syntax: '*';
-  inherits: false;
-}
 .avs > .avs-body {
   --avs-left-w: inherit;
-  --avs-content-l: inherit;
   --avs-content-r: inherit;
   --avs-content-b: inherit;
-  --avs-chrome-l: inherit;
-  --avs-chrome-r: inherit;
 }
 .avs > .avs-body > :is(.avs-card[data-side='left'], .avs-left-resizer) {
   --avs-left-w: inherit;
 }
 .avs > .avs-body > .avs-content {
-  --avs-content-l: inherit;
   --avs-content-r: inherit;
   --avs-content-b: inherit;
-  --avs-chrome-l: inherit;
-  --avs-chrome-r: inherit;
-}
-.avs > .avs-body > .avs-content > :is(.avs-pill, .avs-float, .avs-dock) {
-  --avs-content-l: inherit;
-  --avs-content-r: inherit;
-  --avs-content-b: inherit;
-  --avs-chrome-l: inherit;
-  --avs-chrome-r: inherit;
-}
-.avs > .avs-body > .avs-content > .k-cv-note {
-  --avs-chrome-l: inherit;
-  --avs-chrome-r: inherit;
-}
-.avs > .avs-body > .avs-content > .avs-stage {
-  --avs-chrome-l: inherit;
-  --avs-chrome-r: inherit;
-}
-.avs > .avs-body > .avs-content > .avs-stage > :is(.k-agf-chip, .k-agf-bar) {
-  --avs-chrome-l: inherit;
-  --avs-chrome-r: inherit;
 }
 
 .avs-main {
@@ -74,6 +38,10 @@
   min-height: 0;
 }
 .avs {
+  --avs-gap: 12px;
+  /* The tools: their buttons, and the whole piece around them. */
+  --avs-tool: round(28px * var(--ui-scale), 2px);
+  --avs-foot: calc(var(--avs-tool) + 8px);
   position: relative;
   display: flex;
   flex: 1;
@@ -82,633 +50,8 @@
   min-width: 0;
   min-height: 0;
 }
-
-/* ---------- The bar ---------- */
-
-.avs-top {
-  flex: none;
-}
-/* In the side panel every kind uses the panel's 32 px context bar (.kp-ctx). */
-.avs-ctx {
-  gap: var(--space-1);
-  padding: 0 6px;
-}
-.avs-ctx .kp-ctx__main,
-.avs-ctx .kp-ctx__tools {
-  gap: calc(2px * var(--spacing-scale));
-}
-.avs-ctx .kp-tool[aria-pressed='true'] {
-  background: var(--bg-selected);
-  color: var(--text-primary);
-}
-.avs-ctx .avs-files,
-.avs-ctx .avs-bar__pages {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-}
-.avs-ctx__chip {
-  display: inline-flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: calc(5px * var(--spacing-scale));
-  min-width: 0;
-  max-width: min(280px * var(--ui-scale), 100%);
-  height: calc(24px * var(--ui-scale));
-  padding: 0 5px 0 7px;
-  border-radius: var(--radius);
-  font: 500 calc(12.5px * var(--ui-scale))/1 var(--font-sans);
-  color: var(--text-primary);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) ease,
-    box-shadow var(--duration-card-in) ease;
-}
-.avs-ctx__chip:hover {
-  background: var(--bg-hover);
-}
-.avs-ctx__chip[aria-expanded='true'] {
-  background: var(--bg-selected);
-}
-.avs-ctx__chip[data-flash] {
-  background: color-mix(in srgb, var(--control-on) 8%, transparent);
-  box-shadow: 0 0 0 2px var(--control-on-tint);
-}
-.avs-ctx__chip-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.avs-ctx__chip--mono .avs-ctx__chip-name {
-  font: 500 calc(12px * var(--ui-scale))/1 var(--font-mono);
-}
-.avs-ctx__chip small {
-  flex: none;
-  font-size: var(--text-small);
-  font-weight: var(--weight-normal);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-}
-.avs-ctx__chip-crumb {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-.avs-ctx__chip-crumb > svg {
-  flex: none;
-  color: var(--text-tertiary);
-}
-.avs-ctx__chip-crumb > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.avs-ctx__chip > svg:last-child {
-  flex: none;
-  color: var(--text-tertiary);
-}
-.avs-ctx__chip-writer {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--artifact-writing) 14%, transparent);
-  color: var(--artifact-writing);
-}
-.avs-ctx__ver {
-  flex: none;
-  height: calc(24px * var(--ui-scale));
-  padding: 0 6px;
-  border-radius: var(--radius);
-  font-size: var(--text-small);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.avs-ctx__ver:hover,
-.avs-ctx__ver[aria-pressed='true'] {
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-}
-.avs-ctx__ver[data-tone='earlier'] {
-  background: color-mix(in srgb, var(--attention) 10%, transparent);
-  color: color-mix(in srgb, var(--attention) 80%, var(--text-primary));
-  font-weight: var(--weight-medium);
-}
-.avs-ctx__ver[data-tone='earlier']:hover,
-.avs-ctx__ver[data-tone='earlier'][aria-pressed='true'] {
-  background: color-mix(in srgb, var(--attention) 16%, transparent);
-  color: color-mix(in srgb, var(--attention) 80%, var(--text-primary));
-}
-.avs-ctx__ver[data-tone='new'] {
-  color: var(--control-on);
-  font-weight: var(--weight-medium);
-}
-.avs-ctx__rule {
-  flex: none;
-  width: 0.5px;
-  height: calc(14px * var(--ui-scale));
-  margin: 0 4px;
-  background: var(--line-strong);
-}
-.avs-ctx__tool {
-  position: relative;
-  color: var(--text-secondary);
-}
-.avs-ctx__btn {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: calc(5px * var(--spacing-scale));
-  height: calc(24px * var(--ui-scale));
-  padding: 0 7px;
-  border-radius: var(--radius);
-  font: 500 calc(12px * var(--ui-scale))/1 var(--font-sans);
-  color: var(--text-secondary);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.avs-ctx__btn:hover,
-.avs-ctx__btn[aria-pressed='true'],
-.avs-ctx__btn[aria-expanded='true'] {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.avs-ctx__btn > svg:last-child:not(:first-child) {
-  opacity: 0.6;
-  margin-left: -1px;
-}
-.avs-ctx__btn--primary {
-  margin-left: 2px;
-  background: color-mix(in srgb, var(--control-on) 10%, transparent);
-  color: var(--control-on);
-}
-.avs-ctx__btn--primary:hover,
-.avs-ctx__btn--primary[aria-expanded='true'] {
-  background: color-mix(in srgb, var(--control-on) 15%, transparent);
-  color: var(--control-on);
-}
-.avs-ctx__ask {
-  color: var(--text-primary);
-}
-.avs-ctx__size span {
-  font-variant-numeric: tabular-nums;
-}
-.avs-ctx .avs-bar__share .k-share > .ui-buttonc {
-  height: calc(24px * var(--ui-scale));
-  padding: 0 7px;
-  gap: calc(5px * var(--spacing-scale));
-  border-radius: var(--radius);
-  font: 500 calc(12px * var(--ui-scale))/1 var(--font-sans);
-}
-.avs-ctx .avs-bar__share .k-share > .ui-buttonc[data-compact] {
-  width: 24px;
-  padding: 0;
-}
-.avs-ctx .ui-agc.k-av-faces {
-  margin: 0 4px 0 2px;
-}
-.avs-ctx .k-av-faces .ui-agc__face {
-  width: calc(20px * var(--ui-scale));
-  height: calc(20px * var(--ui-scale));
-  margin-left: -4px;
-  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
-  box-shadow:
-    0 0 0 1.5px var(--bg-app),
-    inset 0 0 0 0.5px var(--border-default);
-}
-.avs-ctx .k-av-faces .ui-agc__face:first-child {
-  margin-left: 0;
-}
-.avs-ctx .k-av-faces .ui-agc__face.k-av-faces__you {
-  box-shadow: 0 0 0 1.5px var(--bg-app);
-  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
-}
-.avs-ctx .k-av-faces .ui-agc__face-more {
-  width: auto;
-  min-width: 20px;
-  padding: 0 5px;
-  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
-}
-.avs-ctx .k-av-faces .ui-agc__face-mark,
-.avs-ctx .k-av-faces .ui-agc__face-mark svg {
-  width: 12px;
-  height: 12px;
-}
-.avs-ctx .k-av-faces .ui-agc__face-initial {
-  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
-}
-.avs-ctx__chip:focus-visible,
-.avs-ctx__ver:focus-visible,
-.avs-ctx__btn:focus-visible {
-  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
-  outline-offset: 1px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .avs-ctx__chip,
-  .avs-left-resizer::before {
-    transition: none;
-  }
-}
-:root[data-reduce-motion='always'] .avs-ctx__chip,
-:root[data-reduce-motion='always'] .avs-left-resizer::before {
-  transition: none;
-}
-.avs-bar {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-width: 0;
-  height: 100%;
-}
-.avs[data-tight] .avs-bar {
-  gap: var(--space-1);
-}
-.avs-bar__lead {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-1);
-  /* Room for the start of the title, which gives way last; no clipping, for the menus. */
-  min-width: calc(64px * var(--ui-scale));
-}
-.avs-bar__tools {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-1);
-}
-.avs-bar__back {
-  width: 30px;
-  margin-left: -6px;
-  padding: 0;
-}
-.avs-bar__switch {
-  display: inline-flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  height: 30px;
-  margin-left: 0;
-  padding: 0 8px 0 6px;
-  border-radius: var(--radius-lg);
-  color: var(--text-primary);
-  transition: background-color var(--duration-fast) ease;
-}
-.avs-bar__lead > .avs-switcher:first-child .avs-bar__switch,
-.avs-bar__lead > .avs-bar__switch:first-child {
-  margin-left: -6px;
-}
-button.avs-bar__switch:hover,
-.avs-bar__switch[aria-expanded='true'] {
-  background: var(--bg-hover);
-}
-.avs-bar__switch > svg:last-child {
-  flex: none;
-  color: var(--text-tertiary);
-}
-.avs-switcher {
-  display: flex;
-  min-width: 0;
-}
-.avs-switcher .ui-as-menu {
-  width: 320px;
-}
-.avs-switcher__mark {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius);
-  background: var(--chip);
-  color: var(--muted);
-}
-.avs-bar__mark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius);
-  background: var(--chip);
-  color: var(--muted);
-}
-.avs-bar__mark[data-kind='document'],
-.avs-switcher__mark[data-kind='document'] {
-  background: var(--kind-document-tint);
-  color: var(--kind-document);
-}
-.avs-bar__mark[data-kind='slides'],
-.avs-switcher__mark[data-kind='slides'] {
-  background: var(--kind-slides-tint);
-  color: var(--kind-slides);
-}
-.avs-bar__mark[data-kind='sheet'],
-.avs-switcher__mark[data-kind='sheet'] {
-  background: var(--kind-sheet-tint);
-  color: var(--kind-sheet);
-}
-.avs-bar__mark[data-kind='web'],
-.avs-switcher__mark[data-kind='web'] {
-  background: var(--kind-web-tint);
-  color: var(--kind-web);
-}
-.avs-bar__mark[data-kind='canvas'],
-.avs-switcher__mark[data-kind='canvas'] {
-  background: var(--kind-canvas-tint);
-  color: var(--kind-canvas);
-}
-.avs-bar__title {
-  flex: 0 1 auto;
-  min-width: 32px;
-  margin: 0;
-  overflow: hidden;
-  font: 600 calc(14px * var(--ui-scale))/1.2 var(--font-sans);
-  letter-spacing: -0.005em;
-  color: var(--text-primary);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.avs-bar__ver {
-  flex: none;
-  height: calc(26px * var(--ui-scale));
-  padding: 0 8px;
-  border-radius: var(--radius-lg);
-  font-size: var(--ui-size);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.avs-bar__ver:hover,
-.avs-bar__ver[aria-pressed='true'] {
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-}
-.avs-bar__rule {
-  flex: none;
-  width: 1px;
-  height: calc(18px * var(--ui-scale));
-  margin: 0 6px;
-  background: var(--border-default);
-}
-/* A web page's HTML file, and a canvas's page at the content's top left. */
-.avs-files,
-.avs-bar__pages {
-  display: flex;
-  flex: 0 4 auto;
-  min-width: calc(56px * var(--ui-scale));
-}
-.avs-files .ui-as-menu {
-  width: calc(300px * var(--ui-scale));
-}
-.avs-files__count {
-  position: absolute;
-  top: 10px;
-  right: 12px;
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
-}
-.avs-bar__file,
-.avs-bar__page {
-  display: inline-flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  min-width: 0;
-  max-width: min(220px * var(--ui-scale), 100%);
-  height: calc(28px * var(--ui-scale));
-  padding: 0 9px;
-  border: var(--border-width) solid var(--border-default);
-  border-radius: 999px;
-  background: var(--bg-raised);
-  font-size: var(--ui-size);
-  color: var(--text-secondary);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.avs-bar__file span {
-  font-family: var(--font-mono);
-}
-.avs-bar__file span,
-.avs-bar__page span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.avs-bar__file > svg:last-child,
-.avs-bar__page > svg:last-child {
-  flex: none;
-  opacity: 0.7;
-}
-.avs-bar__file:hover,
-.avs-bar__file[aria-expanded='true'],
-.avs-bar__page:hover,
-.avs-bar__page[aria-expanded='true'] {
-  color: var(--text-primary);
-}
-.avs-bar__btn {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: calc(6px * var(--spacing-scale));
-  min-width: 30px;
-  height: calc(30px * var(--ui-scale));
-  padding: 0 7px;
-  border-radius: var(--radius-lg);
-  font: 500 calc(13px * var(--ui-scale))/1 var(--font-sans);
-  color: var(--text-secondary);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.avs-bar__btn[data-labelled] {
-  padding: 0 11px;
-}
-.avs-bar__btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.avs-bar__btn:is([aria-pressed='true'], [aria-expanded='true']) {
-  background: var(--bg-selected);
-  color: var(--text-primary);
-}
-.avs-bar__btn:focus-visible,
-.avs-bar__switch:focus-visible {
-  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
-  outline-offset: 1px;
-}
-.avs-bar__export {
-  height: calc(30px * var(--ui-scale));
-}
-.avs-bar__export[aria-label] {
-  width: 30px;
-  padding: 0;
-}
-.avs-bar__share {
-  display: inline-flex;
-  flex: none;
-}
-/* Share reads as the bar's other quiet tools. */
-.avs-bar__share .k-share > .ui-buttonc {
-  height: calc(30px * var(--ui-scale));
-  padding: 0 11px;
-  border-radius: var(--radius-lg);
-  background: transparent;
-  box-shadow: none;
-  font: 500 calc(13px * var(--ui-scale))/1 var(--font-sans);
-  color: var(--text-secondary);
-}
-.avs-bar__share .k-share > .ui-buttonc[data-compact] {
-  width: 30px;
-  padding: 0;
-}
-.avs-bar__share .k-share > .ui-buttonc:hover,
-.avs-bar__share .k-share > .ui-buttonc[aria-expanded='true'] {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-/* Folded into More, Share keeps only its popover, which opens from where the button was. */
-.avs-bar__share[data-folded] .k-share > :not(.ui-as-popover) {
-  display: none;
-}
-.avs-bar .k-av-faces {
-  margin-right: 6px;
-}
-
-/* ---------- The mode pill ---------- */
-
-.avs-mode {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  height: calc(28px * var(--ui-scale));
-  padding: 0 9px;
-  border: var(--border-width) solid var(--border-default);
-  border-radius: 999px;
-  background: var(--bg-raised);
-  font: 500 calc(13px * var(--ui-scale))/1 var(--font-sans);
-  white-space: nowrap;
-  color: var(--text-secondary);
-  transition: box-shadow var(--duration-fast) ease;
-}
-.avs-mode > svg:last-child {
-  margin-left: -1px;
-  opacity: 0.7;
-}
-.avs-mode[data-mode='edit'] {
-  border-color: color-mix(in srgb, var(--control-on) 26%, transparent);
-  background: color-mix(in srgb, var(--control-on) 7%, var(--bg-raised));
-  color: var(--control-on);
-}
-.avs-mode[data-open] {
-  box-shadow: 0 0 0 3px var(--control-on-tint);
-}
-.avs-mode[data-size='sm'] {
-  gap: calc(5px * var(--spacing-scale));
-  height: calc(24px * var(--ui-scale));
-  padding: 0 7px 0 8px;
-  border: 0;
-  box-shadow:
-    0 0 0 0.5px var(--border-default),
-    var(--elevation-control);
-  font-size: var(--text-small);
-}
-.avs-mode[data-size='sm'][data-mode='edit'] {
-  background: color-mix(in srgb, var(--control-on) 8%, var(--bg-raised));
-  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--control-on) 35%, transparent);
-  color: var(--control-on);
-}
-.avs-mode[data-size='sm'][data-mode='comment'] {
-  color: var(--text-primary);
-}
-.avs-mode[data-size='sm'][data-open] {
-  box-shadow:
-    0 0 0 0.5px var(--border-default),
-    0 0 0 3px var(--control-on-tint);
-}
-.avs-mode__n {
-  min-width: 15px;
-  height: calc(15px * var(--ui-scale));
-  padding: 0 4px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--control-on);
-  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
-  font-variant-numeric: tabular-nums;
-  line-height: calc(15px * var(--ui-scale));
-  text-align: center;
-  color: var(--on-fill);
-}
-.avs-mode:focus-visible,
-.avs-bar__file:focus-visible,
-.avs-bar__page:focus-visible {
-  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
-  outline-offset: 2px;
-}
-.avs-modes {
-  display: inline-flex;
-  flex: none;
-}
-.avs-modes .ui-as-menu {
-  width: calc(300px * var(--ui-scale));
-}
-/* Each mode's line says what a click does there, so it wraps rather than cuts. */
-.avs-modes .ui-as-menu__label small {
-  white-space: normal;
-}
-
-/* ---------- What floats at the content's top corners ---------- */
-
-.avs-float {
-  position: absolute;
-  top: 12px;
-  z-index: 21;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.avs-float--start {
-  left: calc(14px + var(--avs-chrome-l) + var(--avs-content-l));
-}
-.avs-float--end {
-  right: calc(14px + var(--avs-chrome-r) + var(--avs-content-r));
-}
-.avs-float--end:not(:has(> :not(:empty))) {
-  display: none;
-}
-.avs-float__slot {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.avs-float__slot:empty {
-  display: none;
-}
-.avs-float .avs-bar__btn {
-  background: color-mix(in srgb, var(--bg-app) 82%, transparent);
-}
-.avs-float .avs-bar__btn:hover {
-  background: var(--bg-hover);
+.avs[data-full] {
+  --avs-tool: round(32px * var(--ui-scale), 2px);
 }
 
 /* ---------- The content and its ground ---------- */
@@ -727,7 +70,7 @@ button.avs-bar__switch:hover,
 .avs-content {
   position: absolute;
   inset: 0;
-  padding: 0 var(--avs-content-r) var(--avs-content-b) var(--avs-content-l);
+  padding: 0 var(--avs-content-r) var(--avs-content-b) 0;
   border-radius: inherit;
   background: var(--bg-sidebar);
 }
@@ -746,77 +89,81 @@ button.avs-bar__switch:hover,
 .avs-stage > [data-canvas-surface] {
   bottom: calc(-1 * var(--notice-room, 0px));
 }
-/* A web page lies on the ground as a sheet, clear of the dock under it. */
+/* A kind without a viewer of its own fills the ground, edge to edge. */
 .avs-paper {
   position: absolute;
-  inset: 8px 8px 58px;
-  overflow: hidden;
-  border-radius: var(--radius-card);
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 0.5px var(--line-strong);
-}
-/* A document or a deck draws its own ground, edge to edge. */
-.avs-paper--typed {
   inset: 0;
+  overflow: hidden;
   border-radius: inherit;
-  box-shadow: none;
+  background: var(--bg-surface);
 }
 
-/* ---------- The pill and the dock: one shape, centred between the cards ---------- */
+/* ---------- The notice, the tools and the zoom ---------- */
 
-.avs-pill,
-.avs-dock {
+.avs-pill {
   position: absolute;
-  right: calc(var(--avs-chrome-r) + var(--avs-content-r));
-  left: calc(var(--avs-chrome-l) + var(--avs-content-l));
-  z-index: 20;
+  top: var(--avs-gap);
+  right: 0;
+  left: 0;
+  z-index: 21;
   width: max-content;
-  max-width: calc(
-    100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
-      16px
-  );
+  max-width: calc(100% - var(--avs-gap) * 2);
   margin: 0 auto;
 }
-.avs-pill:empty,
-.avs-dock:empty {
+/* Wide, it keeps clear of both cards, open or not. */
+.avs[data-tier='wide'] .avs-pill {
+  max-width: calc(100% - 680px);
+}
+.avs-pill:empty {
   display: none;
 }
-.avs-pill {
-  top: 12px;
+.avs-foot {
+  position: absolute;
+  right: var(--avs-gap);
+  bottom: calc(var(--avs-gap) + var(--avs-foot-room, 0px));
+  left: var(--avs-gap);
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  width: round(down, 100% - var(--avs-gap) * 2, 2px);
+  pointer-events: none;
 }
-/* Beside the mode pill at the top right, the pill keeps the same room on both sides; narrow, it
-   goes under it. */
-.avs[data-tier='narrow'] .avs-content:has(.avs-float--end .avs-mode) > .avs-pill {
-  top: 52px;
+.avs-foot__mid {
+  grid-column: 2;
+  display: flex;
+  min-width: 0;
 }
-.avs:not([data-tier='narrow']) .avs-content:has(.avs-float--end .avs-mode) > .avs-pill {
-  max-width: calc(
-    100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
-      360px
-  );
-}
-.avs-dock {
-  bottom: calc(16px + var(--avs-content-b));
-}
-.avs[data-where='panel'] .avs-dock {
-  bottom: calc(12px + var(--avs-content-b));
+.avs-foot__end {
+  grid-column: 3;
+  display: flex;
+  justify-content: flex-end;
 }
 .avs-pill__in,
 .avs-dock {
   display: flex;
   align-items: center;
-  gap: calc(2px * var(--spacing-scale));
+  gap: 2px;
   padding: 4px;
-  border-radius: calc(var(--radius) * 5 / 3);
+  border-radius: var(--radius-card);
   background: var(--card);
   box-shadow:
     0 0 0 0.5px var(--line-strong),
     var(--elevation-float);
 }
-/* The tool capsule: 40 high, its buttons 32, or 30 in the side panel. */
 .avs-dock {
-  border-radius: 999px;
+  height: var(--avs-foot);
   white-space: nowrap;
+  pointer-events: auto;
+}
+.avs-dock__tool {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.avs-dock__tool[hidden] {
+  display: none;
 }
 /* In dark the floating pieces are told apart by their hairline alone: a shadow would smudge the
    light pages under them. */
@@ -824,8 +171,8 @@ button.avs-bar__switch:hover,
   box-shadow: 0 0 0 0.5px var(--line-strong);
 }
 .avs-pill__in {
-  gap: calc(6px * var(--spacing-scale));
-  height: calc(36px * var(--ui-scale));
+  gap: 6px;
+  height: calc(var(--avs-ctl) + 8px);
   padding-left: 12px;
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--muted);
@@ -853,24 +200,25 @@ button.avs-bar__switch:hover,
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: calc(6px * var(--spacing-scale));
-  min-width: 32px;
-  height: calc(32px * var(--ui-scale));
-  border-radius: 999px;
+  gap: 6px;
+  width: var(--avs-tool, 32px);
+  height: var(--avs-tool, 32px);
+  border-radius: var(--radius-lg);
   color: var(--text-secondary);
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
 .avs-dock__btn[data-text] {
-  padding: 0 9px;
+  width: calc-size(max-content, round(up, size, 2px));
+  padding: 0 8px;
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
-  color: var(--text-primary);
 }
-.avs[data-where='panel'] .avs-dock__btn {
-  min-width: 30px;
-  height: calc(30px * var(--ui-scale));
+.avs-dock__btn > svg {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast) ease;
 }
 .avs-dock__btn:hover:not(:disabled) {
   background: var(--hover);
@@ -880,12 +228,19 @@ button.avs-bar__switch:hover,
   background: var(--select);
   color: var(--ink);
 }
+.avs-dock__btn:is(:hover:not(:disabled), [aria-pressed='true'], [aria-expanded='true']) > svg {
+  color: var(--ink);
+}
 .avs-dock__btn:disabled {
   opacity: 0.4;
 }
+.avs-dock__btn:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
 .avs-dock__pct,
 .avs-dock__count {
-  min-width: calc(40px * var(--ui-scale));
+  min-width: round(up, 40px * var(--ui-scale), 2px);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -896,9 +251,9 @@ button.avs-bar__switch:hover,
 }
 .avs-dock__rule {
   flex: none;
-  width: 0.5px;
-  height: calc(16px * var(--ui-scale));
-  margin: 0 4px;
+  width: 1px;
+  height: 16px;
+  margin: 0 3.5px;
   background: var(--line-strong);
 }
 
@@ -906,11 +261,12 @@ button.avs-bar__switch:hover,
 
 .avs-card {
   position: absolute;
-  top: 12px;
-  bottom: 12px;
+  top: var(--avs-gap);
   z-index: 30;
   display: flex;
   flex-direction: column;
+  /* As high as its rows need, ending above the line of the tools. */
+  max-height: calc(100% - var(--avs-gap) * 3 - var(--avs-foot) - var(--avs-foot-room, 0px));
   min-height: 0;
   overflow: hidden;
   border-radius: var(--radius-card);
@@ -923,14 +279,14 @@ button.avs-bar__switch:hover,
   outline: none;
 }
 .avs-card[data-side='left'] {
-  left: 12px;
-  width: min(var(--avs-left-w, 248px), calc(100% - 24px));
+  left: var(--avs-gap);
+  width: min(var(--avs-left-w, 264px), calc(100% - 24px));
 }
 .avs-left-resizer {
   position: absolute;
   top: 12px;
-  bottom: 12px;
-  left: calc(12px + var(--avs-left-w, 248px));
+  bottom: calc(var(--avs-gap) * 2 + var(--avs-foot) + var(--avs-foot-room, 0px));
+  left: calc(12px + var(--avs-left-w, 264px));
   z-index: 31;
   width: 10px;
   cursor: col-resize;
@@ -962,32 +318,25 @@ button.avs-bar__switch:hover,
 .avs[data-left-resizing] .avs-stage {
   pointer-events: none;
 }
-/* Popped under the page chip at the content's top left, clear of the dock. */
+/* Below wide it opens under the bar's contents button and closes on a pick. */
 .avs-card[data-side='left'][data-pop] {
-  top: 50px;
-  bottom: auto;
-  left: 12px;
-  height: min(520px * var(--ui-scale), calc(100% - 112px));
-}
-/* In the side panel the popped navigator opens directly under the context bar's place chip. */
-.avs[data-where='panel'] .avs-card[data-side='left'][data-pop] {
-  top: 4px;
-  bottom: auto;
+  top: 6px;
   left: 6px;
-  height: auto;
-  max-height: min(520px * var(--ui-scale), calc(100% - 76px));
+  max-height: min(
+    520px * var(--ui-scale),
+    calc(100% - 18px - var(--avs-foot) - var(--avs-foot-room, 0px))
+  );
 }
 .avs-card[data-side='right'] {
-  right: 12px;
-  width: calc(320px * var(--ui-scale));
+  right: var(--avs-gap);
+  width: 320px;
 }
-/* Narrow, the right card docks along the bottom at up to half the height. */
+/* Narrow, the right card lies along the foot, over the line of the tools. */
 .avs-card[data-side='bottom'] {
   top: auto;
   right: 8px;
-  bottom: 8px;
+  bottom: calc(var(--avs-gap) + var(--avs-foot) + 8px + var(--avs-foot-room, 0px));
   left: 8px;
-  height: 44%;
   max-height: 50%;
 }
 .avs-card__head {
@@ -995,7 +344,7 @@ button.avs-bar__switch:hover,
   flex: none;
   align-items: center;
   gap: var(--space-2);
-  height: calc(40px * var(--ui-scale));
+  height: round(40px * var(--ui-scale), 2px);
   padding: 0 6px 0 14px;
 }
 .avs-card__title {
@@ -1019,8 +368,8 @@ button.avs-bar__switch:hover,
   display: grid;
   flex: none;
   place-items: center;
-  width: calc(26px * var(--ui-scale));
-  height: calc(26px * var(--ui-scale));
+  width: round(28px * var(--ui-scale), 2px);
+  height: round(28px * var(--ui-scale), 2px);
   border-radius: var(--radius);
   color: var(--muted);
   transition:
@@ -1033,13 +382,13 @@ button.avs-bar__switch:hover,
 }
 .avs-card__close--float {
   position: absolute;
-  top: 11px;
-  right: 8px;
+  top: 6px;
+  right: 6px;
   z-index: 2;
 }
 .avs-card__body {
   display: flex;
-  flex: 1;
+  flex: 0 1 auto;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
@@ -1047,13 +396,14 @@ button.avs-bar__switch:hover,
 .avs-card__swap,
 .avs-card__slot {
   display: flex;
-  flex: 1;
+  flex: 0 1 auto;
   flex-direction: column;
   min-height: 0;
 }
 /* What fills the right card brings its own head and body; the card is its frame. */
 .avs-card .k-av-side {
-  flex: 1;
+  flex: 0 1 auto;
+  min-height: 0;
   width: auto;
   background: transparent;
   box-shadow: none;
@@ -1071,17 +421,17 @@ button.avs-bar__switch:hover,
 .avs .ui-agc__face-tip {
   z-index: var(--layer-menu);
 }
-.avs :is(.avs-top, .avs-ctx):has(.ui-as-popover),
-.avs :is(.avs-top, .avs-ctx):has(.ui-agc__face:is(:hover, :focus-visible)) {
+.avs .avs-top:has(.ui-as-popover),
+.avs .avs-top:has(.ui-agc__face:is(:hover, :focus-visible)) {
   position: relative;
   z-index: var(--layer-menu);
 }
-.avs :is(.avs-float, .avs-dock, .avs-pill):has(.ui-as-popover) {
+.avs :is(.avs-foot, .avs-pill):has(.ui-as-popover) {
   z-index: var(--layer-menu);
 }
-/* Opening More at <480 px focuses the first item (Width submenu); wait for hover, click or
-   keyboard entry into the submenu instead of covering Reload / Share / Ask on open. */
-.avs-ctx
+/* More's first item may have a submenu, which waits for the pointer or a key to come into it
+   instead of covering the menu as it opens. */
+.avs-bar
   .k-av-more
   .ui-as-menu__sub:not(:hover):not([data-open]):not(:has(.ui-as-menu__subpanel:focus-within))
   > .ui-as-menu__subpanel {
@@ -1111,12 +461,4 @@ button.avs-bar__switch:hover,
   inset: 0;
   overflow: hidden;
   border-radius: inherit;
-}
-/* The dock while the content loads: what it will offer, dimmed and out of reach. */
-.avs-dock__off {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(2px * var(--spacing-scale));
-  opacity: 0.4;
-  pointer-events: none;
 }

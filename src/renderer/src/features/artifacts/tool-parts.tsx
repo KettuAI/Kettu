@@ -56,7 +56,16 @@ export type SaveState =
   | { state: 'failed'; error: string; text?: string; retry?: boolean }
 
 /** The chip in a card's head: "Editing…", then "Saved as v20 · 3 edits", or why it failed. */
-export function SaveChip({ save, onRetry }: { save: SaveState | null; onRetry: () => void }) {
+export function SaveChip({
+  save,
+  compact = false,
+  onRetry,
+}: {
+  save: SaveState | null
+  /** Only its mark, with the words in a tooltip. */
+  compact?: boolean
+  onRetry: () => void
+}) {
   const { t } = useTranslation('artifacts')
   const reduce = useReducedMotionConfig()
   if (!save) return null
@@ -82,7 +91,13 @@ export function SaveChip({ save, onRetry }: { save: SaveState | null; onRetry: (
           ? t('edit.savedEdits', { version: save.version, count: save.edits })
           : t('edit.saved', { version: save.version })
   return (
-    <span className="k-vt-save" data-state={save.state} role="status">
+    <span
+      className="k-vt-save"
+      data-state={save.state}
+      data-compact={compact || undefined}
+      role="status"
+      title={compact ? text : undefined}
+    >
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.span
           key={text}
@@ -96,7 +111,7 @@ export function SaveChip({ save, onRetry }: { save: SaveState | null; onRetry: (
           ) : (
             <Icon icon={save.state === 'undone' ? Undo02Icon : CheckmarkCircle02Icon} size={14} />
           )}
-          {text}
+          {compact ? <span className="sr-only">{text}</span> : text}
         </motion.span>
       </AnimatePresence>
     </span>

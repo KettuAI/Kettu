@@ -4,6 +4,7 @@
 // hands the frame, whose capability messages the web client relays to the host untouched.
 
 import {
+  isModeKey,
   noCapability,
   parsePageMessage,
   parseSelectMessage,
@@ -11,6 +12,7 @@ import {
   SELECT_RATES,
   selectRate,
   type DriveMessage,
+  type ModeKey,
   type PageBox,
   type PageKey,
   type PageScrollReport,
@@ -31,6 +33,7 @@ export type PickExtra = Pick<
 >
 type PickListener = (selection: PageSelection | null, extra: PickExtra) => void
 type KeyListener = (key: PageKey) => void
+type ModeListener = (key: ModeKey) => void
 type ScrollListener = (report: PageScrollReport) => void
 type DocListener = (report: DocReport) => void
 type DeckListener = (report: DeckReport) => void
@@ -53,6 +56,7 @@ const channels = new Map<
     origin: string
     listener: PickListener
     key: () => KeyListener | null
+    mode: () => ModeListener | null
     scroll: () => ScrollListener | null
     doc: () => DocListener | null
     deck: () => DeckListener | null
@@ -64,8 +68,10 @@ let listening = false
 function deliver(origin: string, message: SelectMessage): void {
   const entry = channels.get(message.channel)
   if (!entry || entry.origin !== origin) return
-  if (message.key) entry.key()?.(message.key)
-  else if (message.scroll) entry.scroll()?.(message.scroll)
+  if (message.key) {
+    if (isModeKey(message.key)) entry.mode()?.(message.key)
+    else entry.key()?.(message.key)
+  } else if (message.scroll) entry.scroll()?.(message.scroll)
   else if (message.doc) entry.doc()?.(message.doc)
   else if (message.deck) entry.deck()?.(message.deck)
   else if (message.book) entry.book()?.(message.book)
@@ -129,6 +135,7 @@ export class FrameLink {
   /** The messages the frame sent over its port in `second`, by kind. */
   private sent: Record<SelectRate, number> = { pick: 0, anchor: 0, save: 0 }
   private onKey: KeyListener | null = null
+  private onMode: ModeListener | null = null
   private onScroll: ScrollListener | null = null
   private onDoc: DocListener | null = null
   private onDeck: DeckListener | null = null
@@ -294,6 +301,8 @@ export class FrameLink {
       origin: this.origin,
       listener: this.listener,
       key: () => this.onKey,
+      // Only the page that has the keyboard changes the mode.
+      mode: () => (this.frame && document.activeElement === this.frame ? this.onMode : null),
       scroll: () => this.onScroll,
       doc: () => this.onDoc,
       deck: () => this.onDeck,
@@ -320,14 +329,25 @@ export class FrameLink {
     if (listener === this.onKey) return
     const was = this.onKey !== null
     this.onKey = listener
-    if (was !== (listener !== null)) {
-      this.post({
-        v: RUNTIME_VERSION,
-        kind: 'select-keys',
-        on: listener !== null,
-        channel: this.channel,
-      })
-    }
+    if (was !== (listener !== null)) this.askKeys()
+  }
+
+  /** Takes the mode keys the page passes on while it has the keyboard, until null. */
+  modes(listener: ModeListener | null): void {
+    if (listener === this.onMode) return
+    const was = this.onMode !== null
+    this.onMode = listener
+    if (was !== (listener !== null)) this.askKeys()
+  }
+
+  private askKeys(): void {
+    this.post({
+      v: RUNTIME_VERSION,
+      kind: 'select-keys',
+      on: this.onKey !== null,
+      modes: this.onMode !== null,
+      channel: this.channel,
+    })
   }
 
   /** Takes the page's document scroll reports, until null, as `select-scroll-track` asks it to. */

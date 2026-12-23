@@ -1,31 +1,30 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowDown01Icon,
   ArrowReloadHorizontalIcon,
   Copy01Icon,
   LinkSquare02Icon,
-  MoreHorizontalIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
-import { Dropdown, Icon, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
+import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { errorMessage } from '@renderer/lib/host'
 import { usePageWidth, type PageWidth } from '@renderer/stores/artifact-page-width'
 import { normalizeWebPageFile, resolveWebPageFile } from './change-walk'
-import { CompareDock, type CompareSwitch } from './compare-dock'
+import { compareTool, type CompareSwitch } from './compare-dock'
+import { ListCard, type ContentsRow } from './contents-parts'
 import type { ArtifactEditor } from './editor'
 import { errorCount, errorPlace } from './page-error-handoff'
 import { clearPageErrors, usePageErrors } from './page-errors'
 import { PageFrame, Waiting } from './page-frame'
 import { copyPageErrors, pageWidthIcon, pageWidthItems, pageWidthLabel } from './page-sheet-helpers'
 import { framePageUrl, type ShownVersion } from './use-artifact'
-import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
+import { DockButton, DockMenu, ViewerDock, ViewerZoom, type DockAsk } from './viewer-dock'
 import { useShell } from './viewer-shell-context'
 import { WriterTag } from './viewer-states'
 import { useFollowScroll, type AgentFollow } from './agent-follow-model'
@@ -42,12 +41,17 @@ interface Geometry {
   scale: number
 }
 
-function geometry(room: number, width: PageWidth): Geometry {
+function geometry(room: number, width: PageWidth, zoom: number): Geometry {
   const free = Math.max(120, room)
-  if (width === 'fill') return { left: 0, width: free, layout: free, scale: 1 }
-  if (width <= free) return { left: (free - width) / 2, width, layout: width, scale: 1 }
-  return { left: 0, width: free, layout: width, scale: free / width }
+  if (width === 'fill') return { left: 0, width: free, layout: free / zoom, scale: zoom }
+  // A device's width scales down to the room; larger than it by the zoom, it scrolls sideways.
+  const scale = Math.min(1, free / width) * zoom
+  const shown = width * scale
+  return { left: Math.max(0, (free - shown) / 2), width: shown, layout: width, scale }
 }
+
+/** The sizes a page can be looked at in, besides the width it is laid out at. */
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5]
 
 /** What a sheet hands to an agent: the errors to fix, or the page to ask about. */
 export interface SheetAgent {
@@ -79,10 +83,11 @@ export function PageSheet({
   onBrowser,
   compare,
   agent,
+  ask,
   writer,
+  rows,
   file,
   onFile,
-  onScale,
   follow = null,
   skipInitialRestore = false,
 }: {
@@ -103,13 +108,15 @@ export function PageSheet({
   onBrowser: (() => void) | null
   compare: CompareSwitch | null
   agent: SheetAgent | null
+  /** Asking an agent about the page, last among the tools. */
+  ask: DockAsk | null
+  /** The website's pages, for the contents card; one page alone has none. */
+  rows: readonly ContentsRow[]
   /** The agent whose running turn writes the page, which holds it whole until the turn ends. */
   writer: { name: string; mark: ReactNode } | null
   /** The HTML file on screen, null for the entry: asked for, or reached by a link in the page. */
   file: string | null
   onFile: (file: string | null) => void
-  /** The current scale factor when a fixed device width is scaled down to fit. */
-  onScale?: (scale: number) => void
   /** The agent writing it, for Follow. */
   follow?: AgentFollow | null
   /** True when an explicit open or anchor request should override saved scroll restoration. */
@@ -123,7 +130,8 @@ export function PageSheet({
   const width = usePageWidth(id)
   const origin = url.slice(0, -1)
   const errors = usePageErrors(origin)
-  const { tier, where } = useShell()
+  const { tier } = useShell()
+  const [zoom, setZoom] = useState(1)
 
   useLayoutEffect(() => {
     const el = root.current
@@ -205,12 +213,8 @@ export function PageSheet({
     movedByUser()
   }, [onScreen, movedByUser])
 
-  const g = geometry(room || 1280, width)
+  const g = geometry(room || 1280, width, zoom)
   const fill = width === 'fill'
-  useEffect(() => {
-    onScale?.(g.scale)
-  }, [g.scale, onScale])
-
   return (
     <>
       <div ref={root} className="aps-room">
@@ -238,7 +242,7 @@ export function PageSheet({
               <div
                 className="aps-scaler"
                 style={
-                  fill
+                  fill && g.scale === 1
                     ? undefined
                     : {
                         width: g.layout,
@@ -282,110 +286,86 @@ export function PageSheet({
           </span>
         )}
       </div>
-      {where !== 'panel' && (
-        <ViewerSlot slot="dock">
-          <WidthMenu id={id} width={width} scale={g.scale} />
-          <DockRule />
-          <DockButton
-            label={t('viewer.reload')}
-            icon={ArrowReloadHorizontalIcon}
-            onClick={stopped ? onRestart : onReload}
-          />
-          <SheetDockRest
-            onBrowser={onBrowser}
-            compare={compare}
-            errors={errors}
-            agent={agent}
-            onCopy={() => copyPageErrors(errors)}
-          />
-        </ViewerSlot>
+      {rows.length > 1 && (
+        <ListCard
+          artifactId={id}
+          label={t('sheet.files')}
+          rows={rows}
+          current={onScreen}
+          onPick={(path) => onFile(normalizeWebPageFile(path))}
+        />
       )}
-    </>
-  )
-}
-
-function SheetDockRest({
-  onBrowser,
-  compare,
-  errors,
-  agent,
-  onCopy,
-}: {
-  onBrowser: (() => void) | null
-  compare: CompareSwitch | null
-  errors: readonly PageErrors[]
-  agent: SheetAgent | null
-  onCopy: () => void
-}) {
-  const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
-  const narrow = tier === 'narrow'
-  const ask = agent?.ask ?? null
-  const more: MenuItem[] = narrow
-    ? [
-        ...(onBrowser
-          ? [{ label: t('viewer.openInBrowser'), icon: LinkSquare02Icon, onSelect: onBrowser }]
-          : []),
-        ...(ask && agent
-          ? [
+      <ViewerDock
+        ask={ask}
+        tools={[
+          {
+            id: 'width',
+            group: 'page',
+            node: <WidthMenu id={id} width={width} scale={g.scale / zoom} />,
+            more: [
               {
-                label: t('sheet.ask', { agent: agent.name }),
-                logo: agent.mark,
-                onSelect: ask,
+                label: t('sheet.width.label'),
+                icon: pageWidthIcon(width),
+                submenu: pageWidthItems(id, width, t),
               },
-            ]
-          : []),
-      ]
-    : []
-  return (
-    <>
-      {!narrow && onBrowser && (
-        <DockButton label={t('viewer.openInBrowser')} icon={LinkSquare02Icon} onClick={onBrowser} />
-      )}
-      {compare && <CompareDock compare={compare} />}
-      {errors.length > 0 && <ErrorChip errors={errors} agent={agent} onCopy={onCopy} />}
-      {narrow
-        ? more.length > 0 && (
-            <>
-              <DockRule />
-              <Dropdown
-                side="top"
-                align="end"
-                items={more}
-                trigger={({ open, toggle }) => (
-                  <button
-                    type="button"
-                    aria-label={t('viewer.more')}
-                    title={t('viewer.more')}
-                    aria-expanded={open}
-                    onClick={toggle}
-                    className="avs-dock__btn"
-                  >
-                    <Icon icon={MoreHorizontalIcon} size={15} />
-                  </button>
-                )}
+            ],
+          },
+          {
+            id: 'reload',
+            group: 'page',
+            node: (
+              <DockButton
+                label={t('viewer.reload')}
+                icon={ArrowReloadHorizontalIcon}
+                onClick={stopped ? onRestart : onReload}
               />
-            </>
+            ),
+            more: [
+              {
+                label: t('viewer.reload'),
+                icon: ArrowReloadHorizontalIcon,
+                onSelect: stopped ? onRestart : onReload,
+              },
+            ],
+          },
+          onBrowser && {
+            id: 'browser',
+            group: 'page',
+            node: (
+              <DockButton
+                label={t('viewer.openInBrowser')}
+                icon={LinkSquare02Icon}
+                onClick={onBrowser}
+              />
+            ),
+            more: [
+              { label: t('viewer.openInBrowser'), icon: LinkSquare02Icon, onSelect: onBrowser },
+            ],
+          },
+          compare && compareTool(compare, t),
+          errors.length > 0 && {
+            id: 'errors',
+            group: 'errors',
+            node: <ErrorChip errors={errors} agent={agent} onCopy={() => copyPageErrors(errors)} />,
+          },
+        ]}
+      />
+      <ViewerZoom
+        label={t('canvas.zoom', { percent: Math.round(zoom * 100) })}
+        name={t('tools.zoom')}
+        disabled={stopped}
+        onStep={(direction) =>
+          setZoom(
+            (was) =>
+              (direction > 0 ? ZOOMS.find((z) => z > was) : ZOOMS.findLast((z) => z < was)) ?? was,
           )
-        : ask &&
-          agent && (
-            <>
-              <DockRule />
-              <button
-                type="button"
-                title={t('sheet.ask', { agent: agent.name })}
-                aria-label={tier === 'middle' ? t('sheet.ask', { agent: agent.name }) : undefined}
-                onClick={ask}
-                className="avs-dock__btn aps-ask"
-                data-text={tier === 'middle' ? undefined : ''}
-              >
-                <span className="aps-ask__mark" aria-hidden>
-                  {agent.mark}
-                </span>
-                {tier !== 'middle' && t('sheet.ask', { agent: agent.name })}
-              </button>
-            </>
-          )}
+        }
+        items={ZOOMS.map((z) => ({
+          label: t('canvas.zoom', { percent: z * 100 }),
+          checked: z === zoom,
+          onSelect: () => setZoom(z),
+        }))}
+      />
     </>
   )
 }
@@ -394,74 +374,31 @@ function SheetDockRest({
 const SENT_MS = 2_400
 
 /** Fill, or a device's width: "1280 · 78%" on the button while that width is scaled down. */
-export function WidthMenu({
-  id,
-  width,
-  scale,
-  side = 'top',
-  variant = 'dock',
-}: {
-  id: string
-  width: PageWidth
-  scale: number
-  side?: 'top' | 'bottom'
-  variant?: 'dock' | 'bar'
-}) {
+function WidthMenu({ id, width, scale }: { id: string; width: PageWidth; scale: number }) {
   const { t } = useTranslation('artifacts')
+  const { tier } = useShell()
   const label = pageWidthLabel(width, scale, t)
-  const items = pageWidthItems(id, width, t)
   return (
-    <Dropdown
-      side={side}
-      align={variant === 'bar' ? 'end' : 'start'}
-      items={items}
+    <DockMenu
+      label={t('sheet.width.button', { width: label })}
       title={t('sheet.width.label')}
-      trigger={({ open, toggle }) =>
-        variant === 'bar' ? (
-          <button
-            type="button"
-            aria-label={t('sheet.width.button', { width: label })}
-            aria-expanded={open}
-            aria-haspopup="menu"
-            onClick={toggle}
-            className="avs-ctx__btn avs-ctx__size"
-          >
-            <Icon icon={pageWidthIcon(width)} size={14} />
-            <span>{label}</span>
-            <Icon icon={ArrowDown01Icon} size={11} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            aria-label={t('sheet.width.button', { width: label })}
-            aria-expanded={open}
-            aria-haspopup="menu"
-            onClick={toggle}
-            className="avs-dock__btn aps-width"
-            data-text=""
-          >
-            <span className="aps-width__label">{label}</span>
-            <Icon icon={ArrowDown01Icon} size={13} />
-          </button>
-        )
-      }
-    />
+      icon={pageWidthIcon(width)}
+      items={pageWidthItems(id, width, t)}
+    >
+      {tier === 'narrow' ? null : <span className="aps-width__label">{label}</span>}
+    </DockMenu>
   )
 }
 
 /** "1 error" while the page has reported any: what it said, to copy or to hand to the agent. */
-export function ErrorChip({
+function ErrorChip({
   errors,
   agent,
   onCopy,
-  side = 'top',
-  variant = 'dock',
 }: {
   errors: readonly PageErrors[]
   agent: SheetAgent | null
   onCopy: () => void
-  side?: 'top' | 'bottom'
-  variant?: 'dock' | 'bar'
 }) {
   const { t } = useTranslation('artifacts')
   const [open, setOpen] = useState(false)
@@ -499,79 +436,76 @@ export function ErrorChip({
   }
   const many = errors.length > 1
   return (
-    <>
-      {variant === 'dock' && <DockRule />}
-      <span className="ui-as-anchor aps-errors">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => (open ? close() : setOpen(true))}
-          className={variant === 'bar' ? 'avs-ctx__btn aps-errchip' : 'avs-dock__btn aps-errchip'}
-          data-text={variant === 'dock' ? '' : undefined}
-        >
-          <span className="aps-errchip__dot" aria-hidden />
-          {t('sheet.errors.chip', { count })}
-        </button>
-        <Popover open={open} onClose={close} side={side} align="end" className="aps-errpop">
-          {sent && agent ? (
-            <span role="status" className="aps-errpop__sent">
-              <Icon icon={Tick02Icon} size={15} />
-              {t('sheet.errors.sent', { agent: agent.name })}
+    <span className="ui-as-anchor aps-errors">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => (open ? close() : setOpen(true))}
+        className="avs-dock__btn aps-errchip"
+        data-text=""
+      >
+        <span className="aps-errchip__dot" aria-hidden />
+        {t('sheet.errors.chip', { count })}
+      </button>
+      <Popover open={open} onClose={close} side="top" align="end" className="aps-errpop">
+        {sent && agent ? (
+          <span role="status" className="aps-errpop__sent">
+            <Icon icon={Tick02Icon} size={15} />
+            {t('sheet.errors.sent', { agent: agent.name })}
+          </span>
+        ) : (
+          <span className="aps-errpop__in">
+            <b>{t('sheet.errors.title', { count })}</b>
+            <span className="aps-errpop__list">
+              {errors.map((page) => (
+                <span key={page.path} className="aps-errpop__page">
+                  {many && <small className="aps-errpop__path">{page.path}</small>}
+                  {page.errors.map((error, i) => {
+                    const place = errorPlace(error)
+                    return (
+                      <span key={i} className="aps-errpop__code">
+                        <code>{error.message}</code>
+                        <small>
+                          {error.kind === 'rejection'
+                            ? place
+                              ? t('sheet.errors.rejectionAt', { place })
+                              : t('sheet.errors.rejection')
+                            : (place ?? page.path)}
+                        </small>
+                      </span>
+                    )
+                  })}
+                  {page.dropped > 0 && (
+                    <small className="aps-errpop__more">
+                      {t('sheet.errors.more', { count: page.dropped })}
+                    </small>
+                  )}
+                </span>
+              ))}
             </span>
-          ) : (
-            <span className="aps-errpop__in">
-              <b>{t('sheet.errors.title', { count })}</b>
-              <span className="aps-errpop__list">
-                {errors.map((page) => (
-                  <span key={page.path} className="aps-errpop__page">
-                    {many && <small className="aps-errpop__path">{page.path}</small>}
-                    {page.errors.map((error, i) => {
-                      const place = errorPlace(error)
-                      return (
-                        <span key={i} className="aps-errpop__code">
-                          <code>{error.message}</code>
-                          <small>
-                            {error.kind === 'rejection'
-                              ? place
-                                ? t('sheet.errors.rejectionAt', { place })
-                                : t('sheet.errors.rejection')
-                              : (place ?? page.path)}
-                          </small>
-                        </span>
-                      )
-                    })}
-                    {page.dropped > 0 && (
-                      <small className="aps-errpop__more">
-                        {t('sheet.errors.more', { count: page.dropped })}
-                      </small>
-                    )}
-                  </span>
-                ))}
-              </span>
-              <span className="aps-errpop__acts">
+            <span className="aps-errpop__acts">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Icon icon={Copy01Icon} size={14} />}
+                onClick={onCopy}
+              >
+                {t('sheet.errors.copy')}
+              </Button>
+              {agent && (
                 <Button
-                  variant="secondary"
                   size="sm"
-                  icon={<Icon icon={Copy01Icon} size={14} />}
-                  onClick={onCopy}
+                  loading={sending}
+                  icon={<span className="aps-ask__mark">{agent.mark}</span>}
+                  onClick={fix}
                 >
-                  {t('sheet.errors.copy')}
+                  {t('sheet.errors.fix', { agent: agent.name })}
                 </Button>
-                {agent && (
-                  <Button
-                    size="sm"
-                    loading={sending}
-                    icon={<span className="aps-ask__mark">{agent.mark}</span>}
-                    onClick={fix}
-                  >
-                    {t('sheet.errors.fix', { agent: agent.name })}
-                  </Button>
-                )}
-              </span>
+              )}
             </span>
-          )}
-        </Popover>
-      </span>
-    </>
+          </span>
+        )}
+      </Popover>
+    </span>
   )
 }

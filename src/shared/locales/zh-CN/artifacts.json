@@ -309,7 +309,10 @@
       "commentOpen_other": "评论（{{count}} 条未解决）",
       "off": "页面显示后才能评论和编辑",
       "deleted": "恢复后才能评论和编辑",
-      "earlier": "评论和编辑只作用于最新版本 v{{version}}"
+      "earlier": "评论和编辑只作用于最新版本 v{{version}}",
+      "list": "评论",
+      "showList": "显示评论列表",
+      "hideList": "收起评论列表"
     },
     "offline": {
       "named": "{{host}} 离线",
@@ -389,7 +392,7 @@
         "document": {
           "edit": "直接在文档里打字，每次停顿都会存成一个可以撤销的版本。",
           "view": "只读，不会改动内容。选中文字可以评论或问智能体。",
-          "comment": "两种模式下都能选中文字来评论。"
+          "comment": "选中文字来评论，三种模式下都可以。"
         }
       }
     },
@@ -408,7 +411,12 @@
     "files": {
       "label": "页面",
       "count_other": "{{count}} 个文件"
-    }
+    },
+    "contents": {
+      "show": "显示目录",
+      "hide": "隐藏目录"
+    },
+    "unseen": "{{names}}改过，你还没看"
   },
   "sheet": {
     "before": "v{{version}} · 改前",
@@ -498,7 +506,9 @@
       "chart-line": "折线图",
       "chart-area": "面积图",
       "chart-pie": "饼图"
-    }
+    },
+    "files": "文件",
+    "sheets": "工作表"
   },
   "canvas": {
     "role": "画布",
@@ -553,7 +563,9 @@
     "showRun_other": "展开这 {{count}} 处改动",
     "restoreNote": "恢复会把之前的版本再写成最新的一版，中间的都还在。",
     "restored": "已把 v{{version}} 恢复为 v{{made}}",
-    "converted": "已转换成页面"
+    "converted": "已转换成页面",
+    "changed": "改了什么",
+    "goToChange": "去看"
   },
   "share": {
     "open": "分享",
@@ -657,7 +669,10 @@
     }
   },
   "tools": {
-    "label": "工具"
+    "label": "工具",
+    "fitSlide": "适合整页",
+    "more": "更多工具",
+    "zoom": "缩放"
   },
   "anchor": {
     "element": "{{tag}}“{{text}}”",

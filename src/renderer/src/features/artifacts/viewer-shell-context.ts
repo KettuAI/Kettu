@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { MenuItem } from '@renderer/components/affect/app-shell'
 
 /**
  * How much room the viewer has, by its own width and nothing else: wide keeps labels and both
@@ -10,25 +11,31 @@ export function tierOf(width: number): Tier {
   return width >= 960 ? 'wide' : width >= 640 ? 'middle' : 'narrow'
 }
 
-/** Under this width the bar folds Present, Share and who is here into More. */
+/** Under this width the bar folds Present, Share, Export and the zoom into More. */
 export const TIGHT_PX = 480
 /**
  * From this width the tools on the bar's right take their words too: below it, with the modes'
  * words and who is here, they would meet the centred modes.
  */
 export const LABELLED_PX = 1200
-/** The cards' widths and the gap they keep from the edges, in pixels. */
-export const LEFT_W = 248
+/** The cards' widths and the gap they and the tools keep from the edges, in pixels. */
+export const LEFT_W = 264
 export const RIGHT_W = 320
 export const EDGE = 12
 
 /**
- * A place in the shell a kind fills: the left card, its own right card, the dock, the pill, or
- * the content's top right corner before the mode.
+ * A place in the shell a kind fills: the contents card and its head, its own right card, the tools
+ * at the foot's middle, the zoom at the foot's right, and the notice at the top.
  */
-export type Slot = 'left' | 'leftHead' | 'right' | 'dock' | 'pill' | 'corner'
+export type Slot = 'left' | 'leftHead' | 'right' | 'dock' | 'zoom' | 'pill'
 
-/** The room the cards take beside the content, which a canvas keeps clear when it fits. */
+/** The zoom as the bar's More lists it where the foot has no room for it. */
+export interface FoldedZoom {
+  label: string
+  items: MenuItem[]
+}
+
+/** The room the open cards cover at each side, which a fit or a jump to something keeps clear. */
 export interface Insets {
   left: number
   right: number
@@ -36,32 +43,40 @@ export interface Insets {
 
 export interface ShellValue {
   where: 'main' | 'panel'
+  /** In the main area or in a maximized side panel, where the bar and its buttons are larger. */
+  full: boolean
   tier: Tier
+  /** The viewer's own width in pixels; 0 until it is measured. */
+  width: number
   tight: boolean
   /** Whether the bar has room for the words of the tools on its right. */
   labelled: boolean
   insets: Insets
-  /** Horizontal room of cards floating over the content stage; 0 when beside or bottom-docked. */
-  chrome: Insets
   /** Active side-card containers (left or right); null when closed or docked at the bottom. */
   cards: { left: HTMLElement | null; right: HTMLElement | null }
   targets: Record<Slot, HTMLElement | null>
   /** The left card, for controls that show and hide it; null for a kind without one. */
   leftCard: { shown: boolean; popped: boolean; setShown: (shown: boolean) => void } | null
+  /** The zoom while the bar's More holds it. */
+  foldedZoom: FoldedZoom | null
+  setFoldedZoom: (zoom: FoldedZoom | null) => void
 }
 
 export const ShellContext = createContext<ShellValue | null>(null)
 
 export const NO_SHELL: ShellValue = {
   where: 'main',
+  full: true,
   tier: 'wide',
+  width: 0,
   tight: false,
   labelled: true,
   insets: { left: 0, right: 0 },
-  chrome: { left: 0, right: 0 },
   cards: { left: null, right: null },
-  targets: { left: null, leftHead: null, right: null, dock: null, pill: null, corner: null },
+  targets: { left: null, leftHead: null, right: null, dock: null, zoom: null, pill: null },
   leftCard: null,
+  foldedZoom: null,
+  setFoldedZoom: () => {},
 }
 
 /** The shell around the content: its width tier, the room its cards take and its slots. */

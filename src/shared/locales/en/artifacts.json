@@ -337,7 +337,10 @@
       "commentOpen_other": "Comment ({{count}} open threads)",
       "off": "Comment and Edit work once the page shows",
       "deleted": "Restore it to comment or edit",
-      "earlier": "Comment and Edit work on the latest version, v{{version}}"
+      "earlier": "Comment and Edit work on the latest version, v{{version}}",
+      "list": "Comments",
+      "showList": "Show comments",
+      "hideList": "Hide comments"
     },
     "offline": {
       "named": "{{host}} is offline",
@@ -418,7 +421,7 @@
         "document": {
           "edit": "Type straight into the document. Every pause saves a version you can undo.",
           "view": "Read without changing anything. Select text to comment or ask the agent.",
-          "comment": "Select text in either mode to comment on it."
+          "comment": "Select text to comment on it. This works in every mode."
         }
       }
     },
@@ -438,7 +441,12 @@
       "label": "Pages",
       "count_one": "{{count}} file",
       "count_other": "{{count}} files"
-    }
+    },
+    "contents": {
+      "show": "Show contents",
+      "hide": "Hide contents"
+    },
+    "unseen": "Changed by {{names}} since you last looked"
   },
   "sheet": {
     "before": "v{{version}} · before",
@@ -532,7 +540,9 @@
       "chart-line": "Line chart",
       "chart-area": "Area chart",
       "chart-pie": "Pie chart"
-    }
+    },
+    "files": "Files",
+    "sheets": "Sheets"
   },
   "canvas": {
     "role": "Canvas",
@@ -589,7 +599,9 @@
     "showRun_other": "Show the {{count}} changes",
     "restoreNote": "Restore adds an earlier version again as the newest one; nothing is lost.",
     "restored": "Restored v{{version}} as v{{made}}",
-    "converted": "Converted to pages"
+    "converted": "Converted to pages",
+    "changed": "What changed",
+    "goToChange": "Go to it"
   },
   "share": {
     "open": "Share",
@@ -693,7 +705,10 @@
     }
   },
   "tools": {
-    "label": "Tools"
+    "label": "Tools",
+    "fitSlide": "Fit slide",
+    "more": "More tools",
+    "zoom": "Zoom"
   },
   "anchor": {
     "element": "{{tag}} “{{text}}”",

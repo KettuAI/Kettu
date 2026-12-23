@@ -601,10 +601,9 @@
 /* The Pages card. */
 .k-pages {
   display: flex;
-  flex: 1;
+  flex: 0 1 auto;
   flex-direction: column;
   min-height: 0;
-  height: 100%;
 }
 .k-pages__find {
   flex: none;
@@ -625,18 +624,14 @@
   padding: 0 10px 8px;
 }
 .k-pages__tree {
-  flex: 1;
+  flex: 0 1 auto;
   position: relative;
   isolation: isolate;
   --glide-fill-bg: var(--bg-hover);
   min-height: 0;
   overflow-y: auto;
-  padding: 0 6px 30px;
-  /* The list fades out at its foot, where more rows wait; the last row clears it at the end. */
-  mask-image: linear-gradient(var(--text-primary) calc(100% - 36px), transparent);
-}
-.k-pages:has(> .k-pages__foot) .k-pages__tree {
-  padding-bottom: 18px;
+  padding: 0 6px 8px;
+  scrollbar-width: var(--scrollbar-width);
 }
 .k-pages__foot {
   display: flex;
@@ -665,29 +660,29 @@
   --ui-tvc-wash: transparent;
 }
 .k-pages__tree .ui-tvc {
-  --ui-tvc-h: calc(30px * var(--ui-scale));
+  --ui-tvc-h: round(30px * var(--ui-scale), 2px);
 }
 .k-pages__tree .ui-tvc__item[aria-expanded] > .ui-tvc__row .ui-tvc__label {
   font-weight: var(--weight-medium);
 }
 /* A page's own number, before a name that holds none. */
 .k-pages__idx {
-  min-width: 14px;
+  min-width: 16px;
   font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
 /* A frame's picture in its row, in place of an icon. */
 .k-pages__tree .ui-tvc__icon:has(> .k-pages__th) {
-  width: 22px;
-  height: 14px;
+  width: 28px;
+  height: 19px;
   margin-inline-end: 6px;
   overflow: visible;
 }
 .k-pages__th {
   display: block;
-  width: 22px;
-  height: 14px;
+  width: 28px;
+  height: 19px;
   overflow: hidden;
   border-radius: var(--radius-xs);
   background: var(--canvas);
@@ -696,58 +691,46 @@
 .k-pages__th .k-ce-thumb__img {
   object-position: top left;
 }
-.k-pages__meta {
-  min-width: 14px;
+/* What a row says at its end: who writes it, its comments, whether it changed, what it holds. Each
+   keeps its own column, empty or not, so they line up down the list. */
+.k-marks {
+  display: inline-grid;
+  flex: none;
+  grid-template-columns: 16px 26px 6px;
+  gap: 6px;
+  align-items: center;
   font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
-  text-align: right;
   color: var(--text-tertiary);
 }
-.k-pages__marks {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+.k-marks[data-counted] {
+  grid-template-columns: 16px 26px 6px minmax(16px, auto);
 }
-.k-pages__dot {
-  flex: none;
+.k-marks > :is(.k-marks__writer, .k-vs-row-warn) {
+  display: inline-flex;
+  grid-column: 1;
+  justify-content: center;
+}
+.k-marks__writer {
+  color: var(--artifact-writing-ink);
+}
+.k-marks__cm {
+  display: inline-flex;
+  grid-column: 2;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+.k-marks__dot {
+  grid-column: 3;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: 50%;
   background: var(--control-on);
 }
-.k-pages__cm {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(3px * var(--spacing-scale));
-  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-}
-.k-pages__mark {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(3px * var(--spacing-scale));
-  height: 16px;
-  padding: 0 5px;
-  border-radius: calc(var(--radius) * 5 / 6);
-  background: var(--bg-hover);
-  font-size: var(--text-caption);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-}
-.k-pages__mark[data-changed] {
-  background: var(--control-on-tint);
-  color: var(--control-on);
-}
-.k-pages__mark[data-writing] {
-  background: var(--artifact-writing-tint);
-  color: var(--artifact-writing-ink);
-}
-/* The mark of the agent writing a frame, in a row's end. */
-.k-pages__writer {
-  display: inline-flex;
-  flex: none;
-  color: var(--artifact-writing-ink);
+.k-marks__n {
+  grid-column: 4;
+  text-align: right;
 }
 .k-pages__peek {
   display: grid;

@@ -2,21 +2,31 @@ import { describe, expect, it } from 'vitest'
 import type { ArtifactChanges } from './artifact-changes'
 import { ARTIFACT_ENTRY, isWebPageFile } from './artifact-files'
 import {
+  arrivedAfter,
   askedPlaceOf,
   cardPart,
   changeCount,
   hasWalkChanges,
   landingOf,
+  lastRange,
   normalizeWebPageFile,
   placeOf,
   resolveWebPageFile,
+  seenAtOpening,
   stepFrom,
   walkPlaces,
   walkRange,
+  whollyChanged,
   walks,
   type WalkPlace,
 } from './artifact-change-walk'
 import { parseArtifactPosition, sanitizeArtifactPosition } from './artifact-positions'
+
+/** Two versions, both an agent's. */
+const BY_AGENT = [
+  { version: 1, author: 'agent' },
+  { version: 2, author: 'agent' },
+]
 
 describe('web artifact change-walk and entry resolution', () => {
   it('lands on index.html and keeps the change badge count when v1->v2 updates only PNG/CSS/JS', () => {
@@ -30,8 +40,8 @@ describe('web artifact change-walk and entry resolution', () => {
       seenAtOpen: 1,
       source: 'updated',
       asked: { from: 1, to: 2 },
-      arrived: null,
-      arrivedOwn: false,
+      versions: BY_AGENT,
+      arrivedSince: null,
     })
 
     expect(range).toEqual({ from: 1, to: 2, since: false, later: null })
@@ -63,8 +73,8 @@ describe('web artifact change-walk and entry resolution', () => {
       seenAtOpen: 1,
       source: 'list',
       asked: null,
-      arrived: null,
-      arrivedOwn: false,
+      versions: BY_AGENT,
+      arrivedSince: null,
     })
     expect(listRange).toEqual({ from: 1, to: 2, since: false, later: null })
     expect(
@@ -341,5 +351,116 @@ describe('web artifact change-walk and entry resolution', () => {
       }),
     ).toEqual({ kind: 'change', index: 0 })
     expect(placeOf(framePlaces[0]!, true)).toEqual({ frame: 'f_home' })
+  })
+})
+
+describe('what is new to the user', () => {
+  const V = (...authors: (string | null)[]) =>
+    authors.map((author, i) => ({ version: i + 1, author }))
+  const open = {
+    openedAt: null,
+    seenAtOpen: null,
+    source: null,
+    asked: null,
+    arrivedSince: null,
+  }
+
+  it('is a version an agent wrote while viewing, until it is looked at', () => {
+    const versions = V('agent', 'agent')
+    const since = arrivedAfter(null, true, 1)
+    expect(walkRange({ ...open, head: 2, versions, arrivedSince: since })).toEqual({
+      from: 1,
+      to: 2,
+      since: false,
+      later: null,
+    })
+    // Nobody says yet who wrote it, so nothing is claimed.
+    expect(walkRange({ ...open, head: 2, versions: V('agent'), arrivedSince: since })).toBeNull()
+  })
+
+  it('counts versions that arrive before the user looked together, and starts over after', () => {
+    const versions = V('agent', 'agent', 'agent')
+    const unlooked = arrivedAfter(arrivedAfter(null, true, 1), false, 2)
+    expect(walkRange({ ...open, head: 3, versions, arrivedSince: unlooked })).toMatchObject({
+      from: 1,
+      to: 3,
+      since: true,
+    })
+    const looked = arrivedAfter(arrivedAfter(null, true, 1), true, 2)
+    expect(walkRange({ ...open, head: 3, versions, arrivedSince: looked })).toMatchObject({
+      from: 2,
+      to: 3,
+    })
+  })
+
+  it('is never what the user wrote, nor hides what an agent wrote before it', () => {
+    expect(walkRange({ ...open, head: 2, versions: V('agent', null), arrivedSince: 1 })).toBeNull()
+    expect(
+      walkRange({ ...open, head: 3, versions: V('agent', 'agent', null), arrivedSince: 1 }),
+    ).toEqual({ from: 1, to: 2, since: false, later: 3 })
+  })
+
+  it('follows the version the host recorded as seen when it opens again', () => {
+    const versions = V('agent', 'agent', 'agent')
+    const again = { ...open, head: 3, openedAt: 3, versions }
+    expect(walkRange({ ...again, seenAtOpen: 3 })).toBeNull()
+    expect(walkRange({ ...again, seenAtOpen: 1 })).toMatchObject({ from: 1, to: 3 })
+    // Never opened, or on a host that keeps no such record, nothing counts as missed.
+    expect(walkRange({ ...again, seenAtOpen: null })).toBeNull()
+    expect(walkRange({ ...again, seenAtOpen: undefined })).toBeNull()
+  })
+
+  it('stays new when a link opens the artifact, which lands only where it points', () => {
+    const range = walkRange({
+      ...open,
+      head: 2,
+      openedAt: 2,
+      seenAtOpen: 1,
+      source: 'link',
+      versions: BY_AGENT,
+    })
+    expect(range).toMatchObject({ from: 1, to: 2 })
+    const places: WalkPlace[] = [{ kind: 'slide', key: '2', number: 2, title: null }]
+    const at = { place: null, places, range, arrived: false, kept: null }
+    expect(landingOf({ ...at, source: 'link' })).toBeNull()
+    expect(landingOf({ ...at, source: 'list' })).toEqual({ kind: 'change', index: 0 })
+  })
+
+  it('leaves what the newest version changed to filter by and walk, unless the user wrote it', () => {
+    expect(lastRange(BY_AGENT, 2)).toEqual({ from: 1, to: 2, since: false, later: null })
+    expect(lastRange(V('agent', null), 2)).toBeNull()
+    expect(lastRange(V('agent'), 1)).toBeNull()
+    expect(lastRange(null, 2)).toBeNull()
+  })
+
+  it('stays new after a restart until the user looked, though the host saw it shown', () => {
+    const again = { ...open, head: 3, openedAt: 3, versions: V('agent', 'agent', 'agent') }
+    // The dot counted from v1 when the app quit; the host had recorded v3 as shown.
+    expect(walkRange({ ...again, seenAtOpen: seenAtOpening(3, 1) })).toMatchObject({
+      from: 1,
+      to: 3,
+    })
+    // Looked at, the device keeps nothing.
+    expect(walkRange({ ...again, seenAtOpen: seenAtOpening(3, 0) })).toBeNull()
+    expect([seenAtOpening(1, 2), seenAtOpening(undefined, 0), seenAtOpening(null, 2)]).toEqual([
+      1,
+      undefined,
+      2,
+    ])
+  })
+
+  it('names the pages whose every frame changed', () => {
+    const frames = [
+      { id: 'a', canvas: 'one' },
+      { id: 'b', canvas: 'one' },
+      { id: 'c', canvas: 'two' },
+      { id: 'd', canvas: 'two' },
+    ]
+    expect([...whollyChanged(frames, new Set(['a', 'b', 'c']))]).toEqual(['one'])
+    expect([...whollyChanged(frames, new Set())]).toEqual([])
+  })
+
+  it('steps to the first place going on and the last going back', () => {
+    expect([stepFrom(null, 3, 1), stepFrom(null, 3, -1), stepFrom(2, 3, 1)]).toEqual([0, 2, 0])
   })
 })
