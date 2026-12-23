@@ -1306,6 +1306,8 @@ export class AcpConnection implements AgentConnection {
         let agyMcp: AgyMcpIdentity | null | undefined
         // What agy's settings want asked, which nothing saved in Kettu may answer.
         let agyAsks = { ask: false, rule: false }
+        // The same for managed Auto, which keeps to these settings whatever agy's version.
+        let autoAsks = agyAsks
 
         if (this.agy) {
           await this.readAgyConfigServers()
@@ -1331,27 +1333,35 @@ export class AcpConnection implements AgentConnection {
                 ? 'posix'
                 : 'powershell'
               : 'posix'
-          if (!fullAccess && askRulesWin(this.version)) {
-            agyAsks = mustAsk(asked, await this.agyAskPolicies.read(), {
+          const rulesWin = askRulesWin(this.version)
+          if (!fullAccess && (autoMode || rulesWin)) {
+            const asks = mustAsk(asked, await this.agyAskPolicies.read(), {
               cwd,
               platform: evalPlatform,
               mcp: agyMcp,
             })
+            if (rulesWin) agyAsks = asks
+            if (autoMode) autoAsks = asks
+          }
+          const evalContext = {
+            cwd,
+            autoMode,
+            allowed: this.autoAllowed.get(ctx.params.sessionId),
+            sessionGrants: agyAsks.ask ? undefined : agyGrants,
+            mcp: agyMcp,
+            userAskRules,
+            platform: evalPlatform,
+            shell: evalShell,
+            agentHome: this.hooks.home,
+            agyAppDataDir: this.agyAppDataDirs.get(rootId),
           }
           agyDecision = fullAccess
             ? { action: 'allow', source: 'always' }
-            : evaluateAgyPermission(asked, {
-                cwd,
-                autoMode,
-                allowed: this.autoAllowed.get(ctx.params.sessionId),
-                sessionGrants: agyAsks.ask ? undefined : agyGrants,
-                mcp: agyMcp,
-                userAskRules,
-                platform: evalPlatform,
-                shell: evalShell,
-                agentHome: this.hooks.home,
-                agyAppDataDir: this.agyAppDataDirs.get(rootId),
-              })
+            : evaluateAgyPermission(asked, evalContext)
+          // What Auto would let through, but the settings want asked, is asked as without Auto.
+          if (autoAsks.ask && agyDecision.action === 'allow' && agyDecision.source === 'auto') {
+            agyDecision = evaluateAgyPermission(asked, { ...evalContext, autoMode: false })
+          }
           // Never let managed Auto or a session grant silently bypass a hard upstream escalation
           // (e.g. PreToolUse force_ask_hook, secure_mode, cross_project_isolation, effective_grant).
           if (
@@ -1390,13 +1400,13 @@ export class AcpConnection implements AgentConnection {
               ...(forbidsAutoReviewSessionGrant(autoReview) ? { sessionGrant: null } : {}),
             }
           }
-          if (agyAsks.ask && agyDecision.action === 'ask') {
+          if ((agyAsks.ask || autoAsks.ask) && agyDecision.action === 'ask') {
             agyDecision = {
               ...agyDecision,
-              ...(agyAsks.rule && !agyDecision.reason
+              ...((agyAsks.rule || autoAsks.rule) && !agyDecision.reason
                 ? { reason: t('antigravity.auto.reason.userRule') }
                 : {}),
-              sessionGrant: null,
+              ...(agyAsks.ask ? { sessionGrant: null } : {}),
             }
           }
           if (agyDecision.action === 'allow' && allowOnceId !== null) {

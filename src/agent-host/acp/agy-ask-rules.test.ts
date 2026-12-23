@@ -91,7 +91,8 @@ describe("agy's settings and an always allow of Kettu's", () => {
     await mkdir(path.dirname(full), { recursive: true })
     await writeFile(full, text)
   }
-  const settings = (text: string) => put('.gemini/antigravity-cli/settings.json', text)
+  const USER = '.gemini/antigravity-cli/settings.json'
+  const settings = (text: string) => put(USER, text)
   const SHARED = '.gemini/config/config.json'
   const PROJECT = '.gemini/config/projects/default-cli-project.json'
   const PROJECT_ID = '.gemini/antigravity-cli/cache/default_project_id.txt'
@@ -187,7 +188,12 @@ describe("agy's settings and an always allow of Kettu's", () => {
   })
 
   /** Two requests for one call, the first card answered with its lasting allow when it has one. */
-  async function twice(version: string, name: string, rawInput: Record<string, unknown>) {
+  async function twice(
+    version: string,
+    name: string,
+    rawInput: Record<string, unknown>,
+    mode = 'default',
+  ) {
     const responses: RequestPermissionResponse[] = []
     const app = agent({ name: 'agy-test' })
       .onRequest(methods.agent.initialize, () => ({
@@ -233,7 +239,7 @@ describe("agy's settings and an always allow of Kettu's", () => {
         acpSessionId: 's-1',
         status: 'running',
         title: null,
-        config: [],
+        config: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: mode }],
         commands: [],
         usage: null,
         error: null,
@@ -326,7 +332,7 @@ describe("agy's settings and an always allow of Kettu's", () => {
   })
 
   it.each([
-    ['user', '.gemini/antigravity-cli/settings.json'],
+    ['user', USER],
     ['shared', SHARED],
     ['project', PROJECT],
     ['administrator', ADMIN],
@@ -342,5 +348,45 @@ describe("agy's settings and an always allow of Kettu's", () => {
     await settings('{"toolPermission":"strict","permissions":{"allow":["command(git)"]}}')
     expect(await twice('1.6.2', ...COMMAND)).toEqual(EACH)
     expect(await twice('1.6.1', ...COMMAND)).toEqual(ONCE)
+  })
+
+  describe('in Auto mode', () => {
+    const auto = (version: string) => twice(version, ...COMMAND, 'auto')
+    const user = (grants: string) => `{"permissions":{${grants}}}`
+
+    it('lets a safe command through without any settings', async () => {
+      expect(await auto('1.6.2')).toEqual([])
+      expect(await auto('1.6.1')).toEqual([])
+    })
+
+    it.each([
+      ['user', USER, user('"ask":["command(git)"]'), user('"ask":["command(npm)"]')],
+      ['user', USER, user('"deny":["command(git)"]'), user('"allow":["command(git)"]')],
+      ['user', USER, '{"toolPermission":"strict"}', '{"toolPermission":"request-review"}'],
+      ['shared', SHARED, shared('"ask":["command(git)"]'), shared('"ask":["command(npm)"]')],
+      ['shared', SHARED, shared('"deny":["command(git)"]'), shared('"allow":["command(git)"]')],
+      ['project', PROJECT, project('"ask":["command(git)"]'), project('"ask":["command(npm)"]')],
+      ['project', PROJECT, project('"deny":["command(git)"]'), '{"name":"CLI Project"}'],
+      ['administrator', ADMIN, preset('request_review'), preset('turbo')],
+    ])('asks for what the %s settings alone want asked', async (_, file, rule, none) => {
+      await put(file, rule)
+      expect(await auto('1.6.2')).toEqual(EACH)
+      // There an answer given on the card still counts for the session.
+      expect(await auto('1.6.1')).toEqual(ONCE)
+      await put(file, none)
+      expect(await auto('1.6.2')).toEqual([])
+      expect(await auto('1.6.1')).toEqual([])
+    })
+
+    it.each([
+      ['user', USER],
+      ['shared', SHARED],
+      ['project', PROJECT],
+      ['administrator', ADMIN],
+    ])('asks when the %s settings cannot be read', async (_, file) => {
+      await put(file, '{"permissions":')
+      expect(await auto('1.6.2')).toEqual(EACH)
+      expect(await auto('1.6.1')).toEqual(ONCE)
+    })
   })
 })
