@@ -98,6 +98,8 @@
       "move": "移动了",
       "run": "运行了"
     },
+    "filesMore_other": "{{name}} 等 {{total}} 个文件",
+    "openFile": "打开 {{path}}",
     "runInTerminal": "在终端中运行",
     "copyCommand": "复制命令",
     "showAll": "显示全部",
