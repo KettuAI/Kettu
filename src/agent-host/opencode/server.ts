@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { addLogSecret } from '@shared/log/process-log'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
+import { loopbackFetch } from '../network'
 import type { ServerEvent, ServerInfo } from './protocol'
 
 const START_TIMEOUT_MS = 20_000
@@ -145,7 +146,11 @@ function errorOf(status: number, text: string): ServerError {
   return new ServerError(status, tag, message || t('opencode.answered', { status }))
 }
 
-export function httpApi(url: string, password: string, fetcher: typeof fetch = fetch): ServerApi {
+export function httpApi(
+  url: string,
+  password: string,
+  fetcher: typeof fetch = loopbackFetch,
+): ServerApi {
   const authorization = `Basic ${Buffer.from(`${USER}:${password}`).toString('base64')}`
   return {
     async request<T>(

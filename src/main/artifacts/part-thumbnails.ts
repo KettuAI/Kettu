@@ -10,6 +10,7 @@ import { isHtmlPath } from '@shared/artifact-files'
 import { parseWorkbook } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
+import { parseDiagram } from '@shared/diagram/format'
 import { THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, type ThumbnailPart } from '@shared/artifacts'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import type { ArtifactContentFile, ArtifactContentResult } from '@shared/host-control'
@@ -29,6 +30,8 @@ export interface ViewerPart {
   sheet?: number
   /** A document's section by its slug, drawn from its heading down. */
   section?: string
+  /** A diagram's page by its id. */
+  page?: string
 }
 
 /**
@@ -189,6 +192,19 @@ export async function partPlan(
       kind: 'viewer',
       viewer: { sheet: part.sheet },
       name: digest(['sheet', found.key, type.format, part.sheet, appVersion]),
+    }
+  }
+  if ('page' in part) {
+    if (type.name !== 'diagram') return null
+    const json = await text(CONTENT_ENTRIES.diagram)
+    const parsed = json === null ? null : parseDiagram(json)
+    const page =
+      parsed && 'diagram' in parsed && parsed.diagram.pages.find((p) => p.id === part.page)
+    if (!page) return null
+    return {
+      kind: 'viewer',
+      viewer: { page: part.page },
+      name: digest(['diagram', JSON.stringify(page), type.format, appVersion]),
     }
   }
   if (type.name !== 'slides') return null

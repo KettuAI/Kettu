@@ -571,7 +571,8 @@ export function UpdateDialogView({
  * in the same sections as the release notes dialog, the work a restart would stop, and Restart now
  * or Later.
  * With sessions working it offers to restart once they finish instead, and while that waits it can
- * stop waiting. Restart on the update card opens it; it never opens itself.
+ * stop waiting. Restart on the update card opens it; it never opens itself. Restart in the release
+ * notes opens it only for work that would stop, without the notes.
  */
 export function UpdateDialog() {
   const { t, i18n } = useTranslation('updates')
@@ -586,6 +587,7 @@ export function UpdateDialog() {
   const state = status?.state ?? null
   const ready = state?.kind === 'ready' ? state : null
   const shown = open && !!ready
+  const afterNotes = useUpdatesStore((s) => s.dialogAfterNotes)
   const webHostInfo = useWebHostStore((s) => (isWeb ? s.info : null))
   const selfDeviceId = useWebHostStore((s) => (isWeb ? (s.host?.device.id ?? null) : null))
   const hostSupportsConfirm = isWeb
@@ -612,7 +614,7 @@ export function UpdateDialog() {
     loading: rangeLoading,
     retrying: rangeRetrying,
     retry: retryRange,
-  } = useUpdateDialogRange(shown, ready?.version ?? null, current)
+  } = useUpdateDialogRange(shown && !afterNotes, ready?.version ?? null, current)
   const compactHeight = useCompactDialogHeight(shown)
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null)
   const [pendingAction, setPendingAction] = useState<UpdateDialogPendingAction | null>(null)
@@ -644,8 +646,9 @@ export function UpdateDialog() {
     0,
   )
   const notes = ready?.notes
-  const highlights =
-    (i18n.language.startsWith('zh') ? notes?.['zh-CN'] : undefined) ?? notes?.en ?? []
+  const highlights = afterNotes
+    ? []
+    : ((i18n.language.startsWith('zh') ? notes?.['zh-CN'] : undefined) ?? notes?.en ?? [])
 
   const formatActionError = (error: unknown): string => {
     if (isUpdateRestartError(error)) {
@@ -678,6 +681,7 @@ export function UpdateDialog() {
   ): Promise<void> => {
     if (pendingAction !== null) return
     setActionError(null)
+    if (afterNotes?.error) useUpdatesStore.setState({ dialogAfterNotes: { error: null } })
     setPendingAction(kind)
     try {
       await call()
@@ -726,12 +730,18 @@ export function UpdateDialog() {
     openUpdateDialog(next)
   }
 
+  // Work that started meanwhile is no failure: the dialog lists it and asks.
+  const notesError =
+    afterNotes?.error && !isUpdateRestartError(afterNotes.error, 'confirmation_required')
+      ? formatActionError(afterNotes.error)
+      : null
+
   return (
     <UpdateDialogView
       open={shown}
       version={ready?.version ?? null}
       currentVersion={current}
-      range={range}
+      range={afterNotes ? null : range}
       rangeLoading={rangeLoading}
       rangeRetrying={rangeRetrying}
       highlights={highlights}
@@ -744,7 +754,7 @@ export function UpdateDialog() {
       waiting={waiting}
       timing={timing}
       pendingAction={pendingAction}
-      actionError={actionError}
+      actionError={actionError ?? notesError}
       now={now}
       defaultButton={defaultButton}
       onOpenChange={handleOpenChange}

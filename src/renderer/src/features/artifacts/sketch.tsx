@@ -42,6 +42,24 @@ export function KindSketch({ kind, title }: { kind: ArtifactKind; title: string 
       </span>
     )
   }
+  if (kind === 'diagram') {
+    return (
+      <span className="k-th k-th--canvas">
+        <i className="k-th__node" style={{ left: '10%', top: '38%' }} />
+        <i className="k-th__node" style={{ left: '40%', top: '38%' }} />
+        <i className="k-th__node" style={{ left: '70%', top: '16%' }} />
+        <i className="k-th__node" style={{ left: '70%', top: '60%' }} />
+        <svg
+          className="k-th__wire"
+          viewBox="0 0 100 60"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path d="M30 30 H40 M60 30 H65 V17 H70 M60 30 H65 V43 H70" />
+        </svg>
+      </span>
+    )
+  }
   if (kind === 'canvas') {
     return (
       <span className="k-th k-th--canvas">

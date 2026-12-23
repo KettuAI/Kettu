@@ -63,7 +63,7 @@ export interface DelegateTarget {
 }
 
 /** The artifact kind badge shown on an attached artifact chip and reference block. */
-export type AttachedArtifactKind = 'document' | 'slides' | 'web' | 'canvas' | 'sheet'
+export type AttachedArtifactKind = 'document' | 'slides' | 'web' | 'canvas' | 'sheet' | 'diagram'
 
 /** A project artifact attached to a composer draft as a lightweight reference. */
 export interface AttachedArtifact {
@@ -180,6 +180,7 @@ const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
   'web',
   'canvas',
   'sheet',
+  'diagram',
 ])
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

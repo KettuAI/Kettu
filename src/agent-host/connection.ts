@@ -201,6 +201,8 @@ export interface ConnectionHooks {
    * probes (e.g. `agy -p /skills`) unsafe.
    */
   isBusy?(): boolean
+  /** Requests to the agent's own MCP servers, through its proxy. */
+  fetch?: typeof globalThis.fetch
   /** Plan limits observed passively from an in-session report (e.g. `agy acp` `/usage`). */
   limitsObserved?(limits: PlanLimit[], now: number): void
   /** Observed an administrator-managed quota summary with no numeric buckets (e.g. Workspace Team `/usage`). */
@@ -927,6 +929,11 @@ export interface AgentConnection {
    * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
    */
   ownTitlesFor?(sessionId: string): OwnTitles | null | undefined
+  /**
+   * Whether the user gave an open session this title in the agent itself, for an agent that stores
+   * its own titles and the user's alike; null when that cannot be read now.
+   */
+  titleRenamed?(sessionId: string, title: string): Promise<boolean | null>
 
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */

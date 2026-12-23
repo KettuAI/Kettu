@@ -33,6 +33,7 @@ import {
   type ThemeMode,
 } from '@shared/themes'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
+import { hostFetch } from '../network'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
@@ -1017,7 +1018,7 @@ export function archiveUrl(source: ParsedGithubInput): string {
 export async function inspectGithubRepo(
   url: string,
   appVersion: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<{ result: MarketInspectGithubResult; source: ParsedGithubInput; tarball: Tarball }> {
   const source = parseGithubInput(url)
   if (!source) {
@@ -1050,7 +1051,7 @@ export async function inspectGithubRepo(
 export async function inspectGithubToAdd(
   url: string,
   appVersion: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<MarketInspectGithubResult> {
   try {
     return (await inspectGithubRepo(url, appVersion, fetcher)).result
@@ -1121,7 +1122,7 @@ const within = (folder: string, file: string): boolean =>
  */
 export async function extractGithubThemeFiles(
   url: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<{ files: HostThemeInstallFile[]; github: ThemeGithubSource }> {
   const source = parseGithubInput(url)
   if (!source) {

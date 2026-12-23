@@ -100,6 +100,11 @@
     "uipiBanner": "An elevated administrator window is in focus on Windows; remote mouse and keyboard input is temporarily blocked by Windows UIPI.",
     "jpegFallbackBanner": "Plain HTTP context detected: WebCodecs hardware decoding is unavailable, so streaming automatically fell back to JPEG frames.",
     "permissionLostBanner": "Screen Recording or Accessibility permission was revoked on the host computer.",
+    "clipboard": {
+      "long": "The text you copied is too long to carry over. The limit is a million characters.",
+      "blocked": "Text was copied on {{host}}. Your browser asks for a click before it can be pasted here.",
+      "copy": "Copy"
+    },
     "noActiveDisplay": {
       "title": "No active display",
       "summary": "The host computer has no active display to show. Connect a display to it, and the picture appears here by itself."

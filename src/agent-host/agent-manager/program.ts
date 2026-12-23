@@ -1,8 +1,8 @@
 // The program an agent runs from, and telling installs apart.
 
-import { readFile, readlink, stat } from 'node:fs/promises'
+import { readFile, readlink, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { AgentStatus, AgentUpdate } from '@shared/agent-host'
+import type { AgentCliManual, AgentStatus, AgentUpdate, ProgramMethod } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import { AUTO_AGENT_HARNESSES, type HarnessId } from '@shared/thread'
@@ -15,6 +15,7 @@ import {
 import type { AgentDefinition } from '../catalog'
 import type { TargetRelease } from '../harness-versions'
 import { shimTarget as cmdShimTarget } from '../installed-cli'
+import type { Harness } from './slot'
 
 /**
  * The harness's program as its page names it, which one picked in Settings replaces: a binary
@@ -130,21 +131,86 @@ export async function symlinkGlobalRoute<T extends { global: GlobalInstall | nul
   return null
 }
 
+const readText = (file: string): Promise<string> => readFile(file, 'utf8')
+
+/** Whether the `package.json` in `folder` lists `npmPackage`. */
+async function listsPackage(
+  folder: string,
+  npmPackage: string,
+  p: typeof path,
+  read = readText,
+): Promise<boolean> {
+  const text = await read(p.join(folder, 'package.json')).catch(() => null)
+  if (!text) return false
+  try {
+    const parsed = JSON.parse(text) as Partial<Record<string, Record<string, unknown>>> | null
+    return ['dependencies', 'optionalDependencies', 'devDependencies'].some(
+      (field) => parsed?.[field]?.[npmPackage] !== undefined,
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
- * The route without its npm prefix when that folder is a project, told by the `package.json` a
- * prefix never has beside its `node_modules`: a global install there would not be the copy that
- * runs.
+ * The route without its npm prefix when that folder is a project, where a global install would not
+ * be the copy that runs: one whose `package.json` lists the program's package and that npm does
+ * not name as its global folder (`ownPrefix`). A `package.json` alone tells nothing, since any
+ * install run in the global folder leaves one.
  */
 export async function outsideProject<T extends { global: GlobalInstall | null }>(
   route: T,
+  npmPackage: string | undefined,
   platform: Platform,
+  ownPrefix: () => Promise<string | null>,
+  read = readText,
 ): Promise<T> {
   const { global } = route
-  if (global?.manager !== 'npm' || !global.dir) return route
+  if (global?.manager !== 'npm' || !global.dir || !npmPackage) return route
   const p = platform === 'win32' ? path.win32 : path.posix
-  const beside = p.join(global.dir, ...(platform === 'win32' ? [] : ['lib']), 'package.json')
-  const project = (await stat(beside).catch(() => null))?.isFile() ?? false
-  return project ? { ...route, global: { ...global, dir: null } } : route
+  const folder = platform === 'win32' ? global.dir : p.join(global.dir, 'lib')
+  if (!(await listsPackage(folder, npmPackage, p, read))) return route
+  const own = await ownPrefix().catch(() => null)
+  if (own) {
+    const [a, b] = await Promise.all(
+      [own, global.dir].map((file) => realpath(file).catch(() => file)),
+    )
+    if (sameCommandPath(a!, b!, platform)) return route
+  }
+  return { ...route, global: { ...global, dir: null, project: folder } }
+}
+
+/** An npm copy with no prefix, with the folder whose `node_modules` it is in. */
+export function withProject(global: GlobalInstall | null, file: string): GlobalInstall | null {
+  if (global?.manager !== 'npm' || global.dir) return global
+  const at = file.search(/[\\/]node_modules[\\/]/)
+  return at > 0 ? { ...global, project: file.slice(0, at) } : global
+}
+
+/** How a program was installed, and where. */
+export interface ProgramRoute {
+  method: ProgramMethod | null
+  global: GlobalInstall | null
+  brewCask: string | null
+  externallyManaged: boolean
+  otherManager?: string
+}
+
+/** Whether the user's program was found but does not run, so it is installed again, not updated. */
+export function programBroken(h: Harness): boolean {
+  return h.detection?.cli?.problem?.kind === 'failed'
+}
+
+/** Why no command updates the user's program, for one a newer version is out for. */
+export function manualUpdate(h: Harness): AgentCliManual {
+  if (h.detection?.cliCustomLauncher) return { reason: 'launcher' }
+  if (h.cliExternallyManaged) return { reason: 'app' }
+  if (h.cliOtherManager) return { reason: 'manager', manager: h.cliOtherManager }
+  if ((h.cliMethod === 'npm' || h.cliMethod === 'pnpm') && !h.cliGlobal?.dir) {
+    const folder = h.cliGlobal?.project
+    return { reason: 'not-global', manager: h.cliMethod, ...(folder ? { folder } : {}) }
+  }
+  return { reason: h.cliMethod ? 'unsupported' : 'unknown' }
 }
 
 /**
@@ -162,22 +228,7 @@ export async function isLocalNpmWrapper(
   const pkgJsonPath = p.join(dir, 'node_modules', ...npmPackage.split('/'), 'package.json')
   const pkgStat = await stat(pkgJsonPath).catch(() => null)
   if (pkgStat?.isFile()) return true
-  const parentPkg = await readFile(p.join(dir, 'package.json'), 'utf8').catch(() => null)
-  if (!parentPkg) return false
-  try {
-    const parsed = JSON.parse(parentPkg) as {
-      dependencies?: Record<string, unknown>
-      optionalDependencies?: Record<string, unknown>
-      devDependencies?: Record<string, unknown>
-    }
-    return Boolean(
-      parsed.dependencies?.[npmPackage] ??
-      parsed.optionalDependencies?.[npmPackage] ??
-      parsed.devDependencies?.[npmPackage],
-    )
-  } catch {
-    return false
-  }
+  return listsPackage(dir, npmPackage, p)
 }
 
 /** Whether `file` resides inside Claude Code's legacy `~/.claude/local` wrapper directory. */
@@ -206,4 +257,21 @@ export function sameUpdate(a: AgentUpdate | null, b: AgentUpdate | null): boolea
 export function registeredByDefault(harnessId: HarnessId, agents: HostSettings['agents']): boolean {
   const enabled = agents[harnessId]?.enabled
   return enabled === true || (AUTO_AGENT_HARNESSES.includes(harnessId) && enabled !== false)
+}
+
+export function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+export function sameStringRecord(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) if (a[key] !== b[key]) return false
+  return true
 }

@@ -12,6 +12,7 @@ import {
   type BrowserProxySettings,
   type ProxySettings,
 } from '@shared/settings'
+import { withBypassRanges } from './proxy-bypass'
 
 /**
  * Local dev-server and loopback hosts that Kettu's built-in browser always reaches directly so
@@ -238,16 +239,18 @@ export function sessionProxy(
   if (proxy.mode !== 'custom') {
     const resolved = resolveEnvironmentSessionProxy(env, platform)
     if (!resolved) return { mode: 'system' }
-    if (relayHosts.length === 0) return resolved
-    return { ...resolved, proxyBypassRules: mergeBypass(resolved.proxyBypassRules) }
+    return withBypassRanges({
+      ...resolved,
+      proxyBypassRules: mergeBypass(resolved.proxyBypassRules),
+    })
   }
   // Chromium 要求 proxyRules 仅包含 scheme://host:port，不能带路径或账密凭据。
   const url = URL.parse(proxy.url.trim())
   if (!url || !url.hostname) return { mode: 'system' }
-  return {
+  return withBypassRanges({
     proxyRules: `${url.protocol}//${url.host}`,
     proxyBypassRules: mergeBypass(proxy.noProxy),
-  }
+  })
 }
 
 /**
@@ -266,11 +269,11 @@ export function browserSessionProxy(
   // Chromium 要求 proxyRules 仅包含 scheme://host:port，不能带路径或账密凭据。
   const url = URL.parse(effective.url.trim())
   if (!url || !url.hostname) return { mode: 'system' }
-  return {
+  return withBypassRanges({
     mode: 'fixed_servers',
     proxyRules: `${url.protocol}//${url.host}`,
     proxyBypassRules: browserProxyBypassRules(effective.noProxy),
-  }
+  })
 }
 
 /** Minimal Electron session surface needed to apply proxy settings. */

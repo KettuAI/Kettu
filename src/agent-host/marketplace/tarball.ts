@@ -4,6 +4,7 @@
 
 import { promisify } from 'node:util'
 import { gunzip as gunzipCallback } from 'node:zlib'
+import { hostFetch } from '../network'
 import type { HostMessage } from '../i18n'
 import { LocalizedError } from '../localized-error'
 
@@ -74,7 +75,7 @@ const HEAD_TIMEOUT_MS = 15_000
  */
 export async function branchHead(
   source: { owner: string; repo: string; branch: string },
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<BranchHead> {
   const url = `https://api.github.com/repos/${source.owner}/${source.repo}/commits/${encodeURIComponent(source.branch)}`
   let response: Response
@@ -128,7 +129,7 @@ const ETAG = /^(W\/)?"[\x21\x23-\x7e]{1,256}"$/
 export async function downloadTarball(
   url: string,
   limits: TarLimits,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<Buffer> {
   return (await fetchTarball(url, limits, null, fetcher))!.gz
 }
@@ -141,7 +142,7 @@ export async function fetchTarball(
   url: string,
   limits: TarLimits,
   etag: string | null,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = hostFetch,
 ): Promise<{ gz: Buffer; etag: string | null } | null> {
   const known = etag !== null && ETAG.test(etag) ? etag : null
   const signal = AbortSignal.timeout(limits.timeoutMs)

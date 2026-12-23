@@ -88,6 +88,7 @@ import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
 import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
+import { onPageGone } from './page-cleanup'
 import type { StoredDevices } from './remote-devices'
 import type { RemoteIdentity } from './remote-identity'
 import { UtilityHost } from './utility-host'
@@ -1207,12 +1208,13 @@ export class RemoteHost {
     const window = BrowserWindow.fromWebContents(webContents)
     if (!window) return
     const windowId = window.id
-    this.eventWindows.set(windowId, webContents)
-    webContents.once('destroyed', () => {
-      if (this.eventWindows.get(windowId) === webContents) {
-        this.eventWindows.delete(windowId)
-      }
-    })
+    // A reloaded page connects again in the same window.
+    if (this.eventWindows.get(windowId) !== webContents) {
+      this.eventWindows.set(windowId, webContents)
+      onPageGone(webContents, () => {
+        if (this.eventWindows.get(windowId) === webContents) this.eventWindows.delete(windowId)
+      })
+    }
     if (this.host?.state === 'ready') {
       this.handOffWindowEvents(this.host, windowId, webContents)
     }

@@ -1881,15 +1881,18 @@ span[data-slot='spinner'] {
     [data-return-item],
     [data-popover-open],
     [data-elevated-open],
+    /* Skipped as a whole while off-screen. What is skipped inside it counts as near only once it
+       shows, since the item clips it, so its estimated height would change in view. */
+    [data-slot='message-scroller-item']:not([data-thread-tail]),
     .kettu-protected-root
   )
   .markdown
   > .markdown-chunk[data-chunk-contain] {
   content-visibility: visible;
 }
-/* A reply shown as JSON takes its block's real height at once: Streamdown's estimate until the first
-   paint would change the height a second time. */
-.markdown[data-bare-json] [data-streamdown='code-block'] {
+/* A code block takes its real height at once, for the same reason: Streamdown skips it at an
+   estimated 200 px until it shows. */
+.markdown [data-streamdown='code-block'] {
   content-visibility: visible !important;
 }
 

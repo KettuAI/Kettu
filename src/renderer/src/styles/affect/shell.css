@@ -203,15 +203,22 @@
 .kettu-frame.ui-as-app {
   --side-open: var(--side-w, 272px);
 }
-.ui-as-app > .ui-as-corner {
+.ui-as-app > :is(.ui-as-corner, .ui-as-side) {
   --side-open: inherit;
 }
 /* Keep the persistent sidebar capped on medium-width windows (>= 760 px) so a previously wide
-   dragged sidebar never squeezes the main thread column below a comfortable reading width. */
-@container ui-as (min-width: 760px) {
-  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) {
-    --side-col: min(var(--side-w, 272px), max(220px, calc(100cqi - 440px)));
+   dragged sidebar never squeezes the main thread column below a comfortable reading width. The
+   frame is the container itself, which no container query of its own matches, so its properties
+   are set by the window's width. */
+@media (min-width: 760px) {
+  .kettu-frame.ui-as-app {
+    --side-open: min(var(--side-w, 272px), max(220px, calc(100vw - 440px)));
   }
+  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) {
+    --side-col: var(--side-open);
+  }
+}
+@container ui-as (min-width: 760px) {
   .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) > .ui-as-side {
     width: var(--side-col);
   }
@@ -223,6 +230,10 @@
   }
   .kettu-frame.ui-as-app > .ui-as-resizer[data-edge='left'] {
     left: calc(var(--side-col) - 6px);
+  }
+  /* Floating, it is as wide as the title row over it. */
+  .kettu-frame.ui-as-app[data-peek] > .ui-as-side {
+    width: var(--side-open);
   }
 }
 /* A narrow window's sidebar (< 760 px) is a drawer: the sheets keep the gap on their left too, the

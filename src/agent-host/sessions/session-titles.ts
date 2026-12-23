@@ -42,7 +42,7 @@ import {
   writeSessionTitleFromContext,
   writeStepTitle,
 } from '../session-titles'
-import { titleWithoutAhead } from '../session-updates'
+import { renamedByMessage, titleWithoutAhead } from '../session-updates'
 import type { StoredThread } from '../threads/model'
 import type { Live } from './live'
 import type { SessionManagerDeps } from './deps'
@@ -459,6 +459,7 @@ export class SessionTitles {
     if (constraints !== '') {
       // Saved before the model is asked, so a failed try is not repeated after a restart.
       live.record.titleConstrained = true
+      live.record.titleOriginKnown = true
       this.host.persist(live)
     }
     const startSeq = this.host.titleMutationSeq.get(live.id) ?? 0
@@ -542,6 +543,39 @@ export class SessionTitles {
       return
     }
     this.commitWrittenTitle(live, current, record, title)
+  }
+
+  /** Keeps the title the user gave in the agent itself, also from a rewrite under way. */
+  keepUserTitle(live: Live): void {
+    this.bumpTitleMutation(live.id)
+    live.record.titleConstrained = true
+    live.record.titleOriginKnown = true
+  }
+
+  /**
+   * Earlier versions took any title an agent had stored for the user's, which left the naming
+   * constraints out for good. Asks once, when such a session is opened, whether the user gave it:
+   * one the user did not goes through the constraints now.
+   */
+  async recheckTitleOrigin(live: Live): Promise<void> {
+    const { record, connection } = live
+    const title = live.thread.session.title
+    const unsure = (): boolean =>
+      record.titleConstrained === true &&
+      record.titleOriginKnown === undefined &&
+      record.titleSource === 'agent' &&
+      record.customTitle === undefined
+    if (!connection?.titleRenamed || title === null || !unsure()) return
+    if (this.sessionTitleConstraints() === '') return
+    const renamed =
+      renamedByMessage(title, live.thread) ||
+      (await connection.titleRenamed(record.acpSessionId, title).catch(() => null))
+    if (renamed === null || this.host.stopped() || this.host.live.get(live.id) !== live) return
+    if (!unsure() || live.thread.session.title !== title) return
+    if (renamed) record.titleOriginKnown = true
+    else delete record.titleConstrained
+    this.host.persist(live)
+    if (!renamed) this.maybeLocalizeUpstreamTitle(live, title, live.titleLanguage)
   }
 
   bumpTitleMutation(sessionId: string): number {

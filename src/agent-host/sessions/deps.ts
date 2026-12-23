@@ -239,6 +239,8 @@ export interface SessionEvents {
   waiting(sessions: Record<string, string[]>): void
   /** The session was shown or marked read, so its turn was seen. */
   seen(sessionId: string): void
+  /** The user looked at the session; unlike `seen`, a turn that starts does not count. */
+  viewed?(sessionId: string): void
   busy(counts: BusyCounts): void
   /** A turn of a session the user started themselves ended normally. */
   completed(sessionId: string): void

@@ -313,11 +313,22 @@ export function Meter({
   )
 }
 
-/** A command as it runs, in the code face on the settings' gray, which can be copied. */
-export function CommandLine({ command, label }: { command: string; label?: string }) {
+/**
+ * A command as it runs, in the code face on the settings' gray, which can be copied. `wrap` shows
+ * all of it, for one that a button beside it runs.
+ */
+export function CommandLine({
+  command,
+  label,
+  wrap = false,
+}: {
+  command: string
+  label?: string
+  wrap?: boolean
+}) {
   const { t } = useTranslation('common')
   return (
-    <span className="k-cmd">
+    <span className={cn('k-cmd', wrap && 'k-cmd--wrap')}>
       <code data-selectable="" title={command}>
         {command}
       </code>

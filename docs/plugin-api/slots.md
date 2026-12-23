@@ -192,6 +192,8 @@ The first listener that returns something answers. Returning nothing means it we
 
 A view opens on its page when it is one of the sidebar's, else in a tab beside the session in view, else on a page of its own. A draft is never sent by a plugin: the user reads it and sends it. One undo takes your text back and leaves what the user typed.
 
+A `replace` never takes the place of something you have not seen: from Kettu 0.1.102, when the user changed the draft after the click, it stays as it is and the user is asked whether to replace it. An `insert` goes to the caret either way.
+
 The button shows that the action is running until the script answers, for at most 115 seconds. A script that throws, crashes or takes too long shows a warning at that button alone, with a way to the plugin's page. The rest of the bar and other plugins' entries are not touched.
 
 ### Example
@@ -263,7 +265,7 @@ A click goes to the item's `open` or `url`, else to the entry's `view`, else to 
 There are two ways to say it:
 
 - **`ui.setItem`** at any time, such as from an event ([the call](./interface.md#uisetitem)). It stays until the next call or until the script stops.
-- **`slot.item`**, which Kettu asks when the entry comes on screen and nothing was set. It is told `slot`, `id`, `locale` and, for `statusbar.item` and `board.status` with `sessions.summary`, the `session`. Answer with an item, with a list of up to 50 for `board.status`, or with `null` for nothing. `refreshSeconds` beside an item's fields, from 15 to 86,400, has it asked again that often while it is on screen. When the user changes the language, it is asked again at once.
+- **`slot.item`**, which Kettu asks when the entry comes on screen and nothing was set. It is told `slot`, `id`, `locale` and, for `statusbar.item` and `board.status` with `sessions.summary`, the `session`. Answer with an item, with a list of up to 50 for `board.status`, or with `null` for nothing. `refreshSeconds` beside an item's fields, from 15 to 86,400, has it asked again that often while it is on screen. When the user changes the language, it is asked again at once. From Kettu 0.1.102 an entry that fails after it answered once keeps what it showed and is asked again after the same time, then after twice as long with each further failure, up to 10 minutes; an answer brings the usual time back.
 
 An answer may take 30 seconds. A script that throws or answers badly shows "Build watch didn't answer" in that place alone, with a way to the plugin.
 
@@ -303,6 +305,8 @@ A card, a tool's call, a file and a code block are each shown by a view of the p
 | `file.preview`                | `file`: `name`, `path` in the project, `size`, and `text` for a text file or `base64` for another of up to 600,000 bytes. `cut` when the text was too long to cross                                         |
 | `code.fence`                  | `code`: `language` and `text`                                                                                                                                                                               |
 | `thread.tool-card`            | `tool`: `name` as in the manifest, `input`, `status` (`running`, `completed`, `failed` or `cancelled`), and once it ended `output`, what the agent got. `input` is empty when it is over 100,000 characters |
+
+Overview shows the cards of the computer picked at its top. With all computers shown, a plugin that is on several has a card for each, with the computer's name on it, and each card is drawn by the script on its own computer.
 
 - **Cards** are as wide as the page gives them, at most 300 pixels high, and scroll past that.
 - **A file** Kettu can show itself opens Kettu's way, and the user picks the plugin's from the panel's bar. One Kettu cannot show opens in the plugin's view. The view is given the file on disk, read again when it changes, and never what an agent keeps outside the user's projects.

@@ -1398,6 +1398,28 @@ function replayedInput(
   }
 }
 
+const SIGN_IN_ERROR =
+  /\b(?:token_revoked|token_expired|token_invalidated|refresh_token_(?:reused|expired|invalidated)|invalid_grant)\b|\b401 Unauthorized\b/i
+
+/** Codex's HTTP status for a failed request, when it names one. */
+export function turnErrorStatus(error: TurnError | null): number | undefined {
+  const info = error?.codexErrorInfo
+  if (typeof info !== 'object' || info === null || Array.isArray(info)) return undefined
+  const status = (Object.values(info)[0] as { httpStatusCode?: unknown } | undefined)
+    ?.httpStatusCode
+  return typeof status === 'number' ? status : undefined
+}
+
+/**
+ * Whether the request failed for the sign-in, which no retry gets past. `ownSignIn`: the thread
+ * runs on Codex's own, so the error's text counts too; a provider's may be about its key.
+ */
+export function isSignInError(error: TurnError | null, ownSignIn: boolean): boolean {
+  if (!error) return false
+  if (error.codexErrorInfo === 'unauthorized' || turnErrorStatus(error) === 401) return true
+  return ownSignIn && SIGN_IN_ERROR.test(`${error.message} ${error.additionalDetails ?? ''}`)
+}
+
 /** Codex's notice that it lost the model's stream and asks again, as "Reconnecting... 2/5". */
 export function streamRetryEffect(error: TurnError | null | undefined, now: number): MapperEffect {
   const notice = error?.message ?? ''

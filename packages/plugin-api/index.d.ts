@@ -4614,7 +4614,7 @@ export interface PluginCaller {
 export type UiTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
 /** The type of an artifact as an action is told it: `page` is any HTML page. */
-export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'canvas' | 'page'
+export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'diagram' | 'canvas' | 'page'
 
 /** The slots of Kettu's interface an entry may name. */
 export type SlotId = PluginManifestSlot['slot']

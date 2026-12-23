@@ -211,6 +211,7 @@ export function forkSlice(
     if (
       (next?.kind === 'user' && !next.steered) ||
       next?.kind === 'takeover' ||
+      (next?.kind === 'notice' && next.backgroundEnded) ||
       isForkCarriedNotice(next)
     ) {
       break

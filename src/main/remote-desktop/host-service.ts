@@ -58,6 +58,7 @@ import {
   type RemoteDesktopIndicatorState,
   type RemoteDesktopInputEvent,
   type RemoteDesktopMode,
+  type RemoteDesktopModifier,
   type RemoteDesktopNoticeCode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
@@ -67,8 +68,14 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
+import {
+  typedText,
+  type RemoteDesktopClipboardPart,
+  type RemoteDesktopOwnClipboard,
+} from '@shared/remote-desktop-clipboard'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
+import { ClipboardShare } from './clipboard'
 import {
   LocalRemoteDesktopPluginBridge,
   type RemoteDesktopPluginBridge,
@@ -127,6 +134,8 @@ export interface RemoteDesktopHostServiceDeps {
   onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null) => void
   /** Notified right before a remote pointer event is injected into this computer. */
   onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
+  /** This computer's clipboard, where it can be shared. */
+  clipboard?: RemoteDesktopOwnClipboard
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
   /** Whether the OS session is locked now. */
@@ -175,6 +184,8 @@ interface ViewerRecord {
   codec: RemoteDesktopCodec
   displayIndex: number
   mapPrimaryModifier: boolean
+  /** Whether it can take part in sharing the clipboard. */
+  clipboard: boolean
   paused: boolean
   width: number
   height: number
@@ -387,10 +398,16 @@ export class RemoteDesktopHostService {
   private unsubBridgeRunState: (() => void) | null = null
   private disposed = false
   private readonly screenLock: ScreenLockNotices<ViewerRecord>
+  private readonly clipboard: ClipboardShare | null
+  /** What came for the clipboard goes there in turn, and before any input that came after it. */
+  private clipboardWork: Promise<void> | null = null
 
   constructor(private readonly deps: RemoteDesktopHostServiceDeps) {
     this.platform = deps.platform ?? process.platform
     this.log = deps.log ?? SILENT_LOG
+    this.clipboard = deps.clipboard
+      ? new ClipboardShare(deps.clipboard, (message) => this.log.warn(message))
+      : null
     this.lockScreen = deps.lockScreen ?? (() => lockHostScreen(this.platform))
     this.wakeDisplay = deps.wakeDisplay ?? (() => wakeMacDisplay({ platform: this.platform }))
     this.inspectDisplayState =
@@ -518,6 +535,7 @@ export class RemoteDesktopHostService {
   /** Notified by main when `settings.remoteDesktop` changes. */
   onSettingsChanged(next: RemoteDesktopSettings): void {
     if (!next.enabled) void this.stopProgram()
+    this.syncClipboard()
     for (const viewer of this.viewers.values()) {
       if (viewer.mapPrimaryModifier !== next.smartModifierMap) {
         viewer.mapPrimaryModifier = next.smartModifierMap
@@ -1801,6 +1819,7 @@ export class RemoteDesktopHostService {
           ? { mapPrimaryModifier: meta.mapPrimaryModifier }
           : {}),
         ...(typeof meta?.localCursor === 'boolean' ? { localCursor: meta.localCursor } : {}),
+        clipboard: meta?.clipboard === true,
       }
       const opened = await this.handleOpen(
         caller,
@@ -1861,7 +1880,9 @@ export class RemoteDesktopHostService {
         height: targetViewer.height,
         activeController: this.activeControllerInfo(),
         agentOperator: this.currentAgentOperator(),
+        clipboard: targetViewer.clipboard && this.sharesClipboard(),
       })
+      this.syncClipboard()
     })
 
     onData((chunk) => {
@@ -1902,8 +1923,19 @@ export class RemoteDesktopHostService {
     if (!parsed) return
 
     switch (parsed.type) {
+      case 'clipboard': {
+        const work = (this.clipboardWork ?? Promise.resolve())
+          .then(() => this.handleClipboardPart(viewer, parsed))
+          .catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
+        this.clipboardWork = work
+        await work
+        if (this.clipboardWork === work) this.clipboardWork = null
+        break
+      }
       case 'input': {
+        if (this.clipboardWork) await this.clipboardWork
         if (viewer.mode !== 'control') return
+        if (viewer.clipboard) this.clipboard?.noteInput(parsed.event)
         this.trackViewerInput(viewer, parsed.event)
         await this.pauseAgentComputerUseIfNeeded()
         this.announcePointerInput(viewer, parsed.event)
@@ -1931,6 +1963,7 @@ export class RemoteDesktopHostService {
         const hadOtherUnpaused = this.hasActiveUnpausedViewer(viewer.viewerId)
         viewer.paused = parsed.paused
         this.syncDisplaySleepBlocker()
+        this.syncClipboard()
         if (parsed.paused && viewer.mode === 'control') {
           await this.releaseLegacyTrackedKeys(viewer)
         } else if (
@@ -2182,6 +2215,7 @@ export class RemoteDesktopHostService {
       codec,
       displayIndex: activeDisplay.index,
       mapPrimaryModifier,
+      clipboard: params.clipboard === true,
       paused: false,
       width: activeDisplay.width,
       height: activeDisplay.height,
@@ -2427,6 +2461,7 @@ export class RemoteDesktopHostService {
             mode: viewer.mode,
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
+            clipboard: viewer.clipboard && this.sharesClipboard(),
           })
           // The helper is ready before it captures anything, so this holds with no picture too.
           void this.screenLock.connected(viewer)
@@ -3212,6 +3247,7 @@ export class RemoteDesktopHostService {
       codec: 'jpeg',
       displayIndex: activeDisplay.index,
       mapPrimaryModifier: false,
+      clipboard: false,
       paused: true,
       width: activeDisplay.width,
       height: activeDisplay.height,
@@ -3840,7 +3876,48 @@ export class RemoteDesktopHostService {
     }
   }
 
+  private sharesClipboard(): boolean {
+    return this.clipboard !== null && this.deps.getSettings().shareClipboard
+  }
+
+  /** Shares the clipboard with the device that controls this computer now, if it can take part. */
+  private syncClipboard(): void {
+    const viewer = this.activeControllerId ? this.viewers.get(this.activeControllerId) : undefined
+    const shares =
+      viewer?.clipboard && viewer.dataLaneControl && !viewer.paused && this.sharesClipboard()
+    this.clipboard?.follow(
+      viewer && shares
+        ? {
+            viewerId: viewer.viewerId,
+            send: (message) => this.sendDataLaneControl(viewer, message),
+          }
+        : null,
+    )
+  }
+
+  private async handleClipboardPart(
+    viewer: ViewerRecord,
+    part: RemoteDesktopClipboardPart,
+  ): Promise<void> {
+    if (viewer.mode !== 'control' || !viewer.clipboard || !this.clipboard) return
+    this.syncClipboard()
+    const came = await this.clipboard.receive(part, this.sharesClipboard())
+    if (!came || part.paste !== true || viewer.mode !== 'control') return
+    await this.pauseAgentComputerUseIfNeeded()
+    const input: RemoteDesktopInputEvent[] = came.kept
+      ? [{ kind: 'key', code: 'KeyV', action: 'press', modifiers: [this.pasteModifier] }]
+      : typedText(came.text)
+    for (const event of input) {
+      await viewer.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
+    }
+  }
+
+  private get pasteModifier(): RemoteDesktopModifier {
+    return this.platform === 'darwin' ? 'meta' : 'ctrl'
+  }
+
   private syncIndicator(): void {
+    this.syncClipboard()
     const indicator = this.getIndicatorState()
     const encoded = JSON.stringify(indicator)
     if (encoded === this.lastIndicatorJson) return

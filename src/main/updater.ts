@@ -1865,11 +1865,18 @@ export class Updater {
 
     let missing: string[] | null = byVersion.has(toVersion) ? [] : [toVersion]
     if (listed.truncated && nothingListed) missing = null
-    if (listed.error) {
+    if (listed.error || listed.tooLong.size > 0) {
+      // After a failed page any version of the range may be missing, else only those too long.
       const unread = (): string[] | null =>
-        unreadPatchVersions(fromVersion, toVersion, listed.oldestSeen, (v) => byVersion.has(v))
-      const wanted = unread()
-      if (wanted && this.sourceChoice() === 'auto') {
+        listed.error
+          ? unreadPatchVersions(fromVersion, toVersion, listed.oldestSeen, listed.tooLong, (v) =>
+              byVersion.has(v),
+            )
+          : [...listed.tooLong]
+              .filter((version) => !byVersion.has(version))
+              .sort((a, b) => compareVersions(b, a))
+      const wanted = unread() ?? [...listed.tooLong].filter((v) => !byVersion.has(v))
+      if (this.sourceChoice() === 'auto') {
         const filled = await readFromMirrors(
           wanted.filter((version) => version !== toVersion),
           (version) =>
@@ -1885,7 +1892,8 @@ export class Updater {
         )
         for (const item of filled) byVersion.set(item.version, item)
       }
-      missing = unread()
+      const left = unread()
+      missing = left && missing ? [...new Set([...missing, ...left])] : null
     }
 
     if (byVersion.size === 0) {
@@ -2018,6 +2026,7 @@ export class Updater {
 
     const items: ReleaseNotes[] = []
     const versions: string[] = []
+    const tooLong: string[] = []
     for (const rawItem of payload) {
       if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) continue
       const record = rawItem as Record<string, unknown>
@@ -2028,7 +2037,10 @@ export class Updater {
       // GitHub `prerelease` 标记为 true 但 tag 不含 `-` 时也视为预发布跳过。
       if (record.prerelease === true && !isPrereleaseVersion(version)) continue
       const rawBody = typeof record.body === 'string' ? record.body.trim() : ''
-      if (Buffer.byteLength(rawBody, 'utf8') > RELEASE_NOTES_MAX_BYTES) continue
+      if (Buffer.byteLength(rawBody, 'utf8') > RELEASE_NOTES_MAX_BYTES) {
+        tooLong.push(version)
+        continue
+      }
       items.push({
         version,
         publishedAt: normalizePublishedAt(record.published_at),
@@ -2046,10 +2058,11 @@ export class Updater {
         etag: normalizeEtag(response.headers.get('etag')),
         items,
         versions,
+        tooLong,
         hasMore,
       }
     }
-    return { items, versions, hasMore }
+    return { items, versions, tooLong, hasMore }
   }
 
   private shouldRevalidateReleaseNotes(entry: CachedReleaseNotesEntry): boolean {
