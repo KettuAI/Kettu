@@ -17,13 +17,12 @@ import {
   toElectronAccelerator,
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
+import { readOpenText, type TextClipboard } from './clipboard-text'
 import type { GlobalShortcutRegistry } from './global-shortcut'
 import { createLogger } from './log'
 
 const log = createLogger('plugin-system')
 
-/** The format password managers mark what they copy with, so no clipboard history keeps it. */
-const CONCEALED = 'electron application/osclipboard;format="org.nspasteboard.ConcealedType"'
 /** The most notifications of one plugin kept on screen; the oldest goes first. */
 const MAX_SHOWN = 20
 
@@ -49,11 +48,7 @@ export interface PluginSystemDeps {
   openUrl(url: string): Promise<void>
   /** Opens a file that is inside `root` and runs nothing; throws for any other. */
   openFile(path: string, root: string): Promise<void>
-  clipboard: {
-    readText(): Promise<string>
-    writeText(text: string): Promise<void>
-    has(format: string): Promise<boolean>
-  }
+  clipboard: TextClipboard
   registry: GlobalShortcutRegistry & { isRegistered(accelerator: string): boolean }
   /** The combinations the user has for Kettu itself. */
   ownShortcuts(): {
@@ -124,10 +119,10 @@ export class PluginSystem {
         })
         return null
       case 'clipboard-read': {
-        if (deps.platform === 'darwin' && (await deps.clipboard.has(CONCEALED))) {
+        const text = await readOpenText(deps.platform, deps.clipboard)
+        if (text === null) {
           throw new Error('The clipboard holds a password, which plugins cannot read')
         }
-        const text = await deps.clipboard.readText()
         if (text.length > PLUGIN_CLIPBOARD_CHARS) {
           throw new Error(`The clipboard holds more than ${PLUGIN_CLIPBOARD_CHARS} characters`)
         }

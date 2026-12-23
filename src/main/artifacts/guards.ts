@@ -19,6 +19,7 @@ import {
 } from '@shared/shortcuts'
 import { ARTIFACT_SCHEME, artifactHost } from './origins'
 import { frameGenUi, genUiHost } from '../genui/frames'
+import { onPageGone } from '../page-cleanup'
 import { refuseRequests } from '../request-filter'
 import { mayRequest } from './policy'
 
@@ -225,7 +226,7 @@ export function guardArtifactFrames(contents: WebContents, deps: ArtifactFrameDe
     shown.set(frame.frameTreeNodeId, `${ARTIFACT_SCHEME}://${host}`)
     poll ??= setInterval(check, STOPPED_POLL_MS)
   })
-  contents.once('destroyed', () => {
+  onPageGone(contents, () => {
     if (poll) clearInterval(poll)
   })
 }

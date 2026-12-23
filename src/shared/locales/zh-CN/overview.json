@@ -214,6 +214,7 @@
           "document": "文档",
           "slides": "演示",
           "sheet": "表格",
+          "diagram": "图",
           "web": "网页",
           "canvas": "画布"
         }

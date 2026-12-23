@@ -14,7 +14,7 @@ import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import {
   nextModelPickerFillState,
   shouldFillModelPickerList,
@@ -62,6 +62,8 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { effortUnavailableNote } from '@renderer/features/agents/effort-note'
+import { ModelsNeedSession } from '@renderer/features/agents/model-refresh'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { ChoiceName } from '@renderer/features/session/composer/control-row'
 import {
@@ -991,6 +993,7 @@ export function AgentMenu({
                     hostId={hostId}
                     hostLabel={hostLabel}
                     config={shown ? (configs.get(shown) ?? null) : null}
+                    options={shown ? entries[shown] : undefined}
                     officialDisabled={shownInfo?.officialDisabled === true}
                     hasBoundProvider={shownInfo?.hasBoundProvider === true}
                     cleared={shownInfo?.cleared ?? []}
@@ -1408,6 +1411,7 @@ function Pane({
   hostId,
   hostLabel,
   config,
+  options,
   officialDisabled,
   hasBoundProvider,
   cleared,
@@ -1432,6 +1436,8 @@ function Pane({
   hostId: string | null
   hostLabel: string
   config: ConfigOption[] | null
+  /** The agent's kept options, for what is known of its models. */
+  options: AgentOptions | undefined
   officialDisabled: boolean
   hasBoundProvider: boolean
   /** The bound providers whose models the user unticked. */
@@ -1482,6 +1488,18 @@ function Pane({
     !isSelect(effort) &&
     agentSupportsEffort,
   )
+  const picked = isSelect(model) ? decodeProviderModelChoice(String(model.value)) : null
+  const effortNote = effortUnsupported
+    ? effortUnavailableNote(
+        tc,
+        status.harnessId,
+        picked && {
+          view: { providerId: picked.providerId, model: picked.modelId },
+          record: providerById.get(picked.providerId),
+        },
+        options,
+      )
+    : null
   const modelSelects =
     config?.filter((o): o is SelectOption => o.category === 'model_config' && isSelect(o)) ?? []
   const switches = config?.filter((o) => o.type === 'boolean') ?? []
@@ -1698,6 +1716,14 @@ function Pane({
           </ComboboxList>
         </div>
       )}
+      {!searching && !officialDisabled && (
+        <ModelsNeedSession
+          hostId={hostId}
+          status={status}
+          onLeave={onLeave}
+          className="mx-0.5 my-1 h-7 px-2 text-small"
+        />
+      )}
       {!searching && <ChooseModelsRows providers={cleared} hostId={hostId} onLeave={onLeave} />}
       {searching && groups.length === 0 && (
         <p className="px-2 py-5 text-center text-small text-muted-foreground">
@@ -1706,23 +1732,20 @@ function Pane({
       )}
       {!searching &&
         config &&
-        (isSelect(effort) ||
-          effortUnsupported ||
-          modelSelects.length > 0 ||
-          switches.length > 0) && (
+        (isSelect(effort) || effortNote || modelSelects.length > 0 || switches.length > 0) && (
           <div className="kettu-am-settings">
             {isSelect(model) && <ComboboxSeparator />}
             {isSelect(effort) ? (
               <PaneEffort effort={effort} onPick={(v) => onOption(status.id, effort.id, v)} />
             ) : (
-              effortUnsupported && (
+              effortNote && (
                 <div className="flex h-7 items-center justify-between gap-2 px-2 text-xs">
                   <span className="font-medium text-muted-foreground">{tc('controls.effort')}</span>
                   <span
                     className="min-w-0 truncate text-[calc(11px*var(--ui-scale))] text-muted-foreground"
-                    title={tc('controls.effortUnsupportedHint')}
+                    title={effortNote.hint}
                   >
-                    {tc('controls.effortUnsupported')}
+                    {effortNote.text}
                   </span>
                 </div>
               )

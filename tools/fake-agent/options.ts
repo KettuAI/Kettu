@@ -12,6 +12,7 @@ export const SCENARIOS = [
   'error',
   'auth-required',
   'out-of-credit',
+  'empty-reply',
   'limit-stop',
   'large-history',
   'slow-start',
@@ -79,6 +80,10 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
   },
   'out-of-credit': {
     description: 'Fails the turn as a provider out of credit does; the retry answers',
+  },
+  'empty-reply': {
+    description:
+      'Thinks, then answers with only a line break; the next turn tells what it was sent',
   },
   'limit-stop': {
     description: 'Uses up the 5-hour window, then fails the turn as Claude Code does at a limit',
@@ -199,7 +204,7 @@ export interface ScenarioOptions {
   atEnd: boolean // requests: usage only as the turn ends, as OpenCode reports it
   read: string | null // artifacts: the artifact to read instead
   site: string | null // artifacts: an image of the project, for a page of several files instead
-  type: string | null // artifacts: a type to make an artifact of instead, document, slides or sheet
+  type: string | null // artifacts: a type to make an artifact of instead, document, slides, sheet or diagram
   from: string[] // artifacts: folders of the project to make one artifact of each instead
   untilCancel: boolean // artifacts: the turn runs on after its calls until it is cancelled
   child: string | null // artifacts: the calls come from this subagent session, as OpenCode's do

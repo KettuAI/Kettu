@@ -225,7 +225,7 @@ import type { ArtifactEditsContract } from './artifact-edits'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
-import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
+import type { ArtifactExportFormat, ArtifactOf, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
@@ -1297,6 +1297,10 @@ export interface AgentOptions {
   pinned?: string[]
   // The models its sessions last started on or switched to, by value, the latest first.
   recent?: string[]
+  // Models the agent's program names that `config` lacks, by their ids there: Cursor lists them only
+  // once a session is opened. `passedModels` are those a session was opened without.
+  newModels?: string[]
+  passedModels?: string[]
   // The permission mode its new sessions start in, from the host's settings: sent with the
   // options, never stored with them.
   startMode?: string
@@ -1830,11 +1834,11 @@ export interface SessionSummary {
   // When a Bot's work session for another computer last reported its change ready to deliver,
   // which that computer then reads; absent otherwise and from older hosts
   botDeliveryAt?: number
-  // When the user last sent a Bot's work session for another computer on, by that computer's clock,
-  // so the Bot counts its work as running again; absent otherwise and from older hosts
+  // When the user last sent a Bot's work for another computer on, by its clock, so it runs again
   botResumedAt?: number
-  // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
-  // cleared or on older hosts
+  // Set once the user looked at a Bot's work session after its last change
+  botSeen?: true
+  // Set when a restart, update or crash cut off a running turn; absent from older hosts
   interrupted?: SessionInterrupted | null
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
@@ -1881,6 +1885,24 @@ export interface StillRunning {
  */
 export function isWaitingBackground(summary: Pick<SessionSummary, 'status' | 'phase'>): boolean {
   return summary.status === 'running' && summary.phase === 'waiting_background'
+}
+
+/**
+ * How many tasks a session left running once its turn ended, as its notification counts them.
+ * Schedules are not counted: a recurring one never ends.
+ */
+export function backgroundTaskCount(still: StillRunning | null | undefined): number {
+  if (!still) return 0
+  return still.commands + still.subagents + (still.monitors ?? 0) + (still.workflows ?? 0)
+}
+
+/** Whether a session's reply is in but its background work goes on, so it is not done yet. */
+export function repliedWithBackgroundWork(
+  summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning'>,
+): boolean {
+  if (isActivelyRunning(summary)) return false
+  if (backgroundTaskCount(summary.stillRunning) > 0) return true
+  return summary.stillRunning !== null && isWaitingBackground(summary)
 }
 
 /**
@@ -4177,6 +4199,14 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
   /** Sends a message plugins changed again as the user wrote it, queued while a turn runs. */
   'sessions.sendOriginal': { params: { sessionId: string; entryId: string }; result: void }
+  /**
+   * Sends the message of the latest turn again as it was, where that turn ended with an empty
+   * reply; `entryId` is its `turn_end`. Refused while a turn runs.
+   */
+  'sessions.retryEmpty': {
+    params: { sessionId: string; entryId: string; language?: string; requestId?: string }
+    result: void
+  }
   // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
   'sessions.resumeQueue': { params: { sessionId: string }; result: void }
@@ -4605,12 +4635,12 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: ExternalQuotaRefreshInput | void
     result: ExternalQuotaSnapshot
   }
-  // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
-  'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
+  // Every artifact, newest first, or the deleted ones, latest first; `types` as in `ArtifactOf`.
+  'artifacts.list': { params: { deleted?: boolean; types?: string[] }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
   // The latest version without `version`.
-  'artifacts.read': { params: { id: string; version?: number }; result: ArtifactContent }
+  'artifacts.read': { params: ArtifactOf; result: ArtifactContent }
   // The bytes of one file of a version, as an export takes them.
   'artifacts.file': {
     params: { id: string; version: number; path: string }
@@ -4634,7 +4664,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // What changed from version `from` to `to`, any two versions, worked out from their content as
   // the shared comparison does; null when nothing did.
   'artifacts.changes': {
-    params: { id: string; from: number; to: number }
+    params: { id: string; from: number; to: number; types?: string[] }
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }
@@ -5617,6 +5647,7 @@ export const HOST_METHODS = [
   'sessions.discardUnqueued',
   'sessions.steer',
   'sessions.sendOriginal',
+  'sessions.retryEmpty',
   'sessions.sendNow',
   'sessions.resumeQueue',
   'sessions.blob',

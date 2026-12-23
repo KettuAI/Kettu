@@ -167,6 +167,7 @@ import {
   validateSettingsPatch,
 } from './settings-schema'
 import { parseScreenHandover, screenHostId } from '@shared/screen-window'
+import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import type { ScreenWindows } from './remote-desktop/screen-windows'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
@@ -224,6 +225,7 @@ import {
   revealThemeFile,
 } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
+import { PageOwners } from './page-cleanup'
 import { exportPluginFile } from './plugin-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
@@ -422,6 +424,8 @@ const SCREEN_CHANNELS = new Set<string>([
   'themes:read-css',
   'themes:read-components',
   'remote-desktop:open-viewer',
+  'remote-desktop:read-clipboard',
+  'remote-desktop:write-clipboard',
   'screen-window:target',
   'screen-window:taken',
   'screen-window:give-back',
@@ -1791,30 +1795,25 @@ export function registerIpcHandlers({
 
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
-  const codeOwners = new Map<number, WebContents>()
+  const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
   handle('remote:pair', 0, ({ event }) => {
     const page = event.sender
     const codeId = remoteHost.pair((pairing) => {
-      if (pairing.state === 'added' || pairing.state === 'void') codeOwners.delete(codeId!)
+      if (pairing.state === 'added' || pairing.state === 'void') codeOwners.release(codeId!)
       sendEvent(page, 'remote:pairing', { codeId: codeId!, pairing })
     })
     if (codeId === null) return null
-    codeOwners.set(codeId, page)
-    page.once('destroyed', () => {
-      if (codeOwners.get(codeId) !== page) return
-      codeOwners.delete(codeId)
-      remoteHost.closePairing(codeId)
-    })
+    codeOwners.add(codeId, page)
     return codeId
   })
   const ownCode = (sender: WebContents, value: unknown): number | null => {
     const codeId = pairingCode(value)
-    return codeOwners.get(codeId) === sender ? codeId : null
+    return codeOwners.owns(codeId, sender) ? codeId : null
   }
   handle('remote:pair-close', 1, ({ event }, codeId) => {
     const owned = ownCode(event.sender, codeId)
     if (owned === null) return
-    codeOwners.delete(owned)
+    codeOwners.release(owned)
     remoteHost.closePairing(owned)
   })
   handle('remote:pair-answer', 3, ({ event }, codeId, add, name) => {
@@ -2107,22 +2106,20 @@ export function registerIpcHandlers({
   handle('hosts:status', 0, () => hostsStatus())
   // Each pairing belongs to the page that pasted its link or typed the SSH address, which alone
   // hears it.
-  const pairOwners = new Map<number, WebContents>()
+  const pairOwners = new PageOwners<WebContents>((id) => remoteHost.closeHostPairing(id))
   const pairFor = async (
     page: WebContents,
     start: (listener: HostPairingListener) => Promise<number | null>,
   ): Promise<HostPairStart> => {
+    // One can end before its id is back here.
+    let over = false
     const pairId = await start((id, pairing) => {
-      if (pairing.state === 'added' || pairing.state === 'failed') pairOwners.delete(id)
+      over ||= pairing.state === 'added' || pairing.state === 'failed'
+      if (over) pairOwners.release(id)
       sendEvent(page, 'hosts:pairing', { pairId: id, pairing })
     })
     if (pairId === null) return { kind: 'unavailable' }
-    pairOwners.set(pairId, page)
-    page.once('destroyed', () => {
-      if (pairOwners.get(pairId) !== page) return
-      pairOwners.delete(pairId)
-      remoteHost.closeHostPairing(pairId)
-    })
+    if (!over) pairOwners.add(pairId, page)
     return { kind: 'pairing', pairId }
   }
   handle('hosts:pair', 2, async ({ event }, value, target): Promise<HostPairStart> => {
@@ -2201,12 +2198,12 @@ export function registerIpcHandlers({
     const pairId = pairingCode(value)
     // Only a computer that serves devices itself can let the host it connects to in.
     const letIn = reverse && settings.get().remote.enabled
-    if (pairOwners.get(pairId) === event.sender) remoteHost.matchHostPairing(pairId, match, letIn)
+    if (pairOwners.owns(pairId, event.sender)) remoteHost.matchHostPairing(pairId, match, letIn)
   })
   handle('hosts:pair-close', 1, ({ event }, value) => {
     const pairId = pairingCode(value)
-    if (pairOwners.get(pairId) !== event.sender) return
-    pairOwners.delete(pairId)
+    if (!pairOwners.owns(pairId, event.sender)) return
+    pairOwners.release(pairId)
     remoteHost.closeHostPairing(pairId)
   })
   handle('hosts:rename', 2, (_, id, name) =>
@@ -2587,6 +2584,7 @@ export function registerIpcHandlers({
       params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
     )
   })
+  registerPageClipboardIpc(handle, clipboard)
   handle('screen-windows:list', 0, () => screenWindows.list())
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
   on('screen-window:open', (_, value) => {

@@ -7,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -51,6 +50,7 @@ import { useViewStore } from '@renderer/stores/view'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
 import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
+import { EmptyReply } from './entries/empty-reply'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
 import { SshRunGroup } from './entries/ssh-run-group'
@@ -65,6 +65,7 @@ import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
 import { ReplyMarks } from './reply-marks'
 import { ReplyToSelection } from './reply-selection'
+import { attachScrollSteady, type ScrollSteady } from './scroll-steady'
 import { SubSessionStart } from './subagent/sub-session-start'
 import {
   attachReturnAnchor,
@@ -89,6 +90,7 @@ import {
   type ViewportScrollFollowState,
 } from './reading-position'
 import { playEntrance } from './thread-entrance'
+import { estimateStyleFor, onTextLayoutChange, placeholderStyleFor } from './thread-item-height'
 import { TurnStatus } from './turn-status'
 import {
   buildItems,
@@ -116,7 +118,8 @@ import {
 // Long threads render near the viewport and evict far off-screen items to measured placeholders.
 const FIRST_ITEMS = 12
 const MAX_INITIAL_ITEMS = 32
-const MORE_ITEMS = 16
+// Few, since they mount in one frame; more follow in the next ones while the top is still near.
+const MORE_ITEMS = 4
 const URGENT_VIEWPORT_BUFFER = 4
 const WIDTH_BUCKET_PX = 16
 const MAX_WIDTH_BUCKETS = 4
@@ -156,32 +159,6 @@ const isWebClient = (): boolean =>
 
 /** What ends a hold of the scrollbar. */
 const RELEASES = ['pointerup', 'pointercancel', 'pointermove', 'pointerdown'] as const
-
-const MAX_STYLE_CACHE = 4096
-const estimateStyleCache = new Map<number, CSSProperties>()
-const placeholderStyleCache = new Map<number, CSSProperties>()
-
-function estimateStyleFor(height: number): CSSProperties {
-  const px = Math.max(1, Math.round(height))
-  let style = estimateStyleCache.get(px)
-  if (!style) {
-    if (estimateStyleCache.size >= MAX_STYLE_CACHE) estimateStyleCache.clear()
-    style = { containIntrinsicSize: `auto ${px}px` }
-    estimateStyleCache.set(px, style)
-  }
-  return style
-}
-
-function placeholderStyleFor(height: number): CSSProperties {
-  const px = Math.max(1, Math.round(height))
-  let style = placeholderStyleCache.get(px)
-  if (!style) {
-    if (placeholderStyleCache.size >= MAX_STYLE_CACHE) placeholderStyleCache.clear()
-    style = { height: px, containIntrinsicSize: `auto ${px}px` }
-    placeholderStyleCache.set(px, style)
-  }
-  return style
-}
 
 function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   if (a === b) return true
@@ -256,6 +233,8 @@ interface ThreadItemProps {
   estimate: number
   gapPlaceholder: boolean
   virtualizedHeight: number | null
+  /** `virtualizedHeight` was measured, not estimated. */
+  heightMeasured: boolean
   isTail: boolean
   isLatestRun: boolean
   isReturnTarget: boolean
@@ -273,6 +252,7 @@ function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
     a.estimate === b.estimate &&
     a.gapPlaceholder === b.gapPlaceholder &&
     a.virtualizedHeight === b.virtualizedHeight &&
+    a.heightMeasured === b.heightMeasured &&
     a.isTail === b.isTail &&
     a.isLatestRun === b.isLatestRun &&
     a.isReturnTarget === b.isReturnTarget &&
@@ -292,6 +272,7 @@ const ThreadItem = memo(function ThreadItem({
   estimate,
   gapPlaceholder,
   virtualizedHeight,
+  heightMeasured,
   isTail,
   isLatestRun,
   isReturnTarget,
@@ -313,7 +294,7 @@ const ThreadItem = memo(function ThreadItem({
     return (
       <MessageScrollerItem
         messageId={item.key}
-        style={placeholderStyleFor(estimate)}
+        style={placeholderStyleFor(estimate, false)}
         className={spacingClass || undefined}
       />
     )
@@ -322,7 +303,7 @@ const ThreadItem = memo(function ThreadItem({
     return (
       <MessageScrollerItem
         messageId={item.key}
-        style={placeholderStyleFor(virtualizedHeight)}
+        style={placeholderStyleFor(virtualizedHeight, heightMeasured)}
         className={spacingClass || undefined}
       />
     )
@@ -333,6 +314,7 @@ const ThreadItem = memo(function ThreadItem({
       data-reply-key={replyKey ?? undefined}
       data-return-item={isReturnTarget ? '' : undefined}
       data-find-active={isFindTarget ? '' : undefined}
+      data-thread-tail={isTail ? '' : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
         // content-visibility's paint containment clips at the item's edge, but fold
@@ -357,15 +339,20 @@ const ThreadItem = memo(function ThreadItem({
       {item.type === 'status' ? (
         <TurnStatus sessionId={sessionId} afterSent={item.afterSent} />
       ) : item.type === 'reply' ? (
-        <ReplyFooter
-          replyKey={item.key}
-          sessionId={sessionId}
-          projectPath={projectPath}
-          agentIds={item.agentIds}
-          toolIds={item.toolIds}
-          endId={item.endId}
-          latest={item.latest}
-        />
+        <>
+          {item.endId !== null && (
+            <EmptyReply sessionId={sessionId} endId={item.endId} replyId={item.agentIds.at(-1)} />
+          )}
+          <ReplyFooter
+            replyKey={item.key}
+            sessionId={sessionId}
+            projectPath={projectPath}
+            agentIds={item.agentIds}
+            toolIds={item.toolIds}
+            endId={item.endId}
+            latest={item.latest}
+          />
+        </>
       ) : item.type === 'run' && isSshRun(item.signature) ? (
         <SshRunGroup
           sessionId={sessionId}
@@ -399,13 +386,18 @@ const ThreadItem = memo(function ThreadItem({
           agentName={agentName}
         />
       ) : (
-        <Entry
-          sessionId={sessionId}
-          entryId={item.id}
-          endId={item.endId}
-          projectPath={projectPath}
-          agentName={agentName}
-        />
+        <>
+          <Entry
+            sessionId={sessionId}
+            entryId={item.id}
+            endId={item.endId}
+            projectPath={projectPath}
+            agentName={agentName}
+          />
+          {(item.endId || item.char === 'e') && (
+            <EmptyReply sessionId={sessionId} endId={item.endId ?? item.id} />
+          )}
+        </>
       )}
     </MessageScrollerItem>
   )
@@ -1163,6 +1155,18 @@ export const Thread = memo(function Thread({
     widthBucket: number
     heights: ReadonlyMap<string, number>
   } | null>(null)
+  // An older page moves every index, and the window goes with its items: left where it was, it
+  // would swap what the reader sees for placeholders.
+  const [windowItems, setWindowItems] = useState(items)
+  if (windowItems !== items) {
+    setWindowItems(items)
+    const first = windowState && windowItems[windowState.start]
+    if (first && items[windowState.start]?.key !== first.key) {
+      const start = items.findIndex((item) => item.key === first.key)
+      const by = start - windowState.start
+      if (start >= 0) setWindowState({ ...windowState, start, end: windowState.end + by })
+    }
+  }
   const windowStateRef = useRef(windowState)
   const pendingWindowRef = useRef<IndexRange | null>(null)
   const itemsRef = useRef(items)
@@ -1216,6 +1220,34 @@ export const Thread = memo(function Thread({
       anchor.scrollTop = view.scrollTop
     }
   }, [windowState, gapBeforeId])
+  const steady = useRef<ScrollSteady | null>(null)
+  const heldForJumpRef = useRef(held)
+  useLayoutEffect(() => {
+    const view = viewport.current
+    const column = content.current
+    if (!view || !column) return
+    const attached = attachScrollSteady({
+      viewport: view,
+      content: column,
+      holds: () =>
+        !followBottomRef.current && returnToRef.current === null && !heldForJumpRef.current,
+      onShift: (by) => {
+        // The anchor counts the reader's own scrolls, which this is none of.
+        const anchor = pendingScrollAnchor.current
+        if (anchor?.kind === 'item') anchor.scrollTop += by
+      },
+    })
+    steady.current = attached
+    return () => {
+      attached.dispose()
+      steady.current = null
+    }
+  }, [sessionId])
+  // After a commit that may move the items, once the anchor above has placed the thread.
+  useLayoutEffect(() => {
+    heldForJumpRef.current = held
+    steady.current?.settle()
+  }, [items, shownFrom, windowState, gap, held, followBottom, returnTo])
   useEffect(() => {
     void revealTick
     const waiting = revealing.current
@@ -1410,6 +1442,14 @@ export const Thread = memo(function Thread({
     },
     [getBucketHeights, captureScrollAnchor],
   )
+
+  // Other sizes, fonts or another theme lay every item out anew, so no measured height holds. The
+  // items that are placeholders now keep theirs until the window next moves.
+  useEffect(() => {
+    return onTextLayoutChange(() => {
+      for (const heights of measuredHeightsByBucket.current.values()) heights.clear()
+    })
+  }, [])
 
   const measureBeforeEvict = useCallback(
     (
@@ -2111,6 +2151,7 @@ export const Thread = memo(function Thread({
   )
   const isReturning = useCallback(() => returnToRef.current !== null, [])
   const onViewportScroll = useCallback(() => {
+    steady.current?.scrolled()
     if (scaleHold.current?.scrolled()) return
     const anchor = pendingScrollAnchor.current
     if (anchor?.kind === 'item' && viewport.current) {
@@ -2223,6 +2264,8 @@ export const Thread = memo(function Thread({
         <ThemeRegionBackground region="thread" />
         <MessageScrollerViewport
           ref={viewport}
+          // While the reader has the thread, `steady` keeps its place instead.
+          preserveScrollOnPrepend={followBottom || returnPending || held}
           onScroll={onViewportScroll}
           onWheel={onViewportWheel}
           onTouchStart={onViewportTouchStart}
@@ -2278,6 +2321,7 @@ export const Thread = memo(function Thread({
                     estimate={estimate}
                     gapPlaceholder={gapPlaceholder}
                     virtualizedHeight={virtualizedHeight}
+                    heightMeasured={virtualizedHeight !== null && measured !== undefined}
                     isTail={isTail}
                     isLatestRun={isLatestRun}
                     isReturnTarget={isReturnTarget}

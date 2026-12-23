@@ -1,6 +1,6 @@
 // Pagination token builder and cursor-buffering hook for Marketplace Discover kind pages.
 
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, type RefObject } from 'react'
 import {
   computeMarketPagination,
   type MarketPaginationCalcInput,
@@ -8,6 +8,7 @@ import {
 } from '@shared/marketplace-discover'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { communityScopeKey, type CommunityScope } from '@renderer/stores/marketplace'
+import { useListMemory } from './list-memory'
 
 export { computeMarketPagination, type MarketPaginationCalcInput, type MarketPaginationCalcResult }
 
@@ -67,9 +68,11 @@ export interface MarketPaginationState<T> {
 /**
  * Paginates a Discover kind list and automatically fetches further cursor pages whenever
  * the selected page extends past the buffered server slice (or when client-side filtering/A-Z
- * sorting needs the full scope buffered before slicing).
+ * sorting needs the full scope buffered before slicing). `list` names the list whose page is
+ * remembered while an item page is open; a page that is gone by then shows the last one.
  */
 export function useMarketPagination<T>({
+  list,
   scopeKey,
   entries,
   totalCount,
@@ -85,6 +88,7 @@ export function useMarketPagination<T>({
   communityScope,
   sectionRef,
 }: {
+  list: string
   scopeKey: string
   entries: readonly T[]
   totalCount: number
@@ -101,7 +105,7 @@ export function useMarketPagination<T>({
   sectionRef: RefObject<HTMLElement | null>
 }): MarketPaginationState<T> {
   const { useMarketplaceStore } = useHostScope()
-  const [state, setState] = useState<{ key: string; page: number }>({
+  const [state, setState] = useListMemory<{ key: string; page: number }>(`${list}.page`, {
     key: scopeKey,
     page: 1,
   })

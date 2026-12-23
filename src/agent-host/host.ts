@@ -23,6 +23,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
+import { changesFor, forCaller } from './artifacts/known-types'
 import { officeFileLost, officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import type nodeNet from 'node:net'
@@ -478,10 +479,10 @@ import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/proje
 import { stopAgyWorker } from './acp/agy-worker-client'
 import { claudeOutside } from './outside-sessions'
 import { claudeCacheTtl, createClaudeTranscriptPathCache } from './prompt-cache'
-import { proxyFetch } from './proxy-fetch'
+import { HostNetwork, installNetwork } from './network'
 import { ProxyHealthMonitor } from './proxy-health'
 import { QUIT_LIMITS, runQuitStage, type QuitStep } from './quit'
-import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
+import type { SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
 import { antigravityModelRequests } from './model-requests/antigravity'
@@ -924,6 +925,7 @@ export class AgentHost {
   private readonly marketCatalog: MarketCatalogService
   /** The host's proxy-aware fetch and anti-DNS-rebinding public fetch for remote MCP checks. */
   private readonly net: typeof fetch
+  private readonly releaseNetwork: () => void
   private readonly publicNet: typeof fetch
   /** Tracks active proxy TCP reachability, recovery polling, and Settings connection tests. */
   private readonly proxyHealth: ProxyHealthMonitor
@@ -1410,6 +1412,12 @@ export class AgentHost {
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
         : undefined
+    const network = new HostNetwork({
+      env: this.env,
+      platform,
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+    })
+    this.releaseNetwork = installNetwork(network)
     this.proxyHealth = new ProxyHealthMonitor({
       settings: () => this.settings,
       env: (agentId) => this.env.agentEnv(agentId),
@@ -1420,21 +1428,11 @@ export class AgentHost {
       onRecovered: (info) => this.agents?.onProxyRecovered(info),
       log: (level, message) => writeLog(level, 'proxy', message),
     })
-    const net = proxyFetch(() => this.env.agentEnv(), platform, {
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-    })
-    const publicNet = createPublicFetch({
-      env: () => this.env.agentEnv(),
-      platform,
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-    })
+    const net = network.fetch
+    const viaProxy = network.route()
+    const publicNet = createPublicFetch(viaProxy)
     this.net = net
     this.publicNet = publicNet
-    const viaProxy = {
-      env: () => this.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
-    }
     this.pluginNet = createPluginTransports(viaProxy)
     this.cardImages = new CardImageProxy({
       transport: createBinaryHttpsTransport(viaProxy),
@@ -1449,9 +1447,7 @@ export class AgentHost {
     this.pluginWebSockets = new PluginWebSockets({
       deliver: (pluginId, event, payload) => this.pluginEvents.to(pluginId, event, payload),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
-      env: () => this.env.agentEnv(),
-      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
-      platform,
+      ...viaProxy,
       log: (level, message) => writeLog(level, 'plugins', message),
     })
     this.media = new MediaService({
@@ -3130,6 +3126,7 @@ export class AgentHost {
       nodeRuntime: options.nodeRuntime,
       appVersion: options.appVersion,
       env: this.env,
+      network,
       diagnostics: this.diagnostics,
       acpMessages: this.acpMessages,
       hiddenUsage: (agentId, turn, sessionId) =>
@@ -3249,13 +3246,7 @@ export class AgentHost {
       spawnHelper: options.spawnProtocolBridge,
       resolveProxy: async (url, agentId) => {
         try {
-          const resolved = await resolveProxyForUrl(
-            new URL(url),
-            this.env.agentEnv(agentId as AgentId | undefined),
-            platform,
-            resolveSystemProxy,
-          )
-          return resolved.url
+          return (await network.proxyFor(new URL(url), agentId as AgentId | undefined)).url
         } catch {
           return null
         }
@@ -4171,6 +4162,7 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onSessionSeen(sessionId)
         },
+        viewed: (sessionId) => void this.bots.onSessionViewed(sessionId),
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
@@ -4619,8 +4611,9 @@ export class AgentHost {
       entryIds: () => this.bots.webhookIds(),
       onCall: (call) => this.bots.handleWebhookCall(call),
       open: async (url, headers, pin) => {
-        const target = new URL(url)
         if (pin) {
+          // The user's own relay is reached directly, with its certificate pinned.
+          // eslint-disable-next-line kettu/one-way-out
           return new WebSocket(url, {
             headers,
             handshakeTimeout: 15_000,
@@ -4629,13 +4622,8 @@ export class AgentHost {
               pinnedConnect(opts, pin)) as unknown as typeof nodeNet.createConnection,
           })
         }
-        const proxy = await resolveProxyForUrl(
-          new URL(url.replace(/^ws/i, 'http')),
-          this.env.agentEnv(),
-          platform,
-          resolveSystemProxy,
-        )
-        const agent = proxy.url ? createProxyAgent(proxy.url, target.protocol === 'wss:') : null
+        const agent = await network.socketAgent(new URL(url))
+        // eslint-disable-next-line kettu/one-way-out -- it goes through the agent made for it.
         const socket = new WebSocket(url, {
           headers,
           handshakeTimeout: 15_000,
@@ -4657,9 +4645,9 @@ export class AgentHost {
       platform,
       homeDir: home,
       getEnv: () => this.env.agentEnv('claude-code'),
+      fetchImpl: options.migratorFetch ?? network.fetchFor('claude-code'),
       ...(options.migratorReleaseBaseUrl ? { releaseBaseUrl: options.migratorReleaseBaseUrl } : {}),
       ...(options.migratorPinned ? { pinned: options.migratorPinned } : {}),
-      ...(options.migratorFetch ? { fetchImpl: options.migratorFetch } : {}),
       log: (level, message) => writeLog(level, 'migration', message),
     })
     this.migration = new MigrationService({
@@ -10431,6 +10419,7 @@ export class AgentHost {
       this.activeWorkflowPlans.clear()
       this.tasks.close()
       this.migration.dispose()
+      this.releaseNetwork()
       this.autofix.beginShutdown()
       const log: LogFn = (level, message) => this.diagnostics.log(level, message)
       const routinesSaved = this.routines.shutdown()
@@ -11900,6 +11889,13 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.steer(sessionId, itemId))
       },
+      'sessions.retryEmpty': (params, { portId, device }) => {
+        sessions.assertUserWritable(params.sessionId)
+        sessions.dropUnreadMark(params.sessionId)
+        return this.userSends.run(params.sessionId, () =>
+          sessions.emptyRetry.retry(params, portId, fromDevice(device)),
+        )
+      },
       'sessions.sendOriginal': ({ sessionId, entryId }, { portId }) =>
         this.userSends.run(sessionId, () => sessions.sendOriginal(sessionId, entryId, portId)),
       'sessions.sendNow': ({ sessionId, itemId }) => {
@@ -12810,21 +12806,21 @@ export class AgentHost {
       'usage.clearRecord': () => this.usage.clearRecord(),
       'usage.externalQuotas': () => this.externalQuotas.snapshot(),
       'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
-      'artifacts.list': async ({ deleted }) => {
+      'artifacts.list': async ({ deleted, types }, { device }) => {
         const [list, synced, office] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
           this.artifactProjectFiles.all(),
           this.artifactProjectFiles.allOffice(),
         ])
         return list.map((artifact) => ({
-          ...artifact,
+          ...forCaller(artifact, device, types),
           scratch: this.scratch.contains(artifact.project),
           projectFile: synced.get(artifact.id) ?? null,
           officeFile: office.get(artifact.id) ?? null,
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
-      'artifacts.read': async ({ id, version }) => {
+      'artifacts.read': async ({ id, version, types }, { device }) => {
         const [read, strict] = await Promise.all([
           artifacts.read(id, version === undefined ? {} : { version }),
           artifacts.isStrict(id),
@@ -12838,7 +12834,7 @@ export class AgentHost {
             read.type || !read.files.some((f) => f.path === ARTIFACT_ENTRY)
               ? ''
               : await artifacts.entryText(read),
-          type: read.type,
+          type: forCaller(read, device, types).type,
           strict,
           seen: read.artifact.seen,
           files: read.files.map((file) => ({
@@ -12866,8 +12862,8 @@ export class AgentHost {
         return artifacts.content(id, version)
       },
       'artifacts.versions': async ({ id }) => (await artifacts.versions(id)).map(versionSummary),
-      'artifacts.changes': async ({ id, from, to }) => ({
-        changes: await artifacts.changes(id, from, to),
+      'artifacts.changes': async ({ id, from, to, types }, { device }) => ({
+        changes: changesFor(await artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
       'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({

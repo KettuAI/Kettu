@@ -13,7 +13,7 @@ export function changesLabel(changes: ArtifactChanges): string {
   return i18n.t(`artifacts:changes.${unit}`, { count })
 }
 
-/** What changed, by name: the frames, the files, the slides or the sections. */
+/** What changed, by name: the frames, the files, the slides, the sections or the nodes. */
 export function changeNames(changes: ArtifactChanges): string[] {
   switch (changes.kind) {
     case 'frames':
@@ -26,6 +26,8 @@ export function changeNames(changes: ArtifactChanges): string[] {
       )
     case 'sections':
       return changes.headings.map((h) => h ?? i18n.t('session:artifactEntry.changes.start'))
+    case 'nodes':
+      return changes.nodes.map((n) => n.name)
     case 'ranges':
       return changes.ranges.map((r) => `${r.sheet} ${r.range}`)
   }

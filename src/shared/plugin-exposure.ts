@@ -792,6 +792,7 @@ export const HOST_METHODS_CLOSED = {
     'projectConfig.reset',
     'sessions.answerReport',
     'sessions.sendOriginal',
+    'sessions.retryEmpty',
     'sessions.answerMemory',
     'sessions.answerBotTargetAccess',
     'sessions.answerBotSshAccess',

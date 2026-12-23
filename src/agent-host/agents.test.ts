@@ -1558,11 +1558,87 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
       },
     }
     try {
-      expect(await h.agents.refreshOptions('cursor')).toBe('unread')
+      const named: string[][] = []
+      h.agents.hooks.modelsNamed = (_id, ids) => void named.push([...ids])
+      expect(await h.agents.refreshOptions('cursor')).toBe('read')
       expect(h.seen).toEqual([])
+      expect(named).toEqual([['auto', 'composer-3']])
+      expect(h.launchCount()).toBe(0)
       kept = [model]
       expect(await h.agents.refreshOptions('cursor')).toBe('read')
       expect(h.seen[0]?.[0]?.choices?.map((choice) => choice.value)).toEqual(['auto', 'composer-3'])
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('asks the CLI again after six hours and when the program changed, and opens no session', async () => {
+    let asked = 0
+    const h = await createCursorHarness(async () => {
+      asked++
+      return {
+        code: 0,
+        signal: null,
+        timedOut: false,
+        aborted: false,
+        output: new TextRing(1024),
+        stdout: 'auto - Auto (default)\ncomposer-3 - Composer 3',
+      }
+    })
+    const model: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'auto',
+      choices: [{ value: 'auto', name: 'Auto' }],
+    }
+    const effort: ConfigOption = { ...model, id: 'effort', category: 'thought_level' }
+    const hours = (count: number) => Date.now() - count * 60 * 60_000
+    let config: ConfigOption[] = [model]
+    let observedAt = hours(1)
+    let program: string | null = null
+    let named = 0
+    const { optionsSeen } = h.agents.hooks
+    h.agents.hooks = {
+      ...h.agents.hooks,
+      optionsKnown: () => true,
+      optionsMeta: () => ({ observedAt, configFingerprint: null, config, program }),
+      optionsProgramSeen: (_id, mark) => {
+        program = mark
+      },
+      optionsSeen: (id, next, folder) => {
+        observedAt = Date.now()
+        optionsSeen(id, next, folder)
+      },
+      modelsNamed: () => {
+        named++
+      },
+    }
+    try {
+      await h.agents.detectAll()
+      await h.agents.noteOptionsObserved('cursor')
+      expect(program).not.toBeNull()
+      await h.agents.readOptions('cursor')
+      expect(asked).toBe(0)
+
+      observedAt = hours(7)
+      await h.agents.readOptions('cursor')
+      expect([asked, h.seen.length]).toEqual([1, 1])
+      await h.agents.readOptions('cursor')
+      expect(asked).toBe(1)
+
+      program = 'runtime:0.9.0|bin:/old/cursor-agent'
+      await h.agents.readOptions('cursor')
+      expect([asked, h.seen.length]).toEqual([2, 2])
+
+      // A session's options are only held against the list, and not again right after.
+      config = [model, effort]
+      observedAt = hours(7)
+      await h.agents.readOptions('cursor')
+      await h.agents.readOptions('cursor')
+      expect([asked, h.seen.length, named]).toEqual([3, 2, 1])
+      expect(h.launchCount()).toBe(0)
     } finally {
       await h.cleanup()
     }

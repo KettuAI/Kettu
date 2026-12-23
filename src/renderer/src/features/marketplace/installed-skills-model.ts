@@ -1,11 +1,11 @@
 // Pure data model and enrichment hook for Marketplace › Installed › Skills.
 
+import { useInstalledText } from './use-item-text'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listingIdOf, type CommunityItem } from '@shared/market-community'
 import {
   catalogSkillId,
-  skillTitle,
   type CatalogSkill,
   type LocalSkillSource,
   type MarketSkill,
@@ -122,6 +122,7 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
   const enabledAgents = useChoosableAgents()
   const publishedStore = usePublishedStore()
   const mineListings = publishedStore((s) => s.published?.mine?.listings)
+  const texts = useInstalledText()
   const [now] = useState(() => Date.now())
 
   return useMemo(() => {
@@ -217,8 +218,8 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
 
       return {
         skill,
-        title: skillTitle(skill),
-        summary: summarizeListDescription(skill.description) ?? '',
+        title: texts.skill(skill).name,
+        summary: summarizeListDescription(texts.skill(skill).description) ?? '',
         publisherKey: publisherName.toLowerCase(),
         publisherName,
         publisherVerified,
@@ -248,5 +249,6 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
     mineListings,
     now,
     t,
+    texts,
   ])
 }

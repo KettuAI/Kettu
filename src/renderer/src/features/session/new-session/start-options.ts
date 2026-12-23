@@ -5,6 +5,7 @@ import {
   isKettuManagedModelChoice,
   providerEffortOptionId,
 } from '@shared/agent-providers'
+import { providerStartLevels } from '@shared/provider-start-levels'
 import { harnessOf, isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { shouldFillModelPickerList } from '@shared/model-picker-fill'
@@ -602,7 +603,14 @@ export function resolveProviderChoiceEffortLabel(
   const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? {
     id: decoded.modelId,
   }
-  const opt = buildProviderEffortOption(harnessOf(agentId), modelMeta, effortValue)
+  const harnessId = harnessOf(agentId)
+  const levels = providerStartLevels(
+    harnessId,
+    { providerId: decoded.providerId, model: decoded.modelId },
+    provider,
+    undefined,
+  )
+  const opt = buildProviderEffortOption(harnessId, modelMeta, effortValue, levels)
   return opt?.choices?.find((c) => c.value === effortValue)?.name ?? effortValue
 }
 

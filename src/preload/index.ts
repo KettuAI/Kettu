@@ -11,7 +11,7 @@ import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
 import { hostTransport, invoke, send, subscribe } from './ipc'
 import { PortClient, type ClientPort } from './port-client'
-import { openRemoteDesktopBinaryViewer } from './rd-viewer'
+import { openRemoteDesktopBinaryViewer, ownClipboard } from './rd-viewer'
 
 const agents = new PortClient<HostEvent>({
   label: 'agent host',
@@ -781,6 +781,7 @@ const api: KettuApi = {
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),
     openBinaryViewer: (hostId, params) => openRemoteDesktopBinaryViewer(hostId, params),
+    clipboard: ownClipboard,
   } as KettuApi['remoteDesktop'],
   screenWindows: {
     list: () => invoke('screen-windows:list'),

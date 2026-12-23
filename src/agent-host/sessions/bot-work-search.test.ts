@@ -241,6 +241,7 @@ describe('SessionManager FTS exclusion', () => {
     dir: string,
     options: {
       store: ThreadStore
+      bots?: { excludeArchivedWorkFromSearch?: boolean }
     },
   ): SessionManager {
     const log = () => {}
@@ -285,6 +286,7 @@ describe('SessionManager FTS exclusion', () => {
           bots: {
             maxConcurrent: null,
             allowAgentHandoff: true,
+            ...options.bots,
           },
         }) as never,
       now: () => NOW,
@@ -408,6 +410,69 @@ describe('SessionManager FTS exclusion', () => {
         'user-1',
       ])
     })
+
+    sessions.shutdown()
+  })
+
+  it('finds no private Bot work, archived and indexed too, and does not name it as a parent', async () => {
+    const dir = makeTempDir()
+    const store = new ThreadStore({
+      file: path.join(dir, 'state', 'threads.db'),
+      createWorker: (data) => inThreadWorker(data, { startDelayMs: 5, sliceRestMs: 0 }),
+      deferSearchIndex: true,
+      log: () => {},
+    })
+    stores.push(store)
+    await store.ready
+    const file = sessionsFile(dir, () => {})
+    const work = (id: string, visibility: 'project' | 'bot_private', archivedAt?: number) =>
+      makeRecord({
+        id,
+        origin: 'bot_work',
+        title: `Title of ${id}`,
+        bot: { botId: 'bot-1', botName: 'Helper', role: 'work', visibility },
+        archivedAt,
+      })
+    const child = (parentId: string) =>
+      makeRecord({
+        id: `${parentId}-child`,
+        origin: 'user',
+        parentId,
+        bot: undefined,
+        archivedAt: NOW,
+      })
+    const records = [
+      work('shown', 'project'),
+      work('private', 'bot_private'),
+      work('shown-archived', 'project', NOW),
+      work('private-archived', 'bot_private', NOW),
+      child('shown'),
+      child('private'),
+    ]
+    file.save({ version: 1, sessions: records })
+    await file.flush()
+    for (const { id } of records.slice(0, 4)) {
+      await store.write(id, {
+        head: { agentId: 'claude-code', acpSessionId: `acp-${id}` },
+        entries: [{ pos: 0, entry: entryText(`${id}-1`, 'a pinecone fell') }],
+      })
+    }
+    const sessions = setupManager(dir, { store, bots: { excludeArchivedWorkFromSearch: false } })
+    await sessions.load()
+    await sessions.syncSearchIndexExclusions()
+    await vi.waitFor(async () => {
+      expect((await store.search(['pinecone'])).candidates).toHaveLength(4)
+    })
+
+    const found = async (includeArchived: boolean) =>
+      (await sessions.search('pinecone', { includeArchived })).hits.map((h) => h.sessionId).sort()
+    expect(await found(false)).toEqual(['shown'])
+    expect(await found(true)).toEqual(['shown', 'shown-archived'])
+
+    const listed = sessions.listArchived({ includeDescendants: true }).items
+    const parentOf = (id: string) => listed.find((item) => item.summary.id === id)?.parentTitle
+    expect(parentOf('shown-child')).toBe('Title of shown')
+    expect(parentOf('private-child')).toBeNull()
 
     sessions.shutdown()
   })

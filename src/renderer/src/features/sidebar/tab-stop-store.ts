@@ -14,11 +14,41 @@ export function tabStopKey(stop: SidebarTabStop | null): string {
   return stop ? `${stop.kind}:${stop.kind === 'session' ? stop.id : stop.key}` : ''
 }
 
-/** Updates the active sidebar tab stop key only when it actually changed. */
-export function setSidebarTabStopKey(stopKey: string): void {
+/** The stop asked for last, which the list may not show, or not yet. */
+let wanted = ''
+
+function commit(stopKey: string): void {
   if (useSidebarTabStopStore.getState().stopKey !== stopKey) {
     useSidebarTabStopStore.setState({ stopKey })
   }
+}
+
+/** Asks for the sidebar's Tab stop; a list without that row gives it to the first row it shows. */
+export function setSidebarTabStopKey(stopKey: string): void {
+  wanted = stopKey
+  const list = document.querySelector<HTMLElement>('.kettu-side-list')
+  if (list) resolveSidebarTabStop(list)
+  else commit(stopKey)
+}
+
+function keyOf(row: HTMLElement): string {
+  const { rowStop, sidebarGroup } = row.dataset
+  return rowStop !== undefined ? `session:${rowStop}` : `group:${sidebarGroup}`
+}
+
+/**
+ * Gives the Tab stop to the row asked for, or while the list does not show it to the first that can
+ * take it, so the keyboard always has a way into a list with rows.
+ */
+export function resolveSidebarTabStop(list: HTMLElement): void {
+  let first: string | null = null
+  for (const row of list.querySelectorAll<HTMLElement>('[data-row-stop], [data-sidebar-group]')) {
+    if (row.closest('[inert]')) continue
+    const key = keyOf(row)
+    if (key === wanted) return commit(key)
+    first ??= key
+  }
+  commit(first ?? wanted)
 }
 
 /** Subscribes a sidebar row (session, task, or step) to a boolean indicating whether it owns the Tab stop. */

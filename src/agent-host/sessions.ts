@@ -72,6 +72,7 @@ import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
   REMOVED_WHILE_STARTING,
+  backgroundTaskCount,
   type AgentStatus,
   type ArchivedSessionsPage,
   type ArchivedSessionsStats,
@@ -1005,6 +1006,7 @@ import {
   type Offered,
   type SentMessage,
 } from './sessions/plugin-messages'
+import { EmptyRetry } from './sessions/empty-retry'
 import { PluginRequests } from './sessions/plugin-requests'
 import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
 import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
@@ -1084,6 +1086,8 @@ import {
   providerName,
   type SwitchTarget,
 } from './sessions/provider-line'
+import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
+import { WorkViews } from './sessions/work-views'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1120,23 +1124,6 @@ interface BotMainLaunchPlan {
   skipRememberKeys: Set<string>
   startsFullAccess: boolean
   key: string
-}
-
-/**
- * Whether a session should disable Codex's `features.default_mode_request_user_input` in Default
- * mode. Applies only to delegated or automated sessions (started by another session, remote host,
- * plugin, native subagent, or routine) so interactive user sessions (including manually created
- * sub-sessions with `parentId !== null` and no delegation starter) keep structured question cards.
- */
-export function shouldDisableDefaultModeRequestUserInput(
-  record: Pick<SessionRecord, 'origin' | 'startedBy' | 'remoteStartedBy'>,
-): boolean {
-  return (
-    record.startedBy !== undefined ||
-    record.remoteStartedBy !== undefined ||
-    record.origin === 'subagent' ||
-    record.origin === 'routine'
-  )
 }
 
 export class SessionManager {
@@ -1180,6 +1167,10 @@ export class SessionManager {
   private readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
+  private readonly workViews = new WorkViews({
+    now: () => this.now(),
+    inFront: (sessionId) => this.inFront(sessionId),
+  })
   /** Each waiting new origin's session and entry, by `originKey`. */
   private readonly originRequests = new Map<string, OriginRequest>()
   /** Each device card's answer, scoped by `(sessionId, entryId)`, which the waiting tool call takes. */
@@ -1493,6 +1484,7 @@ export class SessionManager {
   readonly pluginRouting: PluginRouting
   private toolPlugins = false
   readonly pluginMessages: PluginMessages
+  readonly emptyRetry: EmptyRetry
   private readonly botLevels: BotLevels
   private readonly imports: SessionImports
   private readonly decisions: DecisionCards
@@ -1531,6 +1523,7 @@ export class SessionManager {
       isListedOrigin: (origin) => this.isListedOrigin(origin),
       isNonEmptyBotMain: (record) => this.isNonEmptyBotMain(record),
       isArchived: (record) => this.isArchived(record),
+      botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
       isScratchRecord: (record) => this.isScratchRecord(record),
     })
     this.movedChats = new MovedBotChats({
@@ -2058,6 +2051,12 @@ export class SessionManager {
       },
       queue: (sessionId, content, portId) => this.queue(sessionId, content, portId),
     })
+    this.emptyRetry = new EmptyRetry({
+      sends: this.sends,
+      revive: (sessionId) => this.revive(sessionId),
+      queue: (sessionId, content, portId, device, language) =>
+        this.queue(sessionId, content, portId, device, undefined, { language }),
+    })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
@@ -2082,6 +2081,7 @@ export class SessionManager {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
       optionsProgramSeen: (agentId, program) => deps.options?.setProgram(agentId, program),
+      modelsNamed: (agentId, ids) => deps.options?.modelsNamed(agentId, ids),
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.isDegradedAgyConfig(agentId, config, { requireModelOption: true })) return
         if (
@@ -2804,6 +2804,7 @@ export class SessionManager {
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.botResumedAt !== undefined ? { botResumedAt: record.botResumedAt } : {}),
+      ...(this.workViews.seen(record) ? { botSeen: true as const } : {}),
       ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
       ...(record.origin === 'bot_work' && record.bot?.sourceKind === 'webhook'
         ? { botOutsideTurns: true as const }
@@ -9673,6 +9674,7 @@ export class SessionManager {
       }
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
+    if (next.config) this.providerEfforts.reported(live, next.config)
     if (
       prevStatus === 'awaiting_permission' &&
       next.status === 'running' &&
@@ -14078,6 +14080,8 @@ export class SessionManager {
 
   private markViewed(sessionId: string, record: SessionRecord): void {
     this.deps.events.seen(sessionId)
+    this.deps.events.viewed?.(sessionId)
+    if (this.workViews.note(record)) this.touch(sessionId)
     const live = this.live.get(sessionId)
     const wasPersistedUnread = this.persistedUnread(record)
     const hadLiveUnread = live?.unread === true
@@ -32223,10 +32227,7 @@ export class SessionManager {
   ): void {
     const text = reply ?? turnEndText(stopReason)
     const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
-    const still = this.stillRunning(live)
-    const backgroundTasks = still
-      ? still.commands + still.subagents + (still.monitors ?? 0) + (still.workflows ?? 0)
-      : 0
+    const backgroundTasks = backgroundTaskCount(this.stillRunning(live))
     const attentionMeta =
       changed > 0 || backgroundTasks > 0 || soundScenario
         ? {
@@ -32238,7 +32239,8 @@ export class SessionManager {
     this.deps.events.attention(
       live.id,
       'turn-ended',
-      stopReason === 'end_turn'
+      // With work left in the background the session is not done, and every surface shows this title.
+      stopReason === 'end_turn' && backgroundTasks === 0
         ? t('attention.done', { title: this.titleOf(live) })
         : this.titleOf(live),
       changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
@@ -46105,6 +46107,7 @@ export class SessionManager {
     this.pluginSessions.removed(sessionId)
     this.missing.delete(sessionId)
     this.watchers.delete(sessionId)
+    this.workViews.forget(sessionId)
     this.seqs.delete(sessionId)
     this.idleReleased.delete(sessionId)
     this.cleanIdleReleased.delete(sessionId)

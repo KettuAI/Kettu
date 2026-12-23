@@ -1,0 +1,64 @@
+/* What lies over a diagram's page, at the screen's own size however far the page is zoomed. */
+.k-dgm-pop {
+  width: min(320px, calc(100% - 32px));
+}
+.k-dgm-area {
+  position: absolute;
+  z-index: 2;
+  border: 1px solid var(--control-on);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--control-on) 10%, transparent);
+  pointer-events: none;
+}
+.k-dgm-flash {
+  position: absolute;
+  z-index: 2;
+  border-radius: calc(var(--radius) * 0.7);
+  box-shadow:
+    0 0 0 2px var(--control-on),
+    0 0 0 6px var(--control-on-tint);
+  pointer-events: none;
+  animation: k-dgm-flash calc(460ms * var(--motion-scale)) ease-in-out 2 both;
+}
+@keyframes k-dgm-flash {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  45%,
+  60% {
+    opacity: 1;
+  }
+}
+/* A node that is gone, where it stood. */
+.k-dgm-gone {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 4px 8px;
+  overflow: hidden;
+  border: 1.5px dashed var(--danger);
+  border-radius: calc(var(--radius) * 0.7);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-surface));
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+  text-decoration: line-through;
+  pointer-events: none;
+}
+.k-dgm-slide {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-app);
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-dgm-flash {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] .k-dgm-flash {
+  animation: none;
+}

@@ -17,7 +17,7 @@ import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-ins
 import type { McpServer } from '../connection'
 import type { Env } from '../find-command'
 import { frontmatter } from '../marketplace/frontmatter'
-import { proxyFetch } from '../proxy-fetch'
+import { fetchThrough } from '../network'
 import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'
 import {
   mapAgyContextBreakdown,
@@ -899,7 +899,7 @@ export class AgyContextEstimator {
     for (const server of configServers) {
       if (!merged.has(server.name)) merged.set(server.name, server)
     }
-    const fetchFn = this.deps.fetch ?? proxyFetch(() => this.deps.env ?? {}, this.deps.platform)
+    const fetchFn = this.deps.fetch ?? fetchThrough(() => this.deps.env ?? {}, this.deps.platform)
     const estimates = await Promise.all(
       [...merged.values()].map(async (server): Promise<ContextDefinitionEstimate> => {
         if (server.type !== 'http') return { name: server.name, tokens: null }

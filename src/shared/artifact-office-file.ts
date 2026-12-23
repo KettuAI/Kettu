@@ -9,12 +9,12 @@ export const OFFICE_FORMATS = ['docx', 'pptx', 'xlsx', 'csv'] as const
 export type OfficeFormat = (typeof OFFICE_FORMATS)[number]
 
 /** The type each format opens as. */
-export const OFFICE_TYPES: Readonly<Record<OfficeFormat, ArtifactTypeName>> = {
+export const OFFICE_TYPES = {
   docx: 'document',
   pptx: 'slides',
   xlsx: 'sheet',
   csv: 'sheet',
-}
+} as const satisfies Record<OfficeFormat, ArtifactTypeName>
 
 /** The format a file is by its extension; null for one that opens as no type. */
 export function officeFormatOf(path: string): OfficeFormat | null {

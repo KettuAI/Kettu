@@ -1,0 +1,91 @@
+// A made-up flow of a library buying books: fourteen steps over four lanes, as large as the ones
+// people draw.
+
+import type { DiagramPage } from './format'
+
+export const FLOW: DiagramPage = {
+  id: 'flow',
+  name: 'Buying a book',
+  nodes: [
+    { id: 'desk', shape: 'lane', text: '\u524d\u53f0' },
+    { id: 'buying', shape: 'lane', text: '\u91c7\u8d2d\u4e0e\u7f16\u76ee' },
+    { id: 'stock', shape: 'lane', text: '\u5e93\u623f' },
+    { id: 'supplier', shape: 'lane', text: 'Supplier' },
+    {
+      id: 'ask',
+      shape: 'start-end',
+      text: '\u6536\u5230\u8350\u8d2d\u5355',
+      lane: 'desk',
+      color: 'gray',
+    },
+    {
+      id: 'check',
+      shape: 'step',
+      text: '\u6838\u5bf9\u4e66\u540d\u548c\u7248\u672c',
+      lane: 'desk',
+    },
+    { id: 'complete', shape: 'decision', text: '\u4fe1\u606f\u9f50\u5168\uff1f', lane: 'desk' },
+    { id: 'contact', shape: 'step', text: '\u8054\u7cfb\u8bfb\u8005', lane: 'desk', color: 'red' },
+    { id: 'search', shape: 'step', text: '\u67e5\u8be2 ISBN', lane: 'buying' },
+    {
+      id: 'missing',
+      shape: 'decision',
+      text: '\u9986\u91cc\u8fd8\u6ca1\u6709\uff1f',
+      lane: 'buying',
+    },
+    {
+      id: 'list',
+      shape: 'step',
+      text: '\u6392\u5165\u91c7\u8d2d\u5355',
+      lane: 'buying',
+      color: 'violet',
+    },
+    {
+      id: 'number',
+      shape: 'step',
+      text: '\u751f\u6210\u8ba2\u5355\u7f16\u53f7',
+      lane: 'stock',
+      color: 'blue',
+    },
+    { id: 'budget', shape: 'decision', text: '\u9884\u7b97\u591f\u7528\uff1f', lane: 'stock' },
+    { id: 'send', shape: 'step', text: '\u53d1\u51fa\u8ba2\u5355', lane: 'stock', color: 'green' },
+    {
+      id: 'confirm',
+      shape: 'step',
+      text: '\u4e66\u5546\u786e\u8ba4\u5e93\u5b58',
+      lane: 'supplier',
+    },
+    {
+      id: 'arrived',
+      shape: 'decision',
+      text: '10 \u5929\u5185\u5230\u9f50\u4e86\uff1f',
+      lane: 'supplier',
+      color: 'amber',
+    },
+    { id: 'shelve', shape: 'step', text: '\u5165\u5e93\u4e0a\u67b6', lane: 'stock' },
+    {
+      id: 'done',
+      shape: 'start-end',
+      text: '\u901a\u77e5\u8bfb\u8005\u53d6\u4e66',
+      lane: 'buying',
+    },
+  ],
+  edges: [
+    { from: 'ask', to: 'check' },
+    { from: 'check', to: 'complete' },
+    { from: 'complete', to: 'search', text: '\u662f' },
+    { from: 'complete', to: 'contact', text: '\u5426' },
+    { from: 'contact', to: 'check' },
+    { from: 'search', to: 'missing' },
+    { from: 'missing', to: 'list', text: '\u6ca1\u6709' },
+    { from: 'missing', to: 'contact', text: '\u5df2\u6709', dashed: true },
+    { from: 'list', to: 'number' },
+    { from: 'number', to: 'budget' },
+    { from: 'budget', to: 'send', text: '\u591f' },
+    { from: 'send', to: 'confirm' },
+    { from: 'confirm', to: 'arrived' },
+    { from: 'arrived', to: 'shelve', text: '\u662f' },
+    { from: 'arrived', to: 'list', text: '\u8865\u8ba2', dashed: true },
+    { from: 'shelve', to: 'done' },
+  ],
+}

@@ -11,7 +11,8 @@ const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
   'keyboardLock',
 ])
 
-// All that a window showing another computer's screen may do. It never reads the clipboard.
+// All that a window showing another computer's screen may do. The clipboard's text it gets from main,
+// which leaves out what a password manager put there.
 const SCREEN_PERMISSIONS: ReadonlySet<string> = new Set(['fullscreen', 'keyboardLock'])
 
 export interface PermissionContext {

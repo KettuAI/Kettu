@@ -9,11 +9,11 @@ import {
   encodeProviderModelChoice,
   isKettuManagedModelChoice,
   providerEffortOptionId,
-  providerModelEffortLevels,
   resolveProviderRoute,
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
+import { providerLevelsUnknown, providerStartLevels } from '@shared/provider-start-levels'
 import { harnessOf } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -179,14 +179,22 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
             seenProviderChoices.add(encoded)
             const rawName = entry.name?.trim()
             const display = rawName && rawName !== entry.id ? rawName : entry.id
-            const levels = providerModelEffortLevels(status.harnessId, entry)
+            const view = { providerId: provider.id, model: entry.id }
+            const unknown = providerLevelsUnknown(
+              status.harnessId,
+              view,
+              provider,
+              options ?? undefined,
+            )
             const tier = tiers[`${status.id}:${encoded}`] ?? tiers[`${status.id}:${entry.id}`]
             providerModels.push({
               value: encoded,
               name: `${provider.name} · ${display}`,
               modelId: entry.id,
               note: null,
-              efforts: levels,
+              efforts: unknown
+                ? null
+                : providerStartLevels(status.harnessId, view, provider, options?.levels),
               ...(tier ? { tier } : {}),
               ...(binding.auto && hasOwnModels ? { byDefault: true } : {}),
             })

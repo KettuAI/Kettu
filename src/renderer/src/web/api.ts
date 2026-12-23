@@ -1659,6 +1659,7 @@ function openWebRemoteDesktopBinaryViewer(
         ? { mapPrimaryModifier: params.mapPrimaryModifier }
         : {}),
       ...(typeof params?.localCursor === 'boolean' ? { localCursor: params.localCursor } : {}),
+      ...(params?.clipboard === true ? { clipboard: true } : {}),
     }
 
     let openedControl: Awaited<ReturnType<WebDataLane['openStream']>>

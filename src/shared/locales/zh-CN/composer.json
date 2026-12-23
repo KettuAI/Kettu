@@ -93,6 +93,8 @@
     "effortHint": "强度越高，思考越久，消耗的套餐额度也越多 · {{shortcut}}",
     "effortUnsupported": "当前模型不支持",
     "effortUnsupportedHint": "当前模型不支持调整思考强度。",
+    "effortUnknown": "首次会话后显示",
+    "effortUnknownHint": "这个模型的思考强度由 OpenCode 决定，用它开过一次会话后就会显示在这里。",
     "customizeEffortAppearance": "外观设置…",
     "modelSettings": "模型设置",
     "speed": "速度",
@@ -193,6 +195,10 @@
       "text": "更新到 {{agent}} {{version}} 可能会有新模型",
       "updating": "正在更新 {{agent}}…",
       "update": "更新"
+    },
+    "needSession": {
+      "text": "打开一个 {{agent}} 会话后会出现新模型",
+      "open": "打开会话"
     }
   },
   "heldOutside": {

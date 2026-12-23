@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { AgentId } from '@shared/agents'
 import type { ModelReasoningLevel, ProviderModel } from '@shared/providers'
 import type { ConfigOption, SessionView } from '@shared/thread'
@@ -30,8 +31,10 @@ function setup(agentId: AgentId = 'claude-code', model = 'relay-model') {
     thread: { session: { config: [effort('high', ['low', 'medium', 'high', 'max'])] } },
   } as unknown as Live
   let hold: string | null = null
+  const options = { providerLevelsSeen: vi.fn(), dropProviderLevels: vi.fn() }
   const host = {
     deps: {
+      options,
       agentProviders: {
         library: { getProviderSync: (id: string) => (id === 'p' ? { models } : null) },
         getProvider: async () => ({ models }),
@@ -54,7 +57,7 @@ function setup(agentId: AgentId = 'claude-code', model = 'relay-model') {
     else models.push({ id, reasoningLevels: levels })
     efforts.changed()
   }
-  return { live, host, efforts, set, holds: (why: string | null) => (hold = why) }
+  return { live, host, options, efforts, set, holds: (why: string | null) => (hold = why) }
 }
 
 describe('ProviderEfforts', () => {
@@ -108,6 +111,42 @@ describe('ProviderEfforts', () => {
     const kept = efforts.kept(live.record, stored)
     expect(levelsOf(kept)).toEqual(['default', 'low', 'max'])
     expect(kept).toMatchObject([{ value: 'default' }])
+  })
+
+  it("keeps the levels OpenCode worked out for a provider's model, without the choice made", () => {
+    const { live, options, efforts, set } = setup('opencode')
+    const running = (model: string): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: model,
+    })
+    const config = [running('kettu_p/relay-model'), effort('high', ['default', 'low', 'high'])]
+    const choice = encodeProviderModelChoice('p', 'relay-model')
+    efforts.reported(live, config)
+    expect(options.providerLevelsSeen).toHaveBeenCalledWith(
+      'opencode',
+      choice,
+      effort('default', ['default', 'low', 'high']),
+    )
+    efforts.reported(live, [config[0]!])
+    expect(options.providerLevelsSeen).toHaveBeenLastCalledWith('opencode', choice, null)
+
+    options.providerLevelsSeen.mockClear()
+    // Still on the model before, then without its agent, then with levels the provider lists.
+    efforts.reported(live, [running('kettu_p/another'), config[1]!])
+    live.connection = null
+    efforts.reported(live, config)
+    live.connection = {} as Live['connection']
+    set(['low'])
+    efforts.reported(live, config)
+    expect(options.providerLevelsSeen).not.toHaveBeenCalled()
+
+    const gone = options.dropProviderLevels.mock.lastCall![0]
+    expect(gone({ providerId: 'p', modelId: 'relay-model' })).toBe(true)
+    expect(gone({ providerId: 'p', modelId: 'unlisted' })).toBe(false)
+    expect(gone({ providerId: 'removed', modelId: 'relay-model' })).toBe(true)
   })
 
   it('takes a running session to another model only when it has the same levels', () => {

@@ -1547,6 +1547,7 @@
       "custom": "Custom",
       "url": "URL",
       "noProxyFor": "No proxy for",
+      "wrongRanges": "These are not valid address ranges and have no effect: {{entries}}",
       "applyToBrowser": {
         "name": "Apply to built-in browser",
         "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct. For a separate browser proxy, go to <link>Browser › Proxy</link>.",
@@ -1860,8 +1861,8 @@
     },
     "proxy": {
       "name": "Proxy",
-      "description": "Applies only to this agent. Does not affect Kettu, other agents, npx, or updates.",
-      "catalogDescription": "Override the proxy for this agent without affecting Kettu, other agents, npx, or updates. Set \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://proxy.example.com:8080.",
+      "description": "Applies only to this agent, including installing and updating it. Does not affect Kettu, other agents, or npx.",
+      "catalogDescription": "Override the proxy for this agent, including installing and updating it, without affecting Kettu, other agents, or npx. Set \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://proxy.example.com:8080.",
       "keywords": "proxy network http https socks5 direct bypass agent no proxy",
       "follow": "Follow global",
       "direct": "No proxy",
@@ -4018,6 +4019,11 @@
         "description": "Locks this computer once the last device that controlled it disconnects.",
         "keywords": "remote desktop lock screen disconnect"
       },
+      "clipboard": {
+        "name": "Share the clipboard",
+        "description": "Text copied here or on the device that controls this computer can be pasted on the other. Text a password manager marks as private stays where it is.",
+        "keywords": "remote desktop clipboard copy paste text sync"
+      },
       "modifiers": {
         "name": "Match shortcut keys between systems",
         "description": "Command on a Mac works as Ctrl on Windows, and the other way round.",
@@ -4645,9 +4651,9 @@
       "twoRelays": "{{first}}, {{second}}",
       "relaysAndMore_one": "{{name}} and {{count}} more",
       "relaysAndMore_other": "{{name}} and {{count}} more",
-      "zoneIn": "Devices connected to this computer",
-      "zoneInOther": "Devices connected to <name>{{name}}</name>",
-      "zoneOut": "Your other computers",
+      "zoneIn": "Connected to this computer",
+      "zoneInOther": "Connected to <name>{{name}}</name>",
+      "zoneOut": "Connected from this computer",
       "accountComputer": "Computer of the same account",
       "account": {
         "available": "Not connected yet",
@@ -4748,6 +4754,8 @@
         "in": "Connects to this computer",
         "to": "Connects to {{name}}",
         "both": "Connected both ways",
+        "alsoIn": "Also connects to this computer",
+        "alsoOut": "Also connected from this computer",
         "e2e": "End-to-end encrypted",
         "relayLinks_one": "{{count}} connection through it",
         "relayLinks_other": "{{count}} connections through it",
