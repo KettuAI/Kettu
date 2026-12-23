@@ -3067,11 +3067,20 @@
       "otherKettuUnnamed": "用另一个 Kettu 账号发布。用该账号登录后才能修改。",
       "signedOut": "用发布它的 Kettu 账号登录后才能修改。",
       "cloudOff": "这台电脑关闭了 Kettu 云服务，到 kettu.sh 取消发布这个页面。",
-      "otherAccountBadge": "其他账号"
+      "otherAccountBadge": "其他账号",
+      "unanswered": "还没有确认发布成功的页面。有一次发布没有得到回应，请在那个产物的分享面板里检查。"
     },
     "none": {
       "title": "分享要用桌面应用",
       "body": "发布产物由 Kettu 桌面应用来做，而 {{host}} 上运行的 Kettu 不带桌面应用。"
+    },
+    "unlinked": {
+      "title": "没有关联到产物",
+      "description": "你的 Kettu 账号里，不属于这台电脑上任何产物的页面。可能来自别的电脑，或以前的版本。",
+      "description_web": "你的 Kettu 账号里，不属于 {{host}} 上任何产物的页面。可能来自别的电脑，或以前的版本。",
+      "published": "发布于{{ago}}",
+      "open": "打开",
+      "stopBody": "所有人都将无法再打开这个链接，即使页面是从别的电脑发布的。此操作无法撤销。"
     }
   },
   "hosts": {
