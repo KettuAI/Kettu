@@ -1,5 +1,4 @@
 import type { Project } from '@shared/agent-host'
-import { errorCode, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { askToOpenFolder } from './project-folder'
 import { useProjectsStore } from './projects'
@@ -13,14 +12,9 @@ export async function openProjectFolder(
   path: string,
   asking?: () => void,
 ): Promise<Project | null> {
-  const { add } = useProjectsStore.getState()
-  const hostId = hostOfPath(path)
-  const { lost } = await hostAt(hostId, 'projects.checkOpen', { path }).catch((error: unknown) => {
-    // An older host cannot tell, and opens the folder as it always did.
-    if (errorCode(error) === 'unknown_method') return { lost: null }
-    throw error
-  })
+  const { add, lostOwner } = useProjectsStore.getState()
+  const lost = await lostOwner(path)
   if (!lost) return add(path)
   asking?.()
-  return (await askToOpenFolder(hostId, lost)) ? add(path, true) : null
+  return (await askToOpenFolder(hostOfPath(path), lost)) ? add(path, true) : null
 }

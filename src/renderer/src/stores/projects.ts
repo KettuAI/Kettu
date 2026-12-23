@@ -13,6 +13,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { dissolveProjectGroup, normalizeReorderedGroups } from '@shared/project-groups'
+import type { ProjectOpenCheck } from '@shared/project-move'
 import {
   findProjectForPath as findCanonicalProjectForPath,
   findProjectForSession as findCanonicalProjectForSession,
@@ -23,7 +24,7 @@ import {
 } from '@shared/project-ownership'
 import type { ProjectFolderLink } from '@shared/files'
 import { reorderPinnedProjectOrder } from '@shared/session-pin'
-import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { mergeStructural } from './settings-store'
 
@@ -136,6 +137,8 @@ interface ProjectsStore {
   /** Sets one host's named project groups, or forgets them with `undefined`. */
   setProjectGroups(hostId: string | null, groups: ProjectGroup[] | undefined): void
   refresh(): Promise<void>
+  /** The project without its own folder that has this one as an extra folder, to ask about. */
+  lostOwner(path: string): Promise<ProjectOpenCheck['lost']>
   /** `asNew` opens an extra folder of a project without its own folder as one of its own. */
   add(path: string, asNew?: boolean): Promise<Project>
   update(path: string, patch: ProjectUpdatePatch): Promise<Project>
@@ -470,6 +473,15 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
       if (groups !== undefined) useProjectsStore.getState().setProjectGroups(null, groups)
     } catch (error) {
       set({ error: errorMessage(error) })
+      throw error
+    }
+  },
+  async lostOwner(path) {
+    try {
+      return (await host('projects.checkOpen', { path })).lost
+    } catch (error) {
+      // An older host cannot tell, and opens the folder as it always did.
+      if (errorCode(error) === 'unknown_method') return null
       throw error
     }
   },
