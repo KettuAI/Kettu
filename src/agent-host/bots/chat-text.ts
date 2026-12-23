@@ -10,6 +10,7 @@ import {
 } from '@shared/bots'
 import type { BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import type { UserContent } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { HostError, invalidParams } from '../errors'
 
 export function makeId(prefix: 'bot' | 'req' | 'ho' | 'chat' | 'reply' | 'paused'): string {
@@ -47,7 +48,7 @@ export function formatExternalReply(text: string | null, mode: BotChannelReplyLe
   if (!clean) return 'Done.'
   const limit = mode === 'full' ? 3_800 : 1_200
   if (clean.length <= limit) return clean
-  return `${clean.slice(0, limit - 1).trimEnd()}…`
+  return `${cutText(clean, limit - 1).trimEnd()}…`
 }
 
 /** Derives a concise single-line title from the user's opening main message, falling back to Bot name. */
@@ -142,5 +143,5 @@ export function mainTitleFromText(text: string | undefined, fallback: string): s
   if (!line) return fallback
   const compact = line.replace(/\s+/g, ' ').trim()
   if (!compact) return fallback
-  return compact.length <= 60 ? compact : `${compact.slice(0, 59).trimEnd()}…`
+  return compact.length <= 60 ? compact : `${cutText(compact, 59).trimEnd()}…`
 }

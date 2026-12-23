@@ -67,6 +67,7 @@ import { memoryDecision } from '../memory'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
+import { cutText } from '@shared/whole-text'
 
 /** Checks the parameters of the `genui.*`, `decisions.*`, `agentInbox.*`, `bots.*`, `control.*`, `surfaces.*` methods. */
 export function botsValidators(
@@ -390,7 +391,7 @@ export function botsValidators(
       return {
         botId: string(o, 'botId', ID_CHARS),
         chatId: string(o, 'chatId', ID_CHARS),
-        title: typeof o.title === 'string' ? o.title.trim().slice(0, BOT_CHAT_TITLE_CHARS) : '',
+        title: typeof o.title === 'string' ? cutText(o.title.trim(), BOT_CHAT_TITLE_CHARS) : '',
       }
     },
     'bots.setDefaultChat': (params) => {

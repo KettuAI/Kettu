@@ -18,6 +18,8 @@ it.each([
   ["{'Allow'}", null],
   ['{title | cut(5)}', null],
   ["{ok ? title : 'Fine'}", null],
+  ['{ok ? size | bytes : title}', 'all'],
+  ['{ok ? title | cut(5) : other}', null],
   ["{title + '!'}", null],
 ])('shows only words of Kettu where trust is asked for: %s', (html, expected) => {
   expect(shown(html)).toBe(expected)

@@ -9,6 +9,7 @@ import { resolveProjectRelativeAttachmentPath } from './composer-restore'
 import type { HandoffWorkspaceResource } from './mention-menu'
 import type { Platform } from './platform'
 import type { Attachment, UserContent } from './thread'
+import { cutText } from './whole-text'
 
 /** Maximum character length accepted by the `bots.handoff` `text` summary field. */
 export const BOT_HANDOFF_TEXT_LIMIT = 4_096
@@ -201,7 +202,7 @@ export function buildBotHandoffRequest({
   return {
     botId,
     sessionId,
-    text: trimmed ? trimmed.slice(0, BOT_HANDOFF_TEXT_LIMIT) : '',
+    text: trimmed ? cutText(trimmed, BOT_HANDOFF_TEXT_LIMIT) : '',
     content,
     ...(contextSummary ? { contextSummary } : {}),
   }

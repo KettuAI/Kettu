@@ -183,6 +183,7 @@ import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
+import { wholeJson } from '@shared/whole-text'
 import {
   IN_FLIGHT_BYTES,
   Outbox,
@@ -3007,7 +3008,7 @@ class DeviceSession {
       ) {
         const json = JSON.stringify(response.result)
         if (json !== undefined) {
-          const raw = Buffer.from(json, 'utf8')
+          const raw = Buffer.from(wholeJson(json), 'utf8')
           if (raw.length > STREAMED_RESPONSE_BYTES) {
             if (raw.length > MAX_MESSAGE) {
               return this.send({

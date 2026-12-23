@@ -12,6 +12,7 @@ import {
   type ThreadEntry,
   type UserContent,
 } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
@@ -311,11 +312,7 @@ export class SessionTitles {
           })
         },
       })
-      const rawCleaned =
-        value
-          ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
-          .trim()
-          .slice(0, 60) || null
+      const rawCleaned = cutText(value?.replace(/^\[[^\]]{1,40}\]\s*/, '').trim() ?? '', 60) || null
       const cleaned = rawCleaned && !isWorkflowStepSystemPromptTitle(rawCleaned) ? rawCleaned : null
       if (cleaned) return cleaned
       this.ensureWorkflowStepFallbackTitle(params.sessionId, params.stepName)

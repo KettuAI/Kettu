@@ -2,6 +2,7 @@
 
 import { splitSessionMentionsPrompt } from './bot-session-mentions'
 import { stripLegacyBotContextFromContent, type UserContent } from './thread'
+import { cutText } from './whole-text'
 
 /** How much of a message's text the outline reads: enough for its summary. */
 export const OUTLINE_TEXT = 500
@@ -12,7 +13,7 @@ export function outlineText(content: readonly UserContent[]): string {
   const cleaned = stripLegacyBotContextFromContent(content) ?? content
   const rawText = cleaned.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
   const text = splitSessionMentionsPrompt(rawText)?.text ?? rawText
-  if (text) return text.slice(0, OUTLINE_TEXT)
+  if (text) return cutText(text, OUTLINE_TEXT)
   return cleaned
     .flatMap((part) => {
       if (part.type !== 'ref') return []
