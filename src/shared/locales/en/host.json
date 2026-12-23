@@ -2999,6 +2999,7 @@
         "interrupted": "This was not finished: Kettu was restarted several times while working on it. Send a new message to start it again.",
         "failedTitle": "An answer in {{chat}} did not finish",
         "done": "Done.",
+        "nothing": "The agent returned nothing.",
         "notSent": "Could not send it to the chat.",
         "answered": "This reply was already answered.",
         "filesUnsent_one": "{{count}} file could not be sent.",

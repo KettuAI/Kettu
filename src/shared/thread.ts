@@ -2637,6 +2637,8 @@ export interface BotChannelReplyEntry {
   report?: true
   /** The name of the Routine whose result it is, rather than an answer. */
   routine?: string
+  /** Set on a kept one when the agent returned nothing. */
+  empty?: true
   /** Who sent it: Kettu at once, or the owner from the card. */
   by?: 'auto' | 'owner'
   /** How long the turn took, for the card's head. */

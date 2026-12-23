@@ -3628,6 +3628,7 @@
     "sentOwner": "Sent to <b>{{place}}</b> · You sent it at {{time}}",
     "sentEdited": "Sent to <b>{{place}}</b> · You changed and sent it at {{time}}",
     "kept": "Kept in Kettu, not sent to <b>{{place}}</b>",
+    "keptEmpty": "The agent returned nothing, so nothing was sent to <b>{{place}}</b>",
     "failed": "Could not send it to <b>{{place}}</b>",
     "files_one": "with {{count}} file",
     "files_other": "with {{count}} files",

@@ -20,13 +20,15 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotChannelReplyEntry, FromChannel, ThreadEntry, UserContent } from '@shared/thread'
 import type { PluginHookReply } from '@shared/plugin-host'
 import { OutboundFiles, type OutboundFile } from '../plugin-runtime/outbound-files'
+import { setLocale } from '../i18n'
 import type { InstalledBotChannel } from '../plugins/service'
 import {
   channelReplyText,
+  chatTurnOf,
   chatTurnOrigin,
   quotedDataBlock,
   replyQuoteId,
-  type ChatTurnOrigin,
+  type ChatTurn,
 } from './channel-chats'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
@@ -257,7 +259,10 @@ describe('channel chats of a Bot', () => {
   let delivered: Record<string, unknown>[]
   let sent: { sessionId: string; text: string; channel: FromChannel | undefined }[]
   let created: { sessionId: string; level: string | undefined; outside: boolean }[]
-  let turns: Map<string, { origin: ChatTurnOrigin; reply: string | null }>
+  let turns: Map<string, ChatTurn>
+  /** Whether the latest turn of handed-out work gave nothing. */
+  let workEmpty: boolean
+  let logged: string[]
   let entries: Map<string, Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>>
   let running: Set<string>
   let cancelled: string[]
@@ -285,6 +290,7 @@ describe('channel chats of a Bot', () => {
       }),
       readLatestReply: vi.fn(async () => latestReply),
       chatTurn: (sessionId) => turns.get(sessionId) ?? null,
+      endedEmpty: async () => workEmpty,
       botRefOf: (sessionId) => refs.get(sessionId) ?? null,
       addChannelReplyEntry: vi.fn(async (_sessionId, draft) => {
         const entryId = `entry-${++seq}`
@@ -361,7 +367,7 @@ describe('channel chats of a Bot', () => {
         },
       },
       emit: () => {},
-      log: () => {},
+      log: (_level, message) => void logged.push(message),
       now: () => now,
       reportDebounceMs: 5,
       ...over,
@@ -381,6 +387,8 @@ describe('channel chats of a Bot', () => {
     running = new Set()
     cancelled = []
     latestReply = null
+    workEmpty = false
+    logged = []
     proactiveSendHandler = null
     proactiveSentPayloads = []
     sendsFiles = true
@@ -816,6 +824,150 @@ describe('channel chats of a Bot', () => {
     await turnEnds(sessionId)
     expect(delivered).toHaveLength(0)
     expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+  })
+
+  describe('a turn that ended without words', () => {
+    const work = { kind: 'tool', id: 't1' } as unknown as ThreadEntry
+    const end = { kind: 'turn_end', id: 'e1', stopReason: 'end_turn', durationMs: 1 } as ThreadEntry
+    /** The turn a message opened, with what the agent gave in it. */
+    const turnOf = (channel: FromChannel, ...gave: ThreadEntry[]) =>
+      chatTurnOf([user('u1', { channel }), ...gave, end])!
+    const bodies = () => delivered.map((item) => (item.payload as { body?: string }).body)
+    const lines = () => [...entries.values()]
+
+    afterEach(() => void setLocale('en'))
+
+    it.each([
+      ['en', 'The agent returned nothing.', 'Done.'],
+      ['zh-CN', '智能体没有返回内容。', '做完了。'],
+    ] as const)('tells a private chat apart nothing and work in %s', async (locale, none, done) => {
+      const { botId, say } = await botWithTelegram()
+      await say('fix the build')
+      const { sessionId } = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
+      setLocale(locale)
+      turns.set(sessionId!, turnOf(sent[0]!.channel!))
+      await turnEnds(sessionId!)
+      turns.set(sessionId!, turnOf(sent[0]!.channel!, work))
+      await turnEnds(sessionId!)
+      expect(bodies()).toEqual([none, done])
+    })
+
+    it.each([
+      ['waits for the owner', 'review_first'],
+      ['stays in Kettu', 'kettu_only'],
+    ] as const)('leaves the owner a line and the group nothing when it %s', async (_what, mode) => {
+      const ctx = await joinedGroup()
+      const { botId, chat, group } = ctx
+      const { channel } = await askedByLi(ctx)
+      await manager.bindChannel(botId, TG_KEY, { replyMode: mode })
+      const sessionId = chat.sessionId!
+      delivered = []
+      logged = []
+      proactiveSentPayloads = []
+      turns.set(sessionId, turnOf(channel!))
+      await turnEnds(sessionId)
+      expect(lines()).toEqual([
+        expect.objectContaining({ state: 'kept', empty: true, chatTitle: 'Dev group' }),
+      ])
+      turns.set(sessionId, turnOf(channel!, work))
+      await turnEnds(sessionId)
+      expect(lines()).toHaveLength(2)
+      expect(lines()[1]).toMatchObject({ state: 'kept' })
+      expect(lines()[1]).not.toHaveProperty('empty')
+
+      // Neither the channel's plugin nor a log hears of it, and there is nothing to send later.
+      expect(delivered).toEqual([])
+      expect(proactiveSentPayloads).toEqual([])
+      expect(logged).toEqual([])
+      expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+      // The next message is taken as any other is.
+      await group('and now?', { senderId: 'li', senderLabel: 'Li' })
+      expect(bodies()).toEqual(['Received.'])
+    })
+
+    it('leaves the owner a line for an answer that stays in Kettu', async () => {
+      const { botId, chat } = await joinedGroup()
+      await manager.bindChannel(botId, TG_KEY, { replyMode: 'kettu_only' })
+      delivered = []
+      const answer = { kind: 'agent', id: 'a1', markdown: 'Up.', attachments: [] } as never
+      turns.set(chat.sessionId!, turnOf(sent.at(-1)!.channel!, answer))
+      await turnEnds(chat.sessionId!)
+      expect(delivered).toEqual([])
+      expect(lines()).toEqual([expect.objectContaining({ state: 'kept', body: 'Up.' })])
+    })
+
+    it('counts replies held for the owner in no status a group reads', async () => {
+      const ctx = await joinedGroup()
+      const { botId, chat, group, say } = ctx
+      const { channel } = await askedByLi(ctx)
+      const status = async (ask: () => Promise<unknown>) => {
+        delivered = []
+        await ask()
+        return bodies()[0]
+      }
+      const before = await status(() => group('/status'))
+      turns.set(chat.sessionId!, {
+        origin: { kind: 'channel', channel: channel!, text: '', at: now },
+        reply: 'Staging is up again.',
+      })
+      await turnEnds(chat.sessionId!)
+      expect((await manager.get(botId)).channelReplies).toHaveLength(1)
+      expect(await status(() => group('/status'))).toBe(before)
+      expect(await status(() => say('/status'))).toContain('Waiting for you: 1')
+    })
+
+    describe('in work a shared app asked for', () => {
+      const ends = async (binding: Parameters<BotManager['bindChannel']>[2]) => {
+        const grants = [{ kind: 'computer' as const, hostId: null, level: 'full' as const }]
+        const bot = await manager.create({
+          name: 'Dev',
+          handle: 'dev',
+          agentId: 'claude-code',
+          grants,
+        })
+        await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+        await manager.bindChannel(bot.id, GH_KEY, { enabled: true, ...binding })
+        await manager.channels.handlePluginInbound(GH, {
+          channel: 'github',
+          dedupId: 'gh-1',
+          chatId: 'KettuAI/Kettu',
+          threadId: 'pr-12',
+          messageId: 'comment-1',
+          senderId: 'octo',
+          senderLabel: 'octo',
+          isDirect: false,
+          text: '@dev please review',
+        })
+        delivered = []
+        logged = []
+        await turnEnds((await manager.workOf(bot.id))[0]!.sessionId!)
+        return bot.id
+      }
+
+      it.each([
+        [true, 'The agent returned nothing.'],
+        [false, 'Done.'],
+      ])('answers its thread, empty: %s', async (empty, body) => {
+        workEmpty = empty
+        await ends({ replyMode: 'auto' })
+        await vi.waitFor(() => expect(bodies()).toEqual([body]))
+      })
+
+      it.each(['review_first', 'kettu_only'] as const)(
+        'leaves the owner a line and the thread nothing, %s',
+        async (replyMode) => {
+          workEmpty = true
+          const botId = await ends({ replyMode })
+          await vi.waitFor(() =>
+            expect(lines()).toEqual([expect.objectContaining({ state: 'kept', empty: true })]),
+          )
+          expect(delivered).toEqual([])
+          expect(proactiveSentPayloads).toEqual([])
+          expect(logged).toEqual([])
+          expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+        },
+      )
+    })
   })
 
   describe('files with a reply', () => {

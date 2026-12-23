@@ -411,12 +411,7 @@ import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
-import {
-  chatTurnOrigin,
-  channelDataBlocks,
-  senderBlock,
-  type ChatTurnOrigin,
-} from './bots/channel-chats'
+import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -7414,13 +7409,16 @@ export class SessionManager {
    * What started a session's latest turn and its reply so far, for where a Bot chat's reply goes;
    * read at once, before a queued message starts the next turn. Null without a turn.
    */
-  chatTurn(sessionId: string): { origin: ChatTurnOrigin; reply: string | null } | null {
+  chatTurn(sessionId: string): ChatTurn | null {
     const live = this.live.get(sessionId)
     if (!live) return null
     this.flushPatches(live)
     const entries = threadEntries(live.thread)
-    const origin = chatTurnOrigin(entries)
-    return origin ? { origin, reply: latestTurnReply(entries) } : null
+    return chatTurnOf(entries)
+  }
+
+  endedEmpty(sessionId: string): Promise<boolean> {
+    return this.threadPages.endedEmpty(sessionId)
   }
 
   /** Re-evaluates idle-release timers for a live session (e.g. when Bot dispatched work settles). */

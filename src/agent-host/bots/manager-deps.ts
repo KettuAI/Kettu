@@ -57,7 +57,7 @@ import type {
   LegacyChannelSettings,
 } from './channels/manager'
 import type { TurnOrigin } from '../turn-origin'
-import type { ChatTurnOrigin } from './channel-chats'
+import type { ChatTurn } from './channel-chats'
 import type { BotWorkChange } from './delivery'
 import type { BotRecordStore } from './records/calls'
 
@@ -203,7 +203,9 @@ export interface BotSessionBridge {
   /** Reads the latest assistant reply text from a local session. */
   readLatestReply(sessionId: string): Promise<string | null>
   /** What started a chat session's latest turn and its reply, read before the next turn starts. */
-  chatTurn?(sessionId: string): { origin: ChatTurnOrigin; reply: string | null } | null
+  chatTurn?(sessionId: string): ChatTurn | null
+  /** Whether the agent gave nothing in a local session's latest ended turn. */
+  endedEmpty?(sessionId: string): Promise<boolean>
   /**
    * The level a message from outside runs at in a session now; `own` in a turn of the owner's in a
    * chat other people write in, and null where nothing tells.

@@ -2981,6 +2981,7 @@
         "interrupted": "这次没做完：处理期间 Kettu 重启了好几次。再发一条消息就会重新开始。",
         "failedTitle": "{{chat}} 里有一条没做完",
         "done": "做完了。",
+        "nothing": "智能体没有返回内容。",
         "notSent": "没发出去。",
         "answered": "这条回帖已经处理过了。",
         "filesUnsent_other": "有 {{count}} 个文件没能发出去。",
