@@ -4993,7 +4993,6 @@
     },
     "loading": "正在读取记忆",
     "loadFailed": "没能读取记忆：{{error}}",
-    "refreshFailed": "没能更新，列表可能不是最新的：{{error}}",
     "retry": "重试",
     "import": {
       "agents_other": "{{count}} 个智能体",

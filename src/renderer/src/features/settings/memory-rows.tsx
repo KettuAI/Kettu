@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -30,6 +30,7 @@ import type {
 import { BUILTIN_MEMORY_BACKEND_ID, MEMORY_LAYERS } from '@shared/plugin-memory'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ListFailed, type ListFailedProps } from '@renderer/components/list-failed'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
@@ -952,46 +953,12 @@ export function MemoryPending() {
   )
 }
 
-/** What went wrong, in a row of the list it belongs to, and Try again. */
-function FailedRow({
-  text,
-  onRetry,
-  children,
-}: {
-  text: string
-  onRetry: () => void
-  children?: ReactNode
-}) {
-  const { t } = useTranslation('settings')
+/** Above a layer's list: `text` tells what failed when it is not a refresh of what shows. */
+export function MemoryFailed(props: ListFailedProps) {
   return (
     <div className="ui-sg-row">
-      <div className="k-mem-failed">
-        <ControlError error={text} wrap />
-        {children}
-      </div>
-      <span className="ui-sg-control">
-        <SetButton onClick={onRetry}>{t('memory.retry')}</SetButton>
-      </span>
+      <ListFailed {...props} />
     </div>
-  )
-}
-
-/** A list, or the next page of one, that could not be read; `stale` when an older one shows. */
-export function ListFailed({
-  error,
-  stale,
-  onRetry,
-}: {
-  error: string
-  stale?: boolean
-  onRetry: () => void
-}) {
-  const { t } = useTranslation('settings')
-  return (
-    <FailedRow
-      text={t(stale ? 'memory.refreshFailed' : 'memory.loadFailed', { error })}
-      onRetry={onRetry}
-    />
   )
 }
 
@@ -1005,7 +972,7 @@ export function ProjectsFailed({
 }) {
   const { t } = useTranslation('settings')
   return (
-    <FailedRow text={t('memory.project.failed', { count: failed.length })} onRetry={onRetry}>
+    <MemoryFailed text={t('memory.project.failed', { count: failed.length })} onRetry={onRetry}>
       <ul className="k-mem-failed__list">
         {failed.map(({ project, error }) => (
           <li key={project.path} title={`${project.path}\n${error}`}>
@@ -1014,7 +981,7 @@ export function ProjectsFailed({
           </li>
         ))}
       </ul>
-    </FailedRow>
+    </MemoryFailed>
   )
 }
 

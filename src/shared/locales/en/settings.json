@@ -5083,7 +5083,6 @@
     },
     "loading": "Loading memory",
     "loadFailed": "Memory could not be read: {{error}}",
-    "refreshFailed": "Couldn’t refresh, so this list may be out of date: {{error}}",
     "retry": "Try again",
     "import": {
       "agents_one": "{{count}} agent",

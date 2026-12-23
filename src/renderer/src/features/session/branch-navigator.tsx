@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { SessionBranchNode, SessionSummary } from '@shared/agent-host'
 import type { SessionView } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/ui/button'
+import { ListFailed } from '@renderer/components/list-failed'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -212,23 +212,17 @@ export function BranchNavigatorPopoverContent({
           </div>
         )}
       </div>
-      {loadError && nodes.length > 0 && (
-        <div className="ks-branch__stale" role="alert" data-testid="session-branches-stale">
-          <div className="ks-branch__error">
-            <span className="mt-0.5 grid shrink-0">
-              <Icon icon={Alert02Icon} size={13} />
-            </span>
-            <span>{t('branches.refreshFailed', { error: loadError })}</span>
-          </div>
-          <Button
-            variant="quiet"
-            size="compact"
-            disabled={retrying}
-            aria-busy={retrying}
-            onClick={() => void retry()}
-          >
-            {t('branches.retry')}
-          </Button>
+      {loadError && !(loading && nodes.length === 0) && (
+        <div
+          className="ks-branch__failed"
+          data-testid={nodes.length > 0 ? 'session-branches-stale' : 'session-branches-failed'}
+        >
+          <ListFailed
+            error={loadError}
+            text={nodes.length > 0 ? undefined : t('branches.loadFailed', { error: loadError })}
+            retrying={retrying}
+            onRetry={() => void retry()}
+          />
         </div>
       )}
       {loading && nodes.length === 0 ? (
@@ -236,22 +230,12 @@ export function BranchNavigatorPopoverContent({
           <Spinner className="size-3.5" />
           <span>{t('branches.loading')}</span>
         </div>
-      ) : loadError && nodes.length === 0 ? (
-        <div className="ks-branch__state ks-branch__state--error" role="alert">
-          <div className="ks-branch__error">
-            <span className="mt-0.5 grid shrink-0">
-              <Icon icon={Alert02Icon} size={13} />
-            </span>
-            <span>{t('branches.loadFailed', { error: loadError })}</span>
-          </div>
-          <Button variant="quiet" size="compact" onClick={() => void retry()}>
-            {t('branches.retry')}
-          </Button>
-        </div>
       ) : nodes.length === 0 ? (
-        <div className="ks-branch__empty" data-testid="session-branches-empty">
-          {t('branches.empty')}
-        </div>
+        !loadError && (
+          <div className="ks-branch__empty" data-testid="session-branches-empty">
+            {t('branches.empty')}
+          </div>
+        )
       ) : (
         <GlideList
           rows=".ks-branch__row:not(:disabled)"
