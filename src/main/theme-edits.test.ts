@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketCall } from '@shared/market-publish'
+import { PLUGIN_THEMES_VERSION } from '@shared/plugin-themes'
 import type { ThemePackageFile } from '@shared/theme-package'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import {
@@ -69,8 +70,17 @@ const CHANGES: [string, Files][] = [
   ['an image', { ...FIRST, 'assets/a.png': png(2) }],
 ]
 
+const PLUGIN = 'p0123456789ab'
+
 const list = (files: Files): ThemePackageFile[] =>
   Object.entries(files).map(([name, data]) => ({ path: name, data }))
+
+async function writeFiles(dir: string, files: Files): Promise<void> {
+  for (const { path: name, data } of list(files)) {
+    await mkdir(path.dirname(path.join(dir, name)), { recursive: true })
+    await writeFile(path.join(dir, name), data)
+  }
+}
 
 const roots: string[] = []
 afterEach(async () => {
@@ -128,10 +138,7 @@ async function setup() {
   const sources = {
     folder: async (files: Files): Promise<void> => {
       const from = path.join(root, `from-${++folders}`)
-      for (const { path: name, data } of list(files)) {
-        await mkdir(path.dirname(path.join(from, name)), { recursive: true })
-        await writeFile(path.join(from, name), data)
-      }
+      await writeFiles(from, files)
       const answer = await store.installLocalPath(from)
       if (answer.status === 'conflict') await store.replace(answer.token)
     },
@@ -193,4 +200,108 @@ it('counts an edit made on disk that a forced read or an install finds first', a
   await writeFile(path.join(dir, ID, 'theme.css'), FIRST['theme.css']!)
   await sources.folder(FIRST)
   expect(edits()).toBe(2)
+})
+
+describe("a plugin's theme", () => {
+  const id = `${PLUGIN}--part-pack`
+
+  async function setupPlugin(first: Files) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-theme-edits-'))
+    roots.push(root)
+    const pluginFile = path.join(root, 'plugin-themes.json')
+    let versions = 0
+    let folder = ''
+    /** Lists the plugin's theme as the plugin host does, or none while the plugin is off or gone. */
+    const index = async (on: boolean): Promise<void> => {
+      const file = path.join(folder, 'theme.json')
+      const themes = on ? [{ id, pluginId: PLUGIN, plugin: 'Part Kit', file }] : []
+      await writeFile(pluginFile, JSON.stringify({ version: PLUGIN_THEMES_VERSION, themes }))
+    }
+    /** A version of a plugin always gets a folder of its own, and the one before may go. */
+    const put = async (files: Files, on = true): Promise<void> => {
+      const before = folder
+      folder = path.join(root, `v-${++versions}`, 'part-pack')
+      await writeFiles(folder, files)
+      await index(on)
+      if (before) await rm(before, { recursive: true, force: true })
+    }
+    await put(first)
+    const dir = path.join(root, 'themes')
+    const sourcesFile = path.join(root, 'theme-sources.json')
+    const published: (number | null)[] = []
+    const edits = (): number | null => {
+      const item = store.state().installed.find((theme) => theme.id === id)
+      return item ? (item.edits ?? 0) : null
+    }
+    const store: ThemeStore = new ThemeStore(
+      await readThemeFolder(dir),
+      await readThemeSources(sourcesFile),
+      await readPluginThemes(pluginFile),
+      id,
+      {
+        dir,
+        sourcesFile,
+        pluginFile,
+        transientFailureRetryMs: 0,
+        select: (chosen) => store.choose(chosen),
+        changed: () => published.push(edits()),
+      },
+    )
+    const refresh = () => store.refresh({ rescan: true })
+    return { put, index, refresh, edits, published, store, folder: () => folder }
+  }
+
+  it.each(CHANGES)('is told anew when an update changed only %s', async (_what, changed) => {
+    const plugin = await setupPlugin(FIRST)
+    await plugin.put(changed)
+    await plugin.refresh()
+    expect(plugin.published).toEqual([1])
+    await plugin.refresh()
+    await plugin.store.refresh({ force: true })
+    expect(plugin.published).toEqual([1])
+    await plugin.put(FIRST)
+    await plugin.store.refresh({ force: true })
+    expect(plugin.published).toEqual([1, 2])
+  })
+
+  it('is told anew when its files changed in place', async () => {
+    const plugin = await setupPlugin(FIRST)
+    await writeFiles(plugin.folder(), CHANGES[0]![1])
+    await plugin.refresh()
+    expect(plugin.published).toEqual([1])
+  })
+
+  it('says nothing when a new version or a reload brings the same files', async () => {
+    const plugin = await setupPlugin(FIRST)
+    await plugin.put({ ...FIRST })
+    await plugin.refresh()
+    await plugin.put({ ...FIRST })
+    await plugin.store.refresh({ force: true })
+    expect(plugin.published).toEqual([])
+  })
+
+  it('keeps the count while the plugin is off, removed or broken', async () => {
+    const plugin = await setupPlugin(FIRST)
+    await plugin.put(CHANGES[1]![1])
+    await plugin.refresh()
+    await plugin.index(false)
+    await plugin.refresh()
+    await plugin.index(true)
+    await plugin.refresh()
+    expect(plugin.published).toEqual([1, null, 1])
+
+    await plugin.put(CHANGES[2]![1], false)
+    await plugin.refresh()
+    await plugin.index(true)
+    await plugin.refresh()
+    expect(plugin.published).toEqual([1, null, 1, null, 2])
+
+    // A version that fails the check does not show, and the next one is still a new one.
+    await plugin.put({ ...FIRST, 'theme.css': Buffer.from('@import "https://a.example/x.css";') })
+    await plugin.refresh()
+    expect(plugin.store.state().failed?.id).toBe(id)
+    await plugin.put(FIRST)
+    await plugin.refresh()
+    expect(plugin.published).toEqual([1, null, 1, null, 2, null, 3])
+  })
 })
