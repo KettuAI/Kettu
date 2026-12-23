@@ -127,7 +127,7 @@ export interface WebhookSessionsHost {
   /** Puts away a session its key no longer leads to. */
   retire(request: BotRequest): Promise<void>
   /** What a call that had to wait led to, now that its turn came. */
-  led(bot: Bot, call: WebhookWaitingCall, outcome: WebhookCallOutcome): void
+  led(bot: Bot, webhookId: string, call: WebhookWaitingCall, outcome: WebhookCallOutcome): void
   /** A call taken earlier that will not be worked on after all. */
   dropped(
     bot: Bot,
@@ -622,7 +622,7 @@ export class WebhookSessions {
     session.lastUsedAt = this.host.now()
     const caller = this.callers.get(call)
     if (caller) caller.resolve(outcome)
-    else this.host.led(bot, call, outcome)
+    else this.host.led(bot, session.webhookId, call, outcome)
     this.host.changed()
   }
 

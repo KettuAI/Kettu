@@ -24,8 +24,10 @@ import { FROM_CHANNEL_QUOTE_CHARS, type FromChannel, type FromSession } from '@s
 import { t } from '../i18n'
 import type { BotSessionBridge, DispatchParams } from './manager-deps'
 import type { ChannelCommandPlace } from './channels/inbound-fields'
+import type { ChannelSender } from './channels/roles'
 import type { ChannelInboundMessage } from './channels/types'
 import { senderBlock } from './channel-chats'
+import { ChannelOrder, conversationOf, isOwnerChat, threadOf } from './channel-order'
 import { makeId } from './chat-text'
 import { normalizeScopeBasename } from './grants'
 import { ASKED_CHARS } from './manager-timings'
@@ -48,7 +50,10 @@ export interface ChannelInboundHost {
   readonly bots: Map<string, Bot>
   readonly requests: RequestLedger
   now(): number
+  disposed(): boolean
   log: LogFn
+  /** Who a message's sender is now; null once its channel no longer takes messages for the Bot. */
+  senderNow(bot: Bot, message: ChannelInboundMessage): ChannelSender | null
   /** Keeps a file in the Bot's space; resolves with where it is. */
   keepFile(
     botId: string,
@@ -102,23 +107,34 @@ function firstWords(text: string): string {
   return chars.length > FIRST_WORDS ? `${chars.slice(0, FIRST_WORDS).join('').trimEnd()}…` : line
 }
 
-/** The owner's own private chat, which always has a session to itself. */
-function isOwnerChat(message: Pick<ChannelInboundMessage, 'isDirect' | 'role'>): boolean {
-  return message.isDirect && message.role === BOT_OWNER_ROLE
-}
-
-/** Where a shared app's message without a key belongs. */
-function threadOf(
-  where: Pick<ChannelInboundMessage, 'channelKey' | 'chatId' | 'threadId'>,
-): string {
-  return where.threadId ?? `${where.channelKey}:${where.chatId}`
-}
-
 export class ChannelInbound {
+  private readonly order = new ChannelOrder()
+
   constructor(private readonly host: ChannelInboundHost) {}
 
-  /** Takes a message whose sender gets an answer: into a chat, or into a shared app's work. */
+  /**
+   * Takes a message whose sender gets an answer: into a chat, or into a shared app's work, after
+   * those that came before it there.
+   */
   async take(message: ChannelInboundMessage): Promise<InboundAnswer> {
+    const refused = await this.refusal(message)
+    if (refused) return refused
+    const conversation = conversationOf(message)
+    return this.order.run(conversation, async (turn) => {
+      if (!message.files?.length) return this.hand(message, message, turn.waited)
+      const before = await this.refusal(message)
+      if (before) return before
+      const kept = await this.keepFiles(message)
+      // Others went ahead while the files hung, so it gets in line again.
+      return turn.lapsed()
+        ? this.order.run(conversation, () => this.hand(message, kept, true))
+        : this.hand(message, kept, true)
+    })
+  }
+
+  /** Why a message is not worked on as its Bot is now, or null when it is. */
+  private async refusal(message: ChannelInboundMessage): Promise<InboundAnswer | null> {
+    if (this.host.disposed()) return { accepted: false, reason: 'stopped' }
     const bot = this.host.bots.get(message.botId)
     if (!bot) return { accepted: false, reason: 'bot_not_found' }
     if (message.isDirect && message.capabilities.direct === false) {
@@ -134,10 +150,29 @@ export class ChannelInbound {
       const reply = t('bot.channel.reply.paused', { name: bot.name })
       return { accepted: false, reply, reason: 'paused' }
     }
-    const withFiles = await this.keepFiles(bot, message)
-    return withFiles.isDirect || withFiles.connectionId !== null
-      ? this.toChat(bot, withFiles)
-      : this.toWork(bot, withFiles)
+    return null
+  }
+
+  /**
+   * Hands a message on by the Bot as it is now. One that waited is held to what its sender may do
+   * by now; any other was only just let in.
+   */
+  private async hand(
+    asked: ChannelInboundMessage,
+    kept: ChannelInboundMessage,
+    waited: boolean,
+  ): Promise<InboundAnswer> {
+    const refused = await this.refusal(asked)
+    if (refused) return refused
+    const bot = this.host.bots.get(asked.botId)!
+    const sender = waited ? this.host.senderNow(bot, asked) : asked
+    if (!sender || sender.access === 'ignore' || sender.role !== asked.role) {
+      return { accepted: false, reason: 'not_allowed' }
+    }
+    const message = { ...kept, access: sender.access }
+    return message.isDirect || message.connectionId !== null
+      ? this.toChat(bot, message)
+      : this.toWork(bot, message)
   }
 
   /** `/stop`: stops the running turn of the chat it came from, else the shared app's work. */
@@ -163,16 +198,13 @@ export class ChannelInbound {
    * Keeps the files a message brought in the Bot's space, as the files sent in a chat are, and
    * tells the agent where they are with the message.
    */
-  private async keepFiles(
-    bot: Bot,
-    message: ChannelInboundMessage,
-  ): Promise<ChannelInboundMessage> {
+  private async keepFiles(message: ChannelInboundMessage): Promise<ChannelInboundMessage> {
     const { files, ...rest } = message
     if (!files || files.length === 0) return message
     const kept: string[] = []
     for (const file of files) {
       try {
-        kept.push(await this.host.keepFile(bot.id, file.name, file.bytes, file.mimeType))
+        kept.push(await this.host.keepFile(message.botId, file.name, file.bytes, file.mimeType))
       } catch (error) {
         this.host.log(
           'warn',
