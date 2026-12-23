@@ -2844,6 +2844,7 @@
       "permissionGranted": "Granted",
       "permissionPending": "Not granted",
       "openSystemSettings": "Open System Settings",
+      "turnOnFirst": "Turn on the plugin and “Allow paired owner devices to control this computer” first.",
       "pollingHint": "Checking permissions automatically while System Settings is open…",
       "defaultQuality": "Default encoding quality",
       "defaultQualityDesc": "Balance smoothness and sharpness for new viewer sessions; viewers can still override per session.",

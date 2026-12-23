@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { acceleratorKeys, defaultStopShortcut } from '@shared/computer-use'
+import { portErrorCode } from '@shared/port-rpc'
 import type {
   RemoteDesktopHostStatus,
   RemoteDesktopPermissionKind,
@@ -103,9 +104,9 @@ export default function RemoteDesktopSettingsCard({ installed }: { installed: bo
       })
       setHostStatus(next)
     } catch (err) {
-      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
-        tone: 'warning',
-      })
+      const off = portErrorCode(err) === 'unavailable' && !(rd.enabled && hostStatus?.enabled)
+      const error = off ? t('nativePlugins.remoteDesktop.turnOnFirst') : errorMessage(err)
+      toast(t('nativePlugins.toast.failed', { error }), undefined, { tone: 'warning' })
     } finally {
       setRequestingPerm(null)
     }
