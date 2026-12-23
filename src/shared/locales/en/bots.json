@@ -93,7 +93,8 @@
       "exportedToast": "Exported {{name}}",
       "delete": "Delete Bot…",
       "importBot": "Import Bot…",
-      "openBotPage": "Open Bot page"
+      "openBotPage": "Open Bot page",
+      "sortChatsByActivity": "Sort chats by activity"
     },
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
@@ -104,8 +105,9 @@
     "toggleChats": "Show or hide {{count}} chats of {{name}}",
     "expandChats": "Show chats",
     "collapseChats": "Hide chats",
-    "moreChats_one": "{{count}} more · see all on the Bot page",
-    "moreChats_other": "{{count}} more · see all on the Bot page",
+    "moreChats_one": "{{count}} more",
+    "moreChats_other": "{{count}} more",
+    "fewerChats": "Show less",
     "line": {
       "needsYou": "Needs you",
       "failed": "Failed",

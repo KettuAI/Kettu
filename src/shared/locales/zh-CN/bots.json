@@ -81,7 +81,8 @@
       "exportedToast": "已导出「{{name}}」",
       "delete": "删除 Bot…",
       "importBot": "导入 Bot…",
-      "openBotPage": "打开 Bot 页"
+      "openBotPage": "打开 Bot 页",
+      "sortChatsByActivity": "对话按活动时间排列"
     },
     "chatCount_other": "{{count}} 个对话",
     "workCount_other": "{{count}} 件工作",
@@ -89,7 +90,8 @@
     "toggleChats": "展开或收起 {{name}} 的 {{count}} 个对话",
     "expandChats": "展开对话列表",
     "collapseChats": "收起对话列表",
-    "moreChats_other": "还有 {{count}} 个 · 在 Bot 页看全部",
+    "moreChats_other": "还有 {{count}} 个",
+    "fewerChats": "收起",
     "line": {
       "needsYou": "等你",
       "failed": "失败",

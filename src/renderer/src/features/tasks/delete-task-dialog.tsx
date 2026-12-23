@@ -22,6 +22,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { toastRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { WorktreeStake } from '@renderer/features/worktrees/worktree-stake'
 import { errorMessage, host } from '@renderer/lib/host'
+import { tooOldForTask } from '@renderer/lib/older-host'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { archiveTask } from './actions'
 import {
@@ -131,9 +132,9 @@ function DeleteForm({
       if (going.length > 0) close()
       onDeleted?.()
     } catch (error) {
-      if (going.length === 0) toast(errorMessage(error))
+      if (going.length === 0) toast(errorMessage(tooOldForTask(error)))
       else {
-        setFailure(errorMessage(error))
+        setFailure(errorMessage(tooOldForTask(error)))
         setAlong(false)
         setRead({ state: 'reading' })
         if (deleted.size > 0) setTasks(tasks.filter((task) => !deleted.has(task.id)))

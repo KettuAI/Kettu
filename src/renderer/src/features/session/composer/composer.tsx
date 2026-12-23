@@ -71,7 +71,7 @@ import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
 import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
-import { attachmentHost, botHost, errorMessage, host, hostAt } from '@renderer/lib/host'
+import { attachmentHost, botHost, errorMessage, host, hostAt, rawBotId } from '@renderer/lib/host'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostPath } from '@renderer/lib/host-paths'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
@@ -174,7 +174,7 @@ import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
 import { ModeSwitchStrip } from './mode-switch-strip'
 import { isSelect, onCycleKeys } from './options'
-import { draftSend, keepDraftSend, runsWith } from './draft-send'
+import { clearArrived, draftSend, keepDraftSend, runsWith } from './draft-send'
 import { hasMessage } from './drafts'
 import { HistoryHeader } from './history-header'
 import { RewoundHeader } from './rewound-header'
@@ -1386,7 +1386,8 @@ function ComposerInner({
         undefined,
         undefined,
         Object.keys(askOverrides).length > 0 ? askOverrides : undefined,
-      ).catch((reason: unknown) => box.restore(taken)(reason))
+        () => clearArrived(sessionId, taken),
+      ).catch(box.restore(taken))
     }
     return true
   }
@@ -1717,7 +1718,16 @@ function ComposerInner({
         requestOnHost(targetHostId, 'attachments.add', params),
       removeAttachment: (targetHostId, id) =>
         requestOnHost(targetHostId, 'attachments.remove', { id }),
-      sendHandoff: (payload) => useBotsStore.getState().handoff(payload),
+      sendHandoff: (payload) =>
+        sendOnce({
+          place: 'bot-handoff',
+          hostId: botHome,
+          scope: rawBotId(target.id),
+          // Not the payload: its files are copied to the Bot's computer anew each time.
+          sent: [sessionId, handoffText, plan.carried.map((item) => item.attachment.id)],
+          send: (requestId) => useBotsStore.getState().handoff({ ...payload, requestId }),
+          onArrived: () => clearArrived(sessionId, taken),
+        }),
       releaseOriginals: (items) =>
         releaseUnusedSavedAttachments(
           items.map(({ attachment, sourceHostId }) => ({

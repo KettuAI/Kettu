@@ -41,6 +41,7 @@ import {
 } from '@shared/host-dispatch'
 import type { ModeRank, WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
+import { mayHaveArrived } from '@shared/pending-send'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
@@ -673,6 +674,24 @@ export class SessionDispatcher {
   }
 
   /** Turns a missing bridge or a failed answer into a HostError. */
+  /** `callBridge` for an agent's tool: a failure that may have run all the same says so. */
+  private async callForTool<T>(
+    call: Extract<HostBridgeCall, { kind: 'create_session' | 'send_session' }>,
+  ): Promise<T> {
+    try {
+      return await this.callBridge<T>(call)
+    } catch (error) {
+      if (!(error instanceof HostError) || !mayHaveArrived(error)) throw error
+      // Only a call that went names the code it failed with.
+      if ((error.data as { remoteCode?: string } | undefined)?.remoteCode === undefined) throw error
+      const check =
+        call.kind === 'send_session'
+          ? 'The message may still have arrived. Check with read_session_history before you send it again, or the session may get it twice.'
+          : 'The session may still have been started. Check with list_sessions before you start it again, or the work may run twice.'
+      throw new HostError(error.code, `${error.message} ${check}`, error.data)
+    }
+  }
+
   private async callBridge<T>(call: HostBridgeCall): Promise<T> {
     if (!this.deps.bridge) {
       throw new HostError(
@@ -869,7 +888,7 @@ export class SessionDispatcher {
           }),
     }
     if (detached) {
-      const created = await this.callBridge<SessionSummary>({
+      const created = await this.callForTool<SessionSummary>({
         kind: 'create_session',
         hostId: params.targetHost.hostId,
         params: createParams,
@@ -886,7 +905,7 @@ export class SessionDispatcher {
     let resolvedProjectName: string | null
     let entry: PersistedRemoteDispatch
     try {
-      created = await this.callBridge<SessionSummary>({
+      created = await this.callForTool<SessionSummary>({
         kind: 'create_session',
         hostId: params.targetHost.hostId,
         params: createParams,
@@ -1056,7 +1075,7 @@ export class SessionDispatcher {
     }
     let delivery: RemoteToolDelivery
     try {
-      delivery = await this.callBridge<RemoteToolDelivery>({
+      delivery = await this.callForTool<RemoteToolDelivery>({
         kind: 'send_session',
         hostId: params.targetHost.hostId,
         sessionId: params.targetSessionId,
