@@ -1521,6 +1521,7 @@ export class SessionManager {
       isListedOrigin: (origin) => this.isListedOrigin(origin),
       isNonEmptyBotMain: (record) => this.isNonEmptyBotMain(record),
       isArchived: (record) => this.isArchived(record),
+      botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
       isScratchRecord: (record) => this.isScratchRecord(record),
     })
     this.movedChats = new MovedBotChats({
