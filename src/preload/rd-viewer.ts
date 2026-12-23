@@ -9,8 +9,15 @@ import type {
   RemoteDesktopViewerOutbound,
   RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
-import { send } from './ipc'
+import type { RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { invoke, send } from './ipc'
 import type { ClientPort } from './port-client'
+
+/** This computer's clipboard, for the pages that show another one's screen. */
+export const ownClipboard: RemoteDesktopOwnClipboard = {
+  read: () => invoke('remote-desktop:read-clipboard'),
+  write: (text) => invoke('remote-desktop:write-clipboard', text),
+}
 
 let nextRdViewerSessionId = 1
 const pendingRdViewerSessions = new Map<

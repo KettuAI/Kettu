@@ -59,7 +59,7 @@ import {
 } from '@renderer/lib/workspace-popover'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useHeaderChip } from './header-chip'
-import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH } from './project-scripts'
+import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH, scriptFailed } from './project-scripts'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useSessionWorkspaceModel, type SessionWorkspaceModel } from './session-header-hooks'
 import { TurnDots } from './turn-dots'
@@ -359,7 +359,7 @@ export function SessionWorkspacePopoverContent({
       await runProjectScriptInTerminal(model, projectPath, script)
       onClose?.()
     } catch (failure: unknown) {
-      toast(errorMessage(failure))
+      scriptFailed(script, failure)
     } finally {
       setRunningScriptId(null)
     }

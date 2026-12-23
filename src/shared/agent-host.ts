@@ -1,4 +1,10 @@
 import type {
+  AgentCliManual,
+  InstalledCli,
+  HarnessReason,
+  UnusedProgramReason,
+} from './installed-program'
+import type {
   AvatarPackProblem,
   InstalledAvatarPack,
   MarketAvatarPackAsset,
@@ -103,6 +109,8 @@ import type {
   SessionImportTier,
   UnregisteredConfigDir,
 } from './session-import'
+
+export type * from './installed-program'
 
 export type {
   DiscoverImportableParams,
@@ -217,7 +225,7 @@ import type { ArtifactEditsContract } from './artifact-edits'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
-import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
+import type { ArtifactExportFormat, ArtifactOf, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
@@ -938,55 +946,9 @@ export interface AgentCli {
   newerVersion?: string | null
   // Why no command updates it, beside `newerVersion`; absent on older hosts.
   manual?: AgentCliManual
+  // The command that installs a program that cannot run again, the way it was installed.
+  reinstall?: string
 }
-
-/**
- * Why Kettu runs no update for the user's own program: a manager it has no command for installed
- * it (`manager` names it), npm or pnpm installed it outside a global folder, as into a project, a
- * desktop app brings it, a launcher of the user's starts it, its route has no update command, or
- * how it was installed cannot be told.
- */
-export interface AgentCliManual {
-  reason: 'manager' | 'not-global' | 'app' | 'launcher' | 'unsupported' | 'unknown'
-  manager?: string
-}
-
-export interface InstalledCli {
-  path: string // as the adapter runs it, after resolving shims
-  version: string | null
-  variable: string | null // set by this variable in the environment, which then decides alone
-  problem: InstalledCliProblem | null // why it cannot run
-}
-
-export type InstalledCliProblem =
-  | { kind: 'unsupported'; reason?: 'windows-shim' } // cannot run without a shell, or Windows .cmd/.bat shim for a native-exe CLI
-  | { kind: 'failed'; reason: string } // its version could not be read
-  | { kind: 'too-old'; minimum: string }
-
-/**
- * Why detection found that a harness cannot run. `needs-node` carries the harness's own minimum
- * (null when it names none) and the version found (null when none was, or `unreadable` when
- * `node --version` did not answer); `needs-uv` the same for uv; `too-old` the user's program's;
- * `cannot-run` says why in the user's terms, with `missing` when the program picked in Settings is
- * no longer at `path`, and the one of its name `found` on PATH, if any; `no-version` is no version
- * for this computer.
- */
-export type HarnessReason =
-  | { kind: 'not-installed' }
-  | { kind: 'needs-node'; minimum: string | null; installed: string | null; unreadable?: true }
-  | { kind: 'needs-npm' }
-  | { kind: 'needs-uv'; minimum: string | null; installed: string | null }
-  | { kind: 'too-old'; minimum: string; installed: string | null }
-  | { kind: 'cannot-run'; why: string; missing?: { path: string; found: string | null } }
-  | { kind: 'no-version' }
-
-/**
- * Why the user's own program of a harness Kettu also installs does not run: its version is outside
- * `range`, the npm range of versions Kettu runs; Kettu's compatibility manifest says it does not
- * work; or it cannot be run or asked its version (`detail`, in the user's terms).
- */
-export type UnusedProgramReason =
-  { kind: 'range'; range: string } | { kind: 'manifest' } | { kind: 'unusable'; detail: string }
 
 /** A way Kettu can install a harness's program, such as OpenCode, in the order it prefers them. */
 export interface AgentInstallMethod {
@@ -1868,11 +1830,11 @@ export interface SessionSummary {
   // When a Bot's work session for another computer last reported its change ready to deliver,
   // which that computer then reads; absent otherwise and from older hosts
   botDeliveryAt?: number
-  // When the user last sent a Bot's work session for another computer on, by that computer's clock,
-  // so the Bot counts its work as running again; absent otherwise and from older hosts
+  // When the user last sent a Bot's work for another computer on, by its clock, so it runs again
   botResumedAt?: number
-  // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
-  // cleared or on older hosts
+  // Set once the user looked at a Bot's work session after its last change
+  botSeen?: true
+  // Set when a restart, update or crash cut off a running turn; absent from older hosts
   interrupted?: SessionInterrupted | null
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
@@ -1919,6 +1881,24 @@ export interface StillRunning {
  */
 export function isWaitingBackground(summary: Pick<SessionSummary, 'status' | 'phase'>): boolean {
   return summary.status === 'running' && summary.phase === 'waiting_background'
+}
+
+/**
+ * How many tasks a session left running once its turn ended, as its notification counts them.
+ * Schedules are not counted: a recurring one never ends.
+ */
+export function backgroundTaskCount(still: StillRunning | null | undefined): number {
+  if (!still) return 0
+  return still.commands + still.subagents + (still.monitors ?? 0) + (still.workflows ?? 0)
+}
+
+/** Whether a session's reply is in but its background work goes on, so it is not done yet. */
+export function repliedWithBackgroundWork(
+  summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning'>,
+): boolean {
+  if (isActivelyRunning(summary)) return false
+  if (backgroundTaskCount(summary.stillRunning) > 0) return true
+  return summary.stillRunning !== null && isWaitingBackground(summary)
 }
 
 /**
@@ -4643,12 +4623,12 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: ExternalQuotaRefreshInput | void
     result: ExternalQuotaSnapshot
   }
-  // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
-  'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
+  // Every artifact, newest first, or the deleted ones, latest first; `types` as in `ArtifactOf`.
+  'artifacts.list': { params: { deleted?: boolean; types?: string[] }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
   // The latest version without `version`.
-  'artifacts.read': { params: { id: string; version?: number }; result: ArtifactContent }
+  'artifacts.read': { params: ArtifactOf; result: ArtifactContent }
   // The bytes of one file of a version, as an export takes them.
   'artifacts.file': {
     params: { id: string; version: number; path: string }
@@ -4672,7 +4652,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // What changed from version `from` to `to`, any two versions, worked out from their content as
   // the shared comparison does; null when nothing did.
   'artifacts.changes': {
-    params: { id: string; from: number; to: number }
+    params: { id: string; from: number; to: number; types?: string[] }
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }

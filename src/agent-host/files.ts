@@ -1592,7 +1592,11 @@ export class FilesService {
           text: read.text,
           // Saving writes UTF-8, which would convert a file shown in any other encoding.
           editable: read.encoding === 'utf-8' && read.exact,
-          encoding: { used: read.encoding, chosen: read.chosen },
+          encoding: {
+            used: read.encoding,
+            chosen: read.chosen,
+            ...(read.passedOver && { passedOver: read.passedOver }),
+          },
         }
       }
       if (isBinary(bytes)) {

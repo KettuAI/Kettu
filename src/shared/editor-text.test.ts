@@ -88,6 +88,49 @@ describe('editor-text', () => {
     })
   })
 
+  describe('breaks next to each other (#9817)', () => {
+    const kinds: LineBreak[] = ['\r', '\n', '\r\n']
+
+    it('keeps every line of each pair, whatever the inserted kind', () => {
+      for (const first of kinds) {
+        for (const second of kinds) {
+          for (const fallback of kinds) {
+            for (const lines of [
+              ['a', '', 'b'],
+              ['', '', ''],
+            ]) {
+              const saved = joinEditorLines(lines, [first, second], fallback)
+              expect(splitEditorText(saved).lines).toEqual(lines)
+            }
+          }
+          expect(joinEditorLines(['a', 'x', 'b'], [first, second])).toBe(`a${first}x${second}b`)
+        }
+      }
+    })
+
+    it('keeps every line of longer runs', () => {
+      const runs = kinds.flatMap((a) =>
+        kinds.flatMap((b) => kinds.flatMap((c) => kinds.map((d) => [a, b, c, d]))),
+      )
+      for (const run of runs) {
+        for (const fallback of kinds) {
+          const lines = ['', '', '', '', 'end']
+          expect(splitEditorText(joinEditorLines(lines, run, fallback)).lines).toEqual(lines)
+        }
+      }
+    })
+
+    it('writes the inserted one of the two differently', () => {
+      expect(joinEditorLines(['a', '', 'b'], ['\r', '\n'], '\n')).toBe('a\r\r\nb')
+      expect(joinEditorLines(['a', '', 'b'], ['\r', '\n'], '\r')).toBe('a\r\n\nb')
+    })
+
+    it('keeps an empty line put into a draft', () => {
+      const saved = preserveEditorLineBreaks('one\rtwo\nthree\nfour', 'one\n\ntwo\nthree\nfour')
+      expect(splitEditorText(saved).lines).toEqual(['one', '', 'two', 'three', 'four'])
+    })
+  })
+
   describe('sameLineBreaks', () => {
     it('compares break arrays by reference and element values', () => {
       const a: LineBreak[] = ['\r\n', '\n', '\r\n']

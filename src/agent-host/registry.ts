@@ -3,6 +3,7 @@
 // taken, and an update's archive only with the SHA-256 its download is checked against.
 
 import type { Platform } from '@shared/platform'
+import { hostFetch } from './network'
 import { archiveKey, type ArchiveEntry } from './binary-install'
 import type { AgentDefinition } from './catalog'
 import { t } from './i18n'
@@ -242,7 +243,7 @@ export async function fetchRegistry(options: RegistryFetchOptions): Promise<Regi
   }
   let response: Response
   try {
-    response = await (options.fetch ?? fetch)(url, { signal, redirect: 'follow' })
+    response = await (options.fetch ?? hostFetch)(url, { signal, redirect: 'follow' })
   } catch {
     throw failure()
   }

@@ -383,9 +383,11 @@ function describe(terminal: AgentTerminal, passwords: boolean): string {
         ? passwords
           ? `${terminal.title} waits for a password; type it with terminal_input if the user gave it to you for that or the project's files hold it, otherwise ask the user to type it there, then call terminal_wait`
           : `${terminal.title} waits for the user to type a password in it; ask them to, then call terminal_wait`
-        : terminal.busy
-          ? `running ${terminal.title}`
-          : 'idle at the prompt'
+        : terminal.held
+          ? 'its command has not started: the shell still loads or asks something first. Read it, and if it asks, have the user answer it there; the command goes in at the prompt that follows'
+          : terminal.busy
+            ? `running ${terminal.title}`
+            : 'idle at the prompt'
   const name = terminal.name ? ` "${terminal.name}"` : ''
   return `Terminal ${terminal.id}${name}: ${state}.`
 }

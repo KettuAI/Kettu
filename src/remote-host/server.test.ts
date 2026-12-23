@@ -1929,6 +1929,21 @@ describe('the host name', () => {
     expect(await again.first).toMatchObject({ host: { name: 'Desk' } })
   })
 
+  it('reaches a device that was away when it changed, once it is back', async () => {
+    const t = await setup()
+    const protocol = { min: 1, max: PROTOCOL_VERSION }
+    const device = await t.connect(undefined, { protocol })
+    const { resume: token } = (await device.first) as { resume: string }
+    device.close()
+    await expect.poll(() => t.server.online()).toEqual([])
+    t.server.setHostName('Desk')
+    const again = await t.connect(undefined, {
+      protocol,
+      resume: { token, received: device.received() },
+    })
+    expect(await again.first).toMatchObject({ host: { name: 'Desk' }, resumed: { request: 0 } })
+  })
+
   it('keeps systemName and sends clientId in welcomes while signed in, omitting clientId when signed out', async () => {
     const family = '550e8400-e29b-41d4-a716-446655440000'
     const t = await setup({

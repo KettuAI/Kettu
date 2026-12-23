@@ -39,6 +39,7 @@ import {
   type StepPick,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
+import { hostFetch } from '../network'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import {
@@ -464,7 +465,7 @@ export class WorkflowLibrary {
   constructor(private readonly deps: WorkflowLibraryDeps) {
     this.approvedDir = deps.approvedDir ?? path.join(deps.dir, '.approved')
     this.pendingDir = deps.pendingDir ?? path.join(deps.dir, '.pending')
-    this.fetch = deps.fetch ?? fetch
+    this.fetch = deps.fetch ?? hostFetch
     this.now = deps.now ?? Date.now
     this.replaced = new ReplacedCopies(
       deps.replacedDir ?? path.join(deps.dir, '.replaced'),

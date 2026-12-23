@@ -40,7 +40,7 @@ export function Toggle({
   label,
   disabled = false,
 }: {
-  setting: 'enabled' | 'autoLockOnDisconnect' | 'smartModifierMap'
+  setting: 'enabled' | 'autoLockOnDisconnect' | 'smartModifierMap' | 'shareClipboard'
   label: string
   disabled?: boolean
 }) {

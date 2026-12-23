@@ -834,8 +834,10 @@ describe('sessions.switchAgent option preservation (#7037)', () => {
       options: { mode: 'default' },
     })
 
-    // Attach the unprompted takeover session by setting thought_level first (opens session/new in default).
+    // The effort is kept without opening the session (#10157); the mode opens it with session/new.
     await h.sessions.setConfigOption(created.id, 'thought_level', 'xhigh')
+    expect(h.newSessionCalls.filter((c) => c.agentId === AGY_SLOT_B)).toHaveLength(0)
+    await h.sessions.setConfigOption(created.id, 'mode', 'accept-edits')
     const firstSlotBNew = h.newSessionCalls.filter((c) => c.agentId === AGY_SLOT_B)
     expect(firstSlotBNew).toHaveLength(1)
     expect(firstSlotBNew[0]!.fullAccess).not.toBe(true)

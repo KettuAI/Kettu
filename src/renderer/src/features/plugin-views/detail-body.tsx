@@ -29,18 +29,16 @@ export function DetailBody({ view, handle }: { view: PluginDetailContent; handle
           </div>
         )}
         {view.fields && view.fields.length > 0 && (
-          <dl className="kpv-facts">
+          <dl className="kpv-facts" data-selectable="">
             {view.fields.map((field, i) => (
               <Fragment key={i}>
                 <dt>{field.label}</dt>
-                <dd data-mono={field.mono || undefined} data-selectable="">
-                  {field.value}
-                </dd>
+                <dd data-mono={field.mono || undefined}>{field.value}</dd>
               </Fragment>
             ))}
           </dl>
         )}
-        {view.body && <Markdown markdown={view.body} className="kpv-prose" />}
+        {view.body && <Markdown markdown={view.body} className="kpv-prose select-text" />}
       </div>
       <FootActions actions={view.actions} handle={handle} />
     </>

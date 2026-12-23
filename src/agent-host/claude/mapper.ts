@@ -49,6 +49,7 @@ import {
   toLf,
   toolEffects,
   sanitizeModelRetryError,
+  taskNotification,
   toolEntryId,
   withoutAhead,
   type MapperContext,
@@ -1104,6 +1105,17 @@ export class ClaudeMapper {
             this.artifactWrite(sessionId, { call: block.tool_use_id, ...write }, 'failed'),
           )
         }
+      }
+    }
+    if (!message.parent_tool_use_id && !message.agent_id) {
+      const resumed = blocks.flatMap((block) =>
+        block.type === 'text' ? (taskNotification((block as { text: string }).text) ?? []) : [],
+      )
+      if (resumed.length > 0) {
+        deliveries.push({
+          sessionId: this.sessionId,
+          map: () => ({ patches: [], effects: resumed }),
+        })
       }
     }
     // Live, the host added the user's own message when it sent it; others are Claude Code's.

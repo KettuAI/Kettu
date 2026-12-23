@@ -271,7 +271,11 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
   if (isAgentPasswordWaiting(info) && (!before || !isAgentPasswordWaiting(before))) {
     passwordAsked(panel, info)
   }
-  replyRunInfo(info.id, info.busy, info.exitCode)
+  // Its shell asks something before the command can go in, which only the user can answer.
+  if (info.owner && info.commandHeld && before && !before.commandHeld) {
+    agentTerminalArrived(panel, info.id, info.owner)
+  }
+  replyRunInfo(info.id, info.busy, info.exitCode, info.commandHeld === true)
   const signIn = signIns.get(info.id)
   if (signIn) {
     if (info.busy) {

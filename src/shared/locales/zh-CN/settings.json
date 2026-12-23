@@ -1544,6 +1544,7 @@
       "custom": "自定义",
       "url": "URL",
       "noProxyFor": "不使用代理的地址",
+      "wrongRanges": "以下网段写法有误，不会生效：{{entries}}",
       "applyToBrowser": {
         "name": "应用到内置浏览器",
         "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。如需单独配置，请前往<link>浏览器 › 代理</link>。",
@@ -1844,8 +1845,8 @@
     },
     "proxy": {
       "name": "代理",
-      "description": "仅作用于这个智能体，不影响 Kettu、其他智能体、npx 和更新。",
-      "catalogDescription": "单独设置这个智能体的代理，不影响 Kettu、其他智能体、npx 与更新。可设为 \"follow\"（跟随全局）、\"direct\"（不使用代理）或自定义代理 URL（如 http://proxy.example.com:8080）。",
+      "description": "仅作用于这个智能体，包括它的安装和更新，不影响 Kettu、其他智能体和 npx。",
+      "catalogDescription": "单独设置这个智能体的代理，包括它的安装和更新，不影响 Kettu、其他智能体与 npx。可设为 \"follow\"（跟随全局）、\"direct\"（不使用代理）或自定义代理 URL（如 http://proxy.example.com:8080）。",
       "keywords": "代理 网络 智能体 直连 绕过 proxy http https socks5 network direct bypass",
       "follow": "跟随全局",
       "direct": "不使用代理",
@@ -1973,6 +1974,7 @@
       "progressBody": "正在运行的会话不受影响。",
       "failedTitle": "更新失败",
       "failedBody": "现在的版本照常可用。如果是网络问题，可以先看看 高级 › 代理，再重试。",
+      "failedBroken": "更新没有完成，{{name}} 现在无法运行。可以按页面上的办法重新安装，或重试更新。",
       "doneTitle": "{{name}} 已更新",
       "doneBody": "{{name}} 下次启动时使用新版本。"
     },
@@ -3967,6 +3969,11 @@
         "description": "最后一台操控它的设备断开后，锁定这台电脑。",
         "keywords": "远程桌面 锁屏 断开"
       },
+      "clipboard": {
+        "name": "共享剪贴板",
+        "description": "在这台电脑或操控它的设备上复制的文字，可以在另一边粘贴。密码管理器标记为私密的内容不会带过去。",
+        "keywords": "远程桌面 剪贴板 复制 粘贴 文字 同步 clipboard"
+      },
       "modifiers": {
         "name": "按系统对应快捷键",
         "description": "Mac 上的 Command 在 Windows 上当 Ctrl 用，反过来也一样。",
@@ -4568,9 +4575,9 @@
       "idleRelays_other": "{{count}} 个中继待命",
       "twoRelays": "{{first}}、{{second}}",
       "relaysAndMore_other": "{{name}} 和另外 {{count}} 个",
-      "zoneIn": "连到本机的设备",
-      "zoneInOther": "连到 <name>{{name}}</name> 的设备",
-      "zoneOut": "你的其他电脑",
+      "zoneIn": "连入这台电脑",
+      "zoneInOther": "连入 <name>{{name}}</name>",
+      "zoneOut": "从这台电脑连出",
       "accountComputer": "同一个账号的电脑",
       "account": {
         "available": "还没连接",
@@ -4664,6 +4671,8 @@
         "in": "连到本机",
         "to": "连到 {{name}}",
         "both": "互相连着",
+        "alsoIn": "也连入这台电脑",
+        "alsoOut": "也从这台电脑连出",
         "e2e": "端到端加密",
         "relayLinks_other": "经它的连接 {{count}} 条",
         "hostOn": "远程访问已打开",
@@ -4784,6 +4793,14 @@
     "cleared": "已清除 Kettu 的记录"
   },
   "harnesses": {
+    "broken": {
+      "reinstall": "重新安装",
+      "tryAgain": "再试一次",
+      "output": "完整输出",
+      "copyOutput": "复制完整输出",
+      "incomplete": "这份 {{name}} 没有装完整，缺少文件。重新安装后再试一次。",
+      "node": "当前的 Node.js 版本可能不适合 {{name}}。换成它要求的版本，或重新安装 {{name}}，再试一次。"
+    },
     "groups": {
       "installed": "已安装",
       "notInstalled": "未安装"

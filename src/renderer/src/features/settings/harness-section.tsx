@@ -109,6 +109,7 @@ import {
   SetButton,
   SettingSwitch,
 } from './controls'
+import { BrokenProgramNotice } from './broken-program'
 import { PathActions, PathLine } from './places'
 import {
   FlashMark,
@@ -917,7 +918,7 @@ function VersionWarningNotice({ status }: { status: AgentStatus }) {
           </HarnessUpdateButton>
         ) : undefined
       }
-      more={update ? <CommandLine command={update.command} /> : undefined}
+      more={update ? <CommandLine command={update.command} wrap /> : undefined}
     >
       {update
         ? t('harnesses.versionWarning.bodyUpdate', { update: update.version })
@@ -1019,7 +1020,7 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
         }
         more={
           <>
-            <CommandLine command={cliUpdate.command} />
+            <CommandLine command={cliUpdate.command} wrap />
             {status.cli?.installed && (
               <span className="ui-sg-hint k-break" data-selectable="">
                 {t('updates:command.copyInUse', { path: status.cli.installed.path })}
@@ -1202,9 +1203,14 @@ function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTa
         </>
       }
     >
-      {updating
-        ? t('agents.update.failedBody')
-        : task.error && <span data-selectable="">{task.error}</span>}
+      {task.error && <span data-selectable="">{task.error}</span>}
+      {updating && (
+        <p>
+          {harnessProblem(status)
+            ? t('agents.update.failedBroken', { name: status.harnessName })
+            : t('agents.update.failedBody')}
+        </p>
+      )}
     </Notice>
   )
 }
@@ -1213,6 +1219,9 @@ function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTa
 function ProblemNotice({ status, problem }: { status: AgentStatus; problem: HarnessProblem }) {
   const found = foundBinary(status)
   const gone = problem.reason.kind === 'cannot-run' && !!problem.reason.missing
+  if (status.cli?.installed?.problem?.kind === 'failed' && !gone) {
+    return <BrokenProgramNotice status={status} problem={problem} />
+  }
   return (
     <Notice
       variant={problem.fix ? 'warning' : 'info'}

@@ -491,7 +491,7 @@ export function TopologyGraph({
             className="topo-empty"
             style={{
               left: emptyLeft,
-              top: placement.zones.left?.y ?? placement.top + 8,
+              top: (!compact && placement.zones.left?.y) || placement.top + 8,
               // Wraps before the center node rather than running under it.
               maxWidth: Math.max(140, Math.min(240, (centerBox?.x ?? 280) - emptyLeft - 20)),
             }}
@@ -1083,7 +1083,8 @@ function Tip({
       </span>,
     ]
   } else {
-    const link = links[0]
+    // Of a computer connected both ways, the way its column is about.
+    const link = links.find((l) => l.from === topology.center) ?? links[0]
     if (link) {
       const relayNode = link.relay ? topology.relays.find((r) => r.id === link.relay) : undefined
       const rtt = rttText(t, link)
@@ -1107,9 +1108,19 @@ function Tip({
   const tipWidth = 220
   const x = Math.max(8, Math.min(width - tipWidth - 8, box.x + box.w / 2 - tipWidth / 2))
   const below = box.y + box.h + 8
-  const y = below + 70 > height ? Math.max(4, box.y - 78) : below
+  // Its text can take one more line, so above the node it hangs from its bottom edge.
+  const above = below + 100 > height && box.y > 100
   return (
-    <div className="topo-tip" style={{ left: x, top: y, width: tipWidth }} role="tooltip">
+    <div
+      className="topo-tip"
+      style={{
+        left: x,
+        top: above ? box.y - 8 : below,
+        width: tipWidth,
+        translate: above ? '0 -100%' : undefined,
+      }}
+      role="tooltip"
+    >
       <b>{end?.name ?? (pool ? t(`remote.topology.path.${pool.pool}`) : '')}</b>
       {rows.map((row, index) => (
         <div key={index} className="topo-tip__row">

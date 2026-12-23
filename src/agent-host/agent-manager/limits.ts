@@ -96,6 +96,7 @@ import type { AgentDriver } from '../driver'
 import { HostError } from '../errors'
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
+import type { HostNetwork } from '../network'
 import { pathKey } from '../paths'
 import { isTransientOrProxyNetworkError } from '../proxy-health'
 import { hasContextReport, limitsReport, runReport, type LimitsReport } from '../reports'
@@ -133,10 +134,12 @@ import {
   SHARED_ACCOUNT_READ_MS,
 } from './timings'
 import { agentError, limitsErrorActionOf } from './errors'
+import { OWN_EXTRA_USAGE } from './observed-limits'
 
 /** What it needs of the agent manager. */
 export interface UsageLimitsHost {
   readonly deps: AgentManagerDeps
+  network(): HostNetwork
   readonly slots: Map<AgentId, Slot>
   readonly timings: AgentTimings
   readonly deferredLimitsHomes: Map<string, { triggerFresh: boolean; becameIdle: boolean }>
@@ -830,6 +833,7 @@ export class UsageLimits {
     if (!/^[\w.+-]+$/.test(version)) return null
     return {
       env: this.host.deps.env.agentEnv(slot.id),
+      fetch: this.host.network().fetchFor(slot.id),
       home: os.homedir(),
       platform: this.host.deps.platform,
       now: Date.now(),
@@ -1003,6 +1007,7 @@ export class UsageLimits {
     try {
       usage = await reader.read({
         env: this.host.deps.env.agentEnv(slot.id),
+        fetch: this.host.network().fetchFor(slot.id),
         home: this.host.deps.homeDir ?? os.homedir(),
         platform: this.host.deps.platform,
         now,
@@ -2772,11 +2777,9 @@ export class UsageLimits {
       options?.dropLimits === true ||
       gateway ||
       (usage.account?.kind === 'api_key' && usage.limits.length === 0)
-    // Qoder usage snapshots authoritatively report resource-pack extraUsage coverage each read,
-    // so do not carry forward stale extraUsage flags from an earlier snapshot once packs run out.
     const nextLimits = dropLimits
       ? []
-      : (slot.def.id === 'qoder' || slot.def.id === 'qoder-cn') && usage.limits.length > 0
+      : OWN_EXTRA_USAGE.has(slot.def.id) && usage.limits.length > 0
         ? usage.limits
         : mergeReadLimits([...slot.limits.values()], usage.limits, now)
     slot.limits = new Map(nextLimits.map((item) => [item.window, item]))
