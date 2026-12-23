@@ -5265,6 +5265,11 @@ export class AgentHost {
     host.routines.start()
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
+    // Read before the first script or program of a plugin starts, so that what it names stays off.
+    await host.pluginRecalls.read()
+    await host.plugins.holdRecalled().catch((error: unknown) => {
+      writeLog('error', 'plugins', `Could not hold back plugins: ${(error as Error).message}`)
+    })
     host.plugins.start()
     host.applyRecalls()
     host.pluginRecalls.start()
