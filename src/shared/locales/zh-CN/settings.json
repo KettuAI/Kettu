@@ -4903,9 +4903,8 @@
     "updateAvailable": "有新版本 {{version}}",
     "updateAvailableGeneric": "有新版本",
     "checkUpdates": {
-      "group": "更新",
       "name": "检查智能体的更新",
-      "description": "Kettu 每天查一次智能体有没有新版本，有就提醒你。关掉后不检查、不提醒、不显示角标，Kettu 自己装的那几份也停在当前版本。你仍然可以在这里手动检查。",
+      "description": "Kettu 每天查一次智能体有没有新版本，有就提醒你。关掉后不检查、不提醒、不显示角标，Kettu 自己装的那几份也停在当前版本。仍可在 Harness 页手动检查。",
       "keywords": "更新 版本 检查 提醒 角标 红点 harness 智能体"
     }
   },
