@@ -882,6 +882,51 @@ export class DecisionCards {
     if (this.host.records.has(live.id)) this.host.saveIndex(live.id)
   }
 
+  /**
+   * Drops from a closed session's record the decisions its stored thread no longer asks, such as
+   * after the app ended between the two writes. A thread that does not read changes nothing.
+   */
+  async dropSettled(sessionId: string): Promise<void> {
+    const { records, live, deps } = this.host
+    const listed = records.get(sessionId)?.waitingDecisions
+    if (!listed?.length || live.has(sessionId) || !deps.threads) return
+    const stored = await deps.threads.byKind(sessionId, 'decision').catch(() => null)
+    const record = records.get(sessionId)
+    if (!stored || !record || live.has(sessionId) || record.waitingDecisions !== listed) return
+    const asked = new Set<string>()
+    for (const { entry } of stored.entries) {
+      if (entry.kind === 'decision' && entry.status === 'waiting') asked.add(entry.id)
+    }
+    const waiting = listed.filter((id) => asked.has(id))
+    if (waiting.length === listed.length) return
+    if (waiting.length > 0) record.waitingDecisions = waiting
+    else delete record.waitingDecisions
+    this.host.syncRecordWaitingDecision(record)
+    this.host.syncSessionBusy(sessionId)
+    this.host.saveIndex(sessionId)
+    this.host.touch(sessionId)
+    this.host.updateBadge()
+  }
+
+  /**
+   * The error for an answer to a request that no longer waits. A card that still shows it is
+   * cleared, so that the user is not left with one that does nothing.
+   */
+  requestGone(sessionId: string, requestId: string): HostError {
+    const live = this.host.live.get(sessionId)
+    for (const id of live?.thread.order ?? []) {
+      const entry = live!.thread.byId[id]
+      if (entry?.kind !== 'tool' && entry?.kind !== 'bot_work_request') continue
+      if (entry.permission?.requestId !== requestId) continue
+      this.host.emit(live!, [
+        { op: 'entry.update', id, changes: { permission: null, permissionResult: 'withdrawn' } },
+      ])
+      this.host.stopWaiting(live!)
+    }
+    this.host.touch(sessionId)
+    return notFound(t('session.waiting.permission.gone'))
+  }
+
   /** Withdraws all waiting decision cards of a session (used on archive and delete). */
   async withdrawSessionDecisions(sessionId: string): Promise<void> {
     for (const [, pending] of this.host.decisionDispatches.takeSession(sessionId)) {

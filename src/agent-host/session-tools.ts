@@ -93,6 +93,7 @@ import type {
   ToolStopResult,
   ToolSessionStatus,
 } from './session-tools/types'
+import { botChatRefusal, botWorkStarted, followUpReport } from './session-tools/bot-replies'
 import {
   SessionToolError,
   isStartupStormFailure,
@@ -2871,6 +2872,7 @@ export class SessionTools {
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
         ...(replaces ? { replaces } : {}),
+        report: explicitReport !== false,
       })
     }
     if (retryOf) {
@@ -3258,6 +3260,7 @@ export class SessionTools {
       retryOf?: string
       after?: string
       replaces?: string[]
+      report: boolean
     },
   ): Promise<CallToolResult> {
     let targetHost: HostBridgeTarget
@@ -3485,6 +3488,7 @@ export class SessionTools {
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
       ...(params.after ? { after: params.after } : {}),
+      ...(params.report ? {} : { report: false as const }),
     })
     if (outcome.status === 'failed') {
       throw new SessionToolError(
@@ -3509,14 +3513,7 @@ export class SessionTools {
         ` The user can allow it on "${outcome.targetHostName}" with the switch "Let Bots work on the current branch" in Project settings > Worktree settings (off by default; a computer that is offline or runs an older Kettu counts as off).` +
         ' Otherwise, to run directly in the project folder, use a read-only grant, an authorized extra folder, or a regular user session.'
       : ''
-    const baseMessage =
-      outcome.status === 'waiting_host'
-        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${targetPlace} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
-        : outcome.status === 'queued' && outcome.waitsFor
-          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
-          : outcome.status === 'queued'
-            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}.`
-            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${targetPlace}. Kettu will report back when it finishes.`
+    const baseMessage = botWorkStarted(outcome, dispatchTitle, targetPlace, params.report)
     const replaced = await this.archiveReplacedSubsessions(
       caller,
       this.ownerId(caller),
@@ -4060,8 +4057,14 @@ export class SessionTools {
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
       const sendTo = async (sid: string, activeBot?: FromBot): Promise<ToolDelivery> => {
         const rearmed = shouldRearm ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid) : null
-        const reportFlag =
-          this.deps.botReportsWorkTo?.(remoteHost.hostId, sid, ownerId) === true ? false : reported
+        const reportFlag = followUpReport(
+          this.deps,
+          remoteHost.hostId,
+          sid,
+          ownerId,
+          reported,
+          rearmed,
+        )
         const useNow = activeBot ? urgent && ownerDirect && activeBot.level !== 'read' : urgent
         const attributedBot = activeBot ?? ownWorkBot
         try {
@@ -4147,7 +4150,7 @@ export class SessionTools {
       throw notAllowed('You cannot send a message to your own session.')
     }
     if (session.origin === 'bot_main') {
-      throw notAllowed('Use handoff_to_bot instead of sending directly to a Bot main conversation.')
+      throw notAllowed(botChatRefusal(this.deps.canHandOff?.(caller.sessionId) === true))
     }
     if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
       let delivery: ToolDelivery | null
@@ -4197,11 +4200,9 @@ export class SessionTools {
         const rearmed = isCollaborativeOwnWork
           ? await this.deps.rearmBotWork?.(null, session.id)
           : null
-        const botReportFlag =
-          isCollaborativeOwnWork &&
-          this.deps.botReportsWorkTo?.(null, session.id, caller.sessionId) === true
-            ? false
-            : reported
+        const botReportFlag = isCollaborativeOwnWork
+          ? followUpReport(this.deps, null, session.id, caller.sessionId, reported, rearmed)
+          : reported
         const sendBotMessage = async (activeLevel: BotGrantLevel) => {
           const bot = this.fromBot(botId, activeLevel)
           const from: FromSession = {
@@ -4260,9 +4261,8 @@ export class SessionTools {
     const rearmed =
       session.origin === 'bot_work' ? await this.deps.rearmBotWork?.(null, session.id) : null
     const localReportFlag =
-      session.origin === 'bot_work' &&
-      this.deps.botReportsWorkTo?.(null, session.id, ownerId) === true
-        ? false
+      session.origin === 'bot_work'
+        ? followUpReport(this.deps, null, session.id, ownerId, reported, rearmed)
         : reported
     const ownWorkBot =
       botId && session.origin === 'bot_work' && session.botId === botId
@@ -4576,9 +4576,8 @@ export class SessionTools {
         rearmed = (await this.deps.rearmBotWork?.(null, session.id)) ?? null
       }
       const localReportFlag =
-        session.origin === 'bot_work' &&
-        this.deps.botReportsWorkTo?.(null, session.id, ownerId) === true
-          ? false
+        session.origin === 'bot_work'
+          ? followUpReport(this.deps, null, session.id, ownerId, reported, rearmed)
           : reported
       ownWorkBot =
         botId && session.origin === 'bot_work' && session.botId === botId

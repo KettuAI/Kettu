@@ -43,6 +43,7 @@ import {
   isOfficialOpenAIEndpoint,
   resolveCodexHome,
 } from '../codex/originator'
+import { isKettuCatalog, setCatalog, type CodexWindow } from '../codex/model-catalog'
 import type { SealedConfigBackups } from '../config-backup'
 import { getEnv, type Env } from '../find-command'
 import { openCodeUserConfigFiles } from '../opencode/config-fingerprint'
@@ -203,6 +204,8 @@ export interface SessionProviderLaunchSpec {
     modelProvider: string
     model: string
     config: Record<string, unknown>
+    /** The model's context window, which `config` alone cannot give every model. */
+    window?: CodexWindow
   }
   /** OpenCode 对应的 provider 键、目标模型引用与配置段（供 OPENCODE_CONFIG_CONTENT 注入）。 */
   opencodeProviderEntry?: {
@@ -244,6 +247,8 @@ export interface TerminalWriteParams extends TerminalConfigContext {
   token: string | null
   /** 写入前用于自动加密备份原文件的备份管理器。 */
   backups: SealedConfigBackups
+  /** Writes the catalog Codex needs for the model's window; null without one. */
+  codexCatalog?: (model: string, window: CodexWindow | null) => Promise<string | null>
 }
 
 export interface TerminalClearParams extends TerminalConfigContext {
@@ -329,6 +334,19 @@ export function resolveBindingContextWindow(
     return found.contextWindow
   }
   return null
+}
+
+/** `resolveBindingContextWindow` for Codex, with whether anyone but public data says so. */
+export function codexWindow(
+  provider: ModelProvider,
+  binding: AgentProviderBinding,
+  modelId: string,
+): CodexWindow | null {
+  const tokens = resolveBindingContextWindow(provider, binding, modelId)
+  if (tokens === null) return null
+  const chosen = typeof binding.contextWindow === 'number' && binding.contextWindow > 0
+  const filled = provider.models.find((model) => model.id === modelId)?.contextFilled === true
+  return { tokens, guessed: !chosen && filled }
 }
 
 function piApiForProtocol(
@@ -854,6 +872,7 @@ export function buildSessionProviderLaunch(
           : {}),
         ...(Object.keys(httpHeaders).length > 0 ? { http_headers: httpHeaders } : {}),
       }
+      const window = codexWindow(input.provider, input.binding, model)
       const config: Record<string, unknown> = {
         model_provider: providerKey,
         model,
@@ -870,6 +889,7 @@ export function buildSessionProviderLaunch(
           modelProvider: providerKey,
           model,
           config,
+          ...(window ? { window } : {}),
         },
         effortLevels,
       }
@@ -1411,6 +1431,8 @@ export async function writeTerminalProviderConfig(
   const contextWindow = resolveBindingContextWindow(params.provider, params.binding, model)
   const providerKey = managedProviderKey(params.provider.id)
   const customHeaders = sanitizeCustomHeaders(params.provider.headers)
+  const window = codexWindow(params.provider, params.binding, model)
+  const catalog = (await params.codexCatalog?.(model, window)) ?? null
 
   const { backupId, written } = await params.backups.writeFile({
     agentId: params.agentId,
@@ -1475,6 +1497,7 @@ export async function writeTerminalProviderConfig(
           nextObj.model_provider = providerKey
           nextObj.model = model
           if (contextWindow) nextObj.model_context_window = contextWindow
+          setCatalog(nextObj, catalog)
           const next = text.trim() === '' ? stringifyToml(nextObj) : patchToml(text, nextObj)
           return next.endsWith('\n') ? next : `${next}\n`
         }
@@ -1645,6 +1668,10 @@ export async function clearManagedCodexProviderConfig(
         delete nextObj.model_context_window
         changed = true
       }
+      if (keepKeys.size === 0 && isKettuCatalog(nextObj.model_catalog_json)) {
+        delete nextObj.model_catalog_json
+        changed = true
+      }
       if (!changed) return null
       const next = patchToml(before, nextObj)
       return next.endsWith('\n') ? next : `${next}\n`
@@ -1711,6 +1738,7 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
             changed = true
           }
           if (!changed) return null
+          setCatalog(nextObj, null)
           const next = patchToml(before, nextObj)
           return next.endsWith('\n') ? next : `${next}\n`
         }

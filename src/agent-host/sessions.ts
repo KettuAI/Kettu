@@ -626,6 +626,7 @@ import {
   holdsOutsideText,
   joinedOrigin,
   originOfPrompt,
+  startedByAnother,
   turnOriginOf,
   type SessionStart,
   type TurnOrigin,
@@ -1023,6 +1024,7 @@ import {
 import { planProgress } from './sessions/plan-progress'
 import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
 import { joinNeeds, sessionRole, kettuAhead, compacted } from './sessions/session-values'
+import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
   canSend,
@@ -1063,6 +1065,7 @@ import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
 import { permissionSource } from './sessions/permission-source'
 import { StreamedText } from './sessions/streamed-text'
+import { tellOwnPlan } from './sessions/own-plan'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1127,6 +1130,7 @@ export class SessionManager {
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
+  private readonly ownerTurns = new RoutineOwnerTurns((id) => this.deps.mcp?.toolsChanged?.(id))
   /** Monotonic per-agent skill/config generation used to invalidate cached draft command probes. */
   private readonly skillGeneration = new Map<AgentId, number>()
   /** Short-lived in-memory cache of probed agent-native commands keyed by agent, folder, and provider. */
@@ -1702,6 +1706,7 @@ export class SessionManager {
     })
     this.threadPages = new ThreadPages({
       folderQuestions: this.folderQuestions,
+      dropSettledDecisions: (sessionId) => this.decisions.dropSettled(sessionId),
       deps: this.deps,
       records: this.records,
       live: this.live,
@@ -2126,6 +2131,7 @@ export class SessionManager {
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
     await this.projectGate.loadQuestions()
+    for (const id of this.waitingDecisionRecords) void this.decisions.dropSettled(id)
     // A limit that reset while Kettu was closed still carries its sessions on, once.
     if (this.deps.settings().continueAfterLimit) {
       for (const record of this.records.values()) {
@@ -2684,7 +2690,7 @@ export class SessionManager {
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
-      ...(folderAsk ? { folderAsk: true as const } : {}),
+      ...(folderAsk ? { folderAsk } : {}),
       ...(this.markedUnread(record) ? { manualUnread: true as const } : {}),
       permissionCount,
       ...(directPermissionCount > 0 ? { directPermissionCount } : {}),
@@ -6883,12 +6889,13 @@ export class SessionManager {
   }
 
   /**
-   * Adds a Bot's notice or delivery card for a request to a chat, or updates the one already there,
-   * reviving a closed chat without starting its agent.
+   * Updates a Bot's notice or delivery card for a request in a chat, or adds it when `adds`, reviving
+   * a closed chat without starting its agent.
    */
   async upsertBotRequestCard(
     sessionId: string,
     draft: Omit<BotNoticeEntry, 'id' | 'after'> | Omit<BotDeliveryEntry, 'id' | 'after'>,
+    adds = true,
   ): Promise<void> {
     const record = this.records.get(sessionId)
     if (!record || record.archivedAt !== undefined) return
@@ -6907,7 +6914,7 @@ export class SessionManager {
     )
     if (existing) {
       this.emit(live, [{ op: 'entry.update', id: existing.id, changes: draft }])
-    } else {
+    } else if (adds) {
       const entry = {
         ...draft,
         id: this.nextId(live),
@@ -8507,16 +8514,11 @@ export class SessionManager {
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
-    if (
-      added === 'outside' &&
-      record.turnOrigin === undefined &&
-      (record.parentId !== null ||
-        record.startedBy !== undefined ||
-        record.remoteStartedBy !== undefined)
-    ) {
+    if (added === 'outside' && record.turnOrigin === undefined && startedByAnother(record)) {
       record.startedOutside = true
     }
     record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
+    this.ownerTurns.note(live, prompts, options?.joins === true)
   }
 
   /**
@@ -8714,8 +8716,7 @@ export class SessionManager {
     const { origin } = live.record
     // A group's chat holds someone else's text, however its turn started.
     if (origin === 'bot_main') return live.record.bot?.sourceKind !== 'channel'
-    if (origin === 'user') return true
-    return false
+    return origin === 'user'
   }
 
   /**
@@ -12911,13 +12912,9 @@ export class SessionManager {
         this.deps.artifactWrite?.(live.record.id, effect)
         break
       case 'limit':
-        if (!live.record.provider) this.deps.agents.setLimit(agentId, effect.limit)
-        break
       case 'limits-allowed':
-        if (!live.record.provider) this.deps.agents.allowLimits(agentId)
-        break
       case 'extra-usage':
-        if (!live.record.provider) this.deps.agents.setExtraUsage(agentId, effect.inUse)
+        tellOwnPlan(this.deps.agents, live, effect)
         break
       case 'title': {
         if (
@@ -13352,10 +13349,7 @@ export class SessionManager {
         if (!child.childRunning) child.childStartedAt = now
         child.childRunning = true
         info.stateKnown = true
-        changes.status =
-          state.kind === 'requires_action' || child.permissions.size > 0
-            ? 'awaiting_permission'
-            : 'running'
+        changes.status = this.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'running'
         changes.error = null
         changes.updatedAt = now
         break
@@ -13371,7 +13365,7 @@ export class SessionManager {
           changes.status = 'failed'
           changes.error = state.error
         } else {
-          changes.status = child.permissions.size > 0 ? 'awaiting_permission' : 'ready'
+          changes.status = this.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'ready'
           changes.error = null
         }
         // A replay reports work the totals already hold.
@@ -20473,8 +20467,9 @@ export class SessionManager {
       const status = live.thread.session.status
       if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') {
         // 即使会话处于 auth_required/failed/closed 等非活跃态，若仍有未决目标授权卡片，连接断开后须立即结算。
-        if (status !== 'starting')
-          this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (status === 'starting') continue
+        this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (this.waitingCountOf(live) > 0) this.clearPermissions(live, 'withdrawn')
         continue
       }
       const turn = live.turn?.ended === false ? live.turn : null
@@ -26015,11 +26010,13 @@ export class SessionManager {
         this.save(live)
       }
       if (provider && live.connection && prev?.model !== provider.model) {
-        const sameWireProtocol =
-          !prev?.protocol || !provider.protocol || prev.protocol === provider.protocol
+        // Codex keeps the context window a thread was opened with.
+        const staysOpen =
+          harnessOf(live.record.agentId) !== 'codex' &&
+          (!prev?.protocol || !provider.protocol || prev.protocol === provider.protocol)
         const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
         let appliedInPlace = false
-        if (sameWireProtocol && modelOpt && isValueOf(modelOpt, provider.model)) {
+        if (staysOpen && modelOpt && isValueOf(modelOpt, provider.model)) {
           appliedInPlace = await this.setConfigOptionInternal(
             live.id,
             modelOpt.id,
@@ -29170,6 +29167,7 @@ export class SessionManager {
       },
     }
     live.turn = turn
+    this.ownerTurns.refresh(live)
     this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
     this.idleCompacts.disarm(live.id)
@@ -38817,9 +38815,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const workReq = live?.workRequests.get(requestId)
     if (live && workReq) {
-      if (!this.deps.botWorkRequestAnswered) {
-        throw notFound(t('session.waiting.permission.gone'))
-      }
+      if (!this.deps.botWorkRequestAnswered) throw notFound(t('session.waiting.permission.gone'))
       return this.deps
         .botWorkRequestAnswered(sessionId, requestId, answer, device)
         .then((result) => {
@@ -38837,7 +38833,7 @@ export class SessionManager {
         device: live.answered.get(requestId) ?? null,
       })
     }
-    if (!live || !pending) throw notFound(t('session.waiting.permission.gone'))
+    if (!live || !pending) throw this.decisions.requestGone(sessionId, requestId)
     let result: Exclude<NonNullable<ToolEntry['permissionResult']>, string>
     let given: PermissionAnswer
     const form = pending.elicitation?.kind === 'form' ? pending.elicitation : null
@@ -41004,9 +41000,7 @@ export class SessionManager {
       origin: record.origin,
       botId: record.bot?.botId ?? null,
       ...(record.origin === 'bot_work' ? { botVisibility: this.botWorkVisibilityOf(record) } : {}),
-      ...(record.origin === 'routine'
-        ? { routineAllowSubsessions: record.routineAllowSubsessions === true }
-        : {}),
+      ...this.ownerTurns.toolFields(record, live),
     }
   }
 

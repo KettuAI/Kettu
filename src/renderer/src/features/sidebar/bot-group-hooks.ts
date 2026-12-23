@@ -11,7 +11,7 @@ import {
 } from '@shared/sidebar-bots'
 import { rawBotId } from '@renderer/lib/host'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botSendPending, useBotsStore } from '@renderer/stores/bots'
 import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { activeBotSessionsByBotId, botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
@@ -205,10 +205,7 @@ export function useBotsSectionSummary(
     (entry) =>
       !entry.away &&
       entry.bots.some(
-        (bot) =>
-          !bot.paused &&
-          (Boolean(pendingMain?.[bot.id]) ||
-            botChats(bot).some((chat) => !chat.archived && Boolean(pendingChat?.[chat.id]))),
+        (bot) => !bot.paused && botSendPending({ pendingMain, pendingChat }, bot, botChats(bot)),
       ),
   )
   const hasRunningSession = useSessionsStore((s) => {
@@ -274,9 +271,7 @@ export function useBotFoldStates(
         const counts = folderStatusCounts(trees.get(bot.id) ?? [])
         if (bot.needsYouCount > 0 || (counts?.waiting ?? 0) > 0) return 'waiting'
         if ((counts?.failed ?? 0) > 0) return 'failed'
-        const pending =
-          Boolean(pendingMain?.[bot.id]) ||
-          botChats(bot).some((chat) => !chat.archived && Boolean(pendingChat?.[chat.id]))
+        const pending = botSendPending({ pendingMain, pendingChat }, bot, botChats(bot))
         const running =
           !bot.paused &&
           (pending ||

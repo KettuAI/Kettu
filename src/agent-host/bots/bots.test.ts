@@ -2270,6 +2270,35 @@ describe('BotManager & BotTools', () => {
     expect(finalCard?.dispatches?.[0]?.status).toBe('delivered')
   })
 
+  it('has the chat a hand-off was sent to answer it after another becomes the default (#10217)', async () => {
+    const bot = await manager.create({ name: 'Ops Bot', handle: 'ops', agentId: 'claude-code' })
+    const { botSessionId, entryId } = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'user-sess-1',
+      text: 'Check the build',
+    })
+    const { chatId } = await manager.newChat(bot.id)
+    await manager.setDefaultChat(bot.id, chatId)
+    const fresh = await manager.sendMain({ botId: bot.id, text: 'Something else' })
+    expect(fresh.sessionId).not.toBe(botSessionId)
+    expect(manager.isMainServingHandoff(botSessionId)).toBe(true)
+    expect(manager.isMainServingHandoff(fresh.sessionId)).toBe(false)
+
+    const card = () => sessions.handoffs.find((item) => item.entryId === entryId)
+    const endTurn = async (sessionId: string, reply: string): Promise<void> => {
+      sessions.repliesBySession.set(sessionId, reply)
+      for (const status of ['running', 'ready']) {
+        await manager.onLocalSessionUpdate({ sessionId, status, permissionCount: 0 })
+      }
+    }
+    await endTurn(fresh.sessionId, 'Answer of the new chat')
+    expect(card()).toMatchObject({ status: 'sent', summary: null })
+    await endTurn(botSessionId, 'Answer of the old chat')
+    expect(card()).toMatchObject({ status: 'completed', summary: 'Answer of the old chat' })
+    expect(manager.isMainServingHandoff(botSessionId)).toBe(false)
+  })
+
   it('waits for all dispatched requests in a multi-dispatch handoff before settling (#3214)', async () => {
     const bot = await manager.create({
       name: 'Release Bot',
@@ -9717,6 +9746,7 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
       projectPath: '/Users/dev/app',
       title: 'Read-only audit',
       prompt: 'Inspect logs',
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
     })
     expect(req.status).toBe('running')
     // Simulate mid-turn intermediate progress text left in the stopped child session.

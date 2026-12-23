@@ -1363,7 +1363,8 @@
     },
     "notice": {
       "rerouted": "Codex switched from {{from}} to {{to}}",
-      "configWarning": "Codex configuration warning"
+      "configWarning": "Codex configuration warning",
+      "contextWindow": "Codex uses a {{reported}} context window for this model, not the {{configured}} it is set to."
     },
     "command": {
       "plan": {

@@ -144,6 +144,7 @@ import { AgentFollowLayer } from './agent-follow'
 import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
+import { takeVersion } from './saved-version'
 import { guardArtifactLeave, useArtifactTitle } from './unsaved'
 import { HeldCard } from './edit-panel'
 import { handOffPageErrors, handOffRepair } from './page-error-handoff'
@@ -679,21 +680,23 @@ export default function ArtifactViewer(place: ViewerPlace) {
         ? clampSize(page.width, page.height)
         : clampSize(rect?.width ?? 1280, rect?.height ?? 800)
       const name = page && pageName ? `${title} - ${pageName(index!)}` : title
-      window.kettu.artifacts
-        .png(
-          artifactRefOf(id),
-          shown.version,
-          page ? { group: page.group, index: page.index } : null,
-          size,
-          name,
-        )
-        .catch((error: unknown) =>
+      takeVersion(
+        { id, version: shown.version, canvas: shown.canvas !== null, latest },
+        (version) =>
+          window.kettu.artifacts.png(
+            artifactRefOf(id),
+            version,
+            page ? { group: page.group, index: page.index } : null,
+            size,
+            name,
+          ),
+        (error) =>
           toast(t('canvas.pngFailed', { error: errorMessage(error) }), undefined, {
             tone: 'warning',
           }),
-        )
+      )
     },
-    [shown, id, title, pageName, t],
+    [shown, latest, id, title, pageName, t],
   )
   const actions = useMemo<PageActions>(
     () => ({

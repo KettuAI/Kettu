@@ -183,6 +183,7 @@ import {
   loadTerminals,
   type TerminalState,
 } from '@renderer/stores/terminals'
+import { openProjectFolder } from '@renderer/stores/project-open'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   allPanes,
@@ -254,12 +255,11 @@ export {
   type SubmittedNewSessionDraft,
 }
 
-/** Asks for a folder and adds it as a project; null when cancelled. */
+/** Asks for a folder and opens it as a project; null when that ended without one to go to. */
 export async function addProjectFromDialog(): Promise<string | null> {
   const path = await window.kettu.dialogs.openProject()
   if (!path) return null
-  const project = await useProjectsStore.getState().add(path)
-  return project.path
+  return (await openProjectFolder(path))?.path ?? null
 }
 
 /** Open project from the menu, the keyboard or search, which have no place to show a failure. */

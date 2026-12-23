@@ -3630,6 +3630,18 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
+  it('withdraws a card in the chat whose request is gone when it is answered (#10216)', async () => {
+    const settle = vi.fn(() => true)
+    const manager = h.makeManager({
+      sessions: { ...h.bridge, settleBotWorkRequestEntry: settle },
+    })
+    await manager.load()
+    await expect(
+      manager.answerEscalatedWorkRequest('chat-1', 'perm-gone', { optionId: 'allow' }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    expect(settle.mock.calls).toEqual([['chat-1', 'perm-gone', 'withdrawn']])
+  })
+
   it('guards in-flight remote answerEscalatedWorkRequest against out-of-order session_update and read_work_requests (#8140)', async () => {
     let clock = 5_000_000
     const settledCards: {
